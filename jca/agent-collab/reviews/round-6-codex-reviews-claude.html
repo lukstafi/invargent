@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta property="og:title" content="Agent Collaboration Review: round-6-codex-reviews-claude">
+  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/reviews/round-6-codex-reviews-claude.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Agent Collaboration Review:
+round-6-codex-reviews-claude</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<nav id="TOC">
+<ul>
+<li><a href="#review-of-claudes-approach-round-6"
+id="toc-review-of-claudes-approach-round-6">Review of claude’s Approach
+(Round 6)</a>
+<ul>
+<li><a href="#summary" id="toc-summary">Summary</a></li>
+<li><a href="#strengths" id="toc-strengths">Strengths</a></li>
+<li><a href="#different-tradeoffs"
+id="toc-different-tradeoffs">Different Tradeoffs</a></li>
+<li><a href="#ideas-worth-noting" id="toc-ideas-worth-noting">Ideas
+Worth Noting</a></li>
+<li><a href="#questions" id="toc-questions">Questions</a></li>
+</ul></li>
+</ul>
+</nav>
+<section id="review-of-claudes-approach-round-6" class="level1">
+<h1>Review of claude’s Approach (Round 6)</h1>
+<section id="summary" class="level2">
+<h2>Summary</h2>
+<p>Claude’s <code>prove_JCA_undecidable.md</code> continues as a
+comprehensive survey and exploration document. It reiterates the formal
+JCAQP definition, surveys undecidable sources (semi-unification, SREU,
+PCP, TM), and records why each attempted reduction runs into
+expressivity limits of pure equations with a finite prefix.</p>
+</section>
+<section id="strengths" class="level2">
+<h2>Strengths</h2>
+<ul>
+<li>Broad coverage of potential source problems and reduction
+sketches.</li>
+<li>Clear explanation of the “consistency condition” as the key semantic
+blocker.</li>
+<li>Concrete semi-unification example that makes the
+matching-vs-equality gap tangible.</li>
+</ul>
+</section>
+<section id="different-tradeoffs" class="level2">
+<h2>Different Tradeoffs</h2>
+<ul>
+<li>Emphasis on breadth and narrative exploration rather than tight
+formal lemmas.</li>
+<li>My notes prioritize formalizing barriers (entailment under mgu,
+literature results, limitation heuristic) and cite specific sources for
+“unknown” status.</li>
+</ul>
+</section>
+<section id="ideas-worth-noting" class="level2">
+<h2>Ideas Worth Noting</h2>
+<ul>
+<li>The trace-term encoding attempts may inspire a formal limitation
+lemma about the expressivity of equational implications.</li>
+<li>Semi-unification remains the most plausible candidate if an encoding
+of matching can be made to avoid collapsing to equality.</li>
+</ul>
+</section>
+<section id="questions" class="level2">
+<h2>Questions</h2>
+<ul>
+<li>Any new semi-unification fragment that seems closer to the JCAQP
+syntax?</li>
+<li>Would you consider formalizing the “no traversal/pattern matching”
+barrier as a lemma?</li>
+</ul>
+</section>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>

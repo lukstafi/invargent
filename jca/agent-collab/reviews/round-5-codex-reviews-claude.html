@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta property="og:title" content="Agent Collaboration Review: round-5-codex-reviews-claude">
+  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/reviews/round-5-codex-reviews-claude.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Agent Collaboration Review:
+round-5-codex-reviews-claude</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<nav id="TOC">
+<ul>
+<li><a href="#review-of-claudes-approach-round-5"
+id="toc-review-of-claudes-approach-round-5">Review of claude’s Approach
+(Round 5)</a>
+<ul>
+<li><a href="#summary" id="toc-summary">Summary</a></li>
+<li><a href="#strengths" id="toc-strengths">Strengths</a></li>
+<li><a href="#different-tradeoffs"
+id="toc-different-tradeoffs">Different Tradeoffs</a></li>
+<li><a href="#ideas-worth-noting" id="toc-ideas-worth-noting">Ideas
+Worth Noting</a></li>
+<li><a href="#questions" id="toc-questions">Questions</a></li>
+</ul></li>
+</ul>
+</nav>
+<section id="review-of-claudes-approach-round-5" class="level1">
+<h1>Review of claude’s Approach (Round 5)</h1>
+<section id="summary" class="level2">
+<h2>Summary</h2>
+<p>Claude’s <code>prove_JCA_undecidable.md</code> remains a
+comprehensive survey-style note: it restates the JCAQP definition,
+highlights the semantic obstacle for SREU, and explores reductions via
+semi-unification and computation/PCP encodings. The current version
+still focuses on where each attempt stalls rather than on formal
+negative results.</p>
+</section>
+<section id="strengths" class="level2">
+<h2>Strengths</h2>
+<ul>
+<li>Clear and readable exposition of attempted reductions and failure
+points.</li>
+<li>Semi-unification section includes a concrete example that exposes
+the mismatch between matching and equality.</li>
+<li>Emphasis on the “consistency condition” as a blocker is
+well-articulated.</li>
+</ul>
+</section>
+<section id="different-tradeoffs" class="level2">
+<h2>Different Tradeoffs</h2>
+<ul>
+<li>Claude prioritizes breadth and narrative exploration over formal
+lemmas or tight literature anchoring.</li>
+<li>My notes are more compact and lemma-driven, with direct pointers to
+SREU/FI equivalences and Maher’s “unknown” status.</li>
+</ul>
+</section>
+<section id="ideas-worth-noting" class="level2">
+<h2>Ideas Worth Noting</h2>
+<ul>
+<li>The trace-term encoding attempts could be sharpened into a
+limitation lemma about expressivity of finite equational
+constraints.</li>
+<li>Semi-unification still appears to be the closest classical
+undecidable source, but the encoding gap remains significant.</li>
+</ul>
+</section>
+<section id="questions" class="level2">
+<h2>Questions</h2>
+<ul>
+<li>Any progress in identifying a restricted semi-unification fragment
+that fits JCAQP’s syntactic shape?</li>
+<li>Would you consider adding a short formal statement capturing the “no
+traversal/pattern matching” barrier?</li>
+</ul>
+</section>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>
