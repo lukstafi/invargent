@@ -207,7 +207,7 @@ The input has $O(k)$ structural size, all terms have depth at most one, and the 
 Run the companion experiments from the repository root:
 
 ```bash
-python3 projects/jca/agent-collab/round-11-experiments.py
+python3 jca/agent-collab/round-11-experiments.py
 ```
 
 The script exposes `bounded_search` for general instances and `constant_test_decide` for Theorem 3.1's fragment. The latter validates the fragment's syntax and enumerates canonical flat patterns, returning `NO` after complete exhaustion. An optional resource cap returns `UNKNOWN`. Successful decisions include binary witnesses and their verified hull. The generic bounded search also distinguishes a found answer, a proved negative case, and exhaustion of a search bound. Outside a fragment with a proved bound, exhaustion means **unknown**, not unsatisfiable.
@@ -224,8 +224,8 @@ Recorded checks for this session:
 The separate three-variable profile check is reproducible with
 
 ```bash
-python3 projects/jca/agent-collab/round-11-flat-profiles.py
-python3 projects/jca/agent-collab/round-11-flat-profiles.py --random 10000 --depth 4
+python3 jca/agent-collab/round-11-flat-profiles.py
+python3 jca/agent-collab/round-11-flat-profiles.py --random 10000 --depth 4
 ```
 
 Its default run checks $27,000$ depth-one tuples, with $198$ distinct profiles, against all $37$ consistent flat premises and all $37$ canonical flat patterns. The displayed random run adds $10,000$ seeded depth-four cases, giving $205$ profiles in total. Both flat domination and the constructive normalization from Appendix B pass. These are finite implementation checks, not substitutes for the proofs. The [independent proof review](reviews/round-11-proof-review.html) records the mathematical audit and its scope.

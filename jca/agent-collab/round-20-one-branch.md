@@ -77,6 +77,6 @@ The [reference solver](round-20-one-branch.py) returns explicit term strategies.
 The input-only hypothesis enters when the first unification computes the entire active set before any output body has been chosen. A premise depending on a later existential output can change its active inputs when that output's strategy changes. Round 21 decides output-dependent premises with one universal input and, more generally, premises with only one independent input parameter at fixed data. [Output-dependent premises](round-21-one-input.html) Round 25 proves ordinary two-branch JCA r.e.-complete. [Ordinary two-branch proof](round-25-binary.html)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-20-one-branch.py
-lean projects/jca/agent-collab/round-20-subterms.lean
+python3 jca/agent-collab/round-20-one-branch.py
+lean jca/agent-collab/round-20-subterms.lean
 ~~~

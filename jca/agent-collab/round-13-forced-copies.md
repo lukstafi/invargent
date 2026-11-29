@@ -132,7 +132,7 @@ Put the active constants at the corresponding leaves of the ground port and the 
 Run the [companion experiment](round-13-experiments.py) from the repository root.
 
 ```sh
-python3 projects/jca/agent-collab/round-13-experiments.py
+python3 jca/agent-collab/round-13-experiments.py
 ```
 
 The six-variable example has $1{,}446^3=3{,}023{,}464{,}536$ possible witness pairs through depth three, specified by the common main port and the two guard ports. The program filters them by the necessary occurrences of the four disagreement columns. It computes the hull of each of the 10,146 survivors and checks the active entailment directly. All fail. For the chain it verifies successful hulls, the depth and size formulas, and sharing for $k=1,\ldots,8$. It checks the graph construction on all 25 labelled acyclic directed graphs on three vertices. For two outputs with opposite targets it compares the decision procedure with independent enumeration of depth-one patterns on all 11,476 unordered pairs of consistent guard partitions. The searches agree in all cases, with 5,034 positive.

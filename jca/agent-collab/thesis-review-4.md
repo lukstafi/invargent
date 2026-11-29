@@ -3,7 +3,7 @@ title: "What it takes to prove a min or max postcondition"
 date: 2026-11-21
 ---
 
-Take $x=a=0$ and $b=1$. InvarGenT’s original numeric implication checker accepted $x=\max(a,b)$. The answer matters when a caller asks whether its requirements on a recursive result already follow. Checking equality with one of the two arguments establishes only half the claim. [Numeric abduction in the thesis](../lukstafi-phd-thesis.pdf#page=121) · [Original checker](https://github.com/lukstafi/invargent/blob/772b9b45b31ac11ef2a0d8e88b391db21d55eaa5/src/NumS.ml#L1272-L1373) · [The induction jump that uses numeric implication](thesis-review-3.html#repair)
+Take $x=a=0$ and $b=1$. InvarGenT’s original numeric implication checker accepted $x=\max(a,b)$. The answer matters when a caller asks whether its requirements on a recursive result already follow. Checking equality with one of the two arguments establishes only half the claim. [Numeric abduction in the thesis](../../doc/lukstafi-phd-thesis.pdf#page=121) · [Original checker](https://github.com/lukstafi/invargent/blob/772b9b45b31ac11ef2a0d8e88b391db21d55eaa5/src/NumS.ml#L1272-L1373) · [The induction jump that uses numeric implication](thesis-review-3.html#repair)
 
 ## Two meanings for a pair of affine forms {#meaning}
 

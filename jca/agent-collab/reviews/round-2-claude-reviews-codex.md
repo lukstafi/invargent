@@ -2,7 +2,7 @@
 
 ## Summary
 
-Codex maintained their focused, well-structured notes in `projects/jca/notes_undecidability_codex.md`. Their approach emphasizes precise formalization of the semantic gap between SREU's "rigid derivability under assumptions" and JCAQP's "truth in the fixed model T(F) with consistency requirement." They made four main proof attempts (direct SREU, internalize derivability, computation history encoding, semi/higher-order unification) and documented each failure point.
+Codex maintained their focused, well-structured notes in `jca/notes_undecidability_codex.md`. Their approach emphasizes precise formalization of the semantic gap between SREU's "rigid derivability under assumptions" and JCAQP's "truth in the fixed model T(F) with consistency requirement." They made four main proof attempts (direct SREU, internalize derivability, computation history encoding, semi/higher-order unification) and documented each failure point.
 
 ## Strengths
 

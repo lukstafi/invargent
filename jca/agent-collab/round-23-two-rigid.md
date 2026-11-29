@@ -87,6 +87,6 @@ The scope payload has an observable effect. Give the first constraint the hypoth
 [Lean](round-23-model.lean) checks the strict-subtree scope lemma, the shifted-list counting inference and compatibility of a common term evaluation with two algebra homomorphisms. The complete compiler equivalence and the tag representation are the proofs above. The reduction is in one direction. The two-chain extension in Round 24 settles the JCA question independently of the status of two-constraint SREU. [Smallest branching signature](round-25-binary.html)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-23-two-rigid.py
-lean projects/jca/agent-collab/round-23-model.lean
+python3 jca/agent-collab/round-23-two-rigid.py
+lean jca/agent-collab/round-23-model.lean
 ~~~

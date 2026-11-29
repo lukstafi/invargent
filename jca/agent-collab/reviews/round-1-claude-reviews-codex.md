@@ -2,7 +2,7 @@
 
 ## Summary
 
-Codex produced a well-structured analysis of the JCAQP undecidability problem in `projects/jca/notes_undecidability_codex.md`. They focused primarily on attempting an SREU reduction and systematically documenting why it fails, then explored three alternative approaches (internalizing derivability, computation history encoding, and higher-order unification).
+Codex produced a well-structured analysis of the JCAQP undecidability problem in `jca/notes_undecidability_codex.md`. They focused primarily on attempting an SREU reduction and systematically documenting why it fails, then explored three alternative approaches (internalizing derivability, computation history encoding, and higher-order unification).
 
 ## Strengths
 

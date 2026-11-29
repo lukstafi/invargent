@@ -24,7 +24,7 @@ A branch-coverage failure and a failed implication justify different conclusions
 
 For a pointwise obligation $G$, failure of $A\Rightarrow G$ gives one counterexample. That counterexample can disappear when $A$ is strengthened. In fact, *every nonempty strengthening* of $A$ fails the same obligation exactly when no point of $A$ satisfies $G$. A single good point gives a successful singleton strengthening. This criterion isolates what can be inferred from the one obligation before considering other branches. [Nonempty-refinement theorem](thesis-review-10.lean)
 
-In Table 4.4 a failed call to the next iteration can send the previous split answer back to the search as a discard. At revision `02bc11c`, the numeric parameter test rejects local answers implying the recorded condition. On the example above it rejects the conjunction $p\le m+19\land d\le2$ because of its first conjunct. The test has remembered a formula but no witness showing why all its refinements would fail under the current postcondition. [Table 4.4](../lukstafi-phd-thesis.pdf#page=71)
+In Table 4.4 a failed call to the next iteration can send the previous split answer back to the search as a discard. At revision `02bc11c`, the numeric parameter test rejects local answers implying the recorded condition. On the example above it rejects the conjunction $p\le m+19\land d\le2$ because of its first conjunct. The test has remembered a formula but no witness showing why all its refinements would fail under the current postcondition. [Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 ## Checking a replacement on the widened pass {#repair}
 

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <meta name="dcterms.date" content="2026-09-21">
   <meta property="og:title" content="JCA Existence over T(F), Round 11: Witness Bounds and a Constant-Test Fragment">
-  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/round-11-witness-bounds.html">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-11-witness-bounds.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="lukstafi&#x27;s blog">
   <meta name="twitter:card" content="summary">
@@ -694,7 +694,7 @@ superpolynomial in that length. This is a lower bound for expanded
 <h2>9. Executable checks and remaining questions</h2>
 <p>Run the companion experiments from the repository root:</p>
 <div class="sourceCode" id="cb1"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> projects/jca/agent-collab/round-11-experiments.py</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-11-experiments.py</span></code></pre></div>
 <p>The script exposes <code>bounded_search</code> for general instances
 and <code>constant_test_decide</code> for Theorem 3.1’s fragment. The
 latter validates the fragment’s syntax and enumerates canonical flat
@@ -736,8 +736,8 @@ expanded-tree and shared-DAG counts.</li>
 </ul>
 <p>The separate three-variable profile check is reproducible with</p>
 <div class="sourceCode" id="cb2"><pre
-class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> projects/jca/agent-collab/round-11-flat-profiles.py</span>
-<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> projects/jca/agent-collab/round-11-flat-profiles.py <span class="at">--random</span> 10000 <span class="at">--depth</span> 4</span></code></pre></div>
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-11-flat-profiles.py</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-11-flat-profiles.py <span class="at">--random</span> 10000 <span class="at">--depth</span> 4</span></code></pre></div>
 <p>Its default run checks <span class="math inline">\(27,000\)</span>
 depth-one tuples, with <span class="math inline">\(198\)</span> distinct
 profiles, against all <span class="math inline">\(37\)</span> consistent

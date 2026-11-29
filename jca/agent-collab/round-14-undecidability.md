@@ -68,8 +68,8 @@ A different family in the same paper comes from acceptance by a fixed universal 
 Run from the repository root with Lean 4.19.0 and Python 3.9 or later.
 
 ~~~sh
-lean projects/jca/agent-collab/round-14-reduction.lean
-python3 projects/jca/agent-collab/round-14-experiments.py
+lean jca/agent-collab/round-14-reduction.lean
+python3 jca/agent-collab/round-14-experiments.py
 ~~~
 
 The kernel reports only the standard axioms `propext`, `Classical.choice`, and `Quot.sound` for both `JCA.reduction` and `JCA.equational_reduction`. The [Python checks](round-14-experiments.py) use the earlier equational-answer checker. They enumerate 8,000 shallow answer tuples on one test, recover valid source solutions from all 24 accepted tuples, and check duplication, deletion, distinctness, and a parameter hidden inside a data term.

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <meta name="dcterms.date" content="2026-11-21">
   <meta property="og:title" content="A complete combination theorem and the convergence of predicate inference">
-  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/thesis-review-2.html">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-2.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="lukstafi&#x27;s blog">
   <meta name="twitter:card" content="summary">
@@ -151,8 +151,9 @@ solver. For the predicate iteration there is a different answer. A
 solution bounds the number of strict refinements along a covered chain
 of free-term predicates. Two linear inequalities already give an
 arithmetic solution for which exact one-step refinement continues
-forever. <a href="../lukstafi-phd-thesis.pdf#page=59">Thesis, §§4.2 and
-4.5</a> · <a href="thesis-review-1.html">First thesis review</a></p>
+forever. <a href="../../doc/lukstafi-phd-thesis.pdf#page=59">Thesis,
+§§4.2 and 4.5</a> · <a href="thesis-review-1.html">First thesis
+review</a></p>
 <section id="combination" class="level2">
 <h2>1. A replacement for Theorem 4.5</h2>
 <section id="why-fixing-dead-branches-is-insufficient" class="level3">
@@ -179,9 +180,9 @@ witnessing strict consistency would have to satisfy both conclusions.
 There is no such answer. This example has no dead code, designated
 variables, or quantifier alternation. A final soundness filter cannot
 recover the missing candidate. <a
-href="../lukstafi-phd-thesis.pdf#page=59">Definitions 4.1 and 4.4</a> ·
-<a href="../lukstafi-phd-thesis.pdf#page=62">Table 4.1</a> · <a
-href="thesis-review-2.lean">Lean counterexample</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=59">Definitions 4.1 and
+4.4</a> · <a href="../../doc/lukstafi-phd-thesis.pdf#page=62">Table
+4.1</a> · <a href="thesis-review-2.lean">Lean counterexample</a></p>
 </section>
 <section id="the-theorem-and-the-interface" class="level3">
 <h3>The theorem and the interface</h3>
@@ -199,7 +200,7 @@ reordering of conjuncts by the exhaustive version. The domains may be
 infinite or uncountable. The enumeration concerns terms expressible in
 the language, including its chosen encoding of literals. The procedure
 may run forever on a problem with no answers. <a
-href="../lukstafi-phd-thesis.pdf#page=89">Model in Appendix
+href="../../doc/lukstafi-phd-thesis.pdf#page=89">Model in Appendix
 A.1.1</a></p>
 <p>Write the raw answer as <span class="math inline">\(\exists
 B.\,(H\land\bigwedge_s L_s)\)</span>, where <span
@@ -220,7 +221,7 @@ its remaining free variables universally closed. Ordinary relevance and
 branch consistency always see the unsubstituted answer. In particular, a
 variable that appears inside a replacement keeps its original meaning
 under simultaneous substitution. <a
-href="../lukstafi-phd-thesis.tm">Thesis source, §4.2.1</a> · <a
+href="../../doc/lukstafi-phd-thesis.tm">Thesis source, §4.2.1</a> · <a
 href="round-19-designated-parameters.html#two-parameter-conventions">Parameter
 conventions</a></p>
 <p>The outer enumeration guesses <span
@@ -626,8 +627,9 @@ domain. This is a statement about the stated branch. It does not bound a
 search for that branch, repeated presentations of one relation, or the
 duration of a component abduction call. Table 4.4 also has transient
 phases, residual obligations, and a separate test for binary
-postconditions. <a href="../lukstafi-phd-thesis.pdf#page=71">Table 4.4
-and Theorems 4.15–4.16</a></p>
+postconditions. <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=71">Table 4.4 and Theorems
+4.15–4.16</a></p>
 <p>The Appendix A.4 proof of the covering chain invokes Axiom A.18. That
 axiom requires a conjunction interpolant on the shared free variables.
 In the plain free-equation language, take <span
@@ -642,8 +644,8 @@ at <span class="math inline">\(a\)</span>. An existential interpolant
 <span class="math inline">\(\exists z.\,x=f(z)\)</span> would work in a
 larger interpolant language. This is a reason to give a convergence
 theorem whose proof of target preservation is independent of that axiom.
-<a href="../lukstafi-phd-thesis.pdf#page=111">Axiom A.18 and Lemma
-A.19</a></p>
+<a href="../../doc/lukstafi-phd-thesis.pdf#page=111">Axiom A.18 and
+Lemma A.19</a></p>
 <p><strong>A semantic iteration with a finite successful path.</strong>
 Fix the generated branch system before instantiating predicates, a
 reachability policy, and a fixed public interface for each predicate. At

@@ -26,7 +26,7 @@ At revision `ea0cf2c`, each row below uses the same definition without a written
 | Those same two calls in a subsequent declaration | Same scheme, prints 0 twice |
 | Attached calls at zero and then one, successor replaced by literal zero | Numeric abduction fails |
 
-On the recursive two-client case the solver made fourteen attempts, each entering iteration zero, completing its update and failing in numeric abduction at iteration one. No attempt reached the guard check. The event sequence was identical at outer budgets 2 and 10,000. In this revision the predicate loop tests its budget after a completed update. Every positive budget allows the observed iteration-zero update, and there is no iteration-one update at which extra fuel could matter. This is a failure of candidate search before the next Table 4.4 update. [Trace and replay](thesis-review-40.py) · [Predicate loop in Table 4.4](../lukstafi-phd-thesis.pdf#page=71)
+On the recursive two-client case the solver made fourteen attempts, each entering iteration zero, completing its update and failing in numeric abduction at iteration one. No attempt reached the guard check. The event sequence was identical at outer budgets 2 and 10,000. In this revision the predicate loop tests its budget after a completed update. Every positive budget allows the observed iteration-zero update, and there is no iteration-one update at which extra fuel could matter. This is a failure of candidate search before the next Table 4.4 update. [Trace and replay](thesis-review-40.py) · [Predicate loop in Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 ## An unconditional numeric consequence can enter a guard {#cut}
 

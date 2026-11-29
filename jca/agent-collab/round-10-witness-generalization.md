@@ -46,7 +46,7 @@ If $m=0$, $\top$ is an answer; below assume $m\ge1$. An inconsistent $D_i$ makes
 
 ### 2.2 Prefix variants are not interchangeable
 
-The [extracted §4.2](../thesis_section_4_2.md) and [original TeXmacs source](../lukstafi-phd-thesis.tm), §4.2.1, disagree on two material details. In the original notation, validity substitutes the fresh answer parameters $\bar\alpha$ as well as $\bar\beta$, and its unification construction puts the substituted variables into a final existential block. The extraction leaves fresh parameters unsubstituted. The no-escaping order is also $\le_Q$ in the original versus $\not\le_Q$ in the extraction. See the reactions in round 9 §6. We should preserve the author's later intended semantics without calling it a literal transcription of the older source.
+The [extracted §4.2](../thesis_section_4_2.md) and [original TeXmacs source](../../doc/lukstafi-phd-thesis.tm), §4.2.1, disagree on two material details. In the original notation, validity substitutes the fresh answer parameters $\bar\alpha$ as well as $\bar\beta$, and its unification construction puts the substituted variables into a final existential block. The extraction leaves fresh parameters unsubstituted. The no-escaping order is also $\le_Q$ in the original versus $\not\le_Q$ in the extraction. See the reactions in round 9 §6. We should preserve the author's later intended semantics without calling it a literal transcription of the older source.
 
 For a precise **parameter-free prefix variant** of this note, take $X=U\mathbin{\dot\cup}E$, a prefix $Q$ on $X$, and impose, in addition to §2.1,
 
@@ -236,7 +236,7 @@ The next decisive task on the decidability route is to represent the successful 
 
 ## 9. Executable checks and provenance
 
-Run `python3 projects/jca/agent-collab/round-10-experiments.py` from the repository root. It checks Example 4.3's counterexample, the shared-variable matching failure, the linkage collapse, both examples for Theorem 5.1, the default-witness failure, unbounded lgg-variable counts for two samples, and finite generated cases of the witness theorem. Matching applies a substitution once; unification recursively resolves acyclic bindings. These must not be conflated.
+Run `python3 jca/agent-collab/round-10-experiments.py` from the repository root. It checks Example 4.3's counterexample, the shared-variable matching failure, the linkage collapse, both examples for Theorem 5.1, the default-witness failure, unbounded lgg-variable counts for two samples, and finite generated cases of the witness theorem. Matching applies a substitution once; unification recursively resolves acyclic bindings. These must not be conflated.
 
 The experiments are limited to ordinary finite-term JCA. They do not implement the thesis's prefix checks or certify the whole InvarGenT implementation. All author-question reactions are based on the local source and code inspection; the research results above are this note's own arguments.
 

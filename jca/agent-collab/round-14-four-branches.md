@@ -92,7 +92,7 @@ The third branch uses a single binary constructor. The larger stock of constants
 [The executable signature check](round-14-signature.py) implements both decoders and compares the two sides of the substitution lemma. It includes inputs with malformed payloads, bodies with a hole at every fixed position in a constructor template, and bodies with holes nested at genuine slots. The run checks 58,482 identities on 722 bodies and 81 protected argument pairs. The midpoint extension checks another 18,150 identities and both directions of the rule-splitting construction on a concrete path. Removing the outer protection gives a failing identity. Run from the repository root.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-14-signature.py
+python3 jca/agent-collab/round-14-signature.py
 ~~~
 
 The signature change and its application to the published hard family are proved above. [The Lean file](round-14-reduction.lean) verifies the subsequent step from binary-signature interpolation to ordinary JCA.

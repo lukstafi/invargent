@@ -3,7 +3,7 @@ title: "When a recursive result stops being a pair of equal indices"
 date: 2026-11-22
 ---
 
-At revision `e7dc91c`, InvarGenT accepts a function whose first three results are $(0,0),(1,1),(1,2)$ as returning two equal numbers. Its client compiles to OCaml and fails an equality assertion at depth two. A second example takes the inference through the induction jump and fails its assertion at depth nine. Both expose the same operation in the implementation of Table 4.4. Giving two new existential witnesses one old name adds an equality to the result. [Small program](separating_pair.gadt) · [Executable comparisons](thesis-review-12.py) · [Table 4.4](../lukstafi-phd-thesis.pdf#page=71)
+At revision `e7dc91c`, InvarGenT accepts a function whose first three results are $(0,0),(1,1),(1,2)$ as returning two equal numbers. Its client compiles to OCaml and fails an equality assertion at depth two. A second example takes the inference through the induction jump and fails its assertion at depth nine. Both expose the same operation in the implementation of Table 4.4. Giving two new existential witnesses one old name adds an equality to the result. [Small program](separating_pair.gadt) · [Executable comparisons](thesis-review-12.py) · [Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 ## A spurious fixed point {#pair}
 

@@ -56,5 +56,5 @@ The [reference implementation](round-22-ground-tests.py) covers the literal and 
 The data-determined extension above is a reduction on paper. If an output can vary on the premise even after the initial data are fixed, its inferred pattern can depend on active inputs. Replacing repeated input occurrences by ground subtrees then need not preserve the active inputs. The later general proof bounds the strategy by compressing a single witness and its unification paths. [Arbitrary output-dependent premises](round-29-small-dags.html)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-22-ground-tests.py
+python3 jca/agent-collab/round-22-ground-tests.py
 ~~~

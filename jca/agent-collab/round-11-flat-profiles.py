@@ -6,8 +6,8 @@ and check the constructive normalization used in the proof. Optional random
 samples exercise deeper terms; neither experiment replaces the proof.
 
 Run:
-    python3 projects/jca/agent-collab/round-11-flat-profiles.py
-    python3 projects/jca/agent-collab/round-11-flat-profiles.py --random 100000
+    python3 jca/agent-collab/round-11-flat-profiles.py
+    python3 jca/agent-collab/round-11-flat-profiles.py --random 100000
 
 Python standard library only. The Round 10 unifier supplies the term algebra.
 """

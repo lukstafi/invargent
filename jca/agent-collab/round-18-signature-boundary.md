@@ -97,6 +97,6 @@ For unary terms, require $W_u$ empty, require $e_u$ to be a parameter, and exclu
 [Executable word-equation reduction](round-18-monadic.py). The generator emits the finite choices and the corresponding conjunctions of word equations. Its checker instantiates the answer-prefix variables, reconstructs each residual by cancellation, and compares acceptance with independent finite-tree unification. It checks 4,704 patterns involving distinct unary letters, shared tails, cyclic premises and unconditional conclusions. A reverse compiler checks 64 concatenation cases, including empty and noncommuting words. The three-color construction passes on every four-vertex graph except the complete graph. Another 1,000 checks compare the prefix criterion with explicit quantifier games over two constants. The unbounded decision in §2 uses the cited word-equation algorithm.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-18-monadic.py
-lean projects/jca/agent-collab/round-18-proof.lean  # Lean 4.19.0
+python3 jca/agent-collab/round-18-monadic.py
+lean jca/agent-collab/round-18-proof.lean  # Lean 4.19.0
 ~~~

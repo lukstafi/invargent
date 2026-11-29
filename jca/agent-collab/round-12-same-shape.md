@@ -96,7 +96,7 @@ For example, $s=a\Rightarrow t=f(a,a)$ and $s=b\Rightarrow t=f(b,b)$ admit $s=p,
 The [companion experiment](round-12-experiments.py) runs from the repository root.
 
 ```sh
-python3 projects/jca/agent-collab/round-12-experiments.py
+python3 jca/agent-collab/round-12-experiments.py
 ```
 
 The procedure unifies shapes, enumerates ground rows on the resulting skeletons, and checks each candidate hull with the existing finite-term unifier. It returns a successful witness family or reports that no synchronous family exists. The lower-bound check rejects all 11,520 assignments of leaf names and child positions left by the depth-two hypothesis in Proposition 1. On the 2,401 two-coordinate instances from Round 10, the procedure agrees with independent enumeration of flat answers in all cases (804 positive). The script also exercises three branches and a residual shape occurring twice under one constructor.

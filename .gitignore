@@ -1,3 +1,7 @@
 _build
 *~
 /src/InvarGenT.native
+__pycache__/
+jca/private/
+jca/.venv-pdf/
+jca/.thesis_extract/

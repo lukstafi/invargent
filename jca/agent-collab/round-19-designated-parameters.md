@@ -47,7 +47,7 @@ Write $X$ for all public variables, $K\subseteq X$ for the designated invariants
 - **Trailing witnesses.** In the original TeXmacs source both fresh and designated parameters receive term substitutions. Its operational validity test moves those variables into a trailing existential block. Use $Q_{X\setminus T}\,\exists T\,\exists B.\,A$ and allow substitution witnesses to mention the remaining universal variables. The original weak and strong escape clauses use the reflexive relation $u\le_Q k$.
 - **Leading fresh parameters.** In the extraction and the later clarification, the fresh parameters survive the substitution. Test $\forall B\, Q.\,A[T:=\vec t]$ for some finite tuple of terms. Substitution is simultaneous. A finite set of allowed variable leaves for each $t$ specifies which original variables or fresh parameters it may mention. This covers ground witnesses as well as witnesses allowed to use earlier or later named variables. The construction below works with either printed comparison on prefix positions.
 
-The original $\le_Q$ compares quantifier blocks. The extraction prints $\not\le_Q$ in both escape clauses. We keep the scope predicate as an input to the leading-fresh decision procedure. This covers a fixed ancestry relation on public names when it is used as the **atomwise** test. An implementation can impose further conditions on substitutions and solved forms. [Original source, §4.2.1](../lukstafi-phd-thesis.tm) · [Extracted definition](../thesis_section_4_2.md) · [Recorded clarification and source comparison](round-9-subsumption-bottleneck.html)
+The original $\le_Q$ compares quantifier blocks. The extraction prints $\not\le_Q$ in both escape clauses. We keep the scope predicate as an input to the leading-fresh decision procedure. This covers a fixed ancestry relation on public names when it is used as the **atomwise** test. An implementation can impose further conditions on substitutions and solved forms. [Original source, §4.2.1](../../doc/lukstafi-phd-thesis.tm) · [Extracted definition](../thesis_section_4_2.md) · [Recorded clarification and source comparison](round-9-subsumption-bottleneck.html)
 
 ## 3. Trailing witnesses admit a direct pattern presentation
 
@@ -102,7 +102,7 @@ Lean checks the prefix-to-interpolation equivalence on the Round 14 binary tree 
 The Python generator emits the word equations for guessed leading-parameter presentations, substitution leaves, validity, relevance and scope. The independent finite check compares each chosen forest with its full presentation on 46,656 pairs of assignments and checks the witness-order example. The unbounded decision uses the word-equation result in §4.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-19-parameters.py
+python3 jca/agent-collab/round-19-parameters.py
 # Use Lean 4.19.0 and set src to this directory.
 out=$(mktemp -d)
 lean --root="$src" -o "$out/round-14-reduction.olean" "$src/round-14-reduction.lean"

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <meta name="dcterms.date" content="2026-11-21">
   <meta property="og:title" content="JCA Round 19: Designated Parameters and Two-Branch Prefix Hardness">
-  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/round-19-designated-parameters.html">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-19-designated-parameters.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="lukstafi&#x27;s blog">
   <meta name="twitter:card" content="summary">
@@ -306,7 +306,7 @@ the scope predicate as an input to the leading-fresh decision procedure.
 This covers a fixed ancestry relation on public names when it is used as
 the <strong>atomwise</strong> test. An implementation can impose further
 conditions on substitutions and solved forms. <a
-href="../lukstafi-phd-thesis.tm">Original source, §4.2.1</a> · <a
+href="../../doc/lukstafi-phd-thesis.tm">Original source, §4.2.1</a> · <a
 href="../thesis_section_4_2.md">Extracted definition</a> · <a
 href="round-9-subsumption-bottleneck.html">Recorded clarification and
 source comparison</a></p>
@@ -535,7 +535,7 @@ relevance and scope. The independent finite check compares each chosen
 forest with its full presentation on 46,656 pairs of assignments and
 checks the witness-order example. The unbounded decision uses the
 word-equation result in §4.</p>
-<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> projects/jca/agent-collab/round-19-parameters.py</span>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-19-parameters.py</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># Use Lean 4.19.0 and set src to this directory.</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="va">out</span><span class="op">=</span><span class="va">$(</span><span class="fu">mktemp</span> <span class="at">-d</span><span class="va">)</span></span>
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">lean</span> <span class="at">--root</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$src</span><span class="st">&quot;</span> <span class="at">-o</span> <span class="st">&quot;</span><span class="va">$out</span><span class="st">/round-14-reduction.olean&quot;</span> <span class="st">&quot;</span><span class="va">$src</span><span class="st">/round-14-reduction.lean&quot;</span></span>

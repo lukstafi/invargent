@@ -36,7 +36,7 @@ For a concrete obstruction take $p=3$. The stationary call has $(e,d,m)=(0,-1,-1
 
 ## Where the induction jump gets stuck {#iteration}
 
-InvarGenT normally finishes a top-level definition before processing later definitions. At revision `2f2e099`, the unannotated `climb` chooses $e=0$ before the induction jump. A later use cannot revise that choice. An attached `test` participates in the inference of the definition, as described in the thesis's appendix on generating constraints. [Thesis source](../lukstafi-phd-thesis-older.tex) · [Reproducible runs](thesis-review-11.py)
+InvarGenT normally finishes a top-level definition before processing later definitions. At revision `2f2e099`, the unannotated `climb` chooses $e=0$ before the induction jump. A later use cannot revise that choice. An attached `test` participates in the inference of the definition, as described in the thesis's appendix on generating constraints. [Thesis source](../../doc/lukstafi-phd-thesis-older.tex) · [Reproducible runs](thesis-review-11.py)
 
 | Calls visible while inferring the definition ($c=19$, $L=20$, $p=3$) | Actual result |
 |---|---|

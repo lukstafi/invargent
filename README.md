@@ -8,6 +8,12 @@ The thesis on the project: [GADTs for Reconstruction of Invariants and Postcondi
 
 See documentation in the `doc` directory.
 
+The `jca` directory holds the research notes on joint constraint abduction that grew out of §4.2 of the thesis. [Herbrand Constraint Abduction under Quantifier Prefixes](jca/Herbrand_JCA.md) is the index. The rounds, reviews, Lean proofs, patches and replay drivers are in `jca/agent-collab`. The notes are served as pages from [lukstafi.github.io/invargent/jca](https://lukstafi.github.io/invargent/jca/Herbrand_JCA.html).
+
+The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
+
+Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
+
 Building needs OCaml 4.07 or later (tested on 5.3.0 and 5.5.1) with `ocamlbuild`, `ocamlfind` and the `num` package; the tests also need `ounit2` (`opam install ocamlbuild ocamlfind num ounit2`).
 
 Makefile targets and installation:

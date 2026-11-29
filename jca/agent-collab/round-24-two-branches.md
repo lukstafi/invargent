@@ -62,6 +62,6 @@ The [compiler and checks](round-24-two-branches.py) construct the three intermed
 [Lean](round-24-colors.lean) verifies that ground conversion restricted to a pure-colored tree is exactly conversion in its original system, that contextual conversions preserve purity when the roots do, and that erasure recovers a pure tree. The earlier kernel checks cover slot exclusion and the shifted-list inference. The whole reduction, including its compiler, is proved in the text. [Round 23 Lean lemmas](round-23-model.lean)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-24-two-branches.py
-lean projects/jca/agent-collab/round-24-colors.lean
+python3 jca/agent-collab/round-24-two-branches.py
+lean jca/agent-collab/round-24-colors.lean
 ~~~

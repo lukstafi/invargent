@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-input_md="${1:-$root_dir/projects/jca/Herbrand_JCA.md}"
-output_html="${2:-$root_dir/projects/jca/Herbrand_JCA.html}"
+# The pages borrow the template, navigation bar and link-preview script of
+# the website they are served beside (lukstafi/lukstafi.github.io). Point
+# SITE_DIR at a checkout of it; the default is a sibling of this repository.
+site_dir="${SITE_DIR:-$repo_dir/../lukstafi.github.io}"
+if [[ ! -f "$site_dir/assets/tufte.html5" ]]; then
+  echo "error: no website checkout at $site_dir; set SITE_DIR" >&2
+  exit 1
+fi
+
+input_md="${1:-$repo_dir/jca/Herbrand_JCA.md}"
+output_html="${2:-$repo_dir/jca/Herbrand_JCA.html}"
 
 if ! command -v pandoc >/dev/null 2>&1; then
   echo "error: pandoc not found on PATH" >&2
@@ -21,9 +30,10 @@ mkdir -p "$(dirname -- "$output_html")"
 title="Herbrand Constraint Abduction under Quantifier Prefixes"
 
 # Link-preview meta tags (Open Graph, Twitter card) from the index entry,
-# keyed by the page's path relative to the site root.
+# keyed by the page's path relative to the site root, where this
+# repository is served under /invargent/.
 output_abs="$(cd -- "$(dirname -- "$output_html")" && pwd)/$(basename -- "$output_html")"
-og_meta="$(python3 "$root_dir/scripts/og_meta.py" "${output_abs#"$root_dir/"}" "$title")"
+og_meta="$(python3 "$site_dir/scripts/og_meta.py" "invargent/${output_abs#"$repo_dir/"}" "$title")"
 
 # Note: use both tex_math_dollars and tex_math_single_backslash so that
 # `$...$` and `\(...\)`/`\[...\]` render via MathJax.
@@ -32,11 +42,11 @@ pandoc \
   --to=html5 \
   --standalone \
   --section-divs \
-  --template="$root_dir/assets/tufte.html5" \
+  --template="$site_dir/assets/tufte.html5" \
   --css="/assets/tufte.css" \
   --css="/assets/pandoc-tufte.css" \
   --css="/assets/site.css" \
-  --include-before-body="$root_dir/assets/nav.html" \
+  --include-before-body="$site_dir/assets/nav.html" \
   --toc \
   --toc-depth=3 \
   --mathjax="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" \

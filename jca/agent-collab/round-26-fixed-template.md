@@ -30,5 +30,5 @@ Packing term lists into equalities copies each side of each original atom once. 
 The [executable check](round-26-fixed-template.py) uses a small fixed system accepting exactly the words made entirely of the letter \(b\). It locates the changed subtree by comparing packed instances for the empty word and \(b\). It then fills that same position for all 15 words of length at most three over \(\{b,c\}\) and compares each result against a fresh compilation, for each placement. It also checks source membership by ground congruence closure and verifies full JCA certificates on all eight positive instances across the two placements. The arbitrary-language result uses Veanes's theorem and the occurrence argument above.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-26-fixed-template.py
+python3 jca/agent-collab/round-26-fixed-template.py
 ~~~

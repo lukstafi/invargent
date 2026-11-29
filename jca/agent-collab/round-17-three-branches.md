@@ -150,6 +150,6 @@ Use these templates everywhere in §§2–6. The scope guard uses only $a$ and $
 [Executable reduction and checks](round-17-three-branches.py). The program constructs all three binary JCA branches and verifies a complete answer for two successive source rewrites inside a context. It also checks the empty path, malformed data, and 5,688 instances of the decoding identity with the two-constant parser and 7,360 with the one-constant parser, moving a hole through fixed template positions and genuine slots in every mode. The reversed path passes the two evaluation branches and fails the scope guard.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-17-three-branches.py
-lean projects/jca/agent-collab/round-17-proof.lean  # Lean 4.19.0
+python3 jca/agent-collab/round-17-three-branches.py
+lean jca/agent-collab/round-17-proof.lean  # Lean 4.19.0
 ~~~

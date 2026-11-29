@@ -7,7 +7,7 @@ The original common-atom induction jump can renew a caller demand forever with a
 
 ## Which part stabilizes? {#closure}
 
-Fix the runtime arguments of a call and the declared package. Let $K$ be the keys permitted by its written signature. Write $P(k,r)$ when the package at key $k$ permits payload $r$, including the existence of any private witnesses. In Table 4.4 the binary predicate relates the existential package's payload type to its captured parameter tuple. Here that tuple includes $k$, and fixing the other arguments lets us display just $k$ and the numeric payload index $r$. The recursive function's input predicate determines which keys it actually admits. [Table 4.4](../lukstafi-phd-thesis.pdf#page=71) · [The two predicates in a recursive package](thesis-review-22.html#binary)
+Fix the runtime arguments of a call and the declared package. Let $K$ be the keys permitted by its written signature. Write $P(k,r)$ when the package at key $k$ permits payload $r$, including the existence of any private witnesses. In Table 4.4 the binary predicate relates the existential package's payload type to its captured parameter tuple. Here that tuple includes $k$, and fixing the other arguments lets us display just $k$ and the numeric payload index $r$. The recursive function's input predicate determines which keys it actually admits. [Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71) · [The two predicates in a recursive package](thesis-review-22.html#binary)
 
 For a domain $D\subseteq K$, the strongest result guarantee obtained by using all its typings is $F(D)$. In the other direction, $G(S)$ contains every key compatible with a set $S$ of supplier outcomes.
 

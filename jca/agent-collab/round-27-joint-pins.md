@@ -45,5 +45,5 @@ Conversely, in a successful strategy each \(h_e\) must occur in at least one of 
 The [reference solver](round-27-joint-pins.py) enumerates the markings, calls the input-only solver, and checks each reconstructed strategy against the original implication. It compares 144 finite-algebra instances against direct exhaustive strategy search under two quantifier orders and checks branching and residual examples. If a witness can place an input occurrence arbitrarily deep inside a free joint residual, the finite-position argument does not apply. Rounds 28 and 29 handle that case by retaining the paths inspected by unification. [General one-branch bound](round-29-small-dags.html)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-27-joint-pins.py
+python3 jca/agent-collab/round-27-joint-pins.py
 ~~~

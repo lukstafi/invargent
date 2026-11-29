@@ -25,7 +25,7 @@ $$
 
 **No relation on $r$ alone can solve them.** At $m=0$, the base puts $0$ in the relation. The step from $0$ can produce $1$, so the relation must contain $1$. At $m=-21$, the caller contract would then require $1\le 0$. This rules out every parameter-free interpretation, of any size, for the unrestricted input scheme. Capturing $m$ is sufficient. [Machine-checked necessity and sufficiency](thesis-review-5.lean)
 
-Here “binary” refers to the two *type* arguments of the thesis predicate $\chi_K(\delta,\delta')$. The first describes the hidden payload type $\mathrm{Num}(r)$. The second describes the tuple of types or indices the package remembers from its context. Both $\delta'=()$ and $\delta'=(m)$ are legal presentations. Only the second can express this contract at independent calls. [Table 4.4 and its stopping condition](../lukstafi-phd-thesis.pdf#page=71)
+Here “binary” refers to the two *type* arguments of the thesis predicate $\chi_K(\delta,\delta')$. The first describes the hidden payload type $\mathrm{Num}(r)$. The second describes the tuple of types or indices the package remembers from its context. Both $\delta'=()$ and $\delta'=(m)$ are legal presentations. Only the second can express this contract at independent calls. [Table 4.4 and its stopping condition](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 ## What happens at the jump {#runs}
 

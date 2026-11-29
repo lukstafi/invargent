@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <meta name="dcterms.date" content="2026-11-21">
   <meta property="og:title" content="JCA Round 25: The Exact Branch Threshold over One Binary Constructor and One Constant">
-  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/round-25-binary.html">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-25-binary.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="lukstafi&#x27;s blog">
   <meta name="twitter:card" content="summary">
@@ -442,7 +442,7 @@ defined by macro cases. <a href="round-24-colors.lean">Round 24</a>
 checks the color argument, and <a href="round-23-model.lean">Round
 23</a> checks scope and the counting inference. The end-to-end reduction
 is a written proof with these kernel-checked components.</p>
-<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> projects/jca/agent-collab/round-25-binary.py</span>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-25-binary.py</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># Lean 4.19.0, with src pointing to this directory.</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="va">out</span><span class="op">=</span><span class="va">$(</span><span class="fu">mktemp</span> <span class="at">-d</span><span class="va">)</span></span>
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">lean</span> <span class="at">--root</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$src</span><span class="st">&quot;</span> <span class="at">-o</span> <span class="st">&quot;</span><span class="va">$out</span><span class="st">/round-17-proof.olean&quot;</span> <span class="st">&quot;</span><span class="va">$src</span><span class="st">/round-17-proof.lean&quot;</span></span>

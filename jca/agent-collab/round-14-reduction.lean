@@ -2,7 +2,7 @@
 A reduction from interpolation for one unknown term operation to ordinary
 finite-tree JCA. Both tuple patterns and arbitrary equational answers with
 fresh variables are covered. The proof uses no unification or hardness axioms.
-Run: lean projects/jca/agent-collab/round-14-reduction.lean  (Lean 4.19.0)
+Run: lean jca/agent-collab/round-14-reduction.lean  (Lean 4.19.0)
 -/
 import Std
 

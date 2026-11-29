@@ -13,7 +13,7 @@ $$
 m+d+19\le m+20 \quad\Longleftrightarrow\quad d\le1.
 $$
 
-This bound mentions only a function argument. Assigning it to the unary input predicate lets every recursive call reuse it. The solver independently obtains $1\le d$ from the requirement that the input condition hold at the child. Together the two inequalities fix $d=1$. Assigning the unsimplified demand to the binary predicate instead makes the suppliers prove a bound they already satisfy at their own arguments. [Earlier pass-by-pass trace](thesis-review-8.html#solver) · [Table 4.4](../lukstafi-phd-thesis.pdf#page=71)
+This bound mentions only a function argument. Assigning it to the unary input predicate lets every recursive call reuse it. The solver independently obtains $1\le d$ from the requirement that the input condition hold at the child. Together the two inequalities fix $d=1$. Assigning the unsimplified demand to the binary predicate instead makes the suppliers prove a bound they already satisfy at their own arguments. [Earlier pass-by-pass trace](thesis-review-8.html#solver) · [Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 The implementation first checks whether the current numeric branch proves an ordering of the two caller alternatives. It subtracts an available premise inequality from the weaker alternative and tries the difference when its variables are disjoint from those in the demand. The existing scope and branch checks still apply. In the example this proposes $d\le1$. Subtracting a transient bound such as $r\le p+5$ would tighten the starting floor to $p\le m+15$ and lose the valid boundary call. That candidate still mentions the caller's endpoints.
 

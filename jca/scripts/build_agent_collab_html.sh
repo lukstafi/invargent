@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-collab_dir="$root_dir/projects/jca/agent-collab"
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# The pages borrow the template, navigation bar and link-preview script of
+# the website they are served beside (lukstafi/lukstafi.github.io). Point
+# SITE_DIR at a checkout of it; the default is a sibling of this repository.
+site_dir="${SITE_DIR:-$repo_dir/../lukstafi.github.io}"
+if [[ ! -f "$site_dir/assets/tufte.html5" ]]; then
+  echo "error: no website checkout at $site_dir; set SITE_DIR" >&2
+  exit 1
+fi
+collab_dir="$repo_dir/jca/agent-collab"
 
 if ! command -v pandoc >/dev/null 2>&1; then
   echo "error: pandoc not found on PATH" >&2
@@ -24,18 +33,18 @@ build_html() {
 
   # Link-preview meta tags (Open Graph, Twitter card) from the index entry.
   local og_meta
-  og_meta="$(python3 "$root_dir/scripts/og_meta.py" "${output_html#"$root_dir/"}" "$title")"
+  og_meta="$(python3 "$site_dir/scripts/og_meta.py" "invargent/${output_html#"$repo_dir/"}" "$title")"
 
   pandoc \
     --from=markdown+tex_math_dollars+tex_math_single_backslash \
     --to=html5 \
     --standalone \
     --section-divs \
-    --template="$root_dir/assets/tufte.html5" \
+    --template="$site_dir/assets/tufte.html5" \
     --css="/assets/tufte.css" \
     --css="/assets/pandoc-tufte.css" \
     --css="/assets/site.css" \
-    --include-before-body="$root_dir/assets/nav.html" \
+    --include-before-body="$site_dir/assets/nav.html" \
     --toc \
     --toc-depth=3 \
     --mathjax="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" \

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <meta name="dcterms.date" content="2026-11-21">
   <meta property="og:title" content="What a branch witnesses: revisiting the InvarGenT thesis">
-  <meta property="og:url" content="https://lukstafi.github.io/projects/jca/agent-collab/thesis-review-1.html">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-1.html">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="lukstafi&#x27;s blog">
   <meta name="twitter:card" content="summary">
@@ -138,8 +138,8 @@ implications. Substituting into a solved equation can move a dependency
 across a quantifier. Projecting a type equation can erase the only
 connection between two indices. Each operation has a small
 counterexample and a useful replacement rule. <a
-href="../lukstafi-phd-thesis.pdf">Thesis, Chapters 3–5 and Appendix
-A</a> · <a href="thesis-review-1.lean">Lean proofs</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf">Thesis, Chapters 3–5 and
+Appendix A</a> · <a href="thesis-review-1.lean">Lean proofs</a></p>
 <section id="which-branches-need-a-witness" class="level2">
 <h2>Which branches need a witness?</h2>
 <p>Definition 3.5 fixes an interpretation of the unknown predicates.
@@ -156,8 +156,10 @@ class="math inline">\(\bot\)</span>. Definition 4.1, for joint
 constraint abduction, requires <span
 class="math inline">\(\operatorname{sat}(D_i\land A)\)</span> on
 <strong>every</strong> branch. <a
-href="../lukstafi-phd-thesis.pdf#page=50">Definition 3.5, p. 50</a> · <a
-href="../lukstafi-phd-thesis.pdf#page=59">Definition 4.1, p. 59</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=50">Definition 3.5,
+p. 50</a> · <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=59">Definition 4.1,
+p. 59</a></p>
 <p><strong>Counterexample to Theorem 4.5 as stated.</strong> Take two
 distinct nullary type constructors <span
 class="math inline">\(K_0,K_1\)</span>, an empty prefix, and the
@@ -173,9 +175,9 @@ conjunction of correctness and completeness in Definition 4.4,
 independently of which complete component solvers are supplied. For
 strict JCA the local fix is to return the empty sequence on an
 impossible premise, including a premise shown impossible by a side sort.
-<a href="../lukstafi-phd-thesis.pdf#page=60">Definitions 4.1 and 4.4</a>
-· <a href="../lukstafi-phd-thesis.pdf#page=61">Theorem 4.5 and Table
-4.1</a></p>
+<a href="../../doc/lukstafi-phd-thesis.pdf#page=60">Definitions 4.1 and
+4.4</a> · <a href="../../doc/lukstafi-phd-thesis.pdf#page=61">Theorem
+4.5 and Table 4.1</a></p>
 <p>The negative branch exposes a second difference. Consider <span
 class="math inline">\(\exists x.\,(x=0\Rightarrow\bot)\)</span> in
 arithmetic. The residual <span class="math inline">\(A=(x=1)\)</span> is
@@ -236,8 +238,8 @@ class="math inline">\(A=(x=-1)\)</span> preserves the source witness.
 Requiring witnesses for both generated clauses rejects it. This is an
 additional obligation on the normalizer beside the logical equivalence
 proved in Proposition 3.4. <a
-href="../lukstafi-phd-thesis.pdf#page=50">Proposition 3.4</a> · <a
-href="thesis-review-1.lean">Formal witness lemma</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=50">Proposition 3.4</a> ·
+<a href="thesis-review-1.lean">Formal witness lemma</a></p>
 <p>The implementation exposes the difference to users. With
 <code>Pos</code> carrying <span class="math inline">\(0\le n\)</span>,
 the case <code>Pos i when i &lt;= -1</code> has no witness. On the
@@ -275,9 +277,9 @@ class="math inline">\(f(h)\)</span> differ by injectivity. Even a
 replacement consisting of one variable, without a cycle, invalidates the
 claim. The proof of Theorem 4.5 appeals to this property to combine
 choices of witnesses. <a
-href="../lukstafi-phd-thesis.pdf#page=106">Proposition A.11</a> · <a
-href="../lukstafi-phd-thesis.pdf#page=107">Proof of Theorem 4.5, steps
-(23)–(24)</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=106">Proposition A.11</a> ·
+<a href="../../doc/lukstafi-phd-thesis.pdf#page=107">Proof of Theorem
+4.5, steps (23)–(24)</a></p>
 <p>For pure free terms there is an exact test. Apply the replacement,
 recompute an idempotent most general unifier with the occurs check, and
 read off the pattern <span class="math inline">\(P_z\)</span> for
@@ -346,7 +348,7 @@ class="math inline">\(\Psi\)</span> fails at <span
 class="math inline">\(u=\mathrm{Num}(1),\,m=1,\,n=0\)</span>. The
 quantification over arbitrary <span class="math inline">\(\Psi\)</span>
 is where information disappears. <a
-href="../lukstafi-phd-thesis.pdf#page=106">Lemma A.12</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=106">Lemma A.12</a></p>
 <p><strong>Joint projection lemma.</strong> Let <span
 class="math inline">\(E\)</span> be a conjunction of type equations over
 freely generated finite types carrying side-sort values. Let <span
@@ -436,8 +438,8 @@ Adding <code>let left_payload = payload (Left B)</code> to the program
 produced a type mismatch between <span class="math inline">\(A\)</span>
 and <span class="math inline">\(B\)</span>. On that input the function
 reduces to the value <code>B</code>. <a
-href="../lukstafi-phd-thesis.pdf#page=47">Type inference for patterns,
-Table 3.6</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=47">Type inference for
+patterns, Table 3.6</a></p>
 <p><strong>Theorem.</strong> No scheme whose ground type triples are
 described by an existential conjunction of free type equations is both
 sound for <code>payload</code> and at least as general as the first two
@@ -477,8 +479,9 @@ answer on a proposed domain, and existence of a principal type. Theorems
 4.14 gives the implication from a solution to semantic validity. The
 example supplies an obstruction to principality even for a nonrecursive
 function with one match. <a
-href="../lukstafi-phd-thesis.pdf#page=46">Theorems 3.1–3.2</a> · <a
-href="../lukstafi-phd-thesis.pdf#page=70">Proposition 4.14</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=46">Theorems 3.1–3.2</a> ·
+<a href="../../doc/lukstafi-phd-thesis.pdf#page=70">Proposition
+4.14</a></p>
 </section>
 <section id="how-many-inferred-types-would-a-beam-need" class="level2">
 <h2>How many inferred types would a beam need?</h2>
@@ -495,7 +498,8 @@ sole field. Each constructor gives a sound scheme on its axis with
 result <span class="math inline">\(t\)</span>. At the all-<span
 class="math inline">\(A\)</span> input all constructors agree on result
 <span class="math inline">\(A\)</span>. <a
-href="../lukstafi-phd-thesis.pdf#page=83">Beam search in §6.2</a></p>
+href="../../doc/lukstafi-phd-thesis.pdf#page=83">Beam search in
+§6.2</a></p>
 <p><strong>Theorem.</strong> Exactly <span
 class="math inline">\(m\)</span> sound conjunctive equational schemes
 are needed to cover every ground typing on this function’s
@@ -582,7 +586,7 @@ class="math inline">\(\mathrm{List}(a,k)\to\mathrm{List}(a,n)\to\mathrm{List}(a,
 <p>The first type excludes <code>append LNil LNil</code>. Both values
 exist and the computation returns <code>LNil</code>. Merely replacing a
 rejected program by an accepted one would miss this difference. <a
-href="../lukstafi-phd-thesis.pdf#page=77">Section 5.2.2 and both
+href="../../doc/lukstafi-phd-thesis.pdf#page=77">Section 5.2.2 and both
 programs</a></p>
 <p><strong>Constructor invariant rule.</strong> For each inductive
 datatype <span class="math inline">\(D\)</span>, propose a predicate
@@ -626,9 +630,9 @@ expressions</em> would invalidate that model. A full extension of MMG
 would need rules for value bindings, a revised constraint-generation
 correspondence, and a soundness argument covering the external-value
 boundary. The constructor induction establishes the premise for that
-extension. <a href="../lukstafi-phd-thesis.pdf#page=47">Table 3.6</a> ·
-<a href="../lukstafi-phd-thesis.pdf#page=56">Type soundness and the
-translation to HMG(X)</a> · <a
+extension. <a href="../../doc/lukstafi-phd-thesis.pdf#page=47">Table
+3.6</a> · <a href="../../doc/lukstafi-phd-thesis.pdf#page=56">Type
+soundness and the translation to HMG(X)</a> · <a
 href="https://gallium.inria.fr/~fpottier/publis/simonet-pottier-hmg-toplas.pdf">Simonet
 and Pottier’s HMG(X)</a></p>
 </section>
@@ -643,8 +647,9 @@ projected branches</strong>, over the reals, or its rational points over
 the rationals. This gives §4.3.2 a reference algorithm even for implicit
 equalities, lower-dimensional faces and unbounded branches. The
 construction is the classical extended formulation for disjunctive
-programming. <a href="../lukstafi-phd-thesis.pdf#page=66">Definition 4.8
-and §4.3.2</a> · <a
+programming. <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=66">Definition 4.8 and
+§4.3.2</a> · <a
 href="https://epubs.siam.org/doi/10.1137/0606047">Balas</a> · <a
 href="https://bipop.inrialpes.fr/publis/CoLe2005MATHPROG.pdf">Cornuéjols
 and Lemaréchal, Lemma 6.4</a></p>
@@ -729,7 +734,8 @@ recursion, but transferring the JCA reduction would require realizing
 its data, prefix order and witness conditions in generated constraints.
 <a
 href="https://suif.stanford.edu/~brm/reading/p253-henglein.pdf">Henglein</a>
-· <a href="../lukstafi-phd-thesis.pdf#page=84">Thesis §6.3</a></td>
+· <a href="../../doc/lukstafi-phd-thesis.pdf#page=84">Thesis
+§6.3</a></td>
 </tr>
 <tr>
 <td>Does multi-sort synthesis enumerate all admissible answers?</td>

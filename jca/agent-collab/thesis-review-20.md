@@ -44,7 +44,7 @@ Opening the first pair puts its binary postcondition $X_1(u',s)$ into the premis
 
 Evidence from a particular proposal can suggest a later call that another solution could avoid. The accepted answer still owes the complete validation. A stronger justification is available if every solution covers the original suppliers and one can exhibit a supplier return satisfying the continuation. That return witnesses the guarded call in every solution. The formalization proves this implication separately. [Supplier-return lemma](thesis-review-20.lean)
 
-There is a finite bound on the **additional retries induced by earlier openings**. Count the originally deferred call clauses. Every further proposal consumes at least one of them and puts none back. With $k$ deferred clauses there can be at most $k$ such proposals, independently of any size bound on answers. A proposal still runs the predicate iteration, including the induction jump. Its convergence requires a separate argument. [Lean bound](thesis-review-20.lean) · [Table 4.4](../lukstafi-phd-thesis.pdf#page=71)
+There is a finite bound on the **additional retries induced by earlier openings**. Count the originally deferred call clauses. Every further proposal consumes at least one of them and puts none back. With $k$ deferred clauses there can be at most $k$ such proposals, independently of any size bound on answers. A proposal still runs the predicate iteration, including the induction jump. Its convergence requires a separate argument. [Lean bound](thesis-review-20.lean) · [Table 4.4](../../doc/lukstafi-phd-thesis.pdf#page=71)
 
 ## A function that eventually returns a package {#alias}
 

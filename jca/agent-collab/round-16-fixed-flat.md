@@ -84,5 +84,5 @@ LEAN_PATH="$out${LEAN_PATH:+:$LEAN_PATH}" lake env lean "$src/round-16-proof.lea
 The Python check builds the complete flat input and canonical answer using the fixed example $1\cdot d=d$ and its coordinate for one. Its arithmetic part takes 2,402 branches. At length nine the chain adds ten. It checks lengths zero through nine, a pairing duplicating its first argument, and incorrect endpoints above and below the intended length when defined. The example exercises the construction on a known arithmetic relation. Hardness comes from choosing the single system for $H$ in §3.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-16-experiments.py
+python3 jca/agent-collab/round-16-experiments.py
 ~~~

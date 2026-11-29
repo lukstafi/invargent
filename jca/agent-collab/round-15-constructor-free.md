@@ -118,7 +118,7 @@ The constructor-free fragment therefore has no computable bound on minimum succe
 [The executable reduction](round-15-experiments.py) builds the final single-comparison branches, checks their syntax, constructs complete answer patterns including the witness selectors, and verifies each branch by finite-tree unification. The two positive examples give 1,948 and 2,227 single-comparison branches. A nonlinear pairing duplicates its tail in the second example. The program tests 720 candidate guards after the three setup branches, verifies absence in all 156 accepted cases, and rejects a proposed history with a false endpoint.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-15-experiments.py
+python3 jca/agent-collab/round-15-experiments.py
 # In a Lean 4.19.0 project with mathlib v4.19.0, pass the path to the proof.
 lake env lean /path/to/round-15-proof.lean
 ~~~

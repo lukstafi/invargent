@@ -77,7 +77,7 @@ The [executable reduction](round-25-binary.py) constructs both rows and an expli
 [Lean](round-25-marker.lean) checks the marker's state and failure to parse as a macro, the fixed tag edit, preservation of the parsed arguments, distinctness of slot values, the half-step identity, and lifting all-mode agreement through any binary body for a decoder defined by macro cases. [Round 24](round-24-colors.lean) checks the color argument, and [Round 23](round-23-model.lean) checks scope and the counting inference. The end-to-end reduction is a written proof with these kernel-checked components.
 
 ~~~sh
-python3 projects/jca/agent-collab/round-25-binary.py
+python3 jca/agent-collab/round-25-binary.py
 # Lean 4.19.0, with src pointing to this directory.
 out=$(mktemp -d)
 lean --root="$src" -o "$out/round-17-proof.olean" "$src/round-17-proof.lean"

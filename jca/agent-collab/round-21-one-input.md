@@ -68,6 +68,6 @@ The [reference solver](round-21-one-input.py) returns term strategies and indepe
 The remaining one-branch problem requires several independent input parameters and some parameter outside the data and output patterns. A nonidentity can then constrain the inputs to a proper family of positive dimension. The isolated-point argument no longer exhausts the possibilities. For instance, $\forall h,k\,\exists y$ with $y=a\Rightarrow h=a$ admits $y=h$, whose active inputs are all $(a,k)$. The constant answer $y=a$ fails relevance and any different ground constant value for $y$ fails consistency. Round 22 handles active sets of this kind at arbitrary input rank when the premise pins its tested outputs to ground trees. [Ground output tests](round-22-ground-tests.html) · [General one-branch classification](round-30-monadic.html)
 
 ~~~sh
-python3 projects/jca/agent-collab/round-21-one-input.py
-lean projects/jca/agent-collab/round-21-fiber.lean
+python3 jca/agent-collab/round-21-one-input.py
+lean jca/agent-collab/round-21-fiber.lean
 ~~~
