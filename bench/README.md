@@ -97,3 +97,14 @@ Twelve programs have an existential head, and no solver in the table takes them.
 
 `evaluate.py` is ready for such a solver. An entry of `SOLVERS` with `"existential": True` runs on clauses with an existential head, `"model": False` skips the check of a model, and the verdict reader takes PCSat's `sat,N`.
 
+## Halving as floor division
+
+The examples declare halving as exact, `div2 : ∀n. Num (2 n) → Num n`, and the LiquidHaskell ports state floor division. `floor_division.py` measures what the difference costs InvarGenT.
+
+```bash
+python3 bench/floor_division.py
+```
+
+The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes `results/floor_division.md` and `results/floor_division.csv`. The generated variants go to a scratch directory, and `--emit DIR` keeps a copy.
+
+`floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. `floor/NOTES.md` explains the outcomes, and the script appends it to the result file.
