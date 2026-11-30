@@ -14,6 +14,8 @@ The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/buil
 
 Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
 
+InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
+
 Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.
 
 ```
