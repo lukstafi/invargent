@@ -255,15 +255,16 @@ let tests = "Checker" >::: [
       refutes erased_guard_written
         ["the branch ending in assert false is reachable"; "requirement of need"];
     (* Inference refuses the proposal that erases the widened arm. Its
-       later proposals then run numeric abduction past the test's time
-       limit, so these two cases wait for a bound on that search. *)
+       later call-key proposals then run numeric abduction past the
+       test's time limit. These two cases wait for #6, which removes that
+       erasure. *)
     "#6: the widened band of state_dependent_interval" >:: (fun () ->
-        skip_if true "after #7 refuses the erasure, abduction over later proposals runs too long";
+        todo "#6: after #7 refuses the erased arm, numeric abduction over later call-key proposals runs past the time limit; restore with #6";
         refused InvarGenTTest.Hidden_extremum
           (replace_once (fixture_source "state_dependent_interval")
              ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5") ());
     "#6: the widened band of four_state_interval" >:: (fun () ->
-        skip_if true "after #7 refuses the erasure, abduction over later proposals runs too long";
+        todo "#6: after #7 refuses the erased arm, numeric abduction over later call-key proposals runs past the time limit; restore with #6";
         refused InvarGenTTest.Hidden_extremum
           (replace_once (fixture_source "four_state_interval")
              ~sub:"r <= 12" ~by:"r <= 13") ());
