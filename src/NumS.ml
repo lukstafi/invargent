@@ -2191,6 +2191,19 @@ let joint_sample_rotations ~cmp_v samples premises goals =
         then WSet.add correction acc else acc) acc rows in
   List.fold_left fit WSet.empty goals
 
+(* The candidate atoms a retry of [abd] may still try, or [None] outside
+   a retry. Each premise equation multiplies the candidates by the number
+   of coefficients, so the constants a retry adds to a premise can make one
+   search try millions of them. *)
+let retry_fuel = ref None
+exception Retry_exhausted
+
+let spend_retry_fuel () =
+  match !retry_fuel with
+  | None -> ()
+  | Some fuel when fuel <= 0 -> raise Retry_exhausted
+  | Some fuel -> retry_fuel := Some (fuel - 1)
+
 (* We currently do not measure satisfiability of negative constraints. *)
 (* TODO: guess equalities between parameters. *)
 let abd_simple ~samples ~qcmp_v ~cmp_w
@@ -2455,6 +2468,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
         loop validation eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
           c0eqn c0ineqn c0optis c0suboptis in
       let try_trans_a a' =
+        spend_retry_fuel ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -2492,6 +2506,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           *]*)
           () in
       let try_trans_ineq (acc', w') =
+        spend_retry_fuel ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -4667,8 +4682,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let run fixed_for = abd_branches fixed_for q ~bvs ~xbvs ?orig_ren ?b_of_v
       ~upward_of ~nonparam_vars ~discard ~iter_no ?caller_checks brs in
   try run (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
+    (* A retry may try as many candidate atoms as one search may take
+       steps. The retries that succeed in the examples try under a hundred
+       candidates; the ones that fail could try a million. When the budget
+       runs out, the retry has failed and the original failure stands. *)
+    let retry fixed_for =
+      let outer = !retry_fuel in
+      if outer = None then
+        retry_fuel := Some !abd_timeout_count;
+      Fun.protect ~finally:(fun () -> retry_fuel := outer)
+        (fun () -> run fixed_for) in
     let attempt f = try Some (f ()) with
-      | Terms.Contradiction _ | Terms.Suspect _ -> None
+      | Terms.Contradiction _ | Terms.Suspect _ | Retry_exhausted -> None
       | Failure msg when msg = "int_of_big_int" -> None in
     let active = List.filter (fun (ordinary,_,_,_) ->
         ordinary || iter_no > 1 || !early_num_abduction) brs in
@@ -4681,7 +4706,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let global = match attempt (fun () -> constants used given) with
       | None -> raise first | Some fixed -> fixed in
     let result = if VarMap.is_empty global then None else
-        attempt (fun () -> run (fun _ -> global)) in
+        attempt (fun () -> retry (fun _ -> global)) in
     match result with Some answer -> answer | None ->
       let providers = map_some (function
           | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
@@ -4699,7 +4724,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             | _ -> None) guards in
       if local=[] then raise first;
       let fixed_for d = try List.assoc d local with Not_found -> global in
-      match attempt (fun () -> run fixed_for) with
+      match attempt (fun () -> retry fixed_for) with
       | Some answer -> answer | None -> raise first
 
 
@@ -6526,11 +6551,19 @@ let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
 
+(* The fuel of [separating_guard] bounds the number of satisfiability
+   checks, not the cost of one. Eliminating variables from the cones costs
+   more with each dimension of the coefficient space: with four guard
+   variables a single check can run for seconds. The guards found in the
+   examples have two variables. *)
+let separating_guard_max_variables = 3
+
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
    description. Project them away before comparing the forbidden and live
    cells, so a live cell may keep any one of its points. *)
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  if VarSet.cardinal variables > separating_guard_max_variables then None else
   let fresh = Terms.fresh_num_var in
   let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
       variables VarMap.empty in
