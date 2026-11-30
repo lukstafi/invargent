@@ -184,6 +184,13 @@ let rec pat_binds st p t =
 
 let mono (x, t) = x, ([], [], t)
 
+(* Some instance of a definition's scheme satisfies its constraint. Without
+   this a contradictory scheme would make the body's obligation vacuous. *)
+let inhabited st name sch loc =
+  let us, phi, _ = instantiate sch in
+  ex us (leaves st.ctx ("satisfiability of the type of " ^ name)
+           (replace_loc loc phi))
+
 let rec gen st env e t : f =
   match e with
   | Var (x, loc) ->
@@ -257,13 +264,9 @@ let rec gen st env e t : f =
     let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
     let sch = ws, phi_def, ty_def in
     let env = (x, sch) :: env in
-    let inhabited =
-      let us, sb = renaming ws in
-      ex us (leaves st.ctx ("satisfiability of the type of " ^ x)
-               (replace_loc loc (hvsubst_formula sb phi_def))) in
     ex witnesses
       (Conj [all ws (imp phi_def (gen {st with ren = ren_def} env e1 ty_def));
-             inhabited;
+             inhabited st x sch loc;
              gen {st with ren} env e2 t])
   | Letin (_, p, e1, e2, loc) ->
     let p' = match List.assq_opt p st.elim with
@@ -307,14 +310,10 @@ let definition st env x ((vs, phi, ty) as sch) e tests loc =
   let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
   let def_st = {st with ren = own} in
   let body = all ws (imp phi' (gen def_st env e ty')) in
-  let inhabited =
-    let us, phi, _ = instantiate sch in
-    ex us (leaves st.ctx ("satisfiability of the type of " ^ x)
-             (replace_loc loc phi)) in
   let tests = List.map (fun test ->
       gen {st with ctx = {item = "a test of " ^ x; arm = None}} env test bool_typ)
       tests in
-  Conj (body :: inhabited :: tests)
+  Conj (body :: inhabited st x sch loc :: tests)
 
 (* The schemes a toplevel pattern publishes for its variables: each must be
    an instance of the definition's scheme [sch] through the pattern. *)
@@ -374,7 +373,8 @@ let gen_item constructors env item =
     let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
                                        gen {st with ren = own} env e ty'])) in
-    schs @ env, [name, Conj (body :: bound_schemes st p sch schs loc)]
+    schs @ env, [name, Conj (body :: inhabited st name sch loc
+                             :: bound_schemes st p sch schs loc)]
 
 (** {2 One-point elimination} *)
 
@@ -673,10 +673,10 @@ let describe ?(decided=true) (leaf : leaf) =
     | None -> leaf.ctx.item
     | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
   match leaf.atom with
-  | CFalse _ when decided ->
+  | CFalse _ when decided && leaf.what = "assert false" ->
     "the branch ending in assert false is reachable: its premises do not \
      contradict each other under the inferred types, in " ^ where
-  | CFalse _ ->
+  | CFalse _ when leaf.what = "assert false" ->
     "the branch ending in assert false may be reachable: the solver could \
      not show that its premises contradict each other, in " ^ where
   | atom ->

@@ -234,6 +234,16 @@ let tests = "Checker" >::: [
         match verdict ([a], [], TVar a) with
         | None -> assert_failure "the checker accepted String as ∀a. a"
         | Some msg -> assert_bool msg (contains msg "the type of s"));
+    "a pattern binding with a contradictory scheme is rejected" >:: (fun () ->
+        (* Under a false constraint the body's obligation is vacuous, so the
+           scheme itself must be satisfiable. *)
+        let binding = ILetVal (None, One dummy_loc, String ("ok", dummy_loc),
+                               ([], [CFalse dummy_loc], TCons (numtype, [num (NumDefs.Cst (0, 1))])),
+                               [], [], dummy_loc) in
+        match Checker.check_program [binding] with
+        | () -> assert_failure "the checker accepted a contradictory scheme"
+        | exception Checker.Rejected {msg; _} ->
+          assert_bool msg (contains msg "satisfiability of the type"));
     "a missing solver is an error naming -no_check" >:: (fun () ->
         let old = !Checker.solver_command in
         Checker.solver_command := "invargent-no-such-solver -in";
