@@ -311,8 +311,13 @@ def compare(base, other):
     return other["verdict"]
 
 
+def load_average():
+    return "%.1f" % os.getloadavg()[0] if hasattr(os, "getloadavg") else "?"
+
+
 def ablation(rows, args, tc):
     names = strategies()
+    load_start = load_average()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
 
     def run_all(jobs):
@@ -354,6 +359,8 @@ def ablation(rows, args, tc):
             if again != outcome:
                 outcome = "unstable (%s, then %s)" % (outcome, again)
         cells[(name, s)] = (outcome, r)
+    tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
+               % (load_start, load_average(), os.cpu_count() or 0)]
     write_ablation(rows, names, base, cells, args, tc)
 
 
@@ -378,11 +385,72 @@ def write_ablation(rows, names, base, cells, args, tc):
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
         "infers, and the checker's verdicts depend on the machine's load.",
+        "the time limit is wall-clock, so on a loaded machine a run can time out "
+        "that would finish on a quiet one. Only verdicts and types are claimed; "
+        "the times are not comparable across rows, nor with `results.md`.",
         "every strategy is switched off on every program (`--ablation-full`)."
         if args.ablation_full else
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
         "run timed out runs with every strategy."]
+    render_ablation(args.out, header)
+
+
+def recheck_timeouts(args):
+    """Run every timed-out cell of ablation.csv again, alone, and record both
+    outcomes. A cell that finishes the second time takes that verdict."""
+    path = os.path.join(args.out, "ablation.csv")
+    records = list(csv.DictReader(open(path)))
+    by_name = {}
+    for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
+        if not line.startswith("#") and line.strip():
+            fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
+            by_name[fields[0]] = fields
+    timed_out = lambda r: "timeout" in r["outcome"] or r["baseline"] == "timeout"
+    programs = []
+    for r in records:
+        if timed_out(r) and r["program"] not in programs:
+            programs.append(r["program"])
+    load_start = load_average()
+    count = 0
+    for name in programs:
+        row = by_name[name]
+        # The default run again, for the signature the rechecked cells are
+        # compared with.
+        base = infer_alone(row, args, [])
+        for r in records:
+            if r["program"] != name or not timed_out(r):
+                continue
+            count += 1
+            if r["strategy"] == "none":
+                again, outcome = base, base["verdict"]
+            else:
+                again = infer_alone(row, args, [r["strategy"]])
+                outcome = compare(base, again)
+            print("%-40s %-22s %s -> %s" % (name, r["strategy"], r["outcome"], outcome),
+                  file=sys.stderr)
+            r["first_outcome"] = r["outcome"]
+            r["outcome"] = outcome
+            r["time"] = "%.2f" % again["time"]
+            if r["strategy"] == "none":
+                r["baseline"] = outcome
+                r["detail"] = "reached: " + ("unknown" if base["reached"] is None
+                                             else ",".join(base["reached"]))
+        for r in records:
+            if r["program"] == name:
+                r["baseline"] = base["verdict"]
+    fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
+              "baseline_time", "detail", "first_outcome"]
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for r in records:
+            w.writerow(r)
+    header = ablation_header(args.out) + [
+        "recheck (`--recheck`): %d cells that timed out were run again, one at a "
+        "time, on %s; load average %s at the start, %s at the end"
+        % (count, datetime.datetime.now().isoformat(timespec="seconds"),
+           load_start, load_average())]
     render_ablation(args.out, header)
 
 
@@ -415,8 +483,11 @@ def render_ablation(out_dir, header):
                 "reached": None if reached == "unknown"
                 else [s for s in reached.split(",") if s]}
         else:
-            cells[(r["program"], r["strategy"])] = r["outcome"]
-    changed_cell = lambda p, s: cells.get((p, s), "same") != "same"
+            first = r.get("first_outcome") or ""
+            cells[(r["program"], r["strategy"])] = r["outcome"] + (
+                "" if not first else ", rechecked" if first == r["outcome"]
+                else ", rechecked: first %s" % first)
+    changed_cell = lambda p, s: not cells.get((p, s), "same").startswith("same")
     # The programs whose default run consulted each strategy; a default run
     # cut off by the time limit counts for every strategy.
     reached = {s: [p for p in progs if base[p]["reached"] is None
@@ -653,10 +724,16 @@ def main():
     ap.add_argument("--ablation-full", action="store_true",
                     help="with --ablation, switch every strategy off on every program, "
                     "not only the ones its default run reached")
+    ap.add_argument("--recheck", action="store_true",
+                    help="run each timed-out cell of the ablation.csv in --out again, "
+                    "alone, and rewrite the table")
     ap.add_argument("--ablation-render", action="store_true",
                     help="rewrite ablation.md from the ablation.csv in --out, "
                     "keeping the header of the run that wrote it")
     args = ap.parse_args()
+    if args.recheck:
+        recheck_timeouts(args)
+        return
     if args.ablation_render:
         render_ablation(args.out, ablation_header(args.out))
         return
