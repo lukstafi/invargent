@@ -8,7 +8,7 @@ homepage: "https://github.com/lukstafi/invargent"
 bug-reports: "https://github.com/lukstafi/invargent/issues"
 depends: [
   "dune" {>= "3.0"}
-  "ocaml" {>= "5.0"}
+  "ocaml" {>= "5.3"}
   "num"
   "ounit2" {with-test}
   "odoc" {with-doc}
