@@ -481,9 +481,10 @@ let tests = "InvarGenT" >::: [
         assert_rejects "a test as the first phrase" (Source "Syntax error") "test (1)";
         assert_rejects "a parenthesized negative denominator" (Source "Syntax error")
           "external let sample : Num (1/(-2)) = \"0\"";
-        let missing = Filename.concat (Filename.get_temp_dir_name ()) "invargent_missing.gadt" in
-        assert_rejected "a missing input file" (Source "No such file") (fun () ->
-            ignore (InvarGenT.process_file missing)));
+        let dir = Filename.temp_dir "invargent_missing" "" in
+        Fun.protect ~finally:(fun () -> Sys.rmdir dir) (fun () ->
+            assert_rejected "a missing input file" (Source "No such file") (fun () ->
+                ignore (InvarGenT.process_file (Filename.concat dir "missing.gadt")))));
       "a failing caller's error names the caller's line" >:: (fun () ->
         let source = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n\n\
                       let bad = positive 0" in
