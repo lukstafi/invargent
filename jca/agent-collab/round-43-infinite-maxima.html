@@ -50,12 +50,15 @@ must work for every fresh tuple</a></li>
 problem in Example 4.3 has <strong>infinitely many incomparable
 maximally general answers</strong>. The displayed answer <span
 class="math inline">\(\exists\gamma.\ y=f(z,\gamma)\)</span> is one
-maximal answer. The single-branch problem in the same example already
-has infinitely many, even over one binary constructor and one constant.
-Maher and Huang established the general phenomenon for Herbrand
-abduction. Here the infinite family applies to the particular
-implications for which the thesis states a most general answer and a
-two-element list, respectively. <a
+maximal answer. The answer <span class="math inline">\(y=f(x,z)\)</span>
+is a second, under Definition 4.1 and under the stronger consistency
+reading of the last section. The infinite two-branch family needs the
+plain-existential consistency of Definition 4.1. The single-branch
+problem in the same example already has infinitely many, even over one
+binary constructor and one constant. Maher and Huang established the
+general phenomenon for Herbrand abduction. Here the infinite family
+applies to the particular implications for which the thesis states a
+most general answer and a two-element list, respectively. <a
 href="../../doc/lukstafi-phd-thesis.pdf#page=60">Thesis §4.2.1, Example
 4.3</a> · <a
 href="https://www.researchgate.net/publication/220896539_On_Computing_Constraint_Abduction_Answers">Maher
@@ -189,8 +192,13 @@ class="math inline">\(u=x\)</span> leaves <span
 class="math inline">\(z\)</span> free on the active branch and violates
 relevance. The only remaining possibility is <span
 class="math inline">\(u=z\)</span>, giving the second displayed maximum.
-Both candidates are uniformly activatable and neither matches the
-other.</p>
+Both candidates are uniformly activatable and neither matches the other.
+The second is maximal under Definition 4.1 as well. Its elementary
+relaxations erase the root of <span class="math inline">\(y\)</span> or
+split the two occurrences of <span class="math inline">\(x\)</span> or
+of <span class="math inline">\(z\)</span>, and each admits a row with
+<span class="math inline">\(y=f(a,x)\)</span> and <span
+class="math inline">\(z=b\)</span>.</p>
 <p>For <strong>one</strong> branch, even this strengthened convention
 still permits infinitely many maxima. Set <span
 class="math inline">\(F(t)=f(a,t)\)</span>. For each <span

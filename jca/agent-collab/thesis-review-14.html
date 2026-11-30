@@ -247,8 +247,12 @@ numeric supplier summary includes <span
 class="math inline">\(r\le\max(p,m+20-e)\)</span> and <span
 class="math inline">\(r\le\max(p,m+19-2e)\)</span>. Numeric abduction
 returns an error before the outer budget comparison. The trace returns
-that error without retrying. There is one inferred definition, and the
-only earlier reads of the outer limit compare it with 0 and 1. Every
+that error without retrying. The all-budget claim is read off the
+control flow of <code>Invariants.solve</code> at <code>752520c</code>.
+It reads the outer limit at two sites: the pass comparison in its inner
+<code>loop</code>, and the call <code>bparams !timeout_count</code>
+after an answer returns. There is one inferred definition, and before
+pass 2 the pass comparison only compares the limit with 0 and 1. Every
 budget at least 2 follows the same failing path, including the execution
 with the outer timeout removed. Budgets 0 and 1 stop earlier. The
 component algorithms and their search limits are fixed throughout. The

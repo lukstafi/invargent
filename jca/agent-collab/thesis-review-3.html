@@ -273,12 +273,16 @@ returning a solution. The implementation records it in
 subsequent passes gives perpetual failure of the stopping test if the
 timeout is removed. The implementation with its finite timeout returns
 an error. A size bound covering the two-inequality solution, or even all
-stored predicates in this run, cannot force successful convergence. This
-refutes a guarantee for every run with the specified common-atom jump.
-The table allows choices of component routines, and other runs can
-succeed on this very input. <a
+stored predicates in this run, cannot force successful convergence. The
+perpetual run uses the common-atom heuristic of Appendix B with the
+timeout removed. Appendix B.3.2 claims no convergence for numerical
+postconditions. The run rules out adding such a guarantee for every run
+with this jump. The table allows choices of component routines, and
+other runs can succeed on this very input. <a
 href="../../doc/lukstafi-phd-thesis.pdf#page=137">Stopping condition and
 rationale</a> · <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=125">Issues in inferring
+postconditions, Appendix B.3.2</a> · <a
 href="https://github.com/lukstafi/invargent/blob/772b9b45b31ac11ef2a0d8e88b391db21d55eaa5/src/Invariants.ml#L1694-L1732">Recording
 the demand</a> · <a
 href="https://github.com/lukstafi/invargent/blob/772b9b45b31ac11ef2a0d8e88b391db21d55eaa5/src/Invariants.ml#L1803-L1849">Stopping

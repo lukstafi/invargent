@@ -79,16 +79,18 @@ has no model,</p>
 <p><span class="math display">\[B(x,r)\land G(x,r)\land
   \bigwedge_i\bigl(\neg A_i(x,r)\lor\exists w_i.\
 P_i(x,r,w_i)\bigr).\]</span></p>
-<p>Every actual return that reaches the guard would be a model. Where
-the function admits a key, its typing supplies the required witnesses.
-The argument permits a different set of admitted keys at every
-observation. With exact arithmetic and exact admission predicates the
-test captures everything this finite family can rule out. The compiler
-can use sufficient admission conditions such as an explicit witness for
-a hidden coordinate. These give it fewer typings than the exact
-predicate might admit. <a href="thesis-review-37.lean">Witness choice
-and soundness</a> · <a href="thesis-review-36.html#switch">Fixed-domain
-conditional update</a></p>
+<p>Every actual return that reaches the guard would be a model, given
+that every admitted key’s package holds of the actual result at the same
+arguments. Where the function admits a key, that premise supplies the
+required witnesses. The argument permits a different set of admitted
+keys at every observation. With exact arithmetic and exact admission
+predicates the test captures everything this finite family can rule out.
+The compiler can use sufficient admission conditions such as an explicit
+witness for a hidden coordinate. These give it fewer typings than the
+exact predicate might admit. <a href="thesis-review-37.lean">Witness
+choice as an abstract lemma</a> · <a
+href="thesis-review-36.html#switch">Fixed-domain conditional
+update</a></p>
 <p>On a retry, the compiler proposes exclusion of a two-sided band or a
 single upper or lower guard. It uses the original recursive call as the
 initial opening. An enclosing interval for its keys is optional. For

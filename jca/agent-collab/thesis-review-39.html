@@ -39,8 +39,8 @@ consumer?</h1>
 </header>
 <nav id="TOC">
 <ul>
-<li><a href="#all" id="toc-all">The complete guard check for a fixed
-scheme</a></li>
+<li><a href="#all" id="toc-all">A guard check complete for rational
+package information at fixed inputs</a></li>
 <li><a href="#elimination" id="toc-elimination">A refuting tuple and a
 strict boundary</a></li>
 <li><a href="#half" id="toc-half">An integer result needs a rational
@@ -71,7 +71,8 @@ href="tied_result_keys.gadt">Tied indices</a> · <a
 href="scaled_result_key.gadt">Fractional index</a> · <a
 href="thesis-review-38.html#diagonal">Previous obstruction</a></p>
 <section id="all" class="level2">
-<h2>The complete guard check for a fixed scheme</h2>
+<h2>A guard check complete for rational package information at fixed
+inputs</h2>
 <p>Fix the numeric coordinates <span class="math inline">\(x\)</span> of
 the runtime argument types. Let <span
 class="math inline">\(A(x,z)\)</span> say that the written and inferred
@@ -91,15 +92,23 @@ B(x,r)\land G(x,r)\land
 \forall z.\bigl(A(x,z)\Rightarrow\exists w.\ P(x,z,r,w)\bigr).
 \]</span></p>
 <p><strong>Soundness.</strong> A real execution reaching the guard gives
-the original observation. At every admitted tuple the recursive typing
-supplies a witness for that same result. This would give a model.
+the original observation. Suppose that at every admitted tuple the
+package holds of that same result at the same arguments. Their witnesses
+would then give a model. The premise needs the body to be checked
+against the package at every admitted key. That check is not established
+for packages containing min/max atoms: InvarGenT at revision
+<code>836ea83</code> accepts the result type
+<code>∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l</code> on
+<code>0≤k ∧ k≤2</code> for a function returning 1, a result the package
+excludes at <span class="math inline">\(k=1\)</span>.
 <strong>Completeness for these facts.</strong> A model permits the
 observation under every admitted typing. Every probe chosen from the
 input, the result, or facts from earlier openings draws on one of those
 typings. Repeating such openings cannot eliminate the model. The next
 predicate update in Table 4.4 can still change the scheme itself. <a
-href="thesis-review-39.lean">All-probes lemma</a> · <a
-href="thesis-review-38.html#fibre">Arrow admission</a> · <a
+href="thesis-review-39.lean">All-probes lemma, an abstract
+equivalence</a> · <a href="thesis-review-38.html#fibre">Arrow
+admission</a> · <a
 href="../../doc/lukstafi-phd-thesis.pdf#page=71">Table 4.4</a></p>
 <p>This check is invariant under changes of numeric coordinates that
 cover all admitted typings and preserve their sets of possible results.
@@ -170,8 +179,8 @@ size of the recursive solution. The finite product of possible failed
 rows can still be large. On arithmetic problem 548 the first projected
 refutation covers the guard. An instrumented eager search visited 25,800
 cases before interruption. The new search projects one and returns the
-same answer as Z3. <a href="thesis-review-39.lean">Disjoint-cell
-lemma</a></p>
+same answer as Z3. <a href="thesis-review-39.lean">Disjoint-cell lemma,
+with persistence as a hypothesis</a></p>
 <p>There is also a constructive statement about possible probes. Every
 fixed finite rational-linear formula of this kind admits <strong>a
 finite family of rational-affine tuple expressions</strong> covering all
@@ -295,16 +304,16 @@ therefore need distinct proposals, which gives the contradiction. The
 argument also allows the proposed <span class="math inline">\(k\)</span>
 to depend on all the offsets. The unbounded family uses mathematical
 integers. At <span class="math inline">\(d=2\)</span>, width five
-suffices for all four grids. <a
-href="thesis-review-39.lean">Grid-counting and affine-root
-lemmas</a></p>
+suffices for all four grids. <a href="thesis-review-39.lean">Auxiliary
+lemmas: one-dimensional affine root and pigeonhole</a></p>
 <p>The bound concerns flattening the admissible tuples into a list of
 affine expressions. The linear-size graph with its original maxima is
 also a certificate. The refutation procedure above can use this graph
-directly. In dimensions one through four, Z3 checks coverage of the
-affine proposals on all rational offsets. InvarGenT’s arithmetic checker
-retains zero and excludes one directly from each graph. <a
-href="thesis-review-39.py">Coverage replay</a></p>
+directly. In dimensions one through four, Z3 checks that the <span
+class="math inline">\(2^d\)</span> proposals of the upper bound cover
+all rational offsets. No script tests the lower bound. InvarGenT’s
+arithmetic checker retains zero and excludes one directly from each
+graph. <a href="thesis-review-39.py">Coverage replay</a></p>
 <p>The isolated two-offset definition compiles with budget two. Its
 exported domain selects <span class="math inline">\(f=1\)</span> and
 retains every written offset and key there. The public package has both

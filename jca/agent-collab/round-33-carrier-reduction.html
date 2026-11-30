@@ -365,11 +365,15 @@ and exercises both escape rules. It checks a directed path of two
 rewrites inside a context, the empty path, a nonground observation
 requirement, and a solution with two port names exchanged. It checks the
 same witness under the common and single-deletion permissions and checks
-the spurious port alias with the weak test switched off and on. The <a
-href="round-33-probe.lean">Lean file</a> checks the single-generator
-argument, recovery of the payloads when a substituted port has a ground
-left tag, and the bare-port conclusion from opposite roots. The full
-reduction and its permutation argument are proved above.</p>
+the spurious port alias with the weak test switched off and on. Each
+check verifies a supplied answer on a fixed instance. The script does
+not search for answers to a negative instance. The <a
+href="round-33-probe.lean">Lean file</a> proves three local lemmas: the
+single-generator step, recovery of the payload addresses under the
+hypothesis that every substituted port has a ground left tag, and the
+bare-port conclusion from opposite roots. The remaining converse steps,
+including fresh-name elimination, the carrier identity and the
+permutation argument, are proved in the text above.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

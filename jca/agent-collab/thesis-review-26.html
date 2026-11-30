@@ -224,14 +224,20 @@ class="math inline">\(b-w\)</span> at the external sites to put their
 actual results at the upper endpoints. Use <span
 class="math inline">\(b\)</span> at the recursive site to put its actual
 result at the lower endpoint. The guard cannot fire.</p>
-<p>If every call at <code>B</code> must use the same parameter, the
-exact condition is <strong><span
+<p>If every call at <code>B</code> must use the same integer parameter,
+the exact condition is <strong><span
 class="math inline">\(w&lt;b-a\)</span></strong>. The shared interval
 must contain <span class="math inline">\(b\)</span>, end at or below
 <span class="math inline">\(b\)</span>, and start strictly above <span
 class="math inline">\(a\)</span>. Its only possible lower endpoint is
-therefore <span class="math inline">\(b-w\)</span>. For a uniform,
-writable arrow with independent choices, set <span
+therefore <span class="math inline">\(b-w\)</span>. With integer results
+a fractional parameter escapes the bound: at <span
+class="math inline">\(a=1\)</span>, <span
+class="math inline">\(b=2\)</span>, <span
+class="math inline">\(w=1\)</span> the key <span
+class="math inline">\(\tfrac32\)</span> gives <span
+class="math inline">\([\tfrac32,\tfrac52]\)</span>, whose only integer
+is 2. For a uniform, writable arrow with independent choices, set <span
 class="math inline">\(f(i)=a+(b-a)i\)</span> and admit every <span
 class="math inline">\(k\)</span> with <span class="math inline">\(k\le
 f(i)\le k+w\)</span>. Lean checks the body at every instance of that

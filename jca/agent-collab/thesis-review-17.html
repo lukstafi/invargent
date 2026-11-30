@@ -214,16 +214,23 @@ class="math inline">\((M,a,M,M)\)</span></td>
 </tbody>
 </table>
 <p>Each pass-0 candidate reaches pass 1, which rejects it with a type
-mismatch. The pass-1 errors and the final pass-0 errors occur before the
-outer timeout comparison. The only successful abduction passes that
-inspect the limit have pass number zero. The second search never returns
-a proposal, so the comparison that reserves a pass for confirmation is
-unreachable. Thus budget zero stops on the first pass and <strong>every
-positive outer budget follows the same finite failing path</strong>,
-with the component search settings fixed. The executable driver checks
-limits through 10,000. To reproduce the intermediate choices in
-<code>src/Invariants.ml</code>, print <code>iter_no</code> and
-<code>sol2</code> with <code>pr_chi_subst</code> immediately above
+mismatch. The all-budget claim is read off the control flow of
+<code>Invariants.solve</code> at <code>0da0cd6</code>, which reads the
+outer budget at three sites: the pass comparison in its inner
+<code>loop</code>, the comparison that reserves a pass before a finished
+proposal is replayed on the complete branches, and the call
+<code>bparams !timeout_count</code> after an answer returns. The pass-1
+errors and the final pass-0 errors occur before the outer timeout
+comparison. The only successful abduction passes that inspect the limit
+have pass number zero. The second search never returns a proposal, so
+the comparison that reserves a pass for confirmation is unreachable.
+Thus budget zero stops on the first pass and <strong>every positive
+outer budget follows the same finite failing path</strong>, with the
+component search settings fixed. With a <code>0da0cd6</code> executable
+the driver checks limits 0, 1, 2, 8, 11, 80 and 10,000. To reproduce the
+intermediate choices in <code>src/Invariants.ml</code>, print
+<code>iter_no</code> and <code>sol2</code> with
+<code>pr_chi_subst</code> immediately above
 <code>if not !initstep &amp;&amp; finished</code>. Print the pass and
 <code>msg</code> at the <code>Aux.Left (sort, e)</code> return above
 <code>match answer</code>. This counterexample concerns successful

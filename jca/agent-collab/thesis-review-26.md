@@ -25,7 +25,7 @@ Each row chooses its own parameter. For necessity, the base suppliers force the 
 
 Take $R_k=[k,k+w]$ for $w\ge0$. With independent parameters **every width works**. Use $a-w$ and $b-w$ at the external sites to put their actual results at the upper endpoints. Use $b$ at the recursive site to put its actual result at the lower endpoint. The guard cannot fire.
 
-If every call at `B` must use the same parameter, the exact condition is **$w<b-a$**. The shared interval must contain $b$, end at or below $b$, and start strictly above $a$. Its only possible lower endpoint is therefore $b-w$. For a uniform, writable arrow with independent choices, set $f(i)=a+(b-a)i$ and admit every $k$ with $k\le f(i)\le k+w$. Lean checks the body at every instance of that arrow, including indices other than the two constructor indices. [Threshold and written-arrow proofs](thesis-review-26.lean)
+If every call at `B` must use the same integer parameter, the exact condition is **$w<b-a$**. The shared interval must contain $b$, end at or below $b$, and start strictly above $a$. Its only possible lower endpoint is therefore $b-w$. With integer results a fractional parameter escapes the bound: at $a=1$, $b=2$, $w=1$ the key $\tfrac32$ gives $[\tfrac32,\tfrac52]$, whose only integer is 2. For a uniform, writable arrow with independent choices, set $f(i)=a+(b-a)i$ and admit every $k$ with $k\le f(i)\le k+w$. Lean checks the body at every instance of that arrow, including indices other than the two constructor indices. [Threshold and written-arrow proofs](thesis-review-26.lean)
 
 ## A correct written interval still fails {#guard}
 

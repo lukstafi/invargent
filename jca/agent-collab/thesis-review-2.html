@@ -345,10 +345,11 @@ hence <span class="math inline">\(E\)</span> and all <span
 class="math inline">\(P_s\)</span>. This constructs the compatible mixed
 strategy. No strategy has been assumed to be a syntactic witness term:
 the required finite terms were already fixed in <span
-class="math inline">\(\sigma\)</span>. <a
+class="math inline">\(\sigma\)</span>. Step 1 and the freezing of leaves
+under nested patterns are proved in prose only. <a
 href="thesis-review-1.html#when-can-a-solved-variable-be-replaced">One-constructor
-freezing lemma</a> · <a href="thesis-review-2.lean">Lean proof of
-independent prefix interleaving</a></p>
+freezing lemma</a> · <a href="thesis-review-2.lean">Lean proof of prefix
+interleaving for two side sorts, without type moves</a></p>
 <p>The argument uses two possible type roots, as supplied by the
 thesis’s arrow constructor and a ground type with another root. There is
 also a degenerate case. In an inhabited finite-tree algebra with just
@@ -847,7 +848,9 @@ class="math inline">\(n=0\)</span>. A residual <span
 class="math inline">\(n=1\)</span> rules the branch out. A residual
 <span class="math inline">\(n=0\)</span> leaves it reachable. The
 distinction requires checking the final residual together with the guard
-and handling the two satisfiability outcomes separately.</p>
+and handling the two satisfiability outcomes separately. Revision
+<code>64072ba</code> makes this separation. <a
+href="thesis-review-12.html#restart">Final assertion check</a></p>
 <p>Constructor invariants are a distinct language-design choice. To make
 the short <code>append</code> infer its unrestricted signature, the
 checker needs permission to assume <span class="math inline">\(0\le
@@ -866,20 +869,21 @@ append and its derivation</a></p>
 href="thesis-review-2.py">reference compiler</a> compares 3,500 mixed
 prefix games, 3,500 strict branch judgments and 3,500 implications with
 existential head variables with independent direct semantics over a
-complete finite free datatype with two side sorts. It includes the
-lost-index example, reordered prefixes, and an explicit designated
-substitution. It implements the equational kernel; the theorem treats
-arbitrary pure side atoms through the component queries. The <a
+finite non-recursive type carrier (<code>Unit</code>, <code>Num</code>,
+<code>Tag</code>) with two side sorts. It includes the lost-index
+example, reordered prefixes, and an explicit designated substitution. It
+implements the equational kernel; the theorem treats arbitrary pure side
+atoms through the component queries. The <a
 href="thesis-review-2.lean">Lean companion</a> checks the live-branch
-counterexample, prefix interleaving, rank arithmetic, and strict descent
-and the exact limit of <code>drift</code> over integers. The
-unification, constructor reconstruction and coverage proofs are given
-above. The source runs used InvarGenT revision <code>772b9b45</code>
-with <code>-inform -no_ml -no_sig -no_verif</code> in the OCaml 5.5
-compatibility build described in the first review. These are research
-results and a reference implementation. The production solver would
-still need to implement the revised search or independently replay the
-checks to claim these guarantees.</p>
+counterexample, prefix interleaving of two side sorts, rank arithmetic,
+and strict descent and the exact limit of <code>drift</code> over
+integers. The unification, constructor reconstruction and coverage
+proofs are given above. The source runs used InvarGenT revision
+<code>772b9b45</code> with <code>-inform -no_ml -no_sig -no_verif</code>
+in the OCaml 5.5 compatibility build described in the first review.
+These are research results and a reference implementation. The
+production solver would still need to implement the revised search or
+independently replay the checks to claim these guarantees.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

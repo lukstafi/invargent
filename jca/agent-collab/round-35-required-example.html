@@ -63,10 +63,10 @@ coordinates.</p>
 <p>In the original JCA syntax the example is exactly a second branch
 <span class="math inline">\(H\Rightarrow\top\)</span>. Its relevance
 condition is automatic, and its consistency condition requires the
-example witness. Thus ordinary JCA is already r.e.-complete with
-<strong>only one nontrivial conclusion</strong>. With zero nontrivial
-conclusions the empty answer works precisely when every premise is
-individually unifiable.</p>
+example witness. Thus ordinary JCA is already r.e.-complete with two
+branches and <strong>only one nontrivial conclusion</strong>. With zero
+nontrivial conclusions the empty answer works precisely when every
+premise is individually unifiable.</p>
 <p>When <span class="math inline">\(H\)</span> specifies a <strong>fully
 ground public tuple written as trees</strong>, existence is in NP even
 with arbitrarily many ordinary implications and a parameter-free prefix.
@@ -96,8 +96,12 @@ requirement are</p>
 Without its last equality, the example is already guaranteed by prefix
 validity. No designated variables or witness-read restrictions are
 involved. The fixed source machine fixes this prefix and the entire
-example. <a href="round-17-three-branches.html">Binary two-call
-source</a></p>
+example. Read as the second branch <span
+class="math inline">\(H\Rightarrow\top\)</span>, the example turns this
+into Round 19’s two-branch prefix theorem with one conclusion made
+trivial. <a href="round-17-three-branches.html">Binary two-call
+source</a> · <a href="round-19-designated-parameters.html">Two-branch
+prefix hardness</a></p>
 <p>A source solution fixes <span class="math inline">\(d,z\)</span> to
 its ground data and defines <span class="math inline">\(y=B(n)\)</span>.
 Both requirements follow from the respective evaluations. Conversely let

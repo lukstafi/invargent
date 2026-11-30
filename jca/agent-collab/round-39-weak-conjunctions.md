@@ -9,7 +9,7 @@ A solved answer has at most one definition per coordinate. A conjunction can equ
 
 ## The guard chooses the data on active rows
 
-Use the hard two-call system of Round 17. Write $X=(d,z)$ for its entire data tuple, and $k$ for its number of ports. It asks for ground $X_0$ and a body $B$ with $B(L(d_0))=S(d_0,z_0)$ and $B(R)=z_0$. The ordered pairs $(L_j(d),R_j)$ are distinct at every ground data tuple and have opposite root types. Fix a machine with at least one rewrite rule. [One-constant source](round-17-three-branches.html)
+Use the hard two-call system of Round 17. Write $X=(d,z)$ for its entire data tuple, and $k$ for its number of ports. It asks for ground $X_0$ and a body $B$ with $B(L(d_0))=S(d_0,z_0)$ and $B(R)=z_0$. The ordered pairs $(L_j(d),R_j)$ are distinct at every ground data tuple and have opposite root types. [One-constant source](round-17-three-branches.html)
 
 Use the tagged list $M_r(w)=f(r,f(a,H_r(w)))$ of Round 38, with $H_r([])=a$ and $H_r(v::w)=f(f(r,v),H_r(w))$. Define $J(X,v)$ as a binary list containing each coordinate of $X$, then each entry of a vector $v$, followed by the two trees
 
@@ -68,4 +68,4 @@ The forward construction only uses ground port witnesses and the single read of 
 
 For leading validity with the reflexive comparison, the same boundary holds when prior substituted names can be distinguished from designated invariants. [Reflexive-order construction](round-40-reflexive.html)
 
-The [executable checks](round-39-weak-conjunctions.py) verify the positive path, the guard, the permission change on a reversed path, and extraction with a nonidentity permutation of the probes. They also test that the two individually admissible definitions imposing $p=r$ fail ordinary relevance in the revised implication. [Lean](round-39-packing.lean) checks the packed-subtree exclusion used to isolate the raw observation equation. It also checks that distinct probes exhaust the remaining names and that renaming those names recovers a body with both prescribed evaluations.
+The [executable checks](round-39-weak-conjunctions.py) verify the positive path, the guard, the permission change on a reversed path, and extraction with a nonidentity permutation of the probes. They also test that the two individually admissible definitions imposing $p=r$ fail ordinary relevance in the revised implication. These checks verify supplied answers and do not search for an answer to the reversed instance. [Lean](round-39-packing.lean) proves the packed-subtree exclusion used to isolate the raw observation equation. It also proves a pigeonhole lemma: distinct probes exhaust any list of names no longer than theirs. Its renaming lemma recovers a body with both prescribed evaluations, taking as hypotheses the name bound and the probe columns that the counting argument above establishes. The escape, validity and counting steps are the written argument.

@@ -108,7 +108,8 @@ finite <span class="math inline">\(A_x\)</span>. The same proof works if
 each input has finitely many distinct types of key, where keys have the
 same type when exactly the same legal inputs admit them. Such keys start
 equal and receive identical introductions at every round. <a
-href="thesis-review-43.lean">Finite synchronization proof</a></p>
+href="thesis-review-43.lean">Auxiliary lemma: finitely many eventually
+true keys hold together at one round</a></p>
 <p>Changing admission between rounds has two effects. Adding a key gives
 an introduction another place to store its result and gives an opening
 another constraint to satisfy. For example, let inputs zero and one
@@ -165,7 +166,8 @@ class="math inline">\(A_x\subseteq A_r\)</span> and hence <span
 class="math inline">\(r=x\)</span>. Every recentered successor preserves
 <span class="math inline">\(x\)</span>. Nonempty admissions ensure that
 a result surviving all keys is legal. <a
-href="thesis-review-43.lean">Exact-opening criterion in Lean</a></p>
+href="thesis-review-43.lean">Criterion for an abstract exact opening in
+Lean</a></p>
 <p>One scalar key <strong>with <span class="math inline">\(d\)</span>
 choices</strong> suffices on the cube. At input <span
 class="math inline">\(x\)</span> admit the keys <span
@@ -181,26 +183,29 @@ class="math inline">\(m\)</span> points in <span
 class="math inline">\(\mathbb Q^p\)</span>, and admission is rational
 semilinear. Then <span class="math inline">\(mp\ge d\)</span> is
 necessary on any domain containing an open <span
-class="math inline">\(d\)</span>-dimensional box. Sort each nonempty
-menu lexicographically and repeat its last point to fill <span
-class="math inline">\(m\)</span> slots. This is a definable map into
-<span class="math inline">\(\mathbb Q^{mp}\)</span> by linear quantifier
-elimination, and distinct menus give distinct lists. A semilinear
-single-valued map is affine on finitely many polyhedral pieces. To see
-this, split its graph into relatively open convex polyhedra. The affine
-hull of each such piece projects injectively onto the input coordinates,
-since a vertical direction would give two outputs inside the piece. One
-input piece has full dimension, and an injective affine map there has
-rank <span class="math inline">\(d\)</span>. On the cube this bound is
-sharp. Group the coordinates into blocks of at most <span
+class="math inline">\(d\)</span>-dimensional box. By the criterion
+above, a package makes <span class="math inline">\(x\mapsto A_x\)</span>
+injective, so the bound is the standard dimension invariance for
+injective semilinear maps. Sort each nonempty menu lexicographically and
+repeat its last point to fill <span class="math inline">\(m\)</span>
+slots. This is a definable map into <span class="math inline">\(\mathbb
+Q^{mp}\)</span> by linear quantifier elimination, and distinct menus
+give distinct lists. A semilinear single-valued map is affine on
+finitely many polyhedral pieces. To see this, split its graph into
+relatively open convex polyhedra. The affine hull of each such piece
+projects injectively onto the input coordinates, since a vertical
+direction would give two outputs inside the piece. One input piece has
+full dimension, and an injective affine map there has rank <span
+class="math inline">\(d\)</span>. On the cube this bound is sharp. Group
+the coordinates into blocks of at most <span
 class="math inline">\(p\)</span>, pad the last block with zeros, and
 give each block a disjoint unit interval in its first key coordinate by
 adding an even integer. Exactly <span class="math inline">\(\lceil
 d/p\rceil\)</span> choices suffice for <span
-class="math inline">\(p\ge1\)</span>. The arithmetic replay checks menus
-for one through six input coordinates and one or two coordinates per
-key, including what becomes possible when one key is omitted. <a
-href="thesis-review-43.py">Menu checks</a></p>
+class="math inline">\(p\ge1\)</span>. With <code>--driver</code>, the
+arithmetic replay checks menus for one through six input coordinates and
+one or two coordinates per key, including what becomes possible when one
+key is omitted. <a href="thesis-review-43.py">Menu checks</a></p>
 </section>
 <section id="example" class="level2">
 <h2>One extra admission changes the limit</h2>
@@ -289,8 +294,11 @@ and one. They supply zero, one and the images <span
 class="math inline">\(2(1-2^j)-1=1-2^{j+1}\)</span>. This proves the
 table by induction. In particular, for <em>every</em> finite round a
 caller at zero asking for <span class="math inline">\(r\ge0\)</span>
-passes. <a href="thesis-review-43.py">Symbolic replay over all rational
-inputs and results</a></p>
+passes. The replay compares the first ten rounds with the table. The
+Lean file proves only the inclusions <code>finite_bounds</code> for
+ordinary keys and <code>exceptional</code> for key one. <a
+href="thesis-review-43.py">Symbolic replay over all rational inputs and
+results</a></p>
 </section>
 <section id="limits" class="level2">
 <h2>The two limits</h2>
@@ -313,12 +321,15 @@ class="math inline">\(n\)</span> times at <span
 class="math inline">\(x\)</span> forces <span
 class="math inline">\(-(2^n-1)x=-1\)</span> at <span
 class="math inline">\(k\)</span>. At the exceptional key use <span
-class="math inline">\(x=1\)</span> and one step. Every producer
-invariant therefore violates the lower-bound caller at zero. This is a
-limitation of the specified package interface. The source recursion
-starting at its own base always returns <span
-class="math inline">\(x\)</span>. <a href="thesis-review-43.lean">Proof
-for arbitrary candidate relations</a></p>
+class="math inline">\(x=1\)</span> and one step. Under rational inputs
+every producer invariant therefore violates the lower-bound caller at
+zero. With only the inputs zero and one, the closed package <span
+class="math inline">\(r=0\lor\big(k\in\{0,1\}\land(r\le0\lor
+r=1)\big)\)</span> certifies both callers. This is a limitation of the
+specified package interface. The source recursion starting at its own
+base always returns <span class="math inline">\(x\)</span>. <a
+href="thesis-review-43.lean">Proof for arbitrary candidate
+relations</a></p>
 <p>The producer itself also moves at the limit. At input zero the newly
 common <span class="math inline">\(-1\)</span> gives <span
 class="math inline">\(-2\)</span>, which has never appeared at key one.
@@ -356,8 +367,15 @@ key one consists of <span class="math inline">\(1\)</span> and the
 nonpositive integers, so no finite union of rational intervals and
 points defines it. The closed formula <span
 class="math inline">\(C\)</span> still certifies the upper-bound caller.
-<a href="thesis-review-43.lean">Strict steps, both limits, fixedness and
-leastness in Lean</a></p>
+The Lean file indexes the rounds before and after the first limit by two
+sequences over the naturals, <code>Stage</code> and <code>After</code>,
+with unions <code>FirstLimit</code> and <code>SecondLimit</code>. Its
+theorems <code>finite_strict</code>, <code>after_strict</code>,
+<code>second_fixed</code> and <code>second_least</code> give strict
+growth in both sequences and a least fixed point at the second limit.
+The closure ordinal <span class="math inline">\(\omega+\omega\)</span>
+follows from these four. <a href="thesis-review-43.lean">Strict steps,
+both limits, fixedness and leastness in Lean</a></p>
 </section>
 <section id="closed" class="level2">
 <h2>What a closed constraint language can express</h2>
@@ -405,11 +423,12 @@ ordinary keys approaching one, so it fails that caller. A formula with
 finitely many rational affine equations, weak inequalities, min/max
 branches and existential rational witnesses defines a finite union of
 closed polyhedra. Each conjunction projects by linear elimination and
-the finite union stays closed. No package in that language can certify
-this lower bound at the specified interface. Allowing a strict test
-<span class="math inline">\(k&lt;1\)</span> expresses the displayed
-solution. <a href="thesis-review-43.lean">Triangle control and
-closed-graph obstruction in Lean</a> · <a
+the finite union stays closed. Under rational inputs, no package in that
+language can certify this lower bound at the specified interface.
+Allowing a strict test <span class="math inline">\(k&lt;1\)</span>
+expresses the displayed solution. <a
+href="thesis-review-43.lean">Triangle control and closed-graph
+obstruction in Lean</a> · <a
 href="thesis-review-38.html#projection">Projection of private
 witnesses</a></p>
 <p>The choice of interface resolves the lower-bound failure in both
@@ -434,7 +453,13 @@ class="math inline">\(x+1\)</span> as a second numeric argument. Before
 computing <span class="math inline">\(2r-x\)</span>, the successor
 checks the guard <span class="math inline">\(x+1\le r\)</span> and gives
 that arm a Boolean result. Inferring the numeric function therefore
-requires ruling out the arm. The external arithmetic operation returns
+requires ruling out the arm. The example tests proposal order and guard
+exclusion, not the inductiveness proof of <span
+class="math inline">\(C\)</span>. The fallthrough arm receives <span
+class="math inline">\(r\le x\)</span> as the integer complement of the
+guard, so the successor clause is discharged from the guard and not from
+an all-keys opening. Without the guard the same system is rejected with
+a numerical abduction failure. The external arithmetic operation returns
 the exact integer when it succeeds. A range check can stop it before
 overflow. At the two tested inputs the program returns zero and one.</p>
 <p>There is a short certificate for the guard. The key <span
@@ -471,18 +496,19 @@ class="math inline">\(x\)</span> after the guard. Revision
 <code>a953fc1</code> tried three families of probes before the all-keys
 check succeeded. With the change that check is the first proposal. The
 two exported schemes have the same domain and the same package.
-Restoring <span class="math inline">\(2r-x\)</span> also passes in the
-revised compiler at outer budget four. On that transfer the diagnostic
-for the earlier revision was stopped during its second probe proposal
-after 230 seconds. Its eventual outcome is unknown. In a control the
-base returns one, and its written package permits one at every admitted
-key. At input zero the Boolean arm is reachable and the compiler rejects
-it. Returning the numeric value from that arm instead prints one. A
-further source control requires <span class="math inline">\(r=x\)</span>
-in the package and gives the negative-result arm a Boolean body. Its
-full exported scheme retains that equality, and the two calls print zero
-and one. <a href="thesis-review-43-trace.patch">Proposal diagnostic</a>
-· <a href="thesis-review-43.py">Scheme, execution and diagnostic
+Restoring <span class="math inline">\(2r-x\)</span> after the guard also
+passes in the revised compiler at outer budget four. On that transfer
+the diagnostic for the earlier revision was stopped during its second
+probe proposal after 230 seconds. Its eventual outcome is unknown. In a
+control the base returns one, and its written package permits one at
+every admitted key. At input zero the Boolean arm is reachable and the
+compiler rejects it. Returning the numeric value from that arm instead
+prints one. A further source control requires <span
+class="math inline">\(r=x\)</span> in the package and gives the
+negative-result arm a Boolean body. Its full exported scheme retains
+that equality, and the two calls print zero and one. <a
+href="thesis-review-43-trace.patch">Proposal diagnostic</a> · <a
+href="thesis-review-43.py">Scheme, execution and diagnostic
 replay</a></p>
 </section>
 <section id="replay" class="level2">

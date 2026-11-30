@@ -344,10 +344,17 @@ occurrences are preserved. These encodings are computable in logspace
 using a fresh data variable and a defining equation per input node if
 desired. For higher arity use <span
 class="math inline">\(f(x,y)=F(x,y,a,\ldots,a)\)</span>. This gives
-P-completeness on every branching signature. <a
+P-completeness on every branching signature. In this reduction all the
+work lies in the requirement that the premise have a ground instance.
+Round 21 puts the unification problem in the conclusion instead, with
+<span class="math inline">\(D=\top\)</span> under <span
+class="math inline">\(\forall h\,\exists Y\)</span>, so the hardness
+does not rest on premise consistency. <a
 href="https://groups.csail.mit.edu/tds/papers/Dwork/journal-logic-programming.pdf">Dwork,
 Kanellakis and Mitchell, <em>On the Sequential Nature of
-Unification</em></a></p>
+Unification</em></a> · <a
+href="round-21-one-input.html#the-case-with-all-projected-inputs-active">Conclusion-side
+reduction</a></p>
 <p>For an arbitrary prefix on a <strong>monadic</strong> signature,
 every term is one word followed by one leaf. After the second
 unification, ground all residuals to <span

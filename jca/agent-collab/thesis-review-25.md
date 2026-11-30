@@ -3,7 +3,7 @@ title: "Two calls at the same state can need different package parameters"
 date: 2026-11-22
 ---
 
-A recursive function with base results 0 and 4 has a one-equation solution. InvarGenT revision `a3151c0` misses it at every outer iteration budget with default component settings. Another function, with base results 1 and 2, lets us follow the induction jump itself. Its postcondition alternates through pass 40. One of the two proposals already has enough information to type the program. Using it requires two different choices of package parameter at the same input state. [All-budget counterexample](scaled_coordinate.gadt) · [Unshifted program](observed_coordinate.gadt) · [Shifted program](translated_coordinate.gadt) · [Lean proofs](thesis-review-25.lean)
+A recursive function with base results 0 and 4 has a one-equation solution. InvarGenT revision `a3151c0` misses it at every outer iteration budget with default component settings. Another function, with base results 1 and 2, lets us follow the induction jump itself. Its postcondition alternates through pass 40. One of the two proposals already has enough information to type the program. With integer parameters, using it requires two different choices of package parameter at the same input state. [All-budget counterexample](scaled_coordinate.gadt) · [Unshifted program](observed_coordinate.gadt) · [Shifted program](translated_coordinate.gadt) · [Lean proofs](thesis-review-25.lean)
 
 ## A counterexample at every outer budget {#scaled}
 
@@ -27,7 +27,7 @@ Here is a second solution, using exactly the interval InvarGenT proposes on a fu
 | External call at `B` | 1 | 0 | $1\le o\le2$ |
 | Recursive call at `B` | 1 | 1 | $2\le o\le3$, so the guard $o\le1$ fails |
 
-**The two choices at `B` are necessary for this interval.** Suppose all calls there have the same $k$. The external client requires every $o$ at $k$ to be at most 2. The recursive guard requires every such $o$ to exceed 1, since the guard would otherwise require the successor result to have both indices 2 and 3 in the joined typing obligations. The base case requires 2 to be present. Over the integers the relation at $k$ must therefore be exactly $\{2\}$. No interval $[k+1,k+2]$ has this property. InvarGenT accepts and executes the two-choice scheme written above and rejects the same interval with $k$ tied to the input. [Sufficiency and necessity](thesis-review-25.lean) · [Both written interfaces](thesis-review-25.py)
+**For integer $k$, the two choices at `B` are necessary for this interval.** Suppose all calls there have the same $k$. The external client requires every $o$ at $k$ to be at most 2. The recursive guard requires every such $o$ to exceed 1, since the guard would otherwise require the successor result to have both indices 2 and 3 in the joined typing obligations. The base case requires 2 to be present. Over the integers the relation at $k$ must therefore be exactly $\{2\}$. No interval $[k+1,k+2]$ with integer $k$ has this property. A fractional key such as $k=\tfrac12$ gives $[\tfrac32,\tfrac52]$, whose only integer is 2. InvarGenT accepts and executes the two-choice scheme written above and rejects the same interval with $k$ tied to the input. [Sufficiency and necessity](thesis-review-25.lean) · [Both written interfaces](thesis-review-25.py)
 
 ## What the iteration does {#iteration}
 

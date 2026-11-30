@@ -91,34 +91,43 @@ the existing whole-item searches fail.</p>
 <p>Three variations test where the choice lives. An interval of width 97
 still works when the two guards require <span class="math inline">\(1\le
 r\le98\)</span>. Tightening the width-two example to <span
-class="math inline">\(1\le r\le2\)</span> makes a shared choice
-impossible, and the compiler rejects it. Two independent recursive calls
-at the same state can meet these last demands separately. Replacing the
-second call by an alias of the first opening restores the rejection. The
-original one-guard width-two program also passes at budget 2. <a
-href="thesis-review-27.py">Executable checks and alias control</a></p>
+class="math inline">\(1\le r\le2\)</span> leaves no single integer key,
+and revision <code>41750f0</code> rejects it. Two independent recursive
+calls at the same state can meet these last demands separately.
+Replacing the second call by an alias of the first opening restores the
+rejection. The original one-guard width-two program also passes at
+budget 2. <a href="thesis-review-27.py">Executable checks and alias
+control</a></p>
 </section>
 <section id="elimination" class="level2">
 <h2>Eliminate the hidden key for a finite list of guards</h2>
 <p>Fix an integer result <span class="math inline">\(f\)</span> that the
-supplier must produce, a width <span
+supplier must produce, an integer width <span
 class="math inline">\(w\ge0\)</span>, and finitely many nonempty closed
 integer intervals <span class="math inline">\([l,u]\)</span> forbidden
-by the continuation. Seek one key <span class="math inline">\(k\)</span>
-such that <span class="math inline">\(f\in[k,k+w]\)</span> and every
-member of <span class="math inline">\([k,k+w]\)</span> avoids every
-forbidden interval. Define</p>
+by the continuation. Seek one integer key <span
+class="math inline">\(k\)</span> such that <span
+class="math inline">\(f\in[k,k+w]\)</span> and every member of <span
+class="math inline">\([k,k+w]\)</span> avoids every forbidden interval.
+Define</p>
 <p><span class="math display">\[
 K=\max\bigl(\{f-w\}\cup\{u+1\mid [l,u]\text{ is forbidden and
 }u&lt;f\}\bigr).
 \]</span></p>
-<p><strong>A key exists if and only if <span
+<p><strong>An integer key exists if and only if <span
 class="math inline">\(K+w&lt;l\)</span> for every forbidden interval
 with <span class="math inline">\(f\le u\)</span>. When the test passes,
 <span class="math inline">\(K\)</span> is the least legal key.</strong>
 Two scans suffice, using a linear number of comparisons and additions
-even with binary-encoded bounds. <a href="thesis-review-27.lean">Lean
-proof of elimination and minimality</a></p>
+even with binary-encoded bounds. A fractional key can succeed where the
+test fails. At <span class="math inline">\(f=2\)</span>, <span
+class="math inline">\(w=2\)</span> with forbidden bands <span
+class="math inline">\([-1,0]\)</span> and <span
+class="math inline">\([3,4]\)</span>, the key <span
+class="math inline">\(\tfrac12\)</span> gives <span
+class="math inline">\([\tfrac12,\tfrac52]\)</span>, whose integers 1 and
+2 miss both bands. <a href="thesis-review-27.lean">Lean proof of
+elimination and minimality</a></p>
 <p>To see necessity, an interval containing <span
 class="math inline">\(f\)</span> starts at or above <span
 class="math inline">\(f-w\)</span>. If a forbidden band ends below <span
@@ -150,15 +159,16 @@ body at the admitted instance <span class="math inline">\((B,b)\)</span>
 must supply a legal recursive key. This proves the criterion for the
 entire family of numeric rows. Its hypotheses fix the supplier value and
 the translated interval relation. <a
-href="thesis-review-27.lean">Written-row equivalence</a></p>
+href="thesis-review-27.lean">Equivalence on a hand-written model of the
+rows</a></p>
 <p>Any interior point of the declared key range can be the only
 solution. Fix <span class="math inline">\(s&lt;f&lt;s+w\)</span>. Forbid
 <span class="math inline">\([s-2,s-1]\)</span> and <span
 class="math inline">\([s+w+1,s+w+2]\)</span>. The result interval
 contains <span class="math inline">\(f\)</span>, so the first guard
 forces <span class="math inline">\(k\ge s\)</span> and the second forces
-<span class="math inline">\(k+w\le s+w\)</span>. The unique key is <span
-class="math inline">\(s\)</span>. Taking <span
+<span class="math inline">\(k+w\le s+w\)</span>. The unique integer key
+is <span class="math inline">\(s\)</span>. Taking <span
 class="math inline">\(f=s+n\)</span> and <span
 class="math inline">\(w=2n\)</span> places it <span
 class="math inline">\(n\)</span> units from each declaration endpoint.

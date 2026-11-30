@@ -15,7 +15,7 @@ Three constructors have public indices $(0,0),(1,0),(0,1)$. Their branches retur
 
 Let the current goal be $g=0$. Adding any combination of equations $e_s=0$ known in the current branch gives an equivalent goal there. To find a candidate that also works on siblings, start with rows $e_1,\ldots,e_k,g$. Substitute each eligible sibling's solved equations into the rows and use Gaussian elimination to keep the combinations with zero residual. Keeping $g$ last preserves its coefficient of one whenever its row survives. The compiler checks that the correction vanishes on the current branch, applies its existing support limit, then submits the proposal to ordinary joint validation. The recovery uses siblings where the goal residual is constant. InvarGenT first exhausts its existing search for the declaration, including alternate recursive call typings. A declaration that still fails can then retry with these fits and the projected bounds below.
 
-InvarGenT now infers $\mathrm{Axis}(i,j)\to\mathrm{Num}(7i+11j)$. The replay also recovers mixed signs and a four-index result with coefficients $7,11,13,17$ while the coefficient enumeration radius is one. [Native compiler replay](thesis-review-54.py)
+InvarGenT now infers $\mathrm{Axis}(i,j)\to\mathrm{Num}(7i+11j)$. The replay also recovers mixed signs and a four-index result with coefficients $7,11,13,17$ while the coefficient enumeration radius is one. The replay checks each inferred type through calls at every constructor, not by comparing printed schemes. [Native compiler replay](thesis-review-54.py)
 
 ## Projecting hidden variables from a required inequality {#bounds}
 

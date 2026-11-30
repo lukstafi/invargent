@@ -227,7 +227,10 @@ strictly larger than either tag, since the tags have equal size.
 Therefore <span class="math inline">\(v\)</span> contains no port at
 all. It must have the same value in the other row, whereas the two ends
 of the source column have opposite root types and hence different tags.
-This is impossible.</p>
+This is impossible. A ground compound <span
+class="math inline">\(T_j\)</span> falls under the same case, since its
+ground left child <span class="math inline">\(v\)</span> has the same
+value in both rows.</p>
 <p>The ordered encoded columns are distinct. The compound ends of two
 rule columns with the same orientation have distinct encodings of their
 fixed ground wrapper tags. The data-dependent tail still has its own
@@ -288,11 +291,14 @@ href="round-19-designated-parameters.html">Monadic result</a></p>
 implication for a directed rewrite path and checks its explicit answer
 with and without the weak test. It also checks that every port alias
 violates consistency and tests the decoder on malformed bodies and
-insertions into fixed positions. <a
-href="round-34-decoder.lean">Lean</a> checks the fixed-position
-obstruction and proves decoder commutation for arbitrary binary bodies
-and lists of admissible replacements. The reduction from source
-reachability is the written proof above.</p>
+insertions into fixed positions. Each check is on a fixed instance or a
+supplied answer. The script does not search for answers to a negative
+instance. <a href="round-34-decoder.lean">Lean</a> checks the
+fixed-position obstruction and proves that decoding commutes with
+substitution for arbitrary binary bodies and port-shaped arguments,
+forks whose left child is a tag. The other converse steps, from the tag
+alias through the addresses, bare ports and permutation, are the written
+proof above.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

@@ -60,7 +60,10 @@ single-sorted signature with a constant, every successful instance of
 size <span class="math inline">\(n\)</span> has a term strategy and an
 active witness of depth <span class="math inline">\(O(n^2)\)</span>. The
 ground values of its entire public tuple at that witness share a DAG of
-size <span class="math inline">\(O(n^2)\)</span>.</p>
+size <span class="math inline">\(O(n^2)\)</span>. The value of every
+side of <span class="math inline">\(D\)</span> and <span
+class="math inline">\(C\)</span> at that witness has the same depth
+bound and lies in the same DAG.</p>
 <p>Take the initial existential data <span
 class="math inline">\(X\)</span>, universal inputs <span
 class="math inline">\(H\)</span>, and existential outputs <span
@@ -183,12 +186,27 @@ premise.</p>
 <section id="why-the-shortened-premise-still-forces-the-conclusion"
 class="level2">
 <h2>Why the shortened premise still forces the conclusion</h2>
-<p>Take any assignment satisfying the new premise. Suppose it satisfies
-the transformed bindings from the first <span
-class="math inline">\(j-1\)</span> pivots. Applying those substitutions
-to its equations preserves their truth. By the substitution identity,
-the current transformed equations are the images of the original
-equations just before pivot <span class="math inline">\(j\)</span>.</p>
+<p>Take any assignment <span class="math inline">\(\theta\)</span>
+satisfying the new premise. Write <span
+class="math inline">\(\sigma_i\)</span> for the <span
+class="math inline">\(i\)</span>-th pivot substitution <span
+class="math inline">\(h_i\mapsto u_i\)</span>. Each <span
+class="math inline">\(\sigma_i\)</span> respects the witness, because
+<span class="math inline">\(u_i\)</span> faces <span
+class="math inline">\(h_i\)</span> at a disagreement in an equation that
+holds at <span class="math inline">\(\eta\)</span>. The substitution
+identity therefore applies once per pivot: the current transformed
+equations, <span class="math inline">\(\pi\)</span> of the equations
+just before pivot <span class="math inline">\(j\)</span>, are <span
+class="math inline">\(\pi(P)\widehat\sigma_1\cdots\widehat\sigma_{j-1}\)</span>.
+Suppose <span class="math inline">\(\theta\)</span> satisfies the
+transformed bindings <span class="math inline">\(h_i=\pi(u_i)\)</span>
+for <span class="math inline">\(i&lt;j\)</span>. Then <span
+class="math inline">\(s\widehat\sigma_i\theta=s\theta\)</span> for every
+term <span class="math inline">\(s\)</span> and each such <span
+class="math inline">\(i\)</span>. Hence <span
+class="math inline">\(\theta\)</span> satisfies the current transformed
+equations.</p>
 <p>On the recorded path for that pivot, both original sides had
 constructor roots at every strict prefix. Between consecutive marks, the
 transformed sides have the same packing context or the same fixed
@@ -227,12 +245,14 @@ class="math inline">\((c(n+1))^{s+1}\)</span> nodes for a
 signature-dependent constant <span class="math inline">\(c\)</span>,
 since each visit makes at most <span
 class="math inline">\(\max(q,|H|)\)</span> recursive calls. This gives a
-nondeterministic exponential-time bound directly. Over monadic
-signatures the terms already have polynomial size. The bound here
-concerns one joint witness of a single branch. A second branch may
-require a different witness and different paths through the very same
-output body. <a href="round-25-binary.html">Two-branch lower
-bound</a></p>
+nondeterministic exponential-time bound directly. The bodies <span
+class="math inline">\(\pi(B_y)\)</span> are not ground, so the DAG bound
+for the witness does not bound them, and this round alone gives no
+polynomial certificate. Over monadic signatures the terms already have
+polynomial size. The bound here concerns one joint witness of a single
+branch. A second branch may require a different witness and different
+paths through the very same output body. <a
+href="round-25-binary.html">Two-branch lower bound</a></p>
 <p>The <a href="round-28-decision.py">general decision procedure</a>
 enumerates ground values for the residuals of the joint unifier up to
 the proved depth bound. For each resulting public row it generates the
@@ -248,11 +268,15 @@ strategy, and independently unifies the shortened premise to verify
 relevance. Its examples cover two different retained paths in distinct
 copies of the same value, a disagreement exposed by a previous binding,
 and unary and constant-only signatures. It also verifies 400 generated
-strategies with interleaved quantifiers and initial data.</p>
+strategies with interleaved quantifiers and initial data, all over the
+binary signature. The script asserts neither the depth bound nor the DAG
+bound.</p>
 <p><a href="round-28-projection.lean">Lean</a> checks the substitution
-identity for binary terms and arbitrary finite selection plans whose
-retained paths exist and whose holes use the designated plan of their
-witness value. Round 29 uses the depth bound to obtain a polynomial-size
+identity for given aligned plans over one binary symbol and one
+constant. Alignment, meaning that the retained paths exist and that
+holes use the designated plan of their witness value, is a hypothesis
+there rather than derived from the witness. The forcing step is not in
+the file. Round 29 uses the depth bound to obtain a polynomial-size
 certificate. <a href="round-29-small-dags.html">Shared strategy
 theorem</a></p>
 </section>

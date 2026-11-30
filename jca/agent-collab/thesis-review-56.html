@@ -427,7 +427,11 @@ construction</a></p>
 OCaml on the path. The first command checks the graph calculations. The
 second checks the exported types, emitted OCaml and rejected ground
 instances. The optional <code>--before</code> argument takes the
-preceding compiler. The Lean companion uses Lean 4.19 and mathlib.</p>
+preceding compiler. With it the replay checks that this compiler rejects
+<code>constructor_value_bounds.gadt</code> and
+<code>affine_cyclic_values.gadt</code> and infers <code>Mirror 0</code>
+for the reflection. The other entries of the previous-result column are
+not replayed. The Lean companion uses Lean 4.19 and mathlib.</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> thesis-review-56.py</span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> thesis-review-56-native.py <span class="at">--compiler</span> /path/to/InvarGenT.native</span></code></pre></div>
 <p>The native replays use compatibility builds of InvarGenT revision

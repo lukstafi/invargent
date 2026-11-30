@@ -52,9 +52,10 @@ supply the hidden tag</a></li>
 reflexive weak comparison <span class="math inline">\(u\le_Q k\)</span>.
 Distinguish the designated invariants tested for escape from additional
 public parameters substituted in validity. One-branch existence for
-arbitrary conjunctions is r.e.-complete on branching signatures with one
-designated invariant <span class="math inline">\(K\)</span> and all
-reads except <span class="math inline">\(K\)</span> reading <span
+arbitrary conjunctions is r.e.-complete on branching signatures with a
+constant, with one designated invariant <span
+class="math inline">\(K\)</span> and all reads except <span
+class="math inline">\(K\)</span> reading <span
 class="math inline">\(r\)</span>. With unrestricted reads it is
 NP-complete. The prefix, additional parameters and forbidden pair are
 fixed. The construction also works when both reflexive escape tests are
@@ -182,14 +183,39 @@ was unbound. The bare distinct probes exhaust the remaining inputs and
 the final payload solves the source with common data. The same
 constructor padding and projection transfer the proof to any fixed
 branching signature.</p>
-<p>The distinction between the two parameter sets is necessary for this
-scope argument. If the late ports were themselves designated, a parent
-could be padded with a late designated name, permitting the otherwise
-obstructing late universal. The strict comparison <span
-class="math inline">\(k&lt;_Q u\)</span> admits a proof with the two
-sets identical. <a href="round-39-weak-conjunctions.html">Equal-set
-result for the strict comparison</a> · <a
-href="round-40-reflexive.py">Executable checks</a></p>
+<p>This reduction needs the distinction between the two parameter sets.
+If the late ports were also designated, as with the thesis’s single
+parameter set, an atom could pass the reflexive test through a port it
+contains. A negative source instance can then have the answer <span
+class="math inline">\(G=J(X_0,n)\)</span>, <span
+class="math inline">\(H=f(r,r)\)</span>, <span
+class="math inline">\(K=M_r([R,\zeta(n)])\)</span>, <span
+class="math inline">\(E=M_r([n,Y(n)])\)</span> with validity witnesses
+<span class="math inline">\(n:=R\)</span> and <span
+class="math inline">\(K:=E\)</span>. It passes whenever <span
+class="math inline">\(Y(L(d_0))=S(d_0,\zeta(L(d_0)))\)</span> and <span
+class="math inline">\(Y(R)=\zeta(R)\)</span>. Such <span
+class="math inline">\(Y\)</span> and <span
+class="math inline">\(\zeta\)</span> exist exactly when the two source
+terms are related by symmetric conversion, so the family would accept a
+query reachable only by a backwards rewrite. Whether the reflexive
+comparison is still r.e.-hard with the two sets identical is open. The
+strict comparison <span class="math inline">\(k&lt;_Q u\)</span> admits
+a proof with the two sets identical. <a
+href="round-17-three-branches.html#dropping-scope-gives-symmetric-conversion-exactly">Symmetric
+conversion without scope</a> · <a
+href="round-39-weak-conjunctions.html">Equal-set result for the strict
+comparison</a></p>
+<p>The <a href="round-40-reflexive.py">executable checks</a> verify the
+forward certificate under the reflexive tests and reject the witness
+<span class="math inline">\(K:=H\)</span>. They show that designating a
+port admits a <span class="math inline">\(K\)</span> atom containing
+that port. They also show that, without the equality <span
+class="math inline">\(H=f(r,r)\)</span> in the conclusion, an answer can
+build the observation directly. With the equality restored, that answer
+lacks the atom <span class="math inline">\(H=f(r,r)\)</span> and fails
+relevance before any witness is tried. That the separator cannot supply
+the hidden tag is the written argument above.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

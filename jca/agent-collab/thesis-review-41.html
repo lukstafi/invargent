@@ -52,9 +52,10 @@ index</a></li>
 <p>Fix the numeric inputs of a recursive call. If no result in a closed,
 bounded guard satisfies every admitted typing, finitely many rational
 typings already exclude the guard. The number needed can grow without
-bound as the input varies, even when the input, key and guarded result
-all stay in <span class="math inline">\([0,1]\)</span>. For a native
-integer payload the same example needs at most two keys. <a
+bound as a rational type coordinate of the input varies, even when the
+input, key and guarded result all stay in <span
+class="math inline">\([0,1]\)</span>. For a native integer payload the
+same example needs at most two keys. <a
 href="thesis-review-41.lean">Topological and counting proofs</a> · <a
 href="thesis-review-40.html#packing">Previous sharp count at unbounded
 widths</a></p>
@@ -102,7 +103,7 @@ open neighborhood of results. These neighborhoods cover the compact real
 guard. A finite subcover gives the desired keys. Taking the real
 interpretation matters here. A closed bounded interval of rational
 points can fail to be compact. <a
-href="thesis-review-41.lean">Finite-subcover proof</a> · <a
+href="thesis-review-41.lean">Finite-subcover step in Lean</a> · <a
 href="https://leanprover-community.github.io/mathlib4_docs/Mathlib/Topology/MetricSpace/Bounded.html#Metric.isCompact_of_isClosed_isBounded">Heine–Borel
 theorem</a></p>
 <p>There is a terminating construction for a bounded scalar guard. Check
@@ -181,10 +182,13 @@ increasing <span class="math inline">\(t\)</span> from one eventually
 succeeds. <a href="thesis-review-39.html#elimination">Piecewise-affine
 selection</a></p>
 <p>One frequent admission relation satisfies the continuity hypothesis.
-Let <span class="math inline">\(A\)</span> be a single convex
-polyhedron, and <span class="math inline">\(X\)</span> its input
-projection. Fix <span class="math inline">\((x_0,k_0)\in A\)</span> and
-a small open box <span class="math inline">\(W\)</span> about <span
+A correspondence whose graph is a convex polyhedron is lower
+hemicontinuous on its domain. The fact is classical (Walkup–Wets, and
+Rockafellar–Wets on polyhedral graph-convex mappings). Let <span
+class="math inline">\(A\)</span> be a single convex polyhedron, and
+<span class="math inline">\(X\)</span> its input projection. Fix <span
+class="math inline">\((x_0,k_0)\in A\)</span> and a small open box <span
+class="math inline">\(W\)</span> about <span
 class="math inline">\(k_0\)</span>. Suppose inputs outside <span
 class="math inline">\(H_W\)</span> accumulate at <span
 class="math inline">\(x_0\)</span>. Their set is semilinear by
@@ -204,9 +208,10 @@ projection.</p>
 </section>
 <section id="jump" class="level2">
 <h2>Unbounded counts inside a unit box</h2>
-<p>Let <span class="math inline">\(0\le x\le1\)</span>. Admit ordinary
-keys <span class="math inline">\(0\le k\le1\)</span>, and admit an extra
-key <span class="math inline">\(k=3\)</span> exactly when <span
+<p>Let <span class="math inline">\(0\le x\le1\)</span> be a rational
+type coordinate. Admit ordinary keys <span class="math inline">\(0\le
+k\le1\)</span>, and admit an extra key <span
+class="math inline">\(k=3\)</span> exactly when <span
 class="math inline">\(x=0\)</span>. The package is <span
 class="math display">\[
 -1\le r\le1,\qquad (r=-1\lor0\le r),\qquad
@@ -240,10 +245,15 @@ most one. This defeats arbitrary input-only selection rules, including
 nonlinear choices. The admission graph is closed and bounded. It fails
 lower hemicontinuity at the extra key. The reciprocal inputs are legal
 because the thesis interprets the type coordinate <span
-class="math inline">\(x\)</span> over the rationals. <a
-href="thesis-review-41.lean">Scaled obstruction in Lean</a> · <a
-href="thesis-review-40.html#packing">Matching midpoint construction</a>
-· <a href="thesis-review-41.py">Compiler arithmetic checks</a></p>
+class="math inline">\(x\)</span> over the rationals. A native
+<code>Num x</code> argument takes only the values zero and one in the
+box, and one key suffices at each: the extra key at zero and <span
+class="math inline">\(k=1/2\)</span> at one. <a
+href="thesis-review-41.lean">Lower bound at <span
+class="math inline">\(x=1/(2t)\)</span> in Lean</a> · <a
+href="thesis-review-40.html#packing">Odd widths and the matching
+midpoint construction</a> · <a href="thesis-review-41.py">Compiler
+arithmetic checks</a></p>
 <p>For an integer payload the same bounded guard has just two
 observations, zero and one. At <span
 class="math inline">\(x&gt;0\)</span> choose keys zero and one. Both are
@@ -313,7 +323,13 @@ designated integral term when the projections fit the compiler’s
 coefficient representation. Keys and private witnesses still range over
 the rationals. If that term is <span class="math inline">\(2l\)</span>,
 the observation <span class="math inline">\(l=1/2\)</span> supplies the
-native value one. <a href="thesis-review-41-numeric.ml">Arithmetic
+native value one. Erasing an arm on this test assumes that one execution
+satisfies the package at every admitted rational key, and that the
+designated term is a run-time integer. Rational type soundness does not
+supply this premise. The accepted source definition has no typing with
+rational payloads: under <code>-num_is float</code> the compiler rejects
+it with a type mismatch between <code>Num 0</code> and
+<code>Bool</code>. <a href="thesis-review-41-numeric.ml">Arithmetic
 driver</a> · <a href="thesis-review-41.py">Differential replay</a></p>
 <p>The new check assumes integrality only of the observed value. A
 relation <span class="math inline">\(i+r=1/2\)</span> with <span
@@ -348,7 +364,13 @@ driver</a> to <code>src/NativeOracle.ml</code> in an InvarGenT build at
 <code>581f479</code>. Build the <code>src/NativeOracle.native</code>
 target with the same ocamlbuild options as the compiler. Pass the
 resulting executable as <code>--driver</code> for the 244 boundary cases
-and 44 cases from the compact family.</p>
+and 44 cases from the compact family. The boundary cases put open and
+closed endpoints at halves of integers, with payload terms <span
+class="math inline">\(l\)</span> and <span
+class="math inline">\(2l\)</span>. Their strict rows already have
+integer coefficients, so they test the rounding to <span
+class="math inline">\(\le-1\)</span> but never the denominator clearing.
+No committed case is constructed to exercise the clearing.</p>
 <p>The separate <code>--stress</code> option adds 480 seeded formulas
 with up to two private witnesses. Its oracle eliminates rational keys
 and witnesses in Z3, then checks both rational payloads and an integral

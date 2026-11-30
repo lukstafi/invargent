@@ -13,7 +13,7 @@ $$
 $$
 at the starting positions where $e_s\le\max(0,m-p+L)$. The input predicate can still see both rates. Suppose the result predicate sees $p,m$ and just one value $K(s)$ computed from the mode. Which choices of $K$ preserve that whole domain? [Derivation of the domain](thesis-review-14.html#domain)
 
-**Theorem.** A shared result relation exists exactly when every ordered pair of modes satisfies
+**Theorem.** A shared result relation exists exactly when every ordered pair of admissible modes satisfies
 $$
 K(s)=K(t)\quad\Longrightarrow\quad C_s+d_t\le L.
 $$

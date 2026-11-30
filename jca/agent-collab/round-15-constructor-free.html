@@ -350,9 +350,13 @@ class="math inline">\(n\ge0\)</span>.</p>
 <p><em>Proof.</em> Fix <span class="math inline">\(v,w\)</span> as
 distinct new letters and consider finite terms containing the hole <span
 class="math inline">\(x\)</span>, with composition by substitution for
-all occurrences of <span class="math inline">\(x\)</span>. This monoid
-is free on the terms that admit no nontrivial factorization. Here is a
-proof. In <span class="math inline">\(A(B)=C(D)\)</span>, if <span
+all occurrences of <span class="math inline">\(x\)</span>. The argument
+uses three properties of this monoid: right cancellation, primitivity of
+<span class="math inline">\(S_{v,w}\)</span>, and that commuting
+elements are powers of a common element. The Lean proof establishes
+these three directly. This monoid is free on the terms that admit no
+nontrivial factorization. Here is a proof. In <span
+class="math inline">\(A(B)=C(D)\)</span>, if <span
 class="math inline">\(|B|\ge |D|\)</span>, each occurrence of <span
 class="math inline">\(x\)</span> inside a copy of <span
 class="math inline">\(B\)</span> lies inside a copy of <span
@@ -574,8 +578,10 @@ history term and <span class="math inline">\(p=mn\)</span>. It takes
 arbitrary finite tree bodies as input. The kernel reports only
 <code>propext</code>, <code>Classical.choice</code>, and
 <code>Quot.sound</code>. The same file verifies the four-branch absence
-gadget. Sections 1–2 give the proof of the compilation from identities
-to the final flat instances.</p>
+gadget. The presence lemma, the compilation of §2 in both directions,
+witness selection, and the encodings of <span
+class="math inline">\(p=1\)</span> and addition are proved in the prose
+only.</p>
 <p><a href="round-15-experiments.py">The executable reduction</a> builds
 the final single-comparison branches, checks their syntax, constructs
 complete answer patterns including the witness selectors, and verifies
@@ -583,8 +589,11 @@ each branch by finite-tree unification. The two positive examples give
 1,948 and 2,227 single-comparison branches. A nonlinear pairing
 duplicates its tail in the second example. The program tests 720
 candidate guards after the three setup branches, verifies absence in all
-156 accepted cases, and rejects a proposed history with a false
-endpoint.</p>
+156 accepted cases, and checks that the canonical construction for the
+false values <span class="math inline">\(m=n=1\)</span>, <span
+class="math inline">\(p=0\)</span> fails a final equation. Apart from
+the absence gadget, whose candidate terms go up to depth one, these
+checks cover only the forward direction.</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-15-experiments.py</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># In a Lean 4.19.0 project with mathlib v4.19.0, pass the path to the proof.</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">lake</span> env lean /path/to/round-15-proof.lean</span></code></pre></div>

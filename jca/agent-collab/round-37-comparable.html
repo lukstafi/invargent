@@ -222,17 +222,19 @@ argument. Exact occurrence in each primitive is preserved by its
 recorded support paths and by restricting each placeholder to its
 original names. Restore the parent-atom padding when needed.</p>
 <p>At the second stage take any ordinary assignment satisfying the
-reconstructed primitives and <span class="math inline">\(D\)</span>. The
-retained constructor paths and variable jumps force the recorded
-bindings one by one. Each new right side uses a subset of its former
-input names, so the binding graph is acyclic. The second-stage explicit
-equalities say that instantiating the compressed public values gives
-precisely the unique solution of these bindings for the ground values of
-the free names. They also make <span class="math inline">\(C\)</span> an
-identity. This gives relevance at every active row and consistency by
-any ground specialization of the second-stage rigid letters. This is the
-replay from Round 29, now with an independent first-stage justification
-of validity.</p>
+reconstructed primitives and <span class="math inline">\(D\)</span>. As
+in Round 29, the retained constructor paths and variable jumps force the
+recorded bindings one by one. The invariants of that replay are not
+restated here for the system of primitives followed by <span
+class="math inline">\(D\)</span>. Each new right side uses a subset of
+its former input names, so the binding graph is acyclic. The
+second-stage explicit equalities say that instantiating the compressed
+public values gives precisely the unique solution of these bindings for
+the ground values of the free names. They also make <span
+class="math inline">\(C\)</span> an identity. This gives relevance at
+every active row and consistency by any ground specialization of the
+second-stage rigid letters. This is the replay from Round 29, now with
+an independent first-stage justification of validity.</p>
 <p>Guessing the polynomial-size presentation, checking its atomwise
 escape and validity, and checking its ordinary implication all take
 polynomial time on shared term graphs. The empty designated set gives

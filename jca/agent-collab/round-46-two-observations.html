@@ -301,8 +301,10 @@ failures, and boards of side eight. It verifies each explicit ground
 tuple, tests semantic feasibility, rejects the attempted register
 shortcut, and checks the forced diagonal at three sizes. <a
 href="round-46-probes.lean">Lean</a> verifies the two-probe typing
-argument at arbitrary depth, given the possible port observations. The
-equivalence of the full reduction is proved above.</p>
+argument at arbitrary depth. Its theorem <code>twins</code> takes the
+classification of the possible port observations as a hypothesis. The
+complete port table for an instance exists only in the two-branch
+compiler. The equivalence of the full reduction is proved above.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

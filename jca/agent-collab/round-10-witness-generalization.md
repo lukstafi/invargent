@@ -23,7 +23,7 @@ I focus the main proof on ordinary JCA because it is a common, unambiguous core 
 
 ### 2.1 The common equational core
 
-Fix, once and for all, the finite signature $\mathcal F=\{f/2,a/0,b/0\}$ and the algebra of **finite ground terms** over it, with syntactic equality. In particular $a\ne b$. The signature does not grow with the input, and rational/infinite trees are not allowed.
+Fix, once and for all, the finite signature $\mathcal F=\{f/2,a/0,b/0\}$ and the algebra of **finite ground terms** over it, with syntactic equality. In particular $a\ne b$. The constants also make the carrier nonempty: over a signature without a constant it would be empty, and no branch that mentions a variable could be consistent. The signature does not grow with the input, and rational/infinite trees are not allowed.
 
 An instance $I$ consists of finitely many branches $(D_i,C_i)$, $1\le i\le m$, each a pair of finite conjunctions of equations. Let $X=(x_1,\ldots,x_n)$ list every variable occurring in the instance. We ask for a finite conjunction $A(X,B)$, with finitely many fresh variables $B$, such that
 
@@ -47,6 +47,8 @@ If $m=0$, $\top$ is an answer; below assume $m\ge1$. An inconsistent $D_i$ makes
 ### 2.2 Prefix variants are not interchangeable
 
 A Markdown transcription of §4.2, since removed, and the [original TeXmacs source](../../doc/lukstafi-phd-thesis.tm), §4.2.1, disagree on two material details. In the original notation, validity substitutes the fresh answer parameters $\bar\alpha$ as well as $\bar\beta$, and its unification construction puts the substituted variables into a final existential block. The transcription leaves fresh parameters unsubstituted. The no-escaping order is also $\le_Q$ in the original versus $\not\le_Q$ in the transcription. See the reactions in round 9 §6. We should preserve the author's later intended semantics without calling it a literal transcription of the older source.
+
+Under Definition 4.1 as the source states it, with $Q=\exists X$ and no parameters $\bar\beta$, consistency of any one branch implies validity, and the no-escaping condition has no atoms to inspect. So §2.1's ordinary JCA is Definition 4.1 for that prefix.
 
 For a precise **parameter-free prefix variant** of this note, take $X=U\mathbin{\dot\cup}E$, a prefix $Q$ on $X$, and impose, in addition to §2.1,
 
@@ -82,7 +84,7 @@ Therefore round 9's consistency probe $D=(v\doteq u)$, $C=\top$ can reject a gen
 
 ### 3.2 Linkage equations erase the distinction they were meant to test
 
-**Proposition 3.1.** If a satisfiable equational answer $A$ entails $u\doteq v$ and $\theta=\operatorname{mgu}(A)$, then $\theta(u)=\theta(v)$ syntactically.
+**Proposition 3.1.** Over a carrier with at least two ground terms, such as $\mathcal T(\mathcal F)$, if a satisfiable equational answer $A$ entails $u\doteq v$ and $\theta=\operatorname{mgu}(A)$, then $\theta(u)=\theta(v)$ syntactically.
 
 *Proof.* An mgu equalizes every equation entailed by its solved constraint. Alternatively, if the images differed, a ground substitution separating them would give a model of $A$ falsifying $u=v$. $\square$
 
@@ -104,7 +106,7 @@ $$\operatorname{Inst}(p)=\{p\rho:\rho:B\to\mathcal T(\mathcal F)\}.$$
 
 It presents the answer $A_p=\bigwedge_j x_j\doteq p_j$. Tuple notation is meta-notation; it does not extend the fixed signature. Variable sharing across coordinates is essential.
 
-**Lemma 4.1 (projection to a pattern).** Every ordinary JCA answer has the same set $S_A$ as a pattern answer $A_p$.
+**Lemma 4.1 (projection to a pattern).** Every ordinary JCA answer to an instance with at least one branch has the same set $S_A$ as a pattern answer $A_p$.
 
 *Proof.* Consistency of at least one branch makes $A$ satisfiable. Compute an idempotent mgu $\mu$ of $A$ and form $(\mu(x_1),\ldots,\mu(x_n))$. Rename all residual variables appearing in that tuple to distinct fresh variables, preserving their sharing. Ground instances of this tuple are exactly the restrictions to $X$ of ground solutions of $A$. Residual variables not appearing in the tuple can be grounded arbitrarily to extend any such instance to a solution of $A$. Since the input branches use only $X$, relevance and consistency depend only on this projection. $\square$
 
@@ -155,7 +157,7 @@ For total ground-witness size N = 0, 1, 2, ...:
     Accept with answer X = h if every D_i and X = h entails C_i.
 ```
 
-Each size level is finite over the fixed signature. Unification and equalization decide the tests. Theorem 4.2 gives termination on every solvable instance; it gives **no termination guarantee on unsolvable instances**. Direct answer enumeration already showed recursive enumerability in round 8. The contribution here is the witness normalization and the restricted decision procedure it supports, not a new computability upper bound.
+Each size level is finite over the fixed signature. Unification and equalization decide the tests. The entailment test is identity under the mgu by Proposition 3.1, which needs at least two ground terms. Theorem 4.2 gives termination on every solvable instance; it gives **no termination guarantee on unsolvable instances**. Direct answer enumeration already showed recursive enumerability in round 8. The contribution here is the witness normalization and the restricted decision procedure it supports, not a new computability upper bound.
 
 ## 5. A fragment where the attempt does terminate
 
@@ -240,4 +242,4 @@ Run `python3 jca/agent-collab/round-10-experiments.py` from the repository root.
 
 The experiments are limited to ordinary finite-term JCA. They do not implement the thesis's prefix checks or certify the whole InvarGenT implementation. All author-question reactions are based on the local source and code inspection; the research results above are this note's own arguments.
 
-Recorded run: all named checks passed; 2,401 equality-only instances supplied 2,095 accepted-answer witness-hull checks and 1,633 fragment decisions agreeing with bounded pattern search. An additional 45 cases checked nested constructors and repeated variables. These finite checks support implementation confidence, while the proofs carry the unbounded claims.
+Recorded run: all named checks passed; 2,401 equality-only instances supplied 2,095 accepted-answer witness-hull checks and 1,633 fragment decisions agreeing with a search over ten fixed flat patterns. The witness-hull checks take only the default witnesses, which ground every residual variable to $a$. An additional 45 cases checked nested constructors and repeated variables. These finite checks support implementation confidence, while the proofs carry the unbounded claims.
