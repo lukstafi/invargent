@@ -33,7 +33,7 @@ rm -f .lake/packages/mathlib/.lake/build/bin/cache
 LIBRARY_PATH=$TC/lib:$TC/lib/lean LEAN_CC=/usr/bin/clang lake exe cache get
 ```
 
-Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
+Prose in the notes and the documentation follows the style guide in [AGENTS.md](AGENTS.md).
 
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
 
