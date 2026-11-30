@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -100,15 +101,21 @@ class Run:
 
     def __call__(self, label, command, *, cwd=HERE, env=None, ok=lambda out: True):
         start = time.monotonic()
+        # Each check runs in its own process group, so that a timeout also ends
+        # the compiler runs it started.
+        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            result = subprocess.run(command, cwd=cwd, env=env, text=True, timeout=self.timeout,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            output, passed = result.stdout, result.returncode == 0 and ok(result.stdout)
-            status = "ok" if passed else f"FAIL (exit {result.returncode})"
-        except subprocess.TimeoutExpired as timeout:
-            output = timeout.stdout or ""
-            output = output if isinstance(output, str) else output.decode(errors="replace")
+            output, _ = process.communicate(timeout=self.timeout)
+            passed = process.returncode == 0 and ok(output)
+            status = "ok" if passed else f"FAIL (exit {process.returncode})"
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            output, _ = process.communicate()
             passed, status = False, f"FAIL (no result within {self.timeout} s)"
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
         seconds = time.monotonic() - start
         lines = output.splitlines()
         summary = [line for line in lines if line.startswith("replay:")]

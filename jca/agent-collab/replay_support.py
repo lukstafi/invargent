@@ -15,13 +15,14 @@ with `runpy.run_path`, from their source with these changes made in memory:
 - Each compiler run, recognised as a subprocess whose arguments name a `.gadt`
   file, is one program. Its time is measured. A run that gives no answer within
   the driver's time limit counts as a difference, and the driver gets an empty
-  result with exit status -9. A compiler that cannot be launched is an error,
-  not a difference.
+  result with exit status -9. A subprocess that cannot be launched, the
+  compiler or `ocaml`, fails the driver: that is the environment, not drift.
 - A failed `assert` after a compiler run is a difference of the latest program
   the same thread compiled, and the driver goes on to the next statement. So is
   a subprocess that exits non-zero where the driver passed `check=True`. A
   thread that compiled nothing itself, such as one checking results that worker
-  threads compiled, has its differences listed under no program.
+  threads compiled, has its differences, exceptions included, listed under no
+  program.
 - Any other exception raised after a compiler run is a difference of that
   program too. The driver abandons the smallest statement, or `for` iteration,
   during which that program was compiled, and goes on after it.
@@ -144,8 +145,8 @@ class _Recover(ast.NodeTransformer):
     """Rewrite asserts as recorded checks, and let a statement that compiled a program fail alone.
 
     `assert test, msg` becomes `if not test: _jca_failed(msg, line, file)`.
-    That statement, a simple statement that calls a function, an `if`, `with`
-    or `match` statement, and the body of every `for` loop run as
+    That statement, every expression statement, assignment and `return`, every
+    `if`, `with` and `match` statement, and the body of every `for` loop run as
 
         _jca_mN = _jca_mark()
         try: <statement or body>
@@ -220,8 +221,7 @@ class _Recover(ast.NodeTransformer):
         if self.in_try or any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await))
                               for n in ast.walk(node)):
             return node
-        if isinstance(node, self.COMPOUND) or (
-                isinstance(node, self.SIMPLE) and any(isinstance(n, ast.Call) for n in ast.walk(node))):
+        if isinstance(node, self.COMPOUND + self.SIMPLE):
             return self.protect([node], node)
         return node
 
@@ -257,6 +257,7 @@ class _Replay:
         self.lock = threading.Lock()
         self.local = threading.local()
         self.saver = _Saver(driver, Path(save)) if save else None
+        self.launch_failure = None
 
     def own(self):
         return getattr(self.local, "program", None)
@@ -276,9 +277,14 @@ class _Replay:
         return getattr(self.local, "count", 0)
 
     def skip(self, error, mark):
+        if self.launch_failure is not None:
+            raise error
         program = self.own()
-        if program is None and self.unattributed.differences:
+        if program is None and self.programs:
+            # Checks of results that worker threads compiled.
             program = self.unattributed
+            if not program.differences:
+                mark = -1
         frame, where = error.__traceback__, self.driver.name
         while frame is not None:
             if Path(frame.tb_frame.f_code.co_filename).parent == self.driver.parent:
@@ -292,12 +298,20 @@ class _Replay:
         else:
             raise error
 
+    def launch(self, original, args, rest, kwargs):
+        """Run a subprocess; one that cannot be launched fails the driver, whatever came before."""
+        try:
+            return original(args, *rest, **kwargs)
+        except OSError as error:
+            self.launch_failure = error
+            raise
+
     def subprocess_run(self, original):
         def run(args, *rest, **kwargs):
             source = _program_file(args)
             check = kwargs.pop("check", False)
             if source is None:
-                result = original(args, *rest, **kwargs)
+                result = self.launch(original, args, rest, kwargs)
                 if check and result.returncode != 0:
                     program = self.own() or (self.unattributed if self.programs else None)
                     if program is None:
@@ -311,14 +325,13 @@ class _Replay:
                 self.saver.save(source, options)
             start = time.monotonic()
             try:
-                result = original(args, *rest, **kwargs)
+                result = self.launch(original, args, rest, kwargs)
             except subprocess.TimeoutExpired as timeout:
                 program.differences.append(f"no answer within {timeout.timeout:g} s")
                 result = subprocess.CompletedProcess(
                     args, -9, _empty_output(kwargs.get("stdout"), kwargs),
                     _empty_output(kwargs.get("stderr"), kwargs))
-            # An OSError (the compiler cannot be launched) propagates before the
-            # program is counted, so the driver fails on it.
+            # A launch failure propagates before the program is counted.
             program.seconds = time.monotonic() - start
             with self.lock:
                 self.programs.append(program)
@@ -369,6 +382,8 @@ class _Replay:
         except Exception as error:
             stopped = error
         listed = self.programs + ([self.unattributed] if self.unattributed.differences else [])
+        if self.launch_failure is not None:
+            raise self.launch_failure
         if stopped is not None and not any(p.differences for p in listed):
             raise stopped
         sys.exit(self.report(listed, stopped))

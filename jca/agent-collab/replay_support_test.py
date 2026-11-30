@@ -46,10 +46,35 @@ assert signature == "third"
 print("driver finished")
 '''
 
+# Workers compile; the main thread checks their results, as reviews 36 and 37 do.
+THREADED = '''"""Stand-in threaded driver."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="{revision}", compiler="positional")
+from concurrent.futures import ThreadPoolExecutor
+import re
+import subprocess
+import sys
+from pathlib import Path
 
-def replay(work, revision, before="", variable="0123456", compiler="compiler"):
+exe, work = sys.argv[1], Path(sys.argv[2])
+{before}
+
+def compile_one(name):
+    path = work / (name + ".gadt")
+    path.write_text(name)
+    return name, subprocess.run([exe, path]).returncode
+
+with ThreadPoolExecutor(2) as pool:
+    for name, code in pool.map(compile_one, ["good_one", "bad_one", "good_two"]):
+        status = "accepted" if code == 0 else "rejected"
+        assert re.fullmatch("accepted", status).group(0) == "accepted"
+print("threaded driver finished")
+'''
+
+
+def replay(work, revision, before="", variable="0123456", compiler="compiler", template=DRIVER):
     driver = work / "driver.py"
-    driver.write_text(DRIVER.format(revision=revision, before=before))
+    driver.write_text(template.format(revision=revision, before=before))
     env = dict(os.environ, PYTHONPATH=str(HERE))
     env.pop("JCA_COMPILER_REVISION", None)
     env.pop("JCA_SAVE_PROGRAMS", None)
@@ -89,6 +114,18 @@ def main():
         # A failure before any compiler run is the driver's own, in report mode too.
         early = replay(work, "abcdef0", before='assert False, "no compiler yet"')
         assert early.returncode == 1 and "no compiler yet" in early.stderr, early.stderr
+        # Checks on the main thread of what workers compiled are listed under no program.
+        threaded = replay(work, "abcdef0", template=THREADED)
+        assert threaded.returncode == 0, threaded.stdout + threaded.stderr
+        assert "threaded driver finished" in threaded.stdout, threaded.stdout
+        assert "AttributeError" in threaded.stdout, threaded.stdout
+        assert threaded.stdout.splitlines()[-1].startswith(
+            "replay: driver.py: 3 programs, 0 with behaviour that differs from revision abcdef0"), threaded.stdout
+        assert "; 1 differences under no program" in threaded.stdout, threaded.stdout
+        # A subprocess that cannot be launched fails the driver, even after a difference.
+        missing = replay(work, "abcdef0", template=DRIVER.replace(
+            'print("driver finished")', 'subprocess.run(["no-such-ocaml-here"])'))
+        assert missing.returncode == 1 and "FileNotFoundError" in missing.stderr, missing.stdout + missing.stderr
         # A compiler that cannot be launched is not a difference.
         (work / "inert").write_text(COMPILER)
         inert = replay(work, "abcdef0", compiler="inert")
