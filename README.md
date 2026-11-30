@@ -6,7 +6,7 @@ The thesis on the project: [GADTs for Reconstruction of Invariants and Postcondi
 
 [Slide-deck with basics on the formalism, constraint derivation, basics on the algorithms, and a worked-out example](doc/invargent-types-slides.pdf)
 
-See documentation in the `doc` directory.
+The manual, the papers and the slides are in the `doc` directory. The API pages are not tracked: `dune build @doc-private` generates them from the interfaces in `src/`, and `_build/default/_doc/_html/index.html` opens them.
 
 The `jca` directory holds the research notes on joint constraint abduction that grew out of §4.2 of the thesis. [Herbrand Constraint Abduction under Quantifier Prefixes](jca/Herbrand_JCA.md) is the index. The rounds, reviews, Lean proofs, patches and replay drivers are in `jca/agent-collab`. The notes are served as pages from [lukstafi.github.io/invargent/jca](https://lukstafi.github.io/invargent/jca/Herbrand_JCA.html).
 
