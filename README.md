@@ -6,7 +6,7 @@ The thesis on the project: [GADTs for Reconstruction of Invariants and Postcondi
 
 [Slide-deck with basics on the formalism, constraint derivation, basics on the algorithms, and a worked-out example](doc/invargent-types-slides.pdf)
 
-The manual, the papers and the slides are in the `doc` directory. The API pages are not tracked: `dune build @doc-private` generates them from the modules in `src/`. Each module gets its own page under `_build/default/_doc/_html/invargent_lib@<hash>/`; `Terms/index.html` there is the term language. The `index.html` one level up does not link to them.
+The manual, the papers and the slides are in the `doc` directory. `doc/icfp27` holds the draft of a paper on checked inference and its evaluation; every number in it is generated from `bench/results` by `doc/icfp27/gen_numbers.py`. The API pages are not tracked: `dune build @doc-private` generates them from the modules in `src/`. Each module gets its own page under `_build/default/_doc/_html/invargent_lib@<hash>/`; `Terms/index.html` there is the term language. The `index.html` one level up does not link to them.
 
 The `jca` directory holds the research notes on joint constraint abduction that grew out of §4.2 of the thesis. [Herbrand Constraint Abduction under Quantifier Prefixes](jca/Herbrand_JCA.md) is the index. The rounds, reviews, Lean proofs, patches and replay drivers are in `jca/agent-collab`. The notes are served as pages from [lukstafi.github.io/invargent/jca](https://lukstafi.github.io/invargent/jca/Herbrand_JCA.html).
 
@@ -42,6 +42,7 @@ dune build              # build the executable, _build/install/default/bin/invar
 dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
+dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3, latexmk, acmart)
 dune build @doc-private # build the API documentation into _build/default/_doc/_html (needs odoc)
 dune clean              # remove the build directory
 ```

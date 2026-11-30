@@ -1,0 +1,32 @@
+; `dune build @paper` regenerates the paper's numbers and tables from the
+; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
+; The generated files and the PDF are promoted into this directory.
+
+(rule
+ (alias paper)
+ (mode promote)
+ (targets numbers.tex tables.tex)
+ (deps
+  gen_numbers.py
+  %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/toolchain.txt
+  %{project_root}/bench/dsolve.tsv
+  %{project_root}/bench/liquidhaskell.tsv
+  (glob_files %{project_root}/examples/*.gadt)
+  (glob_files %{project_root}/examples/*.gadti.target))
+ (action
+  (run python3 gen_numbers.py --root %{project_root} --out .)))
+
+(rule
+ (alias paper)
+ (mode promote)
+ (targets paper.pdf)
+ (deps
+  paper.tex
+  refs.bib
+  numbers.tex
+  tables.tex
+  (glob_files sec-*.tex)
+  appendix.tex)
+ (action
+  (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)))
