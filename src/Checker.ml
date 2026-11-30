@@ -38,6 +38,13 @@ let verbose = ref false
 let log_file = ref ""
 (* Numbers are native integers: a guard compares integers. *)
 let integer_target = ref false
+(* Require that some instance of every definition's scheme satisfies its
+   constraint. The Horn export turns this off: over an unknown predicate
+   the requirement is an existential head. *)
+let inhabited_obligations = ref true
+(* Treat every goal as quantified: the declarations sent before the
+   obligations (a Horn solver's model) may contain quantifiers. *)
+let quantified_declarations = ref false
 
 (** The checker does not accept the program. [refuted] says that some
     obligation has a counterexample; otherwise the solver could only not
@@ -187,6 +194,7 @@ let mono (x, t) = x, ([], [], t)
 (* Some instance of a definition's scheme satisfies its constraint. Without
    this a contradictory scheme would make the body's obligation vacuous. *)
 let inhabited st name sch loc =
+  if not !inhabited_obligations then Conj [] else
   let us, phi, _ = instantiate sch in
   ex us (leaves st.ctx ("satisfiability of the type of " ^ name)
            (replace_loc loc phi))
@@ -660,7 +668,9 @@ let query solver ob goal =
     | Conj fs -> List.exists quantified fs
     | Imp (_, f) -> quantified f
     | All _ | Ex _ -> true in
-  let answer = Smt.check ~quantified:(quantified goal) solver in
+  let answer =
+    Smt.check ~quantified:(!quantified_declarations || quantified goal)
+      ~default_first:!quantified_declarations solver in
   Smt.pop solver;
   answer
 
@@ -762,11 +772,11 @@ let generate annot =
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
 
-(** Raises [Rejected] when an obligation does not hold or the solver
-    cannot decide it, and [Report_toplevel] when the solver is missing. *)
-let check_program annot =
+(** Check constraint items, as [generate] makes them. [declarations] are
+    sent to the solver after the datatypes and before the obligations: the
+    Horn export passes the definitions of its predicates here. *)
+let check_items ?(declarations=[]) items =
   let start = Unix.gettimeofday () in
-  let items = generate annot in
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
   let obligations = obligations_of items in
@@ -790,8 +800,13 @@ let check_program annot =
     Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
         try
           Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+          List.iter (Smt.declare solver) declarations;
           check_all solver obligations
         with Smt.Solver_failure msg ->
           raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)))
   end;
   stats.time <- stats.time +. (Unix.gettimeofday () -. start)
+
+(** Raises [Rejected] when an obligation does not hold or the solver
+    cannot decide it, and [Report_toplevel] when the solver is missing. *)
+let check_program annot = check_items (generate annot)

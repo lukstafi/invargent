@@ -1,0 +1,226 @@
+# name	tier	flags	note
+# The benchmark set of #17: every example with a .gadti.target, its tier, and the
+# flags the test suite runs it with. Tiers: dsolve (translated DSolve benchmarks),
+# gadt (other examples written before the November 2026 sprint), sprint (added
+# 21-23 Nov 2026, alongside the feature each one tests).
+affine_cyclic_values	sprint		
+affine_tag	sprint		
+avl_delmin_simpler	gadt		
+avl_tree	gadt		
+binary_plus	gadt		
+binary_plus_harder	gadt		todo in the test suite
+binary_upper_bound	gadt		
+binomial_heap	gadt		todo in the test suite; does not parse (#29)
+binomial_heap_nonrec	gadt		
+broader_guard	sprint		
+callback_input	sprint		
+caller_cyclic_value	sprint		
+capped_climb	sprint		
+capped_pair	sprint	-iterations_timeout 24	
+choice_arms	sprint		
+coherent_negative_guards	sprint		
+compact_array	gadt		
+compare_term_indices	sprint		
+concat_strings	gadt		
+constructor_value_bounds	sprint		checker refutes the inferred type (#37)
+constructor_value_view	sprint		
+crossing_caps	sprint		
+crossing_caps_annotated	sprint		
+double_rate_supplier	sprint		
+equal1_wrong	gadt		
+equal_assert	gadt		
+equal_test	gadt		
+equal_triple	sprint		
+equational_reas	gadt		
+erased_interval	sprint		
+eval	gadt		
+eval_alt_syntax	gadt		
+ex_config_pc	gadt		
+filter	gadt		
+filter_map	gadt		
+fixed_orbit	sprint		
+flatten_pairs	gadt		
+flatten_quadrs	gadt		
+flatten_septs	gadt	-term_abduction_timeout 3000 -num_abduction_rotations 4	
+folded_cyclic_value	sprint		
+folded_quadratic_cycle	sprint		
+four_state_interval	sprint		
+fractional_guard_result	sprint		
+function_alias	sprint		
+guard_contract	sprint		
+guard_overflow	sprint		
+guarded_client_key	sprint		
+guarded_interval_bands	sprint		
+guarded_payload	sprint		
+impossible_maximum	sprint		
+inferred_folded_cycle	sprint		
+interior_interval	sprint		
+interior_result_key	sprint		
+issue2	gadt		
+joint_affine_abduction	sprint		
+joint_native_guard	sprint		checker refutes the inferred type (#38)
+lattice_guard	sprint	-num_abduction_timeout 40	checker refutes the inferred type (#38)
+limit_result_keys	sprint	-num_abduction_timeout 40	
+liquid_bcopy	dsolve		
+liquid_bcopy_simpler	dsolve		
+liquid_bsearch	dsolve		
+liquid_bsearch2	dsolve		
+liquid_bsearch2_harder1	dsolve		
+liquid_bsearch2_harder2	dsolve		
+liquid_bsearch2_harder3	dsolve		
+liquid_bsearch2_harder4	dsolve		todo in the test suite
+liquid_bsearch2_simpler	dsolve		
+liquid_bsearch2_simpler2	dsolve		
+liquid_bsearch_harder	dsolve		
+liquid_bsearch_simpler	dsolve		
+liquid_dotprod	dsolve		
+liquid_dotprod_simpler	dsolve		
+liquid_fft	dsolve		
+liquid_fft_ffor	dsolve		
+liquid_fft_full	dsolve		
+liquid_fft_full_asserted	dsolve	-same_with_assertions	
+liquid_fft_simpler	dsolve	-same_with_assertions	
+liquid_fft_tests	dsolve		
+liquid_gauss	dsolve		
+liquid_gauss2	dsolve	-prefer_bound_to_local	
+liquid_gauss_asserted	dsolve		
+liquid_gauss_harder	dsolve		todo in the test suite
+liquid_gauss_harder_asserted	dsolve		
+liquid_gauss_rowElim	dsolve		
+liquid_gauss_rowMax_2	dsolve		
+liquid_gauss_rowSwap	dsolve		
+liquid_gauss_simpler	dsolve		
+liquid_gauss_simpler_asserted	dsolve		
+liquid_heapsort	dsolve		
+liquid_heapsort_heapify	dsolve		
+liquid_heapsort_heapify_simpler	dsolve		
+liquid_heapsort_heapify_simpler2	dsolve		
+liquid_heapsort_heapify_simpler3	dsolve		
+liquid_heapsort_heapsort	dsolve		
+liquid_heapsort_heapsort_simpler	dsolve		
+liquid_isort	dsolve		
+liquid_isort_full	dsolve		
+liquid_isort_harder	dsolve		
+liquid_isort_simpler	dsolve		
+liquid_isort_simpler1	dsolve		
+liquid_isort_simpler2	dsolve		
+liquid_isort_simpler3	dsolve		
+liquid_matmult	dsolve		
+liquid_queen	dsolve		
+liquid_queen_simpler	dsolve		
+liquid_quicksort	dsolve		
+liquid_simplex	dsolve		
+liquid_simplex_harder	dsolve		
+liquid_simplex_step_2	dsolve		
+liquid_simplex_step_2a	dsolve		
+liquid_simplex_step_3	dsolve		todo in the test suite
+liquid_simplex_step_3a	dsolve	-prefer_bound_to_local -only_off_by_1	
+liquid_simplex_step_4a	dsolve		
+liquid_simplex_step_5a	dsolve		
+liquid_simplex_step_6_2	dsolve		
+liquid_simplex_step_6_3	dsolve		
+liquid_simplex_step_6a	dsolve		
+liquid_simplex_step_6a_1	dsolve		
+liquid_simplex_step_6a_2	dsolve	-prefer_bound_to_local	
+liquid_simplex_step_6a_3	dsolve		
+liquid_simplex_step_7a	dsolve		
+liquid_tower	dsolve		
+liquid_tower_asserted	dsolve		
+liquid_tower_harder	dsolve	-prefer_bound_to_local	
+liquid_tower_showposts	dsolve		
+liquid_tower_simpler	dsolve		
+liquid_vecswap	dsolve		
+liquid_vecswap_simpler	dsolve		
+list_head	gadt		
+local_guard_helper	sprint		
+local_guard_pair	sprint		
+local_packed_guards	sprint		
+marked_calls	sprint		
+max_capped_climb	sprint		
+moving_cap_interval	sprint		
+moving_floor	sprint		
+moving_floor_calls	sprint		
+moving_interval_guard	sprint		
+moving_native_menu	sprint	-num_abduction_timeout 40	checker refutes the inferred type (#38)
+mutual_recursion_eval	gadt		
+mutual_recursion_eval_docs	gadt		
+mutual_simple_recursion_eval	gadt		
+non_outsidein_rx	gadt		
+non_pointwise_avl	gadt		
+non_pointwise_avl_delmin	gadt		
+non_pointwise_avl_delmin2	gadt		
+non_pointwise_avl_delmin_modified	gadt		
+non_pointwise_avl_small	gadt		
+non_pointwise_avl_small_rec	gadt		
+non_pointwise_fd_comp	gadt		
+non_pointwise_fd_comp2	gadt		
+non_pointwise_fd_comp_harder	gadt		todo in the test suite
+non_pointwise_leq	gadt	-prefer_guess	
+non_pointwise_run_state	gadt		
+non_pointwise_run_state2	gadt		
+non_pointwise_split	gadt		
+non_pointwise_vary	gadt		
+non_pointwise_zip1	gadt		
+non_pointwise_zip1_modified	gadt	-prefer_guess	
+non_pointwise_zip1_simpler	gadt	-prefer_guess	
+non_pointwise_zip1_simpler2	gadt	-prefer_guess	
+oblique_guard	sprint		
+observed_coordinate	sprint		
+observed_tag	sprint		
+opaque_guard	sprint		
+opposite_result_bands	sprint		
+ordered_calls	sprint		
+packed_closure	sprint		
+packed_payload	sprint		
+pointwise_avl_ins	gadt		
+pointwise_avl_rotl	gadt		
+pointwise_extract	gadt		
+pointwise_extract0	gadt		
+pointwise_extract1	gadt		
+pointwise_extract2	gadt		
+pointwise_head	gadt		todo in the test suite
+pointwise_rbtree_rotate	gadt		
+pointwise_refine	gadt		
+pointwise_run_state	gadt		
+pointwise_zip2	gadt		
+pointwise_zip2_harder	gadt		
+pointwise_zip2_simpler1	gadt		
+pointwise_zip2_simpler2	gadt		
+pointwise_zip2_simpler3	gadt		
+pointwise_zip2_simpler4	gadt		
+private_result_key	sprint		
+public_interval_bound	sprint		
+punctured_two_keys	sprint		
+redundant_supplier	sprint		
+reflected_floor	sprint		
+reflected_result_key	sprint		checker refutes the inferred type (#38)
+result_dependent_key	sprint		
+scaled_coordinate	sprint		
+scaled_result_key	sprint		
+separated_result_keys	sprint		checker refutes the inferred type (#38)
+separating_pair	sprint		
+shared_result_allowance	sprint		
+shifted_capped_climb	sprint		
+signed_tag	sprint		
+simple_eval	gadt		
+simple_when	gadt		
+skew_floor	sprint		
+spectral_cyclic_value	sprint		
+split_shifted_climb	sprint		
+staged_result_keys	sprint		
+state_coordinate	sprint		
+state_dependent_interval	sprint		
+switched_result_band	sprint		
+symbolic_floor_hint	sprint		
+tagged_floor	sprint		
+tied_result_keys	sprint		
+tighter_supplier	sprint		
+translated_coordinate	sprint		
+two_input_interval	sprint		
+unit_floor_shift	sprint		
+unreachable_payload	sprint		
+unused_result_key	sprint		
+variable_width_interval	sprint		
+weighted_prefix_cycle	sprint		
+word_guard_cycle	sprint		
+written_callback	sprint		

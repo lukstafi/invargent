@@ -5,7 +5,7 @@ let tests =
                     OrderSTest.tests; NumSTest.tests;
                     AbductionTest.tests; DisjElimTest.tests;
                     InvariantsTest.tests; InvarGenTTest.tests;
-                    CheckerTest.tests]
+                    CheckerTest.tests; HornTest.tests]
 
 (* ounit2 counts a todo case as a failure. The todo cases here record known
    limitations, so they are reported as skips, with the reason kept. *)

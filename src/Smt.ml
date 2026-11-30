@@ -107,11 +107,32 @@ let integer_pred = -1
 
 let integer_atom t loc = PredVarU (integer_pred, Alien (Num_term t), loc)
 
-(** Second-order atoms (predicate variables, [NotEx], [RetType]) have no
-    first-order reading and raise [Unprintable]. *)
+(** The Horn export replaces an inferred constraint by an uninterpreted
+    predicate applied to the index variables it constrains. The atom is
+    [PredVarU (id, TCons (tuple, args), loc)] with [id >= 0]; the arguments
+    are a tuple so that substitution reaches them. *)
+let pred_names : (int, string) Hashtbl.t = Hashtbl.create 16
+
+let pred_sym id =
+  match Hashtbl.find_opt pred_names id with
+  | Some name -> "|" ^ escape name ^ "|"
+  | None -> "|P" ^ string_of_int id ^ "|"
+
+let pred_atom id args loc = PredVarU (id, TCons (tuple, args), loc)
+
+let is_pred_atom = function
+  | PredVarU (id, TCons (c, _), _) -> id >= 0 && c = tuple
+  | _ -> false
+
+(** Second-order atoms other than predicate applications ([PredVarB],
+    [NotEx], [RetType]) have no first-order reading and raise
+    [Unprintable]. *)
 let atom = function
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
     "(is_int " ^ num_term t ^ ")"
+  | PredVarU (id, TCons (c, []), _) when id >= 0 && c = tuple -> pred_sym id
+  | PredVarU (id, TCons (c, args), _) when id >= 0 && c = tuple ->
+    "(" ^ pred_sym id ^ " " ^ String.concat " " (List.map typ args) ^ ")"
   | Eqty (a, b, _) -> "(= " ^ typ a ^ " " ^ typ b ^ ")"
   | CFalse _ -> "false"
   | A (Num_atom a) -> num_atom a
@@ -275,7 +296,7 @@ let reason_unknown s =
   flush s.oc;
   read_line s
 
-let check ?(quantified=false) s =
+let check ?(quantified=false) ?(default_first=false) s =
   let answer ?(scale=1) cmd =
     if is_z3 s then
       send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")");
@@ -302,7 +323,11 @@ let check ?(quantified=false) s =
       match answer ~scale cmd with
       | Unknown _ -> portfolio rest
       | result -> result in
-  if quantified && is_z3 s then
+  (* With quantified definitions (a Horn solver's model), the default
+     strategy often decides at once what quantifier elimination cannot. *)
+  if quantified && is_z3 s && default_first then
+    portfolio [10, "(check-sat)"; 100, tactic "qe"]
+  else if quantified && is_z3 s then
     portfolio [100, tactic "qe"]
   else answer ~scale:10 "(check-sat)"
 

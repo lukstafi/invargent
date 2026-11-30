@@ -57,6 +57,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
   check annot;
+  (* The Horn export keeps the schemes the source gives. *)
+  let annotated = Horn.annotated_names parsed in
+  if !Horn.output_file <> "" then Horn.export ~annotated ~source:fname annot;
+  if !Horn.model_file <> "" then Horn.check_model ~annotated annot;
   let write_file path printer =
     let channel = open_out path in
     let output = Format.formatter_of_out_channel channel in
@@ -252,6 +256,17 @@ let main () =
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
     "Time limit for one checker obligation, in milliseconds \
      (default 10000)";
+    "-horn", Arg.Set_string Horn.output_file,
+    "Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
+     this file: the type shapes of the inferred answer, with its numeric \
+     constraints as unknown predicates";
+    "-horn_entry", Arg.String Horn.set_entry,
+    "What the predicate of a definition no later definition uses starts \
+     from: `inferred` (its inferred precondition, the default), `any` (every \
+     input) or `none` (only its tests)";
+    "-horn_model", Arg.Set_string Horn.model_file,
+    "Check a solution of the exported Horn clauses, the `define-fun` \
+     commands of a solver's model in this file, with the checker";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in

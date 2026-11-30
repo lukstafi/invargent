@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Tabulate InvarGenT against CHC solvers on the benchmark set of #17.
+
+For every program in bench/programs.tsv:
+
+1. InvarGenT infers the types, the checker of #16 checks them, and the
+   constraint is exported as constrained Horn clauses (-horn). Recorded:
+   whether the program is accepted, the time, whether the inferred
+   signature is the expected one (the .gadti.target), and how many type
+   annotations the source has.
+2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
+   unsat, unknown or timeout, and the time. Programs whose clauses have an
+   existential head or a quantified body are not ordinary CHC and are
+   recorded as such.
+3. A solution a solver returns is checked by InvarGenT (-horn_model), with
+   an independent solver process.
+
+Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
+Only the Python standard library is needed.
+"""
+import argparse
+import concurrent.futures
+import csv
+import datetime
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXAMPLES = os.path.join(ROOT, "examples")
+EXE = os.path.join(ROOT, "_build", "default", "src", "Main.exe")
+
+
+def run(cmd, timeout, cwd=None, stdin=None):
+    """Run a command; return (status, stdout+stderr, seconds). The status
+    is the exit code, or None on a timeout."""
+    start = time.monotonic()
+    try:
+        p = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True,
+                           text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr, time.monotonic() - start
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"")
+        out = out.decode() if isinstance(out, bytes) else out
+        return None, out, time.monotonic() - start
+
+
+def first_line(cmd):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        text = (out.stdout or out.stderr).strip()
+        return text.splitlines()[0] if text else "?"
+    except (OSError, subprocess.TimeoutExpired):
+        return "not installed"
+
+
+# CHC solvers: how to run one on a file with a time limit. Each prints
+# its verdict, and after "sat" its model as SMT-LIB define-funs.
+SOLVERS = {
+    "spacer": {
+        "exe": "z3",
+        "version": ["z3", "--version"],
+        # z3 prints the model only on request.
+        "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
+        "stdin": lambda path: open(path).read() + "\n(get-model)\n",
+    },
+    "eldarica": {
+        "exe": "eld",
+        "version": ["eld", "-h"],
+        "cmd": lambda path, limit: ["eld", "-ssol", "-t:%d" % limit, path],
+        "stdin": lambda path: None,
+    },
+    "golem": {
+        "exe": "golem",
+        "version": ["golem", "--version"],
+        "cmd": lambda path, limit: ["golem", "--print-witness", path],
+        "stdin": lambda path: None,
+    },
+}
+
+
+def verdict(out, status):
+    if status is None:
+        return "timeout"
+    for line in out.splitlines():
+        word = line.strip().lower()
+        if word in ("sat", "unsat", "unknown", "timeout"):
+            return word
+    return "error"
+
+
+def normalize(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+ANNOT = re.compile(r"^\s*let\s+(rec\s+)?[\w']+\s*:", re.M)
+
+
+def annotations(source):
+    """Type annotations on definitions written in the source."""
+    return len(ANNOT.findall(source))
+
+
+HEADER = {
+    "rules": re.compile(r"; Clauses: (\d+) rules, (\d+) queries"),
+    "existential": re.compile(r"; Existential heads: (\d+)"),
+    "quantified": re.compile(r"; Quantified bodies: (\d+)"),
+    "predicates": re.compile(r"^; (?:pre|inv|post)_", re.M),
+}
+
+
+def horn_stats(path):
+    text = open(path).read()
+    m = HEADER["rules"].search(text)
+    return {
+        "predicates": len(HEADER["predicates"].findall(text)),
+        "rules": int(m.group(1)) if m else 0,
+        "queries": int(m.group(2)) if m else 0,
+        "existential": int(HEADER["existential"].search(text).group(1)),
+        "quantified": int(HEADER["quantified"].search(text).group(1)),
+    }
+
+
+def evaluate(row, args, solvers):
+    name, tier, flags, note = row
+    flags = flags.split()
+    work = tempfile.mkdtemp(prefix="invargent-bench-")
+    res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
+    try:
+        src = os.path.join(EXAMPLES, name + ".gadt")
+        shutil.copy(src, work)
+        source = open(src).read()
+        res["annotations"] = annotations(source)
+        gadt = name + ".gadt"
+        status, out, secs = run(
+            [EXE, "-no_verif", "-no_ml", "-horn", name + ".smt2"] + flags + [gadt],
+            args.infer_timeout, cwd=work)
+        res["infer_time"] = "%.2f" % secs
+        if status is None:
+            res["invargent"] = "timeout"
+        elif status != 0:
+            checker = [l for l in out.splitlines() if l.startswith("Checker:")]
+            res["invargent"] = "checker rejects" if checker else "rejects"
+            res["detail"] = (checker or out.strip().splitlines()[-1:] or [""])[0][:160]
+        else:
+            res["invargent"] = "accepts"
+            target = os.path.join(EXAMPLES, name + ".gadti.target")
+            got = os.path.join(work, name + ".gadti")
+            res["expected_type"] = ("yes" if os.path.exists(got) and
+                                    normalize(open(got).read()) ==
+                                    normalize(open(target).read()) else "no")
+        horn = os.path.join(work, name + ".smt2")
+        if res["invargent"] != "accepts" or not os.path.exists(horn):
+            return res
+        st = horn_stats(horn)
+        res.update({k: st[k] for k in st})
+        for solver in solvers:
+            col = solver
+            if st["predicates"] == 0:
+                # The source gives every numeric constraint, or there is none.
+                res[col] = ("nothing to infer" if st["queries"] or st["quantified"]
+                            else "no numeric constraint")
+                continue
+            if st["existential"] or st["quantified"]:
+                res[col] = "not CHC"
+                continue
+            spec = SOLVERS[solver]
+            status, out, secs = run(spec["cmd"](horn, args.chc_timeout),
+                                    args.chc_timeout + 10, cwd=work,
+                                    stdin=spec["stdin"](horn))
+            v = verdict(out, status)
+            res[col] = v
+            res[col + "_time"] = "%.2f" % secs
+            if v == "sat":
+                model = os.path.join(work, solver + ".model")
+                with open(model, "w") as f:
+                    f.write(out)
+                status, out, _ = run(
+                    [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
+                     solver + ".model"] + flags + [gadt],
+                    args.infer_timeout, cwd=work)
+                res[col + "_model"] = (
+                    "passes" if status == 0 else
+                    "timeout" if status is None else
+                    "undecided" if any(w in out for w in (
+                        "could not decide", "ran out of its limit",
+                        "answered unknown")) else "fails")
+        return res
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
+        else:
+            res["workdir"] = work
+
+
+def toolchain(solvers):
+    git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
+                                    capture_output=True, text=True).stdout.strip()
+    cpu = "?"
+    if sys.platform == "darwin":
+        cpu = first_line(["sysctl", "-n", "machdep.cpu.brand_string"])
+    elif os.path.exists("/proc/cpuinfo"):
+        m = re.search(r"model name\s*:\s*(.*)", open("/proc/cpuinfo").read())
+        cpu = m.group(1) if m else "?"
+    lines = [
+        "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
+        "invargent: " + git("rev-parse", "HEAD")
+        + (" (uncommitted changes)" if git("status", "--porcelain", "--", "src") else ""),
+        "ocaml: " + first_line(["ocamlfind", "ocamlopt", "-version"]),
+        "machine: %s, %s, %d cores" % (platform.platform(), cpu, os.cpu_count() or 0),
+    ]
+    for s in SOLVERS:
+        lines.append("%s: %s" % (s, first_line(SOLVERS[s]["version"])
+                                 if s in solvers else "not installed"))
+    return lines
+
+
+COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
+           "annotations", "predicates", "rules", "queries", "existential",
+           "quantified", "dsolve_annotation_lines"]
+
+
+def dsolve_table():
+    """DSolve's published results, keyed by the example that translates
+    each benchmark."""
+    table = {}
+    for line in open(os.path.join(ROOT, "bench", "dsolve.tsv")):
+        if line.startswith("#") or not line.strip():
+            continue
+        f = line.rstrip("\n").split("\t")
+        table[f[1]] = {"program": f[0], "size_lines": f[2], "dml_lines": f[4],
+                       "dsolve_lines": f[6], "dsolve_chars": f[7], "time": f[8]}
+    return table
+
+
+def markdown(results, solvers, tc, args):
+    out = ["# InvarGenT and CHC solvers on the benchmark set", ""]
+    out += ["Generated by `bench/evaluate.py`. Toolchain and machine:", ""]
+    out += ["- " + l for l in tc]
+    out += ["- limits: InvarGenT %d s per program, each CHC solver %d s"
+            % (args.infer_timeout, args.chc_timeout), ""]
+    out += ["The CHC problem keeps the type shapes of InvarGenT's answer and asks for "
+            "its numeric constraints. Each definition that no later definition uses "
+            "starts from the precondition InvarGenT inferred for it (`-horn_entry "
+            "inferred`). A solver's solution is checked by InvarGenT with a separate "
+            "solver process.", ""]
+    # Summary per tier.
+    out += ["## Summary", ""]
+    head = ["tier", "programs", "accepted", "expected type", "no annotations"]
+    for s in solvers:
+        head += [s + " solved", s + " solution passes"]
+    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for tier in ["dsolve", "gadt", "sprint", "all"]:
+        rs = [r for r in results if tier == "all" or r["tier"] == tier]
+        if not rs:
+            continue
+        acc = [r for r in rs if r.get("invargent") == "accepts"]
+        cells = [tier, str(len(rs)), str(len(acc)),
+                 str(sum(r.get("expected_type") == "yes" for r in acc)),
+                 str(sum(r.get("annotations") == 0 for r in acc))]
+        for s in solvers:
+            chc = [r for r in acc if r.get(s) not in (None, "not CHC", "no numeric constraint", "nothing to infer")]
+            cells += ["%d / %d" % (sum(r.get(s) == "sat" for r in chc), len(chc)),
+                      str(sum(r.get(s + "_model") == "passes" for r in chc))]
+        out.append("| " + " | ".join(cells) + " |")
+    out += ["", "Solved counts are over the accepted programs whose clauses are "
+            "ordinary CHC with at least one numeric constraint.", ""]
+    # The DSolve benchmarks side by side.
+    dsolve = dsolve_table()
+    out += ["## The DSolve benchmarks", "",
+            "DSolve's columns are from Table 1 of the Liquid Types paper (PLDI 2008): "
+            "the lines of manual annotation its DML version has, and the lines DSolve "
+            "still needs (qualifiers beyond those it generates). Times are not comparable "
+            "across machines.", ""]
+    head = ["program", "lines", "DML annotation", "DSolve annotation", "DSolve (s)",
+            "InvarGenT", "annotations", "InvarGenT (s)"]
+    for s in solvers:
+        head += [s, s + " (s)"]
+    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    by_name = {r["program"]: r for r in results}
+    for example, d in dsolve.items():
+        r = by_name.get(example, {})
+        cells = [example, d["size_lines"], d["dml_lines"], d["dsolve_lines"], d["time"],
+                 r.get("invargent", "not run"), str(r.get("annotations", "")),
+                 r.get("infer_time", "")]
+        for s in solvers:
+            cells += [r.get(s, ""), r.get(s + "_time", "")]
+        out.append("| " + " | ".join(cells) + " |")
+    out.append("")
+    # Full table.
+    out += ["## Programs", ""]
+    head = ["program", "tier", "InvarGenT", "time (s)", "expected type",
+            "annotations", "predicates", "existential heads"]
+    for s in solvers:
+        head += [s, s + " (s)", "solution"]
+    head += ["note"]
+    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in results:
+        cells = [r["program"], r["tier"], r.get("invargent", ""),
+                 r.get("infer_time", ""), r.get("expected_type", ""),
+                 str(r.get("annotations", "")), str(r.get("predicates", "")),
+                 str(r.get("existential", ""))]
+        for s in solvers:
+            cells += [r.get(s, ""), r.get(s + "_time", ""), r.get(s + "_model", "")]
+        cells.append((r.get("note") or "") + ((" " + r["detail"]) if r.get("detail") else ""))
+        out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("programs", nargs="*", help="only these programs")
+    ap.add_argument("--tier", action="append", help="only programs of this tier")
+    ap.add_argument("--jobs", type=int, default=4,
+                    help="programs evaluated in parallel (default 4); the checker's "
+                    "time limits are wall-clock, so a loaded machine can turn a "
+                    "verdict into 'undecided'")
+    ap.add_argument("--infer-timeout", type=int, default=180,
+                    help="seconds for one InvarGenT run (default 180)")
+    ap.add_argument("--chc-timeout", type=int, default=60,
+                    help="seconds for one CHC solver run (default 60)")
+    ap.add_argument("--solvers", default=",".join(SOLVERS),
+                    help="CHC solvers to run if installed (default: all known)")
+    ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
+    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--keep", action="store_true", help="keep the work directories")
+    args = ap.parse_args()
+
+    if not args.no_build:
+        subprocess.run(["dune", "build"], cwd=ROOT, check=True,
+                       stderr=subprocess.DEVNULL)
+    rows = []
+    for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
+        if line.startswith("#") or not line.strip():
+            continue
+        fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
+        if args.programs and fields[0] not in args.programs:
+            continue
+        if args.tier and fields[1] not in args.tier:
+            continue
+        rows.append(fields)
+    solvers = [s for s in args.solvers.split(",")
+               if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
+    tc = toolchain(solvers)
+    print("\n".join(tc), file=sys.stderr)
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {pool.submit(evaluate, row, args, solvers): row for row in rows}
+        for fut in concurrent.futures.as_completed(futures):
+            r = fut.result()
+            results.append(r)
+            print("%-40s %-16s %s" % (r["program"], r.get("invargent", ""),
+                                      " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)),
+                  file=sys.stderr)
+    dsolve = dsolve_table()
+    for r in results:
+        if r["program"] in dsolve:
+            r["dsolve_annotation_lines"] = dsolve[r["program"]]["dsolve_lines"]
+    order = {row[0]: i for i, row in enumerate(rows)}
+    results.sort(key=lambda r: order[r["program"]])
+    os.makedirs(args.out, exist_ok=True)
+    cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
+        + ["flags", "note", "detail"]
+    with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for r in results:
+            w.writerow(r)
+    with open(os.path.join(args.out, "results.md"), "w") as f:
+        f.write(markdown(results, solvers, tc, args))
+    with open(os.path.join(args.out, "toolchain.txt"), "w") as f:
+        f.write("\n".join(tc) + "\n")
+    print("Wrote %s/results.{csv,md}" % args.out, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

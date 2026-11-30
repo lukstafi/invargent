@@ -1,0 +1,735 @@
+(** Export of the typing constraint as constrained Horn clauses.
+
+    The export starts from the annotated program that [Infer.infer_prog]
+    returns and that the checker of [Checker] has accepted. It keeps the
+    type shapes of that answer and forgets its numeric constraints: every
+    inferred scheme, of a toplevel or nested [let rec] and of an existential
+    type, has its numeric atoms replaced by an uninterpreted predicate over
+    the index variables of its type. An index position that holds a term
+    other than a variable gets a fresh variable first, so the predicate also
+    has to say what the term was. Positions holding the same variable keep
+    sharing it: which indices are equal is part of the shape.
+
+    The checker's own generator then produces the constraint for the plain
+    typing rules, and its one-point elimination and splitting turn it into
+    obligations. An obligation whose conclusion is a predicate application
+    is a rule; one whose conclusion is a constraint is a query. An
+    obligation that keeps an existential quantifier around a predicate
+    application has an existential head, which ordinary CHC solvers do not
+    accept; the file then says so in its header.
+
+    A CHC solver looks for some solution, not the weakest precondition, and
+    a predicate that only occurs in premises can be false. So each toplevel
+    definition that no later definition uses, a root, gets an entry rule:
+    the precondition InvarGenT inferred for it implies its predicate. The
+    solver then has to find the other predicates so that every root is
+    safe on the domain InvarGenT gives it.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open Defs
+open Terms
+
+(** {2 Settings} *)
+
+(** Where the roots' predicates start: from the precondition InvarGenT
+    inferred, from every input, or from nothing (only tests and calls). *)
+type entry = Entry_inferred | Entry_any | Entry_none
+
+let entry = ref Entry_inferred
+let output_file = ref ""
+let model_file = ref ""
+
+let set_entry = function
+  | "inferred" -> entry := Entry_inferred
+  | "any" -> entry := Entry_any
+  | "none" -> entry := Entry_none
+  | s -> raise (Arg.Bad ("-horn_entry: expected inferred, any or none, not " ^ s))
+
+let entry_name () = match !entry with
+  | Entry_inferred -> "inferred" | Entry_any -> "any" | Entry_none -> "none"
+
+(** The definitions whose schemes the source gives. *)
+let annotated_names program =
+  List.filter_map (function
+      | LetRecVal (_, x, _, Some _, _, _) | LetVal (_, PVar (x, _), _, Some _, _) -> Some x
+      | _ -> None) program
+
+(** {2 Predicates} *)
+
+type pred = { id : int; name : string; arity : int; what : string }
+
+let preds : pred list ref = ref []
+
+let reset () =
+  preds := [];
+  Hashtbl.reset Smt.pred_names
+
+let register base arity what =
+  let taken name = List.exists (fun p -> p.name = name) !preds in
+  let rec unique i =
+    let name = if i = 0 then base else base ^ "_" ^ string_of_int i in
+    if taken name then unique (i + 1) else name in
+  let name = unique 0 in
+  let id = List.length !preds in
+  Hashtbl.replace Smt.pred_names id name;
+  preds := !preds @ [{id; name; arity; what}];
+  id
+
+(** {2 Abstraction} *)
+
+let num_var_of = function
+  | TVar v when var_sort v = Num_sort -> Some v
+  | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
+  | _ -> None
+
+(* Give each distinct numeric index term that is not a variable a fresh
+   variable; [tbl] remembers the terms already replaced. *)
+let generalize tbl t =
+  let rec go t =
+    match num_var_of t with
+    | Some v -> TVar v
+    | None ->
+      match t with
+      | Alien (Num_term _) ->
+        (match List.assoc_opt t !tbl with
+         | Some v -> TVar v
+         | None ->
+           let v = Checker.fresh Num_sort in
+           tbl := !tbl @ [t, v];
+           TVar v)
+      | TVar _ | Alien _ -> t
+      | Fun (a, b) -> Fun (go a, go b)
+      (* The numeric parameters of an existential type are variables of
+         the scheme (see [rewrite_ex]), or given. *)
+      | TCons (Extype e, args) ->
+        TCons (Extype e, List.map (fun t ->
+            if typ_sort t = Num_sort then t else go t) args)
+      | TCons (c, args) -> TCons (c, List.map go args) in
+  go t
+
+(* The numeric variables of the types, in order of first occurrence. *)
+let num_vars_in_order tys =
+  let seen = ref [] in
+  let rec go = function
+    | TVar v when var_sort v = Num_sort ->
+      if not (List.mem v !seen) then seen := v :: !seen
+    | TVar _ | Alien _ -> ()
+    | Fun (a, b) -> go a; go b
+    | TCons (_, args) -> List.iter go args in
+  List.iter go tys;
+  List.rev !seen
+
+let numeric_atom = function
+  | A (Num_atom _) -> true
+  | Eqty (t, _, _) -> typ_sort t = Num_sort
+  | _ -> false
+
+(* Types in the header. An existential type prints as its name and
+   parameters: [pr_ty] would print the constraint InvarGenT inferred for
+   it, which the clauses leave unknown. *)
+let rec typ_str ?(arg=false) t =
+  match t with
+  | TVar v -> var_str v
+  | Alien _ -> pr_to_str pr_ty t
+  | Fun (a, b) ->
+    let s = typ_str ~arg:true a ^ " → " ^ typ_str b in
+    if arg then "(" ^ s ^ ")" else s
+  | TCons (Extype i, args) ->
+    typ_str (TCons (CNam ("Ex" ^ string_of_int i), args))
+  | TCons (c, args) when c = tuple -> "(" ^ String.concat ", " (List.map typ_str args) ^ ")"
+  | TCons (c, []) -> cns_str c
+  | TCons (c, [(TVar _ | TCons (_, [])) as a]) -> cns_str c ^ " " ^ typ_str a
+  | TCons (c, args) -> cns_str c ^ " (" ^ String.concat ", " (List.map typ_str args) ^ ")"
+
+(* A description fits on one comment line. *)
+let describe name ty args =
+  Printf.sprintf "%s : %s, over %s" name (typ_str ty)
+    (match args with
+     | [] -> "no index"
+     | _ -> String.concat ", " (List.map var_str args))
+
+(** {2 Parameters of existential types}
+
+    InvarGenT builds the parameters of an existential type from the indices
+    of the definition that returns it, as in [Num k → ∃j[k≤j]. Num j], and a
+    parameter can be a term: [State i → ∃j[4 i + 1≤j]. Num j]. Generalizing
+    such a term to a fresh variable would leave it undetermined at every
+    call, an existential head. Instead, a parameter list that is not made of
+    distinct variables becomes the variables it mentions, and the
+    constructor of the existential type takes the terms in. *)
+
+(* For each existential type with a rewritten parameter list: the old
+   parameters, as terms over the new variables. *)
+let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
+
+let is_num_typ t = typ_sort t = Num_sort
+
+let rec ex_uses acc = function
+  | TVar _ | Alien _ -> acc
+  | Fun (a, b) -> ex_uses (ex_uses acc a) b
+  | TCons (Extype e, args) -> List.fold_left ex_uses ((e, args) :: acc) args
+  | TCons (_, args) -> List.fold_left ex_uses acc args
+
+let rec expr_schemes acc = function
+  | Letrec (_, ((_, _, ty), _), _, e1, e2, _) ->
+    expr_schemes (expr_schemes (ty :: acc) e1) e2
+  | Var _ | Num _ | String _ | AssertFalse _ -> acc
+  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+    expr_schemes (expr_schemes acc a) b
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_schemes acc a
+  | Cons (_, args, _) -> List.fold_left expr_schemes acc args
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.fold_left (fun acc (_, guards, e) ->
+        List.fold_left (fun acc (a, b) -> expr_schemes (expr_schemes acc a) b)
+          (expr_schemes acc e) guards) acc cls
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    expr_schemes (expr_schemes (expr_schemes acc a) b) c
+
+(* The new parameter list: the type parameters, then the numeric
+   variables of the numeric parameters in order of first occurrence. *)
+let new_params args =
+  List.filter (fun t -> not (is_num_typ t)) args
+  @ List.map (fun v -> TVar v)
+    (num_vars_in_order (List.map (fun t ->
+         match t with
+         | Alien (Num_term nt) ->
+           TCons (tuple, List.map (fun v -> TVar v)
+                    (VarSet.elements (NumDefs.fvs_term nt)))
+         | t -> t) (List.filter is_num_typ args)))
+
+(* Decide which existential types get new parameters: those used in
+   exactly one inferred scheme, with numeric parameters that are not
+   distinct variables. Existential types of given schemes stay as they
+   are, and so do those used in several places. *)
+let plan_ex_params ~given_tys ~inferred_tys =
+  Hashtbl.reset ex_params;
+  let given = List.fold_left ex_uses [] given_tys in
+  let uses = List.fold_left ex_uses [] inferred_tys in
+  let ids = List.sort_uniq compare (List.map fst uses) in
+  List.iter (fun e ->
+      if not (List.mem_assoc e given) then
+        match List.filter (fun (e', _) -> e' = e) uses with
+        | [_, args] ->
+          let nums = List.filter is_num_typ args in
+          let vars = List.filter_map num_var_of nums in
+          let distinct = List.length (List.sort_uniq compare vars) = List.length vars in
+          if List.length vars <> List.length nums || not distinct then
+            Hashtbl.replace ex_params e args
+        | _ -> ()) ids
+
+let rec rewrite_ex = function
+  | TVar _ | Alien _ as t -> t
+  | Fun (a, b) -> Fun (rewrite_ex a, rewrite_ex b)
+  | TCons (Extype e, args) when Hashtbl.mem ex_params e ->
+    TCons (Extype e, new_params (List.map rewrite_ex args))
+  | TCons (c, args) -> TCons (c, List.map rewrite_ex args)
+
+(** Replace the numeric atoms of a scheme by a predicate over the index
+    variables of its generalized type. A toplevel scheme is closed. A
+    nested one also takes [outer], the index variables of the enclosing
+    definitions, whether or not InvarGenT's answer mentions them, and any
+    other numeric variable of the enclosing scope that it mentions.
+    Returns the scheme unchanged when it has no numeric content. *)
+let abstract_scheme ?(outer=[]) ~toplevel ~name ~kind (vs, phi, ty) =
+  let ty = rewrite_ex ty in
+  let vs = if toplevel then Checker.closed_vars vs phi [ty] else vs in
+  let tbl = ref [] in
+  let ty' = generalize tbl ty in
+  let pos = num_vars_in_order [ty'] in
+  let num_phi, rest = List.partition numeric_atom phi in
+  let outer =
+    if toplevel then [] else
+      let enclosing = List.filter (fun v -> not (List.mem v pos)) outer in
+      enclosing
+      @ VarSet.elements (VarSet.filter (fun v ->
+          var_sort v = Num_sort && not (List.mem v vs) && not (List.mem v pos)
+          && not (List.mem v enclosing))
+          (VarSet.union (fvs_formula phi) (fvs_typ ty))) in
+  let args = pos @ outer in
+  if args = [] && num_phi = [] then vs, phi, ty else
+    let id = register (kind ^ "_" ^ name) (List.length args)
+        (describe name ty' args) in
+    let keep = VarSet.union (fvs_typ ty') (fvs_formula rest) in
+    let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
+    vs', rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) args) dummy_loc], ty'
+
+(* The index variables a scheme brings into scope. *)
+let scheme_indices (_, _, ty) = num_vars_in_order [ty]
+
+(* [outer]: the index variables of the enclosing definitions. *)
+let rec abstract_expr ?(outer=[]) scope e =
+  let go = abstract_expr ~outer scope in
+  let clause (p, guards, e) =
+    p, List.map (fun (a, b) -> go a, go b) guards, go e in
+  match e with
+  | Letrec (docu, (sch, b), x, e1, e2, loc) ->
+    let name = scope ^ "_" ^ x in
+    let sch = abstract_scheme ~outer ~toplevel:false ~name ~kind:"inv" sch in
+    let inner = outer @ List.filter (fun v -> not (List.mem v outer))
+        (scheme_indices sch) in
+    Letrec (docu, (sch, b), x, abstract_expr ~outer:inner name e1, go e2, loc)
+  | Var _ | Num _ | String _ | AssertFalse _ -> e
+  | NumAdd (a, b, loc) -> NumAdd (go a, go b, loc)
+  | NumCoef (k, a, loc) -> NumCoef (k, go a, loc)
+  | Cons (k, args, loc) -> Cons (k, List.map go args, loc)
+  | App (a, b, loc) -> App (go a, go b, loc)
+  | Lam (ann, cls, loc) -> Lam (ann, List.map clause cls, loc)
+  | ExLam (k, cls, loc) -> ExLam (k, List.map clause cls, loc)
+  (* The pattern stays the same value: the checker finds the package it
+     opens by physical equality. *)
+  | Letin (docu, p, a, b, loc) -> Letin (docu, p, go a, go b, loc)
+  | RuntimeFailure (a, loc) -> RuntimeFailure (go a, loc)
+  | AssertLeq (a, b, c, loc) -> AssertLeq (go a, go b, go c, loc)
+  | AssertEqty (a, b, c, loc) -> AssertEqty (go a, go b, go c, loc)
+
+let rec refs acc = function
+  | Var (x, _) -> x :: acc
+  | Num _ | String _ | AssertFalse _ -> acc
+  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _)
+  | Letin (_, _, a, b, _) -> refs (refs acc a) b
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> refs acc a
+  | Cons (_, args, _) -> List.fold_left refs acc args
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.fold_left (fun acc (_, guards, e) ->
+        List.fold_left (fun acc (a, b) -> refs (refs acc a) b) (refs acc e) guards)
+      acc cls
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> refs (refs (refs acc a) b) c
+
+let item_refs = function
+  | ILetRecVal (_, _, e, _, tests, _, _) -> List.fold_left refs (refs [] e) tests
+  | ILetVal (_, _, e, _, _, _, _) -> refs [] e
+  | _ -> []
+
+(* A root has an entry: the original and the abstracted scheme. *)
+type root = { root : string; orig : typ_scheme; abs : typ_scheme; loc : loc }
+
+let abstracted (_, phi, _) = List.exists Smt.is_pred_atom phi
+
+(* A root's entry relates its inferred scheme, with the parameters of
+   existential types rewritten as in the abstraction, to the abstracted
+   one. *)
+let root_of used x (vs, phi, ty) abs loc =
+  if used x || not (abstracted abs) then None
+  else Some {root = x; orig = (vs, phi, rewrite_ex ty); abs; loc}
+
+(* The constructor of an existential type whose parameters [rewrite_ex]
+   replaces: the old parameters become equations with the terms of the
+   use, over fresh copies of its variables. *)
+let rewrite_ex_constr e phi c_args loc =
+  match Hashtbl.find_opt ex_params e with
+  | None -> phi, c_args
+  | Some olds ->
+    let us = List.filter_map num_var_of
+        (List.filter is_num_typ (new_params olds)) in
+    let ws, sb = Checker.renaming us in
+    let olds = List.map (hvsubst_typ sb) olds in
+    let eqs = List.concat (List.map2 (fun c o ->
+        if is_num_typ c then [Eqty (c, o, loc)] else []) c_args olds) in
+    phi @ eqs,
+    List.filter (fun t -> not (is_num_typ t)) c_args @ List.map (fun v -> TVar v) ws
+
+(** The program with its inferred numeric constraints abstracted, and the
+    roots. The schemes of [annotated] definitions are given, not
+    inferred, and stay as they are. *)
+let abstract_program ?(annotated=[]) annot =
+  reset ();
+  let given_tys, inferred_tys = List.fold_left (fun (given, inferred) item ->
+      match item with
+      | IPrimVal (_, _, (_, _, ty), _, _) -> ty :: given, inferred
+      | ILetRecVal (_, x, e, (_, _, ty), tests, _, _) ->
+        let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
+        if List.mem x annotated then ty :: given, nested @ inferred
+        else given, ty :: nested @ inferred
+      | ILetVal (_, p, e, (_, _, ty), _, _, _) ->
+        let nested = expr_schemes [] e in
+        (match p with
+         | PVar (x, _) when not (List.mem x annotated) ->
+           given, ty :: nested @ inferred
+         | _ -> ty :: given, nested @ inferred)
+      | _ -> given, inferred) ([], []) annot in
+  plan_ex_params ~given_tys ~inferred_tys;
+  let given_ex = List.map fst (List.fold_left ex_uses [] given_tys) in
+  let rec go acc roots = function
+    | [] -> List.rev acc, List.rev roots
+    | item :: later ->
+      let used x = List.exists (fun it -> List.mem x (item_refs it)) later in
+      let item', root = match item with
+        | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem x annotated ->
+          ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
+                      List.map (abstract_expr x) tests, elim, loc), None
+        | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc)
+          when List.mem x annotated ->
+          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) x e, sch,
+                   schs, elim, loc), None
+        | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->
+          let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
+          ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
+                      List.map (abstract_expr x) tests, elim, loc),
+          root_of used x sch abs loc
+        | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
+          let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
+          let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
+          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
+                   schs, elim, loc),
+          root_of used x sch abs loc
+        | ILetVal (docu, p, e, sch, schs, elim, loc) ->
+          ILetVal (docu, p, abstract_expr "let" e, sch, schs, elim, loc), None
+        | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, loc)
+          when not (List.mem i given_ex) ->
+          let phi, c_args = rewrite_ex_constr i phi c_args loc in
+          let tbl = ref [] in
+          let args' = List.map (generalize tbl) args in
+          let c_args' = List.map (generalize tbl) c_args in
+          let vs = Checker.closed_vars vs phi (args @ c_args) in
+          let pos = num_vars_in_order (args' @ c_args') in
+          let num_phi, rest = List.partition numeric_atom phi in
+          if pos = [] && num_phi = [] then item, None else
+            let id = register ("post_" ^ string_of_int i) (List.length pos)
+                (describe ("Ex" ^ string_of_int i)
+                   (List.fold_right (fun a t -> Fun (a, t)) args' (TCons (c_n, c_args'))) pos) in
+            let keep = VarSet.union (fvs_typs (args' @ c_args')) (fvs_formula rest) in
+            let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
+            let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
+            IValConstr (docu, name, vs', phi', args', c_n, c_args', loc), None
+        | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, None in
+      go (item' :: acc) (match root with Some r -> r :: roots | None -> roots) later in
+  go [] [] annot
+
+(* The entry of a root: its inferred precondition, or with [Entry_any] only
+   the non-numeric part of it, implies its predicate. *)
+let entry_formula r =
+  let (vs, phi, ty) = r.orig and (vs', phi', ty') = r.abs in
+  let ws, sb = Checker.renaming (Checker.closed_vars vs phi [ty]) in
+  let us, ub = Checker.renaming (Checker.closed_vars vs' phi' [ty']) in
+  let prem = match !entry with
+    | Entry_any -> List.filter (fun a -> not (numeric_atom a)) phi
+    | Entry_inferred | Entry_none -> phi in
+  let ctx = {Checker.item = "the entry of " ^ r.root; arm = None} in
+  Checker.all ws
+    (Checker.imp (hvsubst_formula sb prem)
+       (Checker.ex us
+          (Checker.leaves ctx "entry"
+             (Eqty (hvsubst_typ ub ty', hvsubst_typ sb ty, r.loc)
+              :: replace_loc r.loc (hvsubst_formula ub phi')))))
+
+(** The constraint items of the abstracted program, with the entries. *)
+let generate ?annotated annot =
+  let annot', roots = abstract_program ?annotated annot in
+  let saved = !Checker.inhabited_obligations in
+  Checker.inhabited_obligations := false;
+  let items = Fun.protect ~finally:(fun () -> Checker.inhabited_obligations := saved)
+      (fun () -> Checker.generate annot') in
+  let entries = match !entry with
+    | Entry_none -> []
+    | Entry_inferred | Entry_any ->
+      List.map (fun r -> "the entry of " ^ r.root, entry_formula r) roots in
+  items @ entries, roots
+
+(** {2 Clauses} *)
+
+type kind =
+  | Rule                (* a predicate application in the head *)
+  | Query               (* false in the head *)
+  | Existential         (* a predicate application under an existential *)
+  | Quantified_query    (* a quantified constraint in the body *)
+
+type clause = { kind : kind; vars : var_name list; text : string;
+                ob : Checker.obligation }
+
+let leaf atom = {Checker.atom; ctx = {Checker.item = ""; arm = None}; what = ""}
+
+(* An equation that no substitution satisfies: the premise is false. *)
+let clash = function
+  | Eqty (t1, t2, _) ->
+    (match t1, t2 with
+     | TCons (f, a), TCons (g, b) -> f <> g || List.length a <> List.length b
+     | Fun _, TCons _ | TCons _, Fun _ -> true
+     | TVar v, t | t, TVar v ->
+       var_sort v = Type_sort && t <> TVar v && VarSet.mem v (fvs_typ t)
+     | _ -> false)
+  | CFalse _ -> true
+  | _ -> false
+
+let rec has_pred = function
+  | Checker.Atoms ls -> List.exists (fun l -> Smt.is_pred_atom l.Checker.atom) ls
+  | Checker.Conj fs -> List.exists has_pred fs
+  | Checker.Imp (_, f) | Checker.All (_, f) | Checker.Ex (_, f) -> has_pred f
+
+(* The top-level conjuncts of a conclusion: its atoms and the rest. *)
+let rec conjuncts (ls, rest) = function
+  | Checker.Atoms l -> ls @ l, rest
+  | Checker.Conj fs -> List.fold_left conjuncts (ls, rest) fs
+  | f -> ls, rest @ [f]
+
+let free_vars prems goal =
+  VarSet.elements (VarSet.union (fvs_formula prems) (Checker.fvs_f goal))
+
+(* A head applies the predicate to distinct variables; a term or a repeated
+   variable moves into the body as an equation. *)
+let normalize_head atom =
+  match atom with
+  | PredVarU (id, TCons (c, args), loc) ->
+    let used = ref VarSet.empty and eqs = ref [] in
+    let args = List.map (fun t ->
+        match num_var_of t with
+        | Some v when not (VarSet.mem v !used) ->
+          used := VarSet.add v !used; TVar v
+        | _ ->
+          let v = Checker.fresh (typ_sort t) in
+          used := VarSet.add v !used;
+          eqs := !eqs @ [Eqty (TVar v, t, loc)];
+          TVar v) args in
+    PredVarU (id, TCons (c, args), loc), !eqs
+  | _ -> assert false
+
+let clause kind prems goal_text goal ob =
+  let vars = free_vars prems goal in
+  let body = Smt.formula prems in
+  let text = match kind with
+    | Rule | Existential -> "(=> " ^ body ^ " " ^ goal_text ^ ")"
+    | Query | Quantified_query ->
+      "(=> (and " ^ body ^ " (not " ^ goal_text ^ ")) false)" in
+  {kind; vars; text = Smt.forall vars text; ob}
+
+(* Under [∀vs. prem ⟹ f], an equation of [prem] that binds a variable of
+   [vs] substitutes it; a premise that no substitution satisfies makes the
+   implication true. Both steps preserve equivalence. *)
+let rec eliminate_premises f =
+  match f with
+  | Checker.All (vs, Checker.Imp (prem, body)) ->
+    let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map leaf prem) in
+    let prem = List.map (fun l -> l.Checker.atom) prem in
+    if List.exists clash prem then Checker.Conj [] else
+      Checker.all (List.filter (fun v -> VarSet.mem v flex) vs)
+        (Checker.imp prem (eliminate_premises (Checker.subst_f sb body)))
+  | Checker.All (vs, g) -> Checker.All (vs, eliminate_premises g)
+  | Checker.Imp (p, g) -> Checker.Imp (p, eliminate_premises g)
+  | Checker.Ex (vs, g) -> Checker.Ex (vs, eliminate_premises g)
+  | Checker.Conj fs -> Checker.Conj (List.map eliminate_premises fs)
+  | Checker.Atoms _ -> f
+
+let rec bound_vars = function
+  | Checker.Atoms _ -> VarSet.empty
+  | Checker.Conj fs ->
+    List.fold_left (fun acc f -> VarSet.union acc (bound_vars f)) VarSet.empty fs
+  | Checker.Imp (_, f) -> bound_vars f
+  | Checker.All (vs, f) | Checker.Ex (vs, f) -> add_vars vs (bound_vars f)
+
+let rec premise_vars = function
+  | Checker.Atoms _ -> VarSet.empty
+  | Checker.Conj fs ->
+    List.fold_left (fun acc f -> VarSet.union acc (premise_vars f)) VarSet.empty fs
+  | Checker.Imp (p, f) -> VarSet.union (fvs_formula p) (premise_vars f)
+  | Checker.All (_, f) | Checker.Ex (_, f) -> premise_vars f
+
+(* An existential type variable that occurs only in conclusions [v = τ],
+   with the same [τ] each time and [τ] in its scope, has the witness [τ]:
+   any witness makes those conclusions equations, and [τ] makes them true.
+   This also preserves equivalence. *)
+let rec witness_types f =
+  match f with
+  | Checker.Ex (vs, body) ->
+    let body = witness_types body in
+    let inner = bound_vars body and in_prems = premise_vars body in
+    let leaves = Checker.leaves_of body in
+    let witness v =
+      if var_sort v <> Type_sort || VarSet.mem v in_prems then None else
+        let sides = List.map (fun l ->
+            match l.Checker.atom with
+            | Eqty (TVar u, t, _) when u = v -> Some t
+            | Eqty (t, TVar u, _) when u = v -> Some t
+            | a -> if VarSet.mem v (fvs_atom a) then Some (TVar v) else None)
+            leaves in
+        match List.sort_uniq compare (List.filter_map Fun.id sides) with
+        | [t] when t <> TVar v
+                   && VarSet.is_empty (VarSet.inter (fvs_typ t) (add_vars vs inner)) ->
+          Some t
+        | _ -> None in
+    let sb = List.fold_left (fun sb v ->
+        match witness v with
+        | Some t -> VarMap.add v (t, dummy_loc) sb
+        | None -> sb) VarMap.empty vs in
+    if VarMap.is_empty sb then Checker.Ex (vs, body) else
+      Checker.ex (List.filter (fun v -> not (VarMap.mem v sb)) vs)
+        (Checker.subst_f sb body)
+  | Checker.All (vs, g) -> Checker.All (vs, witness_types g)
+  | Checker.Imp (p, g) -> Checker.Imp (p, witness_types g)
+  | Checker.Conj fs -> Checker.Conj (List.map witness_types fs)
+  | Checker.Atoms _ -> f
+
+(* A conclusion equating constructor terms is the equations of their
+   arguments; a numeric equation that is a linear identity holds. Without
+   this, [Num (n + -1 + 1) = Num n] would bring the type datatype into a
+   numeric problem. *)
+let rec decompose atom =
+  match atom with
+  | Eqty (t1, t2, loc) ->
+    (match t1, t2 with
+     | _ when t1 = t2 -> []
+     | TCons (f, a1), TCons (g, a2) when f = g && List.length a1 = List.length a2 ->
+       List.concat (List.map2 (fun x y -> decompose (Eqty (x, y, loc))) a1 a2)
+     | Fun (a1, r1), Fun (a2, r2) ->
+       decompose (Eqty (a1, a2, loc)) @ decompose (Eqty (r1, r2, loc))
+     | _ ->
+       match Checker.num_term_of t1, Checker.num_term_of t2 with
+       | Some x, Some y
+         when Checker.Lin.(is_zero (add (of_term x) (scale (Num.num_of_int (-1)) (of_term y)))) ->
+         []
+       | _ -> [atom])
+  | _ -> [atom]
+
+let rec clauses_of_obligation (ob : Checker.obligation) =
+  let all = VarSet.union (vars_of_list ob.univ)
+      (VarSet.union (fvs_formula ob.prems) (Checker.fvs_f ob.goal)) in
+  (* Every variable of an obligation is universal: equations in the
+     premise substitute, and decompose between constructor terms. *)
+  let _, sb, prems = Checker.one_point all (List.map leaf ob.prems) in
+  let prems = List.map (fun l -> l.Checker.atom) prems in
+  if List.exists clash prems then [] else
+  let goal = Checker.simplify
+      (witness_types (eliminate_premises (Checker.subst_f sb ob.goal))) in
+  let ls, rest = conjuncts ([], []) goal in
+  (* The steps above can expose implications and universals: split them
+     into obligations of their own. *)
+  if List.exists (function Checker.Imp _ | Checker.All _ -> true | _ -> false) rest
+  then List.concat_map clauses_of_obligation (Checker.split [] prems [] goal) else
+  let pred_ls, cons_ls =
+    List.partition (fun l -> Smt.is_pred_atom l.Checker.atom) ls in
+  let cons_ls = List.concat_map (fun l ->
+      List.map (fun atom -> {l with Checker.atom}) (decompose l.Checker.atom)) cons_ls in
+  let mk_ob prems goal = {Checker.univ = []; prems; goal} in
+  (* A head that is among the premises holds: a non-recursive definition
+     publishes the scheme it was checked with. *)
+  let pred_ls = List.filter (fun l -> not (List.mem l.Checker.atom prems)) pred_ls in
+  let rules = List.map (fun l ->
+      let head, eqs = normalize_head l.Checker.atom in
+      let prems = prems @ eqs in
+      let goal = Checker.Atoms [{l with Checker.atom = head}] in
+      clause Rule prems (Smt.atom head) goal (mk_ob prems goal)) pred_ls in
+  let query = match cons_ls with
+    | [] -> []
+    | _ ->
+      let goal = Checker.Atoms cons_ls in
+      [clause Query prems (Checker.smt_of goal) goal (mk_ob prems goal)] in
+  let quantified = List.map (fun f ->
+      let kind = if has_pred f then Existential else Quantified_query in
+      clause kind prems (Checker.smt_of f) f (mk_ob prems f)) rest in
+  rules @ query @ quantified
+
+(** {2 Output} *)
+
+let count kind cls = List.length (List.filter (fun c -> c.kind = kind) cls)
+
+let uses_datatypes cls =
+  List.exists (fun c ->
+      List.exists (fun v -> var_sort v <> Num_sort) c.vars
+      || List.exists (fun a -> match a with
+          | Eqty (t, _, _) -> typ_sort t <> Num_sort
+          | _ -> false)
+        (c.ob.prems @ List.map (fun l -> l.Checker.atom) (Checker.leaves_of c.ob.goal)))
+    cls
+
+let pr_header ppf ~source ~roots cls =
+  let p fmt = Format.fprintf ppf fmt in
+  p "; Constrained Horn clauses exported by InvarGenT from %s.@\n" source;
+  p "; Type shapes come from InvarGenT's answer; its numeric constraints are@\n";
+  p "; the unknown predicates below.@\n";
+  List.iter (fun pr -> p "; %s: %s@\n" pr.name pr.what) !preds;
+  p "; Entries (-horn_entry %s): %s@\n" (entry_name ())
+    (match roots, !entry with
+     | _, Entry_none | [], _ -> "none"
+     | _ -> String.concat ", " (List.map (fun r -> r.root) roots));
+  p "; Clauses: %d rules, %d queries.@\n" (count Rule cls) (count Query cls);
+  p "; Existential heads: %d.@\n" (count Existential cls);
+  p "; Quantified bodies: %d.@\n" (count Quantified_query cls)
+
+(** The clauses of a program, and its roots. *)
+let clauses ?annotated annot =
+  let items, roots = generate ?annotated annot in
+  let obligations = Checker.obligations_of items in
+  List.concat_map clauses_of_obligation obligations, roots
+
+let export ?annotated ~source annot =
+  let cls, roots = clauses ?annotated annot in
+  let ch = open_out !output_file in
+  Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
+      let ppf = Format.formatter_of_out_channel ch in
+      pr_header ppf ~source ~roots cls;
+      Format.fprintf ppf "(set-logic HORN)@\n";
+      if uses_datatypes cls then
+        Format.fprintf ppf "%s@\n"
+          (Smt.declare_types (Checker.collect_constructors (List.map (fun c -> c.ob) cls)));
+      List.iter (fun pr ->
+          Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
+            (String.concat " " (List.init pr.arity (fun _ -> "Real")))) !preds;
+      List.iter (fun c -> Format.fprintf ppf "(assert %s)@\n" c.text) cls;
+      Format.fprintf ppf "(check-sat)@\n%!");
+  Format.printf "InvarGenT: Generated file %s (%d rules, %d queries, \
+                 %d existential heads, %d quantified bodies)@\n%!"
+    !output_file (count Rule cls) (count Query cls)
+    (count Existential cls) (count Quantified_query cls)
+
+(** {2 Checking a solution} *)
+
+(* The [define-fun] commands in a solver's output, as written. *)
+let definitions text =
+  let n = String.length text in
+  let rec close i depth quoted =
+    if i >= n then failwith "Horn: unbalanced parentheses in the model" else
+    match text.[i] with
+    | '|' -> close (i + 1) depth (not quoted)
+    | '(' when not quoted -> close (i + 1) (depth + 1) quoted
+    | ')' when not quoted ->
+      if depth = 1 then i + 1 else close (i + 1) (depth - 1) quoted
+    | _ -> close (i + 1) depth quoted in
+  let key = "(define-fun" in
+  let k = String.length key in
+  let rec scan i acc =
+    if i + k > n then List.rev acc
+    else if String.sub text i k = key then
+      let j = close i 0 false in
+      scan j (String.sub text i (j - i) :: acc)
+    else scan (i + 1) acc in
+  scan 0 []
+
+let read_file fname =
+  let ch = open_in_bin fname in
+  Fun.protect ~finally:(fun () -> close_in ch)
+    (fun () -> really_input_string ch (in_channel_length ch))
+
+(** Check a solution of the exported clauses, given as the [define-fun]
+    commands of a solver's model, with the checker's solver. By default the
+    obligations are the exported clauses; with [~full] they are the
+    checker's obligations for the abstracted program and its entries,
+    before the export's eliminations, which the solver decides only for
+    small programs. Raises [Checker.Rejected] when an obligation fails. *)
+let check_model ?(full=false) ?annotated annot =
+  let defs = definitions (read_file !model_file) in
+  let items =
+    if full then fst (generate ?annotated annot) else
+      List.mapi (fun i c ->
+          "clause " ^ string_of_int (i + 1),
+          Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal))
+        (fst (clauses ?annotated annot)) in
+  (* A symbol may be written with or without the bars. *)
+  let defined_name d =
+    let rest = String.trim (String.sub d 11 (String.length d - 11)) in
+    let stop = try String.index_from rest 1 (if rest.[0] = '|' then '|' else ' ')
+      with Not_found -> String.length rest in
+    if rest.[0] = '|' then String.sub rest 1 (stop - 1) else String.sub rest 0 stop in
+  let names = List.map defined_name defs in
+  List.iter (fun pr ->
+      if not (List.mem (Smt.escape pr.name) names) then
+        raise (Report_toplevel
+                 ("Horn: the model in " ^ !model_file ^ " does not define "
+                  ^ pr.name, None))) !preds;
+  let quantified = List.exists (fun d ->
+      Smt.contains d "(forall" || Smt.contains d "(exists") defs in
+  let saved = !Checker.quantified_declarations in
+  Checker.quantified_declarations := quantified;
+  Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
+    (fun () -> Checker.check_items ~declarations:defs items);
+  Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
+    !model_file (List.length !preds)

@@ -1,0 +1,121 @@
+(** Tests of the Horn clause export.
+
+    The solver tests run z3's Spacer, which the checker's solver already
+    requires.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open OUnit
+
+let contains = CheckerTest.contains
+
+let infer source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let program = Parser.program Lexer.token (Lexing.from_string source) in
+  let _, annot =
+    Infer.infer_prog ~integer_target:true
+      ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
+      (Infer.normalize_program program) in
+  Horn.annotated_names program, annot
+
+let with_settings ?(entry = Horn.Entry_inferred) ?(output = "") ?(model = "") k =
+  let saved = !Horn.entry, !Horn.output_file, !Horn.model_file in
+  Horn.entry := entry;
+  Horn.output_file := output;
+  Horn.model_file := model;
+  Fun.protect k ~finally:(fun () ->
+      let e, o, m = saved in
+      Horn.entry := e; Horn.output_file := o; Horn.model_file := m)
+
+(* The exported file for [source], and what is needed to check a model. *)
+let export ?entry source =
+  let annotated, annot = infer source in
+  let file = Filename.temp_file "invargent" ".smt2" in
+  with_settings ?entry ~output:file (fun () ->
+      Horn.export ~annotated ~source:"test" annot);
+  annotated, annot, file, InvarGenTTest.input_file file
+
+(* Spacer's verdict on a file, and the file holding its output. *)
+let spacer file =
+  let model = Filename.temp_file "invargent" ".model" in
+  let cmd = Printf.sprintf "(cat %s; echo '(get-model)') | z3 -in -T:60 fp.engine=spacer > %s"
+      (Filename.quote file) (Filename.quote model) in
+  ignore (Sys.command cmd);
+  let text = InvarGenTTest.input_file model in
+  String.trim (List.hd (String.split_on_char '\n' text)), model
+
+let check_model ?full ?entry (annotated, annot) model =
+  with_settings ?entry ~model (fun () -> Horn.check_model ?full ~annotated annot)
+
+let assert_header text line =
+  assert_bool (Printf.sprintf "the header has %S:\n%s" line text) (contains text line)
+
+let bsearch () = CheckerTest.fixture_source "liquid_bsearch"
+
+let tests = "Horn" >::: [
+    "bsearch: two predicates, ordinary CHC" >:: (fun () ->
+        let _, _, _, text = export (bsearch ()) in
+        assert_header text "; pre_look: look : a → Array (a, i) → Num k → Num n → Answer a, over i, k, n";
+        assert_header text "; pre_bsearch: bsearch : a → Array (a, n) → Answer a, over n";
+        assert_header text "; Entries (-horn_entry inferred): bsearch";
+        assert_header text "; Existential heads: 0.";
+        assert_header text "; Quantified bodies: 0.";
+        (* The non-recursive bsearch publishes the scheme it is checked
+           with; that tautology is not a clause. *)
+        assert_bool "no rule concludes what it assumes"
+          (not (contains text "(=> (|pre_bsearch| |n_n")));
+
+    "bsearch: Spacer's solution passes the checker" >:: (fun () ->
+        let annotated, annot, file, _ = export (bsearch ()) in
+        let answer, model = spacer file in
+        assert_equal ~printer:Fun.id "sat" answer;
+        check_model (annotated, annot) model;
+        (* Before the export's own eliminations as well. *)
+        check_model ~full:true (annotated, annot) model);
+
+    "a wrong solution is refuted" >:: (fun () ->
+        let annotated, annot = infer (bsearch ()) in
+        let model = Filename.temp_file "invargent" ".model" in
+        let ch = open_out model in
+        output_string ch
+          "sat\n(\n  (define-fun pre_look ((x!0 Real) (x!1 Real) (x!2 Real)) Bool true)\n\
+          \  (define-fun pre_bsearch ((x!0 Real)) Bool (<= 0.0 x!0))\n)\n";
+        close_out ch;
+        match check_model (annotated, annot) model with
+        | () -> assert_failure "the checker accepted pre_look = true"
+        | exception Checker.Rejected {refuted; msg; _} ->
+          assert_bool ("a counterexample, not an undecided obligation:\n" ^ msg) refuted;
+          assert_bool ("the message names array_get:\n" ^ msg)
+            (contains msg "requirement of array_get"));
+
+    "entries: bsearch needs its inferred precondition" >:: (fun () ->
+        (* On every input, array_length's 0 ≤ n fails. *)
+        let _, _, file, text = export ~entry:Horn.Entry_any (bsearch ()) in
+        assert_header text "; Entries (-horn_entry any): bsearch";
+        assert_equal ~printer:Fun.id "unsat" (fst (spacer file));
+        (* With no entry nothing calls bsearch, and false solves it. *)
+        let _, _, file, text = export ~entry:Horn.Entry_none (bsearch ()) in
+        assert_header text "; Entries (-horn_entry none): none";
+        assert_equal ~printer:Fun.id "sat" (fst (spacer file)));
+
+    "nested predicates range over the indices of enclosing definitions" >:: (fun () ->
+        let _, _, file, text = export (CheckerTest.fixture_source "liquid_isort_harder") in
+        assert_header text "; inv_insertSort_outer: insertSort_outer : Num n1 → (), over n1, i, k, n";
+        assert_header text
+          "; inv_insertSort_outer_inner: insertSort_outer_inner : Num k1 → (), over k1, i, k, n, n1";
+        let answer, _ = spacer file in
+        assert_equal ~printer:Fun.id "sat" answer);
+
+    "an annotated definition keeps its scheme" >:: (fun () ->
+        let _, _, _, text = export (CheckerTest.fixture_source "four_state_interval") in
+        assert_bool "no predicate for run" (not (contains text "pre_run")));
+
+    "an index chosen at a call without an equation is an existential head" >:: (fun () ->
+        (* keep PairLive chooses i and j with i + j = 0 and nothing else. *)
+        let _, _, _, text = export (CheckerTest.fixture_source "coherent_negative_guards") in
+        assert_header text "; Existential heads: 1.";
+        assert_bool "the head chooses the index"
+          (contains text "(exists ((|n_n"));
+  ]
