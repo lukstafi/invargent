@@ -769,35 +769,57 @@ let pr_transitive_cl ~cmp_v ppf edges =
     edges [] in
   pr_ineqn ppf ineqn
 
-let check_one_redund ~cmp_v ineqn a =
+(* [b ≤ 0] implies [a ≤ 0] by itself exactly when [a - b] is a
+   nonpositive constant: the rows share their linear part and [a] has the
+   smaller constant. So the rows a set implies are found by looking up the
+   linear part in an index that keeps the largest constant of each, with
+   zero coefficients dropped from the key. *)
+let redund_key vars = List.filter (fun (_, k) -> k <>/ !/0) vars
+let redund_add (vars, cst, lc) index =
+  affine_add ~is_lhs:true (redund_key vars, cst, lc) index
+let redund_index ineqn = List.fold_right redund_add ineqn affine_empty
+
+let check_one_redund index (vars, cst, lc as a) =
   (* A result [0=0] may represent a violation of strict inequality. *)
   taut_strict_ineq a ||
-  List.exists (fun b -> taut_ineq (diff ~cmp_v a b)) ineqn
+  affine_mem ~is_lhs:true (redund_key vars, cst, lc) index
 
-(* Checks redundancy only with respect to a single other atom. *)
-let keep_one_nonredund ~cmp_v ~acc l =
-  let rec loop acc = function
+(* Checks redundancy only with respect to a single other atom. A later
+   row is dropped when an earlier kept row, or a row of [index], implies
+   it. *)
+let keep_one_nonredund ~index l =
+  let rec loop index acc = function
     | [] -> List.rev acc
     | a::l ->
-      if check_one_redund ~cmp_v acc a then loop acc l
-      else loop (a::acc) l in
-  loop acc l
+      if check_one_redund index a then loop index acc l
+      else loop (redund_add a index) (a::acc) l in
+  loop index [] l
 
-let merge_one_nonredund ~cmp_v ~cmp_w l1 l2 = (* merge cmp_w l1 l2 *)
-  let l2 = List.filter
-      (fun e -> not (check_one_redund ~cmp_v l1 e)) l2 in
-  let l1 = List.filter
-      (fun e -> not (check_one_redund ~cmp_v l2 e)) l1 in
-  let rec aux acc = function
+(* Merges the sorted new rows [l1] into the sorted worklist [l2]. A row of
+   either list implied by one row of the other is dropped, and so is a new
+   row implied by an earlier new row. The surviving worklist rows cannot
+   imply a surviving new row, so the merge consults only the new rows it
+   has already placed. *)
+let merge_one_nonredund ~cmp_w l1 l2 =
+  match l1 with
+  | [] -> List.filter (fun e -> not (taut_strict_ineq e)) l2
+  | _ ->
+  let l2 =
+    let index = redund_index l1 in
+    List.filter (fun e -> not (check_one_redund index e)) l2 in
+  let l1 =
+    let index = redund_index l2 in
+    List.filter (fun e -> not (check_one_redund index e)) l1 in
+  let rec aux index acc = function
     | [], l -> List.rev_append acc l
-    | l, [] -> keep_one_nonredund ~cmp_v ~acc l
+    | l, [] -> List.rev_append acc (keep_one_nonredund ~index l)
     | e1::tl1, (e2::_ as l2) when cmp_w e1 e2 <= 0 ->
-      if check_one_redund ~cmp_v acc e1
-      then aux acc (tl1, l2)
-      else aux (e1::acc) (tl1, l2)
+      if check_one_redund index e1
+      then aux index acc (tl1, l2)
+      else aux (redund_add e1 index) (e1::acc) (tl1, l2)
     | l1, e2::tl2 ->
-      aux (e2::acc) (l1, tl2) in
-  aux [] (l1, l2)
+      aux index (e2::acc) (l1, tl2) in
+  aux affine_empty [] (l1, l2)
 
 (* FIXME: should we assume order? *)
 let no_scope_viol ~cmp_v ~upward_of ~bvs (vars, _, _) =
@@ -896,7 +918,20 @@ let trans_wset ~cmp_v ineqs is_left wn =
       proj (WSet.add w acc) (more @ wn) in
   proj WSet.empty wn
 
-let trans_affine ~cmp_v (ineqs : ineqs) ~is_lhs wn =
+(* Raised by a check given [max_rows] once its projection steps have
+   derived more rows than that: one per pair of opposite bounds combined,
+   kept or not, and one per row the closure of bounds derives. It is not a
+   verdict: the formula may be satisfiable or not. *)
+exception Projection_limit
+
+(* One count of created rows, shared by every solve it is passed to. *)
+let row_charge = function
+  | None -> ignore
+  | Some limit ->
+    let rows = ref 0 in
+    fun n -> rows := !rows + n; if !rows > limit then raise Projection_limit
+
+let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
     match wn with
     | [] -> acc
@@ -908,16 +943,16 @@ let trans_affine ~cmp_v (ineqs : ineqs) ~is_lhs wn =
       let is_left = if k </ !/0 then not is_lhs else is_lhs in
       let more = if is_left then left else right in
       let w1 = vars, cst, loc in
-      let more =
-        List.map (fun w2 -> sum_w ~cmp_v (mult k w2) w1)
-          (affine_to_ineqn more) in
+      let more = affine_to_ineqn more in
+      charge (List.length more);
+      let more = List.map (fun w2 -> sum_w ~cmp_v (mult k w2) w1) more in
       proj (affine_add ~is_lhs w acc) (more @ wn) in
   proj affine_empty wn
 
 type quant_viol_response =
     Store_viol of VarSet.t | Fail_viol of VarSet.t | Ignore_viol
 
-let solve_aux ~use_quants ?(strict=false)
+let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
   let storeable, use_quants, bvs = match use_quants with
@@ -1050,7 +1085,7 @@ let solve_aux ~use_quants ?(strict=false)
       "NumS.solve-project:@\nineqs=%a@\nimplicits=%a@\nineqn0=@ %a@\n%!"
       pr_ineqs ineqs pr_eqn implicits pr_ineqn ineqn0; *]*)  
     let handle_proj v k vars cst loc ineqn =
-      let trans_affine = trans_affine ~cmp_v ineqs in
+      let trans_affine = trans_affine ~charge ~cmp_v ineqs in
       let left, right =
         try VarMap.find v ineqs
         with Not_found -> affine_empty, affine_empty in
@@ -1061,13 +1096,15 @@ let solve_aux ~use_quants ?(strict=false)
         then
           (if not strict && affine_mem ~is_lhs:false ohs right
            then [], [], ([], [])
-           else [], [ohs],
-                affine_partition_map (fun lhs -> project v lhs ohs) left)
+           else (charge (CombMap.cardinal left);
+                 [], [ohs],
+                 affine_partition_map (fun lhs -> project v lhs ohs) left))
         else
           (if not strict && affine_mem ~is_lhs:true ohs left
            then [], [], ([], [])
-           else [ohs], [],
-                affine_partition_map (fun rhs -> project v ohs rhs) right) in
+           else (charge (CombMap.cardinal right);
+                 [ohs], [],
+                 affine_partition_map (fun rhs -> project v ohs rhs) right)) in
       (*[* Format.printf
         "NumS.solve-project: try v=%s@\nmore_ineqn=@ %a@\nmore_impl=@ %a@\n%!"
         (var_str v) pr_ineqn more_ineqn pr_eqn more_implicits; *]*)  
@@ -1081,7 +1118,7 @@ let solve_aux ~use_quants ?(strict=false)
         | _ -> true)
         more_ineqn in
       let ineqn =
-        merge_one_nonredund ~cmp_v ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+        merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
@@ -1151,7 +1188,7 @@ let solve_aux ~use_quants ?(strict=false)
   (*[* Format.printf "NumS.solve: solving ineqs...@\nineqn=%a@\n%!"
     pr_ineqn ineqn; *]*)
   let ineqs, implicits = proj ineqs (more_implicits @ !eqs_implicits)
-      (keep_one_nonredund ~cmp_v ~acc:[] (more_ineqn @ ineqn)) in
+      (keep_one_nonredund ~index:affine_empty (more_ineqn @ ineqn)) in
   (*[* Format.printf "NumS.solve: done@\nineqs=@ %a@\n%!"
     pr_ineqs ineqs; *]*)
   
@@ -1160,7 +1197,7 @@ let solve_aux ~use_quants ?(strict=false)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
-let solve_get_eqn ~use_quants ?strict
+let solve_get_eqn ~use_quants ?strict ?(charge=ignore)
     ?(eqs=VarMap.empty) ?(ineqs=VarMap.empty) ?(eqs'=VarMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
@@ -1188,7 +1225,7 @@ let solve_get_eqn ~use_quants ?strict
       all_ineqn := ineqn0 @ !all_ineqn;
       all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
       loop
-        (solve_aux ~use_quants ?strict ~eqs ~ineqs ~optis ~suboptis
+        (solve_aux ~use_quants ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':VarMap.empty
            ~ineqn:[] ~cnj:[] ~cnj':[] ~cmp_v ~cmp_w uni_v)) in
@@ -1198,17 +1235,17 @@ let solve_get_eqn ~use_quants ?strict
   then (varmap_merge eqs eqs', ineqs, [], []), [], [], [], []
   else
     let (eqs,ineqs,optis,suboptis as res) =
-      loop (solve_aux ~use_quants ?strict ~eqs ~ineqs ~eqs' ~optis ~suboptis
+      loop (solve_aux ~use_quants ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
               ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
     (*[* Format.printf "NumS.main-solve: done@\n%a@\n@\n%!"
       pr_state res; *]*)
     res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
 
-let solve ?strict
+let solve ?strict ?charge
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
   let res, _, _, implicits, _ =
-    solve_get_eqn ~use_quants:Ignore_viol ?strict
+    solve_get_eqn ~use_quants:Ignore_viol ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
   (*[* if implicits <> []
@@ -1234,13 +1271,13 @@ exception Result of w_subst * ineqs * optis * suboptis * t_validation
 let debug_dep = ref 0
 let no_pass_msg = "Could not solve numeric SCA (algorithm step 5b)"
 
-let implies_case ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
+let implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
     c_optis c_suboptis =
   (*[* Format.printf "implies_case: prem=@ %a@\nconcl=@ %a@\n%!"
     pr_ans (eqs, ineqs) pr_eqnineqn (c_eqn, c_ineqn); *]*)
   let impossible_strict ws =
     try
-      ignore (solve ~strict:true ~eqs ~ineqs ~ineqn:ws ~cmp_v ~cmp_w uni_v);
+      ignore (solve ~strict:true ?charge ~eqs ~ineqs ~ineqn:ws ~cmp_v ~cmp_w uni_v);
       false
     with Terms.Contradiction _ -> true in
   let opposite = mult !/(-1) in
@@ -1323,23 +1360,24 @@ let choices ~cmp_v ~intro_cho_ineq optis suboptis =
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
-let rec exists_linear_case ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
+let rec exists_linear_case ?charge ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
   | [] -> accepts eqs ineqs
   | arms :: rest ->
     List.exists (fun arm ->
         let eqn, ineqn, _, _ = split_formula arm in
         try
-          let eqs, ineqs, _, _ = solve ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
-          exists_linear_case ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
+          let eqs, ineqs, _, _ =
+            solve ?charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
+          exists_linear_case ?charge ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
         with Terms.Contradiction _ -> false) arms
 
-let implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
+let implies ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
     c_optis c_suboptis =
   let proves eqs ineqs =
-    implies_case ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn c_optis c_suboptis in
+    implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn c_optis c_suboptis in
   proves eqs ineqs ||
   ((optis <> [] || suboptis <> []) &&
-   not (exists_linear_case ~cmp_v ~cmp_w uni_v (fun e i -> not (proves e i))
+   not (exists_linear_case ?charge ~cmp_v ~cmp_w uni_v (fun e i -> not (proves e i))
           eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:true optis suboptis)))
 
 let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
@@ -1428,7 +1466,7 @@ let implies_ineq ~cmp_v ~cmp_w ineqs ineq =
             | _ -> true)
           more_ineqn in
       let ineqn =
-        merge_one_nonredund ~cmp_v ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+        merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
@@ -4659,11 +4697,12 @@ let state_cmp_w (xs,_,_) (ys,_,_) = match xs, ys with
   | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
   | (x,_)::_, (y,_)::_ -> state_cmp_v x y
 
-let state_has_case accepts (eqs, bounds, optis, suboptis) =
-  exists_linear_case ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
+let state_has_case ?charge accepts (eqs, bounds, optis, suboptis) =
+  exists_linear_case ?charge ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
-let satisfiable_case_exn ?state accepts cnj =
+let satisfiable_case_exn ?max_rows ?state accepts cnj =
+  let charge = row_charge max_rows in
   let eqs, ineqs, optis, suboptis = match state with
     | None -> None, None, None, None
     | Some (eqs, ineqs, optis, suboptis) ->
@@ -4671,17 +4710,20 @@ let satisfiable_case_exn ?state accepts cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let eqs, ineqs, optis, suboptis =
-    solve ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
-  if not (state_has_case accepts (eqs,ineqs,optis,suboptis)) then (
+    solve ~charge ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
+  if not (state_has_case ~charge accepts (eqs,ineqs,optis,suboptis)) then (
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
-let satisfiable_exn ?state cnj = satisfiable_case_exn ?state (fun _ _ -> true) cnj
+let satisfiable_exn ?max_rows ?state cnj =
+  satisfiable_case_exn ?max_rows ?state (fun _ _ -> true) cnj
 
-let satisfiable ?state cnj =
-  try Right (satisfiable_exn ?state cnj)
+(* [Projection_limit] passes through: running out of rows is not a
+   contradiction. *)
+let satisfiable ?max_rows ?state cnj =
+  try Right (satisfiable_exn ?max_rows ?state cnj)
   with Terms.Contradiction _ as e -> Left e
 
 (* A provider whose premise is a subformula of this guard holds here.
@@ -4987,18 +5029,18 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
         | Failure msg when msg = "int_of_big_int" -> None) [!/1; !/(-1)]
   with Not_found -> []
 
-let implies_cnj (eqs, ineqs, optis, suboptis) cnj =
+let implies_cnj ?max_rows (eqs, ineqs, optis, suboptis) cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~cmp_v cnj in
-  implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
-    c_optis c_suboptis 
+  implies ~charge:(row_charge max_rows) ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
+    c_eqn c_ineqn c_optis c_suboptis
 
 (* Solve each hidden-dependent linear case with private variables first.
    The solver has paired every lower bound with every upper bound. Its
    remaining bounds for a pivot mention only later variables, so a valuation
    of the retained rows extends in reverse pivot order over the rationals. *)
-let project_exists ~vars phi =
+let project_exists ?max_rows ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
@@ -5010,8 +5052,10 @@ let project_exists ~vars phi =
   let visible x _ = not (VarSet.mem x vars) in
   let independent pair = VarSet.is_empty (VarSet.inter vars (fvs_2w pair)) in
   let unrestricted _ = false in
+  let charge = row_charge max_rows in
   try
-    let eqs,bounds,optis,suboptis = solve ~cnj:dependent ~cmp_v ~cmp_w unrestricted in
+    let eqs,bounds,optis,suboptis =
+      solve ~charge ~cnj:dependent ~cmp_v ~cmp_w unrestricted in
     (* An equation can move a whole extremum onto public coordinates. Keep
        that atom intact so the projected domain still fits a single scheme. *)
     let common_o,branch_o = List.partition independent optis
@@ -5033,7 +5077,8 @@ let project_exists ~vars phi =
               | []::_ -> cells
               | _ ->
                 try
-                  let eqs,bounds,_,_ = solve ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
+                  let eqs,bounds,_,_ =
+                    solve ~charge ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
                   visit eqs bounds public cells rest
                 with Terms.Contradiction _ -> cells) cells
             (extremum_arms ~cmp_v ~intro_cho_ineq:false ~exact pair) in
@@ -6553,7 +6598,7 @@ let abductive_holds q ~bvs (eqs, ineqs, optis, suboptis : state) cnj =
 
 (* For an affine template with the given coefficient columns and constant,
    eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
-let affine_validity loc columns constant eqs bounds =
+let affine_validity ?max_rows loc columns constant eqs bounds =
   let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_) =
     let u = Terms.fresh_num_var () in
     let cols = List.fold_left (fun map (v,k) ->
@@ -6568,7 +6613,7 @@ let affine_validity loc columns constant eqs bounds =
   let zero = Cst (0,1) in
   let dual = VarMap.fold (fun _ col facts -> Eq (row col,zero,loc)::facts)
       cols (Leq (row (constant,!/0),zero,loc)::signs) in
-  match project_exists ~vars:private_vars dual with
+  match project_exists ?max_rows ~vars:private_vars dual with
   | [cone] -> cone
   | _ -> raise Not_found
 
@@ -6590,25 +6635,37 @@ let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
 
+(* The largest number of rows one check of [separating_guard] may derive.
+   In the test suite no check there derives more than 14. Before the
+   variable limit below, the checks of [kept_tap] (driver 28) that took 4
+   to 16 s each kept over 2,000. *)
+let separating_guard_max_rows = 1000
+
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
    description. Project them away before comparing the forbidden and live
    cells, so a live cell may keep any one of its points. *)
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  (* Every solve here is capped. Running out of rows ends the search like
+     running out of fuel: no guard is found. *)
+  let max_rows = separating_guard_max_rows in
+  let satisfiable ?state cnj = satisfiable ~max_rows ?state cnj
+  and satisfiable_exn ?state cnj = satisfiable_exn ~max_rows ?state cnj in
+  try
   let fresh = Terms.fresh_num_var in
   let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
       variables VarMap.empty in
   let offset = fresh () in
   let spend () = if !fuel <= 0 then raise Not_found else decr fuel in
   let validity columns constant eqs bounds =
-    spend (); affine_validity loc columns constant eqs bounds in
+    spend (); affine_validity ~max_rows loc columns constant eqs bounds in
   let columns = VarMap.map (fun a -> [a,!/1],!/0) normal in
   let case_cones state =
     let cases = ref [] in
     let collect eqs bounds =
       cases := validity columns [offset,!/1] eqs bounds :: !cases; false in
     (* Returning false asks the visitor to continue through every feasible arm. *)
-    ignore (state_has_case collect state);
+    ignore (state_has_case ~charge:(row_charge (Some max_rows)) collect state);
     !cases in
   let forbidden_cones = concat_map (fun (cnj,_) -> match satisfiable cnj with
       | Left _ -> [] | Right state -> case_cones state) forbidden in
@@ -6632,7 +6689,8 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
             | Left _ -> None | Right next -> select next rest)
           (atom_violations violation atom)) cone in
   let full = !fuel in
-  let attempt f = fuel := full; try f () with Not_found -> None in
+  let attempt f = fuel := full;
+    try f () with Not_found | Projection_limit -> None in
   let single cone = select (satisfiable_exn cone) live_cones in
   match attempt (fun () -> match single (List.concat forbidden_cones) with
       | None -> None | Some w -> accept [w]) with
@@ -6650,8 +6708,9 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
       let collect eqs bounds = spend (); cases := (eqs,bounds)::!cases; false in
       List.iter (fun cell -> match satisfiable cell with
           | Left _ -> ()
-          | Right st -> ignore (state_has_case collect st))
-        (project_exists ~vars:hidden facts);
+          | Right st ->
+            ignore (state_has_case ~charge:(row_charge (Some max_rows)) collect st))
+        (project_exists ~max_rows ~vars:hidden facts);
       !cases in
     (* With the other witnesses fixed, coefficients in each surviving system
        K already protect them. A new point x is blocked exactly when every
@@ -6668,7 +6727,8 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         | true,false -> 1 | false,true -> -1 | _ -> state_cmp_v a b in
       let rec outside state = function
         | [] ->
-          let eqs,bounds,_,_ = solve ~cnj:(formula_of_state state)
+          let eqs,bounds,_,_ = solve ~charge:(row_charge (Some max_rows))
+              ~cnj:(formula_of_state state)
               ~cmp_v:last ~cmp_w:(order_rows last) (fun _ -> false) in
           let choose values v x = nearest_in_interval (coordinate_interval eqs bounds values v) x in
           let gap = choose VarMap.empty slack (!/1) in
@@ -6679,7 +6739,8 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         | region::rest -> find_map (fun atom -> find_map (fun side ->
               spend ();
               match satisfiable ~state side with
-              | Right next when not (implies_cnj next [Leq (e,Cst (0,1),loc)]) -> outside next rest
+              | Right next when not (implies_cnj ~max_rows next [Leq (e,Cst (0,1),loc)]) ->
+                outside next rest
               | _ -> None) (atom_violations positive atom)) region in
       find_map (fun (eqs,bounds) -> outside (eqs,bounds,[],[]) blocked) cells in
     let refinable = ref false in
@@ -6716,7 +6777,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
            containing one. Apply this only after private indices are projected. *)
         let subset a b = List.for_all (fun (ae,ab) ->
             List.exists (fun (be,bb) ->
-                spend (); implies_cnj (ae,ab,[],[]) (expand_eqineqs be bb)) b) a in
+                spend (); implies_cnj ~max_rows (ae,ab,[],[]) (expand_eqineqs be bb)) b) a in
         let required = List.fold_left (fun old st ->
             let cells = samples st in
             if List.exists (fun prior -> subset prior cells) old then old
@@ -6739,13 +6800,15 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
                 add (k+1) (a :: b :: minus_num a :: minus_num b :: grid) in
             refine n (unique_sorted ~cmp:compare_num (add 1 grid)) in
         refine 0 [!/0])
+  with Projection_limit -> None
 
 (* The fuel of [separating_guard] bounds the number of satisfiability
-   checks, not the cost of one. Eliminating variables from the cones costs
-   more with each dimension of the coefficient space: with four guard
-   variables a single check can run for seconds. So over more variables,
-   search for a guard on at most three of them, fewest first, all sharing
-   the fuel. The guards found in the examples have two variables. *)
+   checks, and [separating_guard_max_rows] the rows one check may create.
+   Eliminating variables from the cones costs more with each dimension of
+   the coefficient space: with four guard variables a single check created
+   thousands of rows. So over more variables, search for a guard on at
+   most three of them, fewest first, all sharing the fuel. The guards found
+   in the examples have two variables. *)
 let separating_guard_max_variables = 3
 
 let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =

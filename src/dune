@@ -26,7 +26,7 @@
  (public_name invargent)
  (package invargent)
  (modules Main)
- (libraries invargent_lib))
+ (libraries invargent_lib unix))
 
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.

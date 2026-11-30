@@ -214,15 +214,22 @@ val empty_state : state
 val formula_of_state : state -> NumDefs.formula
 val num_to_formula : NumDefs.formula -> Terms.formula
 val pr_state : Format.formatter -> state -> unit
+(** Raised by a check given [max_rows] once its projection steps have
+    derived more than that many rows, counting every pair of opposite bounds
+    they combine. The count covers the check's case split on extrema. It is
+    not a verdict: the formula may be satisfiable or not. A check without
+    [max_rows] never raises it. *)
+exception Projection_limit
 val satisfiable :
-  ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
-val satisfiable_exn : ?state:state -> NumDefs.formula -> state
+  ?max_rows:int -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
+val satisfiable_exn : ?max_rows:int -> ?state:state -> NumDefs.formula -> state
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
-val implies_cnj : state -> NumDefs.formula -> bool
+val implies_cnj : ?max_rows:int -> state -> NumDefs.formula -> bool
 (** Existential projection over rational indices. The result is a disjunction
     of conjunctions. Atoms independent of [vars] retain their original form. *)
-val project_exists : vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
+val project_exists :
+  ?max_rows:int -> vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
 type cycle_domain = Outside_directions | Empty_cycle | Cycle_guard of NumDefs.formula
 
 (** A recursive data value with affine field indices. Project a common

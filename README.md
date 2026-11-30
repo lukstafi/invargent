@@ -50,6 +50,8 @@ Running `invargent` and the tests also needs the SMT solver [z3](https://github.
 
 The test executable takes ounit2's options after `--`. For example, `dune exec src/Tests.exe -- -list-test` lists the cases, `-only-test <path>` runs a selection, `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process.
 
+To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
+
 The order domain is postponed to v2.1. The v2.0 release is focused on improving coverage (i.e. inferring the intended invariants for some cases where before InvarGenT would fail to infer anything).
 
 I decided to implement a new domain / sort. It will be an order domain, with bottom aka. zero element, top element, and successor. $p <= succ p, succ p <= p ==> p = top, p <= q && q <= p ==> p = q$. The subset of named elements (corresponding to the Herbrand model) is a linear order ($zero, succ zero, succ (succ zero), ..., top$), but the domain does not assume linearity. Thus it can be extended with incomparable constants in a future version.
