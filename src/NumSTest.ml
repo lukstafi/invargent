@@ -152,6 +152,9 @@ let tests = "NumS" >::: [
     check ["i+j=0"] ["i≤0 ∧ j≤0";"i≤0"];
     check ["i=1 ∧ j=0"; "i=0 ∧ j=1"] ["i≤0 ∧ j≤0"];
     check ["i=1 ∧ j=0"; "i=0 ∧ j=1"] ["i≤0 ∧ j≤0"; "1≤i ∧ 1≤j"];
+    (* The guard i+j≥1 needs two of the four variables. *)
+    check ["i=1 ∧ j=0 ∧ k=0 ∧ l=0"; "i=0 ∧ j=1 ∧ k=0 ∧ l=0"]
+      ["i≤0 ∧ j≤0 ∧ k≤0 ∧ l≤0"];
     check ["i=0 ∧ j≤0"; "i≤0 ∧ j=0"] ["0≤i ∧ 0≤j"];
     check ["i=3 ∧ j= -4"; "i= -2 ∧ j=3"] ["i≤0 ∧ j≤0"];
     check ["2 i= -1 ∧ 3 j= -1"] ["min|max(i,j)"];
