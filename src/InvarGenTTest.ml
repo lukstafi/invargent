@@ -264,6 +264,7 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
+  | Num_budget  (** numeric abduction runs out of steps or backtracking: not a refutation *)
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
@@ -274,6 +275,7 @@ let pr_rejection = function
   | Quantifier_violation -> "a quantifier violation"
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
+  | Num_budget -> "an exhausted numeric abduction"
   | Reachable_assert -> "a reachable assert false"
   | Range -> "a range stop"
   | Not_converging -> "non-converging answers"
@@ -300,7 +302,10 @@ let rejection_of = function
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some Quantifier_violation
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
-  | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) -> Some Num_abduction
+  | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
+    (* The same flags select the command line's hints to raise a limit. *)
+    if !NumS.abd_timeout_flag || !NumS.abd_fail_flag then Some Num_budget
+    else Some Num_abduction
   | Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> Some Not_converging
   | _ -> None
 
@@ -326,7 +331,10 @@ let assert_rejected msg expected run =
 (** A negative control: [source] must be rejected for the [expected]
     reason. *)
 let assert_rejects ?integer_target msg expected source =
-  assert_rejected msg expected (fun () -> ignore (infer_source ?integer_target source))
+  let file = !Defs.current_file_name in
+  Defs.current_file_name := "<inline source>";
+  Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
+      assert_rejected msg expected (fun () -> ignore (infer_source ?integer_target source)))
 
 let tests = "InvarGenT" >::: [
       "a failed fully annotated solve restores the annotation settings" >:: (fun () ->
@@ -459,8 +467,13 @@ let tests = "InvarGenT" >::: [
           "let rec pair = efunction Z -> (0,0) | S t -> let (x,y) = pair t in " ^ step ^
           "\nlet seen = let xy = pair (S (S Z)) in equal xy" in
         ignore (infer_source (program "(y+1,x+1)"));
-        assert_rejects "the second successor returns (1,2)" Num_abduction
-          (program "(1,x+1)"));
+        (* At the default of ten backtracking steps the abduction stops on
+           its budget before it refutes the client. *)
+        let old_fail = !NumS.abd_fail_timeout_count in
+        NumS.abd_fail_timeout_count := 100;
+        Fun.protect ~finally:(fun () -> NumS.abd_fail_timeout_count := old_fail) (fun () ->
+            assert_rejects "the second successor returns (1,2)" Num_abduction
+              (program "(1,x+1)")));
       "a scaled index can become an independent witness" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "datatype Seed\ndatacons V : ∀i. Num i ⟶ Seed\n" ^
