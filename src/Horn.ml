@@ -428,6 +428,9 @@ let abstract_program ?(annotated=[]) annot =
       | IValConstr (_, Extype i, _, _, _, _, c_args, _) when not (List.mem i in_schemes) ->
         Hashtbl.replace Checker.local_ex_params i c_args
       | _ -> ()) annot;
+  (* The abstracted schemes no longer have the variables the search's
+     witnesses name, so only the opening decisions carry over. *)
+  let plain_choices c = {no_choices with opened = c.opened} in
   let rec go acc roots = function
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
@@ -435,20 +438,20 @@ let abstract_program ?(annotated=[]) annot =
       let item', item_roots = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem loc annotated ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                      List.map (abstract_expr x) tests, elim, loc), []
+                      List.map (abstract_expr x) tests, plain_choices elim, loc), []
         | ILetVal (docu, p, e, sch, schs, elim, loc) when List.mem loc annotated ->
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) (pat_name p) e, sch,
-                   schs, elim, loc), []
+                   schs, plain_choices elim, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                      List.map (abstract_expr x) tests, elim, loc),
+                      List.map (abstract_expr x) tests, plain_choices elim, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                   schs, elim, loc),
+                   schs, plain_choices elim, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
@@ -459,7 +462,7 @@ let abstract_program ?(annotated=[]) annot =
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) name e, abs,
-                   List.map (fun (x, _, a) -> x, a) published, elim, loc),
+                   List.map (fun (x, _, a) -> x, a) published, plain_choices elim, loc),
           List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, loc)
           when not (List.mem i given_ex) ->

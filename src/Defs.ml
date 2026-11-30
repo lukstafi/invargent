@@ -113,6 +113,7 @@ type quant_ops = {
   uni_v : var_name -> bool;
   same_as : var_name -> var_name -> unit;
   upward_of : var_name -> var_name -> bool;
+  b_renaming : var_name -> var_name VarMap.t;
 }
 
 let empty_q = {
@@ -120,6 +121,7 @@ let empty_q = {
   uni_v = (fun _ -> false);
   same_as = (fun _ _ -> ());
   upward_of = (fun _ _ -> false);
+  b_renaming = (fun _ -> VarMap.empty);
 }
   
 

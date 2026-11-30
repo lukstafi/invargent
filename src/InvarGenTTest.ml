@@ -75,11 +75,27 @@ let expected_rejections : (string * string) list = [
   "lattice_guard", "#38";
 ]
 
+(** Fixtures whose every obligation reaches the solver without a
+    quantifier, because the search exports its witnesses (#44): the checker
+    must accept them on any machine. *)
+let quantifier_free = [
+  "folded_cyclic_value"; "inferred_folded_cycle"; "weighted_prefix_cycle";
+  "liquid_heapsort_heapify_simpler";
+  "liquid_heapsort_heapify_simpler2"; "liquid_heapsort_heapify_simpler3";
+]
+
 (* The checker for a fixture: a counterexample fails the test unless the
    fixture is listed, and a listed fixture must not be accepted. *)
 let checker_for file =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
+  if List.mem name quantifier_free then (fun annot ->
+      let before = Checker.stats.Checker.quantified in
+      InvarGenT.check_annotated annot;
+      assert_equal ~printer:string_of_int
+        ~msg:("quantified solver queries for " ^ name) 0
+        (Checker.stats.Checker.quantified - before))
+  else
   fun annot ->
     match InvarGenT.check_annotated annot, listed with
     | (), None -> ()

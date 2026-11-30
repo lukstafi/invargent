@@ -5603,6 +5603,62 @@ let cycle_alias ~premise ~hidden opening loc =
   with Not_found | Terms.Contradiction _ -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
+(* A definition of a hidden index: a linear term, or the absolute value of
+   one. Each term mentions only known indices and earlier definitions. *)
+type opening_def = Opening_eq of term | Opening_abs of term
+
+(* The tight opening of the hidden indices of [opening] under [premise],
+   validated on the whole premise: on each cell where the absolute values
+   have fixed signs the definitions are affine, and every row of the
+   opening must follow. Coverage proved by fibres or projection does not
+   give a term, so it gives no opening here. *)
+let instance_opening ~premise ~hidden opening loc =
+  (* Validation splits on the sign of every absolute value: past this many
+     the cells cost more than the search itself. *)
+  let cmp_v = state_cmp_v and max_abs = 6 in
+  try
+    let parent = cycle_rows premise in
+    if cycle_point parent = None then None else
+    let eq,leq,opt,subopt = split_flatten ~cmp_v opening in
+    if opt<>[] || subopt<>[] then None else
+    let vars rows = List.fold_left (fun vs w -> VarSet.union vs (fvs_w w)) VarSet.empty rows in
+    let pending = VarSet.inter hidden (vars (eq @ leq)) in
+    let known = VarSet.diff (vars (parent @ eq @ leq)) hidden in
+    let rec define known pending defs =
+      if VarSet.is_empty pending then Some (List.rev defs) else
+      let from_eq = List.find_map (fun row ->
+          match VarSet.elements (VarSet.inter pending (fvs_w row)) with
+          | [v] -> Some (v,`Eq (snd (cycle_bound v row))) | _ -> None) eq in
+      let choice = match from_eq with Some c -> Some c | None ->
+        List.find_map (fun v -> try
+            let u,_ = cycle_abs v known leq in Some (v,`Abs u)
+          with Not_found -> None) (VarSet.elements pending) in
+      match choice with
+      | None -> None
+      | Some (v,d) -> define (VarSet.add v known) (VarSet.remove v pending) ((v,d)::defs) in
+    match define known pending [] with
+    | None -> None
+    | Some defs ->
+      let abs = List.length (List.filter (function _,`Abs _ -> true | _ -> false) defs) in
+      if abs > max_abs then None else
+      let rec cells cell sb = function
+        | [] ->
+          cycle_point cell = None ||
+          let entails = cycle_entails cell loc and sub = subst_w ~cmp_v sb in
+          List.for_all (fun w -> let w = sub w in entails w && entails (mult !/(-1) w)) eq &&
+          List.for_all (fun w -> entails (sub w)) leq
+        | (v,`Eq w)::rest -> cells cell (VarMap.add v (subst_w ~cmp_v sb w) sb) rest
+        | (v,`Abs u)::rest ->
+          let u = subst_w ~cmp_v sb u in
+          let side sign w = cells (mult sign u::cell) (VarMap.add v w sb) rest in
+          side !/(-1) u && side !/1 (mult !/(-1) u) in
+      if not (cells parent VarMap.empty defs) then None else
+      Some (List.map (function
+          | v,`Eq w -> v,Opening_eq (expand_w w)
+          | v,`Abs u -> v,Opening_abs (expand_w u)) defs)
+  with Not_found | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
+
 (* A constant negative second difference makes every later guard equivalent
    to x >= 2*k*z-k^2 for k>=0, with z'=z-1 and x'=x-2*z+1. On z<=N it
    suffices to take k<=N. Reflecting [0,N] about its midpoint halves the

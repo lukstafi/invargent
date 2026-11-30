@@ -10,12 +10,20 @@
     opens, and every arm the search erased, as [assert false]. An erased
     arm thus yields an obligation that its premises are contradictory.
 
-    Existential variables are eliminated before solving only by the
+    The annotated program also carries the search's witnesses for some
+    existential variables: the parameters of a package that a [let ... in]
+    opens, and the hidden indices of a scheme at a use. The checker builds
+    the definition of each witnessed variable itself and checks the
+    obligation with it. It does not trust a witness: a wrong one fails like
+    any other conclusion.
+
+    Other existential variables are eliminated before solving only by the
     one-point rule: an equation [x = t] in the conjunction that binds [x]
     substitutes [t] for [x]. Equations between constructor terms are first
     decomposed. Both steps preserve equivalence, so the checker searches
     for no witness: the solver receives the remaining quantifiers in
-    program order.
+    program order. A closed existential is decided as the satisfiability
+    of its body.
 
     One rule goes beyond the plain typing rules. Every value of a datatype
     satisfies an invariant of its indices, which the checker derives from
@@ -173,7 +181,11 @@ type state = {
   constructors : (cns_name, constructor) Hashtbl.t;
   (* Annotation variable names in scope, mapped to checker variables. *)
   ren : var_name VarMap.t;
-  elim : (pat * int option) list;
+  (* The search's choices in this definition. *)
+  choices : choices;
+  (* What the packages opened so far bind: the pattern of the opening, and
+     the program variables with their types. *)
+  opened_envs : (pat * (string * typ) list) list;
   ctx : ctx;
   (* The index invariants of datatypes: empty unless a first check failed. *)
   invariants : invariants;
@@ -187,6 +199,95 @@ type state = {
 }
 
 let reject msg loc = raise (Rejected {msg; loc; refuted = true})
+
+(** {2 The search's witnesses}
+
+    A witness defines a variable that the typing rules leave existential.
+    The checker resolves its placeholders and builds the definition, an
+    equation or [Opti (u - v, -u - v)] for [v = |u|]. Both have exactly one
+    solution for every value of the other variables, so [∀v. D(v) ⟹ Q]
+    implies [∃v. Q]. A wrong witness makes the conclusion fail. *)
+
+let malformed what loc =
+  reject ("Checker: the search's witness " ^ what ^ " is malformed") loc
+
+(* The variable at a path in a type: an argument index at each step. *)
+let rec var_at_path t path =
+  match t, path with
+  | TVar v, [] -> Some v
+  | Alien (Num_term (NumDefs.Lin (1, 1, v))), [] -> Some v
+  | TCons (_, args), i :: path when i >= 0 && i < List.length args ->
+    var_at_path (List.nth args i) path
+  | Fun (a, _), 0 :: path -> var_at_path a path
+  | Fun (_, r), 1 :: path -> var_at_path r path
+  | _ -> None
+
+(* The checker variable each placeholder stands for. [scheme] renames the
+   variables of an instantiated scheme that a witness may mention. *)
+let resolve_refs st ~scheme what loc (refs : wrefs) =
+  List.fold_left (fun sb (ph, r) ->
+      let v = match r with
+        | WScheme v -> VarMap.find_opt v scheme
+        | WScope v -> VarMap.find_opt v st.ren
+        | WOpened (p, x, path) ->
+          (match List.assq_opt p st.opened_envs with
+           | None -> None
+           | Some penv ->
+             (match List.assoc_opt x penv with
+              | None -> None
+              | Some t -> var_at_path t path)) in
+      match v with
+      | Some v when var_sort v = var_sort ph -> VarMap.add ph v sb
+      | _ -> malformed what loc) VarMap.empty refs
+
+(* The definitions of the witnessed variables of an instance of [sch] at
+   the use of [x] at [loc]: the variables, and the premises defining them.
+   A definition may mention the instance's parameters, the variables
+   defined before it, and variables in scope. *)
+let instance_witnesses st x loc (vs, _, ty) sb =
+  (* In integer mode a definition with a fractional coefficient can have no
+     solution, which would make its premise vacuous. *)
+  let integral {wdef; _} = match wdef with
+    | WEq t -> (match num_term_of t with Some n -> Smt.integral n | None -> true)
+    | WAbs u -> Smt.integral u in
+  match List.assoc_opt (x, loc) st.choices.uses with
+  | Some (ws, _) when !Smt.int_mode && not (List.for_all integral ws) -> [], []
+  | None -> [], []
+  | Some (ws, refs) ->
+    let what = "for " ^ x in
+    let ph = resolve_refs st ~scheme:sb what loc refs in
+    let params = fvs_typ ty in
+    let allowed = ref (VarSet.of_list (List.filter_map (fun v ->
+        if VarSet.mem v params then VarMap.find_opt v sb else None) vs)) in
+    let outer = VarSet.of_list (List.filter_map (function
+        | ph_v, (WScope _ | WOpened _) -> VarMap.find_opt ph_v ph
+        | _ -> None) refs) in
+    let defs = List.map (fun {wvar; wdef} ->
+        let v = match VarMap.find_opt wvar sb with
+          | Some v when not (VarSet.mem wvar params) && not (VarSet.mem v !allowed) -> v
+          | _ -> malformed what loc in
+        let check fvs =
+          if not (VarSet.subset fvs (VarSet.union !allowed outer)) then malformed what loc in
+        let atom = match wdef with
+          | WEq t ->
+            let t = hvsubst_typ ph t in
+            check (fvs_typ t);
+            (match num_term_of t with
+             | Some n when var_sort v = Num_sort ->
+               A (Num_atom (NumDefs.Eq (lin v, n, loc)))
+             | _ when var_sort v = typ_sort t -> Eqty (TVar v, t, loc)
+             | _ -> malformed what loc)
+          | WAbs u ->
+            if var_sort v <> Num_sort then malformed what loc;
+            let u = NumDefs.hvsubst_term ph u in
+            check (NumDefs.fvs_term u);
+            let minus_v = NumDefs.Lin (-1, 1, v) in
+            A (Num_atom (NumDefs.Opti (NumDefs.Add [u; minus_v],
+                                       NumDefs.Add [NumDefs.scale_term (-1) 1 u; minus_v],
+                                       loc))) in
+        allowed := VarSet.add v !allowed;
+        v, atom) ws in
+    List.map fst defs, List.map snd defs
 
 (* A fresh instance of a constructor, and the renaming that made it. *)
 let constructor_renamed st k loc =
@@ -280,10 +381,17 @@ let rec gen st env e t : f =
   | Var (x, loc) ->
     (match List.assoc_opt x env with
      | None -> reject ("Checker: undefined variable " ^ x) loc
-     | Some sch ->
-       let ws, phi, ty = instantiate sch in
-       ex ws (Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
-                    leaves st.ctx ("requirement of " ^ x) (replace_loc loc phi)]))
+     | Some ((vs, phi, ty) as sch) ->
+       let ws, sb = renaming vs in
+       let phi = hvsubst_formula sb phi and ty = hvsubst_typ sb ty in
+       (* The type equation stays beside the requirements, where the
+          one-point rule sees it. *)
+       let defined, defs = instance_witnesses st x loc sch sb in
+       let what = if defined = [] then "requirement of " ^ x
+         else "requirement of " ^ x ^ ", at the search's witness" in
+       ex (List.filter (fun w -> not (List.mem w defined)) ws)
+         (Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
+                all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))]))
   | Num (i, loc) ->
     leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
   | NumAdd (e1, e2, loc) ->
@@ -364,7 +472,7 @@ let rec gen st env e t : f =
              inhabited st x sch loc;
              gen {st with ren; chain} env e2 t])
   | Letin (_, p, e1, e2, loc) ->
-    let opened = match List.assq_opt p st.elim with
+    let opened = match List.assq_opt p st.choices.opened with
       | Some (Some i) -> Some i
       | _ -> None in
     let p' = match opened with
@@ -372,6 +480,16 @@ let rec gen st env e t : f =
       | None -> p in
     let a = fresh Type_sort in
     let t1 = match opened with
+      | Some i when List.mem_assq p st.choices.packages ->
+        (* The parameters of the package the search chose. *)
+        let params, refs = List.assq p st.choices.packages in
+        let ph = resolve_refs st ~scheme:VarMap.empty "for the package" loc refs in
+        let params = List.map (hvsubst_typ ph) params in
+        if List.exists (fun t -> not (VarSet.for_all (fun v ->
+            List.exists (fun (q, _) -> VarMap.find_opt q ph = Some v) refs)
+            (fvs_typ t))) params
+        then malformed "for the package" loc;
+        TCons (Extype i, params)
       | Some i ->
         (match Hashtbl.find_opt local_ex_params i with
          | Some params when List.for_all (function
@@ -381,12 +499,13 @@ let rec gen st env e t : f =
          | _ -> TVar a)
       | None -> TVar a in
     ex [a] (Conj [gen st env e1 t1;
-                  gen_clause ~arm:false {st with chain} env t1 t (p', [], e2)])
+                  gen_clause ~arm:false ?opening:(Option.map (fun _ -> p) opened)
+                    {st with chain} env t1 t (p', [], e2)])
 
 (* With [receives], the clause takes the argument of a function whose type
    a scheme gives: the argument, and every variable the pattern binds, is a
    value of its type, which satisfies its datatype's invariant. *)
-and gen_clause ?(arm=true) ?(receives=false) st env t1 t2 (p, guards, e as cl) =
+and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e as cl) =
   let chain = st.chain in
   let st = {st with chain = false} in
   let plain = match p, guards with (PVar _ | One _), [] -> true | _ -> false in
@@ -404,6 +523,9 @@ and gen_clause ?(arm=true) ?(receives=false) st env t1 t2 (p, guards, e as cl) =
       prem @ facts in
   let st = if VarMap.is_empty opened then st else
       {st with ren = VarMap.union (fun _ a _ -> Some a) opened st.ren} in
+  let st = match opening with
+    | None -> st
+    | Some key -> {st with opened_envs = (key, penv) :: st.opened_envs} in
   let env = List.map mono penv @ env in
   let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
       let a1 = fresh Num_sort and a2 = fresh Num_sort in
@@ -439,6 +561,11 @@ let definition st env x ((vs, phi, ty) as sch) e tests loc =
 (* The schemes a toplevel pattern publishes for its variables: each must be
    an instance of the definition's scheme [sch] through the pattern. *)
 let bound_schemes st p sch schs loc =
+  (* A variable that publishes the definition's own scheme is its
+     identity instance. *)
+  let schs = match p with
+    | PVar (y, _) -> List.filter (fun (x, s) -> x <> y || s <> sch) schs
+    | _ -> schs in
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
       let us, uphi, uty = instantiate sch in
@@ -456,8 +583,9 @@ let bound_schemes st p sch schs loc =
     schs
 
 let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
-  let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx; invariants;
-                     chain = false; witnessed = VarSet.empty; assumed} in
+  let st ctx choices =
+    {constructors; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
+     chain = false; witnessed = VarSet.empty; assumed} in
   match item with
   | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, loc) ->
@@ -476,21 +604,21 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
     Hashtbl.replace constructors name (vs, List.rev eqs @ phi, args, c_n, params);
     env, []
   | IPrimVal (_, x, sch, _, _) -> (x, close sch) :: env, []
-  | ILetRecVal (_, x, e, sch, tests, elim, loc) ->
+  | ILetRecVal (_, x, e, sch, tests, choices, loc) ->
     let sch = close sch in
     let env = (x, sch) :: env in
-    let st = st {item = "the definition of " ^ x; arm = None} elim in
+    let st = st {item = "the definition of " ^ x; arm = None} choices in
     env, [x, definition st env x sch e tests loc]
-  | ILetVal (_, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
+  | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, loc) ->
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
-    let st = st {item = "the definition of " ^ x; arm = None} elim in
+    let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
     schs @ env, [x, Conj (f :: bound_schemes st p sch schs loc)]
-  | ILetVal (_, p, e, sch, schs, elim, loc) ->
+  | ILetVal (_, p, e, sch, schs, choices, loc) ->
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in
-    let st = st {item = "the definition of " ^ name; arm = None} elim in
+    let st = st {item = "the definition of " ^ name; arm = None} choices in
     let ws, own = renaming (closed_vars vs phi [ty]) in
     let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
@@ -762,22 +890,41 @@ let collect_constructors obligations =
   Hashtbl.replace tbl (tuple, 0) [];
   Hashtbl.fold (fun (c, _) sorts acc -> (c, sorts) :: acc) tbl []
 
-type stats = { mutable queries : int; mutable obligations : int; mutable time : float }
-let stats = { queries = 0; obligations = 0; time = 0. }
+type stats = { mutable queries : int; mutable obligations : int; mutable time : float;
+               mutable quantified : int }
+(* [quantified] counts the queries whose goal keeps a quantifier. *)
+let stats = { queries = 0; obligations = 0; time = 0.; quantified = 0 }
+
+let rec quantified = function
+  | Atoms _ -> false
+  | Conj fs -> List.exists quantified fs
+  | Imp (_, f) -> quantified f
+  | All _ | Ex _ -> true
 
 let query solver ob goal =
   stats.queries <- stats.queries + 1;
   let free = VarSet.diff
       (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
+  match ob.univ, ob.prems, goal with
+  | [], [], Ex (us, g) when not !quantified_declarations
+                         && VarSet.is_empty free && not (quantified g) ->
+    (* A closed existential holds iff its body is satisfiable. *)
+    Smt.push solver;
+    List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
+    Smt.assert_ solver (smt_of g);
+    let answer = match Smt.check solver with
+      | Smt.Sat -> Smt.Unsat
+      | Smt.Unsat -> Smt.Sat
+      | Smt.Unknown _ as answer -> answer in
+    Smt.pop solver;
+    ignore us;
+    answer
+  | _ ->
+  if quantified goal then stats.quantified <- stats.quantified + 1;
   Smt.push solver;
   List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
   List.iter (fun a -> Smt.assert_ solver (Smt.atom a)) ob.prems;
   Smt.assert_ solver ("(not " ^ smt_of goal ^ ")");
-  let rec quantified = function
-    | Atoms _ -> false
-    | Conj fs -> List.exists quantified fs
-    | Imp (_, f) -> quantified f
-    | All _ | Ex _ -> true in
   let answer =
     Smt.check ~quantified:(!quantified_declarations || quantified goal)
       ~default_first:!quantified_declarations solver in

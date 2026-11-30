@@ -30,7 +30,7 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
           (Infer.normalize_program program) in
       (* The command line's entry point: it sets the integer target. *)
       try InvarGenT.check_annotated annot; None
-      with Checker.Rejected {msg; loc; refuted} ->
+      with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
 (* Inference accepts [source]; the checker refutes it, and its message
@@ -107,7 +107,7 @@ let annotated ?(normalize=false) source =
                     List.map (fun v -> TVar v) c_args, l)
       | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)
       | LetRecVal (d, x, e, Some sch, tests, l) ->
-        ILetRecVal (d, x, texpr e, sch, List.map texpr tests, [], l)
+        ILetRecVal (d, x, texpr e, sch, List.map texpr tests, no_choices, l)
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
 
@@ -325,8 +325,61 @@ let escaped_hidden_type () =
   annotated "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\n"
   @ [ILetVal (None, PCons (hid, [PVar ("y", dummy_loc)], dummy_loc),
               Cons (hid, [String ("ok", dummy_loc)], dummy_loc),
-              ([], [], TCons (hid, [])), ["y", ([a], [], TVar a)], [],
+              ([], [], TCons (hid, [])), ["y", ([a], [], TVar a)], no_choices,
               dummy_loc)]
+
+(** {2 The search's witnesses} *)
+
+(* A scheme with a hidden index [m], which must cover [|n|]. *)
+let hidden_index = {|
+datatype P : num
+datacons Mk : ∀n. P n
+let rec p : ∀n,m[n ≤ m ∧ -n ≤ m]. P n = Mk
+let rec q : ∀k. P k = p
+|}
+
+let num_v name = VNam (Num_sort, name)
+
+(* Give the use of a variable that is the whole body of [name] the
+   witnesses [ws] with placeholders [refs]. *)
+let with_use name ws refs items =
+  List.map (function
+      | ILetRecVal (d, x, (Var (y, l) as e), sch, tests, ch, lc) when x = name ->
+        ILetRecVal (d, x, e, sch, tests, {ch with uses = [(y, l), (ws, refs)]}, lc)
+      | item -> item) items
+
+(* The checker's verdict, and how many queries kept a quantifier. *)
+let counted items =
+  let before = Checker.stats.Checker.quantified in
+  let verdict =
+    try Checker.check_program items; None
+    with Checker.Rejected {msg; refuted; _} -> Some (refuted, msg) in
+  verdict, Checker.stats.Checker.quantified - before
+
+(* The witness [m = |n|] at the use of [p] in [q]. *)
+let abs_witness = [{wvar = num_v "m"; wdef = WAbs (NumDefs.Lin (1, 1, num_v "u"))}]
+let abs_refs = [num_v "u", WScheme (num_v "n")]
+
+(* Inference as [verdict] runs it, on a fixture, returning the annotated
+   program. *)
+let infer_example name =
+  let path = "./examples/" ^ name ^ ".gadt" in
+  let path = if Sys.file_exists path then path else "../examples/" ^ name ^ ".gadt" in
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let source = In_channel.with_open_bin path In_channel.input_all in
+  Defs.current_file_name := path;
+  let program = Parser.program Lexer.token (Lexing.from_string source) in
+  snd (Infer.infer_prog ~integer_target:true
+         ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
+         (Infer.normalize_program program))
+
+let refuted_by_witness what items =
+  match counted items with
+  | None, _ -> assert_failure ("the checker accepted " ^ what)
+  | Some (refuted, msg), _ ->
+    assert_bool msg refuted;
+    assert_bool msg (contains msg "witness")
 
 let tests = "Checker" >::: [
     (* Since #7, inference refuses these programs itself: each final
@@ -414,7 +467,7 @@ let tests = "Checker" >::: [
         let a = VNam (Type_sort, "a") in
         let binding published =
           ILetVal (None, PVar ("s", dummy_loc), String ("ok", dummy_loc),
-                   ([], [], ty_string), ["s", published], [], dummy_loc) in
+                   ([], [], ty_string), ["s", published], no_choices, dummy_loc) in
         let verdict published =
           try Checker.check_program [binding published]; None
           with Checker.Rejected {msg; _} -> Some msg in
@@ -422,12 +475,77 @@ let tests = "Checker" >::: [
         match verdict ([a], [], TVar a) with
         | None -> assert_failure "the checker accepted String as ∀a. a"
         | Some msg -> assert_bool msg (contains msg "the type of s"));
+    "a right witness leaves no quantifier" >:: (fun () ->
+        let items = with_use "q" abs_witness abs_refs (annotated hidden_index) in
+        match counted items with
+        | None, quantified -> assert_equal ~printer:string_of_int 0 quantified
+        | Some (_, msg), _ -> assert_failure msg);
+    "without a witness the quantifier stays" >:: (fun () ->
+        match counted (annotated hidden_index) with
+        | None, quantified -> assert_bool "no quantified query" (quantified > 0)
+        | Some (_, msg), _ -> assert_failure msg);
+    "a wrong witness is refuted" >:: (fun () ->
+        (* [m = n] fails at negative [n]. *)
+        let wrong = [{wvar = num_v "m"; wdef = WEq (TVar (num_v "u"))}] in
+        refuted_by_witness "m = n"
+          (with_use "q" wrong abs_refs (annotated hidden_index)));
+    "a witness out of scope is rejected" >:: (fun () ->
+        let refs = [num_v "u", WScope (num_v "zz")] in
+        match counted (with_use "q" abs_witness refs (annotated hidden_index)) with
+        | None, _ -> assert_failure "the checker accepted an unresolved witness"
+        | Some (_, msg), _ -> assert_bool msg (contains msg "malformed"));
+    "a witness for a parameter of the type is rejected" >:: (fun () ->
+        let ws = [{wvar = num_v "n"; wdef = WEq (TVar (num_v "u"))}] in
+        let refs = [num_v "u", WScheme (num_v "m")] in
+        match counted (with_use "q" ws refs (annotated hidden_index)) with
+        | None, _ -> assert_failure "the checker accepted a witness for n"
+        | Some (_, msg), _ -> assert_bool msg (contains msg "malformed"));
+    "an unsatisfiable scheme is refuted without a quantifier" >:: (fun () ->
+        let items = annotated {|
+datatype P : num
+datacons Mk : ∀n. P n
+let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
+|} in
+        match counted items with
+        | None, _ -> assert_failure "the checker accepted an empty scheme"
+        | Some (refuted, msg), quantified ->
+          assert_bool msg (refuted && contains msg "satisfiability of the type");
+          assert_equal ~printer:string_of_int 0 quantified);
+    "a wrong fold coordinate of a cyclic value is refuted" >:: (fun () ->
+        (* The exported [v = |u|] becomes [v = u]. *)
+        let changed = ref false in
+        let items = List.map (function
+            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.uses <> [] ->
+              let uses = List.map (fun (key, (ws, refs)) ->
+                  key, (List.map (fun w -> match w.wdef with
+                      | WAbs u when not !changed ->
+                        changed := true; {w with wdef = WEq (num u)}
+                      | _ -> w) ws, refs)) ch.uses in
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, lc)
+            | item -> item) (infer_example "folded_cyclic_value") in
+        assert_bool "no fold coordinate was exported" !changed;
+        refuted_by_witness "a wrong fold coordinate" items);
+    "a wrong package parameter is refuted" >:: (fun () ->
+        let changed = ref false in
+        let items = List.map (function
+            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.packages <> [] ->
+              changed := true;
+              let packages = List.map (fun (p, (params, refs)) ->
+                  p, (List.map (fun t ->
+                      if typ_sort t = Num_sort then num (NumDefs.Cst (1000, 1)) else t)
+                      params, refs)) ch.packages in
+              ILetRecVal (d, x, e, sch, tests, {ch with packages}, lc)
+            | item -> item) (infer_example "liquid_heapsort_heapify_simpler2") in
+        assert_bool "no package parameters were exported" !changed;
+        match counted items with
+        | None, _ -> assert_failure "the checker accepted wrong package parameters"
+        | Some (refuted, msg), _ -> assert_bool msg refuted);
     "a pattern binding with a contradictory scheme is rejected" >:: (fun () ->
         (* Under a false constraint the body's obligation is vacuous, so the
            scheme itself must be satisfiable. *)
         let binding = ILetVal (None, One dummy_loc, String ("ok", dummy_loc),
                                ([], [CFalse dummy_loc], TCons (numtype, [num (NumDefs.Cst (0, 1))])),
-                               [], [], dummy_loc) in
+                               [], no_choices, dummy_loc) in
         match Checker.check_program [binding] with
         | () -> assert_failure "the checker accepted a contradictory scheme"
         | exception Checker.Rejected {msg; _} ->

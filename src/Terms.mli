@@ -183,6 +183,48 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * typ_scheme option * lc
 
+(** {2 Witnesses}
+
+    A witness is the search's choice for a variable that the plain typing
+    rules leave existential. The checker builds its definition and checks
+    the obligation with it, so a wrong witness fails like any other
+    conclusion. *)
+
+(** What a placeholder variable of a witness stands for. *)
+type wref =
+  | WScheme of Defs.var_name
+  (** A variable of the scheme instantiated at the use. *)
+  | WScope of Defs.var_name
+  (** A variable of an enclosing definition's scheme, by its name in the
+      annotated program. *)
+  | WOpened of pat * string * int list
+  (** The variable at the path in the type of a program variable bound by
+      the opening of a package at the pattern (compared physically). *)
+
+(** The definition of a hidden variable of an instantiated scheme. *)
+type wdef =
+  | WEq of typ
+  (** The variable equals the term. *)
+  | WAbs of NumDefs.term
+  (** The variable equals the absolute value of the term. *)
+
+type witness = { wvar : Defs.var_name; wdef : wdef }
+
+(** The placeholders of a group of witness terms. *)
+type wrefs = (Defs.var_name * wref) list
+
+(** The choices of the search in one toplevel definition: which package
+    each [let ... in] opens, the parameters of an opened package, and the
+    witnesses at uses of variables, keyed by the name and location of the
+    use. *)
+type choices = {
+  opened : (pat * int option) list;
+  packages : (pat * (typ list * wrefs)) list;
+  uses : ((string * lc) * (witness list * wrefs)) list;
+}
+
+val no_choices : choices
+
 (** Represents both signature items and annotated structure items to
     be printed as OCaml source code. *)
 type annot_item =
@@ -195,10 +237,10 @@ type annot_item =
     string option * string * typ_scheme * (string, string) Aux.choice * lc
 | ILetRecVal of
     string option * string * texpr * typ_scheme *
-      texpr list * (pat * int option) list * lc
+      texpr list * choices * lc
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
-      (pat * int option) list * lc
+      choices * lc
 
 val typ_size : typ -> int
 val atom_size : atom -> int
@@ -370,6 +412,11 @@ val fresh_typ_var : unit -> Defs.var_name
 val fresh_num_var : unit -> Defs.var_name
 val fresh_var : Defs.sort -> Defs.var_name
 val freshen_var : Defs.var_name -> Defs.var_name
+(** Run [f] and then reset the fresh variable counter, so that later
+    variables keep their identifiers, and the program's printed types their
+    names. The variables [f] makes may serve only as opaque keys
+    afterwards. *)
+val preserving_fresh_ids : (unit -> 'a) -> 'a
 
 (** {2 Printing} *)
 

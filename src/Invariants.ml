@@ -2222,7 +2222,9 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
          ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs)) new_ex_types in
     List.iter (fun (name, scheme) -> Hashtbl.replace sigma name scheme) packages;
     (*[* Format.printf "solve: returning@\n%!"; *]*)
-    q.op, ans_res, sol
+    {q.op with b_renaming = (fun b ->
+         try Hashtbl.find q.b_renaming b with Not_found -> VarMap.empty)},
+    ans_res, sol
 
 let solve ?(check_only=[]) ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;
