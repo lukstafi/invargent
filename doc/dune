@@ -4,7 +4,7 @@
  (alias pdf)
  (mode promote)
  (targets invargent.pdf)
- (deps invargent-article.tm invargent.tm)
+ (deps invargent-article.tm invargent.tm biblio.bib)
  (action
   (run texmacs -c invargent-article.tm %{targets} -q)))
 
