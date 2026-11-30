@@ -279,6 +279,18 @@ the fresh answer parameters. All public variables are quantified. Prior
 parameters can be included among <span class="math inline">\(T\)</span>
 when the convention calls for their substitution. Ordinary branch tests
 see the original public variables.</p>
+<p>The thesis writes <span class="math inline">\(\bar\alpha\)</span> for
+the fresh parameters <span class="math inline">\(B\)</span>. Its <span
+class="math inline">\(\bar\beta\)</span> names both the designated
+invariants <span class="math inline">\(K\)</span> and the prior
+parameters in <span class="math inline">\(T\)</span>. Rounds 8 to 10 and
+the two collaboration papers use other letters, taken from a Markdown
+transcription of §4.2 that has since been removed: <span
+class="math inline">\(\bar\beta\)</span> for <span
+class="math inline">\(B\)</span>, <span
+class="math inline">\(\bar\chi\)</span> for <span
+class="math inline">\(K\)</span>, and a separate <span
+class="math inline">\(\bar\delta\)</span> for the prior parameters.</p>
 <ul>
 <li><strong>Trailing witnesses.</strong> In the original TeXmacs source
 both fresh and designated parameters receive term substitutions. Its
@@ -288,26 +300,65 @@ T}\,\exists T\,\exists B.\,A\)</span> and allow substitution witnesses
 to mention the remaining universal variables. The original weak and
 strong escape clauses use the reflexive relation <span
 class="math inline">\(u\le_Q k\)</span>.</li>
-<li><strong>Leading fresh parameters.</strong> In the extraction and the
-later clarification, the fresh parameters survive the substitution. Test
-<span class="math inline">\(\forall B\, Q.\,A[T:=\vec t]\)</span> for
-some finite tuple of terms. Substitution is simultaneous. A finite set
-of allowed variable leaves for each <span
-class="math inline">\(t\)</span> specifies which original variables or
-fresh parameters it may mention. This covers ground witnesses as well as
-witnesses allowed to use earlier or later named variables. The
-construction below works with either printed comparison on prefix
-positions.</li>
+<li><strong>Leading fresh parameters.</strong> In the author’s later
+clarification, the fresh parameters survive the substitution. Test <span
+class="math inline">\(\forall B\, Q.\,A[T:=\vec t]\)</span> for some
+finite tuple of terms. Substitution is simultaneous. A finite set of
+allowed variable leaves for each <span class="math inline">\(t\)</span>
+specifies which original variables or fresh parameters it may mention.
+This covers ground witnesses as well as witnesses allowed to use earlier
+or later named variables. The construction below works with either of
+the two comparisons defined below.</li>
 </ul>
-<p>The original <span class="math inline">\(\le_Q\)</span> compares
-quantifier blocks. The extraction prints <span
-class="math inline">\(\not\le_Q\)</span> in both escape clauses. We keep
-the scope predicate as an input to the leading-fresh decision procedure.
-This covers a fixed ancestry relation on public names when it is used as
-the <strong>atomwise</strong> test. An implementation can impose further
-conditions on substitutions and solved forms. <a
+<p>The two examples in this section assume an algebra with at least two
+ground terms. The conventions already differ on the prefix <span
+class="math inline">\(\forall u\)</span> and the answer <span
+class="math inline">\(\exists b.\ b\doteq u\)</span>, with nothing
+designated. Trailing validity asks for <span
+class="math inline">\(\forall u\,\exists b.\ b\doteq u\)</span>, which
+holds with the witness <span class="math inline">\(b:=u\)</span>.
+Leading validity asks for <span class="math inline">\(\forall b\,\forall
+u.\ b\doteq u\)</span>, which fails.</p>
+<p>The thesis writes <span class="math inline">\(x&lt;_Q y\)</span> when
+<span class="math inline">\(x\)</span> stands to the left of <span
+class="math inline">\(y\)</span> in <span
+class="math inline">\(Q\)</span> with a quantifier alternation between
+them, and <span class="math inline">\(x\le_Q y\)</span> when <span
+class="math inline">\(y&lt;_Q x\)</span> fails. Its escape clauses test
+the <strong>reflexive comparison</strong> <span
+class="math inline">\(u\le_Q k\)</span> between a universal <span
+class="math inline">\(u\)</span> of an atom and a designated <span
+class="math inline">\(k\)</span> of the same atom. The removed
+transcription printed <span class="math inline">\(\not\le_Q\)</span> in
+both clauses. Its test <span class="math inline">\(u\not\le_Q k\)</span>
+is the <strong>strict comparison</strong> <span
+class="math inline">\(k&lt;_Q u\)</span>: the designated name stands to
+the left of the universal, across an alternation. No thesis source has
+the strict comparison. Rounds 33, 34, 38 and 39 prove their lower bounds
+for it. Round 40 proves the analogue for the reflexive comparison when
+some substituted parameters are not designated, <span
+class="math inline">\(K\subsetneq T\)</span>. These rounds leave the
+reflexive case with <span class="math inline">\(K=T\)</span> unsettled.
+<a href="round-34-one-read.html">Strict strong rule</a> · <a
+href="round-39-weak-conjunctions.html">Strict weak rule</a> · <a
+href="round-40-reflexive.html">Reflexive comparison</a></p>
+<p>The atom <span class="math inline">\(k\doteq u\)</span> with <span
+class="math inline">\(k\)</span> designated separates the two tests.
+Neither prefix below makes it valid, so the escape clause applies. Under
+<span class="math inline">\(\forall k\,\forall u\)</span> no alternation
+separates the variables: the reflexive comparison holds for both
+universals, and the strict one fails. Under <span
+class="math inline">\(\exists k\,\forall u\)</span> we have <span
+class="math inline">\(k&lt;_Q u\)</span>: the strict comparison holds,
+and the reflexive one fails. In the second prefix <span
+class="math inline">\(u\)</span> escapes its scope through <span
+class="math inline">\(k\)</span>, which is the case the thesis’s clause
+excludes.</p>
+<p>We keep the scope predicate as an input to the leading-fresh decision
+procedure. This covers a fixed ancestry relation on public names when it
+is used as the <strong>atomwise</strong> test. An implementation can
+impose further conditions on substitutions and solved forms. <a
 href="../../doc/lukstafi-phd-thesis.tm">Original source, §4.2.1</a> · <a
-href="../thesis_section_4_2.md">Extracted definition</a> · <a
 href="round-9-subsumption-bottleneck.html">Recorded clarification and
 source comparison</a></p>
 </section>
@@ -367,8 +418,8 @@ corollary</a></p>
 <p>For leading validity on branching signatures, one branch is
 NP-complete for solved answers with unrestricted witnesses. Restricting
 each witness to its own specified names can already give r.e.-complete
-one-branch existence under the extracted strong rule. <a
-href="round-31-leading.html">Unrestricted witnesses</a> · <a
+one-branch existence under the strong rule with the strict comparison.
+<a href="round-31-leading.html">Unrestricted witnesses</a> · <a
 href="round-34-one-read.html">One forbidden read</a></p>
 </section>
 <section id="a-small-presentation-for-leading-fresh-parameters"

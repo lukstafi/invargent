@@ -3,7 +3,7 @@ title: "JCA Round 38: A single forbidden read with only the weak escape test"
 date: 2026-11-21
 ---
 
-**Theorem.** Under leading-fresh validity and the extracted **weak** escape test, existence of an idempotent substitution answer for one implication is r.e.-complete over one binary constructor and one constant when just one public name is forbidden to one witness. The prefix and the forbidden read can be fixed. With all reads permitted the same problem is NP-complete. The answer format matters: on the hard family below, allowing arbitrary weak conjunctions makes *every* instance positive. [All reads permitted](round-31-leading.html) · [Earlier strong-rule proof](round-34-one-read.html)
+**Theorem.** Under leading-fresh validity and the **weak** escape test with the strict comparison $k<_Q u$, existence of an idempotent substitution answer for one implication is r.e.-complete over one binary constructor and one constant when just one public name is forbidden to one witness. The prefix and the forbidden read can be fixed. With all reads permitted the same problem is NP-complete. The answer format matters: on the hard family below, allowing arbitrary weak conjunctions makes *every* instance positive. [All reads permitted](round-31-leading.html) · [Earlier strong-rule proof](round-34-one-read.html)
 
 ## Put the data before the formal inputs
 
@@ -26,7 +26,7 @@ Only the ports and $K$ are designated and substituted. All witnesses may use eve
 
 ## What the weak rule forces in a solved answer
 
-Remove fresh names at a joint witness as in Round 31. In an idempotent substitution each public coordinate is either unbound or has a single definition over unbound public names. Any answer atom containing a port must be individually prefix-valid. Indeed that port itself is universal in the earliest designated block; none of the designated names in the atom can be strictly earlier. This uses the extracted comparison $u\not\le_Q k$. [Scope test and fresh-name elimination](round-31-leading.html)
+Remove fresh names at a joint witness as in Round 31. In an idempotent substitution each public coordinate is either unbound or has a single definition over unbound public names. Any answer atom containing a port must be individually prefix-valid. Indeed that port itself is universal in the earliest designated block; none of the designated names in the atom can be strictly earlier. This uses the strict comparison $k<_Q u$. [Scope test and fresh-name elimination](round-31-leading.html)
 
 1. **Each port is unbound.** A definition of universal $n_j$ can pass individual validity only by equating it to a *bare later existential* that can copy it. A compound misses the atomic choice, a constant misses another choice, and other bare names are fixed earlier or independently universal. The only later existentials are $K,E$. At an ordinary active row neither can equal a port, by the disjointness above. Consistency rules out both aliases.
 2. **Data definitions omit all ports.** An initial existential cannot choose a value equal to a term containing a subsequently chosen universal for every choice of that universal. Thus a definition of a datum or of $z$ involving a port fails individual validity. If a datum is unbound its form already omits the ports.

@@ -3,7 +3,7 @@ title: "JCA Round 33: One branch and one restricted carrier can test a proof twi
 date: 2026-11-21
 ---
 
-**Theorem.** Under leading-fresh validity with the extracted strong escape rule, existence of an idempotent substitution answer is r.e.-complete over one binary constructor $f$ and one constant $a$, already for **one implication**. The prefix, number of public variables, and witness permissions can all be fixed. It suffices to give *every* witness the same permission to read every public name except one universal $r$. The same lower bound holds if witnesses can read only existential moves. With the weak and strong escape checks together, **one forbidden read in the whole instance** suffices: every witness may read every name, with the sole exception that $K$ cannot read $r$.
+**Theorem.** Under leading-fresh validity with the strong escape rule under the strict comparison $k<_Q u$, existence of an idempotent substitution answer is r.e.-complete over one binary constructor $f$ and one constant $a$, already for **one implication**. The prefix, number of public variables, and witness permissions can all be fixed. It suffices to give *every* witness the same permission to read every public name except one universal $r$. The same lower bound holds if witnesses can read only existential moves. With the weak and strong escape checks together, **one forbidden read in the whole instance** suffices: every witness may read every name, with the sole exception that $K$ cannot read $r$.
 
 Round 34 removes a single read even under the strong test alone by giving every formal input a tree containing the tag. [One forbidden read](round-34-one-read.html)
 
@@ -32,7 +32,7 @@ $$
  E=M_r([n_1,\ldots,n_k,S(d,z)])\ \land K=M_r([R_1,\ldots,R_k,z]).
 $$
 
-Both sides can be packed into one equality each using matching binary constructors. The strong test for a definition with designated left side $x$ requires every original universal $u$ in that **whole atom** to satisfy $u\not\le_Q x$. Thus a designated universal port cannot itself be a defined left side. A defined datum, $z$, or $K$ cannot use a port in its body. This is the comparison printed in the extraction. [Escape clauses and their source conventions](round-19-designated-parameters.html#two-parameter-conventions)
+Both sides can be packed into one equality each using matching binary constructors. The strong test for a definition with designated left side $x$ requires every original universal $u$ in that **whole atom** to satisfy $u\not\le_Q x$. Thus a designated universal port cannot itself be a defined left side. A defined datum, $z$, or $K$ cannot use a port in its body. This is the strict comparison $x<_Q u$, not the thesis's $u\le_Q x$. [Escape clauses and their source conventions](round-19-designated-parameters.html#two-parameter-conventions)
 
 Given a solution, leave $n,r$ free, define $d,z$ by their ground solution, and use the two definitions
 
