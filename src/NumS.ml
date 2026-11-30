@@ -2981,9 +2981,10 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
 
 (* FIXME: eliminate optis from premise, but first try simplifying
    them with both premise and conclusion of a branch. *)
-let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
-    ?(b_of_v=empty_b_of_v) ~upward_of ~nonparam_vars
-    ~discard ?(iter_no=2) ?caller_checks brs =
+let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
+    ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v) ~upward_of
+    ~nonparam_vars ~discard ?(iter_no=2) ?caller_checks brs =
+  let brs0 = brs and discard0 = discard in
   let want_split = !split in
   split := false;
   let calls = lazy (map_some (fun (_, uses, prem, _) ->
@@ -3071,6 +3072,15 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
      satisfiable. *)
   (* TODO: optimize -- don't redo work. *)
   let guard_brs = List.concat brs in
+  (* The cases discarded below as dead code. A case is discarded when its
+     premise contradicts the conclusions of the cases it implies. Two cases
+     with equivalent premises, such as siblings from splitting one
+     extremum, can each be discarded against the other, and then neither
+     is checked. So a discarded case only stays out of abduction: the
+     answer must still meet it, see [check_discarded]. Without
+     [discard_dead], only a case whose premise is contradictory by itself
+     is discarded. *)
+  let discarded = ref [] in
   (*[* Format.printf "NumS.abd: brs processing past splitting@\n%!"; *]*)
   let brs = concat_map
       (fun obrs ->
@@ -3089,7 +3099,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                        (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
                          ((_, _, _, _, _, (d2_eqn, d2_ineqn),
                            (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
-                         if br == br2 then g_acc
+                         if br == br2 || not discard_dead then g_acc
                          else if implies_case ~cmp_v ~cmp_w q.uni_v
                              d_eqs d_ineqs
                              d2_eqn d2_ineqn [] []
@@ -3121,6 +3131,10 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                    Some ((nonrecursive_branch, chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                           (c_eqn, c_ineqn, c_optis, c_suboptis)), sample)
                  with Terms.Contradiction _ as e ->
+                   discarded := (nonrecursive_branch, chi_pos, d_eqs, d_ineqs,
+                                 (d_eqn, d_ineqn),
+                                 (c_eqn, c_ineqn, c_optis, c_suboptis))
+                                :: !discarded;
                    if !nodeadcode then contr_exc := Some e;
                    None in
                (*if br = None then br
@@ -3207,6 +3221,36 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     with e ->
       List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
       raise e in
+  (* Under the answer, a discarded case is dead (its premise is
+     contradictory) or its conclusion follows from its premise. The premise
+     keeps the bounds its normalization found. [deferred] holds the
+     equations returned beside the answer. On the first iteration
+     recursive branches wait for the invariants, and so do their discarded
+     cases. *)
+  let check_discarded ~deferred (eqs, ineqs, optis, suboptis) =
+    let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
+        (unsubst eqs) (unsolve ineqs) optis suboptis in
+    List.iter
+      (fun (nonrecursive_branch, chi_pos, d_eqs, d_ineqs, (d_eqn, d_ineqn),
+            (c_eqn, c_ineqn, c_optis, c_suboptis)) ->
+         if iter_no > 1 || !early_num_abduction || nonrecursive_branch then
+           match solve ~eqs ~ineqs ~optis ~suboptis
+                   ~eqn:(deferred @ unsubst d_eqs @ d_eqn)
+                   ~ineqn:(unsolve d_ineqs @ d_ineqn)
+                   ~cmp_v ~cmp_w q.uni_v with
+           | exception Terms.Contradiction _ -> ()
+           | eqs, ineqs, optis, suboptis ->
+             let u_eqn, u_ineqn, u_optis, u_suboptis =
+               subst_chi chi_sb chi_pos in
+             let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
+             if not (implies ~cmp_v ~cmp_w q.uni_v eqs ineqs optis suboptis
+                       c_eqn c_ineqn (u_optis @ c_optis)
+                       (u_suboptis @ c_suboptis))
+             then raise (Terms.Contradiction
+                           (Num_sort, "A branch discarded as dead code \
+                                       is live and fails its requirement",
+                            None, eqineq_loc_union (c_eqn, c_ineqn))))
+      (List.rev !discarded) in
   let validation =
     map_some
       (fun (br_vs, brs_r, brs_n,
@@ -3295,7 +3339,24 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     | Some checks, (_, _, _, _::_) ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
-  [], elim_uni @ ans_to_num_formula ans
+  let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
+  match check_discarded ~deferred ans with
+  | () -> [], elim_uni @ ans_to_num_formula ans
+  | exception (Terms.Contradiction _ as e) when discard_dead ->
+    (* Another answer may make the discarded cases dead. Search again with
+       them kept, within the candidate budget of a retry, and report this
+       failure if that search fails too. *)
+    let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
+    let outer = !retry_fuel in
+    if outer = None then retry_fuel := Some !abd_timeout_count;
+    try
+      Fun.protect ~finally:(fun () -> retry_fuel := outer) (fun () ->
+          abd_branches ~discard_dead:false ~split:(ref want_split) fixed_for
+            q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
+            ~discard:discard0 ~iter_no ?caller_checks brs0)
+    with Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
+       | Retry_exhausted ->
+      abd_timeout_flag := timed_out; abd_fail_flag := failed; raise e
 
 
 let i2f = float_of_int

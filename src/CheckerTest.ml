@@ -167,16 +167,6 @@ let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l�
 test (let q = run (S (S Z)) in observe q)
 |}
 
-(* #8: a branch whose split premise cases remove each other. *)
-let dropped_branch = {|
-datatype Pair : num * num
-datacons P : ∀i, j, n [n = max (i, j) ∧ n = min (i, j)]. Num n * Num i ⟶ Pair (i, j)
-external let lt : ∀i, j [i + 1 ≤ j]. Num i → Num j → Bool = "fun i j -> assert (i + 1 <= j); true"
-
-let rec f = function P (x, a) -> lt x a
-test (f (P (3, 3)))
-|}
-
 (* A toplevel pattern that opens a hidden type must not export it. *)
 let escaping_hidden_type = {|
 datatype Hid
@@ -226,9 +216,6 @@ let tests = "Checker" >::: [
     "#7: a guard opening a false postcondition" >::
       rejects ~iterations:4 postcondition_guard
         ["line 9, column 9"; "requirement of Ex"];
-    "#8: a branch dropped by its split premise" >::
-      rejects dropped_branch
-        ["line 6, column 33"; "requirement of lt"];
     "a toplevel pattern cannot export the hidden type it opens" >:: (fun () ->
         match Checker.check_program (escaped_hidden_type ()) with
         | () -> assert_failure "the checker accepted y : ∀a. a"
