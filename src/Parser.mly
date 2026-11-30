@@ -51,19 +51,27 @@ let fraction j k =
     then Big_int.int_of_big_int n, Big_int.int_of_big_int d
     else raise (Report_toplevel ("Numeric literal exceeds the source coefficient range", Some (get_loc ())))
 
+(* The first letter of a type variable selects its sort. Each sort is
+   listed with its keyword in the source syntax. *)
+let sort_letters =
+  [Type_sort, "type", ['a';'b';'c';'r';'s';'t'];
+   Num_sort, "num", ['i';'j';'k';'l';'m';'n'];
+   Order_sort, "order", ['o';'p';'q']]
+
 let name_sort loc v =
-  if List.mem v.[0]
-      ['a';'b';'c';'r';'s';'t']
-  then Type_sort
-  else if List.mem v.[0]
-      ['i';'j';'k';'l';'m';'n']
-  then Num_sort
-  else if List.mem v.[0]
-      ['o';'p';'q']
-  then Order_sort
-  else syntax_error
-    ("type variable <"^v^"> starts with a letter reserved for a future sort")
-    loc
+  match List.find_opt (fun (_, _, letters) -> List.mem v.[0] letters)
+          sort_letters with
+  | Some (sort, _, _) -> sort
+  | None ->
+    (* The message is built from [sort_letters], so that it lists the
+       letters this function accepts. *)
+    let group (_, keyword, letters) =
+      String.concat " " (List.map (String.make 1) letters) ^ " for " ^ keyword in
+    syntax_error
+      ("type variable <"^v^"> starts with a letter reserved for a future sort. \
+        The first letter selects the sort: "
+       ^ String.concat "; " (List.map group sort_letters))
+      loc
 
 let more_items = parser_more_items
 let existential evs exphi ty loc =

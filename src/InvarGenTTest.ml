@@ -537,6 +537,12 @@ let tests = "InvarGenT" >::: [
         Fun.protect ~finally:(fun () -> Sys.rmdir dir) (fun () ->
             assert_rejected "a missing input file" (Source "No such file") (fun () ->
                 ignore (InvarGenT.process_file (Filename.concat dir "missing.gadt")))));
+      "a refused type variable's error lists the letters of each sort" >:: (fun () ->
+        let source = "datatype T : type\ndatacons K : ∀x. T x" in
+        assert_rejects "a variable that starts with x"
+          (Source "type variable <x> starts with a letter reserved for a future sort. \
+                   The first letter selects the sort: \
+                   a b c r s t for type; i j k l m n for num; o p q for order") source);
       "a failing caller's error names the caller's line" >:: (fun () ->
         let source = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n\n\
                       let bad = positive 0" in
