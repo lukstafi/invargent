@@ -58,10 +58,13 @@ let set_entry = function
 let entry_name () = match !entry with
   | Entry_inferred -> "inferred" | Entry_any -> "any" | Entry_none -> "none"
 
-(** The definitions whose schemes the source gives. *)
-let annotated_names program =
+(** The source locations of the definitions whose schemes the source gives.
+    A location, not a name: a toplevel name can be defined more than once,
+    and only some of its definitions annotated. Inference keeps each
+    definition's location. *)
+let annotated_locs program =
   List.filter_map (function
-      | LetRecVal (_, x, _, Some _, _, _) | LetVal (_, PVar (x, _), _, Some _, _) -> Some x
+      | LetRecVal (_, _, _, Some _, _, loc) | LetVal (_, PVar _, _, Some _, loc) -> Some loc
       | _ -> None) program
 
 (** {2 Predicates} *)
@@ -373,21 +376,21 @@ let rewrite_ex_constr e phi c_args loc =
     List.filter (fun t -> not (is_num_typ t)) c_args @ List.map (fun v -> TVar v) ws
 
 (** The program with its inferred numeric constraints abstracted, and the
-    roots. The schemes of [annotated] definitions are given, not
-    inferred, and stay as they are. *)
+    roots. The schemes of the definitions at the [annotated] locations are
+    given, not inferred, and stay as they are. *)
 let abstract_program ?(annotated=[]) annot =
   reset ();
   let given_tys, inferred_tys = List.fold_left (fun (given, inferred) item ->
       match item with
       | IPrimVal (_, _, (_, _, ty), _, _) -> ty :: given, inferred
-      | ILetRecVal (_, x, e, (_, _, ty), tests, _, _) ->
+      | ILetRecVal (_, _, e, (_, _, ty), tests, _, loc) ->
         let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
-        if List.mem x annotated then ty :: given, nested @ inferred
+        if List.mem loc annotated then ty :: given, nested @ inferred
         else given, ty :: nested @ inferred
-      | ILetVal (_, p, e, (_, _, ty), _, _, _) ->
+      | ILetVal (_, p, e, (_, _, ty), _, _, loc) ->
         let nested = expr_schemes [] e in
         (match p with
-         | PVar (x, _) when not (List.mem x annotated) ->
+         | PVar _ when not (List.mem loc annotated) ->
            given, ty :: nested @ inferred
          | _ -> ty :: given, nested @ inferred)
       | _ -> given, inferred) ([], []) annot in
@@ -406,11 +409,11 @@ let abstract_program ?(annotated=[]) annot =
     | item :: later ->
       let used x = used_later x later in
       let item', root = match item with
-        | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem x annotated ->
+        | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem loc annotated ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
                       List.map (abstract_expr x) tests, elim, loc), None
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc)
-          when List.mem x annotated ->
+          when List.mem loc annotated ->
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) x e, sch,
                    schs, elim, loc), None
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->

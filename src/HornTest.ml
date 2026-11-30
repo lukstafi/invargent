@@ -18,7 +18,7 @@ let infer source =
     Infer.infer_prog ~integer_target:true
       ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
       (Infer.normalize_program program) in
-  Horn.annotated_names program, annot
+  Horn.annotated_locs program, annot
 
 let with_settings ?(entry = Horn.Entry_inferred) ?(int = false) ?(output = "")
     ?(model = "") k =
@@ -99,6 +99,12 @@ let tests = "Horn" >::: [
                                    let h x = let bsearch = x in bsearch\n" in
         let _, _, _, text = export source in
         assert_header text "; Entries (-horn_entry inferred): bsearch");
+
+    "an annotation belongs to its definition, not to its name" >:: (fun () ->
+        (* Only the first f is annotated; the second is inferred. *)
+        let _, _, _, text = export "let f : Num 0 = 0\nlet f x = x + 1\n" in
+        assert_header text "; pre_f: f : Num n → Num %";
+        assert_header text "; Entries (-horn_entry inferred): f");
 
     "integer mode scales coefficients exactly" >:: (fun () ->
         (* 3e18 fits an int; doubled, it does not. *)
