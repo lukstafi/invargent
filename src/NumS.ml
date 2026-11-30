@@ -4695,13 +4695,25 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   (* Establishing witness equations first can leave no answer where the
      whole conclusion has one: the moving-floor climb loses its stationary
      calls that way. Abduce from the original branches when the split
-     ones fail. Keep the split attempt's failure when both fail. *)
+     ones fail, within the candidate budget of a retry. Keep the split
+     attempt's failure and its hints when both fail. *)
   let run fixed_for =
     let split = ref true in
     try run_split split fixed_for with Terms.Suspect _ as e when !split ->
-      let timed_out = !abd_timeout_flag in
-      try run_split (ref false) fixed_for with Terms.Suspect _ ->
-        abd_timeout_flag := timed_out; raise e in
+      let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
+      let keep_split_failure () =
+        abd_timeout_flag := timed_out; abd_fail_flag := failed in
+      let unsplit () = run_split (ref false) fixed_for in
+      try
+        if !retry_fuel <> None then unsplit () else (
+          retry_fuel := Some !abd_timeout_count;
+          Fun.protect ~finally:(fun () -> retry_fuel := None)
+            (fun () -> try unsplit () with Retry_exhausted -> raise e))
+      with
+      | Terms.Suspect _ | Terms.Contradiction _ ->
+        keep_split_failure (); raise e
+      | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
+      | exn -> keep_split_failure (); raise exn in
   try run (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
