@@ -6,6 +6,7 @@ helper that raises, as the drivers' `compile_and_run` helpers do.
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -30,7 +31,8 @@ exe, work = sys.argv[1], Path(sys.argv[2])
 def compile_and_run(name, text):
     path = work / (name + ".gadt")
     path.write_text(text)
-    if subprocess.run([exe, "-inform", path]).returncode:
+    result = subprocess.run([exe, "-inform", path])
+    if result.returncode:
         raise RuntimeError(name + " rejected")
     return name
 
@@ -74,7 +76,7 @@ def main():
                     if line.split() and line.split()[0] in ("same", "differs")]
         assert statuses == ["same", "differs", "differs"], report.stdout
         assert "RuntimeError: third rejected" in report.stdout, report.stdout
-        assert "then left unfinished: driver.py:24: NameError" in report.stdout, report.stdout
+        assert re.search(r"then left unfinished: driver\.py:\d+: NameError", report.stdout), report.stdout
         assert lines[-1].endswith("; 1 statements left unfinished after a difference"), lines[-1]
 
         # Against the revision the note names, the first changed expectation fails.
