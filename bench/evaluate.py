@@ -264,7 +264,21 @@ def toolchain(solvers):
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "annotations", "predicates", "rules", "queries", "existential",
            "quantified", "answer_solves", "answer_solves_int",
-           "dsolve_annotation_lines"]
+           "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
+
+
+def liquidhaskell_table():
+    """The LiquidHaskell ports' annotation counts, keyed by example, as
+    bench/liquid/check.py wrote them."""
+    path = os.path.join(ROOT, "bench", "liquidhaskell.tsv")
+    table = {}
+    if os.path.exists(path):
+        for line in open(path):
+            if line.startswith("#") or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            table[f[0]] = {"port": f[1], "verdict": f[2], "lines": f[3]}
+    return table
 
 
 def dsolve_table():
@@ -322,20 +336,25 @@ def markdown(results, solvers, tc, args):
             "ordinary CHC with at least one numeric constraint.", ""]
     # The DSolve benchmarks side by side.
     dsolve = dsolve_table()
+    lh = liquidhaskell_table()
     out += ["## The DSolve benchmarks", "",
             "DSolve's columns are from Table 1 of the Liquid Types paper (PLDI 2008): "
             "the lines of manual annotation its DML version has, and the lines DSolve "
             "still needs (qualifiers beyond those it generates). Times are not comparable "
-            "across machines.", ""]
+            "across machines. The LiquidHaskell column counts the lines of refinement "
+            "signatures and qualifiers the port of the InvarGenT example in "
+            "`bench/liquid` needs; `bench/liquid/check.py` shows that each is needed.", ""]
     head = ["program", "lines", "DML annotation", "DSolve annotation", "DSolve (s)",
-            "InvarGenT", "annotations", "InvarGenT (s)"]
+            "LiquidHaskell annotation", "InvarGenT", "annotations", "InvarGenT (s)"]
     for s in solvers:
         head += [s, s + " (s)"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     by_name = {r["program"]: r for r in results}
     for example, d in dsolve.items():
         r = by_name.get(example, {})
+        l = lh.get(example)
         cells = [example, d["size_lines"], d["dml_lines"], d["dsolve_lines"], d["time"],
+                 (l["lines"] if l["verdict"] == "SAFE" else l["verdict"]) if l else "not ported",
                  r.get("invargent", "not run"), str(r.get("annotations", "")),
                  r.get("infer_time", "")]
         for s in solvers:
@@ -409,9 +428,12 @@ def main():
                                       " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)),
                   file=sys.stderr)
     dsolve = dsolve_table()
+    lh = liquidhaskell_table()
     for r in results:
         if r["program"] in dsolve:
             r["dsolve_annotation_lines"] = dsolve[r["program"]]["dsolve_lines"]
+        if r["program"] in lh and lh[r["program"]]["verdict"] == "SAFE":
+            r["liquidhaskell_annotation_lines"] = lh[r["program"]]["lines"]
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
     os.makedirs(args.out, exist_ok=True)
