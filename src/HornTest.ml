@@ -175,6 +175,13 @@ let tests = "Horn" >::: [
                       let use = let x, y = make in y\n" in
         let _, _, _, text = export source in
         assert_bool ("no predicate replaces a written bound:\n" ^ text)
+          (not (contains text "; post_"));
+        (* The same inside a datatype constructor's field. *)
+        let source = "datatype Box\n\
+                      datacons Pack : (∃n[0≤n]. Num n) ⟶ Box\n\
+                      let open_box = function Pack p -> p\n" in
+        let _, _, _, text = export source in
+        assert_bool ("no predicate replaces a constructor's written bound:\n" ^ text)
           (not (contains text "; post_")));
 
     "a wrong solution is refuted" >:: (fun () ->

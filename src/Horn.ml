@@ -400,9 +400,14 @@ let rewrite_ex_constr e phi c_args loc =
     given, not inferred, and stay as they are. *)
 let abstract_program ?(annotated=[]) annot =
   reset ();
+  (* Every type the source writes is given: external values, annotated
+     definitions and the source's datatype constructors; with
+     [given_ex_types], so are the existential types inside them. Only what
+     inference produced is abstracted. *)
   let given_tys, inferred_tys = List.fold_left (fun (given, inferred) item ->
       match item with
       | IPrimVal (_, _, (_, _, ty), _, _) -> ty :: given, inferred
+      | IValConstr (_, CNam _, _, _, args, _, c_args, _) -> args @ c_args @ given, inferred
       | ILetRecVal (_, _, e, (_, _, ty), tests, _, loc) ->
         let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
         if List.mem loc annotated then ty :: given, nested @ inferred
