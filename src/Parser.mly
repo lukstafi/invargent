@@ -40,7 +40,9 @@ let negate_coefficient j =
 
 let fraction j k =
   if k=0 then raise (Report_toplevel ("Zero denominator in a numeric index", Some (get_loc ())));
-  j,k
+  (* Numeric code assumes a positive denominator: [NumDefs.denom] does not
+     return on a negative one. *)
+  if k<0 then negate_coefficient j, negate_coefficient k else j,k
 
 let name_sort loc v =
   if List.mem v.[0]

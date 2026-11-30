@@ -24,6 +24,16 @@ let solve_checked check_only ~uses_pos_assertions ~new_ex_types ~preserve cn =
 
 let solver = solve_checked []
 
+(** Parses a program, reporting a parse error at the token where the
+    parser stopped. *)
+let parse lexbuf =
+  try Parser.program Lexer.token lexbuf
+  with Parsing.Parse_error ->
+    raise (Report_toplevel
+             ("Syntax error",
+              Some {beg_pos = Lexing.lexeme_start_p lexbuf;
+                    end_pos = Lexing.lexeme_end_p lexbuf}))
+
 (** Runs the independent checker of [Checker] on the annotated program,
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
@@ -41,9 +51,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
-  let file = open_in fname in
+  let file = try open_in fname
+    with Sys_error msg -> raise (Report_toplevel (msg, None)) in
   let parsed =
-    try Parser.program Lexer.token (Lexing.from_channel file)
+    try parse (Lexing.from_channel file)
     with exn -> close_in_noerr file; raise exn in
   close_in file;
   let restore_annotations () =
@@ -79,14 +90,16 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname)
   else if do_ml then
     Format.printf
-      "InvarGenT: File %s not generated, use option -overwrite_ml@\n%!"
+      "InvarGenT: File %s not generated or verified, use option -overwrite_ml@\n%!"
       ml_fname;
-  if do_ml && verif_ml then
+  (* An .ml file this run did not write may be stale: verifying it would
+     say nothing about the current program. *)
+  if generate_ml && verif_ml then
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
     let res = Sys.command cmd in
     Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
       cmd res;
-    if res = 0 || full_annot || not infer_annot_fun || not generate_ml then Some res
+    if res = 0 || full_annot || not infer_annot_fun then Some res
     else (
       write_ml ~funtys:true ~lettys:!let_in_fallback;
       Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
@@ -269,6 +282,9 @@ let main () =
   | Checker.Rejected {msg; loc; _} ->
     Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
     Format.printf "To skip this check, use -no_check.@\n%!";
+    exit 2
+  | Sys_error msg ->
+    Format.printf "%s@\n%!" msg;
     exit 2
   | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
