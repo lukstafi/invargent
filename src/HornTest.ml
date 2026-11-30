@@ -154,6 +154,29 @@ let tests = "Horn" >::: [
         let text = InvarGenTTest.input_file out in
         assert_bool ("guard operands are integers:\n" ^ text) (contains text "(is_int "));
 
+    "a model is read whatever its layout" >:: (fun () ->
+        (* A newline after a predicate's name, and a define-fun-rec beside
+           the definitions, which is not one of them. *)
+        let annotated, annot, file, _ = export (bsearch ()) in
+        let answer, model = spacer file in
+        assert_equal ~printer:Fun.id "sat" answer;
+        let text = InvarGenTTest.input_file model in
+        let replace sub by text = CheckerTest.replace_once text ~sub ~by in
+        let text = replace "(define-fun pre_look " "(define-fun pre_look\n    " text in
+        let text = replace "(define-fun pre_bsearch " "(define-fun pre_bsearch\t" text in
+        let text = "(define-fun-rec unused ((x Real)) Bool true)\n" ^ text in
+        let ch = open_out model in
+        output_string ch text;
+        close_out ch;
+        check_model (annotated, annot) model);
+
+    "a written existential type stays given, nested ones too" >:: (fun () ->
+        let source = "external let make : ∃a.(a, ∃n[0≤n]. Num n) = \"fun () -> assert false\"\n\
+                      let use = let x, y = make in y\n" in
+        let _, _, _, text = export source in
+        assert_bool ("no predicate replaces a written bound:\n" ^ text)
+          (not (contains text "; post_")));
+
     "a wrong solution is refuted" >:: (fun () ->
         let annotated, annot = infer (bsearch ()) in
         let model = Filename.temp_file "invargent" ".model" in

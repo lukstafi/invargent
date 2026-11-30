@@ -218,13 +218,12 @@ let new_params args =
    exactly one inferred scheme, with numeric parameters that are not
    distinct variables. Existential types of given schemes stay as they
    are, and so do those used in several places. *)
-let plan_ex_params ~given_tys ~inferred_tys =
+let plan_ex_params ~given_ex ~inferred_tys =
   Hashtbl.reset ex_params;
-  let given = List.fold_left ex_uses [] given_tys in
   let uses = List.fold_left ex_uses [] inferred_tys in
   let ids = List.sort_uniq compare (List.map fst uses) in
   List.iter (fun e ->
-      if not (List.mem_assoc e given) then
+      if not (List.mem e given_ex) then
         match List.filter (fun (e', _) -> e' = e) uses with
         | [_, args] ->
           let nums = List.filter is_num_typ args in
@@ -233,6 +232,21 @@ let plan_ex_params ~given_tys ~inferred_tys =
           if List.length vars <> List.length nums || not distinct then
             Hashtbl.replace ex_params e args
         | _ -> ()) ids
+
+(* The existential types a given scheme mentions, and those their
+   constructors' payloads mention, transitively: a written signature
+   ∃a.(a, ∃n[0≤n]. Num n) gives the inner bound too. *)
+let given_ex_types annot given_tys =
+  let payload = List.filter_map (function
+      | IValConstr (_, Extype i, _, _, args, _, c_args, _) -> Some (i, args @ c_args)
+      | _ -> None) annot in
+  let rec close given =
+    let more = List.concat_map (fun (i, tys) ->
+        if List.mem i given then List.map fst (List.fold_left ex_uses [] tys) else [])
+        payload in
+    let given' = List.sort_uniq compare (given @ more) in
+    if List.length given' = List.length given then given else close given' in
+  close (List.sort_uniq compare (List.map fst (List.fold_left ex_uses [] given_tys)))
 
 let rec rewrite_ex = function
   | TVar _ | Alien _ as t -> t
@@ -399,8 +413,8 @@ let abstract_program ?(annotated=[]) annot =
         if List.mem loc annotated then tys @ given, nested @ inferred
         else given, tys @ nested @ inferred
       | _ -> given, inferred) ([], []) annot in
-  plan_ex_params ~given_tys ~inferred_tys;
-  let given_ex = List.map fst (List.fold_left ex_uses [] given_tys) in
+  let given_ex = given_ex_types annot given_tys in
+  plan_ex_params ~given_ex ~inferred_tys;
   (* An existential type no scheme mentions is the package of a local
      [let ... in]: its parameters are the enclosing definition's indices. *)
   let in_schemes = List.map fst (List.fold_left ex_uses [] (given_tys @ inferred_tys)) in
@@ -796,7 +810,9 @@ let definitions text =
   let k = String.length key in
   let rec scan i acc =
     if i + k > n then List.rev acc
-    else if String.sub text i k = key then
+    (* The keyword alone: define-fun-rec and define-funs-rec are others. *)
+    else if String.sub text i k = key
+         && (i + k = n || List.mem text.[i + k] [' '; '\t'; '\n'; '\r']) then
       let j = close i 0 false in
       scan j (String.sub text i (j - i) :: acc)
     else scan (i + 1) acc in
@@ -825,9 +841,19 @@ let check_model ?(full=false) ?annotated annot =
   (* A symbol may be written with or without the bars. *)
   let defined_name d =
     let rest = String.trim (String.sub d 11 (String.length d - 11)) in
-    let stop = try String.index_from rest 1 (if rest.[0] = '|' then '|' else ' ')
-      with Not_found -> String.length rest in
-    if rest.[0] = '|' then String.sub rest 1 (stop - 1) else String.sub rest 0 stop in
+    if rest = "" then "" else
+    if rest.[0] = '|' then
+      (match String.index_from_opt rest 1 '|' with
+       | Some stop -> String.sub rest 1 (stop - 1)
+       | None -> "")
+    else
+      (* An unquoted symbol ends at SMT-LIB whitespace or a parenthesis. *)
+      let rec stop i =
+        if i >= String.length rest then i else
+        match rest.[i] with
+        | ' ' | '\t' | '\n' | '\r' | '(' -> i
+        | _ -> stop (i + 1) in
+      String.sub rest 0 (stop 0) in
   let names = List.map defined_name defs in
   List.iter (fun pr ->
       if not (List.mem (Smt.escape pr.name) names) then
