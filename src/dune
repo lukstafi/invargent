@@ -1,0 +1,46 @@
+(ocamllex Lexer)
+
+(ocamlyacc Parser)
+
+(library
+ (name invargent_lib)
+ (wrapped false)
+ (modules
+  :standard
+  \
+  Main
+  Tests
+  TermsTest
+  InferTest
+  OrderSTest
+  NumSTest
+  AbductionTest
+  DisjElimTest
+  InvariantsTest
+  InvarGenTTest)
+ (libraries num))
+
+(executable
+ (name Main)
+ (public_name invargent)
+ (package invargent)
+ (modules Main)
+ (libraries invargent_lib))
+
+; The tests read their fixtures from ../examples, relative to _build/default/src.
+(test
+ (name Tests)
+ (package invargent)
+ (modules
+  Tests
+  TermsTest
+  InferTest
+  OrderSTest
+  NumSTest
+  AbductionTest
+  DisjElimTest
+  InvariantsTest
+  InvarGenTTest)
+ (libraries invargent_lib ounit2 unix)
+ (deps
+  (source_tree ../examples)))

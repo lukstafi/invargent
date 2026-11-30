@@ -1,0 +1,17 @@
+; `dune build @pdf` rebuilds the PDFs with TeXmacs and promotes them into doc/.
+
+(rule
+ (alias pdf)
+ (mode promote)
+ (targets invargent.pdf)
+ (deps invargent-article.tm invargent.tm)
+ (action
+  (run texmacs -c invargent-article.tm %{targets} -q)))
+
+(rule
+ (alias pdf)
+ (mode promote)
+ (targets invargent-manual.pdf)
+ (deps invargent-manual-article.tm invargent-manual.tm)
+ (action
+  (run texmacs -c invargent-manual-article.tm %{targets} -q)))

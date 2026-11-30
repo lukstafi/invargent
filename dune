@@ -1,0 +1,16 @@
+; jca/ holds research notes and is not part of the build.
+(dirs src examples doc)
+
+; A plain `dune build` builds the code only. The PDFs in doc/ need TeXmacs
+; and are rebuilt with `dune build @pdf`.
+(rule
+ (alias default)
+ (deps
+  (alias_rec src/all))
+ (action
+  (progn)))
+
+; The compiler's own warning defaults, none of them fatal.
+(env
+ (_
+  (flags (-g))))
