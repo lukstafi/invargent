@@ -24,9 +24,20 @@ let solve_checked check_only ~uses_pos_assertions ~new_ex_types ~preserve cn =
 
 let solver = solve_checked []
 
+(** Runs the independent checker of [Checker] on the annotated program,
+    unless [-no_check] turned it off. Raises [Checker.Rejected] on a
+    failing obligation. *)
+let check_annotated annot =
+  if !Checker.enabled then (
+    Checker.integer_target := !OCaml.num_is = "int";
+    Checker.check_program annot;
+    if !Infer.time_toplevel then
+      Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
+        Checker.stats.obligations Checker.stats.queries Checker.stats.time)
+
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) fname =
+    ?(verif_ml=true) ?(full_annot=false) ?(check=check_annotated) fname =
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
@@ -45,6 +56,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
+  check annot;
   let write_file path printer =
     let channel = open_out path in
     let output = Format.formatter_of_out_channel channel in
@@ -225,6 +237,21 @@ let main () =
     "Keep information for annotating `let..in` nodes";
     "-let_in_fallback", Arg.Set let_in_fallback,
     "Annotate `let..in` nodes in fallback mode of .ml generation";
+    "-no_check", Arg.Clear Checker.enabled,
+    "Do not check the inferred types with an external SMT solver";
+    "-check_solver", Arg.Set_string Checker.solver_command,
+    "The SMT solver command for the checker, reading SMT-LIB 2 from its \
+     standard input (default `z3 -in`; also `cvc5 --incremental`)";
+    "-check_log", Arg.Set_string Checker.log_file,
+    "Write the commands sent to the checker's SMT solver to this file";
+    "-check_verbose", Arg.Set Checker.verbose,
+    "Print the checker's constraints and obligations";
+    "-check_rlimit", Arg.Set_int Checker.rlimit,
+    "The SMT solver's resource limit for one checker obligation, which gives \
+     the same verdict on every machine (default 1000000)";
+    "-check_timeout", Arg.Set_int Checker.timeout_ms,
+    "Time limit for one solver attempt at a checker obligation, in \
+     milliseconds (default 10000)";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in
@@ -238,7 +265,12 @@ let main () =
          ~verif_ml:!verif_ml ~full_annot:!full_annot with
     | Some status when status <> 0 -> exit status
     | _ -> ()
-  with (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
+  with
+  | Checker.Rejected (msg, loc) ->
+    Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
+    Format.printf "To skip this check, use -no_check.@\n%!";
+    exit 2
+  | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     if !Defs.deadcode_flag && !Defs.nodeadcode then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";

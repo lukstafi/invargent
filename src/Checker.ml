@@ -1,0 +1,791 @@
+(** An independent checker of inferred types.
+
+    The checker regenerates the typing constraint of the annotated program
+    that [Infer.infer_prog] returns, using its own generator for the plain
+    typing rules. It shares neither the constraint generator nor the solver
+    of inference: every obligation goes to an external SMT solver.
+
+    The annotated program supplies the scheme of every [let rec], the
+    definitions of the existential types, the package each [let ... in]
+    opens, and every arm the search erased, as [assert false]. An erased
+    arm thus yields an obligation that its premises are contradictory.
+
+    Existential variables are eliminated before solving only by the
+    one-point rule: an equation [x = t] in the conjunction that binds [x]
+    substitutes [t] for [x]. Equations between constructor terms are first
+    decomposed. Both steps preserve equivalence, so the checker searches
+    for no witness: the solver receives the remaining quantifiers in
+    program order.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open Defs
+open Terms
+
+(** {2 Settings} *)
+
+let enabled = ref true
+let solver_command = ref "z3 -in"
+let timeout_ms = ref 10000
+(* The base of the solver's resource limits per obligation. The limits give
+   the same verdict on every machine; for z3 one million units is a few
+   seconds of quantifier elimination on a recent desktop processor. *)
+let rlimit = ref 1_000_000
+let verbose = ref false
+let log_file = ref ""
+(* Numbers are native integers: a guard compares integers. *)
+let integer_target = ref false
+
+exception Rejected of string * loc
+
+(** {2 Obligations} *)
+
+(* Where a conclusion comes from: the definition or test, and the
+   innermost match arm. *)
+type ctx = { item : string; arm : loc option }
+
+type leaf = { atom : atom; ctx : ctx; what : string }
+
+type f =
+  | Atoms of leaf list
+  | Conj of f list
+  | Imp of formula * f
+  | All of var_name list * f
+  | Ex of var_name list * f
+
+let fresh_id = ref 0
+let fresh sort =
+  incr fresh_id;
+  VNam (sort, "%" ^ string_of_int !fresh_id)
+(* A fresh copy of a variable keeps its name, for messages. *)
+let freshen v =
+  incr fresh_id;
+  let base = match v with
+    | VNam (_, n) ->
+      (match String.index_opt n '%' with Some i -> String.sub n 0 i | None -> n)
+    | VId _ -> "" in
+  VNam (var_sort v, base ^ "%" ^ string_of_int !fresh_id)
+
+let conj = function [f] -> f | fs -> Conj fs
+let ex vs f = if vs = [] then f else Ex (vs, f)
+let all vs f = if vs = [] then f else All (vs, f)
+let imp prem f =
+  match prem, f with
+  | [], f -> f
+  | _, (Conj [] | Atoms []) -> Conj []
+  | _ -> Imp (prem, f)
+let leaves ctx what atoms = Atoms (List.map (fun atom -> {atom; ctx; what}) atoms)
+
+let num_typ term = TCons (numtype, [Alien (Num_term term)])
+let num_var v = TCons (numtype, [TVar v])
+let lin v = NumDefs.Lin (1, 1, v)
+let bool_typ = TCons (booltype, [])
+
+let renaming vs =
+  let ws = List.map freshen vs in
+  ws, varmap_of_assoc (List.combine vs ws)
+
+(* A scheme from a declaration or a toplevel definition is closed: all its
+   variables are instantiated. *)
+let closed_vars vs phi tys =
+  VarSet.elements
+    (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs tys)))
+
+let close (vs, phi, ty) = closed_vars vs phi [ty], phi, ty
+
+(* Only the listed variables of a scheme are generalized: the free ones
+   belong to the enclosing scope. *)
+let instantiate (vs, phi, ty) =
+  let ws, sb = renaming vs in
+  ws, hvsubst_formula sb phi, hvsubst_typ sb ty
+
+(** {2 The plain typing rules} *)
+
+type constructor = var_name list * formula * typ list * cns_name * typ list
+
+type state = {
+  constructors : (cns_name, constructor) Hashtbl.t;
+  (* Annotation variable names in scope, mapped to checker variables. *)
+  ren : var_name VarMap.t;
+  elim : (pat * int option) list;
+  ctx : ctx;
+}
+
+let reject msg loc = raise (Rejected (msg, loc))
+
+let constructor st k loc =
+  try
+    let vs, phi, args, c_n, c_args = Hashtbl.find st.constructors k in
+    let ws, sb = renaming (closed_vars vs phi (args @ c_args)) in
+    ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
+    List.map (hvsubst_typ sb) c_args
+  with Not_found -> reject ("Checker: undefined constructor " ^ cns_str k) loc
+
+let check_arity k expected found loc =
+  if expected <> found then
+    reject (Printf.sprintf "Checker: arity mismatch for %s (expected %d, found %d)"
+              (cns_str k) expected found) loc
+
+let rec single_assert_false = function
+  | AssertFalse _ -> true
+  | Letin (_, _, AssertFalse _, _, _) -> true
+  | Lam (_, [_, _, e], _) -> single_assert_false e
+  | _ -> false
+
+(* The pattern fits the scrutinee type: the conclusion of a match. *)
+let rec pat_fits st p t =
+  match p with
+  | Zero | One _ | PVar _ -> Conj []
+  | PAnd (p1, p2, _) -> Conj [pat_fits st p1 t; pat_fits st p2 t]
+  | PCons (CNam "Tuple", args, loc) ->
+    let vs = List.map (fun _ -> fresh Type_sort) args in
+    let tys = List.map (fun v -> TVar v) vs in
+    ex vs (Conj (leaves st.ctx "pattern" [Eqty (TCons (tuple, tys), t, loc)]
+                 :: List.map2 (pat_fits st) args tys))
+  | PCons (k, args, loc) ->
+    let ws, phi, argtys, c_n, c_args = constructor st k loc in
+    check_arity k (List.length argtys) (List.length args) loc;
+    let avs = VarSet.inter (vars_of_list ws) (fvs_typs c_args) in
+    let bvs = VarSet.diff (vars_of_list ws) avs in
+    let inner = imp phi (Conj (List.map2 (pat_fits st) args argtys)) in
+    ex (VarSet.elements avs)
+      (Conj [leaves st.ctx "pattern" [Eqty (TCons (c_n, c_args), t, loc)];
+             all (VarSet.elements bvs) inner])
+
+(* What a successful match binds: variables, premises, environment. *)
+let rec pat_binds st p t =
+  match p with
+  | Zero | One _ -> [], [], []
+  | PVar (x, _) -> [], [], [x, t]
+  | PAnd (p1, p2, _) ->
+    let vs1, prem1, env1 = pat_binds st p1 t
+    and vs2, prem2, env2 = pat_binds st p2 t in
+    vs1 @ vs2, prem1 @ prem2, env1 @ env2
+  | PCons (CNam "Tuple", args, loc) ->
+    let vs = List.map (fun _ -> fresh Type_sort) args in
+    let tys = List.map (fun v -> TVar v) vs in
+    List.fold_left2 (fun (vs, prem, env) p t ->
+        let vs', prem', env' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env')
+      (vs, [Eqty (TCons (tuple, tys), t, loc)], []) args tys
+  | PCons (k, args, loc) ->
+    let ws, phi, argtys, c_n, c_args = constructor st k loc in
+    check_arity k (List.length argtys) (List.length args) loc;
+    List.fold_left2 (fun (vs, prem, env) p t ->
+        let vs', prem', env' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env')
+      (ws, Eqty (TCons (c_n, c_args), t, loc) :: phi, []) args argtys
+
+let mono (x, t) = x, ([], [], t)
+
+let rec gen st env e t : f =
+  match e with
+  | Var (x, loc) ->
+    (match List.assoc_opt x env with
+     | None -> reject ("Checker: undefined variable " ^ x) loc
+     | Some sch ->
+       let ws, phi, ty = instantiate sch in
+       ex ws (Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
+                    leaves st.ctx ("requirement of " ^ x) (replace_loc loc phi)]))
+  | Num (i, loc) ->
+    leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
+  | NumAdd (e1, e2, loc) ->
+    let a1 = fresh Num_sort and a2 = fresh Num_sort in
+    ex [a1; a2]
+      (Conj [gen st env e1 (num_var a1); gen st env e2 (num_var a2);
+             leaves st.ctx "type"
+               [Eqty (t, num_typ (NumDefs.Add [lin a1; lin a2]), loc)]])
+  | NumCoef (x, e, loc) ->
+    let a = fresh Num_sort in
+    ex [a] (Conj [gen st env e (num_var a);
+                  leaves st.ctx "type"
+                    [Eqty (t, num_typ (NumDefs.Lin (x, 1, a)), loc)]])
+  | String (_, loc) -> leaves st.ctx "type" [Eqty (ty_string, t, loc)]
+  | Cons (CNam "Tuple", args, loc) ->
+    let vs = List.map (fun _ -> fresh Type_sort) args in
+    let tys = List.map (fun v -> TVar v) vs in
+    ex vs (Conj (leaves st.ctx "type" [Eqty (t, TCons (tuple, tys), loc)]
+                 :: List.map2 (gen st env) args tys))
+  | Cons (k, args, loc) ->
+    let ws, phi, argtys, c_n, c_args = constructor st k loc in
+    check_arity k (List.length argtys) (List.length args) loc;
+    ex ws (Conj (leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
+                 :: leaves st.ctx ("requirement of " ^ cns_str k) (replace_loc loc phi)
+                 :: List.map2 (gen st env) args argtys))
+  | App (e1, e2, _) ->
+    let a = fresh Type_sort in
+    ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])
+  | Lam (_, cls, loc) | ExLam (_, cls, loc) ->
+    let a1 = fresh Type_sort and a2 = fresh Type_sort in
+    let t1 = TVar a1 and t2 = TVar a2 in
+    ex [a1; a2]
+      (Conj (leaves st.ctx "type" [Eqty (Fun (t1, t2), t, loc)]
+             :: List.map (gen_clause st env t1 t2) cls))
+  | AssertFalse loc -> leaves st.ctx "assert false" [CFalse loc]
+  | RuntimeFailure (e, _) -> gen st env e ty_string
+  | Letin (_, _, AssertFalse _, _, loc) -> leaves st.ctx "assert false" [CFalse loc]
+  | Letin (_, _, (RuntimeFailure _ as e1), _, _) -> gen st env e1 t
+  | AssertLeq (e1, e2, e3, loc) ->
+    let a1 = fresh Num_sort and a2 = fresh Num_sort in
+    ex [a1; a2]
+      (Conj [leaves st.ctx "assertion"
+               [A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc)))];
+             gen st env e1 (num_var a1); gen st env e2 (num_var a2);
+             gen st env e3 t])
+  | AssertEqty (e1, e2, e3, loc) ->
+    let a1 = fresh Type_sort and a2 = fresh Type_sort in
+    ex [a1; a2]
+      (Conj [leaves st.ctx "assertion" [Eqty (TVar a1, TVar a2, loc)];
+             gen st env e1 (TVar a1); gen st env e2 (TVar a2);
+             gen st env e3 t])
+  | Letrec (_, ((vs, phi, ty), _), x, e1, e2, loc) ->
+    (* A variable of the scheme that is neither generalized nor in scope
+       stands for a type of the enclosing code: a witness chosen here. *)
+    let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))
+        (vars_of_list vs) in
+    let outer = VarSet.filter (fun v -> not (VarMap.mem v st.ren)) free in
+    let witnesses, witness_sb = renaming (VarSet.elements outer) in
+    let ren = VarMap.union (fun _ v _ -> Some v) witness_sb st.ren in
+    let ws, own = renaming vs in
+    let ren_def = VarMap.union (fun _ v _ -> Some v) own ren in
+    let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
+    let sch = ws, phi_def, ty_def in
+    let env = (x, sch) :: env in
+    let inhabited =
+      let us, sb = renaming ws in
+      ex us (leaves st.ctx ("satisfiability of the type of " ^ x)
+               (replace_loc loc (hvsubst_formula sb phi_def))) in
+    ex witnesses
+      (Conj [all ws (imp phi_def (gen {st with ren = ren_def} env e1 ty_def));
+             inhabited;
+             gen {st with ren} env e2 t])
+  | Letin (_, p, e1, e2, loc) ->
+    let p' = match List.assq_opt p st.elim with
+      | Some (Some i) -> PCons (Extype i, [p], loc)
+      | _ -> p in
+    let a = fresh Type_sort in
+    ex [a] (Conj [gen st env e1 (TVar a);
+                  gen_clause ~arm:false st env (TVar a) t (p', [], e2)])
+
+and gen_clause ?(arm=true) st env t1 t2 (p, guards, e as cl) =
+  let plain = match p, guards with (PVar _ | One _), [] -> true | _ -> false in
+  let st = if not arm || plain then st else
+      {st with ctx = {st.ctx with arm = Some (clause_loc cl)}} in
+  let fits =
+    if single_assert_false e && guards = [] then Conj [] else pat_fits st p t1 in
+  let bs, prem, penv = pat_binds st p t1 in
+  let env = List.map mono penv @ env in
+  let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
+      let a1 = fresh Num_sort and a2 = fresh Num_sort in
+      a1 :: a2 :: gvs,
+      gen st env e1 (num_var a1) :: gen st env e2 (num_var a2) :: checks,
+      let loc = expr_loc e1 in
+      let ints = if !integer_target then
+          [Smt.integer_atom (lin a1) loc; Smt.integer_atom (lin a2) loc] else [] in
+      A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: ints @ conds)
+      guards ([], [], []) in
+  let body = gen st env e t2 in
+  Conj [fits; all bs (imp prem (ex gvs (Conj (checks @ [imp conds body]))))]
+
+(** {2 Toplevel items} *)
+
+let builtin_constructors () =
+  let tbl = Hashtbl.create 64 in
+  Hashtbl.add tbl (CNam "True") ([], [], [], booltype, []);
+  Hashtbl.add tbl (CNam "False") ([], [], [], booltype, []);
+  tbl
+
+let rec tuple_pattern = function
+  | Zero | One _ | PVar _ -> true
+  | PAnd (p1, p2, _) -> tuple_pattern p1 && tuple_pattern p2
+  | PCons (CNam "Tuple", args, _) -> List.for_all tuple_pattern args
+  | PCons _ -> false
+
+(* The body of a definition under its scheme, with its tests. *)
+let definition st env x ((vs, phi, ty) as sch) e tests loc =
+  let ws, own = renaming (closed_vars vs phi [ty]) in
+  let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
+  let def_st = {st with ren = own} in
+  let body = all ws (imp phi' (gen def_st env e ty')) in
+  let inhabited =
+    let us, phi, _ = instantiate sch in
+    ex us (leaves st.ctx ("satisfiability of the type of " ^ x)
+             (replace_loc loc phi)) in
+  let tests = List.map (fun test ->
+      gen {st with ctx = {item = "a test of " ^ x; arm = None}} env test bool_typ)
+      tests in
+  Conj (body :: inhabited :: tests)
+
+let gen_item constructors env item =
+  let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx} in
+  match item with
+  | ITypConstr _ | IPrimTyp _ -> env, []
+  | IValConstr (_, name, vs, phi, args, c_n, c_args, loc) ->
+    (* The export substitutes index equations into the result type. A match
+       needs the result type up to the equations: restore a variable for
+       every parameter that is not a distinct variable. *)
+    let _, params, eqs = List.fold_left (fun (seen, params, eqs) t ->
+        match t with
+        | TVar v when not (VarSet.mem v seen) ->
+          VarSet.add v seen, params @ [t], eqs
+        | t ->
+          let v = fresh (typ_sort t) in
+          seen, params @ [TVar v], Eqty (TVar v, t, loc) :: eqs)
+        (VarSet.empty, [], []) c_args in
+    let vs = closed_vars vs phi (args @ c_args @ params) in
+    Hashtbl.replace constructors name (vs, List.rev eqs @ phi, args, c_n, params);
+    env, []
+  | IPrimVal (_, x, sch, _, _) -> (x, close sch) :: env, []
+  | ILetRecVal (_, x, e, sch, tests, elim, loc) ->
+    let sch = close sch in
+    let env = (x, sch) :: env in
+    let st = st {item = "the definition of " ^ x; arm = None} elim in
+    env, [x, definition st env x sch e tests loc]
+  | ILetVal (_, PVar (x, _), e, sch, schs, elim, loc) ->
+    let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
+    let st = st {item = "the definition of " ^ x; arm = None} elim in
+    let f = definition st env x sch e [] loc in
+    schs @ env, [x, f]
+  | ILetVal (_, p, e, sch, schs, elim, loc) ->
+    let (vs, phi, ty) as sch = close sch in
+    let schs = List.map (fun (x, s) -> x, close s) schs in
+    let name = pr_to_str pr_pat p in
+    if not (tuple_pattern p) then
+      reject "Checker: a constructor pattern in a toplevel let is not \
+              supported; use -no_check" loc;
+    let st = st {item = "the definition of " ^ name; arm = None} elim in
+    let ws, own = renaming (closed_vars vs phi [ty]) in
+    let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
+    let body = all ws (imp phi' (Conj [pat_fits st p ty';
+                                       gen {st with ren = own} env e ty'])) in
+    (* Each bound variable's scheme is an instance of the definition's. *)
+    let bound = List.map (fun (x, (xvs, xphi, xty)) ->
+        let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
+        let us, uphi, uty = instantiate sch in
+        let bs, prem, penv = pat_binds st p uty in
+        let xty' = hvsubst_typ xsb xty in
+        let xt = try List.assoc x penv with Not_found ->
+          reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
+        all xws (imp (hvsubst_formula xsb xphi)
+                   (ex (us @ bs)
+                      (leaves {st.ctx with item = "the type of " ^ x} "type"
+                         (Eqty (xt, xty', loc) :: prem @ uphi)))))
+        schs in
+    schs @ env, [name, Conj (body :: bound)]
+
+(** {2 One-point elimination} *)
+
+module Lin = struct
+  open Num
+  (* A linear form: coefficients of variables, and a constant. *)
+  type t = num VarMap.t * num
+
+  let zero : t = VarMap.empty, num_of_int 0
+  let scale c ((m, k) : t) : t = VarMap.map (fun x -> c */ x) m, c */ k
+  let add ((m1, k1) : t) ((m2, k2) : t) : t =
+    VarMap.union (fun _ a b -> let s = a +/ b in
+                   if sign_num s = 0 then None else Some s) m1 m2,
+    k1 +/ k2
+  let q j k = num_of_int j // num_of_int k
+  let rec of_term = function
+    | NumDefs.Cst (j, k) -> VarMap.empty, q j k
+    | NumDefs.Lin (j, k, v) ->
+      if j = 0 then zero else VarMap.singleton v (q j k), num_of_int 0
+    | NumDefs.Add ts -> List.fold_left (fun acc t -> add acc (of_term t)) zero ts
+
+  let to_int_pair x =
+    let r = Ratio.normalize_ratio (ratio_of_num x) in
+    Big_int.int_of_big_int (Ratio.numerator_ratio r),
+    Big_int.int_of_big_int (Ratio.denominator_ratio r)
+
+  (* Raises [Failure] when a coefficient does not fit an int. *)
+  let to_term ((m, k) : t) =
+    let vars = VarMap.fold (fun v c acc ->
+        let j, d = to_int_pair c in NumDefs.Lin (j, d, v) :: acc) m [] in
+    let cst = if sign_num k = 0 then [] else
+        let j, d = to_int_pair k in [NumDefs.Cst (j, d)] in
+    match vars @ cst with
+    | [NumDefs.Lin (1, 1, v)] -> TVar v
+    | [] -> Alien (Num_term (NumDefs.Cst (0, 1)))
+    | [t] -> Alien (Num_term t)
+    | ts -> Alien (Num_term (NumDefs.Add ts))
+
+  (* Solve [form = 0] for a variable satisfying [ok]. *)
+  let solve ok ((m, k) : t) =
+    match VarMap.fold (fun v c acc -> if acc = None && ok v then Some (v, c) else acc) m None with
+    | None -> None
+    | Some (v, c) ->
+      let rest = VarMap.remove v m, k in
+      (try Some (v, to_term (scale (num_of_int (-1) // c) rest))
+       with Failure _ -> None)
+  let is_zero ((m, k) : t) = VarMap.is_empty m && sign_num k = 0
+end
+
+let num_term_of = function
+  | Alien (Num_term t) -> Some t
+  | TVar v when var_sort v = Num_sort -> Some (lin v)
+  | _ -> None
+
+let subst_leaf sb l = {l with atom = subst_atom sb l.atom}
+
+let rec subst_f sb = function
+  | Atoms ls -> Atoms (List.map (subst_leaf sb) ls)
+  | Conj fs -> Conj (List.map (subst_f sb) fs)
+  | Imp (p, f) -> Imp (subst_formula sb p, subst_f sb f)
+  | All (vs, f) -> All (vs, subst_f sb f)
+  | Ex (vs, f) -> Ex (vs, subst_f sb f)
+
+(* Gather the conjunction under a block of existentials: its variables,
+   its atoms, and its other conjuncts. *)
+let rec flatten (vs, ls, rest) = function
+  | Ex (ws, f) -> flatten (vs @ ws, ls, rest) f
+  | Conj fs -> List.fold_left flatten (vs, ls, rest) fs
+  | Atoms l -> vs, ls @ l, rest
+  | f -> vs, ls, rest @ [f]
+
+let bind v t sb =
+  let one = VarMap.singleton v (t, dummy_loc) in
+  VarMap.add v (t, dummy_loc) (VarMap.map (fun (u, l) -> subst_typ one u, l) sb)
+
+(* Unify the equations among [ls], binding only variables in [flex]. The
+   result keeps every other atom, with the substitution applied. *)
+let one_point flex ls =
+  let flex = ref flex in
+  let sb = ref VarMap.empty in
+  let residual = ref [] in
+  let eliminate v t =
+    sb := bind v t !sb;
+    flex := VarSet.remove v !flex in
+  let numeric a b =
+    (* Solve with the bindings so far applied: a solution must not mention
+       a variable that is already eliminated. *)
+    let a = subst_typ !sb a and b = subst_typ !sb b in
+    match num_term_of a, num_term_of b with
+    | Some a, Some b ->
+      let form = Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
+      if Lin.is_zero form then true
+      else (match Lin.solve (fun v -> VarSet.mem v !flex) form with
+          | Some (v, t) -> eliminate v t; true
+          | None -> false)
+    | _ -> false in
+  let rec eq leaf t1 t2 =
+    let t1 = subst_typ !sb t1 and t2 = subst_typ !sb t2 in
+    if t1 = t2 then () else
+    (* Two cases, not an or-pattern: a guard sees only the first match. *)
+    let bindable v t =
+      var_sort v = Type_sort && VarSet.mem v !flex
+      && not (VarSet.mem v (fvs_typ t)) in
+    match t1, t2 with
+    | TVar v, t when bindable v t -> eliminate v t
+    | t, TVar v when bindable v t -> eliminate v t
+    | TCons (f, a1), TCons (g, a2) when f = g && List.length a1 = List.length a2 ->
+      List.iter2 (eq leaf) a1 a2
+    | Fun (a1, r1), Fun (a2, r2) -> eq leaf a1 a2; eq leaf r1 r2
+    | _ ->
+      if not (numeric t1 t2) then
+        residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual in
+  let others = List.filter (fun leaf ->
+      match leaf.atom with
+      | Eqty (t1, t2, _) -> eq leaf t1 t2; false
+      | A (Num_atom (NumDefs.Eq (a, b, _))) ->
+        not (numeric (Alien (Num_term a)) (Alien (Num_term b)))
+      | _ -> true) ls in
+  !flex, !sb, List.rev_map (subst_leaf !sb) !residual @ List.map (subst_leaf !sb) others
+
+let rec fvs_f = function
+  | Atoms ls -> List.fold_left (fun acc l -> VarSet.union acc (fvs_atom l.atom)) VarSet.empty ls
+  | Conj fs -> List.fold_left (fun acc f -> VarSet.union acc (fvs_f f)) VarSet.empty fs
+  | Imp (p, f) -> VarSet.union (fvs_formula p) (fvs_f f)
+  | All (vs, f) | Ex (vs, f) -> VarSet.diff (fvs_f f) (vars_of_list vs)
+
+let rec simplify f =
+  match f with
+  | Atoms ls -> Atoms (List.filter (fun l -> match l.atom with
+      | Eqty (t1, t2, _) -> t1 <> t2 | _ -> true) ls)
+  | Conj fs ->
+    (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
+             (List.map simplify fs) with
+     | [f] -> f
+     | fs -> Conj fs)
+  | Imp (p, f) -> imp p (simplify f)
+  | All (vs, f) -> all vs (simplify f)
+  | Ex _ ->
+    let vs, ls, rest = flatten ([], [], []) f in
+    (* Repeat while a binding enables another elimination. *)
+    let rec eliminate flex sb ls =
+      let flex', sb', ls' = one_point flex ls in
+      let sb = VarMap.union (fun _ b _ -> Some b) sb'
+          (VarMap.map (fun (t, l) -> subst_typ sb' t, l) sb) in
+      if VarSet.cardinal flex' < VarSet.cardinal flex then eliminate flex' sb ls'
+      else flex', sb, ls' in
+    let flex, sb, ls = eliminate (vars_of_list vs) VarMap.empty ls in
+    let body = simplify (Conj (Atoms ls :: List.map (subst_f sb) rest)) in
+    miniscope (List.filter (fun v -> VarSet.mem v flex) vs) body
+
+(* Give each group of existentials only the conjuncts that mention it:
+   [(∃x. A) ∧ B] when [x] is not free in [B]. *)
+and miniscope vs body =
+  if vs = [] then body else
+  let conjuncts = match body with
+    | Conj fs -> List.concat_map (function
+        | Atoms ls -> List.map (fun l -> Atoms [l]) ls | f -> [f]) fs
+    | Atoms ls -> List.map (fun l -> Atoms [l]) ls
+    | f -> [f] in
+  let bound = vars_of_list vs in
+  let tagged = List.map (fun f -> VarSet.inter bound (fvs_f f), f) conjuncts in
+  (* Merge the groups of conjuncts that share a variable. *)
+  let groups = List.fold_left (fun groups (vs, f) ->
+      if VarSet.is_empty vs then groups @ [vs, [f]] else
+      let joined, apart = List.partition (fun (ws, _) ->
+          not (VarSet.is_empty (VarSet.inter vs ws))) groups in
+      apart @ [List.fold_left (fun (vs, fs) (ws, gs) ->
+          VarSet.union vs ws, gs @ fs) (vs, [f]) joined])
+      [] tagged in
+  let merge fs = match List.concat_map (function
+      | Atoms ls -> [Atoms ls] | f -> [f]) fs with
+    | [f] -> f | fs -> Conj fs in
+  conj (List.map (fun (ws, fs) ->
+      let fs = merge fs in
+      ex (List.filter (fun v -> VarSet.mem v ws) vs) fs) groups)
+
+(** {2 Splitting} *)
+
+(* An obligation: for all [univ], [prems] imply [goal]. Conjunctions
+   split through universal quantifiers and implications; a block of
+   existentials keeps its conjuncts together. *)
+type obligation = { univ : var_name list; prems : formula; goal : f }
+
+let rec split univ prems acc f =
+  let rec atoms_of acc = function
+    | Atoms ls -> ls @ acc, []
+    | Conj fs ->
+      List.fold_right (fun f (ls, rest) ->
+          let ls', rest' = atoms_of [] f in ls' @ ls, rest' @ rest) fs (acc, [])
+    | f -> acc, [f] in
+  let ls, rest = atoms_of [] f in
+  let acc = if ls = [] then acc else {univ; prems; goal = Atoms ls} :: acc in
+  List.fold_left (fun acc f ->
+      match f with
+      | Imp (p, f) -> split univ (prems @ p) acc f
+      | All (vs, f) -> split (univ @ vs) prems acc f
+      | Ex _ -> {univ; prems; goal = f} :: acc
+      | Atoms _ | Conj _ -> assert false)
+    acc rest
+
+(** {2 Printing} *)
+
+let rec pr_f ppf = function
+  | Atoms ls ->
+    Format.fprintf ppf "@[<hov 2>%a@]" pr_formula (List.map (fun l -> l.atom) ls)
+  | Conj fs ->
+    Format.fprintf ppf "@[<hv 0>%a@]"
+      (Format.pp_print_list ~pp_sep:(fun ppf () -> Format.fprintf ppf " ∧@ ") pr_f) fs
+  | Imp (p, f) -> Format.fprintf ppf "@[<hv 2>[%a] ⟹@ %a@]" pr_formula p pr_f f
+  | All (vs, f) -> Format.fprintf ppf "@[<hv 2>∀%a.@ %a@]" pr_vars (vars_of_list vs) pr_f f
+  | Ex (vs, f) -> Format.fprintf ppf "@[<hv 2>∃%a.@ (%a)@]" pr_vars (vars_of_list vs) pr_f f
+
+let pr_obligation ppf ob =
+  Format.fprintf ppf "@[<hv 2>∀%a.@ [%a] ⟹@ %a@]"
+    pr_vars (vars_of_list ob.univ) pr_formula ob.prems pr_f ob.goal
+
+(** {2 Solving} *)
+
+let rec smt_of = function
+  | Atoms ls -> Smt.conj (List.map (fun l -> Smt.atom l.atom) ls)
+  | Conj fs -> Smt.conj (List.map smt_of fs)
+  | Imp (p, f) -> "(=> " ^ Smt.formula p ^ " " ^ smt_of f ^ ")"
+  | All (vs, f) -> Smt.forall vs (smt_of f)
+  | Ex (vs, f) -> Smt.exists vs (smt_of f)
+
+let rec leaves_of = function
+  | Atoms ls -> ls
+  | Conj fs -> List.concat_map leaves_of fs
+  | Imp (_, f) | All (_, f) | Ex (_, f) -> leaves_of f
+
+(* Drop the leaf [drop] (compared physically). *)
+let rec without drop = function
+  | Atoms ls -> Atoms (List.filter (fun l -> l != drop) ls)
+  | Conj fs -> Conj (List.map (without drop) fs)
+  | Imp (p, f) -> Imp (p, without drop f)
+  | All (vs, f) -> All (vs, without drop f)
+  | Ex (vs, f) -> Ex (vs, without drop f)
+
+(* Keep only the leaf [keep] (compared physically). *)
+let rec only keep = function
+  | Atoms ls -> Atoms (List.filter (fun l -> l == keep) ls)
+  | Conj fs -> Conj (List.map (only keep) fs)
+  | Imp (p, f) -> Imp (p, only keep f)
+  | All (vs, f) -> All (vs, only keep f)
+  | Ex (vs, f) -> Ex (vs, only keep f)
+
+let typs_of_atom = function
+  | Eqty (a, b, _) -> [a; b]
+  | _ -> []
+
+(* The constructors of the type sort used in the obligations. *)
+let collect_constructors obligations =
+  let tbl = Hashtbl.create 32 in
+  let rec typ = function
+    | TVar _ | Alien _ -> ()
+    | Fun (a, b) -> typ a; typ b
+    | TCons (c, args) ->
+      Hashtbl.replace tbl (c, List.length args) (List.map typ_sort args);
+      List.iter typ args in
+  let atom a = List.iter typ (typs_of_atom a) in
+  let rec f = function
+    | Atoms ls -> List.iter (fun l -> atom l.atom) ls
+    | Conj fs -> List.iter f fs
+    | Imp (p, g) -> List.iter atom p; f g
+    | All (_, g) | Ex (_, g) -> f g in
+  List.iter (fun ob -> List.iter atom ob.prems; f ob.goal) obligations;
+  Hashtbl.replace tbl (tuple, 0) [];
+  Hashtbl.fold (fun (c, _) sorts acc -> (c, sorts) :: acc) tbl []
+
+type stats = { mutable queries : int; mutable obligations : int; mutable time : float }
+let stats = { queries = 0; obligations = 0; time = 0. }
+
+let query solver ob goal =
+  stats.queries <- stats.queries + 1;
+  let free = VarSet.diff
+      (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
+  Smt.push solver;
+  List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
+  List.iter (fun a -> Smt.assert_ solver (Smt.atom a)) ob.prems;
+  Smt.assert_ solver ("(not " ^ smt_of goal ^ ")");
+  let rec quantified = function
+    | Atoms _ -> false
+    | Conj fs -> List.exists quantified fs
+    | Imp (_, f) -> quantified f
+    | All _ | Ex _ -> true in
+  let answer = Smt.check ~quantified:(quantified goal) solver in
+  Smt.pop solver;
+  answer
+
+let pr_place ppf loc =
+  let col = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
+  Format.fprintf ppf "line %d, column %d" loc.beg_pos.Lexing.pos_lnum col
+
+let describe (leaf : leaf) =
+  let where = match leaf.ctx.arm with
+    | None -> leaf.ctx.item
+    | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
+  match leaf.atom with
+  | CFalse _ ->
+    "the branch ending in assert false is reachable: its premises do not \
+     contradict each other under the inferred types, in " ^ where
+  | atom ->
+    Format.asprintf "%s does not follow (%s), in %s" (pr_to_str pr_atom atom)
+      leaf.what where
+
+let failure_reason = function
+  | Smt.Sat -> ""
+  | Smt.Unknown reason ->
+    if Smt.exhausted reason
+    then " [the solver ran out of its limit; see -check_rlimit]"
+    else " [the solver answered unknown: " ^ reason ^ "]"
+  | Smt.Unsat -> assert false
+
+(* The description of a failing obligation, with a location. *)
+let diagnose solver ob =
+  let list ppf ls =
+    Format.pp_print_list (fun ppf l ->
+        Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom) (describe l))
+      ppf ls in
+  match query solver ob ob.goal with
+  | Smt.Unsat -> None
+  | Smt.Unknown _ as answer ->
+    (* Undecided: name the conclusions without more queries, which could
+       be undecided as well. *)
+    let ls = leaves_of ob.goal in
+    Some ((match ls with
+        | [l] -> describe l ^ failure_reason answer
+        | _ -> Format.asprintf "the solver could not decide whether these \
+                                conclusions hold%s:@\n%a"
+                 (failure_reason answer) list ls),
+          atom_loc (List.hd ls).atom)
+  | Smt.Sat as answer -> Some (
+    let ls = leaves_of ob.goal in
+    let culprit = List.find_opt (fun l ->
+        match ls with
+        | [_] -> true
+        | _ -> query solver ob (only l ob.goal) = Smt.Sat) ls in
+    match culprit with
+    | Some l -> describe l ^ failure_reason answer, atom_loc l.atom
+    | None when ls = [] -> assert false
+    | None ->
+      (* The conclusions without which the others would hold. *)
+      let blamed = List.filter (fun l ->
+          query solver ob (without l ob.goal) = Smt.Unsat) ls in
+      let ls = if blamed = [] then ls else blamed in
+      Format.asprintf
+        (if blamed = [] then
+           "no common choice of types satisfies these conclusions together:@\n%a"
+         else "these conclusions cannot hold together with the others \
+               sharing their choice of types:@\n%a")
+        list ls,
+      atom_loc (List.hd ls).atom)
+
+(* At most this many failures are reported. *)
+let max_reported = 4
+
+let check_all solver obligations =
+  let failures = List.fold_left (fun acc ob ->
+      if List.length acc >= max_reported then acc else
+      match diagnose solver ob with
+      | None -> acc
+      | Some failure -> failure :: acc) [] obligations in
+  match List.rev failures with
+  | [] -> ()
+  | [msg, loc] -> raise (Rejected ("Checker: " ^ msg, loc))
+  | ((_, loc) :: _) as all ->
+    raise (Rejected
+             (Format.asprintf "Checker: %d obligations fail:@\n%a"
+                (List.length all)
+                (Format.pp_print_list (fun ppf (msg, loc) ->
+                     Format.fprintf ppf "  %a: %s" pr_place loc msg)) all,
+              loc))
+
+let generate annot =
+  let constructors = builtin_constructors () in
+  let _, items = List.fold_left (fun (env, acc) item ->
+      let env, fs = gen_item constructors env item in
+      env, acc @ fs) (builtin_gamma, []) annot in
+  items
+
+let obligations_of items =
+  List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
+
+(** Raises [Rejected] when an obligation does not hold or the solver
+    cannot decide it, and [Report_toplevel] when the solver is missing. *)
+let check_program annot =
+  let start = Unix.gettimeofday () in
+  let items = generate annot in
+  if !verbose then List.iter (fun (x, f) ->
+      Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
+  let obligations = obligations_of items in
+  if !verbose then List.iter (fun ob ->
+      Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
+  stats.obligations <- stats.obligations + List.length obligations;
+  (* The solver starts even with nothing to send: a missing solver is an
+     error for every program, not only for those with a hard obligation. *)
+  begin
+    if !log_file <> "" && !Smt.log = None then
+      Smt.log := Some (open_out !log_file);
+    let solver =
+      try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:!timeout_ms with
+      | Not_found ->
+        raise (Report_toplevel
+                 ("Checker: the SMT solver `" ^ !solver_command ^ "` is not \
+                   installed or not in PATH. Install z3, choose a solver with \
+                   -check_solver, or turn the checker off with -no_check.", None))
+      | Smt.Solver_failure msg ->
+        raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)) in
+    Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+        try
+          Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+          check_all solver obligations
+        with Smt.Solver_failure msg ->
+          raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)))
+  end;
+  stats.time <- stats.time +. (Unix.gettimeofday () -. start)

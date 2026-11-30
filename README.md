@@ -27,6 +27,8 @@ dune build @doc-private # build the API documentation into _build/default/_doc/_
 dune clean              # remove the build directory
 ```
 
+Running `invargent` and the tests also needs the SMT solver [z3](https://github.com/Z3Prover/z3) on `PATH` (`brew install z3`, `apt-get install z3`). Before anything is printed or exported, an independent checker regenerates the typing constraint of the annotated program from the plain typing rules and sends each obligation to the solver. An obligation that fails, or that the solver cannot decide, rejects the program and names the branch. `-no_check` turns the checker off. `-check_solver` picks another solver, such as `cvc5 --incremental`. `-check_rlimit` sets the solver's resource limit per obligation, which gives the same verdict on every machine. `-check_timeout` adds a time limit in milliseconds. `-check_log` writes the solver session to a file.
+
 The test executable takes ounit2's options after `--`. For example, `dune exec src/Tests.exe -- -list-test` lists the cases, `-only-test <path>` runs a selection, `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process.
 
 The order domain is postponed to v2.1. The v2.0 release is focused on improving coverage (i.e. inferring the intended invariants for some cases where before InvarGenT would fail to infer anything).

@@ -27,6 +27,10 @@ jobs:
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
+      # The checker of inferred types sends its obligations to z3.
+      - name: Install z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+
       - run: opam install -y . --deps-only --with-test
 
       - name: Build

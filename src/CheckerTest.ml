@@ -1,0 +1,220 @@
+(** Tests of the independent checker.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open OUnit
+open Defs
+open Terms
+
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
+  at 0
+
+let with_iterations n k =
+  let old = !Invariants.timeout_count in
+  Invariants.timeout_count := n;
+  Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
+
+(* The checker's verdict on the annotated program that inference returns,
+   inferred as the command line does by default (integer target). *)
+let verdict ?(iterations = !Invariants.timeout_count) source =
+  with_iterations iterations (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let program = Parser.program Lexer.token (Lexing.from_string source) in
+      let _, annot =
+        Infer.infer_prog ~integer_target:true
+          ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
+          (Infer.normalize_program program) in
+      try Checker.check_program annot; None
+      with Checker.Rejected (msg, loc) ->
+        Some (Format.asprintf "%a: %s" Checker.pr_place loc msg))
+
+(* Inference accepts [source]; the checker rejects it, and its message
+   names each of [branches]. *)
+let rejects ?iterations source branches () =
+  match verdict ?iterations source with
+  | None -> assert_failure "the checker accepted the program"
+  | Some msg ->
+    List.iter (fun branch ->
+        assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
+          (contains msg branch))
+      branches
+
+let fixture_source name =
+  InvarGenTTest.input_file (InvarGenTTest.example_path name ^ ".gadt")
+
+let replace_once text ~sub ~by =
+  let n = String.length text and m = String.length sub in
+  let rec find i =
+    if i + m > n then failwith ("no " ^ sub)
+    else if String.sub text i m = sub then i else find (i + 1) in
+  let i = find 0 in
+  String.sub text 0 i ^ by ^ String.sub text (i + m) (n - i - m)
+
+(** {2 Programs without inference} *)
+
+(* An annotated program written directly: every [let rec] carries its
+   scheme, and no arm is erased. It isolates the checker from the search. *)
+let rec texpr : uexpr -> texpr = function
+  | Var (x, l) -> Var (x, l)
+  | Num (i, l) -> Num (i, l)
+  | String (s, l) -> String (s, l)
+  | NumAdd (a, b, l) -> NumAdd (texpr a, texpr b, l)
+  | NumCoef (c, a, l) -> NumCoef (c, texpr a, l)
+  | Cons (k, args, l) -> Cons (k, List.map texpr args, l)
+  | App (a, b, l) -> App (texpr a, texpr b, l)
+  | Lam ((), cls, l) -> Lam (None, List.map clause cls, l)
+  | ExLam (k, cls, l) -> ExLam (k, List.map clause cls, l)
+  | Letrec _ -> invalid_arg "CheckerTest.texpr: nested let rec"
+  | Letin (d, p, a, b, l) -> Letin (d, p, texpr a, texpr b, l)
+  | AssertFalse l -> AssertFalse l
+  | RuntimeFailure (e, l) -> RuntimeFailure (texpr e, l)
+  | AssertLeq (a, b, c, l) -> AssertLeq (texpr a, texpr b, texpr c, l)
+  | AssertEqty (a, b, c, l) -> AssertEqty (texpr a, texpr b, texpr c, l)
+and clause (p, guards, e) =
+  p, List.map (fun (a, b) -> texpr a, texpr b) guards, texpr e
+
+let annotated source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  List.map (function
+      | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
+      | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
+      | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
+        IValConstr (d, name, vs, phi, args, c_n,
+                    List.map (fun v -> TVar v) c_args, l)
+      | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)
+      | LetRecVal (d, x, e, Some sch, tests, l) ->
+        ILetRecVal (d, x, texpr e, sch, List.map texpr tests, [], l)
+      | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
+    (Parser.program Lexer.token (Lexing.from_string source))
+
+let check_annotated source =
+  try Checker.check_program (annotated source); None
+  with Checker.Rejected (msg, _) -> Some msg
+
+(* A value bound before a match cannot take a type index the match
+   introduces later: the index of [x] would depend on [n]. *)
+let quantifier_order = {|
+datatype T : num
+datatype Boxed
+datacons Box : ∀k. Num k ⟶ Boxed
+external tag : ∀k. T k = "tag"
+external use : ∀k. T k → Num k → Bool = "use"
+let rec early : Boxed → Bool = let x = tag in function Box n -> use x n
+|}
+
+let quantifier_order_ok = {|
+datatype T : num
+datatype Boxed
+datacons Box : ∀k. Num k ⟶ Boxed
+external tag : ∀k. T k = "tag"
+external use : ∀k. T k → Num k → Bool = "use"
+let rec late : Boxed → Bool = function Box n -> let x = tag in use x n
+|}
+
+(** {2 The reproductions of the unsound acceptances} *)
+
+(* #6: a reachable arm erased to [assert false]. *)
+let erased_guard = {|
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = "fun i -> i"
+let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)
+let bad = f 1
+|}
+
+(* #7: min/max requirements linking a parameter to an instance index. *)
+let dropped_extremum = {|
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+let f = fun s -> need s
+let bad = f 1
+|}
+
+let dropped_max = {|
+datatype Phantom : num
+external let mk : ∀k [k ≤ 5]. Num 0 → Phantom k = "fun _ -> Obj.magic 0"
+external let use : ∀i, k [i ≤ max (k, 3)]. Num i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
+let rec f = fun a -> use a (mk 0)
+test (f 100)
+|}
+
+let written_postcondition = {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =
+  efunction
+  | Z -> 1
+  | S d -> 1
+|}
+
+let postcondition_guard = {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+external let observe : ∀i. Num i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =
+  efunction
+  | Z -> 1
+  | S d -> let prior = run d in
+           (match prior with r when 1 <= r -> True | _ -> 0)
+test (let q = run (S (S Z)) in observe q)
+|}
+
+(* #8: a branch whose split premise cases remove each other. *)
+let dropped_branch = {|
+datatype Pair : num * num
+datacons P : ∀i, j, n [n = max (i, j) ∧ n = min (i, j)]. Num n * Num i ⟶ Pair (i, j)
+external let lt : ∀i, j [i + 1 ≤ j]. Num i → Num j → Bool = "fun i j -> assert (i + 1 <= j); true"
+
+let rec f = function P (x, a) -> lt x a
+test (f (P (3, 3)))
+|}
+
+let tests = "Checker" >::: [
+    "#6: the reachable erased arm of a guarded match" >::
+      rejects erased_guard
+        ["line 3, column 66: the branch ending in assert false is reachable";
+         "requirement of need"];
+    "#6: the widened band of state_dependent_interval" >::
+      rejects (replace_once (fixture_source "state_dependent_interval")
+                 ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5")
+        ["the branch ending in assert false is reachable"];
+    "#6: the widened band of four_state_interval" >::
+      rejects (replace_once (fixture_source "four_state_interval")
+                 ~sub:"r <= 12" ~by:"r <= 13")
+        ["the branch ending in assert false is reachable"];
+    "#7: a min requirement on a parameter and an instance index" >::
+      rejects dropped_extremum ["line 3, column 17"; "requirement of need"];
+    "#7: a max requirement on a phantom index" >::
+      rejects dropped_max ["requirement of use"];
+    "#7: a written postcondition the body does not meet" >::
+      rejects ~iterations:4 written_postcondition
+        ["line 8, column 9"; "requirement of Ex"];
+    "#7: a guard opening a false postcondition" >::
+      rejects ~iterations:4 postcondition_guard
+        ["line 9, column 9"; "requirement of Ex"];
+    "#8: a branch dropped by its split premise" >::
+      rejects dropped_branch
+        ["line 6, column 33"; "requirement of lt"];
+    "a type index chosen before a later universal is rejected" >:: (fun () ->
+        match check_annotated quantifier_order with
+        | None -> assert_failure "the checker accepted the early choice"
+        | Some msg -> assert_bool msg (contains msg "line 7"));
+    "the same index chosen after the universal is accepted" >:: (fun () ->
+        match check_annotated quantifier_order_ok with
+        | None -> ()
+        | Some msg -> assert_failure msg);
+    "a missing solver is an error naming -no_check" >:: (fun () ->
+        let old = !Checker.solver_command in
+        Checker.solver_command := "invargent-no-such-solver -in";
+        Fun.protect ~finally:(fun () -> Checker.solver_command := old) (fun () ->
+            try Checker.check_program (annotated quantifier_order);
+              assert_failure "the checker ran without a solver"
+            with Report_toplevel (msg, _) ->
+              assert_bool msg (contains msg "-no_check")));
+  ]

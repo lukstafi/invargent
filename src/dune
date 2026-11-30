@@ -17,8 +17,9 @@
   AbductionTest
   DisjElimTest
   InvariantsTest
-  InvarGenTTest)
- (libraries num))
+  InvarGenTTest
+  CheckerTest)
+ (libraries num unix))
 
 (executable
  (name Main)
@@ -40,7 +41,8 @@
   AbductionTest
   DisjElimTest
   InvariantsTest
-  InvarGenTTest)
+  InvarGenTTest
+  CheckerTest)
  (libraries invargent_lib ounit2 unix)
  (deps
   (source_tree ../examples)))
