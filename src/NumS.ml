@@ -3131,8 +3131,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                    let br = nonrecursive_branch, chi_pos, prem_suboptis,
                             (d_eqn, d_ineqn),
                             (c_eqn, c_ineqn, c_optis, c_suboptis) in
-                   discarded := (fvs_br_concl br, ref max_int, max_int, br)
-                                :: !discarded;
+                   discarded := br :: !discarded;
                    if !nodeadcode then contr_exc := Some e;
                    None in
                (*if br = None then br
@@ -3152,7 +3151,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
-  let check_brs ~all validate_brs added_vs (eqs, ineqs, optis, suboptis) =
+  let validate added_vs (eqs, ineqs, optis, suboptis) =
     let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis in
     (*[* Format.printf
@@ -3165,7 +3164,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
         (fun (br_vs, brs_r, (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
-          if all || !verif_all_brs || chi_pos <> [] ||
+          if !verif_all_brs || chi_pos <> [] ||
              VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs
           then
             let prem_state =
@@ -3193,7 +3192,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                 pr_eqn (u_eqn @ c_eqn) pr_ineqn (u_ineqn @ c_ineqn)
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
-              if all || !verif_all_brs ||
+              if !verif_all_brs ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs)
                    (fvs_sep_w_formula u)
@@ -3219,11 +3218,34 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     with e ->
       List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
       raise e in
-  let validate = check_brs ~all:false validate_brs in
   (* Under the answer, a discarded case is dead (its premise is
-     contradictory) or its conclusion follows. *)
-  let check_discarded ans =
-    check_brs ~all:true (List.rev !discarded) VarSet.empty ans in
+     contradictory) or its conclusion follows from its premise. [deferred]
+     holds the equations returned beside the answer. On the first
+     iteration recursive branches wait for the invariants, and so do their
+     discarded cases. *)
+  let check_discarded ~deferred (eqs, ineqs, optis, suboptis) =
+    let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
+        (unsubst eqs) (unsolve ineqs) optis suboptis in
+    List.iter
+      (fun (nonrecursive_branch, chi_pos, _, (d_eqn, d_ineqn),
+            (c_eqn, c_ineqn, c_optis, c_suboptis)) ->
+         if iter_no > 1 || !early_num_abduction || nonrecursive_branch then
+           match solve ~eqs ~ineqs ~optis ~suboptis
+                   ~eqn:(deferred @ d_eqn) ~ineqn:d_ineqn
+                   ~cmp_v ~cmp_w q.uni_v with
+           | exception Terms.Contradiction _ -> ()
+           | eqs, ineqs, optis, suboptis ->
+             let u_eqn, u_ineqn, u_optis, u_suboptis =
+               subst_chi chi_sb chi_pos in
+             let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
+             if not (implies ~cmp_v ~cmp_w q.uni_v eqs ineqs optis suboptis
+                       c_eqn c_ineqn (u_optis @ c_optis)
+                       (u_suboptis @ c_suboptis))
+             then raise (Terms.Contradiction
+                           (Num_sort, "A branch discarded as dead code \
+                                       is live and fails its requirement",
+                            None, eqineq_loc_union (c_eqn, c_ineqn))))
+      (List.rev !discarded) in
   let validation =
     map_some
       (fun (br_vs, brs_r, brs_n,
@@ -3312,7 +3334,8 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     | Some checks, (_, _, _, _::_) ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
-  check_discarded ans;
+  (let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
+   check_discarded ~deferred ans);
   [], elim_uni @ ans_to_num_formula ans
 
 
