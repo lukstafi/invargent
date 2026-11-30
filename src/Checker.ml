@@ -17,6 +17,20 @@
     for no witness: the solver receives the remaining quantifiers in
     program order.
 
+    One rule goes beyond the plain typing rules. Every value of a datatype
+    satisfies an invariant of its indices, which the checker derives from
+    the program's constructors with its own solver (see [derive_invariants]).
+    The argument of a function whose type a scheme gives, and every variable
+    its pattern binds, is such a value, so the invariant of its type is a
+    premise of the clause. The scheme quantifies the indices universally,
+    so no choice of the solver can falsify the premise. Nowhere else is the
+    invariant assumed: not at a variable, so not for a recursive value
+    inside its own definition. Where a value is built, the plain rules
+    check the constructor's guard, and the derivation has shown once that
+    the guard gives the invariant. A definition whose obligations hold
+    without the rule is checked as before; only a definition that fails is
+    checked again with it.
+
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
 *)
