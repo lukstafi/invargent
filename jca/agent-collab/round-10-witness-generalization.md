@@ -46,7 +46,7 @@ If $m=0$, $\top$ is an answer; below assume $m\ge1$. An inconsistent $D_i$ makes
 
 ### 2.2 Prefix variants are not interchangeable
 
-The [extracted §4.2](../thesis_section_4_2.md) and [original TeXmacs source](../../doc/lukstafi-phd-thesis.tm), §4.2.1, disagree on two material details. In the original notation, validity substitutes the fresh answer parameters $\bar\alpha$ as well as $\bar\beta$, and its unification construction puts the substituted variables into a final existential block. The extraction leaves fresh parameters unsubstituted. The no-escaping order is also $\le_Q$ in the original versus $\not\le_Q$ in the extraction. See the reactions in round 9 §6. We should preserve the author's later intended semantics without calling it a literal transcription of the older source.
+A Markdown transcription of §4.2, since removed, and the [original TeXmacs source](../../doc/lukstafi-phd-thesis.tm), §4.2.1, disagree on two material details. In the original notation, validity substitutes the fresh answer parameters $\bar\alpha$ as well as $\bar\beta$, and its unification construction puts the substituted variables into a final existential block. The transcription leaves fresh parameters unsubstituted. The no-escaping order is also $\le_Q$ in the original versus $\not\le_Q$ in the transcription. See the reactions in round 9 §6. We should preserve the author's later intended semantics without calling it a literal transcription of the older source.
 
 For a precise **parameter-free prefix variant** of this note, take $X=U\mathbin{\dot\cup}E$, a prefix $Q$ on $X$, and impose, in addition to §2.1,
 

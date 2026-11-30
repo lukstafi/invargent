@@ -1032,20 +1032,22 @@ leading validity with unrestricted witnesses, one branch is NP-complete
 both for idempotent substitution answers and for arbitrary conjunctive
 answers under the weak escape test. These are the readings that match
 the thesis source. The r.e.-complete variants need a further
-restriction. The Markdown extraction of §4.2 prints the escape
-comparison as <span class="math inline">\(\not\le_Q\)</span> where the
-thesis source has <span class="math inline">\(\le_Q\)</span>. With the
-extraction’s comparison, <strong>removing one permitted read by one
-witness makes one-branch existence r.e.-complete</strong> on every
-branching signature. This holds for arbitrary conjunctions under the
-weak rule and for idempotent substitutions under the strong rule. With
-the thesis’s <span class="math inline">\(\le_Q\)</span> the same lower
-bound needs, besides the missing read, prior substituted parameters that
-are not designated. For a supplied answer with that one missing read,
-validity is polynomial on monadic signatures and NP-complete on
-branching ones. The witness must copy a later existential move to
-reproduce a tree containing the hidden input. This forces a second
-evaluation of the same rewrite proof. <a
+restriction. Several rounds test the escape clauses with the strict
+comparison <span class="math inline">\(k&lt;_Q u\)</span>, the negation
+of the thesis’s <span class="math inline">\(u\le_Q k\)</span>. With the
+strict comparison, <strong>removing one permitted read by one witness
+makes one-branch existence r.e.-complete</strong> on every branching
+signature. This holds for arbitrary conjunctions under the weak rule and
+for idempotent substitutions under the strong rule. With the thesis’s
+<span class="math inline">\(\le_Q\)</span> the same lower bound needs,
+besides the missing read, prior substituted parameters that are not
+designated. For a supplied answer with that one missing read, validity
+is polynomial on monadic signatures and NP-complete on branching ones.
+The witness must copy a later existential move to reproduce a tree
+containing the hidden input. This forces a second evaluation of the same
+rewrite proof. <a
+href="agent-collab/round-19-designated-parameters.html#two-parameter-conventions">The
+two comparisons</a> · <a
 href="agent-collab/round-30-monadic.html#designated-coordinates-under-the-trailing-witness-convention">Trailing
 witnesses</a> · <a
 href="agent-collab/round-31-leading.html">Unrestricted leading
@@ -1317,7 +1319,7 @@ between:</p>
 <ul>
 <li>checking <span class="math inline">\(\mathcal{T}(\mathcal{F})
 \models Q:\bigwedge_i(D_i \Rightarrow C_i)\)</span>, which is a
-first-order problem (cited as decidable by Comon in the extraction),
+first-order problem (cited as decidable by Comon in the thesis),
 and</li>
 <li>finding <span class="math inline">\(A\)</span> such that <span
 class="math inline">\(\mathcal{T}(\mathcal{F}) \models \bigwedge_i (D_i
@@ -1710,7 +1712,7 @@ href="#research-directions">Current research directions</a></p>
 <ol type="1">
 <li><strong>Decidability of JCAQP over <span
 class="math inline">\(\mathcal{T}(\mathcal{F})\)</span>:</strong> the
-extraction describes this as unknown. A clean reduction from SREU would
+thesis describes this as unknown. A clean reduction from SREU would
 settle it, but the fixed-model semantics appears to block the standard
 Herbrandization-based route (see Section 9).</li>
 <li><strong>Characterizing “good” answers under prefixes:</strong> the

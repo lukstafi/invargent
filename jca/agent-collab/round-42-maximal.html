@@ -158,16 +158,16 @@ trees, has an admissible presentation. Guess which of its visible
 residuals have fresh names, guess bounded atoms and check that their
 unifier projects to <span class="math inline">\(P\)</span> by matching
 in both directions. This test is itself NP-complete even on the binary
-signature with one missing read under the extracted weak rule. For
-hardness take the solved conjunction <span
-class="math inline">\(C\)</span> from the one-missing-read SAT
-construction and supply its projected mgu. Its expanded size is
-polynomial because its bodies are lists and cells with no chains of
-defined heads. If <span class="math inline">\(C\)</span> passes the game
-it is an admissible presentation. Conversely any valid presentation of
-that same projection implies <span class="math inline">\(C\)</span> on
-every public row. Fixing its fresh inputs to <span
-class="math inline">\(a\)</span> gives validity of <span
+signature with one missing read under the weak rule with the strict
+comparison <span class="math inline">\(k&lt;_Q u\)</span>. For hardness
+take the solved conjunction <span class="math inline">\(C\)</span> from
+the one-missing-read SAT construction and supply its projected mgu. Its
+expanded size is polynomial because its bodies are lists and cells with
+no chains of defined heads. If <span class="math inline">\(C\)</span>
+passes the game it is an admissible presentation. Conversely any valid
+presentation of that same projection implies <span
+class="math inline">\(C\)</span> on every public row. Fixing its fresh
+inputs to <span class="math inline">\(a\)</span> gives validity of <span
 class="math inline">\(C\)</span> with the same allowed reads. <a
 href="round-32-carriers.html#one-forbidden-read-on-a-binary-signature">SAT
 construction</a></p>
@@ -201,8 +201,8 @@ fresh-coordinate terms in its mgu, grounding any invisible residual.
 Express the target residuals as their unbound coordinate names in the
 seed’s mgu. On every solution of the seed these terms witness the
 general answer. Conversely such witnesses immediately imply public
-inclusion. <a href="../thesis_section_4_2.md">Thesis §4.2.1, generality
-immediately before Example 4.3</a></p>
+inclusion. <a href="../../doc/lukstafi-phd-thesis.tm">Thesis §4.2.1,
+generality immediately before Example 4.3</a></p>
 <p>Enumerating successful answers and running this terminating
 maximization on each yields a complete enumerator emitting only maximal
 answers. Equivalence up to renaming can be used to suppress duplicates.

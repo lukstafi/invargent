@@ -3,11 +3,11 @@ title: "JCA Round 34: Removing one permitted read makes one branch undecidable"
 date: 2026-11-21
 ---
 
-**Theorem.** Consider leading-fresh validity for idempotent substitution answers with the strong escape rule printed in the extraction. Over one binary constructor and one constant, one implication is NP-complete when substitution witnesses may use all public names. Remove **one read by one witness** and existence is r.e.-complete, even without the weak escape test. The prefix, public variables and forbidden read can be fixed independently of the input. The result also holds with both escape tests. [All reads permitted](round-31-leading.html) · [The two escape conventions](round-19-designated-parameters.html#two-parameter-conventions)
+**Theorem.** Consider leading-fresh validity for idempotent substitution answers with the strong escape rule under the strict comparison $k<_Q u$. Over one binary constructor and one constant, one implication is NP-complete when substitution witnesses may use all public names. Remove **one read by one witness** and existence is r.e.-complete, even without the weak escape test. The prefix, public variables and forbidden read can be fixed independently of the input. The result also holds with both escape tests. [All reads permitted](round-31-leading.html) · [The two escape conventions](round-19-designated-parameters.html#two-parameter-conventions)
 
 In Round 33 the weak check excluded an answer identifying the retained universal $r$ with a formal input $n_j$. Here every formal input in an ordinary active row must strictly contain $r$. Finite-tree consistency itself rules out the identification. [Single-carrier construction](round-33-carrier-reduction.html)
 
-A different guard gives the single-forbidden-read lower bound for arbitrary presentations under the extracted weak escape rule alone. [Arbitrary weak conjunctions](round-39-weak-conjunctions.html)
+A different guard gives the single-forbidden-read lower bound for arbitrary presentations under the strict weak escape rule alone. [Arbitrary weak conjunctions](round-39-weak-conjunctions.html)
 
 ## A binary encoding with a varying tag
 
