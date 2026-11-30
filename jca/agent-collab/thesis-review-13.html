@@ -174,18 +174,21 @@ class="math inline">\(r\le\max(p,m-f+20)\)</span>. This extra atom puts
 Numeric abduction returns failure on the same pass. A partial annotation
 with the result band and three input atoms succeeds, and the solver
 infers <span class="math inline">\(f\le0\)</span>.</p>
-<p>Here the all-budget claim follows from the control flow. The trace
-takes the outer budget comparison on passes 0 and 1. It returns the
-abduction error on pass 2 without reaching that comparison or retrying.
-The only other read of the outer budget in the solver is after a
-successful return. Every budget at least 2 therefore takes this same
-finite failing path. Smaller budgets cannot advance farther. This is a
-counterexample to <em>successful</em> convergence under a solution-size
-promise with the component searches fixed. The original common-atom jump
-has a separate example that keeps iterating indefinitely if the outer
-timeout is removed. <a href="thesis-review-3.html#update">Original
-infinite recurrence</a> · <a
-href="thesis-review-12.html#restart">Capped-pair restart theorem</a></p>
+<p>Here the all-budget claim is read off the control flow of
+<code>Invariants.solve</code> at <code>8f22708</code>, which reads the
+outer budget at two sites: the pass comparison in its inner
+<code>loop</code>, and the call <code>bparams !timeout_count</code>
+after an answer returns. The trace takes the pass comparison on passes 0
+and 1. It returns the abduction error on pass 2 without reaching that
+comparison or retrying. The other read comes only after a successful
+return. Every budget at least 2 therefore takes this same finite failing
+path. Smaller budgets cannot advance farther. This is a counterexample
+to <em>successful</em> convergence under a solution-size promise with
+the component searches fixed. The original common-atom jump has a
+separate example that keeps iterating indefinitely if the outer timeout
+is removed. <a href="thesis-review-3.html#update">Original infinite
+recurrence</a> · <a href="thesis-review-12.html#restart">Capped-pair
+restart theorem</a></p>
 <p>Revision <code>c93489b</code> postpones a candidate during the
 guessing phase if another bound shares one arm and captures a strict
 subset of its parameters. In the reflected example the bound with <span
@@ -258,16 +261,20 @@ source, passes 0 and 1 continue. On pass 2 the supplier summary adds
 class="math inline">\(r\le\max(p,m+20)\)</span> and <span
 class="math inline">\(p\le r\)</span>. Numeric abduction rejects this
 choice before the timeout comparison, and the error reaches the driver.
-Budgets 0 and 1 terminate earlier with a timeout. For any budget at
-least 2 the only earlier comparisons are <span
-class="math inline">\(0&lt;B\)</span> and <span
-class="math inline">\(1&lt;B\)</span>, so the same finite execution
-fails. There are no earlier inferred definitions whose schemes could
-depend on the budget. This proof also applies if the outer timeout is
-removed. It proves a failure to <em>reach a solution</em>. The separate
-common-atom example proves an infinite <em>outer iteration</em>. <a
-href="tighter_supplier.gadt">Unannotated counterexample</a> · <a
-href="thesis-review-3.html#update">Original infinite iteration</a></p>
+The claim is read off the control flow of <code>Invariants.solve</code>
+at <code>761939f</code>, which reads the outer budget only in the pass
+comparison of its inner <code>loop</code> and in
+<code>bparams !timeout_count</code> after an answer returns. Budgets 0
+and 1 terminate earlier with a timeout. For any budget at least 2 the
+only earlier comparisons are <span class="math inline">\(0&lt;B\)</span>
+and <span class="math inline">\(1&lt;B\)</span>, so the same finite
+execution fails. There are no earlier inferred definitions whose schemes
+could depend on the budget. This proof also applies if the outer timeout
+is removed. It proves a failure to <em>reach a solution</em>. The
+separate common-atom example proves an infinite <em>outer
+iteration</em>. <a href="tighter_supplier.gadt">Unannotated
+counterexample</a> · <a href="thesis-review-3.html#update">Original
+infinite iteration</a></p>
 <p>A control separates two ways in which extra supplier information can
 affect a run. At revision <code>e78f3a1</code>, adding just <span
 class="math inline">\(u\le\max(n+1,p+f)\)</span> also caused an
@@ -305,8 +312,10 @@ input predicate. The solver asserted that the residual had to be empty.
 Its trace visits pass 9, backtracks and reaches that assertion on a
 retry of pass 8. Revision <code>e78f3a1</code> checks whether the
 current residual already proves the obligation. Otherwise it returns the
-failure to the existing backtracking search. The revised run reports
-“Answers do not converge” at outer budgets 11 and 80. The six-atom
+failure to the existing backtracking search. At <code>e78f3a1</code> the
+revised run reported “Answers do not converge” at outer budgets 11 and
+80. That sweep is not part of the committed driver, which checks a later
+solver that fails at budget 8 and succeeds at budget 9. The six-atom
 certificate gives a bounded-size counterexample at both budgets. I also
 interrupted a diagnostic run with the full tagged annotation after four
 minutes on pass 2. The certificate above follows by substitution and the
@@ -361,7 +370,7 @@ href="stride_walk.gadt">Program</a> · <a
 href="thesis-review-13.lean">Proof of the first-crossing
 characterization</a></p>
 <p>No finite formula of rational affine constraints, binary extrema and
-existential numeric witnesses describes this greatest domain. Splitting
+existential rational witnesses describes this greatest domain. Splitting
 the finitely many alternatives gives finitely many polyhedra. Their
 projections onto one coordinate are intervals or points. A finite union
 cannot have these infinitely many isolated negative points. Every

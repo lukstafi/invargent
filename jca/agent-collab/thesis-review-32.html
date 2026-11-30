@@ -88,9 +88,10 @@ class="math inline">\(s=0\)</span> and call the function at width zero.
 Its only legal key is zero, and its only result is zero. Strengthening
 the call premise with “the interval avoids zero” makes the guard
 vacuously unreachable by eliminating the call. A total selector supplies
-zero here. The original guard is then reachable, and InvarGenT rejects
-the definition. It also rejects a call that sends a valid parent state
-to the zero child and a client that demands the wrong result sign. <a
+zero here. The original guard is then reachable. InvarGenT rejects the
+definition with a type mismatch, and the driver checks only that
+message. It also rejects a call that sends a valid parent state to the
+zero child and a client that demands the wrong result sign. <a
 href="thesis-review-32.py">Executable negative controls</a></p>
 </section>
 <section id="sweeps" class="level2">

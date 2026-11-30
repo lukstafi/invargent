@@ -263,9 +263,15 @@ for this family. A terminal carrier can impose an otherwise inadmissible
 equation between universal coordinates by using it in two individually
 valid definitions. Round 39 moves the port equations into the conclusion
 and proves the same lower bound for arbitrary weak conjunctions. <a
-href="round-39-weak-conjunctions.html">Guarded reduction</a> <a
-href="round-38-weak-solved.py">Executable branch, validity checks and
-counterexample</a></p>
+href="round-39-weak-conjunctions.html">Guarded reduction</a></p>
+<p>The <a href="round-38-weak-solved.py">executable checks</a> verify
+the forward answer on one instance, reject the port aliases, and confirm
+the bridge answers above. They check supplied answers and do not search
+for an answer to a negative instance. Of the converse, only the
+single-generator step is in Lean. The Lean address lemma of Round 33
+does not cover the wrapper <span
+class="math inline">\(f(a,\cdot)\)</span>, whose left child is untagged,
+so payload-address recovery here rests on the written argument.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

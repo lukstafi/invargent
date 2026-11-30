@@ -429,7 +429,8 @@ retain a uniform affine policy even when projection onto public
 coordinates would lose its syntax. <a
 href="https://arxiv.org/abs/1711.00891">Balas formulation</a> · <a
 href="thesis-review-2.html#combination">Witness-order conventions</a> ·
-<a href="thesis-review-58.lean">Formal closure argument</a></p>
+<a href="thesis-review-58.lean">Abstract common-witness lemma,
+closedness assumed</a></p>
 <p>Here is a case where the decomposition matters. On the unit square
 require <span class="math inline">\(0\le z\)</span>, <span
 class="math inline">\(x+y-1\le z\)</span>, <span
@@ -754,12 +755,13 @@ href="thesis-review-58.py">Independent hull checks</a></p>
 <section id="replay" class="level2">
 <h2>Replay</h2>
 <p>Run the Python companion with <code>z3-solver</code> installed and
-OCaml on the path. It checks 1,458 mixed field selections, compares 90
-ground calls with independent linear descriptions, and executes both
-fixed-caller heaps. It also emits six probe schemes, from depth zero
-through twelve, and checks each at a symbolic family of admissible
-slacks and at an excluded ground slack. The replay passed with OCaml
-5.3.0 and 5.5.1 compatibility builds of <a
+OCaml on the path. It checks every mixed field selection of length six
+and prints their number, 1,458. It compares 90 ground calls with
+independent linear descriptions, and executes both fixed-caller heaps.
+It also emits six probe schemes, from depth zero through twelve, and
+checks each at a symbolic family of admissible slacks and at an excluded
+ground slack. The replay passed with OCaml 5.3.0 and 5.5.1 compatibility
+builds of <a
 href="https://github.com/lukstafi/invargent/commit/1a11502b99830d12d4ce705e6f7171fc2a51316a">InvarGenT
 1a11502</a>. The full OCaml 5.3 suite passed all 396 active tests, with
 ten existing TODOs. All 204 previously generated signatures matched byte

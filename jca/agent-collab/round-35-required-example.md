@@ -5,7 +5,7 @@ date: 2026-11-21
 
 **Theorem.** Add one requirement to equational JCA: the answer must have a ground solution satisfying a specified conjunction $H$ of equations. With **one ordinary implication and one fixed partial example** $H$, answer existence over one binary constructor and one constant is r.e.-complete. This already holds without a quantifier prefix. With a parameter-free prefix, one can take $H$ to consist of fixed ground values for the universal inputs and just one equality between two unpinned coordinates.
 
-In the original JCA syntax the example is exactly a second branch $H\Rightarrow\top$. Its relevance condition is automatic, and its consistency condition requires the example witness. Thus ordinary JCA is already r.e.-complete with **only one nontrivial conclusion**. With zero nontrivial conclusions the empty answer works precisely when every premise is individually unifiable.
+In the original JCA syntax the example is exactly a second branch $H\Rightarrow\top$. Its relevance condition is automatic, and its consistency condition requires the example witness. Thus ordinary JCA is already r.e.-complete with two branches and **only one nontrivial conclusion**. With zero nontrivial conclusions the empty answer works precisely when every premise is individually unifiable.
 
 When $H$ specifies a **fully ground public tuple written as trees**, existence is in NP even with arbitrarily many ordinary implications and a parameter-free prefix. With a prefix, this is NP-complete on every nontrivial fixed finite signature, already for one implication and the all-constant example. A partial example can require an unknown tree in two places. A fully ground example bounds every constructor in any answer pattern that covers it.
 
@@ -20,7 +20,7 @@ $$
  \exists\text{ a solution of } A \text{ with } n=R,\ y=z.
 $$
 
-The example does not mention $d$. Without its last equality, the example is already guaranteed by prefix validity. No designated variables or witness-read restrictions are involved. The fixed source machine fixes this prefix and the entire example. [Binary two-call source](round-17-three-branches.html)
+The example does not mention $d$. Without its last equality, the example is already guaranteed by prefix validity. No designated variables or witness-read restrictions are involved. The fixed source machine fixes this prefix and the entire example. Read as the second branch $H\Rightarrow\top$, the example turns this into Round 19's two-branch prefix theorem with one conclusion made trivial. [Binary two-call source](round-17-three-branches.html) · [Two-branch prefix hardness](round-19-designated-parameters.html)
 
 A source solution fixes $d,z$ to its ground data and defines $y=B(n)$. Both requirements follow from the respective evaluations. Conversely let $P$ be the public tuple pattern of any successful answer. Prefix validity makes the $P_{n_j}$ distinct bare parameters absent from $P_d,P_z$. Take the required example witness and freeze every other parameter at its value there. This fixes common data $d_0,z_0$ and leaves a single proof body in the formal inputs. At $R$ the body gives $z_0$, since that witness is preserved. Setting the independent ports to $L(d_0)$ activates the ordinary branch and yields $S(d_0,z_0)$. This recovers the source solution. [Prefix pattern criterion](round-18-signature-boundary.html#parameter-free-quantifier-prefixes)
 

@@ -546,8 +546,8 @@ every rational affine conjugate of the family. This supplies the
 refined-datatype programme with a case where the datatype declaration
 determines a useful new measurement and the caller determines its bound.
 <a href="thesis-review-59.py">Exact recovery on transformed inputs</a> ·
-<a href="thesis-review-59.lean">Quadratic certificate and uniqueness of
-the planar measurement in Lean</a> · <a
+<a href="thesis-review-59.lean">Quadratic certificate and uniqueness
+among homogeneous planar forms in Lean</a> · <a
 href="refined-datatypes/index.html">Companion programme on synthesizing
 datatypes</a></p>
 </section>
@@ -598,7 +598,9 @@ the iteration can reach.</p>
 convex combination of a rotation and the identity, an unannotated alias
 and a symbolic caller family. On <span
 class="math inline">\(\{(1,0,t):t\ge2^{-12}\}\)</span> InvarGenT now
-infers one scheme covering the whole family. Re-eliminating the inferred
+infers one scheme covering the whole family. The replay generates this
+family. The committed native example uses the bound <span
+class="math inline">\(1/16\)</span>. Re-eliminating the inferred
 constraints at a plain alias used to overflow on this case. The alias
 can reuse the original polymorphic scheme. Numerical search still has a
 configurable step budget, and exported coefficients must fit the native

@@ -179,8 +179,10 @@ class="level2">
 class="math inline">\(\mathcal F=\{f/2,a/0,b/0\}\)</span> and the
 algebra of <strong>finite ground terms</strong> over it, with syntactic
 equality. In particular <span class="math inline">\(a\ne b\)</span>. The
-signature does not grow with the input, and rational/infinite trees are
-not allowed.</p>
+constants also make the carrier nonempty: over a signature without a
+constant it would be empty, and no branch that mentions a variable could
+be consistent. The signature does not grow with the input, and
+rational/infinite trees are not allowed.</p>
 <p>An instance <span class="math inline">\(I\)</span> consists of
 finitely many branches <span class="math inline">\((D_i,C_i)\)</span>,
 <span class="math inline">\(1\le i\le m\)</span>, each a pair of finite
@@ -233,6 +235,11 @@ the original versus <span class="math inline">\(\not\le_Q\)</span> in
 the transcription. See the reactions in round 9 §6. We should preserve
 the author’s later intended semantics without calling it a literal
 transcription of the older source.</p>
+<p>Under Definition 4.1 as the source states it, with <span
+class="math inline">\(Q=\exists X\)</span> and no parameters <span
+class="math inline">\(\bar\beta\)</span>, consistency of any one branch
+implies validity, and the no-escaping condition has no atoms to inspect.
+So §2.1’s ordinary JCA is Definition 4.1 for that prefix.</p>
 <p>For a precise <strong>parameter-free prefix variant</strong> of this
 note, take <span class="math inline">\(X=U\mathbin{\dot\cup}E\)</span>,
 a prefix <span class="math inline">\(Q\)</span> on <span
@@ -337,8 +344,10 @@ id="linkage-equations-erase-the-distinction-they-were-meant-to-test"
 class="level3">
 <h3>3.2 Linkage equations erase the distinction they were meant to
 test</h3>
-<p><strong>Proposition 3.1.</strong> If a satisfiable equational answer
-<span class="math inline">\(A\)</span> entails <span
+<p><strong>Proposition 3.1.</strong> Over a carrier with at least two
+ground terms, such as <span class="math inline">\(\mathcal T(\mathcal
+F)\)</span>, if a satisfiable equational answer <span
+class="math inline">\(A\)</span> entails <span
 class="math inline">\(u\doteq v\)</span> and <span
 class="math inline">\(\theta=\operatorname{mgu}(A)\)</span>, then <span
 class="math inline">\(\theta(u)=\theta(v)\)</span> syntactically.</p>
@@ -387,8 +396,9 @@ x_j\doteq p_j\)</span>. Tuple notation is meta-notation; it does not
 extend the fixed signature. Variable sharing across coordinates is
 essential.</p>
 <p><strong>Lemma 4.1 (projection to a pattern).</strong> Every ordinary
-JCA answer has the same set <span class="math inline">\(S_A\)</span> as
-a pattern answer <span class="math inline">\(A_p\)</span>.</p>
+JCA answer to an instance with at least one branch has the same set
+<span class="math inline">\(S_A\)</span> as a pattern answer <span
+class="math inline">\(A_p\)</span>.</p>
 <p><em>Proof.</em> Consistency of at least one branch makes <span
 class="math inline">\(A\)</span> satisfiable. Compute an idempotent mgu
 <span class="math inline">\(\mu\)</span> of <span
@@ -503,12 +513,13 @@ For total ground-witness size N = 0, 1, 2, ...:
     h := simultaneous lgg(g_1, ..., g_m)
     Accept with answer X = h if every D_i and X = h entails C_i.</code></pre>
 <p>Each size level is finite over the fixed signature. Unification and
-equalization decide the tests. Theorem 4.2 gives termination on every
-solvable instance; it gives <strong>no termination guarantee on
-unsolvable instances</strong>. Direct answer enumeration already showed
-recursive enumerability in round 8. The contribution here is the witness
-normalization and the restricted decision procedure it supports, not a
-new computability upper bound.</p>
+equalization decide the tests. The entailment test is identity under the
+mgu by Proposition 3.1, which needs at least two ground terms. Theorem
+4.2 gives termination on every solvable instance; it gives <strong>no
+termination guarantee on unsolvable instances</strong>. Direct answer
+enumeration already showed recursive enumerability in round 8. The
+contribution here is the witness normalization and the restricted
+decision procedure it supports, not a new computability upper bound.</p>
 </section>
 </section>
 <section id="a-fragment-where-the-attempt-does-terminate"
@@ -719,10 +730,12 @@ source and code inspection; the research results above are this note’s
 own arguments.</p>
 <p>Recorded run: all named checks passed; 2,401 equality-only instances
 supplied 2,095 accepted-answer witness-hull checks and 1,633 fragment
-decisions agreeing with bounded pattern search. An additional 45 cases
-checked nested constructors and repeated variables. These finite checks
-support implementation confidence, while the proofs carry the unbounded
-claims.</p>
+decisions agreeing with a search over ten fixed flat patterns. The
+witness-hull checks take only the default witnesses, which ground every
+residual variable to <span class="math inline">\(a\)</span>. An
+additional 45 cases checked nested constructors and repeated variables.
+These finite checks support implementation confidence, while the proofs
+carry the unbounded claims.</p>
 </section>
 </section>
 </article>

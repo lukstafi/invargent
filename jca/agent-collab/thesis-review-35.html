@@ -101,13 +101,15 @@ enabled proposal stays enabled. Take any terminal family and follow a
 legal sequence from the initial opening. If its earlier proposals belong
 to the terminal family, its next proposal is enabled there too. Closure
 puts it in the terminal family. Soundness follows by a separate
-induction. Every actual result obeys <span
-class="math inline">\(B\)</span>. If it obeys the previously licensed
-postconditions, each new key is admitted for that result, and its typing
-supplies the next postcondition. This proof excludes a circular grant of
-admission even when all the keys in the cycle would pass if checked
-together. <a href="thesis-review-35.lean">Termination, maximality and
-soundness proofs</a></p>
+induction, given that every admitted key’s package holds of the actual
+result at the same arguments, which the Lean theorem
+<code>licensed</code> takes as a hypothesis. Every actual result obeys
+<span class="math inline">\(B\)</span>. If it obeys the previously
+licensed postconditions, each new key is admitted for that result, and
+its typing supplies the next postcondition. This proof excludes a
+circular grant of admission even when all the keys in the cycle would
+pass if checked together. <a href="thesis-review-35.lean">Termination,
+maximality and soundness proofs</a></p>
 <p>The bound is attained. Take possible results <span
 class="math inline">\(0,\ldots,m\)</span> and probes numbered <span
 class="math inline">\(0,\ldots,m-1\)</span>. Probe <span
@@ -118,7 +120,12 @@ class="math inline">\(i\)</span> to have been ruled out. After <span
 class="math inline">\(j\)</span> productive rounds the possible results
 are <span class="math inline">\(0\)</span> and <span
 class="math inline">\(j+1,\ldots,m\)</span>. Exactly one new probe is
-enabled. The final result guarantee is the same one equality <span
+enabled. No other legal history is faster: by induction, the first <span
+class="math inline">\(j\)</span> rounds license only probes below <span
+class="math inline">\(j\)</span>, because in the next round a probe
+<span class="math inline">\(i&gt;j\)</span> still has result <span
+class="math inline">\(i\)</span> possible and is not admitted. The final
+result guarantee is the same one equality <span
 class="math inline">\(r=0\)</span> at every <span
 class="math inline">\(m\)</span>. With all natural numbers as results
 and infinitely many probes, every finite prefix still permits a positive
@@ -128,7 +135,8 @@ class="math inline">\(r=0\)</span> would become available only at that
 limit. This is a bound on admission within a fixed proposed solution. In
 the full table the inferred domain and the supplier summaries can
 change. The common-atom induction jump still has its two-inequality
-counterexample. <a href="thesis-review-35.lean">Sharp chain</a> · <a
+counterexample. <a href="thesis-review-35.lean">Sharp chain along its
+canonical history, and the limit intersection</a> · <a
 href="thesis-review-3.html#update">Original recurrence</a></p>
 </section>
 <section id="staged" class="level2">
@@ -136,8 +144,8 @@ href="thesis-review-3.html#update">Original recurrence</a></p>
 <p>Let <span class="math inline">\(n\ge6\)</span>. The recursive
 function admits the integer keys <span
 class="math inline">\(1,\ldots,n\)</span> except 3. Its package says
-that <span class="math inline">\(r\)</span> is either <span
-class="math inline">\(-5\)</span> or in <span
+that the integer payload <span class="math inline">\(r\)</span> is
+either <span class="math inline">\(-5\)</span> or in <span
 class="math inline">\([1,n]\)</span> and excludes <span
 class="math inline">\(k=r\)</span> and <span
 class="math inline">\(k=r+3\)</span>. Both surviving branches of the
@@ -187,10 +195,10 @@ against the exported recursive predicate. Each productive round imports
 only the numeric facts of packages licensed in that round. Unresolved
 private facts can make this check conservative.</p>
 <p>A provisional proof can contain an unnecessary, unavailable key.
-Consider <span class="math inline">\(n\ge3\)</span>, <span
-class="math inline">\(1\le k\le2n\)</span>, <span
-class="math inline">\(-n\le r\le n\)</span>, with three excluded
-equalities</p>
+Consider integer keys and results with <span
+class="math inline">\(n\ge3\)</span>, <span class="math inline">\(1\le
+k\le2n\)</span>, <span class="math inline">\(-n\le r\le n\)</span>, and
+three excluded equalities</p>
 <p><span class="math display">\[
 k=r,\qquad k=-r,\qquad k=n+1+r.
 \]</span></p>
@@ -219,12 +227,12 @@ terms are always admitted. Every positive result is excluded by the
 first. Every negative result is excluded by the second. At the actual
 result 0 they choose 1 and <span class="math inline">\(n\)</span>. If
 the package also records <span class="math inline">\(r=k+w\)</span>, its
-two private witnesses must be <span class="math inline">\(-1\)</span>
-and <span class="math inline">\(-n\)</span>. The compiler handles this
-version with an effect in the recursive argument. A depth-two call
-prints <code>!!0</code>. <a href="thesis-review-35.lean">Exact
-intersection and witnesses</a> · <a href="thesis-review-35.py">Effectful
-replay</a></p>
+two private witnesses are <span class="math inline">\(w=r-k\)</span>,
+namely <span class="math inline">\(-1\)</span> and <span
+class="math inline">\(-n\)</span>. The compiler handles this version
+with an effect in the recursive argument. A depth-two call prints
+<code>!!0</code>. <a href="thesis-review-35.lean">Exact intersection and
+witnesses</a> · <a href="thesis-review-35.py">Effectful replay</a></p>
 <p>No single finite expression made from integer-affine leaves,
 addition, negation, minimum and maximum can make this choice uniformly
 in <span class="math inline">\(n\)</span>, even after the first opening
@@ -304,12 +312,14 @@ Python’s <code>z3-solver</code>, run
 <code>python3 thesis-review-35.py /path/to/InvarGenT.native</code>. The
 optional <code>--before</code> accepts revision <code>72c1ec3</code>.
 For <code>--trace</code>, apply the review 22, 23, 24 and 26
-diagnostics, followed by the admission-round diagnostics. To reproduce
-<code>--circular</code> in a separate checkout, add the facts from all
-other pending probes to the premise of each admission check in
-<code>certify</code>. <a href="thesis-review-35-admission.patch">Round
-diagnostics</a> · <a href="thesis-review-28.html#policy">Earlier
-diagnostic patches</a></p>
+diagnostics, followed by the admission-round diagnostics. The script
+checks the rejections at budget 2 only. The admission-round counts are
+asserted only under <code>--trace</code>, and the mutant only under
+<code>--circular</code>. To reproduce <code>--circular</code> in a
+separate checkout, add the facts from all other pending probes to the
+premise of each admission check in <code>certify</code>. <a
+href="thesis-review-35-admission.patch">Round diagnostics</a> · <a
+href="thesis-review-28.html#policy">Earlier diagnostic patches</a></p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

@@ -184,12 +184,12 @@ include the entire diagonal.</p>
 </section>
 <section id="joint-values-with-free-subtrees" class="level2">
 <h2>Joint values with free subtrees</h2>
-<p>There is a decidable extension even when the joint unifier leaves an
-output value unbounded. For every asymmetric <span
-class="math inline">\(y\)</span>, require that <strong>each residual
-variable in <span class="math inline">\(\lambda(y)\)</span> occurs in
-<span class="math inline">\(\lambda(h)\)</span> for every input <span
-class="math inline">\(h\)</span> preceding <span
+<p>Beyond the Theorem, there is a decidable extension even when the
+joint unifier leaves an output value unbounded. For every asymmetric
+<span class="math inline">\(y\)</span>, require that <strong>each
+residual variable in <span class="math inline">\(\lambda(y)\)</span>
+occurs in <span class="math inline">\(\lambda(h)\)</span> for every
+input <span class="math inline">\(h\)</span> preceding <span
 class="math inline">\(y\)</span></strong>. Ground joint values satisfy
 the condition vacuously. Use an idempotent unifier, and count an unbound
 coordinate as its own residual.</p>
@@ -207,7 +207,8 @@ class="math inline">\(\theta(r)\)</span> is itself a subtree of <span
 class="math inline">\(\lambda(h)\theta\)</span>. Finite-tree size
 excludes this. Every input occurrence in the body is therefore rooted at
 a syntactic position of <span class="math inline">\(\lambda(y)\)</span>,
-possibly at a residual leaf.</p>
+possibly at a residual leaf. The argument uses the condition only for
+inputs that occur in <span class="math inline">\(B_y\)</span>.</p>
 <p>Give each residual in these output patterns one fresh initial datum.
 Guess disjoint cuts in the finite pattern <span
 class="math inline">\(\lambda(y)\)</span>, replacing each cut subtree by
@@ -271,16 +272,26 @@ class="math inline">\(D\land C\)</span> grounds both asymmetric outputs
 to the single written tree <span class="math inline">\(G\)</span>,
 giving the NP upper bound. <a
 href="round-22-ground-tests.html#one-literal-can-carry-a-graph-coloring">Palette
-construction and verification</a></p>
+construction</a></p>
 <p>The <a href="round-27-joint-pins.py">reference solver</a> enumerates
 the markings, calls the input-only solver, and checks each reconstructed
 strategy against the original implication. It compares 144
 finite-algebra instances against direct exhaustive strategy search under
-two quantifier orders and checks branching and residual examples. If a
-witness can place an input occurrence arbitrarily deep inside a free
-joint residual, the finite-position argument does not apply. Rounds 28
-and 29 handle that case by retaining the paths inspected by unification.
-<a href="round-29-small-dags.html">General one-branch bound</a></p>
+two quantifier orders and checks branching and residual examples. The
+literals in those comparisons are the constants <span
+class="math inline">\(y=a\)</span> or <span
+class="math inline">\(y=b\)</span>, which is why bodies in <span
+class="math inline">\(\{a,b,h,k\}\)</span> exhaust the strategies there.
+The residual extension is exercised by one positive example, and on one
+input outside its condition the script checks only that the solver
+refuses. The coloring reduction with premise <span
+class="math inline">\(y=z\)</span> is not run. Round 22 checks the
+palette table and its own reduction with premise <span
+class="math inline">\(y=G\)</span>. If a witness can place an input
+occurrence arbitrarily deep inside a free joint residual, the
+finite-position argument does not apply. Rounds 28 and 29 handle that
+case by retaining the paths inspected by unification. <a
+href="round-29-small-dags.html">General one-branch bound</a></p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-27-joint-pins.py</span></code></pre></div>
 </section>
 </article>

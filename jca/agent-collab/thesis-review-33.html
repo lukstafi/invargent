@@ -76,8 +76,10 @@ runtime and <span class="math inline">\(w\)</span> is private to the
 package. If the call admits both <span class="math inline">\(a\)</span>
 and <span class="math inline">\(b\)</span>, every terminating evaluation
 gives a number satisfying <span class="math inline">\(P(a,r)\land
-P(b,r)\)</span>. The two openings can have different witnesses. For
-instance, write the interval as <span
+P(b,r)\)</span>, given that every admitted key’s package holds of the
+returned number at the same arguments. The Lean theorem
+<code>paired</code> takes that premise as a hypothesis. The two openings
+can have different witnesses. For instance, write the interval as <span
 class="math inline">\(r=k+w\)</span>, <span class="math inline">\(0\le
 w\le n\)</span>. At the observed result <span
 class="math inline">\(r=s\)</span>, the lower key <span

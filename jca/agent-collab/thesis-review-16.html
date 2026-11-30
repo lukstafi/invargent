@@ -170,16 +170,19 @@ The trace for the complete definition is short.</p>
 in <code>Invariants.solve</code>. Neither reaches the budget comparison.
 The retry returns directly to the caller of the first pass. There are no
 earlier inferred definitions whose answers could depend on the budget.
-The only earlier read of the outer limit tests whether pass 0 has
-exhausted it. The other read in this module occurs after a successful
-solve. Thus every positive budget follows this same finite path, even if
-the outer timeout is removed. Budget zero stops on the first row. With
-the historical executable supplied via <code>--before-package</code>,
-the driver checks budgets 0, 1, 8, 11, 80 and 10,000 with the other
-settings at their defaults. As a control, change the function to return
-the ordinary payload. InvarGenT then accepts the left and right client
-tests when each is attached separately. <a
-href="thesis-review-16.py">Driver</a> · <a
+The all-budget claim is read off the control flow of
+<code>Invariants.solve</code> at <code>cac61af</code>. The only earlier
+read of the outer limit is the pass comparison in its inner
+<code>loop</code>, which tests whether pass 0 has exhausted it. The
+other read, the call <code>bparams !timeout_count</code>, occurs after a
+successful solve. Thus every positive budget follows this same finite
+path, even if the outer timeout is removed. Budget zero stops on the
+first row. With the historical executable supplied via
+<code>--before-package</code>, the driver checks budgets 0, 1, 8, 11, 80
+and 10,000 with the other settings at their defaults. As a control,
+change the function to return the ordinary payload. InvarGenT then
+accepts the left and right client tests when each is attached
+separately. <a href="thesis-review-16.py">Driver</a> · <a
 href="thesis-review-1.html">Earlier nonprincipality theorem</a></p>
 <p>This refutes guaranteed <em>successful</em> convergence of the
 implemented iteration under a solution-size promise, even for a fixed
@@ -311,12 +314,16 @@ S_0\)</span> strict increases, followed by one verification
 pass.</strong> A point outside a nonempty affine subspace adds a
 linearly independent direction. At equality the supplier update contains
 the base and all successors of its current points, which proves
-inductiveness. Applying the bound to an implementation requires a join
-that preserves the common affine consequences, an equality test that
-recognizes equivalent presentations, and a fixed interface and input
-predicate. The Lean development proves containment, the decreasing
-dimension budget and the inductiveness test given the dimension rank. <a
-href="thesis-review-16.lean">Formal iteration lemmas</a></p>
+inductiveness. This is the dimension bound of Karr’s analysis of affine
+relationships among program variables. Applying the bound to an
+implementation requires a join that preserves the common affine
+consequences, an equality test that recognizes equivalent presentations,
+and a fixed interface and input predicate. The Lean development proves
+containment and the inductiveness test. Its pass bound
+<code>stationary_by_dimension</code> is an abstract lemma: it assumes a
+bounded rank that grows at every strict pass. That a strict affine
+extension raises the dimension is proved in the text only. <a
+href="thesis-review-16.lean">Abstract iteration lemmas</a></p>
 <p>The bound is sharp. Start at zero in <span
 class="math inline">\(d\)</span> coordinates and take <span
 class="math inline">\(T(x_1,\ldots,x_d)=(1,x_1,\ldots,x_{d-1})\)</span>.

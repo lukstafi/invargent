@@ -277,7 +277,9 @@ original had two arguments and returned the package. The repaired
 signature prints <code>Hidden → Nat → ∃a.(a → Bool)</code>. The printer
 also encloses a closed existential used as a type-constructor argument,
 so <code>Wrap (∃a.a)</code> can be read back. The parser regression
-compares both the public type and the underlying package definitions. <a
+compares both the public type and the underlying package definitions.
+The replay re-imports both printed signatures and checks the package
+definition in the generated OCaml. <a
 href="thesis-review-52.py">Signature replay</a></p>
 <p>The index comparison exposed a separate export failure. When printing
 fully annotated OCaml, InvarGenT gave the <em>whole</em> inner match the

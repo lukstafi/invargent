@@ -88,9 +88,8 @@ class="math inline">\(B\)</span> with <span
 class="math inline">\(B(L(d_0))=S(d_0,z_0)\)</span> and <span
 class="math inline">\(B(R)=z_0\)</span>. The ordered pairs <span
 class="math inline">\((L_j(d),R_j)\)</span> are distinct at every ground
-data tuple and have opposite root types. Fix a machine with at least one
-rewrite rule. <a href="round-17-three-branches.html">One-constant
-source</a></p>
+data tuple and have opposite root types. <a
+href="round-17-three-branches.html">One-constant source</a></p>
 <p>Use the tagged list <span
 class="math inline">\(M_r(w)=f(r,f(a,H_r(w)))\)</span> of Round 38, with
 <span class="math inline">\(H_r([])=a\)</span> and <span
@@ -361,11 +360,15 @@ verify the positive path, the guard, the permission change on a reversed
 path, and extraction with a nonidentity permutation of the probes. They
 also test that the two individually admissible definitions imposing
 <span class="math inline">\(p=r\)</span> fail ordinary relevance in the
-revised implication. <a href="round-39-packing.lean">Lean</a> checks the
-packed-subtree exclusion used to isolate the raw observation equation.
-It also checks that distinct probes exhaust the remaining names and that
-renaming those names recovers a body with both prescribed
-evaluations.</p>
+revised implication. These checks verify supplied answers and do not
+search for an answer to the reversed instance. <a
+href="round-39-packing.lean">Lean</a> proves the packed-subtree
+exclusion used to isolate the raw observation equation. It also proves a
+pigeonhole lemma: distinct probes exhaust any list of names no longer
+than theirs. Its renaming lemma recovers a body with both prescribed
+evaluations, taking as hypotheses the name bound and the probe columns
+that the counting argument above establishes. The escape, validity and
+counting steps are the written argument.</p>
 </section>
 </article>
 <script src="/assets/theme-toggle.js"></script>

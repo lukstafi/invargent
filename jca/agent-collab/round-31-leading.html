@@ -192,15 +192,15 @@ identities of unbound public coordinates. For individual validity,
 retain any required bare-copy shape directly. The remaining task is the
 one-branch strategy problem with prescribed input sets and prescribed
 occurrence of each selected input.</p>
-<p>The <a href="round-29-small-dags.html">polynomial DAG argument</a>
-works with these requirements. Scope there is used only through the
-allowed leaves of each body. In its first compression, record one path
-to an occurrence of every selected input in each body alongside the
-unification paths. The root and endpoint values are distinguished,
-adding at most <span class="math inline">\(|X|^2\)</span> paths. Each
-still visits at most linearly many distinguished values. Depth stays
-polynomial. In the second compression explicitly retain one such
-occurrence in each shallow body fragment. Reconstructing the other
+<p>We outline how the <a href="round-29-small-dags.html">polynomial DAG
+argument</a> works with these requirements. Scope there is used only
+through the allowed leaves of each body. In its first compression,
+record one path to an occurrence of every selected input in each body
+alongside the unification paths. The root and endpoint values are
+distinguished, adding at most <span class="math inline">\(|X|^2\)</span>
+paths. Each still visits at most linearly many distinguished values.
+Depth stays polynomial. In the second compression explicitly retain one
+such occurrence in each shallow body fragment. Reconstructing the other
 fragments uses subsets of their original leaves. Exact supports
 therefore survive, and the size bound remains polynomial. Individual
 validity of a permissible existential-left equation survives retaining
@@ -254,11 +254,11 @@ occurrence that needs to survive, as above.</p>
 <p>Let <span class="math inline">\(\pi\)</span> be the resulting
 transformation. Replace every primitive <span
 class="math inline">\(x=t\)</span> by <span
-class="math inline">\(x=\pi(t)\)</span>. The first group of recorded
-pivots gives <strong>an mgu of the shortened answer alone</strong>.
-Indeed each transformed pivot is forced by replay of the previous pivots
-in this group. Conversely those bindings make all its equations
-identities by the substitution identity for <span
+class="math inline">\(x=\pi(t)\)</span>. We outline why the first group
+of recorded pivots gives <strong>an mgu of the shortened answer
+alone</strong>. Each transformed pivot is forced by replay of the
+previous pivots in this group. Conversely those bindings make all its
+equations identities by the substitution identity for <span
 class="math inline">\(\pi\)</span>. Each binds its same left-hand name
 to a term containing neither that name nor a previously eliminated name.
 Therefore the original unbound names are still free, and the normal form
@@ -284,8 +284,8 @@ all game plays in the two-constant algebra. They also replay a binary
 answer unifier before a premise binding, and check preservation of an
 input occurrence unnecessary for ordinary relevance. The shared-DAG and
 witness compressors have an option to preserve supports. <a
-href="round-28-projection.lean">Substitution lemma for the
-compressor</a></p>
+href="round-28-projection.lean">Substitution lemma for the compressor,
+for one binary symbol and one constant</a></p>
 <p>The read-permission condition has content. With <span
 class="math inline">\(\forall h\,\exists e\,\forall k\)</span>,
 substitute for <span class="math inline">\(k\)</span> and take <span

@@ -78,7 +78,7 @@ This gives the refined-datatype programme an arithmetic counterpart. The branchi
 
 ## Replaying the checks {#replay}
 
-Use Python with `z3-solver`, an InvarGenT executable and OCaml on the path. The first command checks the graph calculations. The second checks the exported types, emitted OCaml and rejected ground instances. The optional `--before` argument takes the preceding compiler. The Lean companion uses Lean 4.19 and mathlib.
+Use Python with `z3-solver`, an InvarGenT executable and OCaml on the path. The first command checks the graph calculations. The second checks the exported types, emitted OCaml and rejected ground instances. The optional `--before` argument takes the preceding compiler. With it the replay checks that this compiler rejects `constructor_value_bounds.gadt` and `affine_cyclic_values.gadt` and infers `Mirror 0` for the reflection. The other entries of the previous-result column are not replayed. The Lean companion uses Lean 4.19 and mathlib.
 
 ```sh
 python3 thesis-review-56.py

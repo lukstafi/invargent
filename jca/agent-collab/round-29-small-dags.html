@@ -207,8 +207,9 @@ unifier. It exercises all 404 examples of the preceding round. In a
 separate example with a 1,024-leaf output, the strategy shrinks from 347
 distinct nodes to 32; the resulting premise still forces both input
 values and the entire output tree. These checks validate instances of
-the transformation. The polynomial bound is the counting argument
-above.</p>
+the transformation. The script does not run the certificate verifier
+against an exhaustive search. The polynomial bound is the counting
+argument above.</p>
 <p><a href="round-29-generators.lean">Lean</a> checks that ground-value
 compression preserves the explicitly marked expressions and that it
 preserves generation by each permitted set of inputs, for arbitrary

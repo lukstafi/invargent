@@ -92,8 +92,8 @@ class="math inline">\(a_1+a_2\)</span> occupies one arrow position, only
 the sum is fixed by that position. If <span
 class="math inline">\(a_1\)</span> also occurs in another position, the
 same <span class="math inline">\(a_1\)</span> must satisfy both
-equations. <a href="thesis-review-38.lean">Tuple compatibility
-lemma</a></p>
+equations. <a href="thesis-review-38.lean">Tuple compatibility as an
+abstract lemma</a></p>
 <p>A third runtime argument makes the distinction observable. Give it
 type <span class="math inline">\(\mathrm{Num}(j+m)\)</span> and require
 <span class="math inline">\(j=k\)</span>, <span
@@ -127,9 +127,9 @@ entail the <strong>union</strong> of its cells. This distinction also
 applies to keys licensed in successive rounds. Adding the hidden strip
 <span class="math inline">\(j\le k\le j+1\)</span> to the fixed-endpoint
 and staged examples preserves both exported signatures. <a
-href="thesis-review-38.lean">Conditional opening lemma</a> · <a
-href="thesis-review-37.html#check">Guard countermodel</a> · <a
-href="thesis-review-35.html">Staged admissions</a></p>
+href="thesis-review-38.lean">Conditional opening as an abstract
+lemma</a> · <a href="thesis-review-37.html#check">Guard countermodel</a>
+· <a href="thesis-review-35.html">Staged admissions</a></p>
 </section>
 <section id="projection" class="level2">
 <h2>Projecting rational indices</h2>
@@ -254,8 +254,10 @@ target. The admission proof already accepts a tuple <span
 class="math inline">\(z\)</span>. Evaluating every changed coordinate at
 the proposed target and checking <span
 class="math inline">\(A(z)\)</span> licenses the new package opening on
-the same runtime result. <a href="thesis-review-38.lean">Substitution
-lemma</a> · <a href="thesis-review-38.py">Source-level replay</a></p>
+the same runtime result, given that the package at every admitted tuple
+holds of that result at the same arguments. <a
+href="thesis-review-38.lean">Substitution lemma</a> · <a
+href="thesis-review-38.py">Source-level replay</a></p>
 <p>The convergence counterexample for Table 4.4 still applies. On the
 capped climb the original common-atom jump loses the upper bound on
 every pass from pass 8 onward. The consumer restores it each time. A

@@ -720,13 +720,13 @@ href="agent-collab/thesis-review-44.html#finite">Finite procedure</a> ·
 <a href="agent-collab/thesis-review-44.html#rounds">Round lower
 bound</a></p>
 <p><strong>Can every finite round pass and the limit still
-fail?</strong> A scalar supplier with a closed set of admitted keys
-takes exactly <span class="math inline">\(\omega+\omega\)</span> rounds
-of exact simultaneous opening. A constant-size closed package already
-proves the upper-bound caller. The lower-bound caller at zero first
-fails at the initial limit. A finite choice of keys at every input
-bounds this exact iteration by <span
-class="math inline">\(\omega\)</span>. <a
+fail?</strong> A scalar supplier on rational inputs with a closed set of
+admitted keys takes exactly <span
+class="math inline">\(\omega+\omega\)</span> rounds of exact
+simultaneous opening. A constant-size closed package already proves the
+upper-bound caller. The lower-bound caller at zero first fails at the
+initial limit. A finite choice of keys at every input bounds this exact
+iteration by <span class="math inline">\(\omega\)</span>. <a
 href="agent-collab/thesis-review-43.html#operator">Producer update</a> ·
 <a href="agent-collab/thesis-review-43.html#limits">Two limits</a> · <a
 href="agent-collab/thesis-review-43.html#closed">Least closed
@@ -734,13 +734,16 @@ invariant</a> · <a
 href="agent-collab/thesis-review-43.html#compiler">InvarGenT
 example</a></p>
 <p><strong>Which parameters keep a caller inequality inductive?</strong>
-When recursive suppliers transform the error between result and input by
-affine recentering, two inputs can share a package key exactly when all
-future caller observations agree on them. Closing the caller’s row under
-the supplier matrices gives a finite rank bound on the number of needed
-parameter additions. A three-coordinate program exposes a separate
-failure with the full interface already present. Checking the sum of the
-three errors on each supplier recovers its exact simplex. <a
+Give each rational input one specified key, and let the base supplier
+return the input. Suppose every recursive supplier is available at each
+input and transforms the error between result and input by a rational
+matrix, and the caller bounds one linear observation of that error. Two
+inputs can then share a package key exactly when all future caller
+observations agree on them. Closing the caller’s row under the supplier
+matrices gives a finite rank bound on the number of needed parameter
+additions. A three-coordinate program exposes a separate failure with
+the full interface already present. Checking the sum of the three errors
+on each supplier recovers its exact simplex. <a
 href="agent-collab/thesis-review-42.html#interface">Interface
 criterion</a> · <a href="agent-collab/thesis-review-42.html#rank">Rank
 bound</a> · <a
@@ -765,9 +768,10 @@ round. With a fixed domain, exact entailment and <span
 class="math inline">\(m\)</span> proposed keys, this process reaches the
 greatest family accessible by such steps in at most <span
 class="math inline">\(m\)</span> productive rounds. The bound is sharp.
-InvarGenT now handles the signed example on pass 2 and a second program
-that needs two successive admission rounds. A mutation that lets two
-pending typings license each other erases a reachable guard. <a
+InvarGenT now handles the signed example on pass 2 and a second program,
+on integer keys, that needs two successive admission rounds. A mutation
+that lets two pending typings license each other erases a reachable
+guard. <a
 href="agent-collab/thesis-review-35.html#saturation">Termination and
 maximality</a> · <a
 href="agent-collab/thesis-review-35.html#staged">Staged program and
@@ -812,10 +816,11 @@ and the two client orders</a></p>
 <p><strong>When do finitely many typings certify a guard?</strong> At a
 fixed rational input every excluded closed, bounded guard has a finite
 certificate. Over a compact joint guard, a uniform bound across inputs
-follows when admitted keys persist locally. An isolated extra key can
-defeat every uniform bound even over a compact guard. For native OCaml
-the compiler now uses the integrality of the observed payload, while
-package indices and private witnesses can still be fractional. <a
+follows when admitted keys persist locally. When the input is a rational
+type coordinate, an isolated extra key can defeat every uniform bound
+even over a compact guard. For native OCaml the compiler now uses the
+integrality of the observed payload, while package indices and private
+witnesses can still be fractional. <a
 href="agent-collab/thesis-review-41.html#fixed">Fixed-input theorem</a>
 · <a href="agent-collab/thesis-review-41.html#uniform">Uniform bound</a>
 · <a href="agent-collab/thesis-review-41.html#jump">Compact
@@ -1041,11 +1046,13 @@ signature. This holds for arbitrary conjunctions under the weak rule and
 for idempotent substitutions under the strong rule. With the thesis’s
 <span class="math inline">\(\le_Q\)</span> the same lower bound needs,
 besides the missing read, prior substituted parameters that are not
-designated. For a supplied answer with that one missing read, validity
-is polynomial on monadic signatures and NP-complete on branching ones.
-The witness must copy a later existential move to reproduce a tree
-containing the hidden input. This forces a second evaluation of the same
-rewrite proof. <a
+designated. When every substituted parameter is designated, as in
+Definition 4.1, that construction admits answers for unsolvable
+instances, and the case is open. For a supplied answer with that one
+missing read, validity is polynomial on monadic signatures and
+NP-complete on branching ones. The witness must copy a later existential
+move to reproduce a tree containing the hidden input. This forces a
+second evaluation of the same rewrite proof. <a
 href="agent-collab/round-19-designated-parameters.html#two-parameter-conventions">The
 two comparisons</a> · <a
 href="agent-collab/round-30-monadic.html#designated-coordinates-under-the-trailing-witness-convention">Trailing
@@ -1231,7 +1238,10 @@ class="math inline">\(\mathcal{T}(\mathcal{F})\)</span> over signature
 symbols as constructors and equality as syntactic identity of ground
 terms. It is the canonical model underlying unification-based HM typing
 and the Herbrand constraint domain used in the Maher/Sulzmann lines of
-work.</p>
+work. Every result recorded here assumes that <span
+class="math inline">\(\mathcal{F}\)</span> contains a constant. Over one
+binary symbol and no constant the algebra is empty, and a branch that
+mentions a variable cannot be consistent.</p>
 <p>Two distinct “hardness boundaries” are easy to conflate here:</p>
 <ol type="1">
 <li><strong>Validity/satisfiability of a <em>given</em> quantified

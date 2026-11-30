@@ -113,9 +113,12 @@ depth-one arm returns false. Replacing that arm by
 <code>assert false</code> yields a rejected unannotated definition. The
 written depth-two scheme also fails. In the mathematical safety
 calculation, the base-only domain discharges the successor obligations
-vacuously. InvarGenT rejects the base-only annotation too, including in
-the run with <code>-allow_dead_code</code>. A semantic induction
-argument and a successful Table 4.4 search are distinct requirements. <a
+vacuously. InvarGenT rejects the base-only annotation too. By default
+both annotated runs stop at the check for unreachable branches. With
+<code>-allow_dead_code</code> both fail in term abduction. The replay
+passes that option only for the base-only annotation and accepts any of
+three rejection messages. A semantic induction argument and a successful
+Table 4.4 search are distinct requirements. <a
 href="thesis-review-53.py">Compiler replay</a></p>
 </section>
 <section id="cycle" class="level2">

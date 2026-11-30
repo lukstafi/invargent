@@ -49,7 +49,7 @@ For $n=0$ use the single branch $p=p\Rightarrow p=Z_p$.
 
 **Lemma.** The extension forces $d=n$. A canonical arithmetic answer with $d=n$ extends across the new branches.
 
-*From an answer.* Fix all parameters other than those of $p,q$ as in §3. An even stage now has a unary value $F_i(x)$ in $p$, an odd stage a unary value $F_i(y)$ in $q$. The start and endpoint have the required independence by their definitions. For an even $i$, choose $q=z$ and $p=S(z)$ for an arbitrary ground tree $z$. This satisfies the first premise. Relevance gives $F_{i+1}(z)=F_i(S(z))$. For an odd $i$, choose $p=z$ and $q=S(z)$. The second premise gives the same identity. Since $F_0(z)=z$, induction gives $F_n(z)=S^n(z)$. The endpoint already gives $F_n(z)=S^d(z)$. Successive iterates on any one ground tree have strictly increasing sizes, so $d=n$. The case $n=0$ follows directly from the unconditional equality.
+*From an answer.* Fix all parameters other than those of $p,q$ as in §3. Fix the remaining parameters of the stages and of the two absence gadgets to $a$. Relevance holds at every ground instance satisfying a premise, so the identities below hold under this choice. An even stage now has a unary value $F_i(x)$ in $p$, an odd stage a unary value $F_i(y)$ in $q$. The start and endpoint have the required independence by their definitions. For an even $i$, choose $q=z$ and $p=S(z)$ for an arbitrary ground tree $z$. This satisfies the first premise. Relevance gives $F_{i+1}(z)=F_i(S(z))$. For an odd $i$, choose $p=z$ and $q=S(z)$. The second premise gives the same identity. Since $F_0(z)=z$, induction gives $F_n(z)=S^n(z)$. The endpoint already gives $F_n(z)=S^d(z)$. Successive iterates on any one ground tree have strictly increasing sizes, so $d=n$. The case $n=0$ follows directly from the unconditional equality.
 
 *To an answer.* At every interior even stage take the tree expression $S^i(p)$ and at every interior odd stage take $S^i(q)$, retaining the color arguments used by $S$. These expressions have the required absences. Every valuation that satisfies an audit premise makes each of its consecutive pairs equal. Either premise admits a witness by choosing the two marker values in the order used above. The endpoint already has its prescribed value. $\square$
 
@@ -73,7 +73,7 @@ With both the branch count and the conclusion width fixed in the stated syntax, 
 
 [Lean proof](round-16-proof.lean) · [Executable compiler and checks](round-16-experiments.py)
 
-The Lean kernel checks the four-branch equivalence for any finite number of coordinates and the induction recovering the iterate from the two audit comparisons. The latter theorem quantifies over arbitrary stage functions of both marker values subject to the displayed independence condition. The fixed arithmetic compiler and its use of DPRM are justified by §3 and Round 15. To reproduce the kernel check, run these commands from a Lean 4.19.0 project with mathlib v4.19.0, setting `src` to this note's directory.
+The Lean kernel checks the four-branch equivalence for any finite number of coordinates and an abstract lemma for the induction recovering the iterate from the two audit comparisons. The lemma quantifies over arbitrary stage functions of both marker values subject to the displayed independence condition. Its hypotheses are derived in prose in §2 from absence and audit relevance. The final step $d=n$ by strict growth is also prose. The fixed arithmetic compiler and its use of DPRM are justified by §3 and Round 15. To reproduce the kernel check, run these commands from a Lean 4.19.0 project with mathlib v4.19.0, setting `src` to this note's directory.
 
 ~~~sh
 out=$(mktemp -d)
@@ -81,7 +81,7 @@ lake env lean --root="$src" -o "$out/round-15-proof.olean" "$src/round-15-proof.
 LEAN_PATH="$out${LEAN_PATH:+:$LEAN_PATH}" lake env lean "$src/round-16-proof.lean"
 ~~~
 
-The Python check builds the complete flat input and canonical answer using the fixed example $1\cdot d=d$ and its coordinate for one. Its arithmetic part takes 2,402 branches. At length nine the chain adds ten. It checks lengths zero through nine, a pairing duplicating its first argument, and incorrect endpoints above and below the intended length when defined. The example exercises the construction on a known arithmetic relation. Hardness comes from choosing the single system for $H$ in §3.
+The Python check builds the complete flat input and canonical answer using the fixed example $1\cdot d=d$ and its coordinate for one. Its arithmetic part takes 2,402 branches. At length nine the chain adds ten. It checks lengths zero through nine and a pairing duplicating its first argument. For lengths $n\pm1$, when defined, it checks that the canonical chain fails some branch on the base answer built for $d=n$. The example system accepts every $d$, so these checks cannot show that an instance of the wrong length lacks an answer. The example exercises the construction on a known arithmetic relation. Hardness comes from choosing the single system for $H$ in §3.
 
 ~~~sh
 python3 jca/agent-collab/round-16-experiments.py

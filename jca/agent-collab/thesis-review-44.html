@@ -233,7 +233,10 @@ base at one now forces one at <span class="math inline">\(a\)</span>,
 the only key tested at zero under the small policy. No single package,
 even with gaps, works for both. Of the 361 nested menu pairs for two
 centres and three keys, 18 admit separate endpoint solutions but no
-common one. <a href="thesis-review-44.py">Exhaustive replay</a></p>
+common one. The replay asserts that a common package exists exactly when
+the displayed test passes. It prints this count while asserting only
+that it is positive. <a href="thesis-review-44.py">Exhaustive
+replay</a></p>
 <p>If several policies can occur but the pointwise smallest menu cannot,
 one can instead store using their union and check each actual menu. This
 is the fixed-admission projection theorem applied to inputs <span
@@ -250,7 +253,9 @@ class="math inline">\(m=\min G\)</span>. <strong>There is a terminating
 test for the existence of any package for these upper-bound
 callers</strong>, provided the admission and branch-availability
 formulas admit effective projection and universal tests, as rational
-semilinear formulas do.</p>
+semilinear formulas do. The test terminates, but its running time can be
+exponential in the bit length of the gains, as the <a
+href="#rounds">round family</a> below shows.</p>
 <p>First put the whole tail <span class="math inline">\(r\le m\)</span>
 at every key. This preserves feasibility. Given any solution <span
 class="math inline">\(P\)</span>, adjoin the tail. Results above <span
@@ -408,9 +413,17 @@ binary length of the gain. Without the initial tail, the same orbit
 continues through infinitely many negative values at <span
 class="math inline">\(b\)</span>. The literal producer reaches its first
 fixed point at <span class="math inline">\(\omega\)</span>, since all
-menus here are finite. With the projected jump, one calculation gives
-the three bounds for every <span class="math inline">\(N\)</span>. <a
-href="thesis-review-44.py">Exact rational replay</a></p>
+menus here are finite. With the projected jump, one calculation of the
+convex certificate gives the three bounds for every <span
+class="math inline">\(N\)</span>. The test for packages with gaps does
+not share this shortcut. Its least package stores the <span
+class="math inline">\(h+1\)</span> values <span
+class="math inline">\(2\)</span> and <span
+class="math inline">\(t_0,\ldots,t_{h-1}\)</span> at <span
+class="math inline">\(b\)</span>, a number linear in <span
+class="math inline">\(q\)</span> and so exponential in <span
+class="math inline">\(N\)</span>. <a href="thesis-review-44.py">Exact
+rational replay</a></p>
 </section>
 <section id="compiler" class="level2">
 <h2>What this changes for InvarGenT</h2>
@@ -445,9 +458,13 @@ href="thesis-review-44.py">Python replay</a> takes
 <code>z3-solver</code>. It checks the triangle projection symbolically,
 compares descending evaluation with simultaneous rounds on 1,372 finite
 menu, branch and caller configurations, checks 361 nested admission
-pairs for two centres, and verifies the round family through <span
-class="math inline">\(q=512\)</span>. With <code>--driver</code> pointed
-to the executable built from the <a
+pairs for two centres, and checks the round family. Through <span
+class="math inline">\(q=512\)</span> it compares the descending relation
+with the closed form and checks <span class="math inline">\(q/3&lt;h\le
+q\)</span>. Through <span class="math inline">\(q=128\)</span> it also
+confirms that simultaneous rounds give the same relation after exactly
+<span class="math inline">\(h-1\)</span> productive rounds. With
+<code>--driver</code> pointed to the executable built from the <a
 href="thesis-review-41-numeric.ml">InvarGenT arithmetic driver</a>, it
 also checks the two packages in the gap example against 48 guards with
 both rational and native result observations. These guards exercise the

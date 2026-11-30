@@ -189,8 +189,11 @@ prefix problem is r.e.-complete with <strong>two branches</strong>, each
 with one conclusion equality, and a fixed number of coordinates.
 Enumeration checks a proposed finite answer and, when needed, its finite
 witness terms. Fixed candidate tests here reduce to unification and
-prefix games on finite-tree patterns. Round 18 extends the lower bound
-to every fixed signature with a branching constructor. Round 25
+prefix games on finite-tree patterns. Round 18 transfers the
+three-branch family, whose scope branch is explicit, to every fixed
+signature with a branching constructor. The same translation transfers
+the two-branch prefix version once prefix validity supplies the
+translated scope witness, as in the converse of the lemma. Round 25
 subsequently proves ordinary two-branch hardness by a different
 construction. <a href="round-25-binary.html">Ordinary two-branch lower
 bound</a> In the construction here, omitting the guard from the
@@ -502,7 +505,20 @@ resulting full-coordinate pattern against <span
 class="math inline">\(\forall B\,Q\)</span>. At a universal, its
 normalized prefix must be empty and its leaf must be fresh relative to
 all preceding coordinates. These are word equalities and finite name
-tests.</li>
+tests. They decide truth by the following criterion: with at least two
+ground terms, a sentence <span class="math inline">\(\forall
+B\,Q.\,\varphi\)</span> with <span
+class="math inline">\(\varphi\)</span> a conjunction of equations is
+true exactly when <span class="math inline">\(\varphi\)</span> is
+unifiable and, at its most general unifier, every universal coordinate
+is a bare variable occurring in no preceding coordinate. The proof is
+that of the Round 18 pattern criterion, applied to the solution pattern
+of <span class="math inline">\(\varphi\)</span> under the prefix <span
+class="math inline">\(\forall B\,Q\)</span>. A coordinate of <span
+class="math inline">\(T\)</span> that no witness mentions no longer
+occurs after the substitution, so at the unifier it is a bare variable
+of its own. One that a witness mentions stays in the pattern and is
+tested like any other coordinate.</li>
 <li>For the weak escape condition inspect each atom involving a
 designated variable. If some universal in the atom has no allowed
 designated partner there, require the <strong>original atom on its
@@ -576,16 +592,25 @@ href="round-19-parameters.py">Executable monadic construction</a></p>
 binary tree type for any finite argument count, data count and sample
 list with no separate data equations. It takes <strong>raw conjunctions
 of equations</strong> as candidate answers and universally quantifies
-their fresh variables at validity. The canonical witness uses equations
-on the original universals, and the converse constructs the two missing
-guard witnesses from the prefix game. The one-constant instance family
-and signature transfer are the separate Round 17–18 arguments.</p>
+their fresh variables at validity. This is the leading convention over
+the Round 14 type with constants <span
+class="math inline">\(a,b\)</span>, variables and <span
+class="math inline">\(f\)</span>. The trailing direction and the
+restriction to <span class="math inline">\(\{f/2,a\}\)</span> are argued
+in §1 only. The canonical witness uses equations on the original
+universals, and the converse constructs the two missing guard witnesses
+from the prefix game. The one-constant instance family and signature
+transfer are the separate Round 17–18 arguments.</p>
 <p>The Python generator emits the word equations for guessed
 leading-parameter presentations, substitution leaves, validity,
 relevance and scope. The independent finite check compares each chosen
-forest with its full presentation on 46,656 pairs of assignments and
-checks the witness-order example. The unbounded decision uses the
-word-equation result in §4.</p>
+forest with its full presentation on 46,656 pairs of assignments to
+three variables. Those atoms have words of length at most one, no fresh
+parameters and no validity test. For §5 the script checks that the
+trailing answer passes and that two specific candidates fail with <span
+class="math inline">\(b\)</span> leading or absent, not that no leading
+answer exists. The unbounded decision uses the word-equation result in
+§4.</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-19-parameters.py</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="co"># Use Lean 4.19.0 and set src to this directory.</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="va">out</span><span class="op">=</span><span class="va">$(</span><span class="fu">mktemp</span> <span class="at">-d</span><span class="va">)</span></span>

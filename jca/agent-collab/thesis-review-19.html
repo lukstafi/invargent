@@ -236,14 +236,18 @@ class="math inline">\(3,4\)</span> admit safe payloads. Their thresholds
 differ by <span class="math inline">\(k\)</span>. Consequently the tag
 alone can express this exact pass-2 upper test for both floors
 <strong>if and only if <span
-class="math inline">\(k=0\)</span></strong>. For <span
-class="math inline">\(k=-1,b=0\)</span>, the same tag <span
-class="math inline">\(s=1\)</span> represents <span
+class="math inline">\(k=0\)</span></strong>. The Lean theorem
+<code>two_floors</code> proves this equivalence for a test that ignores
+the supplier’s lower bound. With the lower bound it follows from
+<code>hide_with_live_bounds</code>, since both floors admit safe
+payloads. For <span class="math inline">\(k=-1,b=0\)</span>, the same
+tag <span class="math inline">\(s=1\)</span> represents <span
 class="math inline">\(r=4\)</span> at floor 3 and <span
 class="math inline">\(r=5\)</span> at floor 4. Both satisfy the
 supplier’s current lower bound. Only the first satisfies the caller.
 This is a statement about the information available on pass 2. The final
-supplier has learned a stronger upper bound.</p>
+supplier has learned a stronger upper bound. <a
+href="thesis-review-19.lean">Lean equivalences</a></p>
 <p>The base already tells the solver something about a useful
 presentation. In <span class="math inline">\((p,0)\)</span> the payload
 position carries a bare index. When generalizing the next result,

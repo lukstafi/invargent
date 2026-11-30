@@ -143,11 +143,12 @@ equations are between variables and constants or between two variables.
 An answer pattern of depth two works for every <span
 class="math inline">\(k\)</span>.</p>
 <p>With just one informative comparison, the same mechanism admits a
-decision procedure. If the comparison must force designated outputs to
-constants and all other branches are consistency guards, ordinary answer
-existence is decidable in polynomial time. With one guard, four is the
-sharp uniform witness-depth bound, independent of the number of
-variables.</p>
+decision procedure. Suppose the comparison equates two distinct
+variables and must force designated outputs, distinct from those two, to
+constants. Suppose also that all other branches are constructor-free
+consistency guards. Then ordinary answer existence is decidable in
+polynomial time. With one guard, four is the sharp uniform witness-depth
+bound, independent of the number of variables.</p>
 <section id="one-comparison-that-forces-two-copies" class="level2">
 <h2>1. One comparison that forces two copies</h2>
 <p>Work over finite trees built from <span
@@ -585,8 +586,10 @@ formulas, and sharing for <span
 class="math inline">\(k=1,\ldots,8\)</span>. It checks the graph
 construction on all 25 labelled acyclic directed graphs on three
 vertices. For two outputs with opposite targets it compares the decision
-procedure with independent enumeration of depth-one patterns on all
-11,476 unordered pairs of consistent guard partitions. The searches
+procedure with enumeration of depth-one patterns on all 11,476 unordered
+pairs of consistent guard partitions. That enumeration is complete only
+by Theorem 3’s own depth bound <span class="math inline">\(d=1\)</span>,
+so it does not independently confirm the negative cases. The searches
 agree in all cases, with 5,034 positive.</p>
 <p>In the chain, comparison <span class="math inline">\(j\)</span>
 forces the copies at stage <span class="math inline">\(j\)</span>. The

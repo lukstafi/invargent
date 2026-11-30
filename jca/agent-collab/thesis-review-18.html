@@ -121,10 +121,14 @@ caller abduction on the projected constraints and restore the tag when
 storing the answer. Each scalar pass lifts to a tagged pass by the two
 identities, provided the split answers, empty-demand test and retries
 are transported too. Induction on the pass number gives the same
-stopping pass for the projected iteration. The observed difference
-between the two spellings shows that the current search does not have
-this invariance. Finding the graph and its captured floor during
-reconstruction remains a separate obligation.</p>
+stopping pass for the projected iteration. The Lean lemma
+<code>same_pass</code> is only this induction: it assumes that the whole
+update and the stopping test commute with the embedding. The observed
+difference between the two spellings shows that the current search does
+not have this invariance. Finding the graph and its captured floor
+during reconstruction remains a separate obligation. <a
+href="thesis-review-18.lean">Abstract lemma
+<code>same_pass</code></a></p>
 </section>
 <section id="guard" class="level2">
 <h2>A constant-size certificate for which every outer budget fails</h2>
@@ -170,13 +174,21 @@ gives four proposals. Each fails on pass 1 and term abduction again
 fails on pass 0. The normalized client guard is <span
 class="math inline">\(1\le n\)</span> with <span
 class="math inline">\(n\)</span> unknown, so the required-call test
-below finds no further input sample. The two searches read the outer
-budget only at the end of successful pass-0 updates. The pass-1 errors
-return before the comparison, and neither search reaches a stable
-proposal. <strong>Every positive outer budget therefore follows the same
-finite failing path</strong>, with the component settings at their
-defaults. Budget zero stops at the first comparison. The driver checks
-budgets through 10,000.</p>
+below finds no further input sample. The all-budget claim is read off
+the control flow of <code>Invariants.solve</code> at
+<code>80624f9</code>, which reads the outer budget at three sites: the
+pass comparison in its inner <code>loop</code>, the comparison in
+<code>propose</code> before a finished proposal is replayed on the
+complete branches, and the call <code>bparams !timeout_count</code>
+after an answer returns. Here the two searches reach only the first, at
+the end of successful pass-0 updates. The pass-1 errors return before
+the comparison, and neither search reaches a stable proposal.
+<strong>Every positive outer budget therefore follows the same finite
+failing path</strong>, with the component settings at their defaults.
+Budget zero stops at the first comparison. The sweep of budgets 0, 1, 5,
+8, 11, 80 and 10,000 was run at <code>80624f9</code> and is not part of
+the committed driver, which checks a later solver that succeeds from
+budget 6.</p>
 <p>This example refutes a guarantee of successful discovery under a
 bound on certificate size for the revised implementation. Its type has
 zero constraint atoms. The earlier common-atom induction jump gives a

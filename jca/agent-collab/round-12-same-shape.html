@@ -287,8 +287,12 @@ vector contributes one parameter shared by all its occurrences. Include
 <span class="math inline">\(a\)</span> and <span
 class="math inline">\(b\)</span> in the alphabet of leaf labels even if
 they never appear. The alphabet has at most <span
-class="math inline">\(2^m\)</span> labels. For two rows the four
-possible labels are <span class="math inline">\(a,b\)</span>, a
+class="math inline">\(2^m\)</span> labels. The base <span
+class="math inline">\(2\)</span> counts the two constants: with <span
+class="math inline">\(c\ge2\)</span> constants the same argument gives
+<span class="math inline">\(c^m\)</span> labels and <span
+class="math inline">\(K=\max\{1,m(c^m-c)\}\)</span>. For two rows the
+four possible labels are <span class="math inline">\(a,b\)</span>, a
 parameter for <span class="math inline">\((a,b)\)</span>, and one for
 <span class="math inline">\((b,a)\)</span>.</p>
 <p><em>What a premise can detect.</em> The shapes of the rows solve the
@@ -464,11 +468,17 @@ from the repository root.</p>
 <p>The procedure unifies shapes, enumerates ground rows on the resulting
 skeletons, and checks each candidate hull with the existing finite-term
 unifier. It returns a successful witness family or reports that no
-synchronous family exists. The lower-bound check rejects all 11,520
-assignments of leaf names and child positions left by the depth-two
-hypothesis in Proposition 1. On the 2,401 two-coordinate instances from
-Round 10, the procedure agrees with independent enumeration of flat
-answers in all cases (804 positive). The script also exercises three
+synchronous family exists. The lower-bound check starts from the form to
+which Proposition 1’s proof reduces a depth-two witness pair, <span
+class="math inline">\(P_x=f(L_1,L_2)\)</span> and <span
+class="math inline">\(P_y=f(r,t)\)</span> or <span
+class="math inline">\(f(t,r)\)</span>. It rejects all 11,520 assignments
+of leaf names and child positions in that form. On the 2,401
+two-coordinate instances from Round 10, the procedure agrees with
+independent enumeration of flat answers in all cases (804 positive). On
+these constructor-free instances a successful synchronous family exists
+exactly when a flat answer does, by Round 11’s Appendix B, so they
+barely exercise the shortening step. The script also exercises three
 branches and a residual shape occurring twice under one constructor.</p>
 <p><a href="round-13-forced-copies.html">Round 13</a> follows the copied
 coordinate through a chain of comparisons. The answer patterns stay at

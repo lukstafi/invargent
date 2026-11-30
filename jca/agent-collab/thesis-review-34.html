@@ -152,11 +152,13 @@ href="thesis-review-33.html#puncture">Fixed-key lower bound</a></p>
 witness allowed by that opening, prove that the inferred input predicate
 admits <span class="math inline">\(q(r)\)</span> at the same arguments.
 Only then use <span class="math inline">\(P(q(r),r)\)</span> to check
-the body. The second package has fresh private witnesses. In the
-induction on a terminating evaluation, the recursive subevaluation
-already satisfies each admitted typing. We can apply that hypothesis
-twice to the same subevaluation, even when evaluating an argument has a
-side effect. <a href="thesis-review-34.lean">Opening lemma</a></p>
+the body. The second package has fresh private witnesses. The second
+opening is sound given that the recursive subevaluation satisfies the
+package of every admitted key at the same arguments. That premise
+applies twice to the same subevaluation, even when evaluating an
+argument has a side effect. The Lean lemma <code>open_again</code> takes
+the premise as a hypothesis and models no evaluation, induction or
+effects. <a href="thesis-review-34.lean">Opening lemma</a></p>
 <p>InvarGenT generates a positive obligation on the recursive predicate
 using only the first opening. It also checks the proposed keys against
 the <strong>final exported domain</strong>. For the first key it starts
@@ -278,8 +280,8 @@ as possible gives the sharp worst-class cost <span
 class="math inline">\(\lceil n/d\rceil\)</span> for <span
 class="math inline">\(n,d\ge1\)</span>. This counts the keys used to
 exclude those <span class="math inline">\(n\)</span> results. <a
-href="thesis-review-34.lean">Observation criterion, cardinality bound
-and attainment</a></p>
+href="thesis-review-34.lean">Observation criterion, per-class bound and
+its attainment</a></p>
 </section>
 <section id="signed" class="level2">
 <h2>A result can be visible and still need a piecewise key</h2>
@@ -298,8 +300,8 @@ same value at 2 and <span class="math inline">\(-2\)</span> is constant,
 so it cannot take value 3 at 3. This argument allows the slope and
 intercept to depend on the fixed width. The single piecewise choice
 <span class="math inline">\(q(r)=\max(1,|r|)\)</span> covers the entire
-interval. <a href="thesis-review-34.lean">Machine-checked
-separation</a></p>
+interval. <a href="thesis-review-34.lean">Machine-checked separation for
+integer slope and intercept</a></p>
 <p>The compiler tries both affine targets <span
 class="math inline">\(r\)</span> and <span
 class="math inline">\(-r\)</span> for this definition. Budgets 2, 40 and
@@ -322,9 +324,11 @@ Python’s <code>z3-solver</code>, run
 original timeout and the delayed jump that succeeds. The optional
 <code>--before</code> uses revision <code>4fd76e5</code>. For
 <code>--trace</code>, apply the four earlier diagnostic patches followed
-by the key diagnostics. For <code>--unchecked</code>, in an experimental
-checkout replace the final call
-<code>admits_key_query query sig_cn t scheme loc</code> by
+by the key diagnostics. Only <code>--trace</code> checks the pass on
+which a program finishes and the byte-identical traces across budgets.
+Only <code>--unchecked</code> replays the mutation. For
+<code>--unchecked</code>, in an experimental checkout replace the final
+call <code>admits_key_query query sig_cn t scheme loc</code> by
 <code>true</code>. <a href="thesis-review-28.html#policy">Earlier
 diagnostics</a> · <a href="thesis-review-34-keys.patch">Key
 diagnostics</a></p>

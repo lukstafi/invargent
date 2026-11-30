@@ -450,16 +450,17 @@ the unannotated binding, and verifies its own exported type on re-entry.
 The written seven-fold <span class="math inline">\(n=3\)</span> case
 previously reached a five-minute diagnostic cutoff. At <span
 class="math inline">\(n=18\)</span>, the written type uses 29 folds and
-inference chooses 30. A separate exact check reads the exported
-constraints of the weighted examples, leaves every parent witness
-arbitrary, and instantiates the child’s tight witnesses. Z3 proves
-closure over the entire parent domain in the original and affinely
-reindexed examples. It finds a counterexample when a field expands <span
-class="math inline">\(u\)</span> tenfold. OCaml checks that each caller
-still points to the original node. A partially annotated caller can
-acquire a stronger precondition when its requested family is too broad.
-The ground negative control requires a definite outside point. <a
-href="thesis-review-61.py">Source and checks</a> · <a
+inference chooses 30. The replay prints the inferred counts and checks
+them against the depth its own fold planner computes. A separate exact
+check reads the exported constraints of the weighted examples, leaves
+every parent witness arbitrary, and instantiates the child’s tight
+witnesses. Z3 proves closure over the entire parent domain in the
+original and affinely reindexed examples. It finds a counterexample when
+a field expands <span class="math inline">\(u\)</span> tenfold. OCaml
+checks that each caller still points to the original node. A partially
+annotated caller can acquire a stronger precondition when its requested
+family is too broad. The ground negative control requires a definite
+outside point. <a href="thesis-review-61.py">Source and checks</a> · <a
 href="https://github.com/lukstafi/invargent/commit/a92a630d1aab58f361fb221ac938224da1fd90e1">InvarGenT
 implementation</a> · <a href="thesis-review-11.html">Partial annotations
 in the thesis</a></p>

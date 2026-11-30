@@ -205,20 +205,26 @@ index is already in scope when choosing the helper instance. Opening its
 package therefore gives <span class="math inline">\(r=i\)</span>. Every
 subsequent call or opening in the guarded arm requires <span
 class="math inline">\(i\le0\land 1\le r\)</span>. All four predicates
-have fixed total description length. <a
-href="thesis-review-21.lean">Four-axis supplier proof</a> · <a
-href="thesis-review-22.lean">Package certificate and broader supplier
-model</a></p>
+have fixed total description length. The Lean files check auxiliary
+lemmas about the suppliers, not this certificate. <a
+href="thesis-review-21.lean">Auxiliary four-axis supplier lemma</a> · <a
+href="thesis-review-22.lean">Abstract supplier lemma</a></p>
 <p>The implemented search finishes a producer proposal on pass 5.
-Reintroducing the clients fails on pass 6. At budgets 0 through 4 a pass
-hits the budget comparison. At budget 5 the proposal finishes, then the
-check before replay stops it. For every budget of at least 6 the full
-search makes 28 pass attempts, including three failed pass-6 replays. No
-successful update advances past pass 5. The pass-6 failures occur before
-the budget comparison, and the final answer-extraction code is never
-reached. This accounts for every outer budget with all other settings at
-their defaults. The complete event and discard traces at 6 and 10,000
-agree. A single jointly checked marked call succeeds. <a
+Reintroducing the clients fails on pass 6. The all-budget claim is read
+off the control flow of <code>Invariants.solve_constraints</code> at
+<code>82587e2</code>, which reads the outer budget at three sites: the
+pass comparison in its inner <code>loop</code>, the comparison in
+<code>propose</code> before a finished proposal is replayed on the
+complete branches, and the call <code>bparams !timeout_count</code> that
+extracts the answer. At budgets 0 through 4 a pass hits the budget
+comparison. At budget 5 the proposal finishes, then the check before
+replay stops it. For every budget of at least 6 the full search makes 28
+pass attempts, including three failed pass-6 replays. No successful
+update advances past pass 5. The pass-6 failures occur before the budget
+comparison, and the final answer-extraction code is never reached. This
+accounts for every outer budget with all other settings at their
+defaults. The complete event and discard traces at 6 and 10,000 agree. A
+single jointly checked marked call succeeds. <a
 href="thesis-review-22-trace.patch">Instrumentation</a> · <a
 href="thesis-review-22.py">Reproduction</a></p>
 <p>A subsequent revision checks this package relation against an
@@ -269,8 +275,8 @@ class="math inline">\(i=0\)</span>. The client needs the more precise
 relation. Using a relation merely because it covers the producers would
 lose this distinction. A proof that fixes the exact relation and checks
 both its defining branches and its clients could close this remaining
-loop. <a href="thesis-review-22.lean">Two supplier
-interpretations</a></p>
+loop. <a href="thesis-review-22.lean">Abstract lemma: both relations
+contain the base, only equality is safe</a></p>
 <section id="scope" class="level3">
 <h3>A witness inside an opening</h3>
 <p>A safe guard certificate must cover every returning evaluation that

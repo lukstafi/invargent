@@ -327,8 +327,8 @@ time the call cannot occur. The normalized constructor branch supplies
 client’s antecedent contains <span class="math inline">\(i\le0\land l\le
 h\)</span>, which is therefore impossible. The written type still checks
 and the generated OCaml executes. <a href="thesis-review-20.lean">Guard
-contradiction</a> · <a href="thesis-review-20.py">Budget sweep and
-positive controls</a></p>
+contradiction</a> · <a href="thesis-review-20.py">Later-solver budget
+sweep and positive controls</a></p>
 <p>There is also a certificate for the <strong>erased</strong> clauses.
 Interpret <span class="math inline">\(X_2\)</span> as all instances of
 the displayed function type, and <span
@@ -353,15 +353,22 @@ pass-0 proposal that fails on pass 1. A further pass-0 attempt ends in a
 quantifier violation. Deferring external openings yields four pass-0
 proposals, each rejected on pass 1. Term abduction then fails on pass 0.
 There is no required call with an informative argument and no stable
-producer proposal to replay. Only successful pass-0 updates reach the
-outer-budget comparison. Thus every <strong>positive</strong> outer
-budget takes the same finite failing path with the other settings at
-their defaults. Budget zero stops at the first comparison. The driver
-checks budgets 0, 1, 6, 80 and 10,000. Changing the guard to <span
-class="math inline">\(0\le n\)</span> admits the endpoint zero and
-restores successful inference. Adding a live call on
-<code>Third Box</code> before the match also recovers the type while
-keeping the impossible arm in the program.</p>
+producer proposal to replay. The all-budget claim is read off the
+control flow of <code>Invariants.solve</code> at <code>253cd6b</code>,
+which reads the outer budget at three sites: the pass comparison in its
+inner <code>loop</code>, the comparison in <code>propose</code> before a
+finished proposal is replayed on the complete branches, and the call
+<code>bparams !timeout_count</code> after an answer returns. Only
+successful pass-0 updates reach the first, and the run reaches neither
+of the others. Thus every <strong>positive</strong> outer budget takes
+the same finite failing path with the other settings at their defaults.
+Budget zero stops at the first comparison. The sweep of budgets 0, 1, 6,
+80 and 10,000 was run at <code>253cd6b</code> and is not part of the
+committed driver, which checks a later solver that succeeds from budget
+5. Changing the guard to <span class="math inline">\(0\le n\)</span>
+admits the endpoint zero and restores successful inference. Adding a
+live call on <code>Third Box</code> before the match also recovers the
+type while keeping the impossible arm in the program.</p>
 <p>This gives two answers to the size-bound question. The original
 common-atom jump has an infinite execution in which a caller restores
 the same upper bound at every pass, even though the stored

@@ -216,7 +216,7 @@ Recorded checks for this session:
 
 - All $1,296$ flat candidate tuples and eight binary witness families fail on §4's obstruction; a constructor answer succeeds.
 - Nine choices $h,k\in\{1,2,3\}$ attain depth $h+k$, and all $138$ smaller witness families in their reduced searches fail.
-- All $3,969$ specified two-variable constant-test instances agree between binary-witness search and $400$ constructor-pattern candidates. There are $1,280$ positive cases; $1,146$ accepted single-branch patterns retain validity under constructor-root collapse.
+- All $3,969$ specified two-variable constant-test instances agree between binary-witness search and $400$ constructor-pattern candidates. There are $1,280$ positive cases; $1,146$ accepted single-branch patterns remain answers under constructor-root collapse.
 - The colouring reduction agrees with independent colouring enumeration on all $76$ labelled simple graphs with zero through four vertices. The comparison checks $21,132$ canonical flat patterns and verifies $75$ positive binary-witness certificates. The complete graph $K_4$ rejects all $17,007$ canonical patterns for its seven instance variables.
 - Shallow chain cases $k=0,\ldots,8$ satisfy the exact expanded-tree and shared-DAG counts.
 - All existing Round 10 checks still pass.

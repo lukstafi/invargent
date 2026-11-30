@@ -160,8 +160,8 @@ href="../../doc/lukstafi-phd-thesis.pdf#page=50">Definition 3.5,
 p. 50</a> · <a
 href="../../doc/lukstafi-phd-thesis.pdf#page=59">Definition 4.1,
 p. 59</a></p>
-<p><strong>Counterexample to Theorem 4.5 as stated.</strong> Take two
-distinct nullary type constructors <span
+<p><strong>Theorem 4.5 against the letter of Definition 4.1(3).</strong>
+Take two distinct nullary type constructors <span
 class="math inline">\(K_0,K_1\)</span>, an empty prefix, and the
 branches <span class="math display">\[
 (K_0=K_1\Rightarrow\top),\qquad(\top\Rightarrow\top).
@@ -172,10 +172,20 @@ problem admits <span class="math inline">\(\top\)</span>. The same
 computation must therefore serve two problems, one with no answer and
 one on which completeness requires an output. This contradicts the
 conjunction of correctness and completeness in Definition 4.4,
-independently of which complete component solvers are supplied. For
-strict JCA the local fix is to return the empty sequence on an
-impossible premise, including a premise shown impossible by a side sort.
-<a href="../../doc/lukstafi-phd-thesis.pdf#page=60">Definitions 4.1 and
+independently of which complete component solvers are supplied. The
+conflict is between the consistency condition, Definition 4.1(3), and
+the first line of Table 4.1, which discards a branch with an
+unsatisfiable premise. The completeness sketch assumes without loss of
+generality that all <span class="math inline">\(C_i,D_i\)</span> are
+satisfiable, and the default rule of Definition 3.5 makes consistency
+conditional. One repair reads Definition 4.1(3) conditionally in the
+same way. For strict JCA the other repair is to return the empty
+sequence on an impossible premise, including a premise shown impossible
+by a side sort. Table 4.1 still misses an answer when every branch is
+live. <a
+href="thesis-review-2.html#why-fixing-dead-branches-is-insufficient">Live-branch
+counterexample</a> · <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=60">Definitions 4.1 and
 4.4</a> · <a href="../../doc/lukstafi-phd-thesis.pdf#page=61">Theorem
 4.5 and Table 4.1</a></p>
 <p>The negative branch exposes a second difference. Consider <span
@@ -585,9 +595,11 @@ class="math inline">\(\mathrm{List}(a,k)\to\mathrm{List}(a,n)\to\mathrm{List}(a,
 </table>
 <p>The first type excludes <code>append LNil LNil</code>. Both values
 exist and the computation returns <code>LNil</code>. Merely replacing a
-rejected program by an accepted one would miss this difference. <a
+rejected program by an accepted one would miss this difference. Later
+revisions give the short definition the unrestricted type. <a
 href="../../doc/lukstafi-phd-thesis.pdf#page=77">Section 5.2.2 and both
-programs</a></p>
+programs</a> · <a href="thesis-review-56.html#values">Constructor facts
+at argument bindings</a></p>
 <p><strong>Constructor invariant rule.</strong> For each inductive
 datatype <span class="math inline">\(D\)</span>, propose a predicate
 <span class="math inline">\(I_D\)</span> on its parameters. For each
