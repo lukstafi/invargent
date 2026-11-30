@@ -338,10 +338,13 @@ def ablation(rows, args, tc):
             file=sys.stderr)
     # 2. Each strategy off in turn. A program runs only with the strategies
     #    its default run reached: a switch the run never read cannot change
-    #    it. A default run that timed out, or --ablation-full, runs them all.
+    #    it. With --ablation-full, it runs with all of them. A program whose
+    #    default run timed out has no verdict to compare with, and is left out.
     pairs = {}
     for row in rows:
         reached = base[row[0]]["reached"]
+        if base[row[0]]["verdict"] == "timeout":
+            continue
         tried = names if args.ablation_full or reached is None else reached
         for s in tried:
             pairs[(row[0], s)] = (row, [s])
@@ -392,7 +395,7 @@ def write_ablation(rows, names, base, cells, args, tc):
         if args.ablation_full else
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
-        "run timed out runs with every strategy."]
+        "run times out has no verdict to compare with, and is not ablated."]
     render_ablation(args.out, header)
 
 
@@ -421,6 +424,10 @@ def recheck_timeouts(args):
         for r in records:
             if r["program"] != name or not timed_out(r):
                 continue
+            # A default run that times out again leaves nothing to compare
+            # with: the program is not ablated, and its cells are not rerun.
+            if base["verdict"] == "timeout" and r["strategy"] != "none":
+                continue
             count += 1
             if r["strategy"] == "none":
                 again, outcome = base, base["verdict"]
@@ -437,7 +444,7 @@ def recheck_timeouts(args):
                 r["detail"] = "reached: " + ("unknown" if base["reached"] is None
                                              else ",".join(base["reached"]))
         for r in records:
-            if r["program"] == name:
+            if r["program"] == name and base["verdict"] != "timeout":
                 r["baseline"] = base["verdict"]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "first_outcome"]
@@ -487,6 +494,10 @@ def render_ablation(out_dir, header):
             cells[(r["program"], r["strategy"])] = r["outcome"] + (
                 "" if not first else ", rechecked" if first == r["outcome"]
                 else ", rechecked: first %s" % first)
+    # A program whose default run times out has no verdict to compare with,
+    # so it is outside the ablation.
+    outside = [p for p in progs if base[p]["verdict"] == "timeout"]
+    progs = [p for p in progs if p not in outside]
     changed_cell = lambda p, s: not cells.get((p, s), "same").startswith("same")
     # The programs whose default run consulted each strategy; a default run
     # cut off by the time limit counts for every strategy.
@@ -516,16 +527,23 @@ def render_ablation(out_dir, header):
     # Per tier: how many programs give the same verdict and type with every
     # strategy off, one at a time and all at once.
     out += ["## Summary by tier", "",
-            "| tier | programs | unchanged with every strategy off | changed |",
-            "|---|---|---|---|"]
+            "| tier | programs | default run times out: not ablated | ablated "
+            "| unchanged with every strategy off | changed |",
+            "|---|---|---|---|---|---|"]
     for t in ["dsolve", "gadt", "sprint", "all"]:
         ps = [p for p in progs if t == "all" or tier[p] == t]
-        if not ps:
+        off = [p for p in outside if t == "all" or tier[p] == t]
+        if not ps and not off:
             continue
         hit = [p for p in ps if p in affected]
-        out.append("| %s | %d | %d | %d |" % (t, len(ps), len(ps) - len(hit), len(hit)))
+        out.append("| %s | %d | %d | %d | %d | %d |" % (
+            t, len(ps) + len(off), len(off), len(ps), len(ps) - len(hit), len(hit)))
     out += ["", "A program is unchanged when its verdict and its inferred type are the "
-            "same with each strategy off in turn and with all of them off at once.", ""]
+            "same with each strategy off in turn and with all of them off at once. "
+            "A program whose default run times out has no verdict to compare with, "
+            "so it is outside the ablation"
+            + (": " + ", ".join("%s (%s)" % (p, tier[p]) for p in outside)
+               if outside else "") + ".", ""]
     out += ["## Strategies", "",
             "| strategy | what it proposes | programs reaching it | programs changed | changes |",
             "|---|---|---|---|---|"]
