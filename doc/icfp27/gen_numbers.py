@@ -16,6 +16,7 @@ import csv
 import os
 import re
 import statistics
+import sys
 
 TIERS = ["dsolve", "gadt", "sprint"]
 TIER_NAMES = {"dsolve": "DSolve", "gadt": "GADT", "sprint": "Sprint", "all": "All"}
@@ -26,8 +27,13 @@ SOLVER_NAMES = {"spacer": "Spacer (Real)", "spacer_int": "Spacer (Int)",
 MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
         "liquid_fft", "liquid_simplex", "liquid_gauss"]
-# Checker rejections that the solver refutes; the others it cannot decide.
-# From issues #37 and #38; the CSV keeps only the first line of the message.
+# Checker rejections that the solver refutes, read off issues #37 and #38 for
+# the results at REFUTED_AT. The CSV keeps only the first line of the checker's
+# message, which does not say for every program whether an obligation was
+# refuted or left undecided, and a rerun can change the verdict of a program
+# without changing its name. So for results at another commit the two counts
+# are left open until bench/evaluate.py records the verdict itself.
+REFUTED_AT = "facc6d2"
 REFUTED = ["constructor_value_bounds", "joint_native_guard", "lattice_guard",
            "moving_native_menu", "reflected_result_key", "separated_result_keys"]
 
@@ -58,6 +64,13 @@ def main():
 
     rows = list(csv.DictReader(open(path("bench", "results", "results.csv"), encoding="utf-8")))
     by_name = {r["program"]: r for r in rows}
+    # bench/evaluate.py writes a solver's columns only when the solver is
+    # installed. A table without one of them is not the table of the paper.
+    missing = [s for s in SOLVERS if rows and s not in rows[0]]
+    if missing:
+        sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
+                 "bench/evaluate.py with every solver installed (bench/setup.sh)"
+                 % ", ".join(missing))
 
     def src(p):
         with open(path("examples", p + ".gadt"), encoding="utf-8") as f:
@@ -97,8 +110,14 @@ def main():
     def existential_heads(r):
         return r["existential"] not in ("", "0")
 
+    def quantified_body(r):
+        return r["quantified"] not in ("", "0")
+
     def chc(rs):
-        return [r for r in accepted(rs) if has_predicates(r) and not existential_heads(r)]
+        # The evaluator's rule: a solver runs when the export has a predicate,
+        # no existential head and no quantified body.
+        return [r for r in accepted(rs) if has_predicates(r)
+                and not existential_heads(r) and not quantified_body(r)]
 
     def solved_by_any(r):
         return any(r[s] == "sat" for s in SOLVERS)
@@ -118,7 +137,9 @@ def main():
             "timeout": sum(r["invargent"] == "timeout" for r in rs),
             "default_flags": sum(not r["flags"].strip() for r in rs),
             "with_predicates": sum(has_predicates(r) for r in acc),
-            "exhead": sum(existential_heads(r) for r in acc),
+            "exhead": sum(existential_heads(r) for r in acc if has_predicates(r)),
+            "quantbody": sum(quantified_body(r) and not existential_heads(r)
+                             for r in acc if has_predicates(r)),
             "chc": len(chc(rs)),
             "answer_solves": sum(r["answer_solves"] == "passes" for r in acc if has_predicates(r)),
             "any": sum(solved_by_any(r) for r in chc(rs)),
@@ -127,7 +148,7 @@ def main():
             "nonumeric": sum(r["spacer"] == "no numeric constraint" for r in acc),
             "existential_types": sum(
                 bool(re.search(r"^val[^\n]*(\n {3}[^\n]*)*∃", target(r["program"]), re.M))
-                for r in acc),
+                for r in acc if r["expected_type"] == "yes"),
             "markers": sum(bool(re.search(r"\b(efunction|ematch|eif)\b", src(r["program"])))
                            for r in acc),
             "hints": sum(bool(re.search(r"\bassert\s+(num|type)\b", src(r["program"])))
@@ -136,7 +157,8 @@ def main():
             "median_time": statistics.median(float(r["infer_time"]) for r in acc),
             "max_time": max(float(r["infer_time"]) for r in acc),
             "over_ten": sum(float(r["infer_time"]) > 10 for r in acc),
-            "definitions": sum(len(re.findall(r"^val ", target(r["program"]), re.M)) for r in acc),
+            "definitions": sum(len(re.findall(r"^val ", target(r["program"]), re.M))
+                               for r in acc if r["expected_type"] == "yes"),
         }
         for s_name in SOLVERS:
             s[s_name] = sum(r[s_name] == "sat" for r in chc(rs))
@@ -147,8 +169,14 @@ def main():
 
     cr = [r for r in rows if r["invargent"] == "checker rejects"]
     refuted = [r for r in cr if r["program"] in REFUTED]
-    define("CheckerRefuted", len(refuted))
-    define("CheckerUndecided", len(cr) - len(refuted))
+    if toolchain.get("invargent", "").startswith(REFUTED_AT):
+        define("CheckerRefuted", len(refuted))
+        define("CheckerUndecided", len(cr) - len(refuted))
+    else:
+        print("gen_numbers.py: the refuted/undecided split is verified for %s only; "
+              "left open" % REFUTED_AT, file=sys.stderr)
+        define("CheckerRefuted", r"\tbd")
+        define("CheckerUndecided", r"\tbd")
     define("MaxLines", max(loc(r["program"]) for r in rows))
     define("NondefaultFlags", sum(bool(r["flags"].strip()) for r in rows))
     define("AnswerUndecided",
@@ -204,6 +232,10 @@ def main():
     def cell(v):
         return {"sat": "sat", "timeout": "t/o", "unknown": "unk.", "": "--"}.get(v, v)
 
+    # A solver that ran has one of these verdicts; any other cell says why it
+    # did not run.
+    RAN = ("sat", "unsat", "unknown", "timeout", "error")
+
     def time(v):
         return "%.2f" % float(v) if v else "--"
 
@@ -227,14 +259,14 @@ def main():
         f.write("\\begin{tabular}{lrrrrrrrr}\n\\toprule\n")
         f.write(" & & & & \\multicolumn{3}{c}{Solved (60\\,s)} & & \\\\\n"
                 "\\cmidrule(lr){5-7}\n")
-        f.write("Tier & Numeric & Exist.\\ head & CHC & Spacer (Real) & Spacer (Int)"
+        f.write("Tier & Numeric & Not CHC & CHC & Spacer (Real) & Spacer (Int)"
                 " & Eldarica (Int) & Any & None \\\\\n\\midrule\n")
         for tier in TIERS + ["all"]:
             s = summary[tier]
             if tier == "all":
                 f.write("\\midrule\n")
             f.write("%s & %d & %d & %d & %d & %d & %d & %d & %d \\\\\n" % (
-                TIER_NAMES[tier], s["with_predicates"], s["exhead"], s["chc"],
+                TIER_NAMES[tier], s["with_predicates"], s["exhead"] + s["quantbody"], s["chc"],
                 s["spacer"], s["spacer_int"], s["eldarica"], s["any"], s["none"]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
 
@@ -265,7 +297,7 @@ def main():
                    "checker rejects": "checker rej.", "timeout": "timeout"}
         for r in sorted(rows, key=lambda r: (TIERS.index(r["tier"]), r["program"])):
             acc = r["invargent"] == "accepts"
-            solver_cells = [cell(r[s]) if r[s] in ("sat", "timeout", "unknown") else "--"
+            solver_cells = [cell(r[s]) if r[s] in RAN else "--"
                             for s in SOLVERS]
             f.write("\\texttt{%s} & %s & %s & %s & %s & %s & %s & %s & %s & %s & %s \\\\\n" % (
                 tex(r["program"]), r["tier"], verdict[r["invargent"]],

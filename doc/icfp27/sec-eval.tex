@@ -47,7 +47,7 @@ The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on a
 \subsection{Q1: Coverage}
 
 \begin{table}
-\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition.}
+\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition. Lines are nonblank source lines, counted at the commit of this draft and not at the commit of the results.}
 \label{tab:summary}
 \small
 \SummaryTable
@@ -58,8 +58,7 @@ Table~\ref{tab:summary} gives the outcomes.
 In the DSolve tier it accepts \NDsolveAccepted{} of \NDsolvePrograms, all without annotation.
 In the GADT tier it accepts \NGadtAccepted{} of \NGadtPrograms, all without annotation.
 
-The \NAllDefinitions{} definitions of the accepted programs get a scheme each.
-\NAllExistentialTypes{} accepted programs have an existential type in an inferred signature.
+The \NAllExpected{} programs with the expected type have \NAllDefinitions{} definitions between them, and \NAllExistentialTypes{} of these programs have an existential type in an inferred signature.
 The median time is \NAllMedianTime\,s and the maximum \NAllMaxTime\,s, and \NAllOverTen{} programs take more than ten seconds.
 
 The search fails on \NAllRejects{} programs and times out on \NAllTimeout.
@@ -110,16 +109,16 @@ The other two are a qualifier for \texttt{tower}, as in DSolve, and the signatur
 \tool needs no annotation on any of the eleven.
 It takes under a second for \NMainUnderOne{} of them and at most \NMainMaxTime\,s for any.
 
-The comparison has a known asymmetry in each direction.
-In favour of \tool: we wrote the ports, and a LiquidHaskell expert might need fewer lines by restructuring a program.
-Against it: the ports state halving as floor division, while our benchmarks declare it exact~(\S\ref{sec:threats}).
-\pending{(1) Rerun the eleven with \texttt{div2} and \texttt{div4} declared as floor division, $\forall n, k\,[2k \le n \wedge n \le 2k + 1].\ \Num(n) \to \Num(k)$, and report which still need no annotation. (2) Have the ports reviewed by a LiquidHaskell user. (3) Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). (4) For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
+The comparison has two known asymmetries, and both favour \tool.
+We wrote the ports, and a LiquidHaskell expert might need fewer lines by restructuring a program.
+And the ports state halving as floor division, while our benchmarks declare it exact, which hands \tool a stronger arithmetic fact than the ports get~(\S\ref{sec:threats}).
+\pending{(1) Rerun the eleven with \texttt{div2} and \texttt{div4} declared with the bounds the ports state, $2k \le n \le 2k + 1$ and $4k \le n \le 4k + 3$ for a result $\Num(k)$ on an argument $\Num(n)$, and report which still need no annotation. Over the rationals these bounds do not determine $k$; they give \tool the facts the ports have and no more. (2) Have the ports reviewed by a LiquidHaskell user. (3) Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). (4) For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
 
 \subsection{Q4: CHC solvers}
 \label{sec:eval-chc}
 
 \begin{table}
-\caption{CHC solvers on the exported problems. ``Numeric'' counts accepted programs with at least one unknown predicate. ``CHC'' excludes those with an existential head. ``Any'' and ``None'' count problems solved by at least one and by none of the three configurations.}
+\caption{CHC solvers on the exported problems. ``Numeric'' counts accepted programs with at least one unknown predicate. ``Not CHC'' counts those whose export has an existential head or a quantified body, on which no solver is run, and ``CHC'' the rest. ``Any'' and ``None'' count problems solved by at least one and by none of the three configurations.}
 \label{tab:chc}
 \small
 \ChcTable
@@ -151,6 +150,7 @@ The two others are the fast Fourier transform and a variant of it, which \tool t
 
 \begin{sloppypar}
 \NAllExhead{} programs yield an existential head and cannot be given to these solvers: \NExheadList.
+An export with a quantified body and no existential head is excluded as well, and there are \NAllQuantbody{} of those.
 \NExheadSprint{} are from the Sprint tier.
 The others include the full \texttt{fft} with its test harness and two variants of \texttt{heapify}.
 \end{sloppypar}
@@ -185,7 +185,9 @@ Table~\ref{tab:dsolve} avoids this by listing whole programs only, and the appen
 Indices are rationals and program numbers are integers.
 An obligation that holds for all rationals holds for all integers, so the reading is sound for programs that only add, compare and multiply by constants.
 Two things need care.
-The search uses integrality when it turns the negation of a guard into a fact, and the checker grants integrality to guard operands for the same reason, under an option that says the target is native integers.
+The search uses integrality when it turns the negation of a guard into a fact, and the checker grants integrality to guard operands for the same reason when the target is native integers, which is why Theorem~\ref{thm:checked} states it as a rule.
+Native integers also wrap around, and the types do not model that: a program that doubles a number near the smallest integer gets a positive result under an index the types call nonpositive.
+Every safety statement in this paper assumes that no arithmetic operation overflows.
 And a primitive that divides must be given a type the rationals validate.
 Our benchmarks declare halving as exact, which is true only of even arguments.
 The types we infer for programs that halve are therefore statements about a model in which halving is exact.

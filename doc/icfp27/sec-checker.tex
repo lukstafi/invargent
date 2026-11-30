@@ -108,10 +108,17 @@ In particular it is not assumed for a variable, and so not for a recursive value
 \begin{theorem}[Checked programs are typable]
 \label{thm:checked}
 Let $\hat{P}$ be an annotated program that the checker accepts, and assume that every \textsf{unsat} answer of the solver is correct in $\mathcal{M}$.
-Then every toplevel definition of $\hat{P}$ has its annotated scheme in the system of Figure~\ref{fig:rules} extended with the rule that a function argument of type $\varepsilon(\bar{t})$ provides the invariant of $\varepsilon$ at $\bar{t}$.
+Then every toplevel definition of $\hat{P}$ has its annotated scheme in the system of Figure~\ref{fig:rules} extended with two rules.
+A function argument of type $\varepsilon(\bar{t})$ provides the invariant of $\varepsilon$ at $\bar{t}$.
+And when the target is native integers, which is the default, a guard $m \le n$ provides that the indices of $m$ and $n$ are integers.
 \end{theorem}
+
+\noindent
+The second rule matters because the model is the rationals.
+Without it a guard such as $1 \le 2x \wedge 2x \le 1$ is satisfiable, at $x = \frac12$, and an arm under it could not be shown unreachable.
+With it the theorem is about a system that the rationals alone do not validate: the rule is true of the values a guard compares, which are integers, and not of every index.
 \begin{proof}[Proof sketch]
-The formula the checker generates is $\I(\sem{\Gamma \vdash e : \tau})$ for the answer $\I$ that $\hat{P}$ records, with invariants added to premises where the extended rule allows.
+The formula the checker generates is $\I(\sem{\Gamma \vdash e : \tau})$ for the answer $\I$ that $\hat{P}$ records, with invariants and integrality added to premises where the two rules allow.
 Splitting, decomposition and the one-point rule preserve equivalence, and a witness replaces an obligation by one that implies it, so if every obligation holds the formula holds.
 Theorem~\ref{thm:reduction} then gives the derivation.
 \end{proof}
@@ -125,7 +132,7 @@ Acceptance rests on the following, and on nothing in \S\ref{sec:search}.
 \item The SMT solver's answer \textsf{unsat}. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
 \item The parser, and the printer that writes the checked program as OCaml.
 \item The declared types of primitives.
-\item The reading of program integers as rationals~(\S\ref{sec:threats}).
+\item The reading of program integers as rationals, and the assumption that native arithmetic does not overflow~(\S\ref{sec:threats}).
 \end{itemize}
 \pending{Run the whole benchmark set with the checker on cvc5 and report the obligations on which the two solvers disagree (expected: none) and those that only one decides.}
 

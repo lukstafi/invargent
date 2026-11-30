@@ -12,7 +12,7 @@ Arrays are a datatype indexed by their length, and the primitives state their re
 \begin{code}
 datatype Array : type * num
 external let array_get : ∀n, k, a [0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Num k → a
-external let array_length : ∀n, a [0 ≤ n]. Array (a, n) → Num n
+external let array_length : ∀n, a. Array (a, n) → Num n
 
 let dotprod v1 v2 =
   let rec loop n sum i =
@@ -23,7 +23,7 @@ let dotprod v1 v2 =
 
 \noindent
 A number has the singleton type $\Num(n)$, so the test \texttt{n <= i} adds $i + 1 \le n$ to what the \texttt{else} branch may assume.
-The first access is then safe.
+The loop's bound is the length of \texttt{v1}, so the first access is then safe.
 The second needs $i + 1$ to be at most the length of \texttt{v2}, and nothing in the program says so.
 Abduction asks what is missing, and answers with the weakest thing that suffices:
 

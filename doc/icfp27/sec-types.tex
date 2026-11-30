@@ -184,4 +184,6 @@ Type soundness is then that of \hmg~\cite{simonet2007constraint}: evaluation of 
 In our setting the useful consequences are two.
 A well-typed program never evaluates $\kw{assert\ false}$.
 It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
+Both are statements about mathematical integers.
+They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Num(n + n)$ of a sum does not describe a sum that wrapped around.
 \pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof by reference to the embedding, in the appendix.}

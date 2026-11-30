@@ -38,7 +38,9 @@ The search prefers answers that are weak and that keep working in later iteratio
 
 For type equations, the answers to one branch are computed from the most general unifier of $D_i \wedge C_i$, by replacing subterms of its bindings with variables that the premise equates to them~\cite{maher2005herbrand}.
 For linear arithmetic, the candidates for a conclusion atom $c$ that the premise does not imply are $c$ itself and the combinations $c + q\,d$, with $d$ an atom of the premise and $q$ from a small set of rationals.
-In \S\ref{sec:ov-dotprod} the conclusion $i + 1 \le k$ under the premise $i + 1 \le n$ has the candidate $n \le k$, which is the one that survives the recursive call.
+In \S\ref{sec:ov-dotprod}, write $j$ for the bound of the loop and $n$ for the length of the second array.
+The conclusion $i + 1 \le n$ under the premise $i + 1 \le j$ has the candidate $j \le n$, which is the one that survives the recursive call.
+At the call of the loop $j$ is the length $k$ of the first array, and the candidate becomes the precondition $k \le n$.
 Candidates are ordered by a score, tried with backtracking, and validated against all branches seen so far.
 The joint answer is built one branch at a time, and a branch that fails sends the search back to an earlier choice.
 
@@ -62,7 +64,7 @@ $F_\chi \leftarrow \mathbf{T}$ for every invariant $\chi$ \\
 \> $G_K \leftarrow$ generalization of the branches that conclude $\chi_K$, under the current $F$ \\
 \>\> \emph{for $k < 2$, only the branches without a recursive call} \\
 \>\> \emph{from a fixed $k$ on, keep only the atoms also present in the previous $G_K$} \\
-\> $\exists\bar{\alpha}.A \leftarrow$ joint abduction for $\Q.\ \bigwedge_i (D_i \Rightarrow C_i)[\chi := F_\chi,\ \chi_K := G_K]$ \\
+\> $\exists\bar{\alpha}.A \leftarrow$ joint abduction for the branches of $\Q.\ \bigwedge_i (D_i \Rightarrow C_i)[\chi := F_\chi,\ \chi_K := G_K]$ with $C_i \ne \mathbf{F}$ \\
 \>\> \emph{backtrack if a branch concluding $\mathbf{F}$ has a consistent premise under $A$} \\
 \> split $A$ into the atoms $A_\chi$ over the parameters of each $\chi$ and a residue $A_{\mathrm{res}}$ \\
 \> \textbf{if} every $A_\chi$ is $\mathbf{T}$ \textbf{then return} $(F, G)$ with $A_{\mathrm{res}}$ solved for the remaining variables \\
