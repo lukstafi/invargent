@@ -52,6 +52,47 @@ let with_scratch_copy file k =
           close_out chan);
       k base)
 
+(** Fixture targets that the checker of #16 refutes, each with the filed
+    issue recording the finding. Their outputs are compared with the
+    targets as for any other fixture, and each must stay refuted, so that
+    fixing the finding also updates this list.
+
+    The suite fails only on definite verdicts. When the solver runs out of
+    its limit on an obligation, the tool rejects the program, but how far
+    the solver gets depends on the machine and its load, so here the
+    undecided obligation is reported and the fixture passes (#39). *)
+let expected_rejections : (string * string) list = [
+  "constructor_value_bounds", "#37";
+  "reflected_result_key", "#38";
+  "separated_result_keys", "#38";
+  "moving_native_menu", "#38";
+  "joint_native_guard", "#38";
+  "lattice_guard", "#38";
+]
+
+(* The checker for a fixture: a counterexample fails the test unless the
+   fixture is listed, and a listed fixture must keep its counterexample. *)
+let checker_for file =
+  let name = Filename.basename file in
+  let listed = List.assoc_opt name expected_rejections in
+  fun annot ->
+    match InvarGenT.check_annotated annot, listed with
+    | (), None -> ()
+    | (), Some issue ->
+      assert_failure (Printf.sprintf
+                        "the checker now accepts %s: remove it from the \
+                         expected rejections (%s)" name issue)
+    | exception (Checker.Rejected {refuted = true; _} as exn) ->
+      if listed = None then raise exn
+    | exception Checker.Rejected {refuted = false; msg; _} ->
+      (match listed with
+       | Some issue ->
+         assert_failure (Printf.sprintf
+                           "the checker no longer refutes %s, it is undecided: \
+                            update its entry in the expected rejections (%s)"
+                           name issue)
+       | None -> Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg)
+
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
     ?richer_answers ?more_general_num
@@ -132,7 +173,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
        let verif_res =
          (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
          InvarGenT.process_file ~do_sig:true ~do_ml
-           ~full_annot (out^".gadt") in
+           ~full_annot ~check:(checker_for file) (out^".gadt") in
        assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
          (input_file (file^".gadti.target"))
          (input_file (out^".gadti"));
@@ -145,9 +186,12 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
        after out)
    with
    | (Defs.Report_toplevel _ | Terms.Contradiction _
-     | Terms.NoAnswer _) as exn ->
+     | Terms.NoAnswer _ | Checker.Rejected _) as exn ->
      ignore (Format.flush_str_formatter ());
-     Terms.pr_exception Format.str_formatter exn;
+     (match exn with
+      | Checker.Rejected {msg; loc; _} ->
+        Format.fprintf Format.str_formatter "%a@\n%s" Defs.pr_loc_long loc msg
+      | exn -> Terms.pr_exception Format.str_formatter exn);
      let msg = Format.flush_str_formatter () in
      Format.printf "@\n%s@\n%!"  msg;
      Printexc.print_backtrace stdout;

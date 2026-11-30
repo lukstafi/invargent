@@ -4,7 +4,8 @@ let tests =
   "InvarGenT" >::: [TermsTest.tests; InferTest.tests;
                     OrderSTest.tests; NumSTest.tests;
                     AbductionTest.tests; DisjElimTest.tests;
-                    InvariantsTest.tests; InvarGenTTest.tests]
+                    InvariantsTest.tests; InvarGenTTest.tests;
+                    CheckerTest.tests]
 
 (* ounit2 counts a todo case as a failure. The todo cases here record known
    limitations, so they are reported as skips, with the reason kept. *)
@@ -19,6 +20,10 @@ let rec todo_as_skip = function
    -list-test) from the command line and exits 1 when a case fails or
    errors. Its default runner forks worker processes. *)
 let () =
+  (* A slower machine needs more time for the same verdicts. *)
+  (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
+   | Some ms -> Checker.timeout_ms := int_of_string ms
+   | None -> ());
   (* One worker per processor unless OUNIT_SHARDS or -shards says otherwise;
      ounit2's own default reads /proc/cpuinfo and falls back to 2. *)
   if Sys.getenv_opt "OUNIT_SHARDS" = None then

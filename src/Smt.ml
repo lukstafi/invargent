@@ -1,0 +1,314 @@
+(** SMT-LIB 2 printing of InvarGenT formulas, and an incremental SMT
+    solver running as a separate process on a pipe.
+
+    The type sort is one algebraic datatype [Ty] with a constructor per
+    type constructor and arity in use, the numeric sort is [Real], and the
+    order sort is a datatype [Ord] of naturals with a top element.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open Defs
+open Terms
+
+(** {2 Symbols} *)
+
+(* Quoted symbols admit most characters. Escaping everything outside
+   [A-Za-z0-9_] keeps them portable across solvers. *)
+let escape name =
+  let b = Buffer.create (String.length name) in
+  String.iter (fun c -> match c with
+      | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> Buffer.add_char b c
+      | c -> Buffer.add_string b (Printf.sprintf "~%02X" (Char.code c)))
+    name;
+  Buffer.contents b
+
+let sort_tag = function Type_sort -> "t" | Num_sort -> "n" | Order_sort -> "o"
+
+let var_sym = function
+  | VNam (s, n) -> "|" ^ sort_tag s ^ "_" ^ escape n ^ "|"
+  | VId (s, i) -> "|" ^ sort_tag s ^ "#" ^ string_of_int i ^ "|"
+
+let smt_sort = function
+  | Type_sort -> "Ty"
+  | Num_sort -> "Real"
+  | Order_sort -> "Ord"
+
+let cns_sym name arity =
+  match name with
+  | Extype i -> "|Ex" ^ string_of_int i ^ "/" ^ string_of_int arity ^ "|"
+  | CNam n -> "|T_" ^ escape n ^ "/" ^ string_of_int arity ^ "|"
+
+(** {2 Terms and atoms} *)
+
+(* Signs are handled on the digits: negating [min_int] would overflow. *)
+let rat j k =
+  let digits n =
+    let s = string_of_int n in
+    if n < 0 then String.sub s 1 (String.length s - 1) else s in
+  let negative = (j < 0) <> (k < 0) && j <> 0 in
+  let num = digits j ^ ".0" and den = digits k ^ ".0" in
+  let mag = if den = "1.0" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
+  if negative then "(- " ^ mag ^ ")" else mag
+
+let rec num_term = function
+  | NumDefs.Cst (j, k) -> rat j k
+  | NumDefs.Lin (j, k, v) ->
+    if j = k then var_sym v else "(* " ^ rat j k ^ " " ^ var_sym v ^ ")"
+  | NumDefs.Add [] -> "0.0"
+  | NumDefs.Add [t] -> num_term t
+  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
+
+let rec ord_term = function
+  | OrderDefs.Zero -> "(OFin 0)"
+  | OrderDefs.Top -> "OTop"
+  | OrderDefs.OVar v -> var_sym v
+  | OrderDefs.Succ t -> "(osucc " ^ ord_term t ^ ")"
+
+let rec typ = function
+  | TVar v -> var_sym v
+  | Fun (a, b) -> "(Fun " ^ typ a ^ " " ^ typ b ^ ")"
+  | TCons (c, []) -> cns_sym c 0
+  | TCons (c, args) ->
+    "(" ^ cns_sym c (List.length args) ^ " "
+    ^ String.concat " " (List.map typ args) ^ ")"
+  | Alien (Num_term t) -> num_term t
+  | Alien (Order_term t) -> ord_term t
+
+exception Unprintable of atom
+
+let num_atom = function
+  | NumDefs.Eq (a, b, _) -> "(= " ^ num_term a ^ " " ^ num_term b ^ ")"
+  | NumDefs.Leq (a, b, _) -> "(<= " ^ num_term a ^ " " ^ num_term b ^ ")"
+  (* [Opti (a, b)] states max (a, b) = 0. *)
+  | NumDefs.Opti (a, b, _) ->
+    let a = num_term a and b = num_term b in
+    "(and (<= " ^ a ^ " 0.0) (<= " ^ b ^ " 0.0) (or (= " ^ a
+    ^ " 0.0) (= " ^ b ^ " 0.0)))"
+  (* [Subopti (a, b)] states min (a, b) <= 0. *)
+  | NumDefs.Subopti (a, b, _) ->
+    "(or (<= " ^ num_term a ^ " 0.0) (<= " ^ num_term b ^ " 0.0))"
+
+let ord_atom = function
+  | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
+  | OrderDefs.Leq (a, b, _) -> "(oleq " ^ ord_term a ^ " " ^ ord_term b ^ ")"
+  | OrderDefs.EqMin (a, b, c, _) ->
+    "(= " ^ ord_term a ^ " (omin " ^ ord_term b ^ " " ^ ord_term c ^ "))"
+  | OrderDefs.MinLeq (a, b, c, _) ->
+    "(oleq (omin " ^ ord_term a ^ " " ^ ord_term b ^ ") " ^ ord_term c ^ ")"
+  | OrderDefs.EqMax (a, b, c, _) ->
+    "(= " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
+  | OrderDefs.LeqMax (a, b, c, _) ->
+    "(oleq " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
+
+(** The predicate variable with this id states that its numeric argument
+    is an integer. No inferred predicate variable has a negative id. *)
+let integer_pred = -1
+
+let integer_atom t loc = PredVarU (integer_pred, Alien (Num_term t), loc)
+
+(** Second-order atoms (predicate variables, [NotEx], [RetType]) have no
+    first-order reading and raise [Unprintable]. *)
+let atom = function
+  | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
+    "(is_int " ^ num_term t ^ ")"
+  | Eqty (a, b, _) -> "(= " ^ typ a ^ " " ^ typ b ^ ")"
+  | CFalse _ -> "false"
+  | A (Num_atom a) -> num_atom a
+  | A (Order_atom a) -> ord_atom a
+  | (PredVarU _ | PredVarB _ | NotEx _ | RetType _) as a -> raise (Unprintable a)
+
+let conj = function
+  | [] -> "true"
+  | [a] -> a
+  | l -> "(and " ^ String.concat " " l ^ ")"
+
+let formula phi = conj (List.map atom phi)
+
+(** Order-sort values are naturals or top; a quantified [Ord] variable
+    must be restricted to them. *)
+let valid_var v =
+  match var_sort v with
+  | Order_sort -> Some ("(ovalid " ^ var_sym v ^ ")")
+  | _ -> None
+
+let binders vs =
+  "(" ^ String.concat " "
+    (List.map (fun v -> "(" ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")") vs)
+  ^ ")"
+
+let forall vs body =
+  if vs = [] then body else
+  let guards = List.filter_map valid_var vs in
+  let body = if guards = [] then body else "(=> " ^ conj guards ^ " " ^ body ^ ")" in
+  "(forall " ^ binders vs ^ " " ^ body ^ ")"
+
+let exists vs body =
+  if vs = [] then body else
+  let guards = List.filter_map valid_var vs in
+  "(exists " ^ binders vs ^ " " ^ conj (guards @ [body]) ^ ")"
+
+(** {2 Declarations} *)
+
+(** The constructors of [Ty]: for each one its name and the sorts of its
+    arguments. [Fun] is always present. *)
+let declare_types ctors =
+  (* A field symbol extends the quoted constructor symbol. *)
+  let field sym i s =
+    "(" ^ String.sub sym 0 (String.length sym - 1) ^ "." ^ string_of_int i
+    ^ "| " ^ smt_sort s ^ ")" in
+  let ctor (name, sorts) =
+    let sym = cns_sym name (List.length sorts) in
+    if sorts = [] then "(" ^ sym ^ ")" else
+      "(" ^ sym ^ " "
+      ^ String.concat " " (List.mapi (field sym) sorts) ^ ")" in
+  let ord =
+    "(declare-datatypes ((Ord 0)) (((OFin (ofin Int)) (OTop))))\n\
+     (define-fun ovalid ((x Ord)) Bool (or ((_ is OTop) x) (>= (ofin x) 0)))\n\
+     (define-fun osucc ((x Ord)) Ord (ite ((_ is OTop) x) OTop (OFin (+ (ofin x) 1))))\n\
+     (define-fun oleq ((x Ord) (y Ord)) Bool\n  \
+       (or ((_ is OTop) y) (and ((_ is OFin) x) (<= (ofin x) (ofin y)))))\n\
+     (define-fun omin ((x Ord) (y Ord)) Ord (ite (oleq x y) x y))\n\
+     (define-fun omax ((x Ord) (y Ord)) Ord (ite (oleq x y) y x))\n" in
+  ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
+  ^ String.concat " " (List.map ctor ctors) ^ ")))"
+
+(** {2 The solver process} *)
+
+type answer = Sat | Unsat | Unknown of string
+
+type solver = {
+  name : string;
+  rlimit : int;
+  timeout_ms : int;
+  ic : in_channel;
+  oc : out_channel;
+  mutable closed : bool;
+}
+
+exception Solver_failure of string
+
+let in_path prog =
+  if String.contains prog '/' then Sys.file_exists prog else
+  let path = try Sys.getenv "PATH" with Not_found -> "" in
+  List.exists (fun dir ->
+      dir <> "" && Sys.file_exists (Filename.concat dir prog))
+    (String.split_on_char ':' path)
+
+(** When set, every command sent to a solver is copied here. *)
+let log : out_channel option ref = ref None
+
+let send s cmd =
+  output_string s.oc cmd;
+  output_char s.oc '\n';
+  match !log with
+  | Some ch -> output_string ch cmd; output_char ch '\n'
+  | None -> ()
+
+let rec read_line s =
+  match input_line s.ic with
+  | exception End_of_file ->
+    raise (Solver_failure (s.name ^ " stopped responding"))
+  | line ->
+    let line = String.trim line in
+    if line = "" then read_line s
+    else if String.starts_with ~prefix:"(error" line then
+      raise (Solver_failure (s.name ^ ": " ^ line))
+    else line
+
+(** [start command ~rlimit ~timeout_ms] runs [command] (split on spaces),
+    for example ["z3 -in"] or ["cvc5 --incremental"]. Each query is bounded
+    by the solver's resource limit [rlimit], which does not depend on the
+    load of the machine, and by [timeout_ms] as a safety net. Raises
+    [Not_found] when the program is not in [PATH]. *)
+let start command ~rlimit ~timeout_ms =
+  let argv = List.filter ((<>) "")
+      (String.split_on_char ' ' command) in
+  let prog = match argv with p :: _ -> p | [] -> raise Not_found in
+  if not (in_path prog) then raise Not_found;
+  let ic, oc = Unix.open_process_args prog (Array.of_list argv) in
+  let name = Filename.basename prog in
+  let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
+  try
+  let is_cvc5 = String.starts_with ~prefix:"cvc5" name in
+  send s "(set-option :print-success false)";
+  if is_cvc5 then (
+    send s ("(set-option :rlimit-per " ^ string_of_int rlimit ^ ")");
+    send s ("(set-option :tlimit-per " ^ string_of_int timeout_ms ^ ")"))
+  else (
+    send s ("(set-option :timeout " ^ string_of_int timeout_ms ^ ")"));
+  send s "(set-logic ALL)";
+  send s "(echo \"ready\")";
+  flush s.oc;
+  let line = read_line s in
+  if not (String.starts_with ~prefix:"ready" line
+          || String.starts_with ~prefix:"\"ready" line)
+  then raise (Solver_failure (name ^ " answered " ^ line));
+  s
+  with exn ->
+    (* Do not leave a solver that failed its handshake waiting on input. *)
+    (try close_out_noerr oc; ignore (Unix.close_process (ic, oc))
+     with Unix.Unix_error _ | Sys_error _ -> ());
+    raise exn
+
+let declare s decl = send s decl
+let push s = send s "(push 1)"
+let pop s = send s "(pop 1)"
+let assert_ s term = send s ("(assert " ^ term ^ ")")
+let declare_const s v =
+  send s ("(declare-const " ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")");
+  match valid_var v with Some g -> assert_ s g | None -> ()
+
+let is_z3 s = s.name = "z3"
+
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
+  at 0
+
+(** The solver ran out of its resource or time limit. *)
+let exhausted reason =
+  List.exists (contains reason) ["resource"; "canceled"; "timeout"; "resourceout"]
+
+let reason_unknown s =
+  send s "(get-info :reason-unknown)";
+  flush s.oc;
+  read_line s
+
+let check ?(quantified=false) s =
+  let answer ?(scale=1) cmd =
+    if is_z3 s then
+      send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")");
+    send s cmd;
+    flush s.oc;
+    match read_line s with
+    | "sat" -> Sat
+    | "unsat" -> Unsat
+    | "timeout" -> Unknown "timeout"
+    | "unknown" -> Unknown (reason_unknown s)
+    | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
+  let tactic t = "(check-sat-using (try-for (then " ^ t ^ " smt) "
+                 ^ string_of_int s.timeout_ms ^ "))" in
+  (* For quantified goals z3's default strategy often gives up, while its
+     quantifier elimination decides linear arithmetic over datatypes. Of
+     its two tactics, [qe] decides more of the fixture obligations within
+     the limits and counts resources more faithfully than [qe_rec]. Its
+     resource units are smaller than the default strategy's, hence the
+     scale. *)
+  let rec portfolio = function
+    | [] -> assert false
+    | [scale, cmd] -> answer ~scale cmd
+    | (scale, cmd) :: rest ->
+      match answer ~scale cmd with
+      | Unknown _ -> portfolio rest
+      | result -> result in
+  if quantified && is_z3 s then
+    portfolio [100, tactic "qe"]
+  else answer ~scale:10 "(check-sat)"
+
+let close s =
+  if not s.closed then (
+    s.closed <- true;
+    (try send s "(exit)"; flush s.oc with Sys_error _ -> ());
+    ignore (try Unix.close_process (s.ic, s.oc)
+            with Unix.Unix_error _ | Sys_error _ -> Unix.WEXITED 0))
