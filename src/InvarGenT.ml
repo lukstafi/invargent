@@ -250,8 +250,8 @@ let main () =
     "The SMT solver's resource limit for one checker obligation, which gives \
      the same verdict on every machine (default 1000000)";
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
-    "Time limit for one solver attempt at a checker obligation, in \
-     milliseconds (default 10000)";
+    "Time limit for one checker obligation, in milliseconds \
+     (default 10000)";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in

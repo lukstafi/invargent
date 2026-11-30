@@ -30,15 +30,16 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
           (Infer.normalize_program program) in
       (* The command line's entry point: it sets the integer target. *)
       try InvarGenT.check_annotated annot; None
-      with Checker.Rejected {msg; loc; _} ->
-        Some (Format.asprintf "%a: %s" Checker.pr_place loc msg))
+      with Checker.Rejected {msg; loc; refuted} ->
+        Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
-(* Inference accepts [source]; the checker rejects it, and its message
+(* Inference accepts [source]; the checker refutes it, and its message
    names each of [branches]. *)
 let rejects ?iterations source branches () =
   match verdict ?iterations source with
   | None -> assert_failure "the checker accepted the program"
-  | Some msg ->
+  | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
+  | Some (true, msg) ->
     List.iter (fun branch ->
         assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
           (contains msg branch))

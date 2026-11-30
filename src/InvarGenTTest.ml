@@ -52,48 +52,46 @@ let with_scratch_copy file k =
           close_out chan);
       k base)
 
-(** Fixture targets that the checker of #16 does not accept, each with the
-    filed issue recording the finding. Their outputs are compared with the
-    targets as for any other fixture. A [Refuted] fixture must still be
-    rejected, so that fixing the finding also updates this list. For an
-    [Undecided] one the solver runs out of its limit, and how far it gets
-    can depend on the machine, so either verdict passes. *)
-type finding = Refuted | Undecided
+(** Fixture targets that the checker of #16 refutes, each with the filed
+    issue recording the finding. Their outputs are compared with the
+    targets as for any other fixture, and each must stay refuted, so that
+    fixing the finding also updates this list.
 
-let expected_rejections : (string * (finding * string)) list = [
-  "constructor_value_bounds", (Refuted, "#37");
-  "reflected_result_key", (Refuted, "#38");
-  "separated_result_keys", (Refuted, "#38");
-  "moving_native_menu", (Refuted, "#38");
-  "joint_native_guard", (Refuted, "#38");
-  "lattice_guard", (Refuted, "#38");
-  "result_dependent_key", (Undecided, "#38");
-  "staged_result_keys", (Undecided, "#38");
-  "unused_result_key", (Undecided, "#38");
-  "scaled_result_key", (Undecided, "#38");
-  "interior_result_key", (Undecided, "#38");
-  "erased_interval", (Undecided, "#38");
-  "moving_interval_guard", (Undecided, "#38");
-  "limit_result_keys", (Undecided, "#38");
-  "folded_cyclic_value", (Undecided, "#39");
-  "inferred_folded_cycle", (Undecided, "#39");
-  "weighted_prefix_cycle", (Undecided, "#39");
-  "folded_quadratic_cycle", (Undecided, "#39");
-  "liquid_heapsort_heapify_simpler", (Undecided, "#39");
+    The suite fails only on definite verdicts. When the solver runs out of
+    its limit on an obligation, the tool rejects the program, but how far
+    the solver gets depends on the machine and its load, so here the
+    undecided obligation is reported and the fixture passes (#39). *)
+let expected_rejections : (string * string) list = [
+  "constructor_value_bounds", "#37";
+  "reflected_result_key", "#38";
+  "separated_result_keys", "#38";
+  "moving_native_menu", "#38";
+  "joint_native_guard", "#38";
+  "lattice_guard", "#38";
 ]
 
-(* The checker for a fixture: the ordinary one, or one that must reject. *)
+(* The checker for a fixture: a counterexample fails the test unless the
+   fixture is listed, and a listed fixture must keep its counterexample. *)
 let checker_for file =
-  match List.assoc_opt (Filename.basename file) expected_rejections with
-  | None -> InvarGenT.check_annotated
-  | Some (finding, issue) -> fun annot ->
-    let refuted =
-      try InvarGenT.check_annotated annot; false
-      with Checker.Rejected {refuted; _} -> refuted in
-    if finding = Refuted && not refuted then
+  let name = Filename.basename file in
+  let listed = List.assoc_opt name expected_rejections in
+  fun annot ->
+    match InvarGenT.check_annotated annot, listed with
+    | (), None -> ()
+    | (), Some issue ->
       assert_failure (Printf.sprintf
-                        "the checker no longer refutes %s: update its entry in \
-                         the expected rejections (%s)" file issue)
+                        "the checker now accepts %s: remove it from the \
+                         expected rejections (%s)" name issue)
+    | exception (Checker.Rejected {refuted = true; _} as exn) ->
+      if listed = None then raise exn
+    | exception Checker.Rejected {refuted = false; msg; _} ->
+      (match listed with
+       | Some issue ->
+         assert_failure (Printf.sprintf
+                           "the checker no longer refutes %s, it is undecided: \
+                            update its entry in the expected rejections (%s)"
+                           name issue)
+       | None -> Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg)
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false

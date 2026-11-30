@@ -27,6 +27,8 @@ open Terms
 
 let enabled = ref true
 let solver_command = ref "z3 -in"
+(* The [qe] tactic does not count resources at the same pace in every
+   phase, so a time limit bounds it as well. *)
 let timeout_ms = ref 10000
 (* The base of the solver's resource limits per obligation. The limits give
    the same verdict on every machine; for z3 one million units is a few

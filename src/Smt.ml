@@ -289,11 +289,12 @@ let check ?(quantified=false) s =
     | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
   let tactic t = "(check-sat-using (try-for (then " ^ t ^ " smt) "
                  ^ string_of_int s.timeout_ms ^ "))" in
-  (* For quantified goals z3's default strategy often gives up. Quantifier
-     elimination decides linear arithmetic over datatypes, and of its two
-     tactics each solves goals the other does not. Resource units differ
-     between tactics, hence the scales; [qe_rec] does not always count
-     them, hence the time limit as well. *)
+  (* For quantified goals z3's default strategy often gives up, while its
+     quantifier elimination decides linear arithmetic over datatypes. Of
+     its two tactics, [qe] decides more of the fixture obligations within
+     the limits and counts resources more faithfully than [qe_rec]. Its
+     resource units are smaller than the default strategy's, hence the
+     scale. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd
@@ -302,7 +303,7 @@ let check ?(quantified=false) s =
       | Unknown _ -> portfolio rest
       | result -> result in
   if quantified && is_z3 s then
-    portfolio [1, tactic "qe_rec"; 100, tactic "qe"]
+    portfolio [100, tactic "qe"]
   else answer ~scale:10 "(check-sat)"
 
 let close s =

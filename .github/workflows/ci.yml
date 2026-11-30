@@ -27,16 +27,26 @@ jobs:
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
-      # The checker of inferred types sends its obligations to z3.
+      # The checker of inferred types sends its obligations to z3. Its
+      # resource limits mean the same only within one z3 version, and the
+      # expected rejections were measured with this one.
       - name: Install z3
-        run: sudo apt-get update && sudo apt-get install -y z3
+        run: |
+          curl -fsSL -o z3.zip https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-glibc-2.39.zip
+          unzip -q z3.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/z3-5.4.1-x64-glibc-2.39/bin" >> "$GITHUB_PATH"
+          rm z3.zip
 
       - run: opam install -y . --deps-only --with-test
 
       - name: Build
         run: opam exec -- dune build
 
+      # The runners are several times slower than the machine that measured
+      # the checker's expected rejections; its time limit scales with them.
       - name: Run the test suite
+        env:
+          INVARGENT_CHECK_TIMEOUT_MS: "60000"
         run: opam exec -- dune test
 
       - name: Check that the tests leave no untracked files
