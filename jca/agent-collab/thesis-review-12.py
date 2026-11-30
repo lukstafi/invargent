@@ -1,6 +1,6 @@
 """Exercise existential result alignment and the two-component caller with InvarGenT."""
 import replay_support
-replay_support.guard(__name__, __file__, revision="8c9d34f", compiler="positional")
+replay_support.guard(__name__, __file__, revision="34dedaa", compiler="positional")
 import argparse
 from pathlib import Path
 import subprocess
