@@ -14,7 +14,7 @@ The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/buil
 
 Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
 
-Building needs OCaml 5.0 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.
+Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.
 
 ```
 dune build              # build the executable, _build/install/default/bin/invargent
