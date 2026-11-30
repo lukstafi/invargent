@@ -41,6 +41,13 @@ let entry = ref Entry_inferred
 let output_file = ref ""
 let model_file = ref ""
 let answer_check = ref false
+(* The integer reading of the clauses: see [Smt.int_mode]. *)
+let int_sort = ref false
+
+let with_mode k =
+  let saved = !Smt.int_mode in
+  Smt.int_mode := !int_sort;
+  Fun.protect ~finally:(fun () -> Smt.int_mode := saved) k
 
 let set_entry = function
   | "inferred" -> entry := Entry_inferred
@@ -611,6 +618,20 @@ let rec decompose atom =
        | _ -> [atom])
   | _ -> [atom]
 
+(* A predicate application in a premise also takes distinct variables. In
+   integer mode, an integrality premise becomes an equation with a fresh
+   integer, or nothing when its term has integer coefficients. *)
+let normalize_body prems =
+  List.concat_map (fun a ->
+      if Smt.is_pred_atom a then
+        let a, eqs = normalize_head a in a :: eqs
+      else match a with
+        | PredVarU (id, Alien (Num_term t), loc)
+          when id = Smt.integer_pred && !Smt.int_mode ->
+          if Smt.multiplier [t] = 1 then [] else
+            [Eqty (TVar (Checker.fresh Num_sort), Alien (Num_term t), loc)]
+        | a -> [a]) prems
+
 let rec clauses_of_obligation (ob : Checker.obligation) =
   let all = VarSet.union (vars_of_list ob.univ)
       (VarSet.union (fvs_formula ob.prems) (Checker.fvs_f ob.goal)) in
@@ -634,6 +655,7 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
   (* A head that is among the premises holds: a non-recursive definition
      publishes the scheme it was checked with. *)
   let pred_ls = List.filter (fun l -> not (List.mem l.Checker.atom prems)) pred_ls in
+  let prems = normalize_body prems in
   let rules = List.map (fun l ->
       let head, eqs = normalize_head l.Checker.atom in
       let prems = prems @ eqs in
@@ -688,7 +710,12 @@ let pr_header ppf ~source ~roots cls =
      | _ -> String.concat ", " (List.map (fun r -> r.root) roots));
   p "; Clauses: %d rules, %d queries.@\n" (count Rule cls) (count Query cls);
   p "; Existential heads: %d.@\n" (count Existential cls);
-  p "; Quantified bodies: %d.@\n" (count Quantified_query cls)
+  p "; Quantified bodies: %d.@\n" (count Quantified_query cls);
+  if !Smt.int_mode then
+    p "; Numbers: Int (-horn_int). Coefficients are scaled to integers. Where@\n\
+       ; the export solved an equation such as 2 n = k for n, these clauses do@\n\
+       ; not require the solution to be an integer.@\n"
+  else p "; Numbers: Real.@\n"
 
 (** The clauses of a program, and its roots. *)
 let clauses ?annotated annot =
@@ -697,6 +724,7 @@ let clauses ?annotated annot =
   List.concat_map clauses_of_obligation obligations, roots
 
 let export ?annotated ~source annot =
+  with_mode @@ fun () ->
   let cls, roots = clauses ?annotated annot in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
@@ -708,7 +736,7 @@ let export ?annotated ~source annot =
           (Smt.declare_types (Checker.collect_constructors (List.map (fun c -> c.ob) cls)));
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
-            (String.concat " " (List.init pr.arity (fun _ -> "Real")))) !preds;
+            (String.concat " " (List.init pr.arity (fun _ -> Smt.smt_sort Num_sort)))) !preds;
       List.iter (fun c -> Format.fprintf ppf "(assert %s)@\n" c.text) cls;
       Format.fprintf ppf "(check-sat)@\n%!");
   Format.printf "InvarGenT: Generated file %s (%d rules, %d queries, \
@@ -751,6 +779,7 @@ let read_file fname =
     before the export's eliminations, which the solver decides only for
     small programs. Raises [Checker.Rejected] when an obligation fails. *)
 let check_model ?(full=false) ?annotated annot =
+  with_mode @@ fun () ->
   let defs = definitions (read_file !model_file) in
   let items =
     if full then fst (generate ?annotated annot) else
@@ -783,6 +812,7 @@ let check_model ?(full=false) ?annotated annot =
     export asks no more than the problem InvarGenT solved. Raises
     [Checker.Rejected] when a clause fails. *)
 let check_answer ?annotated annot =
+  with_mode @@ fun () ->
   let cls, _ = clauses ?annotated annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "

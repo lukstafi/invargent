@@ -6,7 +6,7 @@ This directory holds the evaluation of #17: InvarGenT's results on its examples,
 python3 bench/evaluate.py
 ```
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. Eldarica 2.3 has a native build for Apple Silicon, `eldarica-arm64-osx.gz` on its [release page](https://github.com/uuverifiers/eldarica/releases/tag/v2.3), which needs no Java: unpack it as `eld` somewhere on `PATH`. Golem's column is wired but has not been run. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
 ## The benchmark set
 
@@ -28,6 +28,7 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 - **The package of a local `let … in`** has an existential type that no scheme mentions. Its parameters are the indices of the enclosing definitions and of the packages opened before it. The plain typing rules let them be chosen where the package is made; InvarGenT builds them from those indices by name, and the export does the same. When a parameter names no variable in scope, it stays a choice, and the clause has an existential head (the `liquid_fft_full` family).
 - **A type scheme the source gives** stays as written.
 - **The numeric sort is `Real`.** InvarGenT reasons over the rationals. Over the integers, `div2 : Num (2 n) → Num n` would make every odd argument an error. Under the default integer target, the operands of a guard are integers (`is_int`), as in the checker.
+- **The integer reading** (`-horn_int`) is for solvers whose rational arithmetic fails. Eldarica 2.3 cannot convert `(/ 1.0 2.0)` or `is_int`, then runs past its own time limit, and prints its rational models with `Int` arguments and ill-sorted atoms. In this reading every index is an `Int`, each linear atom is multiplied up to integer coefficients, and an integrality premise becomes an equation with a fresh integer. It is a relaxation in one place: where the export solved an equation such as `2 n = k` for `n`, the integer clauses keep `2 n = k` as a premise, and so do not require `k` to be even. The table checks InvarGenT's answer against both readings. Spacer runs on both, which separates the solver from the encoding.
 - **Where the search starts.** A CHC solver finds some solution, not the weakest one, and a predicate that occurs only in premises can be false. So each definition that no later definition uses starts from the precondition InvarGenT inferred for it (`-horn_entry inferred`). The solver has to find the other predicates, so that these definitions are safe on all of that domain. `-horn_entry any` asks for safety on every input instead, and `-horn_entry none` leaves only the tests.
 
 The export reuses the checker's generator for the plain typing rules and its one-point elimination. It then substitutes the equations of a premise at every level, and chooses a type witness when only one is possible. Both steps preserve equivalence. An obligation still left with an existential around a predicate is an **existential head**. Ordinary CHC solvers do not accept one, so these programs get "not CHC" in the solver columns. CoAR's PCSat reads the same SMT-LIB with `exists` in a head. It is not run here yet, and it prints no model to check.
@@ -43,7 +44,8 @@ Two checks guard the export:
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `predicates`, `existential heads`: from the header of the exported file.
-- `answer solves clauses`: the result of `-horn_check_answer`.
+- `answer solves clauses`: the result of `-horn_check_answer`, on the Real clauses (and in the CSV, `answer_solves_int`, on the integer reading).
+- `spacer`, `spacer_int`, `eldarica`: Spacer on the Real clauses, Spacer and Eldarica on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
 ## Limits

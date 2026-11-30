@@ -20,20 +20,22 @@ let infer source =
       (Infer.normalize_program program) in
   Horn.annotated_names program, annot
 
-let with_settings ?(entry = Horn.Entry_inferred) ?(output = "") ?(model = "") k =
-  let saved = !Horn.entry, !Horn.output_file, !Horn.model_file in
+let with_settings ?(entry = Horn.Entry_inferred) ?(int = false) ?(output = "")
+    ?(model = "") k =
+  let saved = !Horn.entry, !Horn.int_sort, !Horn.output_file, !Horn.model_file in
   Horn.entry := entry;
+  Horn.int_sort := int;
   Horn.output_file := output;
   Horn.model_file := model;
   Fun.protect k ~finally:(fun () ->
-      let e, o, m = saved in
-      Horn.entry := e; Horn.output_file := o; Horn.model_file := m)
+      let e, i, o, m = saved in
+      Horn.entry := e; Horn.int_sort := i; Horn.output_file := o; Horn.model_file := m)
 
 (* The exported file for [source], and what is needed to check a model. *)
-let export ?entry source =
+let export ?entry ?int source =
   let annotated, annot = infer source in
   let file = Filename.temp_file "invargent" ".smt2" in
-  with_settings ?entry ~output:file (fun () ->
+  with_settings ?entry ?int ~output:file (fun () ->
       Horn.export ~annotated ~source:"test" annot);
   annotated, annot, file, InvarGenTTest.input_file file
 
@@ -46,10 +48,11 @@ let spacer file =
   let text = InvarGenTTest.input_file model in
   String.trim (List.hd (String.split_on_char '\n' text)), model
 
-let check_model ?full ?entry (annotated, annot) model =
-  with_settings ?entry ~model (fun () -> Horn.check_model ?full ~annotated annot)
+let check_model ?full ?entry ?int (annotated, annot) model =
+  with_settings ?entry ?int ~model (fun () -> Horn.check_model ?full ~annotated annot)
 
-let check_answer (annotated, annot) = Horn.check_answer ~annotated annot
+let check_answer ?int (annotated, annot) =
+  with_settings ?int (fun () -> Horn.check_answer ~annotated annot)
 
 let assert_header text line =
   assert_bool (Printf.sprintf "the header has %S:\n%s" line text) (contains text line)
@@ -76,6 +79,19 @@ let tests = "Horn" >::: [
         check_model (annotated, annot) model;
         (* Before the export's own eliminations as well. *)
         check_model ~full:true (annotated, annot) model);
+
+    "the integer reading: integer coefficients, solved and checked" >:: (fun () ->
+        (* div2 (hi + lo) gives the index (n + k)/2; scaled, 2 m = n + k. *)
+        let annotated, annot, file, text = export ~int:true (bsearch ()) in
+        assert_header text "; Numbers: Int (-horn_int).";
+        assert_header text "(declare-fun |pre_look| (Int Int Int) Bool)";
+        assert_bool "no division" (not (contains text "(/ "));
+        assert_bool "no is_int" (not (contains text "is_int"));
+        assert_header text "(= (* 2 |n_";
+        check_answer ~int:true (annotated, annot);
+        let answer, model = spacer file in
+        assert_equal ~printer:Fun.id "sat" answer;
+        check_model ~int:true (annotated, annot) model);
 
     "a wrong solution is refuted" >:: (fun () ->
         let annotated, annot = infer (bsearch ()) in

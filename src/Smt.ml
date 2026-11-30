@@ -29,9 +29,15 @@ let var_sym = function
   | VNam (s, n) -> "|" ^ sort_tag s ^ "_" ^ escape n ^ "|"
   | VId (s, i) -> "|" ^ sort_tag s ^ "#" ^ string_of_int i ^ "|"
 
+(** Integer mode: the numeric sort is [Int]. Every linear atom is scaled to
+    integer coefficients, and [is_int] of a term with integer coefficients
+    holds. The Horn export uses it for solvers whose rational arithmetic is
+    missing or unreliable; the checker never sets it. *)
+let int_mode = ref false
+
 let smt_sort = function
   | Type_sort -> "Ty"
-  | Num_sort -> "Real"
+  | Num_sort -> if !int_mode then "Int" else "Real"
   | Order_sort -> "Ord"
 
 let cns_sym name arity =
@@ -47,15 +53,16 @@ let rat j k =
     let s = string_of_int n in
     if n < 0 then String.sub s 1 (String.length s - 1) else s in
   let negative = (j < 0) <> (k < 0) && j <> 0 in
-  let num = digits j ^ ".0" and den = digits k ^ ".0" in
-  let mag = if den = "1.0" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
+  let point = if !int_mode then "" else ".0" in
+  let num = digits j ^ point and den = digits k ^ point in
+  let mag = if digits k = "1" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
   if negative then "(- " ^ mag ^ ")" else mag
 
 let rec num_term = function
   | NumDefs.Cst (j, k) -> rat j k
   | NumDefs.Lin (j, k, v) ->
     if j = k then var_sym v else "(* " ^ rat j k ^ " " ^ var_sym v ^ ")"
-  | NumDefs.Add [] -> "0.0"
+  | NumDefs.Add [] -> rat 0 1
   | NumDefs.Add [t] -> num_term t
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
 
@@ -77,17 +84,50 @@ let rec typ = function
 
 exception Unprintable of atom
 
+(* In integer mode, terms that are compared get integer coefficients: all
+   are multiplied by the least common multiple of their denominators. *)
+let rec denominators = function
+  | NumDefs.Cst (_, k) | NumDefs.Lin (_, k, _) -> [abs k]
+  | NumDefs.Add ts -> List.concat_map denominators ts
+
+let rec gcd a b = if b = 0 then a else gcd b (a mod b)
+
+let multiplier ts =
+  List.fold_left (fun m k -> if k = 0 then m else m / gcd m k * k) 1
+    (List.concat_map denominators ts)
+
+let rec times m = function
+  | NumDefs.Cst (j, k) -> NumDefs.Cst (j * (m / k), 1)
+  | NumDefs.Lin (j, k, v) -> NumDefs.Lin (j * (m / k), 1, v)
+  | NumDefs.Add ts -> NumDefs.Add (List.map (times m) ts)
+
+let scaled ts =
+  if not !int_mode then ts else
+    let m = multiplier ts in
+    if m = 1 then ts else List.map (times m) ts
+
+let scaled1 t = List.hd (scaled [t])
+
 let num_atom = function
-  | NumDefs.Eq (a, b, _) -> "(= " ^ num_term a ^ " " ^ num_term b ^ ")"
-  | NumDefs.Leq (a, b, _) -> "(<= " ^ num_term a ^ " " ^ num_term b ^ ")"
-  (* [Opti (a, b)] states max (a, b) = 0. *)
+  | NumDefs.Eq (a, b, _) ->
+    (match scaled [a; b] with
+     | [a; b] -> "(= " ^ num_term a ^ " " ^ num_term b ^ ")"
+     | _ -> assert false)
+  | NumDefs.Leq (a, b, _) ->
+    (match scaled [a; b] with
+     | [a; b] -> "(<= " ^ num_term a ^ " " ^ num_term b ^ ")"
+     | _ -> assert false)
+  (* [Opti (a, b)] states max (a, b) = 0. Scaling each side by a positive
+     factor keeps the sign. *)
   | NumDefs.Opti (a, b, _) ->
-    let a = num_term a and b = num_term b in
-    "(and (<= " ^ a ^ " 0.0) (<= " ^ b ^ " 0.0) (or (= " ^ a
-    ^ " 0.0) (= " ^ b ^ " 0.0)))"
+    let a = num_term (scaled1 a) and b = num_term (scaled1 b) and z = rat 0 1 in
+    "(and (<= " ^ a ^ " " ^ z ^ ") (<= " ^ b ^ " " ^ z ^ ") (or (= " ^ a
+    ^ " " ^ z ^ ") (= " ^ b ^ " " ^ z ^ ")))"
   (* [Subopti (a, b)] states min (a, b) <= 0. *)
   | NumDefs.Subopti (a, b, _) ->
-    "(or (<= " ^ num_term a ^ " 0.0) (<= " ^ num_term b ^ " 0.0))"
+    let z = rat 0 1 in
+    "(or (<= " ^ num_term (scaled1 a) ^ " " ^ z ^ ") (<= "
+    ^ num_term (scaled1 b) ^ " " ^ z ^ "))"
 
 let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
@@ -127,9 +167,24 @@ let is_pred_atom = function
 (** Second-order atoms other than predicate applications ([PredVarB],
     [NotEx], [RetType]) have no first-order reading and raise
     [Unprintable]. *)
+let num_of_typ = function
+  | TVar v when var_sort v = Num_sort -> Some (NumDefs.Lin (1, 1, v))
+  | Alien (Num_term t) -> Some t
+  | _ -> None
+
 let atom = function
+  | PredVarU (id, Alien (Num_term t), _) when id = integer_pred && !int_mode ->
+    (* [t] is an integer when [m t = m z] for an integer [z]. *)
+    let m = multiplier [t] in
+    if m = 1 then "true" else
+      "(exists ((|z~int| Int)) (= (* " ^ string_of_int m ^ " |z~int|) "
+      ^ num_term (times m t) ^ "))"
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
     "(is_int " ^ num_term t ^ ")"
+  | Eqty (a, b, loc) when !int_mode && num_of_typ a <> None && num_of_typ b <> None ->
+    (match num_of_typ a, num_of_typ b with
+     | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
+     | _ -> assert false)
   | PredVarU (id, TCons (c, []), _) when id >= 0 && c = tuple -> pred_sym id
   | PredVarU (id, TCons (c, args), _) when id >= 0 && c = tuple ->
     "(" ^ pred_sym id ^ " " ^ String.concat " " (List.map typ args) ^ ")"

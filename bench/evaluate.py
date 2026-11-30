@@ -60,25 +60,39 @@ def first_line(cmd):
 
 
 # CHC solvers: how to run one on a file with a time limit. Each prints
-# its verdict, and after "sat" its model as SMT-LIB define-funs.
+# its verdict, and after "sat" its model as SMT-LIB define-funs. A solver
+# with "int" gets the integer reading of the clauses (-horn_int): Eldarica
+# 2.3 mis-converts rational terms and prints ill-sorted models for them.
 SOLVERS = {
     "spacer": {
+        "int": False,
         "exe": "z3",
         "version": ["z3", "--version"],
         # z3 prints the model only on request.
         "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
         "stdin": lambda path: open(path).read() + "\n(get-model)\n",
     },
+    # The same solver on the integer reading separates the solver from the
+    # encoding.
+    "spacer_int": {
+        "int": True,
+        "exe": "z3",
+        "version": ["z3", "--version"],
+        "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
+        "stdin": lambda path: open(path).read() + "\n(get-model)\n",
+    },
     "eldarica": {
+        "int": True,
         "exe": "eld",
         "version": ["eld", "-h"],
         "cmd": lambda path, limit: ["eld", "-ssol", "-t:%d" % limit, path],
         "stdin": lambda path: None,
     },
     "golem": {
+        "int": True,
         "exe": "golem",
         "version": ["golem", "--version"],
-        "cmd": lambda path, limit: ["golem", "--print-witness", path],
+        "cmd": lambda path, limit: ["golem", "-l", "QF_LIA", "--print-witness", path],
         "stdin": lambda path: None,
     },
 }
@@ -171,6 +185,14 @@ def evaluate(row, args, solvers):
             return res
         st = horn_stats(horn)
         res.update({k: st[k] for k in st})
+        horn_int = os.path.join(work, name + ".int.smt2")
+        if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
+            # The integer reading, and InvarGenT's answer checked against it.
+            status, out, _ = run(
+                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_int", "-horn",
+                 name + ".int.smt2", "-horn_check_answer"] + flags + [gadt],
+                args.infer_timeout, cwd=work)
+            res["answer_solves_int"] = undecided_or(status, out)
         if st["predicates"]:
             # InvarGenT's own answer must solve the clauses: the export asks
             # no more than the problem InvarGenT solved.
@@ -189,9 +211,13 @@ def evaluate(row, args, solvers):
                 res[col] = "not CHC"
                 continue
             spec = SOLVERS[solver]
-            status, out, secs = run(spec["cmd"](horn, args.chc_timeout),
+            path = horn_int if spec["int"] else horn
+            if not os.path.exists(path):
+                res[col] = "error"
+                continue
+            status, out, secs = run(spec["cmd"](path, args.chc_timeout),
                                     args.chc_timeout + 10, cwd=work,
-                                    stdin=spec["stdin"](horn))
+                                    stdin=spec["stdin"](path))
             v = verdict(out, status)
             res[col] = v
             res[col + "_time"] = "%.2f" % secs
@@ -201,7 +227,8 @@ def evaluate(row, args, solvers):
                     f.write(out)
                 status, out, _ = run(
                     [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
-                     solver + ".model"] + flags + [gadt],
+                     solver + ".model"] + (["-horn_int"] if spec["int"] else [])
+                    + flags + [gadt],
                     args.infer_timeout, cwd=work)
                 res[col + "_model"] = undecided_or(status, out)
         return res
@@ -236,7 +263,8 @@ def toolchain(solvers):
 
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "annotations", "predicates", "rules", "queries", "existential",
-           "quantified", "answer_solves", "dsolve_annotation_lines"]
+           "quantified", "answer_solves", "answer_solves_int",
+           "dsolve_annotation_lines"]
 
 
 def dsolve_table():
@@ -262,7 +290,12 @@ def markdown(results, solvers, tc, args):
             "its numeric constraints. Each definition that no later definition uses "
             "starts from the precondition InvarGenT inferred for it (`-horn_entry "
             "inferred`). A solver's solution is checked by InvarGenT with a separate "
-            "solver process.", ""]
+            "solver process. Spacer gets the clauses over Real. "
+            + ("%s get%s the integer reading (`-horn_int`), which does not require "
+               "the solution of an eliminated equation such as `2 n = k` to be an "
+               "integer. " % (" and ".join(s for s in solvers if SOLVERS[s]["int"]),
+                              "" if sum(SOLVERS[s]["int"] for s in solvers) > 1 else "s")
+               if any(SOLVERS[s]["int"] for s in solvers) else ""), ""]
     # Summary per tier.
     out += ["## Summary", ""]
     head = ["tier", "programs", "accepted", "expected type", "no annotations",

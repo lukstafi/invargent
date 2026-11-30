@@ -265,6 +265,10 @@ let main () =
     "What the predicate of a definition no later definition uses starts \
      from: `inferred` (its inferred precondition, the default), `any` (every \
      input) or `none` (only its tests)";
+    "-horn_int", Arg.Set Horn.int_sort,
+    "Export, and check solutions of, the integer reading of the Horn \
+     clauses: Int indices, integer coefficients (for solvers without \
+     reliable rational arithmetic, such as Eldarica)";
     "-horn_check_answer", Arg.Set Horn.answer_check,
     "Check that the inferred answer solves the exported Horn clauses";
     "-horn_model", Arg.Set_string Horn.model_file,
