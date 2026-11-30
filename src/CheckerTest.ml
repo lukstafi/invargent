@@ -220,6 +220,20 @@ let tests = "Checker" >::: [
         match check_annotated quantifier_order_ok with
         | None -> ()
         | Some msg -> assert_failure msg);
+    "a variable binding cannot publish a scheme its definition lacks" >:: (fun () ->
+        (* The right-hand side is checked as String; the published scheme
+           of the bound variable must follow from it. *)
+        let a = VNam (Type_sort, "a") in
+        let binding published =
+          ILetVal (None, PVar ("s", dummy_loc), String ("ok", dummy_loc),
+                   ([], [], ty_string), ["s", published], [], dummy_loc) in
+        let verdict published =
+          try Checker.check_program [binding published]; None
+          with Checker.Rejected {msg; _} -> Some msg in
+        assert_equal None (verdict ([], [], ty_string));
+        match verdict ([a], [], TVar a) with
+        | None -> assert_failure "the checker accepted String as ∀a. a"
+        | Some msg -> assert_bool msg (contains msg "the type of s"));
     "a missing solver is an error naming -no_check" >:: (fun () ->
         let old = !Checker.solver_command in
         Checker.solver_command := "invargent-no-such-solver -in";

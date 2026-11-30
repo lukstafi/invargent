@@ -316,6 +316,25 @@ let definition st env x ((vs, phi, ty) as sch) e tests loc =
       tests in
   Conj (body :: inhabited :: tests)
 
+(* The schemes a toplevel pattern publishes for its variables: each must be
+   an instance of the definition's scheme [sch] through the pattern. *)
+let bound_schemes st p sch schs loc =
+  List.map (fun (x, (xvs, xphi, xty)) ->
+      let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
+      let us, uphi, uty = instantiate sch in
+      let bs, prem, penv = pat_binds st p uty in
+      let xty' = hvsubst_typ xsb xty in
+      let xt = try List.assoc x penv with Not_found ->
+        reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
+      (* Whatever the pattern binds is the value's to choose, so it is
+         universal: a hidden type cannot become the scheme's. *)
+      let ctx = {st.ctx with item = "the type of " ^ x} in
+      all xws (imp (hvsubst_formula xsb xphi)
+                 (ex us (Conj [leaves ctx "requirement" uphi;
+                               all bs (imp prem
+                                         (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
+    schs
+
 let gen_item constructors env item =
   let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx} in
   match item with
@@ -341,11 +360,11 @@ let gen_item constructors env item =
     let env = (x, sch) :: env in
     let st = st {item = "the definition of " ^ x; arm = None} elim in
     env, [x, definition st env x sch e tests loc]
-  | ILetVal (_, PVar (x, _), e, sch, schs, elim, loc) ->
+  | ILetVal (_, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} elim in
     let f = definition st env x sch e [] loc in
-    schs @ env, [x, f]
+    schs @ env, [x, Conj (f :: bound_schemes st p sch schs loc)]
   | ILetVal (_, p, e, sch, schs, elim, loc) ->
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
@@ -355,23 +374,7 @@ let gen_item constructors env item =
     let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
                                        gen {st with ren = own} env e ty'])) in
-    (* Each bound variable's scheme is an instance of the definition's. *)
-    let bound = List.map (fun (x, (xvs, xphi, xty)) ->
-        let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
-        let us, uphi, uty = instantiate sch in
-        let bs, prem, penv = pat_binds st p uty in
-        let xty' = hvsubst_typ xsb xty in
-        let xt = try List.assoc x penv with Not_found ->
-          reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
-        (* Whatever the pattern binds is the value's to choose, so it is
-           universal: a hidden type cannot become the scheme's. *)
-        let ctx = {st.ctx with item = "the type of " ^ x} in
-        all xws (imp (hvsubst_formula xsb xphi)
-                   (ex us (Conj [leaves ctx "requirement" uphi;
-                                 all bs (imp prem
-                                           (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
-        schs in
-    schs @ env, [name, Conj (body :: bound)]
+    schs @ env, [name, Conj (body :: bound_schemes st p sch schs loc)]
 
 (** {2 One-point elimination} *)
 
