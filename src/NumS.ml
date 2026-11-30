@@ -1560,6 +1560,19 @@ exception Omit_trans
    bounded by a constant. [d_ineqn] and [d_ineqs] represent the same
    inequalities, but [d_ineqs] is normalized and completed
    wrt. transitivity. *)
+(* The candidates a retry of [abd] may still check, or [None] outside
+   a retry. Each premise equation multiplies the candidates by the number
+   of coefficients, so the constants a retry adds to a premise can make one
+   search try millions of them. *)
+let retry_fuel = ref None
+exception Retry_exhausted
+
+let spend_retry_fuel () =
+  match !retry_fuel with
+  | None -> ()
+  | Some fuel when fuel <= 0 -> raise Retry_exhausted
+  | Some fuel -> retry_fuel := Some (fuel - 1)
+
 let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     ~bvs ~nonparam_vars ~discard_ineqs
     ~eqs_acc0 ~ineqs_acc0 ~optis_acc ~suboptis_acc
@@ -1641,6 +1654,7 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     then
       let cands = List.map
           (fun (_, w as sw) ->
+             spend_retry_fuel ();
              let (_, ineqs, _, _), _, _, _, _ =
                solve_get_eqn ~use_quants:Ignore_viol
                  ~ineqs:b_ineqs ~ineqn:[w] ~cmp_v ~cmp_w uni_v in
@@ -2455,6 +2469,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
         loop validation eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
           c0eqn c0ineqn c0optis c0suboptis in
       let try_trans_a a' =
+        spend_retry_fuel ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -2492,6 +2507,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           *]*)
           () in
       let try_trans_ineq (acc', w') =
+        spend_retry_fuel ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -4667,26 +4683,42 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let run fixed_for = abd_branches fixed_for q ~bvs ~xbvs ?orig_ren ?b_of_v
       ~upward_of ~nonparam_vars ~discard ~iter_no ?caller_checks brs in
   try run (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
+    (* A retry may check as many candidates as one search may take steps.
+       The retries that succeed in the examples check under a hundred
+       candidates; the ones that fail could check a million. When the
+       budget runs out, the retry has failed and the original failure
+       stands, with the hint that a larger budget might help. *)
+    let retry fixed_for =
+      let outer = !retry_fuel in
+      if outer = None then
+        retry_fuel := Some !abd_timeout_count;
+      Fun.protect ~finally:(fun () -> retry_fuel := outer)
+        (fun () -> run fixed_for) in
+    let exhausted = ref false in
     let attempt f = try Some (f ()) with
       | Terms.Contradiction _ | Terms.Suspect _ -> None
+      | Retry_exhausted -> exhausted := true; None
       | Failure msg when msg = "int_of_big_int" -> None in
+    let give_up () =
+      if !exhausted then abd_timeout_flag := true;
+      raise first in
     let active = List.filter (fun (ordinary,_,_,_) ->
         ordinary || iter_no > 1 || !early_num_abduction) brs in
     let given = concat_map (function _,_,[],c -> c | _ -> []) active in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
-    if VarSet.is_empty used then raise first;
+    if VarSet.is_empty used then give_up ();
     let constants vars cnj =
       let eqs,_,_,_ = satisfiable_exn cnj in
       VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs in
     let global = match attempt (fun () -> constants used given) with
-      | None -> raise first | Some fixed -> fixed in
+      | None -> give_up () | Some fixed -> fixed in
     let result = if VarMap.is_empty global then None else
-        attempt (fun () -> run (fun _ -> global)) in
+        attempt (fun () -> retry (fun _ -> global)) in
     match result with Some answer -> answer | None ->
       let providers = map_some (function
           | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
           | _ -> None) active in
-      if providers=[] then raise first;
+      if providers=[] then give_up ();
       let guards = unique_sorted (List.map (fun (_,_,d,_) -> d) brs) in
       let local = map_some (fun d ->
           let size = List.length d in
@@ -4697,10 +4729,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
               Some (d,fixed)
             | _ -> None) guards in
-      if local=[] then raise first;
+      if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
-      match attempt (fun () -> run fixed_for) with
-      | Some answer -> answer | None -> raise first
+      match attempt (fun () -> retry fixed_for) with
+      | Some answer -> answer | None -> give_up ()
 
 
 let intersect_integer_bound (lo, hi) (b, d) =
@@ -6676,6 +6708,31 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
             refine n (unique_sorted ~cmp:compare_num (add 1 grid)) in
         refine 0 [!/0])
 
+(* The fuel of [separating_guard] bounds the number of satisfiability
+   checks, not the cost of one. Eliminating variables from the cones costs
+   more with each dimension of the coefficient space: with four guard
+   variables a single check can run for seconds. So over more variables,
+   search for a guard on at most three of them, fewest first, all sharing
+   the fuel. The guards found in the examples have two variables. *)
+let separating_guard_max_variables = 3
+
+let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  let search variables =
+    separating_guard ~variables ~live ~forbidden ~fuel ~accept loc in
+  if VarSet.cardinal variables <= separating_guard_max_variables
+  then search variables else
+    let rec subsets k = function
+      | _ when k = 0 -> [[]]
+      | [] -> []
+      | v::vs -> List.map (fun s -> v::s) (subsets (k-1) vs) @ subsets k vs in
+    let vs = VarSet.elements variables in
+    let rec of_size k =
+      if k > separating_guard_max_variables then None else
+        match find_map (fun s -> search (vars_of_list s)) (subsets k vs) with
+        | None -> of_size (k+1)
+        | guard -> guard in
+    of_size 1
+
 let negation_elim q ~bvs ~verif_cns neg_cns =
   (*[* Format.printf "NumS.negation_elim:@\nneg_cns=@ %a@\n%!"
     (pr_line_list "| " pr_formula) (List.map fst neg_cns); *]*)
@@ -6819,7 +6876,7 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
         let has_margin state = match satisfiable ~state chosen with
           | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
         if List.for_all has_margin verif_cns then specialize chosen 1 else None in
-      (match separating_guard ~variables ~live:verif_cns ~forbidden:neg_cns
+      (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden:neg_cns
                ~fuel:(ref !abd_timeout_count) ~accept loc with
        | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
