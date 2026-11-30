@@ -1,0 +1,12 @@
+cabal-version: 2.4
+name:          invargent-liquid-ports
+version:       0.1
+synopsis:      LiquidHaskell ports of the DSolve benchmarks, for #17
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  Dotprod
+  build-depends:    base, vector, liquidhaskell, liquid-prelude, liquid-vector
+  default-language: Haskell2010
+  -- DSolve and InvarGenT check safety, not termination.
+  ghc-options:      -fplugin=LiquidHaskell -fplugin-opt=LiquidHaskell:--no-termination
