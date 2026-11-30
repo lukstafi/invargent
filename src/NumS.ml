@@ -769,35 +769,54 @@ let pr_transitive_cl ~cmp_v ppf edges =
     edges [] in
   pr_ineqn ppf ineqn
 
-let check_one_redund ~cmp_v ineqn a =
+(* [b ≤ 0] implies [a ≤ 0] by itself exactly when [a - b] is a
+   nonpositive constant: the rows share their linear part and [a] has the
+   smaller constant. So the rows a set implies are found by looking up the
+   linear part in an index that keeps the largest constant of each, with
+   zero coefficients dropped from the key. *)
+let redund_key vars = List.filter (fun (_, k) -> k <>/ !/0) vars
+let redund_add (vars, cst, lc) index =
+  affine_add ~is_lhs:true (redund_key vars, cst, lc) index
+let redund_index ineqn = List.fold_right redund_add ineqn affine_empty
+
+let check_one_redund index (vars, cst, lc as a) =
   (* A result [0=0] may represent a violation of strict inequality. *)
   taut_strict_ineq a ||
-  List.exists (fun b -> taut_ineq (diff ~cmp_v a b)) ineqn
+  affine_mem ~is_lhs:true (redund_key vars, cst, lc) index
 
-(* Checks redundancy only with respect to a single other atom. *)
-let keep_one_nonredund ~cmp_v ~acc l =
-  let rec loop acc = function
+(* Checks redundancy only with respect to a single other atom. A later
+   row is dropped when an earlier kept row, or a row of [index], implies
+   it. *)
+let keep_one_nonredund ~index l =
+  let rec loop index acc = function
     | [] -> List.rev acc
     | a::l ->
-      if check_one_redund ~cmp_v acc a then loop acc l
-      else loop (a::acc) l in
-  loop acc l
+      if check_one_redund index a then loop index acc l
+      else loop (redund_add a index) (a::acc) l in
+  loop index [] l
 
-let merge_one_nonredund ~cmp_v ~cmp_w l1 l2 = (* merge cmp_w l1 l2 *)
-  let l2 = List.filter
-      (fun e -> not (check_one_redund ~cmp_v l1 e)) l2 in
-  let l1 = List.filter
-      (fun e -> not (check_one_redund ~cmp_v l2 e)) l1 in
-  let rec aux acc = function
+(* Merges the sorted new rows [l1] into the sorted worklist [l2]. A row of
+   either list implied by one row of the other is dropped, and so is a new
+   row implied by an earlier new row. The surviving worklist rows cannot
+   imply a surviving new row, so the merge consults only the new rows it
+   has already placed. *)
+let merge_one_nonredund ~cmp_w l1 l2 =
+  let l2 =
+    let index = redund_index l1 in
+    List.filter (fun e -> not (check_one_redund index e)) l2 in
+  let l1 =
+    let index = redund_index l2 in
+    List.filter (fun e -> not (check_one_redund index e)) l1 in
+  let rec aux index acc = function
     | [], l -> List.rev_append acc l
-    | l, [] -> keep_one_nonredund ~cmp_v ~acc l
+    | l, [] -> List.rev_append acc (keep_one_nonredund ~index l)
     | e1::tl1, (e2::_ as l2) when cmp_w e1 e2 <= 0 ->
-      if check_one_redund ~cmp_v acc e1
-      then aux acc (tl1, l2)
-      else aux (e1::acc) (tl1, l2)
+      if check_one_redund index e1
+      then aux index acc (tl1, l2)
+      else aux (redund_add e1 index) (e1::acc) (tl1, l2)
     | l1, e2::tl2 ->
-      aux (e2::acc) (l1, tl2) in
-  aux [] (l1, l2)
+      aux index (e2::acc) (l1, tl2) in
+  aux affine_empty [] (l1, l2)
 
 (* FIXME: should we assume order? *)
 let no_scope_viol ~cmp_v ~upward_of ~bvs (vars, _, _) =
@@ -1081,7 +1100,7 @@ let solve_aux ~use_quants ?(strict=false)
         | _ -> true)
         more_ineqn in
       let ineqn =
-        merge_one_nonredund ~cmp_v ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+        merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
@@ -1151,7 +1170,7 @@ let solve_aux ~use_quants ?(strict=false)
   (*[* Format.printf "NumS.solve: solving ineqs...@\nineqn=%a@\n%!"
     pr_ineqn ineqn; *]*)
   let ineqs, implicits = proj ineqs (more_implicits @ !eqs_implicits)
-      (keep_one_nonredund ~cmp_v ~acc:[] (more_ineqn @ ineqn)) in
+      (keep_one_nonredund ~index:affine_empty (more_ineqn @ ineqn)) in
   (*[* Format.printf "NumS.solve: done@\nineqs=@ %a@\n%!"
     pr_ineqs ineqs; *]*)
   
@@ -1428,7 +1447,7 @@ let implies_ineq ~cmp_v ~cmp_w ineqs ineq =
             | _ -> true)
           more_ineqn in
       let ineqn =
-        merge_one_nonredund ~cmp_v ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+        merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
