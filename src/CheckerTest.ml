@@ -184,6 +184,25 @@ datacons Hid : ∀a. a ⟶ Hid
 let Hid y = Hid "ok"
 |}
 
+(* The packed field keeps the order sort of its hidden index. *)
+let hidden_order_index = {|
+datatype Order : order
+datatype Rank
+datacons Rank : ∀o. Order o ⟶ Rank
+external let rank : Rank = "assert false"
+let Rank r = rank
+|}
+
+(* The annotation inference published for [escaping_hidden_type] before
+   #40: the definition at type Hid, and y at type ∀a. a. *)
+let escaped_hidden_type () =
+  let hid = CNam "Hid" and a = VNam (Type_sort, "a") in
+  annotated "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\n"
+  @ [ILetVal (None, PCons (hid, [PVar ("y", dummy_loc)], dummy_loc),
+              Cons (hid, [String ("ok", dummy_loc)], dummy_loc),
+              ([], [], TCons (hid, [])), ["y", ([a], [], TVar a)], [],
+              dummy_loc)]
+
 let tests = "Checker" >::: [
     "#6: the reachable erased arm of a guarded match" >::
       rejects erased_guard
@@ -210,8 +229,20 @@ let tests = "Checker" >::: [
     "#8: a branch dropped by its split premise" >::
       rejects dropped_branch
         ["line 6, column 33"; "requirement of lt"];
-    "a toplevel pattern cannot export the hidden type it opens" >::
-      rejects escaping_hidden_type ["in the type of y"];
+    "a toplevel pattern cannot export the hidden type it opens" >:: (fun () ->
+        match Checker.check_program (escaped_hidden_type ()) with
+        | () -> assert_failure "the checker accepted y : ∀a. a"
+        | exception Checker.Rejected {msg; refuted; _} ->
+          assert_bool ("the checker could not decide:\n" ^ msg) refuted;
+          assert_bool msg (contains msg "in the type of y"));
+    "#40: a toplevel pattern packs the hidden type it opens" >:: (fun () ->
+        match verdict escaping_hidden_type with
+        | None -> ()
+        | Some (_, msg) -> assert_failure msg);
+    "#40: a packed hidden order index keeps its sort" >:: (fun () ->
+        match verdict hidden_order_index with
+        | None -> ()
+        | Some (_, msg) -> assert_failure msg);
     "a type index chosen before a later universal is rejected" >:: (fun () ->
         match check_annotated quantifier_order with
         | None -> assert_failure "the checker accepted the early choice"

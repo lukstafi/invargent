@@ -69,7 +69,7 @@ val more_general : bool ref
 (** How to scale coefficients when computing complexity: either by
     raising to the given power i.e. [a*k^b], or by linear scaling with
     a jump at the given threshold with the given height
-    i.e. $a*k + a*1_{b<=k}$. Default [`LinThres (2, 2.0)]. *)
+    i.e. [a*k + a*1_{b<=k}]. Default [`LinThres (2, 2.0)]. *)
 val complexity_scale : [`LinThres of float * float | `Pow of float] ref
 (** Twice as many angles of rotation are tried out for *)
 val disjelim_rotations : int ref

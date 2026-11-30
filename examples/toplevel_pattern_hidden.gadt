@@ -1,0 +1,23 @@
+(** A toplevel pattern binds each variable at a type that holds for every
+    match. A variable whose type the pattern hides is packed into an
+    existential type; the other variables keep their types. *)
+datatype Hid
+datacons Hid : ∀a. a ⟶ Hid
+
+datatype Seed
+datacons V : ∀i, j[i ≤ j]. Num i * Num j ⟶ Seed
+external let seed : Seed = "V (1, 2)"
+
+datatype Low : num
+datacons L : ∀i, j[i ≤ j]. Num j ⟶ Low i
+external let low : ∀i[i ≤ 0]. Low i = "L 0"
+
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+
+let Hid y = Hid "ok"
+let V (lo, hi) = seed
+let L u = low
+let (Hid w, k) = (Hid 1, 7)
+let Box v = Box 3
+let next = v + k

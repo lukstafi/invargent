@@ -85,7 +85,7 @@ let seen = let xy = pair (S Z) in lower xy
 let bad = let xy = pair ninth in short xy
 '''
         check(exe, out, "too_tight", false_client, error=REJECT, options=("-iterations_timeout", "40"))
-        for threshold, budget in [(16, 42), (32, 83), (64, 167), (128, 336)]:
+        for threshold, budget in [(16, 42), (32, 84), (64, 167), (128, 336)]:
             larger = cap_client.replace("9", str(threshold+1)).replace(
                 "min(8,i)", f"min({threshold},i)").replace("min 8 x", f"min {threshold} x")
             check(exe, out, f"restart_cap_{threshold}", larger,

@@ -343,11 +343,18 @@ before widening. The enclosing iteration budget still applies. Each
 alternative explored by backtracking inherits the schedule at its own
 call site.</p>
 <table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
 <thead>
 <tr>
 <th>Cap <span class="math inline">\(M\)</span></th>
 <th>Restart passes</th>
-<th>First successful pass</th>
+<th>First successful pass at <code>8c9d34f</code></th>
+<th>at <code>34dedaa</code></th>
 </tr>
 </thead>
 <tbody>
@@ -355,29 +362,41 @@ call site.</p>
 <td>8</td>
 <td>10</td>
 <td>21</td>
+<td>21</td>
 </tr>
 <tr>
 <td>16</td>
 <td>10, 23</td>
 <td>42</td>
+<td>41</td>
 </tr>
 <tr>
 <td>32</td>
 <td>10, 23, 49</td>
 <td>83</td>
+<td>84</td>
 </tr>
 <tr>
 <td>64</td>
 <td>10, 23, 49, 101</td>
+<td>167</td>
 <td>167</td>
 </tr>
 <tr>
 <td>128</td>
 <td>10, 23, 49, 101, 205</td>
 <td>336</td>
+<td>335</td>
 </tr>
 </tbody>
 </table>
+<p>Revision <code>03a5cb6</code> checks each extremum arm against every
+supplier before exporting it. That check changes the approximations a
+restarted attempt passes through, and with them the length of the last
+attempt. The restart passes stay the same. At <code>34dedaa</code> the
+last attempt ends one pass earlier than at <code>8c9d34f</code> for caps
+16 and 128, and one pass later for cap 32. The driver gives each cap the
+larger of the two budgets, at which both revisions converge.</p>
 <p>Every row uses the single attached requirement <span
 class="math inline">\(y\le M+1\)</span>. The driver executes each
 accepted program at depth <span class="math inline">\(M+1\)</span>. For

@@ -404,7 +404,11 @@ let check ?(quantified=false) ?(default_first=false) s =
      its two tactics, [qe] decides more of the fixture obligations within
      the limits and counts resources more faithfully than [qe_rec]. Its
      resource units are smaller than the default strategy's, hence the
-     scale. *)
+     scale. The [qsat] tactic goes first: it decides at once some
+     obligations on which [qe] runs out of its time limit (#39). The
+     default strategy does not help here: after the first [push] z3 answers
+     it with its incremental solver, which gives up on these
+     quantifiers. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd
@@ -413,11 +417,12 @@ let check ?(quantified=false) ?(default_first=false) s =
       | Unknown _ -> portfolio rest
       | result -> result in
   (* With quantified definitions (a Horn solver's model), the default
-     strategy often decides at once what quantifier elimination cannot. *)
+     strategy often decides at once what quantifier elimination cannot:
+     there the obligations' quantifiers come from the model, not the goal. *)
   if quantified && is_z3 s && default_first then
-    portfolio [10, "(check-sat)"; 100, tactic "qe"]
+    portfolio [10, "(check-sat)"; 10, tactic "qsat"; 100, tactic "qe"]
   else if quantified && is_z3 s then
-    portfolio [100, tactic "qe"]
+    portfolio [10, tactic "qsat"; 100, tactic "qe"]
   else answer ~scale:10 "(check-sat)"
 
 let close s =

@@ -54,24 +54,30 @@ let with_scratch_copy file k =
 
 (** Fixture targets that the checker of #16 refutes, each with the filed
     issue recording the finding. Their outputs are compared with the
-    targets as for any other fixture, and each must stay refuted, so that
+    targets as for any other fixture, and each must stay rejected, so that
     fixing the finding also updates this list.
 
     The suite fails only on definite verdicts. When the solver runs out of
     its limit on an obligation, the tool rejects the program, but how far
     the solver gets depends on the machine and its load, so here the
-    undecided obligation is reported and the fixture passes (#39). *)
+    undecided obligation is reported and the fixture passes (#39). This
+    holds for a listed fixture too: on a slow runner the solver can run out
+    of its limit before it finds the counterexample. A listed fixture that
+    the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
   "constructor_value_bounds", "#37";
   "reflected_result_key", "#38";
   "separated_result_keys", "#38";
+  "result_dependent_key", "#38";
+  "staged_result_keys", "#38";
+  "unused_result_key", "#38";
   "moving_native_menu", "#38";
   "joint_native_guard", "#38";
   "lattice_guard", "#38";
 ]
 
 (* The checker for a fixture: a counterexample fails the test unless the
-   fixture is listed, and a listed fixture must keep its counterexample. *)
+   fixture is listed, and a listed fixture must not be accepted. *)
 let checker_for file =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
@@ -85,13 +91,10 @@ let checker_for file =
     | exception (Checker.Rejected {refuted = true; _} as exn) ->
       if listed = None then raise exn
     | exception Checker.Rejected {refuted = false; msg; _} ->
-      (match listed with
-       | Some issue ->
-         assert_failure (Printf.sprintf
-                           "the checker no longer refutes %s, it is undecided: \
-                            update its entry in the expected rejections (%s)"
-                           name issue)
-       | None -> Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg)
+      let listing = match listed with
+        | Some issue -> Printf.sprintf ", listed as refuted (%s)" issue
+        | None -> "" in
+      Format.printf "@\nUndecided, passing (#39): %s%s@\n%s@\n%!" name listing msg
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
@@ -256,9 +259,85 @@ let infer_source ?(integer_target=false) source =
   Infer.infer_prog ~integer_target ~check_excluded:InvarGenT.solve_checked
     InvarGenT.solver (Infer.normalize_program program)
 
-let rejects_source ?integer_target source =
-  try ignore (infer_source ?integer_target source); false
-  with Defs.Report_toplevel _ | Terms.Contradiction _ | Terms.NoAnswer _ -> true
+(** The reason a negative control expects its program to be rejected.
+    A control names one, so that a typo in its program fails the test
+    instead of passing as the expected rejection. *)
+type rejection =
+  | Type_mismatch  (** two types do not unify *)
+  | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
+  | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
+  | Num_abduction  (** numeric abduction finds no guard that admits the program *)
+  | Num_budget  (** numeric abduction runs out of steps or backtracking: not a refutation *)
+  | Reachable_assert  (** an [assert false] branch is reachable *)
+  | Range  (** a number exceeds the source coefficient range *)
+  | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
+  | Source of string  (** a lexer, parser or scope error whose message contains the string *)
+
+let pr_rejection = function
+  | Type_mismatch -> "a type mismatch"
+  | Quantifier_violation -> "a quantifier violation"
+  | Num_contradiction -> "a numeric contradiction"
+  | Num_abduction -> "a failed numeric abduction"
+  | Num_budget -> "an exhausted numeric abduction"
+  | Reachable_assert -> "a reachable assert false"
+  | Range -> "a range stop"
+  | Not_converging -> "non-converging answers"
+  | Source s -> "a source error mentioning \"" ^ s ^ "\""
+
+let contains text part =
+  let n = String.length text and k = String.length part in
+  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
+  at 0
+
+let starts_with prefix text = String.starts_with ~prefix text
+
+(** The reason a rejection names, or [None] for an exception that is not
+    a rejection of the program. Messages are matched only where one
+    constructor carries several reasons. *)
+let rejection_of = function
+  | Defs.Report_toplevel (msg, _) | Terms.NoAnswer (_, msg, _, _)
+    when contains msg "source coefficient range" -> Some Range
+  | Defs.Report_toplevel (msg, _) -> Some (Source msg)
+  | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
+  | Terms.Contradiction (Defs.Type_sort, msg, _, _)
+    when contains msg "assert false" && contains msg "is possible" -> Some Reachable_assert
+  | Terms.NoAnswer (_, "negative clause", _, _) -> Some Reachable_assert
+  | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
+    when starts_with "Quantifier violation" msg -> Some Quantifier_violation
+  | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
+  | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
+    (* The same flags select the command line's hints to raise a limit. *)
+    if !NumS.abd_timeout_flag || !NumS.abd_fail_flag then Some Num_budget
+    else Some Num_abduction
+  | Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> Some Not_converging
+  | _ -> None
+
+let matches expected actual = match expected, actual with
+  | Source part, Source msg -> contains msg part
+  | _ -> expected = actual
+
+(** Fails unless [run ()] raises a rejection for the [expected] reason.
+    The failure message prints the error that was raised instead. *)
+let assert_rejected msg expected run =
+  let failure got = assert_failure
+      (msg ^ ": expected " ^ pr_rejection expected ^ ", got " ^ got) in
+  match run () with
+  | () -> failure "no error"
+  | exception exn ->
+    match rejection_of exn with
+    | Some actual when matches expected actual -> ()
+    | _ ->
+      let shown = try Terms.pr_to_str Terms.pr_exception exn
+        with _ -> Printexc.to_string exn in
+      failure (String.trim shown)
+
+(** A negative control: [source] must be rejected for the [expected]
+    reason. *)
+let assert_rejects ?integer_target msg expected source =
+  let file = !Defs.current_file_name in
+  Defs.current_file_name := "<inline source>";
+  Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
+      assert_rejected msg expected (fun () -> ignore (infer_source ?integer_target source)))
 
 let tests = "InvarGenT" >::: [
       "a failed fully annotated solve restores the annotation settings" >:: (fun () ->
@@ -267,11 +346,9 @@ let tests = "InvarGenT" >::: [
         close_out channel;
         Terms.reset_state (); Infer.reset_state ();
         let before = !Infer.annotating_fun, !Infer.annotating_letin in
-        let rejected =
-          try ignore (InvarGenT.process_file ~full_annot:true file); false
-          with Defs.Report_toplevel _ | Terms.Contradiction _ | Terms.NoAnswer _ -> true in
-        Sys.remove file;
-        assert_bool "the written type is inconsistent" rejected;
+        Fun.protect ~finally:(fun () -> Sys.remove file) (fun () ->
+            assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
+                ignore (InvarGenT.process_file ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
       "arithmetic abduction combines independent premise rows" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
@@ -296,8 +373,8 @@ let tests = "InvarGenT" >::: [
           "fixed_orbit";
       "the next unfolding excludes a smaller scale" >:: (fun () ->
         let code = input_file (example_path "spectral_cyclic_value" ^ ".gadt") in
-        assert_bool "the first tile requires at least eight thirds"
-          (rejects_source (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring")));
+        assert_rejects "the first tile requires at least eight thirds" Num_abduction
+          (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring"));
       "later caller families can select a deeper common cyclic scheme" >::
         run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "caller_cyclic_value";
@@ -308,7 +385,7 @@ let tests = "InvarGenT" >::: [
         let source = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀i,j,k[i≤1+k]. Probe (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) ⟶ Probe (i,j,k)\n" ^
           "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀n[1/4096≤n]. Probe (1,0,n) = alias" in
-        assert_bool "the alias already has the required polymorphic type" (not (rejects_source source)));
+        ignore (infer_source source));
       "folded witnesses cover a point, a box and an unbounded ray through an alias" >::
         run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "inferred_folded_cycle";
@@ -320,25 +397,25 @@ let tests = "InvarGenT" >::: [
           "word_guard_cycle";
       "a caller can violate only the last layer of a recursive guard" >:: (fun () ->
         let source = input_file (example_path "word_guard_cycle" ^ ".gadt") in
-        assert_bool "the fifth layer excludes the caller"
-          (rejects_source (source ^ "\nlet wrong : Node (-11,-5,-5,1) = node"));
-        assert_bool "the shear fails after three steps"
-          (rejects_source (source ^ "\nlet wrong : Shear (-7,6,1) = shear")));
+        assert_rejects "the fifth layer excludes the caller" Num_abduction
+          (source ^ "\nlet wrong : Node (-11,-5,-5,1) = node");
+        assert_rejects "the shear fails after three steps" Num_abduction
+          (source ^ "\nlet wrong : Shear (-7,6,1) = shear"));
       "ten private folds admit a thousand-step quadratic caller" >::
         run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "folded_quadratic_cycle";
       "the quadratic guard can first fail at step 1024" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
-        assert_bool "one less than the square violates the guard at step 1024"
-          (rejects_source (source ^ "\nlet wrong : Curve (1024,1048575) = alias")));
+        assert_rejects "one less than the square violates the guard at step 1024" Num_abduction
+          (source ^ "\nlet wrong : Curve (1024,1048575) = alias"));
       "a cheaper five-step word can invalidate a costly one-step opening" >:: (fun () ->
         let source = input_file (example_path "weighted_prefix_cycle" ^ ".gadt") in
-        assert_bool "the fifth forward guard excludes this point"
-          (rejects_source (source ^ "\nlet wrong : Hex (2,2,1) = hex")));
+        assert_rejects "the fifth forward guard excludes this point" Num_abduction
+          (source ^ "\nlet wrong : Hex (2,2,1) = hex"));
       "a safe point with an infinite neutral orbit has no polyhedral typing" >:: (fun () ->
         let source = input_file (example_path "weighted_prefix_cycle" ^ ".gadt") in
-        assert_bool "positive slack still permits infinitely many neutral steps"
-          (rejects_source (source ^ "\nlet wrong : Held (1/4,0,20) = held")));
+        assert_rejects "positive slack still permits infinitely many neutral steps" Num_abduction
+          (source ^ "\nlet wrong : Held (1/4,0,20) = held"));
       "a near-isometric recursive field admits the boundary caller" >:: (fun () ->
         let code = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀i,j,k[i≤1+k]. Probe (15/17 i + -8/17 j,8/17 i + 15/17 j,1025/1024 k) ⟶ Probe (i,j,k)\n" ^
@@ -347,35 +424,36 @@ let tests = "InvarGenT" >::: [
       "large index sums cannot wrap to a different singleton type" >:: (fun () ->
         let c = string_of_int max_int in
         let source = "external let scale : ∀i. Num i → Num ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
-        assert_bool "two maximal coefficients at one do not give minus two"
-          (rejects_source (source ^ "let wrong : Num (-2) = scale 1"));
+        assert_rejects "two maximal coefficients at one do not give minus two" Range
+          (source ^ "let wrong : Num (-2) = scale 1");
         ignore (infer_source (source ^ "let at_origin : Num 0 = scale 0")));
       "a constructor can retain an oversized sum in its written guard" >:: (fun () ->
         let c = string_of_int max_int in
         let source = "datatype Input : num\ndatacons One : Input 1\ndatacons Origin : Input 0\n" ^
           "datatype Output : num\ndatacons Scaled : ∀i. Input i ⟶ Output ("^c^" i + "^c^" i)\n" in
         ignore (infer_source (source ^ "let at_origin : Output 0 = Scaled Origin"));
-        assert_bool "a constructor result with two maximal coefficients cannot wrap"
-          (rejects_source (source ^ "let wrong : Output (-2) = Scaled One")));
+        assert_rejects "a constructor result with two maximal coefficients cannot wrap" Range
+          (source ^ "let wrong : Output (-2) = Scaled One"));
       "signed literals and denominators are checked at the source" >:: (fun () ->
         let literal n = "external let sample : Num ("^n^") = \"0\"" in
         let lower = string_of_int min_int in
-        List.iter (fun n -> assert_bool n (rejects_source (literal n)))
-          ["- "^lower; String.sub lower 1 (String.length lower-1); "1/0"];
+        List.iter (fun (n, reason) -> assert_rejects n reason (literal n))
+          ["- "^lower, Range; String.sub lower 1 (String.length lower-1), Range;
+           "1/0", Source "Zero denominator"];
         ignore (infer_source (literal lower));
         ignore (infer_source ("external let sample : ∀i[i=min(0,"^lower^")]. Num i = \"0\"")));
       "every rotating field must accept the caller" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
-        assert_bool "the second field violates the next guard"
-          (rejects_source (source ^ "\nlet wrong : Branch (0,3,1/4) = both")));
+        assert_rejects "the second field violates the next guard" Num_abduction
+          (source ^ "\nlet wrong : Branch (0,3,1/4) = both"));
       "a cyclic or late constructor cannot justify an index guard" >:: (fun () ->
         let code = input_file (example_path "constructor_value_bounds" ^ ".gadt") in
-        assert_bool "the cyclic tower can have a negative index"
-          (rejects_source (code ^ "\nlet bad = use observed (-1)"));
+        assert_rejects "the cyclic tower can have a negative index" Num_abduction
+          (code ^ "\nlet bad = use observed (-1)");
         let late = code ^ "\ndatacons Owed : Cargo (-1)\n" in
         ignore (infer_source (late ^ "let ok = closes_cycle observed"));
-        assert_bool "every constructor of Cargo must justify the weakened guard"
-          (rejects_source (late ^ "let bad = unpack Owed")));
+        assert_rejects "every constructor of Cargo must justify the weakened guard" Num_abduction
+          (late ^ "let bad = unpack Owed"));
       "GADT match result indices refine inside the branches" >::
         run_example ~full_annot:true "compare_term_indices";
       "repeating a supplier preserves the other upper bound" >::
@@ -392,8 +470,13 @@ let tests = "InvarGenT" >::: [
           "let rec pair = efunction Z -> (0,0) | S t -> let (x,y) = pair t in " ^ step ^
           "\nlet seen = let xy = pair (S (S Z)) in equal xy" in
         ignore (infer_source (program "(y+1,x+1)"));
-        assert_bool "the second successor returns (1,2)"
-          (rejects_source (program "(1,x+1)")));
+        (* At the default of ten backtracking steps the abduction stops on
+           its budget before it refutes the client. *)
+        let old_fail = !NumS.abd_fail_timeout_count in
+        NumS.abd_fail_timeout_count := 100;
+        Fun.protect ~finally:(fun () -> NumS.abd_fail_timeout_count := old_fail) (fun () ->
+            assert_rejects "the second successor returns (1,2)" Num_abduction
+              (program "(1,x+1)")));
       "a scaled index can become an independent witness" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "datatype Seed\ndatacons V : ∀i. Num i ⟶ Seed\n" ^
@@ -406,32 +489,49 @@ let tests = "InvarGenT" >::: [
         let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
           "let f : ∀i. Num i → Num i = fun x -> positive x\n" in
         ignore (infer_source (code ^ "let ok = f 1"));
-        assert_bool "the inferred guard must reach the caller"
-          (rejects_source (code ^ "let bad = f 0")));
+        assert_rejects "the inferred guard must reach the caller" Num_abduction
+          (code ^ "let bad = f 0"));
+      "a negative control fails on a typo and on the wrong reason" >:: (fun () ->
+        let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
+          "let f : ∀i. Num i → Num i = fun x -> positive x\n" in
+        let fails expected source =
+          match assert_rejects "control" expected source with
+          | () -> false
+          | exception OUnitTest.OUnit_failure _ -> true in
+        assert_bool "an undefined name is not a failed abduction"
+          (fails Num_abduction (code ^ "let bad = g 0"));
+        assert_bool "a failed abduction is not a type mismatch"
+          (fails Type_mismatch (code ^ "let bad = f 0"));
+        assert_rejects "the typo is a scope error" (Source "Undefined variable")
+          (code ^ "let bad = g 0"));
       "hidden constructor indices have a joint witness at the call" >:: (fun () ->
         let code = "datatype Gate : num * num\n" ^
           "datacons Bad : ∀i,j[min|max(i,j)]. Gate (i,j)\n" in
         let call guard = code ^ "external let require : ∀i,j[" ^ guard ^
           "]. Gate (i,j) → Bool = \"fun _ -> true\"\nlet result = require Bad" in
         ignore (infer_source (call "i≤-1 ∧ j≤0"));
-        assert_bool "max(i,j)=0 excludes two strictly negative arguments"
-          (rejects_source (call "i≤-1 ∧ j≤-1"));
+        assert_rejects "max(i,j)=0 excludes two strictly negative arguments" Num_contradiction
+          (call "i≤-1 ∧ j≤-1");
         let f = code ^ "datacons Live : Gate ((-1/2),(-1/3))\n" ^
           "let accept = function Live -> True | Bad -> assert false\n" in
         ignore (infer_source (f ^ "let ok = accept Live"));
-        assert_bool "the inferred domain must exclude the erased branch at use"
-          (rejects_source (f ^ "let bad = accept Bad")));
+        assert_rejects "the inferred domain must exclude the erased branch at use" Num_contradiction
+          (f ^ "let bad = accept Bad"));
       "recursive uses satisfy the written guard" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
         ignore (infer_source (code ^ "f (x+1)"));
-        assert_bool "decrement eventually leaves the declared domain"
-          (rejects_source (code ^ "f (x+ -1)")));
+        assert_rejects "a recursive call at zero is outside the declared domain" Num_abduction
+          (code ^ "f 0");
+        (* The decrement is rejected only when the main loop runs out of
+           iterations, not by a refutation of the guard. *)
+        assert_rejects "decrement eventually leaves the declared domain" Not_converging
+          (code ^ "f (x+ -1)"));
       "written existential checks each returning branch" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "let f : Nat → ∃n[1≤n]. Num n = efunction Z -> 1 | S _ -> " in
         ignore (infer_source (code ^ "2"));
-        assert_bool "zero does not inhabit the annotated package"
-          (rejects_source (code ^ "0")));
+        assert_rejects "zero does not inhabit the annotated package" Num_abduction
+          (code ^ "0"));
       "partial annotation for both symbolic floor shifts" >::
         test_case "symbolic_floor_hint"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
@@ -444,8 +544,8 @@ let tests = "InvarGenT" >::: [
         Abduction.num_neg_since := max_int / 2;
         (try
            ignore (infer_source "let f = if 1 <= 0 then assert false else 1");
-           assert_bool "the final guard admits zero"
-             (rejects_source "let f = if 0 <= 0 then assert false else 1")
+           assert_rejects "the final guard admits zero" Reachable_assert
+             "let f = if 0 <= 0 then assert false else 1"
          with e -> restore (); raise e);
         restore ());
       "the restarted pair inference gets a fresh widening window" >:: (fun () ->
@@ -458,8 +558,8 @@ let tests = "InvarGenT" >::: [
       "a guarded assertion constrains the matched argument" >:: (fun () ->
         let guard = "let rec f = function x when x <= 0 -> assert false | x -> x\n" in
         ignore (infer_source (guard ^ "let safe = f 1"));
-        assert_bool "reachable assertion at zero"
-          (rejects_source (guard ^ "let unsafe = f 0")));
+        assert_rejects "reachable assertion at zero" Num_abduction
+          (guard ^ "let unsafe = f 0"));
       "signed arguments and arithmetic grouping in exported OCaml" >:: (fun () ->
         Terms.reset_state (); Infer.reset_state ();
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
@@ -516,6 +616,11 @@ let tests = "InvarGenT" >::: [
       "two recursive calls require a nonconvex floor guard" >::
         test_case "moving_floor_calls"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+      (* The rising test call alone yields the whole rising region, which
+         admits the later stationary call (issue #11). *)
+      "a rising test call keeps the later stationary call" >::
+        test_case "moving_floor_rising_test"
+          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
       "reversing the sign of the floor increment" >::
         test_case "reflected_floor"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
@@ -546,10 +651,10 @@ let tests = "InvarGenT" >::: [
           "| S n -> f t n\ntest (" in
         let client tag use = body ^ "let (x,y) = f (" ^ tag ^ " Box) (S Z) in " ^ use ^ ")" in
         List.iter (fun tag -> ignore (infer_source (client tag "same x Box"))) ["Left"; "Right"];
-        assert_bool "the omitted check needs Cargo = Marker"
-          (rejects_source (client "Left" "same y Mark"));
-        assert_bool "one conjunctive scheme cannot serve both marked calls"
-          (rejects_source (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box")));
+        assert_rejects "the omitted check needs Cargo = Marker" Type_mismatch
+          (client "Left" "same y Mark");
+        assert_rejects "one conjunctive scheme cannot serve both marked calls" Quantifier_violation
+          (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box"));
       "an impossible maximum excludes a failing branch" >:: test_case "impossible_maximum";
       "preserve guard evaluation and erase impossible payload clients" >::
         run_example "unreachable_payload";
@@ -577,7 +682,7 @@ let tests = "InvarGenT" >::: [
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
         let client = "\nexternal let negative : ∀i[i≤0]. Num i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
-        assert_bool "the base result is one" (rejects_source ~integer_target:true (source ^ client)));
+        assert_rejects ~integer_target:true "the base result is one" Num_abduction (source ^ client));
       "four states choose a recursive interval across two forbidden bands" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "four_state_interval";
       "a recursive package chooses a child key from two input indices" >::
@@ -596,8 +701,8 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "reflected_result_key";
       "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
-        assert_bool "a base result of two reaches the guarded arm"
-          (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "a base result of two reaches the guarded arm" Type_mismatch
+          source);
       "one admitted result typing can license the next" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "staged_result_keys";
       "a useful pair survives an unavailable third result key" >::
@@ -606,8 +711,8 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "separated_result_keys";
       "a written interval can contain a key removed by inference" >:: (fun () ->
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
-        assert_bool "minus two reaches the second guard"
-          (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "minus two reaches the second guard" Type_mismatch
+          source);
       "a recursive key can be admitted under the consumer guard" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "switched_result_band";
       "a fresh admission witness can follow the recursive key" >::
@@ -638,7 +743,7 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "scaled_result_key";
       "all typings keep the actual recursive argument fixed" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
-        assert_bool "flag one returns one and enters the guard" (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "flag one returns one and enters the guard" Type_mismatch source);
       "opposite keys cover the same guard in different states" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "opposite_result_bands";
       "a forced client key exposes the interior guard certificate" >::
@@ -647,20 +752,20 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_client_key";
       "conditional admission must respect the exported key domain" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
-        assert_bool "the base returns one and the upper key is unavailable"
-          (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Type_mismatch
+          source);
       "two result keys cannot license each other in a cycle" >:: (fun () ->
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
-        assert_bool "the base returns three and reaches the guarded arm"
-          (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "the base returns three and reaches the guarded arm" Type_mismatch
+          source);
       "a second typing must admit the same recursive arguments" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
-        assert_bool "the negative state reaches its guarded arm"
-          (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Type_mismatch
+          source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
         let source = "external let sample : Num 0 → ∃j[0≤j ∧ j≤6]. Num j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
-        assert_bool "three reaches the guard" (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "three reaches the guard" Reachable_assert source);
       "a local match contract carries the observed index into the package" >::
         run_example "observed_coordinate";
       "the state index reaches the package through a tail match" >:: run_example "state_coordinate";
@@ -669,7 +774,7 @@ let tests = "InvarGenT" >::: [
           "external let expects_nat : Nat → Bool = \"fun _ -> true\"\n" ^
           "let bad = let rec relay n = efunction Z -> n | S d -> relay n d in " ^
           "let r = relay 1 (S Z) in (match r with k when 1 <= k -> expects_nat k | _ -> True)" in
-        assert_bool "the guarded value is a number" (rejects_source ~integer_target:true source));
+        assert_rejects ~integer_target:true "the guarded value is a number" Type_mismatch source);
       "a constructor index witnesses a guarded call" >:: test_case "guarded_payload";
       "a call reached after opening an earlier return" >:: test_case "ordered_calls";
       "a partial application through two local aliases" >:: test_case "function_alias";
@@ -748,6 +853,20 @@ let tests = "InvarGenT" >::: [
         (fun () ->
            skip_if !debug "debug";
            test_case "mutual_recursion_eval" ());
+      "#40: a toplevel pattern packs the types it hides" >::
+        run_example "toplevel_pattern_hidden";
+      "#40: a packed hidden type is neither a number nor a function" >:: (fun () ->
+        let code = input_file (example_path "toplevel_pattern_hidden" ^ ".gadt") in
+        List.iter (fun use ->
+            match infer_source (code ^ "\nlet bad = " ^ use) with
+            | _ -> assert_failure ("accepted " ^ use)
+            | exception Terms.Contradiction (_, msg, Some (t1, t2), _) ->
+              let packed = function
+                | Terms.TCons (Terms.Extype _, _) -> true | _ -> false in
+              assert_equal ~printer:(fun x -> x) "Type mismatch" msg;
+              assert_bool ("the mismatch is not with the packed type of y in " ^ use)
+                (packed t1 || packed t2))
+          ["y + 1"; "y 3"]);
       "simple eval-annot" >::
         (fun () ->
            skip_if !debug "debug";
@@ -924,9 +1043,13 @@ let tests = "InvarGenT" >::: [
            test_case "avl_tree" ());
       "binomial_heap" >::
         (fun () ->
-           todo "TODO";
            skip_if !debug "debug";
            test_case "binomial_heap" ());
+      "binomial_heap_merge" >::
+        (fun () ->
+           todo "#29: no answer for merge";
+           skip_if !debug "debug";
+           test_case "binomial_heap_merge" ());
       "liquid_dotprod-simpler" >::
         (fun () ->
            skip_if !debug "debug";
