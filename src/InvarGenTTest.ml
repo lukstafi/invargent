@@ -12,11 +12,12 @@ let short_tests_only = ref false
 
 let input_file file =
   let f = open_in file in
-  let buf = Buffer.create 256 in
-  (try
-     while true do Buffer.add_channel buf f 1 done
-   with End_of_file -> ());
-  Buffer.contents buf
+  Fun.protect ~finally:(fun () -> close_in_noerr f) (fun () ->
+      let buf = Buffer.create 256 in
+      (try
+         while true do Buffer.add_channel buf f 1 done
+       with End_of_file -> ());
+      Buffer.contents buf)
 
 let signature_tokens text =
   let buf = Lexing.from_string text in
@@ -29,6 +30,28 @@ let example_path name =
   let path = "./examples/" ^ name in
   if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
 
+(** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
+    temporary directory, then removes the copy and everything generated
+    next to it. Tests run in parallel and several share an example, so
+    nothing is written beside the fixtures. Afterwards error locations
+    name the fixture again, not the deleted copy. *)
+let with_scratch_copy file k =
+  let prefix = "invargent_" ^ Filename.basename file ^ "_" in
+  let copy = Filename.temp_file prefix ".gadt" in
+  let base = Filename.chop_suffix copy ".gadt" in
+  let cleanup () =
+    Defs.current_file_name := file ^ ".gadt";
+    List.iter (fun ext ->
+        let path = base ^ ext in
+        if Sys.file_exists path then Sys.remove path)
+      [".gadt"; ".gadti"; ".ml"; ".mli"; ".cmi"; ".cmo"] in
+  Fun.protect ~finally:cleanup (fun () ->
+      let chan = open_out_bin copy in
+      Fun.protect ~finally:(fun () -> close_out_noerr chan) (fun () ->
+          output_string chan (input_file (file ^ ".gadt"));
+          close_out chan);
+      k base)
+
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
     ?richer_answers ?more_general_num
@@ -36,7 +59,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
     ?prefer_bound_to_local ?prefer_bound_to_outer
     ?only_off_by_1 ?same_with_assertions ?reward_constrn
     ?abd_rotations ?num_abd_timeout
-    ?num_abd_fail_timeout ?nodeadcode file () =
+    ?num_abd_fail_timeout ?nodeadcode ?(after=fun _ -> ()) file () =
   if !debug then Printexc.record_backtrace true;
   let ntime = Sys.time () in
   Terms.reset_state ();
@@ -105,19 +128,21 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
    | None -> ()
    | Some nodeadcode -> Defs.nodeadcode := nodeadcode);
   (try
-     let verif_res =
-       (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
-       InvarGenT.process_file ~do_sig:true ~do_ml
-         ~full_annot (file^".gadt") in
-     assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
-       (input_file (file^".gadti.target"))
-       (input_file (file^".gadti"));
-     assert_bool "Failed verification of .ml/.mli code"
-       (verif_res = None || verif_res = Some 0);
-     if test_annot
-     then assert_equal ~cmp:Aux.equal_modulo_layout ~printer:(fun x->x)
-         (input_file (file^".ml.target"))
-         (input_file (file^".ml"))
+     with_scratch_copy file (fun out ->
+       let verif_res =
+         (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
+         InvarGenT.process_file ~do_sig:true ~do_ml
+           ~full_annot (out^".gadt") in
+       assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
+         (input_file (file^".gadti.target"))
+         (input_file (out^".gadti"));
+       assert_bool "Failed verification of .ml/.mli code"
+         (verif_res = None || verif_res = Some 0);
+       if test_annot
+       then assert_equal ~cmp:Aux.equal_modulo_layout ~printer:(fun x->x)
+           (input_file (file^".ml.target"))
+           (input_file (out^".ml"));
+       after out)
    with
    | (Defs.Report_toplevel _ | Terms.Contradiction _
      | Terms.NoAnswer _) as exn ->
@@ -174,9 +199,11 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Format.printf " t=%.3fs " (Sys.time () -. ntime)
 
 let run_example ?cmp_sig ?full_annot name () =
-  test_case ?cmp_sig ?full_annot name ();
-  let file = example_path name ^ ".ml" in
-  assert_equal ~printer:string_of_int 0 (Sys.command ("ocaml -noinit " ^ Filename.quote file))
+  test_case ?cmp_sig ?full_annot
+    ~after:(fun out ->
+      assert_equal ~printer:string_of_int 0
+        (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
+    name ()
 
 let infer_source ?(integer_target=false) source =
   Terms.reset_state ();

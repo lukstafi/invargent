@@ -1,12 +1,16 @@
+# Test cases run in parallel, one worker process per processor.
+JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+TESTFLAGS ?= -shards $(JOBS)
+
 main:
 	ocamlbuild -use-ocamlfind -pkg num src/InvarGenT.native
 	cp _build/src/InvarGenT.native invargent
 
 test:
-	ocamlbuild -use-ocamlfind -pkg num -pkg ounit2 src/Tests.d.byte --
+	ocamlbuild -use-ocamlfind -pkg num -pkg ounit2 src/Tests.d.byte -- $(TESTFLAGS)
 
 testnative:
-	ocamlbuild -use-ocamlfind -pkg num -pkg ounit2 src/Tests.native --
+	ocamlbuild -use-ocamlfind -pkg num -pkg ounit2 src/Tests.native -- $(TESTFLAGS)
 
 docs:
 	ocamlbuild src/InvarGenT.docdir/index.html
