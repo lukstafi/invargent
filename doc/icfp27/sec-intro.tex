@@ -1,0 +1,105 @@
+\section{Introduction}
+\label{sec:intro}
+
+Generalized algebraic datatypes let a type record a property of the value it classifies.
+A list type can carry the length of the list, and a tree type the height of the tree.
+A function over such a datatype then has a type that states a specification.
+Here are AVL trees whose subtrees may differ in height by at most two, as in the OCaml standard library:
+
+\begin{code}
+datatype Avl : type * num
+datacons Empty : ∀a. Avl (a, 0)
+datacons Node : ∀a, k, m, n [k = max (m, n) ∧ 0 ≤ m ∧ 0 ≤ n ∧ n ≤ m+2 ∧ m ≤ n+2].
+    Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+\end{code}
+
+\noindent
+Given this declaration and code for insertion and removal that follows the standard library's, with no type written on any function, \tool reports:
+
+\begin{code}
+val add    : ∀n, a. a → Avl (a, n) → ∃k[1 ≤ k ∧ n ≤ k ∧ k ≤ n + 1]. Avl (a, k)
+val remove : ∀n, a. a → Avl (a, n) → ∃k[n ≤ k + 1 ∧ k ≤ n ∧ 0 ≤ k]. Avl (a, k)
+val rotr   : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
+    Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1]. Avl (a, i)
+\end{code}
+
+\noindent
+The type of \texttt{add} says that insertion keeps the height or raises it by one.
+The type of \texttt{rotr} says when the rotation may be called: the left subtree must be two or three levels taller than the right one.
+The constraint after $\forall$ is a \emph{precondition}, or invariant.
+The constraint after $\exists$ is a \emph{postcondition}.
+Nobody wrote either.
+
+\paragraph{The problem}
+In ML, a recursive function over an ordinary datatype has a principal type, and unification finds it.
+Neither holds here.
+A function over a GADT uses itself at other indices than the ones it is defined at, so the recursion is polymorphic~\cite{henglein1993type}.
+A match on a GADT brings equations into scope, and a branch may have many types that are incomparable outside it~\cite{simonet2007constraint}.
+Languages therefore ask for the type of every function that matches on a GADT~\cite{vytiniotis2011outsidein,garrigue2013ambivalent}.
+The numeric part is no easier.
+Refinement type inference in the Liquid style infers the refinements of local functions from a fixed vocabulary of qualifiers, and it needs the types of entry points to be given, because nothing calls them~\cite{rondon2008liquid,vazou2014refinement}.
+Solvers for constrained Horn clauses find \emph{some} solution of a set of clauses~\cite{bjorner2015horn}.
+The weakest precondition under which a function is safe is not a satisfiability question.
+
+We ask for all of it at once.
+The input is a program with datatype declarations and the types of its primitives.
+The output is a type for every definition: the shape of the type with its indices, the precondition on those indices, and an existential type with its postcondition wherever a result cannot be expressed as a function of the arguments.
+
+\paragraph{The approach}
+The typing rules reduce to a constraint with predicate unknowns, one for each precondition and one for each postcondition~(\S\ref{sec:types}).
+The system is \hmg~\cite{simonet2007constraint} without its type annotations, extended with existential types that are GADTs the programmer does not declare.
+We solve the constraint by iterating two operations~(\S\ref{sec:search}).
+\emph{Joint constraint abduction} finds a weak assumption under which every branch of a definition is well typed, and that assumption becomes the precondition.
+\emph{Constraint generalization} finds a strong common consequence of the branches that return a result, and that consequence becomes the postcondition.
+Both work over two sorts: types, by unification and anti-unification, and linear arithmetic with minimum and maximum, by a search over linear combinations and by convex hulls.
+The design is that of Stafiniak's thesis~\cite{thesis}.
+\draftnote{State the publication status of the thesis material, and decide how the submission refers to it under double-blind review.}
+
+The search is not an algorithm with a completeness theorem.
+It is a search, and its implementation has grown more than twenty proposal strategies.
+A review of that implementation found three kinds of program that it accepted and that then failed an assertion at run time~(\S\ref{sec:checker-found}).
+Two of the three were older than the code under review.
+
+We did not respond by repairing the search and trusting it again.
+The search already returns the program annotated with every type it found.
+We wrote a second, small implementation of the typing rules that takes this annotated program, regenerates its typing constraint, and sends each obligation to an SMT solver~(\S\ref{sec:checker}).
+It shares no code with the constraint generator or the solvers of the search.
+A program is accepted only when every obligation is proved, and an obligation the solver cannot decide is a rejection.
+The search is then a \emph{certifying algorithm}~\cite{mcconnell2011certifying}: the annotated program is its certificate, and a wrong search can make the tool reject a good program but cannot make it accept a bad one.
+
+\paragraph{What the evaluation shows, and what it does not}
+The claim worth testing is that this combination infers what other tools need to be told.
+We test it against the two kinds of tool that come closest~(\S\ref{sec:eval}).
+
+Against Liquid types we count annotation.
+On the eleven benchmarks that the Liquid Types paper shares with DML~\cite{rondon2008liquid}, \tool needs no annotation.
+DSolve needed one qualifier for each of three programs.
+Our ports of the same programs to LiquidHaskell need \NMainLiquidLines{} lines of refinement in total, and a script shows that each line is needed.
+
+Against Horn-clause solvers we had to decide what problem to pose, because no such solver accepts a program without types.
+We export the typing constraint of each program with the type shapes of our own answer filled in and the preconditions of the entry points given~(\S\ref{sec:horn}).
+The solver is asked for the rest: every other precondition and every postcondition.
+On this smaller problem Spacer and Eldarica do well.
+At least one of them solves \NAllAny{} of the \NAllChc{} problems that are ordinary Horn clauses, and every solution they return passes our checker.
+We do not claim that our arithmetic reasoning is stronger than theirs.
+We claim that the problem \tool solves is larger than the one they are given, and the export measures the difference.
+\NAllExhead{} further programs yield clauses with an existential quantifier in the head, which these solvers do not accept at all.
+
+\paragraph{Contributions}
+\begin{itemize}
+\item A type system for GADTs with numeric indices and inferred existential types, and its reduction to a constraint with predicate unknowns~(\S\ref{sec:types}). The reduction is from the thesis~\cite{thesis}. We restate it because the checker is defined by it.
+\item A search that solves such constraints by joint constraint abduction and constraint generalization, with no completeness claim~(\S\ref{sec:search}).
+\item An independent checker for the answers of the search~(\S\ref{sec:checker}). We state what it trusts, prove that an accepted program is typable (Theorem~\ref{thm:checked}), and report what it found.
+\item An export of the typing problem to constrained Horn clauses, validated in both directions: our answer solves the exported clauses, and a solver's solution passes our checker~(\S\ref{sec:horn}).
+\item An evaluation on \NAllPrograms{} programs against DSolve, LiquidHaskell, Spacer and Eldarica~(\S\ref{sec:eval}), regenerated by one script from a pinned toolchain.
+\end{itemize}
+
+\paragraph{The claims, stated so that they can be checked}
+\begin{description}
+\item[C1 (soundness by checking).] If \tool accepts a program, the annotated program satisfies the typing rules of \S\ref{sec:types}. This rests on the checker's constraint generator, on its rule for datatype invariants, and on the SMT solver's answer \textsf{unsat}. It does not rest on the search.
+\item[C2 (annotation).] The accepted programs of the DSolve and GADT tiers carry no type annotation, qualifier or template. \S\ref{sec:eval-setup} lists what they do carry: a keyword that marks where an existential type is introduced, assertions in \NAllHints{} programs, and a non-default search option in \NNondefaultFlags{}.
+\item[C3 (what Liquid types need).] The same eleven programs need annotation in all but \NMainLiquidZero{} of our LiquidHaskell ports, and each counted line is necessary for its port to check.
+\item[C4 (what Horn solvers are given).] With the type shapes and entry preconditions supplied, current Horn solvers solve most of the remaining numeric problems. They fail on \NAllNone{} and cannot be given \NAllExhead{}.
+\end{description}
+We do not claim that the search is complete, that it scales to large programs, or that it terminates quickly on every input.
+\S\ref{sec:threats} lists the threats to these claims, the first of which is that we wrote most of the benchmark programs ourselves.

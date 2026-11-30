@@ -1,0 +1,189 @@
+\section{The Type System}
+\label{sec:types}
+
+The system is \hmg of Simonet and Pottier~\cite{simonet2007constraint}, instantiated with a numeric sort, stripped of its type annotations, and extended with existential types.
+Stafiniak~\cite{thesis} calls it \mmg and proves the two theorems we cite below.
+We restate it for two reasons.
+The search of \S\ref{sec:search} solves the constraint this section derives, and the checker of \S\ref{sec:checker} is an implementation of Figure~\ref{fig:gen}.
+
+\subsection{Types and constraints}
+
+\begin{figure}
+\[
+\begin{array}{llcl}
+\text{types} & \tau & ::= & \alpha \mid \tau \to \tau \mid \varepsilon(\bar{t}) \mid \Num(n) \\
+\text{numeric terms} & n & ::= & \beta \mid q \mid q\,n \mid n + n \qquad (q \in \mathbb{Q}) \\
+\text{index terms} & t & ::= & \tau \mid n \\
+\text{atoms} & a & ::= & \tau \eqd \tau \mid n \eqd n \mid n \le n \\
+ & & \mid & \beta \eqd \min(n, n) \mid \beta \eqd \max(n, n) \mid \min(n, n) \le \beta \mid \beta \le \max(n, n) \\
+\text{constraints} & D & ::= & a \wedge \dots \wedge a \\
+\text{schemes} & \sigma & ::= & \forall \bar{\alpha}\,[D].\,\tau \\
+\text{constructors} & K & :: & \forall \bar{\alpha}\bar{\beta}\,[D].\ \tau_1 \times \dots \times \tau_k \longrightarrow \varepsilon(\bar{\alpha}) \\[1ex]
+\text{patterns} & p & ::= & x \mid \_ \mid K\,\bar{p} \mid p \ \kw{as}\ x \\
+\text{clauses} & c & ::= & p \ \kw{when}\ \overline{e \le e} \ .\ e \\
+\text{expressions} & e & ::= & x \mid K\,\bar{e} \mid e\ e \mid \lambda(\bar{c}) \mid \lambda[K](\bar{c}) \mid \kw{let}\ p = e \ \kw{in}\ e \mid \kw{let\ rec}\ x = e \ \kw{in}\ e \\
+ & & \mid & q \mid e + e \mid q\,e \mid \kw{assert\ false} \mid \kw{assert}\ e \le e;\, e \mid \kw{assert}\ e = e;\, e
+\end{array}
+\]
+\caption{Types, constraints and expressions. Variables $\alpha$ range over both sorts and $\beta$ over the numeric sort.}
+\label{fig:syntax}
+\end{figure}
+
+Figure~\ref{fig:syntax} gives the syntax.
+There are two sorts.
+A datatype $\varepsilon$ takes parameters of either sort, so $\tc{Avl}(a, n)$ has a type and a number.
+The type $\Num(n)$ is the singleton type of the number $n$.
+Atoms are equations between types, and equations and inequalities between linear terms.
+Four forms of atom mention a minimum or a maximum, with a variable on the other side.
+
+Constraints are interpreted in a fixed model $\mathcal{M}$: finite trees for the sort of types and the rationals for the numeric sort.
+The choice of the rationals has a price that \S\ref{sec:threats} returns to.
+Program numbers are integers, and an obligation proved for every rational index holds for every integer one.
+A primitive whose type relates its result to its argument must then say so in terms the rationals validate.
+The benchmarks declare $\texttt{div2} : \forall n.\ \Num(2n) \to \Num(n)$, which is exact halving.
+
+A constructor has a scheme whose result is its datatype applied to distinct variables $\bar{\alpha}$.
+Its constraint $D$ may mention further variables $\bar{\beta}$, which are existential from the point of view of a value: a match on $K$ brings $\bar{\beta}$ and $D$ into scope.
+We call $D$ the invariant of $K$.
+
+\paragraph{Existential types}
+An existential type $\exists \bar{\beta}\,[D].\,\tau$ is notation for a datatype $\varepsilon_K(\bar{\alpha})$ with a single constructor
+\[ K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \tau \longrightarrow \varepsilon_K(\bar{\alpha}), \qquad \bar{\alpha} = \FV(D, \tau) \setminus \bar{\beta} . \]
+The programmer declares neither $\varepsilon_K$ nor $K$.
+The expression $\lambda[K](\bar{c})$, written \texttt{efunction}, is a function each of whose results is wrapped in $K$.
+A $\kw{let}$ binding whose right-hand side has an existential type opens it: $\kw{let}\ p = e_1\ \kw{in}\ e_2$ is typed as a match of $e_1$ against $K\,p$.
+Existential types are thus GADTs, and they add one constructor form and one rule to the system.
+They may not occur as the type of a function argument.
+
+\subsection{Typing rules}
+
+\begin{figure}
+\begin{mathpar}
+\inferrule[Var]
+  {\Gamma(x) = \forall \bar{\alpha}\,[D].\,\tau \\ C \vDash D[\bar{\alpha} := \bar{t}]}
+  {C, \Gamma \vdash x : \tau[\bar{\alpha} := \bar{t}]}
+\and
+\inferrule[Cstr]
+  {K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha}) \\
+   C \vDash D[\bar{\alpha}\bar{\beta} := \bar{t}\,\bar{t}'] \\
+   \forall i.\ C, \Gamma \vdash e_i : \tau_i[\bar{\alpha}\bar{\beta} := \bar{t}\,\bar{t}']}
+  {C, \Gamma \vdash K\,\bar{e} : \varepsilon(\bar{t})}
+\and
+\inferrule[App]
+  {C, \Gamma \vdash e_1 : \tau' \to \tau \\ C, \Gamma \vdash e_2 : \tau'}
+  {C, \Gamma \vdash e_1\ e_2 : \tau}
+\and
+\inferrule[Abs]
+  {\forall i.\ C, \Gamma \vdash c_i : \tau_1 \to \tau_2}
+  {C, \Gamma \vdash \lambda(\bar{c}) : \tau_1 \to \tau_2}
+\and
+\inferrule[Clause]
+  {C \vdash p : \tau_1 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
+   C \wedge D, \Gamma\Gamma' \vdash m_i : \Num(\mu_i) \\ C \wedge D, \Gamma\Gamma' \vdash n_i : \Num(\nu_i) \\
+   C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e : \tau_2}
+  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e : \tau_1 \to \tau_2}
+\and
+\inferrule[NegClause]
+  {C \vdash p : \tau_3 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
+   \text{guards as in \rulename{Clause}} \\
+   C \wedge D \wedge \tau_1 \eqd \tau_3 \wedge \textstyle\bigwedge_i \mu_i \le \nu_i \vDash \mathbf{F}}
+  {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ \kw{assert\ false} : \tau_1 \to \tau_2}
+\and
+\inferrule[LetRec]
+  {\sigma = \forall \bar{\alpha}\,[D].\,\tau_1 \\ \Gamma' = \Gamma\{x \mapsto \sigma\} \\ \bar{\alpha} \mathrel{\#} \FV(C, \Gamma) \\
+   C \wedge D, \Gamma' \vdash e_1 : \tau_1 \\ C \vDash \exists \bar{\alpha}.\,D \\ C, \Gamma' \vdash e_2 : \tau}
+  {C, \Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau}
+\and
+\inferrule[ExLetIn]
+  {C, \Gamma \vdash e_1 : \tau' \\ C, \Gamma \vdash K\,p\ .\ e_2 : \tau' \to \tau}
+  {C, \Gamma \vdash \kw{let}\ p = e_1\ \kw{in}\ e_2 : \tau}
+\end{mathpar}
+\caption{Typing rules of \mmg, in part. The judgment $C \vdash p : \tau \longrightarrow \exists\bar{\beta}\,[D]\,\Gamma'$ says that a value of type $\tau$ that matches $p$ provides the variables $\bar{\beta}$, the facts $D$ and the bindings $\Gamma'$. The rules for patterns, assertions, equality of types and weakening of $C$ are those of \hmg.}
+\label{fig:rules}
+\end{figure}
+
+A judgment $C, \Gamma \vdash e : \tau$ says that $e$ has type $\tau$ in environment $\Gamma$ under the assumption $C$.
+Figure~\ref{fig:rules} shows the rules that matter in what follows.
+
+\rulename{Clause} is where a GADT earns its name.
+The pattern provides the facts $D$ of the constructors it matches, and the body is typed under $C \wedge D$.
+A guard adds its inequality in the same way.
+
+\rulename{NegClause} treats a clause whose body is $\kw{assert\ false}$.
+Such a clause is well typed when its premises are contradictory, and the type of the pattern is allowed to differ from the type of the argument, since that difference may be the contradiction.
+The programmer uses these clauses to say that a case cannot happen.
+The search uses them as negative information.
+
+\rulename{LetRec} gives the definition a scheme and uses the scheme at every occurrence, including those inside the definition.
+The recursion is polymorphic, and the rule asks that the scheme's constraint be satisfiable, so that a contradictory precondition cannot make the body vacuously well typed.
+
+A toplevel definition is a $\kw{let\ rec}$ whose scope is the rest of the program, and a program is well typed when every toplevel definition is.
+Primitives are declared with their types (\texttt{external}), and these declarations are axioms.
+
+\subsection{From typing to constraints}
+
+\begin{figure}
+\small
+\[
+\begin{array}{@{}r@{\;}c@{\;}l@{}}
+\sem{\Gamma \vdash x : \tau} & = & \exists \bar{\alpha}'.\ D[\bar{\alpha} := \bar{\alpha}'] \wedge \tau'[\bar{\alpha} := \bar{\alpha}'] \eqd \tau
+   \hfill \text{where } \Gamma(x) = \forall \bar{\alpha}\,[D].\,\tau' \\[0.5ex]
+\sem{\Gamma \vdash K\,\bar{e} : \tau} & = & \exists \bar{\alpha}'\bar{\beta}'.\ \varepsilon(\bar{\alpha}') \eqd \tau \wedge D' \wedge \bigwedge_i \sem{\Gamma \vdash e_i : \tau_i'} \\[0.5ex]
+\sem{\Gamma \vdash e_1\ e_2 : \tau} & = & \exists \alpha.\ \sem{\Gamma \vdash e_1 : \alpha \to \tau} \wedge \sem{\Gamma \vdash e_2 : \alpha} \\[0.5ex]
+\sem{\Gamma \vdash \lambda(\bar{c}) : \tau} & = & \exists \alpha_1 \alpha_2.\ \alpha_1 \to \alpha_2 \eqd \tau \wedge \bigwedge_i \sem{\Gamma \vdash c_i : \alpha_1 \to \alpha_2} \\[0.5ex]
+\sem{\Gamma \vdash p\ \kw{when}\ \overline{m_i \le n_i}\ .\ e : \tau_1 \to \tau_2} & = &
+   \sem{p \downarrow \tau_1} \wedge \forall \bar{\beta}.\ D \Rightarrow \exists \bar{\mu}\bar{\nu}.\ \bigwedge_i \sem{\Gamma\Gamma' \vdash m_i : \Num(\mu_i)} \\
+ & & \quad \wedge \bigwedge_i \sem{\Gamma\Gamma' \vdash n_i : \Num(\nu_i)} \wedge \bigl(\bigwedge_i \mu_i \le \nu_i \Rightarrow \sem{\Gamma\Gamma' \vdash e : \tau_2}\bigr) \\
+ & & \hfill \text{where } \exists \bar{\beta}\,[D]\,\Gamma' = \sem{p \uparrow \tau_1} \\[0.5ex]
+\sem{\Gamma \vdash \kw{assert\ false} : \tau} & = & \mathbf{F} \\[0.5ex]
+\sem{\Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau} & = &
+   \bigl(\forall \beta.\ \chi(\beta) \Rightarrow \sem{\Gamma' \vdash e_1 : \beta}\bigr) \wedge \bigl(\exists \beta.\ \chi(\beta)\bigr) \wedge \sem{\Gamma' \vdash e_2 : \tau} \\
+ & & \hfill \text{where } \Gamma' = \Gamma\{x \mapsto \forall \beta\,[\chi(\beta)].\,\beta\},\ \chi \text{ fresh} \\[0.5ex]
+\sem{\Gamma \vdash \lambda[K](\bar{c}) : \tau} & = & \exists \alpha_1.\ \mathrm{Result}(\tau) \eqd \varepsilon_K(\alpha_1) \wedge \sem{\Gamma \vdash \lambda(\bar{c}_K) : \tau} \\
+ & & \hfill \text{where } K :: \forall \alpha\gamma\,[\chi_K(\gamma, \alpha)].\ \gamma \longrightarrow \varepsilon_K(\alpha),\ \chi_K \text{ fresh} \\[0.5ex]
+\sem{\Gamma \vdash \kw{let}\ p = e_1\ \kw{in}\ e_2 : \tau} & = &
+   \exists \alpha.\ \sem{\Gamma \vdash e_1 : \alpha} \wedge \bigl(\sem{\Gamma \vdash p\,.\,e_2 : \alpha \to \tau} \vee \bigvee_K \sem{\Gamma \vdash K\,p\,.\,e_2 : \alpha \to \tau}\bigr) \\[1.5ex]
+\sem{x \downarrow \tau} & = & \mathbf{T} \\[0.5ex]
+\sem{K\,\bar{p} \downarrow \tau} & = & \exists \bar{\alpha}'.\ \varepsilon(\bar{\alpha}') \eqd \tau \wedge \forall \bar{\beta}'.\ D' \Rightarrow \bigwedge_i \sem{p_i \downarrow \tau_i'} \\[0.5ex]
+\sem{x \uparrow \tau} & = & \exists \varnothing\,[\mathbf{T}]\,\{x \mapsto \tau\} \\[0.5ex]
+\sem{K\,\bar{p} \uparrow \tau} & = & \exists \bar{\alpha}'\bar{\beta}'\bar{\beta}_i\,[\varepsilon(\bar{\alpha}') \eqd \tau \wedge D' \wedge \bigwedge_i D_i]\ \bigcup_i \Gamma_i
+   \quad \text{where } \exists \bar{\beta}_i\,[D_i]\,\Gamma_i = \sem{p_i \uparrow \tau_i'}
+\end{array}
+\]
+\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause whose body is $\kw{assert\ false}$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
+\label{fig:gen}
+\end{figure}
+
+Figure~\ref{fig:gen} turns a typing question into a formula.
+Where a rule needs a type the program does not give, the formula has an existential variable.
+Where a rule needs a scheme, the formula has a \emph{predicate variable}: $\chi$ for the constraint of a recursive definition, which we call its invariant, and $\chi_K$ for the constraint of an existential type, its postcondition.
+A $\kw{let}$ may or may not open an existential type, and which one it opens is not known in advance, so its formula is a disjunction.
+
+The formula for a program is a conjunction of implications under a quantifier prefix.
+After normalization each implication, which we call a \emph{branch}, has the form $D \Rightarrow C$ with $D$ and $C$ conjunctions of atoms and of applications of predicate variables.
+The premise $D$ collects what the patterns and guards on the way to a program point provide.
+The conclusion $C$ collects what that point requires.
+
+An \emph{answer} $\I$ maps each predicate variable to a formula $\exists \bar{\alpha}.A$ with $A$ a conjunction of atoms, and selects one disjunct for each $\kw{let}$.
+Applying an answer leaves a first-order formula, and the answer is a \emph{solution} if that formula holds in $\mathcal{M}$.
+
+\begin{theorem}[Reduction~\cite{thesis}]
+\label{thm:reduction}
+If $\I$ is a solution of $\sem{\Gamma \vdash e : \tau}$, then $\I(\sem{\Gamma \vdash e : \tau}), \I(\Gamma) \vdash e : \tau$ is derivable with the existential types that $\I$ defines.
+Conversely, if $C, \Gamma \vdash e : \tau$ is derivable and $C$ is satisfiable, some answer $\I$ makes $C \Rightarrow \I(\sem{\Gamma \vdash e : \tau})$ valid.
+\end{theorem}
+
+\noindent
+The first half is what the checker relies on.
+The second half says that the reduction loses no typings.
+It does not say that the search finds them.
+
+\paragraph{What a typing guarantees}
+\mmg embeds into \hmg by adding the inferred schemes as annotations and declaring the datatypes $\varepsilon_K$~\cite{thesis}.
+Type soundness is then that of \hmg~\cite{simonet2007constraint}: evaluation of a well-typed program does not go wrong.
+In our setting the useful consequences are two.
+A well-typed program never evaluates $\kw{assert\ false}$.
+It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
+Both are statements about mathematical integers.
+They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Num(n + n)$ of a sum does not describe a sum that wrapped around.
+\pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof by reference to the embedding, in the appendix.}

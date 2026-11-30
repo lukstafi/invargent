@@ -1,0 +1,49 @@
+\section{Limitations}
+\label{sec:limits}
+
+\paragraph{The search is incomplete and not characterized}
+We cannot say in advance which programs it types.
+It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
+
+\paragraph{The checker rejects answers that may be right}
+\NCheckerUndecided{} programs are rejected because the solver cannot decide an obligation, and five because the search's witness order is not the order of the rules.
+The witnesses of \S\ref{sec:undecided} address the first group, by how much we have yet to measure.
+The second needs either a parametricity rule with its own soundness proof or a search that respects the order.
+
+\paragraph{Higher-order programs}
+A precondition constrains the indices of a function's arguments.
+It cannot constrain the behaviour of an argument that is itself a function, beyond its type.
+Liquid types can, and programs that rely on this are not in our benchmark set because we cannot type them.
+
+\paragraph{Small programs}
+The largest benchmark has \NMaxLines{} lines.
+The search is exponential in places, and we have no evidence about modules of thousands of lines.
+The intended use is to infer the types of a few definitions at a time and to keep the inferred types in the source, where the checker alone can maintain them.
+
+\paragraph{Linear arithmetic over the rationals}
+Indices are linear, and multiplication of two indices is not expressible.
+The rational reading of integers is discussed in \S\ref{sec:threats}.
+
+\section{Conclusion}
+
+Types with numeric invariants and existential postconditions can be inferred for unannotated programs over GADTs, for the programs we tried, by a search that nobody has to trust.
+The search proposes a typing, and a small checker that knows only the typing rules and an SMT solver decides.
+The separation was forced on us by bugs, and we now think it is the right design for any inference procedure that is more search than algorithm.
+It also made the comparison with other tools possible: the checker's generator, run with predicates in place of constraints, is the Horn-clause export.
+
+The comparison did not show that our constraint solving is stronger than that of Horn-clause solvers.
+It showed that those solvers, started from our type shapes and our entry preconditions, recover most of what remains.
+What they are started from is the contribution of the search.
+
+\section*{Data Availability}
+\pending{An anonymized artifact will be uploaded with the submission: the source of the tool at the commit of the tables, the \NAllPrograms{} programs with their expected signatures, the LiquidHaskell ports with the script that tests each annotation line, the evaluation script with the pinned versions of every solver, and the result files from which the tables and every number in the text are generated.}
+
+\section*{AI Use}
+\draftnote{The ICFP 2027 call requires this section, inside the page limit, when AI tools were used to create code, proofs, data, tests or other research artifacts. The text below is a first draft from the repository's history and must be corrected by the authors.}
+AI coding agents were used extensively in this work, under the direction and review of the authors.
+The search of \S\ref{sec:search} was designed and first implemented by hand.
+The proposal strategies of \S\ref{sec:strategies} and the Sprint tier of benchmark programs were written with an AI coding agent, which co-authored every commit of that development.
+The review that found the unsound acceptances of \S\ref{sec:checker-found} was carried out with AI agents and its reproductions were confirmed by running them.
+The checker, the Horn-clause export, the evaluation script and the LiquidHaskell ports were written by AI agents to specifications by the authors, and reviewed.
+A draft of this text was produced with an AI assistant and revised by the authors.
+The design of the checker responds to this situation directly: no property claimed in this paper rests on code that was accepted because it looked right.

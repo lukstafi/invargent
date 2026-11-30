@@ -1,0 +1,135 @@
+\section{Overview}
+\label{sec:overview}
+
+Four small programs show the three kinds of unknown, and a fifth shows the checker at work.
+Each program is given whole, apart from the declarations of its primitives.
+
+\subsection{A precondition for an entry point}
+\label{sec:ov-dotprod}
+
+Arrays are a datatype indexed by their length, and the primitives state their requirements as constraints.
+
+\begin{code}
+datatype Array : type * num
+external let array_get : ∀n, k, a [0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Num k → a
+external let array_length : ∀n, a. Array (a, n) → Num n
+
+let dotprod v1 v2 =
+  let rec loop n sum i =
+    if n <= i then sum
+    else loop n (add (prod (array_get v1 i) (array_get v2 i)) sum) (i + 1) in
+  loop (array_length v1) int0 0
+\end{code}
+
+\noindent
+A number has the singleton type $\Num(n)$, so the test \texttt{n <= i} adds $i + 1 \le n$ to what the \texttt{else} branch may assume.
+The loop's bound is the length of \texttt{v1}, so the first access is then safe.
+The second needs $i + 1$ to be at most the length of \texttt{v2}, and nothing in the program says so.
+Abduction asks what is missing, and answers with the weakest thing that suffices:
+
+\begin{code}
+val dotprod : ∀k, n [k ≤ n]. Array (Int, k) → Array (Int, n) → Int
+\end{code}
+
+\noindent
+Nothing calls \texttt{dotprod}, so a tool that infers refinements from uses has nothing to go on.
+Our LiquidHaskell port of this program has one line of annotation, the type of \texttt{dotprod}, and without it the port is rejected.
+We wrote that line the way a programmer would, requiring the two lengths to be equal.
+The inferred precondition is weaker.
+
+\subsection{A postcondition}
+\label{sec:ov-filter}
+
+\begin{code}
+datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀n, a [0 ≤ n]. a * List (a, n) ⟶ List (a, n+1)
+
+let rec filter f =
+  efunction LNil -> LNil
+    | LCons (x, xs) ->
+      eif f x then let ys = filter f xs in LCons (x, ys)
+      else filter f xs
+\end{code}
+
+\noindent
+The length of the result is not a function of the length of the argument, so no type of the form $\tc{List}(a, n) \to \tc{List}(a, t)$ fits.
+The keyword \texttt{efunction} says that the result of this function is packaged in an existential type, and \texttt{eif} is the conditional that goes with it.
+The keyword carries no type.
+The result type and its constraint are inferred:
+
+\begin{code}
+val filter : ∀n, a. (a → Bool) → List (a, n) → ∃k[0 ≤ k ∧ k ≤ n]. List (a, k)
+\end{code}
+
+\noindent
+The three branches return lists of lengths $0$, $k'+1$ and $k'$, where $k'$ is whatever the recursive call returned.
+Generalization looks for the strongest constraint that all three satisfy.
+It starts from the base case, which gives $k = 0$, and widens over the iterations as the recursive branches come to rely on the postcondition they help to define.
+The binding \texttt{let ys = ... in} opens the package that the recursive call returns.
+The programmer does not write the unpacking either.
+
+\subsection{An index that is not in the program}
+\label{sec:ov-flatten}
+
+\begin{code}
+let rec flatten_pairs =
+  function LNil -> LNil
+    | LCons ((x, y), l) -> LCons (x, LCons (y, flatten_pairs l))
+
+val flatten_pairs : ∀n, a. List ((a, a), n) → List (a, 2 n)
+\end{code}
+
+\noindent
+The coefficient $2$ occurs nowhere in the source.
+Abduction derives it from the two equations that the branches impose on the unknown result index.
+An approach that instantiates a fixed set of qualifier templates with program variables finds this type only if a template with the right shape is supplied.
+In the same way \tool infers $\tc{Binary}(n+k+i)$ for the result of a ripple-carry adder over binary numerals indexed by their value, from a definition with no arithmetic in it.
+\pending{Port \texttt{flatten\_pairs}, \texttt{binary\_plus} and \texttt{avl\_tree} to LiquidHaskell and report which qualifiers or signatures each needs. The claim about templates is from the design of Liquid types, not yet from a run.}
+
+\subsection{A type equation}
+
+The unknowns are not all numeric.
+The textbook GADT example needs no change:
+
+\begin{code}
+datatype Term : type
+datacons Lit : Int ⟶ Term Int
+datacons IsZero : Term Int ⟶ Term Bool
+datacons If : ∀a. Term Bool * Term a * Term a ⟶ Term a
+
+let rec eval = function
+  | Lit i -> i
+  | IsZero x -> is_zero (eval x)
+  | If (b, t, e) -> if eval b then eval t else eval e
+
+val eval : ∀a. Term a → a
+\end{code}
+
+\noindent
+Each branch has its own type under its own equation, and \texttt{eval} is used at three instances inside its definition.
+The search finds $\forall a.\ \tc{Term}(a) \to a$ by abduction over type equations.
+GHC and OCaml accept the definition only with that signature written.
+The examples of the GADT tier in \S\ref{sec:eval} are of this kind, and in the others the two sorts interact: the index of an AVL tree is numeric, and its element type is not.
+
+\subsection{An answer the checker rejects}
+\label{sec:ov-reject}
+
+\begin{code}
+external let need : ∀i, k [min (k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool
+let f = fun s -> need s
+let bad = f 1
+\end{code}
+
+\noindent
+The primitive requires its argument to be at most zero, in a roundabout way: some $k \ge 1$ must have $\min(k, i) \le 0$.
+Until the work reported here, the search answered $\texttt{f} : \forall n.\ \Num(n) \to \tc{Bool}$.
+It had kept the atom $\min(k, n) \le 0$ aside as a residue to deal with later, and then dropped it.
+The generated OCaml program failed its assertion.
+
+The checker takes the program with the answer written in and applies the typing rules to it.
+The body of \texttt{f} under the scheme $\forall n.\ \Num(n) \to \tc{Bool}$ yields one obligation,
+\[ \forall n.\ \exists k.\ \min(k, n) \le 0 \wedge 1 \le k , \]
+and the solver refutes it at $n = 1$.
+The tool now reports that the requirement of \texttt{need} does not follow in the definition of \texttt{f}, and writes no output.
+The checker did not need to know why the search went wrong.
