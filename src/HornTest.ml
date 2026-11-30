@@ -119,6 +119,17 @@ let tests = "Horn" >::: [
         let _, _, file, _ = export ~entry:Horn.Entry_any source in
         assert_equal ~printer:Fun.id "unsat" (fst (spacer file)));
 
+    "the datatypes are declared for whatever the clauses print" >:: (fun () ->
+        (* A ground order atom prints with oleq, OFin and OTop. *)
+        let loc = Defs.dummy_loc in
+        let order = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Zero, OrderDefs.Top, loc))) in
+        let bool = Terms.Eqty (Terms.TCons (Terms.booltype, []), Terms.TCons (Terms.booltype, []), loc) in
+        let x = Defs.VNam (Defs.Num_sort, "x") in
+        let num = Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, x), NumDefs.Cst (0, 1), loc))) in
+        assert_bool "a ground order atom" (Smt.mentions_datatypes (Smt.atom order));
+        assert_bool "a type constant" (Smt.mentions_datatypes (Smt.atom bool));
+        assert_bool "not a numeric atom" (not (Smt.mentions_datatypes (Smt.atom num))));
+
     "integer mode scales coefficients exactly" >:: (fun () ->
         (* 3e18 fits an int; doubled, it does not. *)
         let x = Defs.VNam (Defs.Num_sort, "x") in

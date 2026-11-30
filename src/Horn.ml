@@ -729,28 +729,9 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
 
 let count kind cls = List.length (List.filter (fun c -> c.kind = kind) cls)
 
-let rec all_atoms = function
-  | Checker.Atoms ls -> List.map (fun l -> l.Checker.atom) ls
-  | Checker.Conj fs -> List.concat_map all_atoms fs
-  | Checker.Imp (p, f) -> p @ all_atoms f
-  | Checker.All (_, f) | Checker.Ex (_, f) -> all_atoms f
-
-let rec bound_sorts = function
-  | Checker.Atoms _ -> []
-  | Checker.Conj fs -> List.concat_map bound_sorts fs
-  | Checker.Imp (_, f) -> bound_sorts f
-  | Checker.All (vs, f) | Checker.Ex (vs, f) -> List.map var_sort vs @ bound_sorts f
-
-(* Whether a clause mentions the type or the order sort, anywhere. *)
-let uses_datatypes cls =
-  List.exists (fun c ->
-      List.exists (fun v -> var_sort v <> Num_sort) c.vars
-      || List.exists (fun s -> s <> Num_sort) (bound_sorts c.ob.goal)
-      || List.exists (fun a -> match a with
-          | Eqty (t, _, _) -> typ_sort t <> Num_sort
-          | _ -> false)
-        (c.ob.prems @ all_atoms c.ob.goal))
-    cls
+(* Whether the clauses need the type and order datatypes: read off the text
+   they print, so it cannot drift from what the printer emits. *)
+let uses_datatypes cls = List.exists (fun c -> Smt.mentions_datatypes c.text) cls
 
 let pr_header ppf ~source ~roots cls =
   let p fmt = Format.fprintf ppf fmt in

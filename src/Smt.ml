@@ -269,6 +269,20 @@ let declare_types ctors =
   ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
   ^ String.concat " " (List.map ctor ctors) ^ ")))"
 
+(** Whether an SMT-LIB token is a symbol [declare_types] defines: the sorts,
+    constructors, fields and functions of [Ty] and [Ord]. Kept beside
+    [declare_types] so that the two change together. *)
+let datatype_symbol tok =
+  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "OFin"; "ofin"; "OTop";
+                "ovalid"; "osucc"; "oleq"; "omin"; "omax"]
+  || String.starts_with ~prefix:"|T_" tok || String.starts_with ~prefix:"|Ex" tok
+
+(** Whether SMT-LIB text names a symbol [declare_types] defines. *)
+let mentions_datatypes text =
+  List.exists datatype_symbol
+    (String.split_on_char ' ' (String.map (function
+         | '(' | ')' | '\n' | '\t' -> ' ' | c -> c) text))
+
 (** {2 The solver process} *)
 
 type answer = Sat | Unsat | Unknown of string
