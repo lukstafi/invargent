@@ -69,13 +69,15 @@ The cap trace explains why delaying the jump on the command line helps. The firs
 
 Revision `8c9d34f` keeps the first jump at pass 8. If postcondition inference restarts at pass $s$ past the current threshold, it schedules the next eligible jump at $2s+1$. The restart thus gets $s+1$ passes to develop its approximation before widening. The enclosing iteration budget still applies. Each alternative explored by backtracking inherits the schedule at its own call site.
 
-| Cap $M$ | Restart passes | First successful pass |
-|---|---|---|
-| 8 | 10 | 21 |
-| 16 | 10, 23 | 42 |
-| 32 | 10, 23, 49 | 83 |
-| 64 | 10, 23, 49, 101 | 167 |
-| 128 | 10, 23, 49, 101, 205 | 336 |
+| Cap $M$ | Restart passes | First successful pass at `8c9d34f` | at `34dedaa` |
+|---|---|---|---|
+| 8 | 10 | 21 | 21 |
+| 16 | 10, 23 | 42 | 41 |
+| 32 | 10, 23, 49 | 83 | 84 |
+| 64 | 10, 23, 49, 101 | 167 | 167 |
+| 128 | 10, 23, 49, 101, 205 | 336 | 335 |
+
+Revision `03a5cb6` checks each extremum arm against every supplier before exporting it. That check changes the approximations a restarted attempt passes through, and with them the length of the last attempt. The restart passes stay the same. At `34dedaa` the last attempt ends one pass earlier than at `8c9d34f` for caps 16 and 128, and one pass later for cap 32. The driver gives each cap the larger of the two budgets, at which both revisions converge.
 
 Every row uses the single attached requirement $y\le M+1$. The driver executes each accepted program at depth $M+1$. For $M=8$, budget 20 still fails, budget 21 suffices, and a later client requiring $y\le8$ is rejected. The bare definition still exports its weak scheme before seeing a later caller. In the moving-floor example the postcondition demand repeats without triggering a restart, so this scheduling rule has no opportunity to change the run. [Executable comparisons](thesis-review-12.py) · [Moving-floor driver](thesis-review-11.py)
 
