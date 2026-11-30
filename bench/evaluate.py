@@ -112,7 +112,8 @@ def verdict(out, status):
     if status is None:
         return "timeout"
     for line in out.splitlines():
-        word = line.strip().lower()
+        # PCSat appends its iteration count: "sat,2".
+        word = line.strip().lower().split(",")[0]
         if word in ("sat", "unsat", "unknown", "timeout"):
             return word
     return "error"
@@ -280,6 +281,10 @@ def infer_alone(row, args, disable):
         res = {"time": secs, "signature": None, "detail": ""}
         if status is None:
             res["verdict"] = "timeout"
+        elif status < 0:
+            # Killed by a signal, such as the system's memory limit: no verdict.
+            res["verdict"] = "killed"
+            res["detail"] = "signal %d" % -status
         elif status != 0:
             res["verdict"] = "rejects"
             # The error, without the hints printed after it.
@@ -304,6 +309,8 @@ def infer_alone(row, args, disable):
 
 def compare(base, other):
     """How a run with strategies off differs from the default run."""
+    if other["verdict"] == "killed":
+        return "killed"
     if other["verdict"] == base["verdict"]:
         if other["verdict"] == "accepts" and other["signature"] != base["signature"]:
             return "other type"
@@ -409,7 +416,13 @@ def recheck_timeouts(args):
         if not line.startswith("#") and line.strip():
             fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
             by_name[fields[0]] = fields
-    timed_out = lambda r: "timeout" in r["outcome"] or r["baseline"] == "timeout"
+    timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
+                              for w in ("timeout", "killed"))
+    # Rerun with the limit of the run that wrote the table.
+    m = re.search(r"limit: InvarGenT (\d+) s", "\n".join(ablation_header(args.out)))
+    if m:
+        args.infer_timeout = int(m.group(1))
+    names = strategies()
     programs = []
     for r in records:
         if timed_out(r) and r["program"] not in programs:
@@ -426,7 +439,7 @@ def recheck_timeouts(args):
                 continue
             # A default run that times out again leaves nothing to compare
             # with: the program is not ablated, and its cells are not rerun.
-            if base["verdict"] == "timeout" and r["strategy"] != "none":
+            if base["verdict"] in ("timeout", "killed") and r["strategy"] != "none":
                 continue
             count += 1
             if r["strategy"] == "none":
@@ -443,9 +456,24 @@ def recheck_timeouts(args):
                 r["baseline"] = outcome
                 r["detail"] = "reached: " + ("unknown" if base["reached"] is None
                                              else ",".join(base["reached"]))
+        if base["verdict"] in ("timeout", "killed"):
+            continue
         for r in records:
-            if r["program"] == name and base["verdict"] != "timeout":
+            if r["program"] == name:
                 r["baseline"] = base["verdict"]
+        # A default run that finishes now, where it timed out before, has no
+        # strategy cells yet: run the strategies it reached, and all of them.
+        if not any(r["program"] == name and r["strategy"] != "none" for r in records):
+            at = max(i for i, r in enumerate(records) if r["program"] == name)
+            for s in (base["reached"] if base["reached"] is not None else names) + ["all"]:
+                again = infer_alone(row, args, [s])
+                count += 1
+                at += 1
+                records.insert(at, {
+                    "program": name, "tier": row[1], "strategy": s,
+                    "outcome": compare(base, again), "time": "%.2f" % again["time"],
+                    "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
+                    "detail": again["detail"], "first_outcome": "not run"})
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "first_outcome"]
     with open(path, "w", newline="") as f:
@@ -475,10 +503,15 @@ def ablation_header(out):
 def render_ablation(out_dir, header):
     """Write ablation.md from ablation.csv. The header lines name the commit,
     the machine and the limits of the run that wrote the CSV."""
-    names = strategies()
-    doc = dict(l.split(None, 1) for l in subprocess.run(
-        [EXE, "-list_strategies"], capture_output=True, text=True).stdout.splitlines()
-        if l.strip())
+    # The strategies of the run are those its CSV names; the binary, when
+    # built, adds its descriptions and the strategies no program reached.
+    try:
+        listing = subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                                 text=True).stdout.splitlines()
+    except OSError:
+        listing = []
+    doc = dict(l.split(None, 1) for l in listing if l.strip())
+    names = []
     progs, tier, base, cells = [], {}, {}, {}
     for r in csv.DictReader(open(os.path.join(out_dir, "ablation.csv"))):
         if r["strategy"] == "none":
@@ -490,15 +523,23 @@ def render_ablation(out_dir, header):
                 "reached": None if reached == "unknown"
                 else [s for s in reached.split(",") if s]}
         else:
+            if r["strategy"] != "all" and r["strategy"] not in names:
+                names.append(r["strategy"])
             first = r.get("first_outcome") or ""
             cells[(r["program"], r["strategy"])] = r["outcome"] + (
                 "" if not first else ", rechecked" if first == r["outcome"]
+                else ", run when the default finished" if first == "not run"
                 else ", rechecked: first %s" % first)
     # A program whose default run times out has no verdict to compare with,
     # so it is outside the ablation.
-    outside = [p for p in progs if base[p]["verdict"] == "timeout"]
+    for p in progs:
+        if base[p]["reached"]:
+            names += [s for s in base[p]["reached"] if s not in names]
+    # In the registry's order, then any the binary no longer has.
+    names = list(doc) + [s for s in names if s not in doc]
+    outside = [p for p in progs if base[p]["verdict"] in ("timeout", "killed")]
     progs = [p for p in progs if p not in outside]
-    changed_cell = lambda p, s: not cells.get((p, s), "same").startswith("same")
+    changed_cell = lambda p, s: not cells.get((p, s), "same").startswith(("same", "killed"))
     # The programs whose default run consulted each strategy; a default run
     # cut off by the time limit counts for every strategy.
     reached = {s: [p for p in progs if base[p]["reached"] is None
@@ -517,10 +558,16 @@ def render_ablation(out_dir, header):
             "disagree. The `all` row switches every strategy off at once, which also "
             "shows the rows where two strategies cover for each other.", "",
             "Not switched: the call openings at two endpoints, at the hull and at the "
-            "components (`Endpoints`, `Result_keys`), which #38 removes, and the "
+            "components (`Endpoints`, `Result_keys`), which #38 removes. They stay on "
+            "in every run, so they can mask the effect of `exclude_bands`. Nor is the "
             "erasure of guarded arms through `impossible_guard` and "
-            "`Already_excluded`, which #6 removes. They stay on in every run, so "
-            "they can mask the effect of `exclude_bands` and `guard_erasure`. The "
+            "`Already_excluded`, which #6 removes, but it belongs to the mode that "
+            "`guard_erasure` switches off. So the `guard_erasure` row also counts "
+            "the programs that rest on those two routes, and cannot be judged until "
+            "#6 lands. Switches nest: `complement_proofs` is the pass that collects "
+            "the guard bands and the ambiguous comparisons, so without it "
+            "`boundary_probes` and the call proposals have nothing to work on, and "
+            "its row includes theirs. The "
             "times of the cyclic-value rows include the check of each tight opening "
             "the search exports (#44, `NumS.instance_opening`), which is part of "
             "those strategies, not a strategy of its own.", ""]

@@ -72,9 +72,9 @@ The table lists, per strategy, the programs that reach it and the programs that 
 Two limits of reading the table:
 
 - **Strategies can cover for each other.** When two strategies give the same answer, each is "not needed" alone. The row with every strategy off bounds this from the other side.
-- **Switches nest.** `guard_erasure` gates the comparison strategies (`complement_proofs`, `boundary_probes`) and the call proposals they lead to, so a program that needs one of those also changes without `guard_erasure`.
+- **Switches nest.** `guard_erasure` gates the comparison strategies (`complement_proofs`, `boundary_probes`) and the call proposals they lead to, so a program that needs one of those also changes without `guard_erasure`. `complement_proofs` is the pass that collects the guard bands and the ambiguous comparisons, so without it `boundary_probes` and the call proposals have nothing to work on.
 
-Not switched: the call openings at two endpoints, at the hull and at the components, which #38 removes, and the erasure of guarded arms through `impossible_guard` and `Already_excluded`, which #6 removes. The retries inside abduction (the unsplit and `fixed_for` retries of `NumS.abd`, and the retry of `NumS.abd_branches` with dead-code cases kept) and the iteration of `Invariants.solve` (the widening window, `supplier_pass`, `recover_caller`) are not proposal strategies in the sense of #24. They are candidates for a second round.
+Not switched: the call openings at two endpoints, at the hull and at the components, which #38 removes. The erasure of guarded arms through `impossible_guard` and `Already_excluded`, which #6 removes, has no switch of its own, but it belongs to the mode that `guard_erasure` switches off, so that row cannot be judged until #6 lands. The retries inside abduction (the unsplit and `fixed_for` retries of `NumS.abd`, and the retry of `NumS.abd_branches` with dead-code cases kept) and the iteration of `Invariants.solve` (the widening window, `supplier_pass`, `recover_caller`) are not proposal strategies in the sense of #24. They are candidates for a second round.
 
 ## Golem
 
@@ -95,5 +95,5 @@ Twelve programs have an existential head, and no solver in the table takes them.
 - **Command.** `main.exe -c config/solver/pcsat.json -p chc file.smt2`. The answer goes to standard output as `sat,N`, `unsat,N`, `unknown` or `timeout`, where `N` counts CEGIS iterations.
 - **No model to check.** PCSat prints no solution. The `dbg_pcsat.json` configuration checks its own solution against the clauses and prints a `(sat-check …)` report, but that is the solver checking itself, not the independent check the other columns get (`-horn_model`). A `sat` can still be set against InvarGenT's own answer, which solves the same clauses (`answer solves clauses`), so the problem is known to be satisfiable. An `unsat` against a passing `answer solves clauses` would be a disagreement to report.
 
-`evaluate.py` is ready for such a solver. An entry of `SOLVERS` with `"existential": True` runs on clauses with an existential head, and `"model": False` skips the check of a model.
+`evaluate.py` is ready for such a solver. An entry of `SOLVERS` with `"existential": True` runs on clauses with an existential head, `"model": False` skips the check of a model, and the verdict reader takes PCSat's `sat,N`.
 

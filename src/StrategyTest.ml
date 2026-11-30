@@ -27,6 +27,11 @@ let witnesses : (Strategy.t * string * change) list =
     affine_retry, "joint_affine_abduction", r Num_abduction;
     joint_retry, "joint_affine_abduction", r Num_abduction;
     combined_guards, "broader_guard", r Num_abduction;
+    branch_packages, "packed_closure", r Type_mismatch;
+    name_consumed_matches, "observed_coordinate", r Num_budget;
+    value_patterns, "constructor_value_bounds", r Num_abduction;
+    exclude_bands, "fractional_guard_result", r Type_mismatch;
+    guardless_callers, "local_guard_helper", Other_type;
     guard_erasure, "guarded_interval_bands", r Type_mismatch;
     complement_proofs, "interior_interval", r Type_mismatch;
     call_inputs, "callback_input", Rejects_saying "term abduction failed";
@@ -39,21 +44,10 @@ let witnesses : (Strategy.t * string * change) list =
     alias_reuse, "weighted_prefix_cycle", Other_type;
   ]
 
-(* The strategies with no witness here, each with the reason. Those that
-   no program of bench/programs.tsv needs are the finding for #18. *)
-let no_witness : (Strategy.t * string) list =
-  let needed_by_none = "no program of bench/programs.tsv needs it" in
-  Strategy.[
-    branch_packages, needed_by_none;
-    name_consumed_matches, needed_by_none;
-    boundary_probes, needed_by_none;
-    value_patterns, needed_by_none;
-    guarded_calls, needed_by_none;
-    guardless_callers, needed_by_none;
-    sampled_calls, needed_by_none;
-    symbolic_calls, needed_by_none;
-    exclude_bands, "without it, opposite_result_bands runs past the time limit";
-  ]
+(* The strategies that no program of bench/programs.tsv needs, as
+   bench/results/ablation.md found: the finding for #18. *)
+let no_witness : Strategy.t list =
+  Strategy.[boundary_probes; sampled_calls; symbolic_calls; guarded_calls]
 
 let tests = "Strategy" >::: [
     "the strategy names are unique" >:: (fun () ->
@@ -73,7 +67,7 @@ let tests = "Strategy" >::: [
          with Exit -> ());
         assert_bool "cycle_word stays off afterwards" Strategy.cycle_word.Strategy.enabled);
     "every strategy has a witness or is listed as needed by no fixture" >:: (fun () ->
-        let covered = List.map (fun (s, _, _) -> s) witnesses @ List.map fst no_witness in
+        let covered = List.map (fun (s, _, _) -> s) witnesses @ no_witness in
         List.iter (fun s ->
             assert_bool (s.Strategy.name ^ " has no witness and is not listed")
               (List.memq s covered)) (Strategy.all ()));
