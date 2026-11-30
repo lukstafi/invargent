@@ -11,8 +11,8 @@ first changed expectation, as recorded.
 
 Not replayed here: the modes that take an executable from an earlier revision
 (`--before`, `--trace` and the like) or an OCaml driver built from a patched
-compiler (`--driver`, `--numeric-driver`, thesis-review-7.py,
-thesis-review-20-audit.py, thesis-review-61-oracle.py). Each note names the
+compiler (`--driver`, `--numeric-driver`, thesis-review-4.py,
+thesis-review-7.py, thesis-review-20-audit.py, thesis-review-61-oracle.py). Each note names the
 revision and patches those need.
 
 Exits 0 when every check passes, 1 otherwise.
@@ -31,11 +31,16 @@ HERE = Path(__file__).resolve().parent
 SELF = {"replay-all.py", "replay_support.py"}
 # Scripts whose only mode takes an executable this replay does not build.
 NEEDS_PATCHED_EXECUTABLE = {
+    "thesis-review-4.py": "the checker built from the driver it prints",
     "thesis-review-7.py": "the pruning driver built from thesis-review-7-pruning.ml",
     "thesis-review-20-audit.py": "the probe built from the review 20 audit patch",
     "thesis-review-61-oracle.py": "a checker built from the driver it prints",
 }
 COMPILER_NAMES = {"invargent", "compiler", "solver"}
+# Drivers whose compiler argument is optional to argparse but that refuse to
+# run without an executable.
+NEEDS_SOME_EXECUTABLE = {"thesis-review-38.py", "thesis-review-39.py",
+                         "thesis-review-40.py", "thesis-review-61.py"}
 
 
 def driver_contract(path):
@@ -62,7 +67,7 @@ def driver_contract(path):
                 required = isinstance(flag, ast.Constant) and flag.value is True
     if guard is None:
         return None
-    guard["required"] = bool(required)
+    guard["required"] = bool(required) or path.name in NEEDS_SOME_EXECUTABLE
     return guard
 
 

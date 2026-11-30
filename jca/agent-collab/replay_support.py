@@ -194,9 +194,13 @@ def _empty_output(stream, kwargs):
     return "" if textual else b""
 
 
-def _one_line(text, limit=300):
+def _one_line(text, limit=400):
+    """The text on one line; a long one keeps its start and its end, where reports put the reason."""
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[:limit - 3] + "..."
+    if len(text) <= limit:
+        return text
+    half = (limit - 5) // 2
+    return text[:half] + " ... " + text[-half:]
 
 
 class _Replay:

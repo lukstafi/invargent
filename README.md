@@ -12,6 +12,25 @@ The `jca` directory holds the research notes on joint constraint abduction that 
 
 The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
 
+The checks in `jca/agent-collab` rerun with `replay-all.py` in that directory. The Python checks need Python 3 with the packages in its `requirements.txt` (z3-solver and sympy), and OCaml's `ocaml` to run the generated programs. The drivers that take an InvarGenT executable run against `--compiler`:
+
+```
+python3 -m venv .venv && .venv/bin/pip install -r jca/agent-collab/requirements.txt
+.venv/bin/python3 jca/agent-collab/replay-all.py --compiler _build/install/default/bin/invargent --logs replay-logs
+```
+
+Each driver names the revision its note describes. Run against another revision (`--revision`, by default this checkout's `HEAD`), a driver prints each program it compiles with the compiler's time, marks those whose behaviour differs from that revision, and still passes; it ends with one line starting `replay:`. Run against the revision its note names, a changed expectation fails the driver, as when the note was written. `replay_support.py` says exactly what report mode does. `--only <regex>` selects checks by file name, and `--save-programs <dir>` keeps every program a driver compiles, with its options, so that a set of programs can be timed or bisected across revisions without the drivers. The replay does not run the modes that take an executable from an older or patched revision (`--before`, `--trace`, `--driver` and the like); each note names what those need. The checker's verdicts on some programs depend on z3's time limit (#39), so on a loaded machine set `INVARGENT_CHECK_TIMEOUT_MS=60000`, as CI does.
+
+On a shared M-series Mac in November 2026, the 70 Python checks that take no executable ran in about a minute together. The drivers take from seconds to minutes each: in a sample against `master`, review 6 took 2 s, review 17 27 s, review 20 under 2 minutes and review 27 under 3 minutes. The full set of drivers has not been timed; drivers 15 and 24–29 alone compile 112 programs, which took about 5 minutes after #42.
+
+`--lean` also checks the 82 Lean files, compiling first the ones a sibling imports. It needs Lean 4.19.0 with mathlib v4.19.0, which `lean-toolchain` and `lakefile.toml` in that directory pin. Set it up once there with `lake update` and `lake exe cache get`, which downloads several gigabytes of mathlib. On macOS 27, `lake exe cache get` fails as `dyld: __DATA_CONST segment missing SG_READ_ONLY flag` with the linker bundled in Lean 4.19; linking the cache tool with the system compiler works:
+
+```
+TC=$HOME/.elan/toolchains/leanprover--lean4---v4.19.0
+rm -f .lake/packages/mathlib/.lake/build/bin/cache
+LIBRARY_PATH=$TC/lib:$TC/lib/lean LEAN_CC=/usr/bin/clang lake exe cache get
+```
+
 Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
 
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
