@@ -1,4 +1,6 @@
 """Check staged admissions, the rejected circular proof, and the exported numeric contracts."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="b56ec02", compiler="positional")
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

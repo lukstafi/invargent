@@ -1,5 +1,8 @@
-; jca/ holds research notes and is not part of the build.
-(dirs src examples doc)
+; jca/ holds research notes and is not part of the build. Dune sees it as data,
+; so that a test can compare its fixture copies with examples/.
+(dirs src examples doc jca)
+
+(data_only_dirs jca)
 
 ; A plain `dune build` builds and stages what `dune install` installs. The
 ; tests (which need ounit2) build under `dune test`, and the PDFs in doc/

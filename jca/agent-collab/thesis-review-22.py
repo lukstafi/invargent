@@ -1,4 +1,6 @@
 """Compile guard contracts, execute their clients and compare discard traces."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="e9d7a45", compiler="positional")
 import argparse
 import os
 from pathlib import Path

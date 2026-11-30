@@ -1,4 +1,6 @@
 """Replay the folded witness certificates against the native compiler and exact linear arithmetic."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="50b2a4e", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
 from pathlib import Path

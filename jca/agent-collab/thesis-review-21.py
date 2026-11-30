@@ -1,4 +1,6 @@
 """Check recursive callers under impossible guards and execute their OCaml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="82587e2", compiler="positional")
 import argparse
 from pathlib import Path
 import runpy

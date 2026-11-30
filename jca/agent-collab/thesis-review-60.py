@@ -1,4 +1,6 @@
 """Replay the fixed-axis and switched-axis recursive guards over exact rationals."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 import argparse
 from collections import deque
 from fractions import Fraction as F

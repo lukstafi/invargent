@@ -1,4 +1,6 @@
 """Replay component-wise key admission, the narrowed domain, and the flag-controlled interval."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="98a3e17", compiler="positional")
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

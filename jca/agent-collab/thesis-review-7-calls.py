@@ -1,4 +1,6 @@
 """Run reflected split-constructor programs on both sides of the proved shift threshold."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="3ba298f", compiler="positional")
 
 import argparse
 from pathlib import Path

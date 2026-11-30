@@ -1,0 +1,240 @@
+"""Run every check in this directory: the Lean files, the Python scripts, and the drivers.
+
+The Lean files are checked with `--lean`, from a Lake environment set up as the
+README describes; files imported by a sibling are compiled first. The Python
+scripts that take no executable run without arguments. The drivers that take an
+InvarGenT executable, those that call `replay_support.guard`, run against
+`--compiler` with JCA_COMPILER_REVISION set to `--revision`. A driver whose note
+describes another revision reports each program whose behaviour differs, with
+its time, and passes; one whose note describes this revision fails on the
+first changed expectation, as recorded.
+
+Not replayed here: the modes that take an executable from an earlier revision
+(`--before`, `--trace` and the like) or an OCaml driver built from a patched
+compiler (`--driver`, `--numeric-driver`, thesis-review-4.py,
+thesis-review-7.py, thesis-review-20-audit.py, thesis-review-61-oracle.py). Each note names the
+revision and patches those need.
+
+Exits 0 when every check passes, 1 otherwise.
+"""
+import argparse
+import ast
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+HERE = Path(__file__).resolve().parent
+SELF = {"replay-all.py", "replay_support.py"}
+# Scripts whose only mode takes an executable this replay does not build.
+NEEDS_PATCHED_EXECUTABLE = {
+    "thesis-review-4.py": "the checker built from the driver it prints",
+    "thesis-review-7.py": "the pruning driver built from thesis-review-7-pruning.ml",
+    "thesis-review-20-audit.py": "the probe built from the review 20 audit patch",
+    "thesis-review-61-oracle.py": "a checker built from the driver it prints",
+}
+COMPILER_NAMES = {"invargent", "compiler", "solver"}
+# Drivers whose compiler argument is optional to argparse but that refuse to
+# run without an executable.
+NEEDS_SOME_EXECUTABLE = {"thesis-review-38.py", "thesis-review-39.py",
+                         "thesis-review-40.py", "thesis-review-61.py"}
+
+
+def driver_contract(path):
+    """The guard's keywords, and whether the driver can run without the compiler.
+
+    None when the script calls no guard."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    guard = None
+    required = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr == "guard" and getattr(node.func.value, "id", None) == "replay_support":
+            guard = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
+        elif node.func.attr == "add_argument" and node.args:
+            first = node.args[0]
+            if not isinstance(first, ast.Constant):
+                continue
+            keywords = {k.arg: k.value for k in node.keywords}
+            if first.value in COMPILER_NAMES:
+                required = "nargs" not in keywords
+            elif first.value == "--compiler":
+                flag = keywords.get("required")
+                required = isinstance(flag, ast.Constant) and flag.value is True
+    if guard is None:
+        return None
+    guard["required"] = bool(required) or path.name in NEEDS_SOME_EXECUTABLE
+    return guard
+
+
+def lean_order(files, wanted):
+    """The wanted files, each after the siblings it imports, which are included."""
+    names = {f.stem: f for f in files}
+    imports = {f.stem: re.findall(r"^import\s+«?([\w.-]+?)»?\s*$", f.read_text(encoding="utf-8"), re.M)
+               for f in files}
+    order, seen = [], set()
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        for dependency in imports[name]:
+            if dependency in names:
+                visit(dependency)
+        order.append(names[name])
+    for name in sorted(names):
+        if wanted(names[name].name):
+            visit(name)
+    return order
+
+
+class Run:
+    def __init__(self, logs, timeout):
+        self.logs = logs
+        self.timeout = timeout
+        self.failures = []
+
+    def __call__(self, label, command, *, cwd=HERE, env=None, ok=lambda out: True):
+        start = time.monotonic()
+        # Each check runs in its own process group, so that a timeout also ends
+        # the compiler runs it started.
+        process = subprocess.Popen(command, cwd=cwd, env=env, text=True, start_new_session=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            output, _ = process.communicate(timeout=self.timeout)
+            passed = process.returncode == 0 and ok(output)
+            status = "ok" if passed else f"FAIL (exit {process.returncode})"
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            output, _ = process.communicate()
+            passed, status = False, f"FAIL (no result within {self.timeout} s)"
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+        seconds = time.monotonic() - start
+        lines = output.splitlines()
+        summary = [line for line in lines if line.startswith("replay:")]
+        print(f"{status:24} {seconds:8.1f} s  {label}", flush=True)
+        # A driver's per-program report starts at its "Behaviour of" line. Without
+        # a log to keep it, it is printed here, so no difference goes unnamed.
+        report = [i for i, line in enumerate(lines) if line.startswith("Behaviour of ")]
+        shown = lines[report[-1]:] if report and not self.logs else summary
+        for line in shown:
+            print(f"{'':36}{line}", flush=True)
+        if self.logs:
+            self.logs.mkdir(parents=True, exist_ok=True)
+            (self.logs / (label.replace("/", "_") + ".log")).write_text(output, encoding="utf-8")
+        if not passed:
+            self.failures.append(label)
+            if not summary:
+                for line in output.splitlines()[-15:]:
+                    print(f"{'':36}{line}", flush=True)
+        return passed
+
+
+def check_lean(run, compiler, wanted, env):
+    lake = shutil.which("lake")
+    if not lake:
+        sys.exit("--lean needs `lake` on PATH (see the README).")
+    base = subprocess.run([lake, "env", "printenv", "LEAN_PATH"], cwd=HERE, text=True,
+                          capture_output=True, check=True).stdout.strip()
+    lean = subprocess.run([lake, "env", "which", "lean"], cwd=HERE, text=True,
+                          capture_output=True, check=True).stdout.strip()
+    build = HERE / ".lake" / "notes"
+    build.mkdir(parents=True, exist_ok=True)
+    def clean(output):
+        return "declaration uses 'sorry'" not in output
+    for file in lean_order(sorted(HERE.glob("*.lean")), wanted):
+        run(file.name, [lean, "-o", str(build / (file.stem + ".olean")), file.name],
+            env=dict(env, LEAN_PATH=os.pathsep.join([str(build), base])), ok=clean)
+    # The refined-datatypes generator checks its own two Lean files, and with a
+    # compiler, unique.gadt under the same replay guard as the drivers.
+    if wanted("refined-datatypes/replay.py"):
+        command = [sys.executable, "replay.py", "--lean", lean]
+        if compiler:
+            command += ["--compiler", str(compiler)]
+        run("refined-datatypes/replay.py", command, cwd=HERE / "refined-datatypes",
+            env=dict(env, LEAN_PATH=base))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--compiler", type=Path, help="InvarGenT executable for the drivers")
+    parser.add_argument("--revision", help="its revision (default: this checkout's HEAD)")
+    parser.add_argument("--lean", action="store_true", help="also check the Lean files")
+    parser.add_argument("--only", help="run only the checks whose file name matches this regex")
+    parser.add_argument("--timeout", type=int, default=7200, help="seconds per check (default 7200)")
+    parser.add_argument("--logs", type=Path, help="write each check's output to this directory")
+    parser.add_argument("--save-programs", type=Path,
+                        help="copy each program a driver compiles to this directory")
+    parser.add_argument("--check-timeout", type=int, metavar="MS",
+                        help="pass -check_timeout MS to every compiler run (10000 by default)")
+    args = parser.parse_args()
+    run = Run(args.logs.resolve() if args.logs else None, args.timeout)
+    selected = re.compile(args.only) if args.only else None
+    def wanted(name):
+        return selected is None or selected.search(name)
+
+    compiler = args.compiler.resolve(strict=True) if args.compiler else None
+    if compiler and not (compiler.is_file() and os.access(compiler, os.X_OK)):
+        parser.error(f"not an executable: {compiler}")
+    revision = args.revision
+    if compiler and not revision:
+        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, text=True,
+                                  capture_output=True, check=True).stdout.strip()
+    if compiler:
+        print(f"Drivers run against {compiler} as revision {revision}.", flush=True)
+
+    env = dict(os.environ)
+    env.pop("JCA_COMPILER_REVISION", None)
+    env.pop("JCA_SAVE_PROGRAMS", None)
+    if revision:
+        env["JCA_COMPILER_REVISION"] = revision
+    if args.save_programs:
+        env["JCA_SAVE_PROGRAMS"] = str(args.save_programs.resolve())
+    with TemporaryDirectory() as tmp:
+        if compiler and args.check_timeout:
+            # The drivers spell out the compiler's options, so a wrapper adds this one.
+            wrapper = Path(tmp) / compiler.name
+            wrapper.write_text(f'#!/bin/sh\nexec "{compiler}" -check_timeout {args.check_timeout} "$@"\n')
+            wrapper.chmod(0o755)
+            compiler = wrapper
+        replay(args, run, compiler, wanted, env)
+
+
+def replay(args, run, compiler, wanted, env):
+    if args.lean:
+        check_lean(run, compiler, wanted, env)
+    skipped = []
+    for script in sorted(HERE.glob("*.py")):
+        name = script.name
+        if name in SELF or not wanted(name):
+            continue
+        if name in NEEDS_PATCHED_EXECUTABLE:
+            skipped.append(f"{name} (needs {NEEDS_PATCHED_EXECUTABLE[name]})")
+            continue
+        contract = driver_contract(script)
+        command = [sys.executable, name]
+        if contract and compiler:
+            command += [str(compiler)] if contract["compiler"] == "positional" else [
+                contract["compiler"], str(compiler)]
+            command += list(contract.get("options", ()))
+        elif contract and contract["required"]:
+            skipped.append(f"{name} (needs --compiler)")
+            continue
+        run(name, command, env=env)
+
+    for line in skipped:
+        print(f"{'skipped':24} {'':10}  {line}")
+    print(f"{len(run.failures)} checks failed" + (": " + ", ".join(run.failures) if run.failures else "."))
+    sys.exit(1 if run.failures else 0)
+
+
+if __name__ == "__main__":
+    main()

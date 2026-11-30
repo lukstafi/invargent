@@ -1,4 +1,6 @@
 """Replay the symmetric-square reduction with exact rational matrices and native source."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 import argparse
 from fractions import Fraction as F
 from itertools import combinations_with_replacement, product

@@ -1,4 +1,6 @@
 """Replay finite menu-cover proofs and check the two InvarGenT examples."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="dcfe773", compiler="--compiler")
 import argparse
 from dataclasses import dataclass
 from itertools import combinations, product

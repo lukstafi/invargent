@@ -1,4 +1,7 @@
 """Decide whole-family polyhedral typability with rational signed slack multipliers."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="48178c0", compiler="--compiler",
+                     options=["--recognize"])
 from argparse import ArgumentParser
 from fractions import Fraction as F
 from itertools import product

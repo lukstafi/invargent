@@ -1,4 +1,6 @@
 """Replay two typings of one recursive result and the punctured-key counterexample."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="4fd76e5", compiler="positional")
 import argparse
 import os
 from pathlib import Path

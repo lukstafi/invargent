@@ -1,4 +1,6 @@
 """Exercise supplier coverage and recursive guards on an InvarGenT executable."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="f570a4b", compiler="positional")
 import argparse
 from pathlib import Path
 import subprocess

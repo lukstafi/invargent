@@ -1,4 +1,6 @@
 """Check package boundary proposals, input-dependent witnesses and the final guard."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="3eb191e", compiler="positional")
 import argparse
 import os
 from pathlib import Path

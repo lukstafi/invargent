@@ -1,4 +1,6 @@
 """Check shifted-cap calls against a built InvarGenT executable and OCaml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="6d2c213", compiler="positional")
 
 import argparse
 from pathlib import Path

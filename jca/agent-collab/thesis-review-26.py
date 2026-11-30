@@ -1,4 +1,6 @@
 """Exercise affine inference and project the final guard onto its hidden call parameter."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="41750f0", compiler="positional")
 import argparse
 import os
 from pathlib import Path

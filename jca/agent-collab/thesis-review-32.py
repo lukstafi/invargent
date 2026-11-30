@@ -1,4 +1,6 @@
 """Replay guarded recursive choices, their public types, and the remaining two-site failure."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="3408672", compiler="positional")
 import argparse
 import os
 from pathlib import Path

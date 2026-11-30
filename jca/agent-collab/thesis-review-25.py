@@ -1,4 +1,6 @@
 """Check consumed match contracts and the two parameter choices of a translated postcondition."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="3ce4575", compiler="positional")
 import argparse
 import os
 from pathlib import Path

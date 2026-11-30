@@ -1,4 +1,6 @@
 """Check compact guard certificates and the mixed native-payload decision."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="581f479", compiler="--compiler")
 import argparse
 from fractions import Fraction
 from pathlib import Path

@@ -1,4 +1,6 @@
 """Check the two-state affine recovery and the three-state feedback counterexample."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="3eb191e", compiler="positional")
 import argparse
 import os
 import re

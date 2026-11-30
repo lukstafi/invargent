@@ -1,4 +1,6 @@
 """Check required calls, guarded inference and maximal payload patterns."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="253cd6b", compiler="positional")
 import argparse
 from collections import Counter
 from itertools import product

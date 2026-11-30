@@ -1,4 +1,6 @@
 """Compare InvarGenT with exact rational halfspace and shared-witness problems."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="4d2075a", compiler="--compiler")
 import argparse
 from dataclasses import dataclass
 from itertools import combinations

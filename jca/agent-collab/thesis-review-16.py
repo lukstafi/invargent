@@ -1,4 +1,6 @@
 """Check the packed-payload counterexample, affine tags and rational endpoints."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="0da0cd6", compiler="positional")
 import argparse
 from pathlib import Path
 import runpy

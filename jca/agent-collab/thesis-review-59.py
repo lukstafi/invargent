@@ -1,4 +1,6 @@
 """Replay the public-facet lower bound, compact rational witnesses and native callers."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="0fb35c0", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
 from itertools import combinations_with_replacement, product

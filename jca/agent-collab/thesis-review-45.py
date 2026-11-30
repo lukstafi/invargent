@@ -1,4 +1,6 @@
 """Check interval policies, moving native menus, and joint integer guard proofs."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="c74beee", compiler="--compiler")
 import argparse
 from itertools import product
 from pathlib import Path

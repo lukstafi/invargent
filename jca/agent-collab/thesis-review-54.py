@@ -1,4 +1,6 @@
 """Replay arithmetic abduction through InvarGenT and run each accepted OCaml file."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="f159a3e", compiler="--compiler")
 import argparse
 from pathlib import Path
 import subprocess
