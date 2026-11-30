@@ -106,6 +106,19 @@ let tests = "Horn" >::: [
         assert_header text "; pre_f: f : Num n → Num %";
         assert_header text "; Entries (-horn_entry inferred): f");
 
+    "a pattern binding's names are inferred, and get entries" >:: (fun () ->
+        (* f's assertion holds only for n <= 0: safe from its inferred
+           precondition, unsafe on every input. *)
+        let source = "let f, g = (fun x -> assert num x <= 0; x), (fun x -> x)\n" in
+        let annotated, annot, file, text = export source in
+        assert_header text "; pre_f: f : Num n → Num n, over n";
+        assert_header text "; Entries (-horn_entry inferred): f";
+        assert_header text "; Existential heads: 0.";
+        check_answer (annotated, annot);
+        assert_equal ~printer:Fun.id "sat" (fst (spacer file));
+        let _, _, file, _ = export ~entry:Horn.Entry_any source in
+        assert_equal ~printer:Fun.id "unsat" (fst (spacer file)));
+
     "integer mode scales coefficients exactly" >:: (fun () ->
         (* 3e18 fits an int; doubled, it does not. *)
         let x = Defs.VNam (Defs.Num_sort, "x") in

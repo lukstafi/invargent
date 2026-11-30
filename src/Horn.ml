@@ -64,7 +64,7 @@ let entry_name () = match !entry with
     definition's location. *)
 let annotated_locs program =
   List.filter_map (function
-      | LetRecVal (_, _, _, Some _, _, loc) | LetVal (_, PVar _, _, Some _, loc) -> Some loc
+      | LetRecVal (_, _, _, Some _, _, loc) | LetVal (_, _, _, Some _, loc) -> Some loc
       | _ -> None) program
 
 (** {2 Predicates} *)
@@ -314,6 +314,12 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+(* A name for a pattern binding's own predicate: its variables. *)
+let pat_name p =
+  match List.rev (pat_vars [] p) with
+  | [] -> "let"
+  | xs -> String.concat "_" xs
+
 (* The free variables of an expression: a parameter, a pattern variable or
    a local definition of the same name as a toplevel definition is not a
    use of it. *)
@@ -387,12 +393,11 @@ let abstract_program ?(annotated=[]) annot =
         let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
         if List.mem loc annotated then ty :: given, nested @ inferred
         else given, ty :: nested @ inferred
-      | ILetVal (_, p, e, (_, _, ty), _, _, loc) ->
+      | ILetVal (_, _, e, (_, _, ty), schs, _, loc) ->
         let nested = expr_schemes [] e in
-        (match p with
-         | PVar _ when not (List.mem loc annotated) ->
-           given, ty :: nested @ inferred
-         | _ -> ty :: given, nested @ inferred)
+        let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
+        if List.mem loc annotated then tys @ given, nested @ inferred
+        else given, tys @ nested @ inferred
       | _ -> given, inferred) ([], []) annot in
   plan_ex_params ~given_tys ~inferred_tys;
   let given_ex = List.map fst (List.fold_left ex_uses [] given_tys) in
@@ -408,27 +413,35 @@ let abstract_program ?(annotated=[]) annot =
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
       let used x = used_later x later in
-      let item', root = match item with
+      let item', item_roots = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem loc annotated ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                      List.map (abstract_expr x) tests, elim, loc), None
-        | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc)
-          when List.mem loc annotated ->
-          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                   schs, elim, loc), None
+                      List.map (abstract_expr x) tests, elim, loc), []
+        | ILetVal (docu, p, e, sch, schs, elim, loc) when List.mem loc annotated ->
+          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) (pat_name p) e, sch,
+                   schs, elim, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
                       List.map (abstract_expr x) tests, elim, loc),
-          root_of used x sch abs loc
+          Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
                    schs, elim, loc),
-          root_of used x sch abs loc
+          Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, loc) ->
-          ILetVal (docu, p, abstract_expr "let" e, sch, schs, elim, loc), None
+          (* A pattern binding publishes a scheme for each variable: each is
+             inferred, gets a predicate, and is a root when unused later.
+             The definition's own scheme gets one too. *)
+          let name = pat_name p in
+          let abs = abstract_scheme ~toplevel:true ~name ~kind:"pre" sch in
+          let published = List.map (fun (x, s) ->
+              x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
+          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) name e, abs,
+                   List.map (fun (x, _, a) -> x, a) published, elim, loc),
+          List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, loc)
           when not (List.mem i given_ex) ->
           let phi, c_args = rewrite_ex_constr i phi c_args loc in
@@ -438,7 +451,7 @@ let abstract_program ?(annotated=[]) annot =
           let vs = Checker.closed_vars vs phi (args @ c_args) in
           let pos = num_vars_in_order (args' @ c_args') in
           let num_phi, rest = List.partition numeric_atom phi in
-          if pos = [] && num_phi = [] then item, None else
+          if pos = [] && num_phi = [] then item, [] else
             let id = register ("post_" ^ string_of_int i) pos
                 (answer_body pos num_phi !tbl)
                 (describe ("Ex" ^ string_of_int i)
@@ -446,9 +459,9 @@ let abstract_program ?(annotated=[]) annot =
             let keep = VarSet.union (fvs_typs (args' @ c_args')) (fvs_formula rest) in
             let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
             let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
-            IValConstr (docu, name, vs', phi', args', c_n, c_args', loc), None
-        | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, None in
-      go (item' :: acc) (match root with Some r -> r :: roots | None -> roots) later in
+            IValConstr (docu, name, vs', phi', args', c_n, c_args', loc), []
+        | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
+      go (item' :: acc) (List.rev_append item_roots roots) later in
   go [] [] annot
 
 (* The entry of a root: its inferred precondition, or with [Entry_any] only
@@ -691,9 +704,25 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
     | _ ->
       let goal = Checker.Atoms cons_ls in
       [clause Query prems (Checker.smt_of goal) goal (mk_ob prems goal)] in
-  let quantified = List.map (fun f ->
+  (* That some instance of a predicate exists, [∃vs. P(vs)], is the
+     inhabitation requirement the export turns off in the checker
+     ([Checker.inhabited_obligations]); a published scheme that does not
+     mention the definition's indices asks it too. Entries are what keep a
+     predicate from being vacuously false. *)
+  let inhabitation = function
+    | Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}])
+      when id >= 0 && c = tuple ->
+      (* The arguments are distinct bound variables: nothing relates them.
+         [∃n. P (n, -n)] is a real requirement, not this. *)
+      let vars = List.filter_map num_var_of args in
+      List.length vars = List.length args
+      && List.length (List.sort_uniq compare vars) = List.length vars
+      && List.for_all (fun v -> List.mem v vs) vars
+    | _ -> false in
+  let quantified = List.filter_map (fun f ->
+      if inhabitation f then None else
       let kind = if has_pred f then Existential else Quantified_query in
-      clause kind prems (Checker.smt_of f) f (mk_ob prems f)) rest in
+      Some (clause kind prems (Checker.smt_of f) f (mk_ob prems f))) rest in
   rules @ query @ quantified
 
 (** {2 Output} *)
