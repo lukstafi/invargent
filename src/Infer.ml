@@ -1687,6 +1687,26 @@ let rec has_letrec : iexpr -> bool = function
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     has_letrec a || has_letrec b || has_letrec c
 
+(* Each [let ... in] pattern of the expression, with the patterns of the
+   [let ... in]s whose bodies enclose it. *)
+let letin_scopes (e : iexpr) =
+  let acc = ref [] in
+  let rec walk outer = function
+    | Letin (_, p, e1, e2, _) ->
+      acc := (p, outer) :: !acc; walk outer e1; walk (p :: outer) e2
+    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _) ->
+      walk outer a; walk outer b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk outer a
+    | Cons (_, args, _) -> List.iter (walk outer) args
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, gs, e) ->
+          walk outer e; List.iter (fun (a, b) -> walk outer a; walk outer b) gs) cls
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      walk outer a; walk outer b; walk outer c in
+  walk [] e;
+  !acc
+
 (* The path to a variable in a type, by argument indices. *)
 let rec path_to v = function
   | TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w))) when w = v -> Some []
@@ -1731,8 +1751,10 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
            Some (p, i, solved package, solved value)
          | _ -> None)
       | _, None -> None) elim in
-  let scope = vars_of_list vs in
+  let scope = vars_of_list vs and scopes = letin_scopes e in
   List.filter_map (fun (p, i, package, _) ->
+      (* Only an opening whose body encloses this one is in scope here. *)
+      let enclosing = try List.assq p scopes with Not_found -> [] in
       match package with
       | TCons (Extype k, ts) when k = i ->
         (try
@@ -1745,7 +1767,7 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
                  if VarSet.mem v scope then WScope v
                  else match List.find_map (fun (q, _, _, value) ->
                      match q with
-                     | PVar (x, _) when q != p ->
+                     | PVar (x, _) when List.memq q enclosing ->
                        Option.map (fun path -> WOpened (q, x, path)) (path_to v value)
                      | _ -> None) selected with
                  | Some r -> r

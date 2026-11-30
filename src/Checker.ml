@@ -245,7 +245,13 @@ let resolve_refs st ~scheme what loc (refs : wrefs) =
    A definition may mention the instance's parameters, the variables
    defined before it, and variables in scope. *)
 let instance_witnesses st x loc (vs, _, ty) sb =
+  (* In integer mode a definition with a fractional coefficient can have no
+     solution, which would make its premise vacuous. *)
+  let integral {wdef; _} = match wdef with
+    | WEq t -> (match num_term_of t with Some n -> Smt.integral n | None -> true)
+    | WAbs u -> Smt.integral u in
   match List.assoc_opt (x, loc) st.choices.uses with
+  | Some (ws, _) when !Smt.int_mode && not (List.for_all integral ws) -> [], []
   | None -> [], []
   | Some (ws, refs) ->
     let what = "for " ^ x in
@@ -558,7 +564,7 @@ let bound_schemes st p sch schs loc =
   (* A variable that publishes the definition's own scheme is its
      identity instance. *)
   let schs = match p with
-    | PVar _ -> List.filter (fun (_, s) -> s <> sch) schs
+    | PVar (y, _) -> List.filter (fun (x, s) -> x <> y || s <> sch) schs
     | _ -> schs in
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
