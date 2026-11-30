@@ -516,6 +516,11 @@ let tests = "InvarGenT" >::: [
       "two recursive calls require a nonconvex floor guard" >::
         test_case "moving_floor_calls"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+      (* The rising test call alone yields the whole rising region, which
+         admits the later stationary call (issue #11). *)
+      "a rising test call keeps the later stationary call" >::
+        test_case "moving_floor_rising_test"
+          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
       "reversing the sign of the floor increment" >::
         test_case "reflected_floor"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
