@@ -529,6 +529,115 @@ let tests = "NumS" >::: [
        "n1<=n2 ∧ n2<=n3 ∧ n3<=n1 ∧ n4<=n1 ∧ n2<=n4", "n4=n3", true;
        "n1<=n2 ∧ n2<=n3 ∧ n1<=n3", "n1=n3", false]);
 
+  "a capped check gives up where elimination creates thousands of rows" >:: (fun () ->
+    (* A state from a guard search of kept_tap (driver 28), saved before
+       the guard-variable limit of #42. Adding the side created 2,263 rows
+       and took 16 s when implied rows were found by subtraction. *)
+    let state = satisfiable_exn (numeric_formula (
+       "0 = n192 + n193 ∧ n191 + n194 ≤ 0 ∧ 6 n190 + n191 + n194 ≤ 0 ∧ " ^
+       "5 n190 + n191 + n194 ≤ 0 ∧ n190 + n191 + n194 ≤ 0 ∧ " ^
+       "n191 + 5 n192 + n194 ≤ 0 ∧ 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "6 n188 + 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "5 n188 + 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "4 n188 + 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "2 n188 + 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "n188 + 5 n189 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "n191 + 5 n192 + n194 ≤ n189 ∧ 6 n188 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "5 n188 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "4 n188 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "2 n188 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "n188 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "6 n188 + 5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "5 n188 + 5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "4 n188 + 5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "2 n188 + 5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "n188 + 5 n189 + 6 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "6 n188 + 6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "5 n188 + 6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "4 n188 + 6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "2 n188 + 6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "n188 + 6 n190 + n191 + 5 n192 + n194 ≤ n189 ∧ " ^
+       "5 n190 + n191 + 5 n192 + n194 ≤ 0 ∧ n190 + n191 + 5 n192 + n194 ≤ 0 ∧ " ^
+       "n191 + 4 n192 + n194 ≤ 0 ∧ 6 n190 + n191 + 4 n192 + n194 ≤ 0 ∧ " ^
+       "5 n190 + n191 + 4 n192 + n194 ≤ 0 ∧ n190 + n191 + 4 n192 + n194 ≤ 0 ∧ " ^
+       "n191 + n194 ≤ n192 ∧ 5 n189 + n191 + n194 ≤ n192 ∧ " ^
+       "6 n188 + 5 n189 + n191 + n194 ≤ n192 ∧ " ^
+       "5 n188 + 5 n189 + n191 + n194 ≤ n192 ∧ " ^
+       "4 n188 + 5 n189 + n191 + n194 ≤ n192 ∧ " ^
+       "2 n188 + 5 n189 + n191 + n194 ≤ n192 ∧ " ^
+       "n188 + 5 n189 + n191 + n194 ≤ n192 ∧ n191 + n194 ≤ n189 + n192 ∧ " ^
+       "6 n188 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "5 n188 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "4 n188 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "2 n188 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "n188 + n191 + n194 ≤ n189 + n192 ∧ 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "6 n188 + 5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "5 n188 + 5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "4 n188 + 5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "2 n188 + 5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "n188 + 5 n189 + 6 n190 + n191 + n194 ≤ n192 ∧ " ^
+       "6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "6 n188 + 6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "5 n188 + 6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "4 n188 + 6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "2 n188 + 6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "n188 + 6 n190 + n191 + n194 ≤ n189 + n192 ∧ " ^
+       "5 n190 + n191 + n194 ≤ n192 ∧ n190 + n191 + n194 ≤ n192 ∧ 1 ≤ n191 ∧ " ^
+       "1 ≤ n188")) in
+    let side = numeric_formula "1 ≤ n194" in
+    assert_raises Projection_limit
+      (fun () -> satisfiable ~max_rows:1000 ~state side);
+    (* The state bounds n194 by -n191 ≤ -1. *)
+    assert_bool "the uncapped check refutes the side"
+      (not (Aux.is_right (satisfiable ~state side))));
+
+  "a capped check answers as the uncapped one or not at all" >:: (fun () ->
+    (* Random conjunctions over four variables, solved in two batches.
+       Under every cap a check either raises [Projection_limit] or returns
+       what the uncapped check returns. A check that completes under a cap
+       completes under every larger one. *)
+    let rand = Random.State.make [|43|] in
+    let var i = VNam (Num_sort, "n" ^ string_of_int i) in
+    let term () =
+      Add (Cst (Random.State.int rand 9 - 4, 1) ::
+           List.init (1 + Random.State.int rand 3) (fun _ ->
+               Lin (Random.State.int rand 7 - 3, 1, var (Random.State.int rand 4)))) in
+    let atom () = match Random.State.int rand 8 with
+      | 0 -> Eq (term (), term (), dummy_loc)
+      | 1 -> Opti (term (), term (), dummy_loc)
+      | 2 -> Subopti (term (), term (), dummy_loc)
+      | _ -> Leq (term (), term (), dummy_loc) in
+    let outcome ?max_rows batches =
+      match List.fold_left (fun state batch -> match state with
+          | Aux.Left _ -> state
+          | Aux.Right state -> satisfiable ?max_rows ~state batch)
+          (Aux.Right empty_state) batches with
+      | Aux.Left _ -> `Unsat
+      | Aux.Right st -> `Sat (Format.asprintf "%a" pr_formula (formula_of_state st))
+      | exception Projection_limit -> `Gave_up in
+    let gave_up = ref 0 and completed = ref 0 in
+    for _ = 1 to 300 do
+      let batches = List.init 2 (fun _ ->
+          List.init (2 + Random.State.int rand 6) (fun _ -> atom ())) in
+      let full = outcome batches in
+      let finished = ref false in
+      for max_rows = 0 to 30 do
+        match outcome ~max_rows batches with
+        | `Gave_up ->
+          assert_bool "a larger cap gives up again" (not !finished);
+          incr gave_up
+        | answer ->
+          assert_bool "a capped answer is the uncapped one" (answer = full);
+          finished := true; incr completed
+      done
+    done;
+    assert_bool "some checks give up" (!gave_up > 0);
+    assert_bool "some capped checks complete" (!completed > 0));
+
   "convex hull: basic cst" >::
     (fun () ->
       skip_if !debug "debug";
