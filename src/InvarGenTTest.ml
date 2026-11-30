@@ -271,6 +271,7 @@ type rejection =
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
+  | Hidden_extremum  (** a min/max requirement constrains a parameter beyond its precondition (#7) *)
   | Source of string  (** a lexer, parser or scope error whose message contains the string *)
 
 let pr_rejection = function
@@ -282,6 +283,7 @@ let pr_rejection = function
   | Reachable_assert -> "a reachable assert false"
   | Range -> "a range stop"
   | Not_converging -> "non-converging answers"
+  | Hidden_extremum -> "a min/max requirement beyond the precondition"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
 
 let contains text part =
@@ -304,6 +306,8 @@ let rejection_of = function
   | Terms.NoAnswer (_, "negative clause", _, _) -> Some Reachable_assert
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some Quantifier_violation
+  | Terms.Contradiction (Defs.Num_sort, msg, _, _)
+    when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
@@ -362,6 +366,33 @@ let jca_copy_differences () =
       if not (Sys.file_exists fixture) then None
       else if read_file fixture = read_file (Filename.concat jca file) then None
       else Some name)
+
+
+(** {2 Min/max requirements on hidden indices (#7)}
+
+    A callee's min/max requirement can relate a parameter of the definition
+    to an index that only the callee's instance chooses. The definition is
+    sound only if, at every parameter value its precondition admits, some
+    value of that index meets the requirement. *)
+
+let need_min =
+  "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n"
+
+let phantom_use ~mk ~use =
+  "datatype Phantom : num\n" ^
+  "external let mk : ∀k [" ^ mk ^ "]. Num 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+  "external let use : ∀i, k [" ^ use ^ "]. Num i → Phantom k → Bool = \"fun a _ -> true\"\n"
+
+let nat = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n"
+
+let written_result ~domain ~post ~result =
+  nat ^ "let run : ∀k[" ^ domain ^ "]. Nat → ∃l,m[" ^ post ^ "]. Num l =\n" ^
+  "  efunction\n  | Z -> " ^ result ^ "\n  | S d -> " ^ result ^ "\n"
+
+let with_iterations n k =
+  let old = !Invariants.timeout_count in
+  Invariants.timeout_count := n;
+  Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
 
 let tests = "InvarGenT" >::: [
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
@@ -620,6 +651,72 @@ let tests = "InvarGenT" >::: [
       "partial annotation for both symbolic floor shifts" >::
         test_case "symbolic_floor_hint"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+      "#7: a min requirement relates the parameter to an instance index" >:: (fun () ->
+        assert_rejects "need s holds at k = 1 only when s ≤ 0" Hidden_extremum
+          (need_min ^ "let f = fun s -> need s");
+        assert_rejects "the same through an alias of the parameter" Hidden_extremum
+          (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
+           "let f = fun s -> need (id s)"));
+      "#7: a max requirement on a phantom index" >:: (fun () ->
+        let f = "let rec f = fun a -> use a (mk 0)" in
+        assert_rejects "i ≤ max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum
+          (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^ f);
+        assert_rejects "i = max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum
+          (phantom_use ~mk:"k ≤ 5" ~use:"i = max (k, 3)" ^ f);
+        assert_rejects "min (k, 7) ≤ i with 5 ≤ k bounds i below by 5" Hidden_extremum
+          (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
+      "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
+        with_iterations 4 (fun () ->
+          List.iter (fun integer_target ->
+              assert_rejects ~integer_target "the result 1 exceeds max (k-1, 1-k) at k = 1"
+                Hidden_extremum (written_result ~domain:"0≤k ∧ k≤2"
+                                   ~post:"m=max(k + -1, 1 + -k) ∧ l≤m" ~result:"1");
+              assert_rejects ~integer_target "the result 1 fails only at the key 1/2"
+                Hidden_extremum (written_result ~domain:"0≤k ∧ k≤1"
+                                   ~post:"m=max(2 k + -1, 1 + -2 k) ∧ 0≤l ∧ l≤1 ∧ min(l, 1 + -m)≤0"
+                                   ~result:"1"))
+            [true; false]));
+      "#7: a guard cannot open a postcondition the body breaks" >:: (fun () ->
+        with_iterations 4 (fun () ->
+          (* The refused residual keeps the arm, which then fails to type. *)
+          assert_rejects ~integer_target:true "the erased arm is reachable at k = 1" Type_mismatch
+            (nat ^ "external let observe : ∀i. Num i → Bool = \"fun v -> v = 0\"\n" ^
+             "let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =\n" ^
+             "  efunction\n  | Z -> 1\n" ^
+             "  | S d -> let prior = run d in\n" ^
+             "           (match prior with r when 1 <= r -> True | _ -> 0)\n" ^
+             "test (let q = run (S (S Z)) in observe q)")));
+      "#7: a residual that forces the precondition cannot erase a sibling arm" >:: (fun () ->
+        (* The refused residual keeps the arm, which then fails to type. *)
+        assert_rejects ~integer_target:true "the erased arm is reachable at s = 1" Type_mismatch
+          ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = \"fun i -> i\"\n" ^
+           "let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)"));
+      "#7: min/max requirements that every admitted parameter meets" >:: (fun () ->
+        let accepts source = ignore (infer_source source) in
+        accepts (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^
+                 "let rec f : ∀n[n ≤ 3]. Num n → Bool = fun a -> use a (mk 0)\ntest (f 2)");
+        accepts (phantom_use ~mk:"5 ≤ k" ~use:"i ≤ max (k, 3)" ^
+                 "let rec f = fun a -> use a (mk 0)");
+        accepts ("external let cap : ∀i,k[k = max(i,3)]. Num i → Num k = \"fun i -> max i 3\"\n" ^
+                 "let g = fun s -> cap s");
+        accepts (need_min ^
+                 "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)");
+        with_iterations 4 (fun () ->
+          accepts (written_result ~domain:"0≤k ∧ k≤2"
+                     ~post:"m=max(k + -1, 1 + -k) ∧ l≤m" ~result:"0")));
+      "#7: the linear controls keep their types" >:: (fun () ->
+        let scheme_of name source =
+          let sigs, _ = infer_source source in
+          Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
+        let same expected actual =
+          assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
+            (signature_tokens expected = signature_tokens actual) in
+        same "∀n[n ≤ 5]. Num n → Bool"
+          (scheme_of "f" (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ k" ^ "let rec f = fun a -> use a (mk 0)"));
+        with_iterations 4 (fun () ->
+          same "Nat → ∃l[l ≤ 2 + -1].Num l"
+            (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Num l =\n" ^
+                              "  efunction\n  | Z -> 1\n  | S d -> 1"))));
       "the final answer independently rules out assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in
