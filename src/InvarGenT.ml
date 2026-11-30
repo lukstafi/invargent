@@ -61,6 +61,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let annotated = Horn.annotated_names parsed in
   if !Horn.output_file <> "" then Horn.export ~annotated ~source:fname annot;
   if !Horn.model_file <> "" then Horn.check_model ~annotated annot;
+  if !Horn.answer_check then Horn.check_answer ~annotated annot;
   let write_file path printer =
     let channel = open_out path in
     let output = Format.formatter_of_out_channel channel in
@@ -264,6 +265,8 @@ let main () =
     "What the predicate of a definition no later definition uses starts \
      from: `inferred` (its inferred precondition, the default), `any` (every \
      input) or `none` (only its tests)";
+    "-horn_check_answer", Arg.Set Horn.answer_check,
+    "Check that the inferred answer solves the exported Horn clauses";
     "-horn_model", Arg.Set_string Horn.model_file,
     "Check a solution of the exported Horn clauses, the `define-fun` \
      commands of a solver's model in this file, with the checker";

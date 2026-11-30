@@ -49,6 +49,8 @@ let spacer file =
 let check_model ?full ?entry (annotated, annot) model =
   with_settings ?entry ~model (fun () -> Horn.check_model ?full ~annotated annot)
 
+let check_answer (annotated, annot) = Horn.check_answer ~annotated annot
+
 let assert_header text line =
   assert_bool (Printf.sprintf "the header has %S:\n%s" line text) (contains text line)
 
@@ -111,6 +113,21 @@ let tests = "Horn" >::: [
     "an annotated definition keeps its scheme" >:: (fun () ->
         let _, _, _, text = export (CheckerTest.fixture_source "four_state_interval") in
         assert_bool "no predicate for run" (not (contains text "pre_run")));
+
+    "the inferred answer solves the clauses" >:: (fun () ->
+        (* Spacer does not solve avl_tree within a minute; InvarGenT's answer
+           shows that the clauses are solvable. *)
+        let annotated, annot, _, text = export (CheckerTest.fixture_source "avl_tree") in
+        assert_header text "; Existential heads: 0.";
+        check_answer (annotated, annot));
+
+    "a local package takes the indices of the enclosing definition" >:: (fun () ->
+        (* heapify opens packages for largest1 and largest2 with let ... in;
+           their parameters are heapify's indices and largest1's index. *)
+        let annotated, annot, _, text = export (CheckerTest.fixture_source "liquid_heapsort") in
+        assert_header text "; post_2: Ex2 : Num j → Ex2 (n, k, i), over j, n, k, i";
+        assert_header text "; Existential heads: 0.";
+        check_answer (annotated, annot));
 
     "an index chosen at a call without an equation is an existential head" >:: (fun () ->
         (* keep PairLive chooses i and j with i + j = 0 and nothing else. *)

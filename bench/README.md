@@ -25,13 +25,17 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 - **The type shapes are given.** They are InvarGenT's answer, including which index positions share a variable. A Liquid-types tool also starts from a shape, the Hindley–Milner type, so this is the same split of work.
 - **The numeric constraints are unknown.** Each inferred precondition and each constraint of an existential type becomes an uninterpreted predicate over the indices of its type. An index position that holds a term, such as `Num (n + 1)`, gets a fresh variable, so the predicate also has to say what the term was. A nested definition's predicate ranges over the indices of the definitions around it, whether or not InvarGenT's answer mentions them.
 - **The parameters of an existential type** are the variables they mention: `∃j[4 i + 1 ≤ j]. Num j` becomes a predicate over `j` and `i`. A fresh variable for `4 i + 1` would be undetermined at every call.
+- **The package of a local `let … in`** has an existential type that no scheme mentions. Its parameters are the indices of the enclosing definitions and of the packages opened before it. The plain typing rules let them be chosen where the package is made; InvarGenT builds them from those indices by name, and the export does the same. When a parameter names no variable in scope, it stays a choice, and the clause has an existential head (the `liquid_fft_full` family).
 - **A type scheme the source gives** stays as written.
 - **The numeric sort is `Real`.** InvarGenT reasons over the rationals. Over the integers, `div2 : Num (2 n) → Num n` would make every odd argument an error. Under the default integer target, the operands of a guard are integers (`is_int`), as in the checker.
 - **Where the search starts.** A CHC solver finds some solution, not the weakest one, and a predicate that occurs only in premises can be false. So each definition that no later definition uses starts from the precondition InvarGenT inferred for it (`-horn_entry inferred`). The solver has to find the other predicates, so that these definitions are safe on all of that domain. `-horn_entry any` asks for safety on every input instead, and `-horn_entry none` leaves only the tests.
 
 The export reuses the checker's generator for the plain typing rules and its one-point elimination. It then substitutes the equations of a premise at every level, and chooses a type witness when only one is possible. Both steps preserve equivalence. An obligation still left with an existential around a predicate is an **existential head**. Ordinary CHC solvers do not accept one, so these programs get "not CHC" in the solver columns. CoAR's PCSat reads the same SMT-LIB with `exists` in a head. It is not run here yet, and it prints no model to check.
 
-A solver's solution goes back to InvarGenT: `invargent -horn_model` sends the solver's `define-fun`s and the exported clauses to a new solver process.
+Two checks guard the export:
+
+- **InvarGenT's answer solves the clauses** (`invargent -horn_check_answer`). Each predicate is defined as the constraint it replaced, and the clauses are checked with the checker's solver. The pinned parameters of local packages are a choice of witness, and this check shows the choice asks no more than InvarGenT solved.
+- **A solver's solution passes InvarGenT's check** (`invargent -horn_model`). The solver's `define-fun`s and the exported clauses go to a new solver process.
 
 ## Columns
 
@@ -39,6 +43,7 @@ A solver's solution goes back to InvarGenT: `invargent -horn_model` sends the so
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `predicates`, `existential heads`: from the header of the exported file.
+- `answer solves clauses`: the result of `-horn_check_answer`.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
 ## Limits

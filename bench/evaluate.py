@@ -94,6 +94,18 @@ def verdict(out, status):
     return "error"
 
 
+def undecided_or(status, out):
+    """The outcome of a check by InvarGenT."""
+    if status == 0:
+        return "passes"
+    if status is None:
+        return "timeout"
+    if any(w in out for w in ("could not decide", "ran out of its limit",
+                              "answered unknown")):
+        return "undecided"
+    return "fails"
+
+
 def normalize(text):
     return re.sub(r"\s+", " ", text).strip()
 
@@ -159,6 +171,13 @@ def evaluate(row, args, solvers):
             return res
         st = horn_stats(horn)
         res.update({k: st[k] for k in st})
+        if st["predicates"]:
+            # InvarGenT's own answer must solve the clauses: the export asks
+            # no more than the problem InvarGenT solved.
+            status, out, _ = run(
+                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_check_answer"]
+                + flags + [gadt], args.infer_timeout, cwd=work)
+            res["answer_solves"] = undecided_or(status, out)
         for solver in solvers:
             col = solver
             if st["predicates"] == 0:
@@ -184,12 +203,7 @@ def evaluate(row, args, solvers):
                     [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
                      solver + ".model"] + flags + [gadt],
                     args.infer_timeout, cwd=work)
-                res[col + "_model"] = (
-                    "passes" if status == 0 else
-                    "timeout" if status is None else
-                    "undecided" if any(w in out for w in (
-                        "could not decide", "ran out of its limit",
-                        "answered unknown")) else "fails")
+                res[col + "_model"] = undecided_or(status, out)
         return res
     finally:
         if not args.keep:
@@ -222,7 +236,7 @@ def toolchain(solvers):
 
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "annotations", "predicates", "rules", "queries", "existential",
-           "quantified", "dsolve_annotation_lines"]
+           "quantified", "answer_solves", "dsolve_annotation_lines"]
 
 
 def dsolve_table():
@@ -251,7 +265,8 @@ def markdown(results, solvers, tc, args):
             "solver process.", ""]
     # Summary per tier.
     out += ["## Summary", ""]
-    head = ["tier", "programs", "accepted", "expected type", "no annotations"]
+    head = ["tier", "programs", "accepted", "expected type", "no annotations",
+            "answer solves clauses"]
     for s in solvers:
         head += [s + " solved", s + " solution passes"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
@@ -262,7 +277,9 @@ def markdown(results, solvers, tc, args):
         acc = [r for r in rs if r.get("invargent") == "accepts"]
         cells = [tier, str(len(rs)), str(len(acc)),
                  str(sum(r.get("expected_type") == "yes" for r in acc)),
-                 str(sum(r.get("annotations") == 0 for r in acc))]
+                 str(sum(r.get("annotations") == 0 for r in acc)),
+                 "%d / %d" % (sum(r.get("answer_solves") == "passes" for r in acc),
+                              sum(bool(r.get("answer_solves")) for r in acc))]
         for s in solvers:
             chc = [r for r in acc if r.get(s) not in (None, "not CHC", "no numeric constraint", "nothing to infer")]
             cells += ["%d / %d" % (sum(r.get(s) == "sat" for r in chc), len(chc)),
@@ -295,7 +312,7 @@ def markdown(results, solvers, tc, args):
     # Full table.
     out += ["## Programs", ""]
     head = ["program", "tier", "InvarGenT", "time (s)", "expected type",
-            "annotations", "predicates", "existential heads"]
+            "annotations", "predicates", "answer solves clauses", "existential heads"]
     for s in solvers:
         head += [s, s + " (s)", "solution"]
     head += ["note"]
@@ -304,7 +321,7 @@ def markdown(results, solvers, tc, args):
         cells = [r["program"], r["tier"], r.get("invargent", ""),
                  r.get("infer_time", ""), r.get("expected_type", ""),
                  str(r.get("annotations", "")), str(r.get("predicates", "")),
-                 str(r.get("existential", ""))]
+                 r.get("answer_solves", ""), str(r.get("existential", ""))]
         for s in solvers:
             cells += [r.get(s, ""), r.get(s + "_time", ""), r.get(s + "_model", "")]
         cells.append((r.get("note") or "") + ((" " + r["detail"]) if r.get("detail") else ""))
