@@ -40,7 +40,16 @@ let negate_coefficient j =
 
 let fraction j k =
   if k=0 then raise (Report_toplevel ("Zero denominator in a numeric index", Some (get_loc ())));
-  j,k
+  (* Numeric code assumes a positive denominator: [NumDefs.denom] does not
+     return on a negative one. *)
+  if k>0 then j,k else
+    (* Reduce first: [min_int/-2] fits once reduced. *)
+    let r = Ratio.normalize_ratio (Ratio.create_ratio (Big_int.big_int_of_int j) (Big_int.big_int_of_int k)) in
+    let n = Ratio.numerator_ratio r and d = Ratio.denominator_ratio r in
+    if Big_int.is_int_big_int n && Big_int.is_int_big_int d
+       && Big_int.(gt_big_int n (big_int_of_int min_int))
+    then Big_int.int_of_big_int n, Big_int.int_of_big_int d
+    else raise (Report_toplevel ("Numeric literal exceeds the source coefficient range", Some (get_loc ())))
 
 let name_sort loc v =
   if List.mem v.[0]

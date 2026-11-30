@@ -139,11 +139,13 @@ rule token = parse
   | "⟹"        { DOUBLEARROW }
   | "(**"
       { let start_loc = curr_loc lexbuf  in
+        let comment_start = lexbuf.lex_start_p in
         comment_start_loc := [start_loc];
         Buffer.reset string_buff;
         let (* end_loc *) _ = comment lexbuf in
         let s = Buffer.contents string_buff in
         Buffer.reset string_buff;
+        lexbuf.lex_start_p <- comment_start;
         DOCUCOMMENT s
       }
   | "(*"

@@ -255,7 +255,7 @@ let run_example ?cmp_sig ?full_annot name () =
 let infer_source ?(integer_target=false) source =
   Terms.reset_state ();
   Infer.reset_state ();
-  let program = Parser.program Lexer.token (Lexing.from_string source) in
+  let program = InvarGenT.parse (Lexing.from_string source) in
   Infer.infer_prog ~integer_target ~check_excluded:InvarGenT.solve_checked
     InvarGenT.solver (Infer.normalize_program program)
 
@@ -470,6 +470,48 @@ let tests = "InvarGenT" >::: [
            "1/0", Source "Zero denominator"];
         ignore (infer_source (literal lower));
         ignore (infer_source ("external let sample : ∀i[i=min(0,"^lower^")]. Num i = \"0\"")));
+      "a negative denominator moves its sign to the numerator" >:: (fun () ->
+        let program = InvarGenT.parse (Lexing.from_string
+            "external let f : ∀i. Num i → Num (i + 1/-2) = \"fun x -> x\"\n\
+             external let g : ∀i. Num i → Num (-3/-4 i) = \"fun x -> x\"") in
+        let printed = Format.asprintf "%a" Terms.pr_program program in
+        assert_bool printed (contains printed "(-1/2)" && contains printed "(3/4) i");
+        assert_bool printed (not (contains printed "/-")));
+      "parse and file errors are reported, not raised as exceptions" >:: (fun () ->
+        assert_rejects "a test as the first phrase" (Source "Syntax error") "test (1)";
+        assert_rejects "a parenthesized negative denominator" (Source "Syntax error")
+          "external let sample : Num (1/(-2)) = \"0\"";
+        let dir = Filename.temp_dir "invargent_missing" "" in
+        Fun.protect ~finally:(fun () -> Sys.rmdir dir) (fun () ->
+            assert_rejected "a missing input file" (Source "No such file") (fun () ->
+                ignore (InvarGenT.process_file (Filename.concat dir "missing.gadt")))));
+      "a failing caller's error names the caller's line" >:: (fun () ->
+        let source = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n\n\
+                      let bad = positive 0" in
+        let file = !Defs.current_file_name in
+        Defs.current_file_name := "<inline source>";
+        Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
+            match infer_source source with
+            | _ -> assert_failure "the call at zero is accepted"
+            | exception (Terms.NoAnswer _ as exn) ->
+              let shown = Terms.pr_to_str Terms.pr_exception exn in
+              assert_bool shown (contains shown "lines 1-3,")));
+      "a default run verifies only the OCaml file it wrote" >:: (fun () ->
+        let source = Filename.temp_file "invargent_stale" ".gadt" in
+        let base = Filename.chop_suffix source ".gadt" in
+        Fun.protect ~finally:(fun () ->
+            List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
+              [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+            let write path text =
+              let channel = open_out path in output_string channel text; close_out channel in
+            write source "let x = 1";
+            write (base ^ ".ml") "let x : int = \"stale\"";
+            Terms.reset_state (); Infer.reset_state ();
+            let status = InvarGenT.process_file ~do_ml:true ~overwrite_ml:false
+                ~check:ignore source in
+            assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
+              None status;
+            assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
       "every rotating field must accept the caller" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
         assert_rejects "the second field violates the next guard" Num_abduction

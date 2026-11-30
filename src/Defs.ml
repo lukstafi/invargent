@@ -163,9 +163,16 @@ let pr_loc_short ppf loc =
 let pr_loc_long ppf loc =
   if loc = dummy_loc then fprintf ppf "@[<0>{no@ loc}@]" else
     let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
-    fprintf ppf "@[<2>File@ \"%s\",@ line@ %d,@ characters@ %d-%d:@]"
-      !current_file_name loc.beg_pos.pos_lnum clbeg
-      (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
+    if loc.end_pos.pos_lnum > loc.beg_pos.pos_lnum then
+      (* A span over several lines, such as a callee's guard joined with
+         its caller, names its last line too, as OCaml does. *)
+      fprintf ppf "@[<2>File@ \"%s\",@ lines@ %d-%d,@ characters@ %d-%d:@]"
+        !current_file_name loc.beg_pos.pos_lnum loc.end_pos.pos_lnum clbeg
+        (loc.end_pos.pos_cnum - loc.end_pos.pos_bol)
+    else
+      fprintf ppf "@[<2>File@ \"%s\",@ line@ %d,@ characters@ %d-%d:@]"
+        !current_file_name loc.beg_pos.pos_lnum clbeg
+        (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
 
 let pr_loc_emb ppf loc =
   let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
