@@ -260,8 +260,8 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Format.printf " t=%.3fs " (Sys.time () -. ntime)
 
-let run_example ?cmp_sig ?full_annot name () =
-  test_case ?cmp_sig ?full_annot
+let run_example ?test_annot ?cmp_sig ?full_annot name () =
+  test_case ?test_annot ?cmp_sig ?full_annot
     ~after:(fun out ->
       assert_equal ~printer:string_of_int 0
         (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
@@ -424,6 +424,12 @@ let tests = "InvarGenT" >::: [
             assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
                 ignore (InvarGenT.process_file ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
+      "#9: a definition whose result type is unconstrained" >::
+        (* The .ml target pins the local [y : type b . b], which must not
+           reuse the [a] of the function around it. *)
+        run_example ~test_annot:true "unconstrained_result";
+      "#9: a call that never returns has any result type" >::
+        test_case ~test_annot:true "diverging_result";
       "arithmetic abduction combines independent premise rows" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "joint_affine_abduction";

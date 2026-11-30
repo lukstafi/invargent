@@ -1,0 +1,7 @@
+(* A definition can have any result type: no constraint fixes it. *)
+external let any : ∀a. Bool → a = "fun _ -> Obj.magic 0"
+let v = any True
+(* A local definition gets a type variable of its own, distinct from the
+   variable of the function around it. *)
+let k = fun b -> let rec y = any True in b
+let h = fun b -> let rec y = any b in y

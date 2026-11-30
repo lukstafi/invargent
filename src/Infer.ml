@@ -1778,6 +1778,15 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
          with Not_found -> None)
       | _ -> None) selected
 
+(* An answer that leaves [delta] unsolved means the definition can have any
+   result type, as [let v = any True] does for [any : ∀a. Bool → a]. The
+   result is then a fresh variable, named apart from [used], and returned
+   as the second component so that the caller can quantify it. *)
+let result_type used sb =
+  match VarMap.find_opt delta sb with
+  | Some (res, _) -> res, []
+  | None -> let a = next_var used Type_sort in TVar a, [a]
+
 let annotate_expr q res_sb chi_sb nice_sb e : texpr =
   let typ_sch nice_sb ns =
     let _, ans =
@@ -1792,10 +1801,13 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
       separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi in
     (*[* Format.printf
       "annotate_expr-typ_sch: sb=@ %a@\n%!" pr_subst sb; *]*)
-    let res, _ = VarMap.find delta sb in
+    (* A fresh result variable is quantified here, and must not shadow a
+       name of the enclosing definition, which [nice_sb] gives out. *)
+    let res, fresh =
+      result_type (add_vars (vs @ varmap_codom nice_sb) (fvs_formula phi)) sb in
     let vs = VarSet.inter
         (VarSet.union (fvs_formula phi) (fvs_typ res))
-        (vars_of_list vs) in
+        (vars_of_list (fresh @ vs)) in
     vs, nice_sb, (VarSet.elements vs, phi, res) in
   let rec aux nice_sb : iexpr -> (VarSet.t * texpr) = function
     | (Var _ | Num _ | String _) as e -> VarSet.empty, e
@@ -1892,7 +1904,7 @@ let recursive_answer bvs loc chi_id (q,residual,predicates) =
   let sb_res,_ = separate_subst ~bvs:bound ~apply:true q residual in
   let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
   let sb = update_sb ~more_sb sb_res in
-  let res,_ = VarMap.find delta sb in
+  let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
   let free = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
   let escaping,gvs = List.partition (fun v -> not (List.mem v vs) && q.uni_v v) free in
   if escaping <> [] then raise (Report_toplevel
