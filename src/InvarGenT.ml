@@ -290,6 +290,18 @@ let main () =
     "-horn_model", Arg.Set_string Horn.model_file,
     "Check a solution of the exported Horn clauses, the `define-fun` \
      commands of a solver's model in this file, with the checker";
+    "-disable", Arg.String Strategy.disable,
+    "Switch off these proposal strategies of the search, a comma-separated \
+     list of names (see -list_strategies), or the groups `cycles` and `all`";
+    "-list_strategies", Arg.Unit (fun () ->
+        List.iter (fun s -> Printf.printf "%-22s %s\n" s.Strategy.name s.Strategy.doc)
+          (Strategy.all ());
+        exit 0),
+    "Print the names of the proposal strategies that -disable takes";
+    "-reached", Arg.Unit (fun () -> at_exit (fun () ->
+        Printf.eprintf "Strategies reached: %s\n%!"
+          (String.concat "," (List.map (fun s -> s.Strategy.name) (Strategy.reached ()))))),
+    "On exit, print the proposal strategies this run consulted";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in

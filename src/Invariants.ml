@@ -2105,7 +2105,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
     List.exists (function PredVarB (i, _, _, _) -> is_rec_exchi i | _ -> false) prem in
   let search brs =
     match start brs with
-    | Aux.Left (Type_sort, _) as err ->
+    | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
       let callers, producers = List.partition opens_result_at_caller brs in
       let propose call_inputs =
         if callers = [] then start ~call_inputs brs, None else
@@ -2153,7 +2153,8 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
      evaluation, and the original negative checks. A solution of P => C
      uses the same witnesses to satisfy (P /\ G) => C. *)
   let result = match search brs with
-    | Aux.Left (Type_sort, _) as err when not !force_nodeadcode ->
+    | Aux.Left (Type_sort, _) as err
+      when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
       let external_premise p =
         not (List.exists (function PredVarU _ -> true | _ -> false) p) in
       let numeric = function Terms.A (Num_atom _) -> true | _ -> false in

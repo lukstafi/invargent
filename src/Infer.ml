@@ -1383,6 +1383,7 @@ let observed_bands arrow body bands =
   map_some (fun band -> try Some (map_band resolve band) with Not_found -> None) bands
 
 let interval_call_key samples signature arrow body bands loc =
+  let gate strategy generate () = if Strategy.on strategy then generate () else [] in
   let variable = function
     | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when var_sort v = Num_sort -> Some v
     | _ -> None in
@@ -1407,7 +1408,7 @@ let interval_call_key samples signature arrow body bands loc =
                NumS.fit_interval_calls ~index ~key ~samples:states ~bands:literals ~package pre loc) indices in
            let symbolic () = NumS.symbolic_interval_calls ~inputs:(VarSet.remove key inputs)
                ~key ~bands:literals ~package pre loc in
-           [sampled; symbolic]
+           [gate Strategy.sampled_calls sampled; gate Strategy.symbolic_calls symbolic]
          | _ -> [])
       | _ -> [] in
     let observed = lazy (observed_bands arrow body bands) in
@@ -1466,10 +1467,10 @@ let interval_call_key samples signature arrow body bands loc =
         (match unique_sorted (Lazy.force observed) with
          | [] -> [] | bs -> List.map (fun bands -> Exclude_bands bands) (bs :: singles bs))
       | _ -> [] in
-    on_guard true ::
+    gate Strategy.exclude_bands (on_guard true) ::
     List.map (fun generate () -> List.map (fun phi -> Restrict_calls (NumS.formula_of_sort phi)) (generate ()))
-      (before @ [guarded singles; guarded (fun bs -> [bs])]) @
-    [paired `Endpoints; paired `Hull; paired `Components; on_guard false]
+      (before @ List.map (gate Strategy.guarded_calls) [guarded singles; guarded (fun bs -> [bs])]) @
+    [paired `Endpoints; paired `Hull; paired `Components; gate Strategy.exclude_bands (on_guard false)]
   | _ -> []
 
 let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
@@ -2292,7 +2293,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       let solution = solver ~uses_pos_assertions:!uses_pos_assertions
           ~new_ex_types:packages ~preserve cn in
       data, packages, solution in
-    if not check_guards then run Keep_bodies else
+    if not (check_guards && Strategy.on Strategy.guard_erasure) then run Keep_bodies else
     let pending = ref [] in
     try run (Collect_guards (pending, bounds)) with
     | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original
@@ -2362,8 +2363,11 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                   match exn with
                   | NoAnswer _ | Contradiction _ -> retry candidate rest
                   | _ -> raise exn in
-          let placements = if msg = "Answers do not converge" then [] else [branch_packages] in
-          retry initial (placements @ [name_consumed_matches])) in
+          let placements = if msg = "Answers do not converge" then []
+            else [Strategy.branch_packages, branch_packages] in
+          let gated (s, rewrite) e tests = if Strategy.on s then rewrite e tests else None in
+          retry initial (List.map gated
+                           (placements @ [Strategy.name_consumed_matches, name_consumed_matches]))) in
     NumS.with_joint_retry (fun () ->
       let seen = ref false in
       try search (Observe_comparisons seen) with
@@ -2391,11 +2395,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                    try_keys next groups) in
           try_keys [] (propose_call !bands) in
         (try
-           try search (Prove_complements (ambiguous,bands)) with
+           try if Strategy.on Strategy.complement_proofs
+             then search (Prove_complements (ambiguous,bands)) else raise original with
            | (NoAnswer _ | Contradiction _) as failed ->
              (* A failed one-sided comparison can also need a different call
                 typing. Boundary probes resolve ambiguity between comparisons. *)
-             if not !ambiguous then try_proposals failed else
+             if not (!ambiguous && Strategy.on Strategy.boundary_probes)
+             then try_proposals failed else
              (try search (Probe_boundaries bands) with
               | (NoAnswer _ | Contradiction _) as probed -> try_proposals probed)
          with exn ->
@@ -2531,7 +2537,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 match proposal with Some ans -> ans | None -> all_ex_types := saved; search ())
             else
             let initial = !all_ex_types in
-            let hints vars ty = value_patterns (Lazy.force value_families) vars e ty in
+            let hints vars ty = if not (Strategy.on Strategy.value_patterns) then [] else
+                value_patterns (Lazy.force value_families) vars e ty in
             let original,seen =
               try
                 if pat_loc=None || defsig<>None then search (),false
@@ -2563,7 +2570,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             if packages<>[] then original else
             let _,guard,_ as old_scheme = scheme original in
             if guard=[] then original else
-            let best = if seen then improve original old_scheme
+            let best = if seen && Strategy.on Strategy.combined_guards then improve original old_scheme
                 (fun () -> NumS.with_combined_guards (fun () -> search ())) else original in
             let _,guard,ty as best_scheme = if best==original then old_scheme else scheme best in
             if guard=[] then best else
@@ -2808,14 +2815,18 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
          let ty = TCons (name,List.map (fun v -> TVar v) params) in
          let empty () = raise (NoAnswer (Num_sort,
              "No index satisfies every unfolding of this recursive constructor value",None,lc)) in
-         match NumS.affine_cycle_guard ~params ~guard ~fields loc with
+         let on = Strategy.on in
+         match if on Strategy.cycle_affine then NumS.affine_cycle_guard ~params ~guard ~fields loc
+           else NumS.Outside_directions with
          | NumS.Empty_cycle -> empty ()
          | NumS.Cycle_guard domain -> infer_item (Some (NumS.formula_of_sort domain,ty)) source
          | NumS.Outside_directions ->
          if tests<>[] then infer_item None source else
-         let exact = match NumS.exact_planar_cycle_guard ~params ~guard ~fields loc with
+         let exact = match if on Strategy.cycle_planar
+             then NumS.exact_planar_cycle_guard ~params ~guard ~fields loc else None with
            | Some domain -> NumS.Cycle_guard domain
-           | None -> NumS.word_cycle_guard ~params ~guard ~fields loc in
+           | None -> if on Strategy.cycle_word then NumS.word_cycle_guard ~params ~guard ~fields loc
+             else NumS.Outside_directions in
          match exact with
          | NumS.Empty_cycle -> empty ()
          | NumS.Cycle_guard exact ->
@@ -2826,7 +2837,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            reusable_cycle_schemes := scheme :: !reusable_cycle_schemes;
            install !gamma scheme
          | NumS.Outside_directions ->
-         let spectral = NumS.spectral_cycle_guard ~params ~guard ~fields loc in
+         let spectral = if on Strategy.cycle_spectral
+           then NumS.spectral_cycle_guard ~params ~guard ~fields loc else None in
          let demands = cycle_callers x name params remaining in
          if spectral=None && demands=[] then infer_item None source else
          let env = !gamma and packages = !all_ex_types in
@@ -2849,14 +2861,14 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            let current,changed = improve (scheme,false) spectral in
            let covered = demands=[] || match current with None -> false | Some sch ->
                covers_cycle_callers name params demands sch loc in
-           let caller = if covered then None else
+           let caller = if covered || not (on Strategy.cycle_caller) then None else
                match NumS.caller_cycle_guard ~params ~guard ~fields ~demands loc with
                | None -> None | Some extra -> Some ([],extra) in
            let current,changed = improve (current,changed) caller in
            let covered = covered || match caller,current with
              | Some _,Some sch -> covers_cycle_callers name params demands sch loc
              | _ -> false in
-           let folded = if covered then None else
+           let folded = if covered || not (on Strategy.cycle_folded) then None else
                NumS.folded_caller_guard ~params ~guard ~fields ~demands loc in
            let result = match folded with
              | None -> current,changed
@@ -2891,7 +2903,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               with Not_found -> None)
            | _ -> None in
          install ?witness s
-       | Some old,None when List.memq old !reusable_cycle_schemes || has_folded_domain old loc ->
+       | Some old,None when (List.memq old !reusable_cycle_schemes || has_folded_domain old loc)
+                            && Strategy.on Strategy.alias_reuse ->
          install ?witness:(identity_witnesses old) old
        | Some old,None ->
          let packages = !all_ex_types in
@@ -2900,8 +2913,9 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                its constraints did not produce a printable answer. *)
             all_ex_types := packages;
             install old in
-         (try infer_item None source with NoAnswer _ -> reuse ()
-          | Failure msg when msg="int_of_big_int" -> reuse ())
+         (try infer_item None source with
+          | NoAnswer _ when Strategy.on Strategy.alias_reuse -> reuse ()
+          | Failure msg when msg="int_of_big_int" && Strategy.on Strategy.alias_reuse -> reuse ())
        | _ -> infer_item None source)
     | _ -> infer_item None source in
   let rec infer_items acc = function
