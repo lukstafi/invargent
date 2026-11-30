@@ -38,6 +38,20 @@ let verbose = ref false
 let log_file = ref ""
 (* Numbers are native integers: a guard compares integers. *)
 let integer_target = ref false
+(* Require that some instance of every definition's scheme satisfies its
+   constraint. The Horn export turns this off: over an unknown predicate
+   the requirement is an existential head. *)
+let inhabited_obligations = ref true
+(* Treat every goal as quantified: the declarations sent before the
+   obligations (a Horn solver's model) may contain quantifiers. *)
+let quantified_declarations = ref false
+(* The parameters of existential types that only a [let ... in] opens: the
+   variables of the enclosing definitions they stand for. The plain typing
+   rules leave them to be chosen where the package is made; InvarGenT builds
+   them from the enclosing definition's indices. The Horn export fills this
+   table, so that its clauses do not choose them; the checker leaves it
+   empty. *)
+let local_ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
 (** The checker does not accept the program. [refuted] says that some
     obligation has a counterexample; otherwise the solver could only not
@@ -119,13 +133,18 @@ type state = {
 
 let reject msg loc = raise (Rejected {msg; loc; refuted = true})
 
-let constructor st k loc =
+(* A fresh instance of a constructor, and the renaming that made it. *)
+let constructor_renamed st k loc =
   try
     let vs, phi, args, c_n, c_args = Hashtbl.find st.constructors k in
     let ws, sb = renaming (closed_vars vs phi (args @ c_args)) in
-    ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
+    sb, ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
     List.map (hvsubst_typ sb) c_args
   with Not_found -> reject ("Checker: undefined constructor " ^ cns_str k) loc
+
+let constructor st k loc =
+  let _, ws, phi, args, c_n, c_args = constructor_renamed st k loc in
+  ws, phi, args, c_n, c_args
 
 let check_arity k expected found loc =
   if expected <> found then
@@ -158,35 +177,42 @@ let rec pat_fits st p t =
       (Conj [leaves st.ctx "pattern" [Eqty (TCons (c_n, c_args), t, loc)];
              all (VarSet.elements bvs) inner])
 
-(* What a successful match binds: variables, premises, environment. *)
+(* What a successful match binds: variables, premises, environment, and
+   the names in scope it adds. Only opening a package listed in
+   [local_ex_params] adds names: its variables, under their own names. *)
 let rec pat_binds st p t =
+  let union = VarMap.union (fun _ a _ -> Some a) in
   match p with
-  | Zero | One _ -> [], [], []
-  | PVar (x, _) -> [], [], [x, t]
+  | Zero | One _ -> [], [], [], VarMap.empty
+  | PVar (x, _) -> [], [], [x, t], VarMap.empty
   | PAnd (p1, p2, _) ->
-    let vs1, prem1, env1 = pat_binds st p1 t
-    and vs2, prem2, env2 = pat_binds st p2 t in
-    vs1 @ vs2, prem1 @ prem2, env1 @ env2
+    let vs1, prem1, env1, ren1 = pat_binds st p1 t
+    and vs2, prem2, env2, ren2 = pat_binds st p2 t in
+    vs1 @ vs2, prem1 @ prem2, env1 @ env2, union ren1 ren2
   | PCons (CNam "Tuple", args, loc) ->
     let vs = List.map (fun _ -> fresh Type_sort) args in
     let tys = List.map (fun v -> TVar v) vs in
-    List.fold_left2 (fun (vs, prem, env) p t ->
-        let vs', prem', env' = pat_binds st p t in
-        vs @ vs', prem @ prem', env @ env')
-      (vs, [Eqty (TCons (tuple, tys), t, loc)], []) args tys
+    List.fold_left2 (fun (vs, prem, env, ren) p t ->
+        let vs', prem', env', ren' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env', union ren ren')
+      (vs, [Eqty (TCons (tuple, tys), t, loc)], [], VarMap.empty) args tys
   | PCons (k, args, loc) ->
-    let ws, phi, argtys, c_n, c_args = constructor st k loc in
+    let sb, ws, phi, argtys, c_n, c_args = constructor_renamed st k loc in
     check_arity k (List.length argtys) (List.length args) loc;
-    List.fold_left2 (fun (vs, prem, env) p t ->
-        let vs', prem', env' = pat_binds st p t in
-        vs @ vs', prem @ prem', env @ env')
-      (ws, Eqty (TCons (c_n, c_args), t, loc) :: phi, []) args argtys
+    let opened = match k with
+      | Extype i when Hashtbl.mem local_ex_params i -> sb
+      | _ -> VarMap.empty in
+    List.fold_left2 (fun (vs, prem, env, ren) p t ->
+        let vs', prem', env', ren' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env', union ren ren')
+      (ws, Eqty (TCons (c_n, c_args), t, loc) :: phi, [], opened) args argtys
 
 let mono (x, t) = x, ([], [], t)
 
 (* Some instance of a definition's scheme satisfies its constraint. Without
    this a contradictory scheme would make the body's obligation vacuous. *)
 let inhabited st name sch loc =
+  if not !inhabited_obligations then Conj [] else
   let us, phi, _ = instantiate sch in
   ex us (leaves st.ctx ("satisfiability of the type of " ^ name)
            (replace_loc loc phi))
@@ -269,12 +295,24 @@ let rec gen st env e t : f =
              inhabited st x sch loc;
              gen {st with ren} env e2 t])
   | Letin (_, p, e1, e2, loc) ->
-    let p' = match List.assq_opt p st.elim with
-      | Some (Some i) -> PCons (Extype i, [p], loc)
-      | _ -> p in
+    let opened = match List.assq_opt p st.elim with
+      | Some (Some i) -> Some i
+      | _ -> None in
+    let p' = match opened with
+      | Some i -> PCons (Extype i, [p], loc)
+      | None -> p in
     let a = fresh Type_sort in
-    ex [a] (Conj [gen st env e1 (TVar a);
-                  gen_clause ~arm:false st env (TVar a) t (p', [], e2)])
+    let t1 = match opened with
+      | Some i ->
+        (match Hashtbl.find_opt local_ex_params i with
+         | Some params when List.for_all (function
+             | TVar v -> VarMap.mem v st.ren
+             | _ -> false) params ->
+           TCons (Extype i, List.map (hvsubst_typ st.ren) params)
+         | _ -> TVar a)
+      | None -> TVar a in
+    ex [a] (Conj [gen st env e1 t1;
+                  gen_clause ~arm:false st env t1 t (p', [], e2)])
 
 and gen_clause ?(arm=true) st env t1 t2 (p, guards, e as cl) =
   let plain = match p, guards with (PVar _ | One _), [] -> true | _ -> false in
@@ -282,7 +320,9 @@ and gen_clause ?(arm=true) st env t1 t2 (p, guards, e as cl) =
       {st with ctx = {st.ctx with arm = Some (clause_loc cl)}} in
   let fits =
     if single_assert_false e && guards = [] then Conj [] else pat_fits st p t1 in
-  let bs, prem, penv = pat_binds st p t1 in
+  let bs, prem, penv, opened = pat_binds st p t1 in
+  let st = if VarMap.is_empty opened then st else
+      {st with ren = VarMap.union (fun _ a _ -> Some a) opened st.ren} in
   let env = List.map mono penv @ env in
   let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
       let a1 = fresh Num_sort and a2 = fresh Num_sort in
@@ -321,7 +361,7 @@ let bound_schemes st p sch schs loc =
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
       let us, uphi, uty = instantiate sch in
-      let bs, prem, penv = pat_binds st p uty in
+      let bs, prem, penv, _ = pat_binds st p uty in
       let xty' = hvsubst_typ xsb xty in
       let xt = try List.assoc x penv with Not_found ->
         reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
@@ -660,7 +700,9 @@ let query solver ob goal =
     | Conj fs -> List.exists quantified fs
     | Imp (_, f) -> quantified f
     | All _ | Ex _ -> true in
-  let answer = Smt.check ~quantified:(quantified goal) solver in
+  let answer =
+    Smt.check ~quantified:(!quantified_declarations || quantified goal)
+      ~default_first:!quantified_declarations solver in
   Smt.pop solver;
   answer
 
@@ -762,11 +804,11 @@ let generate annot =
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
 
-(** Raises [Rejected] when an obligation does not hold or the solver
-    cannot decide it, and [Report_toplevel] when the solver is missing. *)
-let check_program annot =
+(** Check constraint items, as [generate] makes them. [declarations] are
+    sent to the solver after the datatypes and before the obligations: the
+    Horn export passes the definitions of its predicates here. *)
+let check_items ?(declarations=[]) items =
   let start = Unix.gettimeofday () in
-  let items = generate annot in
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
   let obligations = obligations_of items in
@@ -790,8 +832,13 @@ let check_program annot =
     Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
         try
           Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+          List.iter (Smt.declare solver) declarations;
           check_all solver obligations
         with Smt.Solver_failure msg ->
           raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)))
   end;
   stats.time <- stats.time +. (Unix.gettimeofday () -. start)
+
+(** Raises [Rejected] when an obligation does not hold or the solver
+    cannot decide it, and [Report_toplevel] when the solver is missing. *)
+let check_program annot = check_items (generate annot)

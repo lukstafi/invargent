@@ -38,8 +38,8 @@ let parse lexbuf =
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
 let check_annotated annot =
+  Checker.integer_target := !OCaml.num_is = "int";
   if !Checker.enabled then (
-    Checker.integer_target := !OCaml.num_is = "int";
     Checker.check_program annot;
     if !Infer.time_toplevel then
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
@@ -67,7 +67,15 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
+  (* The Horn export and its checks use the checker's generator too, with or
+     without -no_check. *)
+  Checker.integer_target := !OCaml.num_is = "int";
   check annot;
+  (* The Horn export keeps the schemes the source gives. *)
+  let annotated = Horn.annotated_locs parsed in
+  if !Horn.output_file <> "" then Horn.export ~annotated ~source:fname annot;
+  if !Horn.model_file <> "" then Horn.check_model ~annotated annot;
+  if !Horn.answer_check then Horn.check_answer ~annotated annot;
   let write_file path printer =
     let channel = open_out path in
     let output = Format.formatter_of_out_channel channel in
@@ -265,6 +273,23 @@ let main () =
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
     "Time limit for one checker obligation, in milliseconds \
      (default 10000)";
+    "-horn", Arg.Set_string Horn.output_file,
+    "Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
+     this file: the type shapes of the inferred answer, with its numeric \
+     constraints as unknown predicates";
+    "-horn_entry", Arg.String Horn.set_entry,
+    "What the predicate of a definition no later definition uses starts \
+     from: `inferred` (its inferred precondition, the default), `any` (every \
+     input) or `none` (only its tests)";
+    "-horn_int", Arg.Set Horn.int_sort,
+    "Export, and check solutions of, the integer reading of the Horn \
+     clauses: Int indices, integer coefficients (for solvers without \
+     reliable rational arithmetic, such as Eldarica)";
+    "-horn_check_answer", Arg.Set Horn.answer_check,
+    "Check that the inferred answer solves the exported Horn clauses";
+    "-horn_model", Arg.Set_string Horn.model_file,
+    "Check a solution of the exported Horn clauses, the `define-fun` \
+     commands of a solver's model in this file, with the checker";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in

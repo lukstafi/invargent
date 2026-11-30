@@ -1,0 +1,18 @@
+# DSolve's results on its benchmarks, from Table 1 of Rondon, Kawaguchi, Jhala,
+# "Liquid Types", PLDI 2008 (https://ranjitjhala.github.io/static/liquid_types.pdf).
+# Size: program lines and characters without annotations, comments or whitespace.
+# DML: the manual annotation the DML version has. DSolve: the manual annotation
+# DSolve needs, i.e. qualifiers beyond those it generates from the program text.
+# Time in seconds, on the paper's machine. vecswap is not in the table.
+# program	example	size_lines	size_chars	dml_lines	dml_chars	dsolve_lines	dsolve_chars	time_s
+dotprod	liquid_dotprod	7	158	3	110	0	0	0.31
+bcopy	liquid_bcopy	8	199	3	172	0	0	0.15
+bsearch	liquid_bsearch	24	486	3	157	0	0	0.46
+queen	liquid_queen	30	886	7	309	0	0	0.70
+isort	liquid_isort	33	899	12	702	0	0	0.88
+tower	liquid_tower	36	927	8	348	1	26	3.33
+matmult	liquid_matmult	43	797	10	454	0	0	1.79
+heapsort	liquid_heapsort	84	1414	11	433	0	0	0.53
+fft	liquid_fft	107	3279	13	790	1	25	9.13
+simplex	liquid_simplex	118	2712	33	1913	0	0	7.73
+gauss	liquid_gauss	142	2431	22	999	1	67	3.17

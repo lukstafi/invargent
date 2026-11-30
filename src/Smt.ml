@@ -29,9 +29,15 @@ let var_sym = function
   | VNam (s, n) -> "|" ^ sort_tag s ^ "_" ^ escape n ^ "|"
   | VId (s, i) -> "|" ^ sort_tag s ^ "#" ^ string_of_int i ^ "|"
 
+(** Integer mode: the numeric sort is [Int]. Every linear atom is scaled to
+    integer coefficients, and [is_int] of a term with integer coefficients
+    holds. The Horn export uses it for solvers whose rational arithmetic is
+    missing or unreliable; the checker never sets it. *)
+let int_mode = ref false
+
 let smt_sort = function
   | Type_sort -> "Ty"
-  | Num_sort -> "Real"
+  | Num_sort -> if !int_mode then "Int" else "Real"
   | Order_sort -> "Ord"
 
 let cns_sym name arity =
@@ -47,15 +53,16 @@ let rat j k =
     let s = string_of_int n in
     if n < 0 then String.sub s 1 (String.length s - 1) else s in
   let negative = (j < 0) <> (k < 0) && j <> 0 in
-  let num = digits j ^ ".0" and den = digits k ^ ".0" in
-  let mag = if den = "1.0" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
+  let point = if !int_mode then "" else ".0" in
+  let num = digits j ^ point and den = digits k ^ point in
+  let mag = if digits k = "1" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
   if negative then "(- " ^ mag ^ ")" else mag
 
 let rec num_term = function
   | NumDefs.Cst (j, k) -> rat j k
   | NumDefs.Lin (j, k, v) ->
     if j = k then var_sym v else "(* " ^ rat j k ^ " " ^ var_sym v ^ ")"
-  | NumDefs.Add [] -> "0.0"
+  | NumDefs.Add [] -> rat 0 1
   | NumDefs.Add [t] -> num_term t
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
 
@@ -77,17 +84,70 @@ let rec typ = function
 
 exception Unprintable of atom
 
+(* In integer mode, terms that are compared get integer coefficients: all
+   are multiplied by the least common multiple of their denominators. The
+   arithmetic is exact: a coefficient that fits an OCaml int can overflow
+   once multiplied. *)
+let q j k = Num.(num_of_int j // num_of_int k)
+
+let rec coefficients = function
+  | NumDefs.Cst (j, k) | NumDefs.Lin (j, k, _) -> [q j k]
+  | NumDefs.Add ts -> List.concat_map coefficients ts
+
+(** The least positive integer that makes every coefficient of [ts] an
+    integer. *)
+let multiplier ts =
+  let open Num in
+  List.fold_left (fun m c ->
+      let d = num_of_big_int (Ratio.denominator_ratio
+                                (Ratio.normalize_ratio (ratio_of_num c))) in
+      let g = num_of_big_int (Big_int.gcd_big_int (big_int_of_num m) (big_int_of_num d)) in
+      m */ d // g)
+    (num_of_int 1) (List.concat_map coefficients ts)
+
+let integral t = Num.(multiplier [t] =/ num_of_int 1)
+
+(* An integer, in SMT-LIB. *)
+let int_lit x =
+  let s = Num.string_of_num (Num.abs_num x) in
+  if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
+
+(* The term multiplied by [m], whose coefficients are then integers. *)
+let rec scaled_term m = function
+  | NumDefs.Cst (j, k) -> int_lit Num.(m */ q j k)
+  | NumDefs.Lin (j, k, v) ->
+    let c = Num.(m */ q j k) in
+    if Num.(c =/ num_of_int 1) then var_sym v
+    else "(* " ^ int_lit c ^ " " ^ var_sym v ^ ")"
+  | NumDefs.Add [] -> "0"
+  | NumDefs.Add [t] -> scaled_term m t
+  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map (scaled_term m) ts) ^ ")"
+
+(* Terms compared with each other: scaled together in integer mode. *)
+let compared ts =
+  if !int_mode then let m = multiplier ts in List.map (scaled_term m) ts
+  else List.map num_term ts
+
 let num_atom = function
-  | NumDefs.Eq (a, b, _) -> "(= " ^ num_term a ^ " " ^ num_term b ^ ")"
-  | NumDefs.Leq (a, b, _) -> "(<= " ^ num_term a ^ " " ^ num_term b ^ ")"
-  (* [Opti (a, b)] states max (a, b) = 0. *)
+  | NumDefs.Eq (a, b, _) ->
+    (match compared [a; b] with
+     | [a; b] -> "(= " ^ a ^ " " ^ b ^ ")"
+     | _ -> assert false)
+  | NumDefs.Leq (a, b, _) ->
+    (match compared [a; b] with
+     | [a; b] -> "(<= " ^ a ^ " " ^ b ^ ")"
+     | _ -> assert false)
+  (* [Opti (a, b)] states max (a, b) = 0. Scaling each side by a positive
+     factor keeps the sign. *)
   | NumDefs.Opti (a, b, _) ->
-    let a = num_term a and b = num_term b in
-    "(and (<= " ^ a ^ " 0.0) (<= " ^ b ^ " 0.0) (or (= " ^ a
-    ^ " 0.0) (= " ^ b ^ " 0.0)))"
+    let a = List.hd (compared [a]) and b = List.hd (compared [b]) and z = rat 0 1 in
+    "(and (<= " ^ a ^ " " ^ z ^ ") (<= " ^ b ^ " " ^ z ^ ") (or (= " ^ a
+    ^ " " ^ z ^ ") (= " ^ b ^ " " ^ z ^ ")))"
   (* [Subopti (a, b)] states min (a, b) <= 0. *)
   | NumDefs.Subopti (a, b, _) ->
-    "(or (<= " ^ num_term a ^ " 0.0) (<= " ^ num_term b ^ " 0.0))"
+    let z = rat 0 1 in
+    "(or (<= " ^ List.hd (compared [a]) ^ " " ^ z ^ ") (<= "
+    ^ List.hd (compared [b]) ^ " " ^ z ^ "))"
 
 let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
@@ -107,11 +167,47 @@ let integer_pred = -1
 
 let integer_atom t loc = PredVarU (integer_pred, Alien (Num_term t), loc)
 
-(** Second-order atoms (predicate variables, [NotEx], [RetType]) have no
-    first-order reading and raise [Unprintable]. *)
+(** The Horn export replaces an inferred constraint by an uninterpreted
+    predicate applied to the index variables it constrains. The atom is
+    [PredVarU (id, TCons (tuple, args), loc)] with [id >= 0]; the arguments
+    are a tuple so that substitution reaches them. *)
+let pred_names : (int, string) Hashtbl.t = Hashtbl.create 16
+
+let pred_sym id =
+  match Hashtbl.find_opt pred_names id with
+  | Some name -> "|" ^ escape name ^ "|"
+  | None -> "|P" ^ string_of_int id ^ "|"
+
+let pred_atom id args loc = PredVarU (id, TCons (tuple, args), loc)
+
+let is_pred_atom = function
+  | PredVarU (id, TCons (c, _), _) -> id >= 0 && c = tuple
+  | _ -> false
+
+(** Second-order atoms other than predicate applications ([PredVarB],
+    [NotEx], [RetType]) have no first-order reading and raise
+    [Unprintable]. *)
+let num_of_typ = function
+  | TVar v when var_sort v = Num_sort -> Some (NumDefs.Lin (1, 1, v))
+  | Alien (Num_term t) -> Some t
+  | _ -> None
+
 let atom = function
+  | PredVarU (id, Alien (Num_term t), _) when id = integer_pred && !int_mode ->
+    (* [t] is an integer when [m t = m z] for an integer [z]. *)
+    let m = multiplier [t] in
+    if integral t then "true" else
+      "(exists ((|z~int| Int)) (= (* " ^ int_lit m ^ " |z~int|) "
+      ^ scaled_term m t ^ "))"
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
     "(is_int " ^ num_term t ^ ")"
+  | Eqty (a, b, loc) when !int_mode && num_of_typ a <> None && num_of_typ b <> None ->
+    (match num_of_typ a, num_of_typ b with
+     | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
+     | _ -> assert false)
+  | PredVarU (id, TCons (c, []), _) when id >= 0 && c = tuple -> pred_sym id
+  | PredVarU (id, TCons (c, args), _) when id >= 0 && c = tuple ->
+    "(" ^ pred_sym id ^ " " ^ String.concat " " (List.map typ args) ^ ")"
   | Eqty (a, b, _) -> "(= " ^ typ a ^ " " ^ typ b ^ ")"
   | CFalse _ -> "false"
   | A (Num_atom a) -> num_atom a
@@ -172,6 +268,20 @@ let declare_types ctors =
      (define-fun omax ((x Ord) (y Ord)) Ord (ite (oleq x y) y x))\n" in
   ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
   ^ String.concat " " (List.map ctor ctors) ^ ")))"
+
+(** Whether an SMT-LIB token is a symbol [declare_types] defines: the sorts,
+    constructors, fields and functions of [Ty] and [Ord]. Kept beside
+    [declare_types] so that the two change together. *)
+let datatype_symbol tok =
+  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "OFin"; "ofin"; "OTop";
+                "ovalid"; "osucc"; "oleq"; "omin"; "omax"]
+  || String.starts_with ~prefix:"|T_" tok || String.starts_with ~prefix:"|Ex" tok
+
+(** Whether SMT-LIB text names a symbol [declare_types] defines. *)
+let mentions_datatypes text =
+  List.exists datatype_symbol
+    (String.split_on_char ' ' (String.map (function
+         | '(' | ')' | '\n' | '\t' -> ' ' | c -> c) text))
 
 (** {2 The solver process} *)
 
@@ -275,7 +385,7 @@ let reason_unknown s =
   flush s.oc;
   read_line s
 
-let check ?(quantified=false) s =
+let check ?(quantified=false) ?(default_first=false) s =
   let answer ?(scale=1) cmd =
     if is_z3 s then
       send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")");
@@ -306,7 +416,12 @@ let check ?(quantified=false) s =
       match answer ~scale cmd with
       | Unknown _ -> portfolio rest
       | result -> result in
-  if quantified && is_z3 s then
+  (* With quantified definitions (a Horn solver's model), the default
+     strategy often decides at once what quantifier elimination cannot:
+     there the obligations' quantifiers come from the model, not the goal. *)
+  if quantified && is_z3 s && default_first then
+    portfolio [10, "(check-sat)"; 10, tactic "qsat"; 100, tactic "qe"]
+  else if quantified && is_z3 s then
     portfolio [10, tactic "qsat"; 100, tactic "qe"]
   else answer ~scale:10 "(check-sat)"
 

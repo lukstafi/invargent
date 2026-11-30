@@ -18,7 +18,8 @@
   DisjElimTest
   InvariantsTest
   InvarGenTTest
-  CheckerTest)
+  CheckerTest
+  HornTest)
  (libraries num unix))
 
 (executable
@@ -43,7 +44,8 @@
   DisjElimTest
   InvariantsTest
   InvarGenTTest
-  CheckerTest)
+  CheckerTest
+  HornTest)
  (libraries invargent_lib ounit2 unix)
  (deps
   (source_tree ../examples)
