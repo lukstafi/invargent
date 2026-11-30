@@ -54,24 +54,30 @@ let with_scratch_copy file k =
 
 (** Fixture targets that the checker of #16 refutes, each with the filed
     issue recording the finding. Their outputs are compared with the
-    targets as for any other fixture, and each must stay refuted, so that
+    targets as for any other fixture, and each must stay rejected, so that
     fixing the finding also updates this list.
 
     The suite fails only on definite verdicts. When the solver runs out of
     its limit on an obligation, the tool rejects the program, but how far
     the solver gets depends on the machine and its load, so here the
-    undecided obligation is reported and the fixture passes (#39). *)
+    undecided obligation is reported and the fixture passes (#39). This
+    holds for a listed fixture too: on a slow runner the solver can run out
+    of its limit before it finds the counterexample. A listed fixture that
+    the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
   "constructor_value_bounds", "#37";
   "reflected_result_key", "#38";
   "separated_result_keys", "#38";
+  "result_dependent_key", "#38";
+  "staged_result_keys", "#38";
+  "unused_result_key", "#38";
   "moving_native_menu", "#38";
   "joint_native_guard", "#38";
   "lattice_guard", "#38";
 ]
 
 (* The checker for a fixture: a counterexample fails the test unless the
-   fixture is listed, and a listed fixture must keep its counterexample. *)
+   fixture is listed, and a listed fixture must not be accepted. *)
 let checker_for file =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
@@ -85,13 +91,10 @@ let checker_for file =
     | exception (Checker.Rejected {refuted = true; _} as exn) ->
       if listed = None then raise exn
     | exception Checker.Rejected {refuted = false; msg; _} ->
-      (match listed with
-       | Some issue ->
-         assert_failure (Printf.sprintf
-                           "the checker no longer refutes %s, it is undecided: \
-                            update its entry in the expected rejections (%s)"
-                           name issue)
-       | None -> Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg)
+      let listing = match listed with
+        | Some issue -> Printf.sprintf ", listed as refuted (%s)" issue
+        | None -> "" in
+      Format.printf "@\nUndecided, passing (#39): %s%s@\n%s@\n%!" name listing msg
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false

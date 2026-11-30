@@ -294,7 +294,11 @@ let check ?(quantified=false) s =
      its two tactics, [qe] decides more of the fixture obligations within
      the limits and counts resources more faithfully than [qe_rec]. Its
      resource units are smaller than the default strategy's, hence the
-     scale. *)
+     scale. The [qsat] tactic goes first: it decides at once some
+     obligations on which [qe] runs out of its time limit (#39). The
+     default strategy does not help here: after the first [push] z3 answers
+     it with its incremental solver, which gives up on these
+     quantifiers. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd
@@ -303,7 +307,7 @@ let check ?(quantified=false) s =
       | Unknown _ -> portfolio rest
       | result -> result in
   if quantified && is_z3 s then
-    portfolio [100, tactic "qe"]
+    portfolio [10, tactic "qsat"; 100, tactic "qe"]
   else answer ~scale:10 "(check-sat)"
 
 let close s =
