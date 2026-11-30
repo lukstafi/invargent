@@ -266,7 +266,7 @@ let main () =
     | Some status when status <> 0 -> exit status
     | _ -> ()
   with
-  | Checker.Rejected (msg, loc) ->
+  | Checker.Rejected {msg; loc; _} ->
     Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
     Format.printf "To skip this check, use -no_check.@\n%!";
     exit 2

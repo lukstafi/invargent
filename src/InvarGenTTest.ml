@@ -85,13 +85,13 @@ let checker_for file =
   match List.assoc_opt (Filename.basename file) expected_rejections with
   | None -> InvarGenT.check_annotated
   | Some (finding, issue) -> fun annot ->
-    let rejected =
+    let refuted =
       try InvarGenT.check_annotated annot; false
-      with Checker.Rejected _ -> true in
-    if finding = Refuted && not rejected then
+      with Checker.Rejected {refuted; _} -> refuted in
+    if finding = Refuted && not refuted then
       assert_failure (Printf.sprintf
-                        "the checker now accepts %s: remove it from the expected \
-                         rejections (%s)" file issue)
+                        "the checker no longer refutes %s: update its entry in \
+                         the expected rejections (%s)" file issue)
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
@@ -189,7 +189,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
      | Terms.NoAnswer _ | Checker.Rejected _) as exn ->
      ignore (Format.flush_str_formatter ());
      (match exn with
-      | Checker.Rejected (msg, loc) ->
+      | Checker.Rejected {msg; loc; _} ->
         Format.fprintf Format.str_formatter "%a@\n%s" Defs.pr_loc_long loc msg
       | exn -> Terms.pr_exception Format.str_formatter exn);
      let msg = Format.flush_str_formatter () in

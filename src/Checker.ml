@@ -37,7 +37,10 @@ let log_file = ref ""
 (* Numbers are native integers: a guard compares integers. *)
 let integer_target = ref false
 
-exception Rejected of string * loc
+(** The checker does not accept the program. [refuted] says that some
+    obligation has a counterexample; otherwise the solver could only not
+    decide them. *)
+exception Rejected of { msg : string; loc : loc; refuted : bool }
 
 (** {2 Obligations} *)
 
@@ -112,7 +115,7 @@ type state = {
   ctx : ctx;
 }
 
-let reject msg loc = raise (Rejected (msg, loc))
+let reject msg loc = raise (Rejected {msg; loc; refuted = true})
 
 let constructor st k loc =
   try
@@ -296,12 +299,6 @@ let builtin_constructors () =
   Hashtbl.add tbl (CNam "False") ([], [], [], booltype, []);
   tbl
 
-let rec tuple_pattern = function
-  | Zero | One _ | PVar _ -> true
-  | PAnd (p1, p2, _) -> tuple_pattern p1 && tuple_pattern p2
-  | PCons (CNam "Tuple", args, _) -> List.for_all tuple_pattern args
-  | PCons _ -> false
-
 (* The body of a definition under its scheme, with its tests. *)
 let definition st env x ((vs, phi, ty) as sch) e tests loc =
   let ws, own = renaming (closed_vars vs phi [ty]) in
@@ -351,9 +348,6 @@ let gen_item constructors env item =
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in
-    if not (tuple_pattern p) then
-      reject "Checker: a constructor pattern in a toplevel let is not \
-              supported; use -no_check" loc;
     let st = st {item = "the definition of " ^ name; arm = None} elim in
     let ws, own = renaming (closed_vars vs phi [ty]) in
     let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
@@ -367,10 +361,13 @@ let gen_item constructors env item =
         let xty' = hvsubst_typ xsb xty in
         let xt = try List.assoc x penv with Not_found ->
           reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
+        (* Whatever the pattern binds is the value's to choose, so it is
+           universal: a hidden type cannot become the scheme's. *)
+        let ctx = {st.ctx with item = "the type of " ^ x} in
         all xws (imp (hvsubst_formula xsb xphi)
-                   (ex (us @ bs)
-                      (leaves {st.ctx with item = "the type of " ^ x} "type"
-                         (Eqty (xt, xty', loc) :: prem @ uphi)))))
+                   (ex us (Conj [leaves ctx "requirement" uphi;
+                                 all bs (imp prem
+                                           (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
         schs in
     schs @ env, [name, Conj (body :: bound)]
 
@@ -666,14 +663,17 @@ let pr_place ppf loc =
   let col = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
   Format.fprintf ppf "line %d, column %d" loc.beg_pos.Lexing.pos_lnum col
 
-let describe (leaf : leaf) =
+let describe ?(decided=true) (leaf : leaf) =
   let where = match leaf.ctx.arm with
     | None -> leaf.ctx.item
     | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
   match leaf.atom with
-  | CFalse _ ->
+  | CFalse _ when decided ->
     "the branch ending in assert false is reachable: its premises do not \
      contradict each other under the inferred types, in " ^ where
+  | CFalse _ ->
+    "the branch ending in assert false may be reachable: the solver could \
+     not show that its premises contradict each other, in " ^ where
   | atom ->
     Format.asprintf "%s does not follow (%s), in %s" (pr_to_str pr_atom atom)
       leaf.what where
@@ -688,9 +688,10 @@ let failure_reason = function
 
 (* The description of a failing obligation, with a location. *)
 let diagnose solver ob =
-  let list ppf ls =
+  let list ?decided ppf ls =
     Format.pp_print_list (fun ppf l ->
-        Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom) (describe l))
+        Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom)
+          (describe ?decided l))
       ppf ls in
   match query solver ob ob.goal with
   | Smt.Unsat -> None
@@ -699,11 +700,11 @@ let diagnose solver ob =
        be undecided as well. *)
     let ls = leaves_of ob.goal in
     Some ((match ls with
-        | [l] -> describe l ^ failure_reason answer
+        | [l] -> describe ~decided:false l ^ failure_reason answer
         | _ -> Format.asprintf "the solver could not decide whether these \
                                 conclusions hold%s:@\n%a"
-                 (failure_reason answer) list ls),
-          atom_loc (List.hd ls).atom)
+                 (failure_reason answer) (list ~decided:false) ls),
+          atom_loc (List.hd ls).atom, false)
   | Smt.Sat as answer -> Some (
     let ls = leaves_of ob.goal in
     let culprit = List.find_opt (fun l ->
@@ -711,7 +712,7 @@ let diagnose solver ob =
         | [_] -> true
         | _ -> query solver ob (only l ob.goal) = Smt.Sat) ls in
     match culprit with
-    | Some l -> describe l ^ failure_reason answer, atom_loc l.atom
+    | Some l -> describe l ^ failure_reason answer, atom_loc l.atom, true
     | None when ls = [] -> assert false
     | None ->
       (* The conclusions without which the others would hold. *)
@@ -723,8 +724,8 @@ let diagnose solver ob =
            "no common choice of types satisfies these conclusions together:@\n%a"
          else "these conclusions cannot hold together with the others \
                sharing their choice of types:@\n%a")
-        list ls,
-      atom_loc (List.hd ls).atom)
+        (list ?decided:None) ls,
+      atom_loc (List.hd ls).atom, true)
 
 (* At most this many failures are reported. *)
 let max_reported = 4
@@ -735,16 +736,16 @@ let check_all solver obligations =
       match diagnose solver ob with
       | None -> acc
       | Some failure -> failure :: acc) [] obligations in
+  let refuted = List.exists (fun (_, _, r) -> r) failures in
   match List.rev failures with
   | [] -> ()
-  | [msg, loc] -> raise (Rejected ("Checker: " ^ msg, loc))
-  | ((_, loc) :: _) as all ->
-    raise (Rejected
-             (Format.asprintf "Checker: %d obligations fail:@\n%a"
-                (List.length all)
-                (Format.pp_print_list (fun ppf (msg, loc) ->
-                     Format.fprintf ppf "  %a: %s" pr_place loc msg)) all,
-              loc))
+  | [msg, loc, _] -> raise (Rejected {msg = "Checker: " ^ msg; loc; refuted})
+  | ((_, loc, _) :: _) as all ->
+    let msg = Format.asprintf "Checker: %d obligations fail:@\n%a"
+        (List.length all)
+        (Format.pp_print_list (fun ppf (msg, loc, _) ->
+             Format.fprintf ppf "  %a: %s" pr_place loc msg)) all in
+    raise (Rejected {msg; loc; refuted})
 
 let generate annot =
   let constructors = builtin_constructors () in

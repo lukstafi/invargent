@@ -41,12 +41,15 @@ let cns_sym name arity =
 
 (** {2 Terms and atoms} *)
 
+(* Signs are handled on the digits: negating [min_int] would overflow. *)
 let rat j k =
-  let j, k = if k < 0 then -j, -k else j, k in
-  let lit n =
-    if n < 0 then "(- " ^ string_of_int (-n) ^ ".0)"
-    else string_of_int n ^ ".0" in
-  if k = 1 then lit j else "(/ " ^ lit j ^ " " ^ lit k ^ ")"
+  let digits n =
+    let s = string_of_int n in
+    if n < 0 then String.sub s 1 (String.length s - 1) else s in
+  let negative = (j < 0) <> (k < 0) && j <> 0 in
+  let num = digits j ^ ".0" and den = digits k ^ ".0" in
+  let mag = if den = "1.0" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
+  if negative then "(- " ^ mag ^ ")" else mag
 
 let rec num_term = function
   | NumDefs.Cst (j, k) -> rat j k
@@ -226,6 +229,7 @@ let start command ~rlimit ~timeout_ms =
   let ic, oc = Unix.open_process_args prog (Array.of_list argv) in
   let name = Filename.basename prog in
   let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
+  try
   let is_cvc5 = String.starts_with ~prefix:"cvc5" name in
   send s "(set-option :print-success false)";
   if is_cvc5 then (
@@ -241,6 +245,11 @@ let start command ~rlimit ~timeout_ms =
           || String.starts_with ~prefix:"\"ready" line)
   then raise (Solver_failure (name ^ " answered " ^ line));
   s
+  with exn ->
+    (* Do not leave a solver that failed its handshake waiting on input. *)
+    (try close_out_noerr oc; ignore (Unix.close_process (ic, oc))
+     with Unix.Unix_error _ | Sys_error _ -> ());
+    raise exn
 
 let declare s decl = send s decl
 let push s = send s "(push 1)"

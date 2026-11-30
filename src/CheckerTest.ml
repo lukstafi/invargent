@@ -28,8 +28,9 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
         Infer.infer_prog ~integer_target:true
           ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
           (Infer.normalize_program program) in
-      try Checker.check_program annot; None
-      with Checker.Rejected (msg, loc) ->
+      (* The command line's entry point: it sets the integer target. *)
+      try InvarGenT.check_annotated annot; None
+      with Checker.Rejected {msg; loc; _} ->
         Some (Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
 (* Inference accepts [source]; the checker rejects it, and its message
@@ -94,7 +95,7 @@ let annotated source =
 
 let check_annotated source =
   try Checker.check_program (annotated source); None
-  with Checker.Rejected (msg, _) -> Some msg
+  with Checker.Rejected {msg; _} -> Some msg
 
 (* A value bound before a match cannot take a type index the match
    introduces later: the index of [x] would depend on [n]. *)
@@ -175,6 +176,13 @@ let rec f = function P (x, a) -> lt x a
 test (f (P (3, 3)))
 |}
 
+(* A toplevel pattern that opens a hidden type must not export it. *)
+let escaping_hidden_type = {|
+datatype Hid
+datacons Hid : ∀a. a ⟶ Hid
+let Hid y = Hid "ok"
+|}
+
 let tests = "Checker" >::: [
     "#6: the reachable erased arm of a guarded match" >::
       rejects erased_guard
@@ -201,6 +209,8 @@ let tests = "Checker" >::: [
     "#8: a branch dropped by its split premise" >::
       rejects dropped_branch
         ["line 6, column 33"; "requirement of lt"];
+    "a toplevel pattern cannot export the hidden type it opens" >::
+      rejects escaping_hidden_type ["in the type of y"];
     "a type index chosen before a later universal is rejected" >:: (fun () ->
         match check_annotated quantifier_order with
         | None -> assert_failure "the checker accepted the early choice"
