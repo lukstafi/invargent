@@ -8,9 +8,9 @@ InvarGenT's none.
 
 LiquidHaskell supports one GHC version per release. These ports use
 LiquidHaskell 0.9.14.1.1 with GHC 9.14.1 and cabal-install 3.16.1.0, installed
-with ghcup (`brew install ghcup`, then `ghcup install ghc 9.14.1` and
-`ghcup install cabal 3.16.1.0`). LiquidHaskell calls z3 on `PATH`; 5.4.1 works.
-`cabal.project` pins the compiler and the Hackage index state.
+with ghcup by `../setup.sh --liquid`. LiquidHaskell calls z3 on `PATH`; 5.4.1
+works. `cabal.project` pins the compiler and the Hackage index state, and
+`cabal.project.freeze` the version of every dependency.
 
 ```bash
 PATH=$HOME/.ghcup/bin:$PATH cabal build

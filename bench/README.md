@@ -6,7 +6,9 @@ This directory holds the evaluation of #17: InvarGenT's results on its examples,
 python3 bench/evaluate.py
 ```
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. Eldarica 2.3 has a native build for Apple Silicon, `eldarica-arm64-osx.gz` on its [release page](https://github.com/uuverifiers/eldarica/releases/tag/v2.3), which needs no Java: unpack it as `eld` somewhere on `PATH`. Golem's column is wired but has not been run. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. Golem's column is wired but has not been run.
+
+`bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, in `~/.local/bin` (or `$PREFIX`), after checking the archive's SHA-256. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
 ## The benchmark set
 
