@@ -188,6 +188,13 @@ external need : ∀n[0≤n]. (Cargo n → Bool) → Bool = "fun _ -> true"
 let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
 |}
 
+(* A literal is a number that no constructor builds. *)
+let invariant_literal = {|
+datatype Num : num
+datacons NZero : Num 0
+let rec bad : Num (-1) → Bool = fun _ -> assert false
+|}
+
 (* A recursive value is not yet built inside its own definition. *)
 let invariant_knot = {|
 datatype D : num
@@ -328,6 +335,8 @@ let tests = "Checker" >::: [
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
+    "#37: a declared constructor of Num gives it no invariant" >::
+      refutes_annotated invariant_literal "assert false is reachable";
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
     "a variable binding cannot publish a scheme its definition lacks" >:: (fun () ->

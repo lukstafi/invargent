@@ -180,6 +180,8 @@ type state = {
   (* The expected type is the type of a definition's scheme, or a part of it
      reached along its arrows: its variables are universally quantified. *)
   chain : bool;
+  (* The variables in scope that a local [let rec] chose as witnesses. *)
+  witnessed : VarSet.t;
   (* Set when this item assumes an invariant. *)
   assumed : bool ref;
 }
@@ -350,9 +352,12 @@ let rec gen st env e t : f =
     let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
     let sch = ws, phi_def, ty_def in
     let env = (x, sch) :: env in
-    (* A witness is chosen here, so a type that mentions one is not a
-       scheme's alone. *)
-    let def_chain = st.invariants <> [] && witnesses = [] in
+    (* A witness is chosen, here or by an enclosing [let rec], so a type
+       that mentions one is not universally quantified. *)
+    let witnessed = add_vars witnesses st.witnessed in
+    let def_chain = st.invariants <> []
+                    && VarSet.is_empty (VarSet.inter (fvs_typ ty_def) witnessed) in
+    let st = {st with witnessed} in
     ex witnesses
       (Conj [all ws (imp phi_def (gen {st with ren = ren_def; chain = def_chain}
                                     env e1 ty_def));
@@ -452,7 +457,7 @@ let bound_schemes st p sch schs loc =
 
 let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
   let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx; invariants;
-                     chain = false; assumed} in
+                     chain = false; witnessed = VarSet.empty; assumed} in
   match item with
   | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, loc) ->
@@ -814,7 +819,9 @@ let derive_invariants solver annot : invariants =
         Some (numeric phi, args, c_args, loc)
       | _ -> None) annot in
   let families = List.filter_map (function
-      | ITypConstr (_, (CNam _ as d), sorts, _) when List.mem Num_sort sorts ->
+      (* A literal is a value of [Num] that no constructor builds. *)
+      | ITypConstr (_, (CNam _ as d), sorts, _)
+        when List.mem Num_sort sorts && d <> numtype ->
         let positions = None :: List.filter_map (fun x -> x)
             (List.mapi (fun i s -> if s = Num_sort then Some (Some i) else None) sorts) in
         let pool = List.concat_map (fun l -> List.filter_map (fun r ->
@@ -980,8 +987,7 @@ let check_retrying solver retry per_item =
       failures, again) per_item in
   let again = List.concat (List.mapi (fun i (_, again) ->
       if again then [i] else []) first) in
-  let second_failures =
-    if again = [] then [] else (
+  if again <> [] then (
       let items = regenerated () in
       let per_item = List.map (fun i ->
           let x, f, _ = items.(i) in
@@ -993,10 +999,15 @@ let check_retrying solver retry per_item =
          constructors of these obligations, in the same transcript. *)
       Smt.reset solver;
       Smt.declare solver (Smt.declare_types (collect_constructors all));
-      List.map (fun (i, obligations) -> i, failures_of solver obligations) per_item) in
-  let failures = List.concat (List.mapi (fun i (failures, again) ->
-      if again then List.assoc i second_failures else failures) first) in
-  report (List.filteri (fun i _ -> i < max_reported) failures)
+      (* In program order, until the report is full. *)
+      report (List.rev (snd (List.fold_left (fun (i, acc) (failures, again) ->
+          let limit = max_reported - List.length acc in
+          let failures =
+            if limit <= 0 then []
+            else if again then failures_of ~limit solver (List.assoc i per_item)
+            else List.filteri (fun j _ -> j < limit) failures in
+          i + 1, List.rev_append failures acc) (0, []) first))))
+  else report (List.concat_map fst first)
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
