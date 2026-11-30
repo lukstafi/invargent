@@ -1,0 +1,4 @@
+type num = int
+let rec loop : type a b . (b -> a) = (fun x -> loop x)
+let diverge : type a . a = loop true
+

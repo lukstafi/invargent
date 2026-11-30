@@ -1,0 +1,6 @@
+type num = int
+let any : (bool -> 'a) = fun _ -> Obj.magic 0
+let v : type a . a = any true
+let k : type a . (a -> a) = (fun b -> let rec y : type b . b = any true in b)
+let h : type a . (bool -> a) = (fun b -> let rec y : type b . b = any b in y)
+

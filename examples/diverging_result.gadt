@@ -1,0 +1,3 @@
+(* A call that never returns can have any result type. *)
+let rec loop = fun x -> loop x
+let diverge = loop True

@@ -1,0 +1,3 @@
+val loop : ∀a, b. b → a
+
+val diverge : ∀a. a
