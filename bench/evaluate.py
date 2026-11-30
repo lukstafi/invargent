@@ -16,6 +16,12 @@ For every program in bench/programs.tsv:
    an independent solver process.
 
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
+
+With --ablation, the script instead runs InvarGenT alone with each proposal
+strategy switched off in turn (-disable), and writes ablation.csv and
+ablation.md: per strategy, the programs whose verdict or inferred type
+changes, and per program, the strategies it needs.
+
 Only the Python standard library is needed.
 """
 import argparse
@@ -60,12 +66,16 @@ def first_line(cmd):
 
 
 # CHC solvers: how to run one on a file with a time limit. Each prints
-# its verdict, and after "sat" its model as SMT-LIB define-funs. A solver
-# with "int" gets the integer reading of the clauses (-horn_int): Eldarica
-# 2.3 mis-converts rational terms and prints ill-sorted models for them.
+# its verdict. A solver with "int" gets the integer reading of the clauses
+# (-horn_int): Eldarica 2.3 mis-converts rational terms and prints
+# ill-sorted models for them. A solver with "model" prints its solution
+# after "sat" as SMT-LIB define-funs, which InvarGenT checks. A solver with
+# "existential" also runs on clauses with an existential head; the others
+# get "not CHC" for them. A solver whose command sets no time limit of its
+# own ("own_limit": False) is stopped at the limit itself.
 SOLVERS = {
     "spacer": {
-        "int": False,
+        "int": False, "model": True, "existential": False, "own_limit": True,
         "exe": "z3",
         "version": ["z3", "--version"],
         # z3 prints the model only on request.
@@ -75,21 +85,21 @@ SOLVERS = {
     # The same solver on the integer reading separates the solver from the
     # encoding.
     "spacer_int": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": True,
         "exe": "z3",
         "version": ["z3", "--version"],
         "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
         "stdin": lambda path: open(path).read() + "\n(get-model)\n",
     },
     "eldarica": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": True,
         "exe": "eld",
         "version": ["eld", "-h"],
         "cmd": lambda path, limit: ["eld", "-ssol", "-t:%d" % limit, path],
         "stdin": lambda path: None,
     },
     "golem": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": False,
         "exe": "golem",
         "version": ["golem", "--version"],
         "cmd": lambda path, limit: ["golem", "-l", "QF_LIA", "--print-witness", path],
@@ -207,21 +217,22 @@ def evaluate(row, args, solvers):
                 res[col] = ("nothing to infer" if st["queries"] or st["quantified"]
                             else "no numeric constraint")
                 continue
-            if st["existential"] or st["quantified"]:
+            spec = SOLVERS[solver]
+            if (st["existential"] or st["quantified"]) and not spec["existential"]:
                 res[col] = "not CHC"
                 continue
-            spec = SOLVERS[solver]
             path = horn_int if spec["int"] else horn
             if not os.path.exists(path):
                 res[col] = "error"
                 continue
             status, out, secs = run(spec["cmd"](path, args.chc_timeout),
-                                    args.chc_timeout + 10, cwd=work,
+                                    args.chc_timeout + (10 if spec["own_limit"] else 0),
+                                    cwd=work,
                                     stdin=spec["stdin"](path))
             v = verdict(out, status)
             res[col] = v
             res[col + "_time"] = "%.2f" % secs
-            if v == "sat":
+            if v == "sat" and spec["model"]:
                 model = os.path.join(work, solver + ".model")
                 with open(model, "w") as f:
                     f.write(out)
@@ -271,8 +282,13 @@ def infer_alone(row, args, disable):
             res["verdict"] = "timeout"
         elif status != 0:
             res["verdict"] = "rejects"
-            lines = [l for l in out.splitlines()
-                     if l.strip() and not REACHED.match(l)]
+            # The error, without the hints printed after it.
+            lines = []
+            for l in out.splitlines():
+                if l.startswith(("Perhaps", "To allow", "To skip")):
+                    break
+                if l.strip() and not REACHED.match(l):
+                    lines.append(l.strip())
             res["detail"] = (lines[-1:] or [""])[0][:160]
         else:
             res["verdict"] = "accepts"
@@ -358,7 +374,10 @@ def write_ablation(rows, names, base, cells, args, tc):
                     outcome, r = cells[(row[0], s)]
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
                                 b["verdict"], "%.2f" % b["time"], r["detail"]])
-    reached = {s: [row[0] for row in rows if (row[0], s) in cells] for s in names}
+    # The programs whose default run consulted each strategy; a default run
+    # cut off by the time limit counts for every strategy.
+    reached = {s: [row[0] for row in rows if base[row[0]]["reached"] is None
+                   or s in base[row[0]]["reached"]] for s in names}
     changed = {s: [(row[0], cells[(row[0], s)][0]) for row in rows
                    if (row[0], s) in cells and cells[(row[0], s)][0] != "same"]
                for s in names + ["all"]}

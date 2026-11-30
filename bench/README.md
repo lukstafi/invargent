@@ -6,9 +6,9 @@ This directory holds the evaluation of #17: InvarGenT's results on its examples,
 python3 bench/evaluate.py
 ```
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. Golem's column is wired but has not been run.
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. Golem's column is wired but has not been run. `python3 bench/evaluate.py --ablation` writes the ablation instead (see below).
 
-`bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, in `~/.local/bin` (or `$PREFIX`), after checking the archive's SHA-256. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
+`bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
 ## The benchmark set
 
@@ -56,3 +56,33 @@ Two checks guard the export:
 ## Limits
 
 InvarGenT gets 180 s per program, the limit of the review drivers of #10. Each CHC solver gets 60 s. The machine and the versions are recorded in `results/toolchain.txt` and at the top of `results/results.md`.
+
+## The ablation
+
+The search falls back on proposal strategies when its first attempt fails. `invargent -list_strategies` names them, and `-disable` switches them off (see the main `README.md`). `python3 bench/evaluate.py --ablation` measures which results rest on which strategy. It writes `results/ablation.csv` and `results/ablation.md`, and leaves the solver table alone.
+
+- **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load. The flags in `programs.tsv` are copied from the test suite, and nothing keeps the two in step (#57), so the ablation inherits whatever drift the file has.
+- **What is compared.** First the default run of each program. Then each strategy off in turn, and every strategy off at once. A run is compared with the default run of the same program, not with the `.gadti.target`: the verdict (accepts, rejects or timeout), and for an accepted program its signature.
+- **Which runs are needed.** A strategy is read only at its own site, by `Strategy.on`, and the search is deterministic for a given program and flags: its budgets count steps, not seconds. So a strategy that the default run never consulted cannot change that run, and a program is run only with the strategies its default run reached (`invargent -reached`). A default run stopped by the time limit prints nothing, so its program is run with every strategy. `--ablation-full` runs every strategy on every program; on the `dsolve` tier it gives the same table.
+- **Load.** The time limit is wall-clock. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable.
+
+The table lists, per strategy, the programs that reach it and the programs that change without it. It lists per program the strategies it needs. A strategy that some program reaches and no program needs is named as such. The rows that change are what a rewrite of the search (#18, #24) must reproduce, and the strategies no row needs are what it may drop.
+
+Two limits of reading the table:
+
+- **Strategies can cover for each other.** When two strategies give the same answer, each is "not needed" alone. The row with every strategy off bounds this from the other side.
+- **Switches nest.** `guard_erasure` gates the comparison strategies (`complement_proofs`, `boundary_probes`) and the call proposals they lead to, so a program that needs one of those also changes without `guard_erasure`.
+
+Not switched: the call openings at two endpoints, at the hull and at the components, which #38 removes, and the erasure of guarded arms through `impossible_guard` and `Already_excluded`, which #6 removes. The retries inside abduction (the unsplit and `fixed_for` retries of `NumS.abd`, and the retry of `NumS.abd_branches` with dead-code cases kept) and the iteration of `Invariants.solve` (the widening window, `supplier_pass`, `recover_caller`) are not proposal strategies in the sense of #24. They are candidates for a second round.
+
+## An existential-head solver: PCSat
+
+Twelve programs have an existential head, and no solver in the table takes them. CoAR's PCSat does ([hiroshi-unno/coar](https://github.com/hiroshi-unno/coar), read at its state of 23 November 2026). It has not been run here. This is what running it would take.
+
+- **Input.** PCSat reads SMT-LIB with `exists` in a head (`-p chc`, or any other name of its (D)QpCSP class). It skolemizes the witness into a functional predicate. The exported `.smt2` should need no change; whether it reads `is_int` and rational constants, or needs the integer reading (`-horn_int`), is to be tried.
+- **Build.** From source: an opam switch with OCaml 5.4.0, then `opam install . --deps-only` and `dune build main.exe`. The dependencies include `core`, `core_unix`, `domainslib`, the `z3` OCaml bindings (5.1.0 or later, which need a C++ compiler with `<format>`), a modified `libsvm-ocaml`, `camlzip`, `apronext`, and the system libraries BLAS, LAPACK, MPFR, GMP, GLPK and libffi. It cannot share the switch InvarGenT builds in. Alternatively, the published image `ghcr.io/hiroshi-unno/coar:main` packages the executable with its configurations, and needs only Docker.
+- **Command.** `main.exe -c config/solver/pcsat.json -p chc file.smt2`. The answer goes to standard output as `sat,N`, `unsat,N`, `unknown` or `timeout`, where `N` counts CEGIS iterations.
+- **No model to check.** PCSat prints no solution. The `dbg_pcsat.json` configuration checks its own solution against the clauses and prints a `(sat-check …)` report, but that is the solver checking itself, not the independent check the other columns get (`-horn_model`). A `sat` can still be set against InvarGenT's own answer, which solves the same clauses (`answer solves clauses`), so the problem is known to be satisfiable. An `unsat` against a passing `answer solves clauses` would be a disagreement to report.
+
+`evaluate.py` is ready for such a solver. An entry of `SOLVERS` with `"existential": True` runs on clauses with an existential head, and `"model": False` skips the check of a model.
+

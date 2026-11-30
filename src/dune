@@ -19,7 +19,8 @@
   InvariantsTest
   InvarGenTTest
   CheckerTest
-  HornTest)
+  HornTest
+  StrategyTest)
  (libraries num unix))
 
 (executable
@@ -45,7 +46,8 @@
   InvariantsTest
   InvarGenTTest
   CheckerTest
-  HornTest)
+  HornTest
+  StrategyTest)
  (libraries invargent_lib ounit2 unix)
  (deps
   (source_tree ../examples)
