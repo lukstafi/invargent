@@ -17,6 +17,20 @@
     for no witness: the solver receives the remaining quantifiers in
     program order.
 
+    One rule goes beyond the plain typing rules. Every value of a datatype
+    satisfies an invariant of its indices, which the checker derives from
+    the program's constructors with its own solver (see [derive_invariants]).
+    The argument of a function whose type a scheme gives, and every variable
+    its pattern binds, is such a value, so the invariant of its type is a
+    premise of the clause. The scheme quantifies the indices universally,
+    so no choice of the solver can falsify the premise. Nowhere else is the
+    invariant assumed: not at a variable, so not for a recursive value
+    inside its own definition. Where a value is built, the plain rules
+    check the constructor's guard, and the derivation has shown once that
+    the guard gives the invariant. A definition whose obligations hold
+    without the rule is checked as before; only a definition that fails is
+    checked again with it.
+
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
 *)
@@ -123,12 +137,53 @@ let instantiate (vs, phi, ty) =
 
 type constructor = var_name list * formula * typ list * cns_name * typ list
 
+(** {2 Datatype invariants}
+
+    A family is a datatype with a numeric parameter and at least one
+    constructor. Its invariant is a list of bounds [s ≤ t] between zero and
+    its numeric parameters, written as pairs of parameter positions, where
+    [None] stands for zero. [derive_invariants] below computes it. *)
+type bound = int option * int option
+type invariants = (cns_name * bound list) list
+
+let num_term_of = function
+  | Alien (Num_term t) -> Some t
+  | TVar v when var_sort v = Num_sort -> Some (lin v)
+  | _ -> None
+
+let bound_atom args loc (l, r) =
+  let term = function
+    | None -> Some (NumDefs.Cst (0, 1))
+    | Some i -> try num_term_of (List.nth args i) with Failure _ -> None in
+  match term l, term r with
+  | Some a, Some b -> Some (A (Num_atom (NumDefs.Leq (a, b, loc))))
+  | _ -> None
+
+(* What every value of type [t] satisfies: the invariant of its datatype at
+   its indices. A type variable, a function or a tuple gives nothing. *)
+let value_facts (invs : invariants) loc t =
+  match t with
+  | TCons ((CNam _ as d), args) ->
+    (match List.assoc_opt d invs with
+     | Some bounds -> List.filter_map (bound_atom args loc) bounds
+     | None -> [])
+  | _ -> []
+
 type state = {
   constructors : (cns_name, constructor) Hashtbl.t;
   (* Annotation variable names in scope, mapped to checker variables. *)
   ren : var_name VarMap.t;
   elim : (pat * int option) list;
   ctx : ctx;
+  (* The index invariants of datatypes: empty unless a first check failed. *)
+  invariants : invariants;
+  (* The expected type is the type of a definition's scheme, or a part of it
+     reached along its arrows: its variables are universally quantified. *)
+  chain : bool;
+  (* The variables in scope that a local [let rec] chose as witnesses. *)
+  witnessed : VarSet.t;
+  (* Set when this item assumes an invariant. *)
+  assumed : bool ref;
 }
 
 let reject msg loc = raise (Rejected {msg; loc; refuted = true})
@@ -218,6 +273,9 @@ let inhabited st name sch loc =
            (replace_loc loc phi))
 
 let rec gen st env e t : f =
+  (* Only the cases below that keep [t] pass [chain] on. *)
+  let chain = st.chain in
+  let st = if chain then {st with chain = false} else st in
   match e with
   | Var (x, loc) ->
     (match List.assoc_opt x env with
@@ -254,6 +312,10 @@ let rec gen st env e t : f =
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
     ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])
+  | Lam (_, cls, _) | ExLam (_, cls, _) when chain && (match t with Fun _ -> true | _ -> false) ->
+    (* The argument of a function whose type the scheme gives. *)
+    let t1, t2 = match t with Fun (t1, t2) -> t1, t2 | _ -> assert false in
+    Conj (List.map (gen_clause ~receives:true {st with chain} env t1 t2) cls)
   | Lam (_, cls, loc) | ExLam (_, cls, loc) ->
     let a1 = fresh Type_sort and a2 = fresh Type_sort in
     let t1 = TVar a1 and t2 = TVar a2 in
@@ -290,10 +352,17 @@ let rec gen st env e t : f =
     let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
     let sch = ws, phi_def, ty_def in
     let env = (x, sch) :: env in
+    (* A witness is chosen, here or by an enclosing [let rec], so a type
+       that mentions one is not universally quantified. *)
+    let witnessed = add_vars witnesses st.witnessed in
+    let def_chain = st.invariants <> []
+                    && VarSet.is_empty (VarSet.inter (fvs_typ ty_def) witnessed) in
+    let st = {st with witnessed} in
     ex witnesses
-      (Conj [all ws (imp phi_def (gen {st with ren = ren_def} env e1 ty_def));
+      (Conj [all ws (imp phi_def (gen {st with ren = ren_def; chain = def_chain}
+                                    env e1 ty_def));
              inhabited st x sch loc;
-             gen {st with ren} env e2 t])
+             gen {st with ren; chain} env e2 t])
   | Letin (_, p, e1, e2, loc) ->
     let opened = match List.assq_opt p st.elim with
       | Some (Some i) -> Some i
@@ -312,15 +381,27 @@ let rec gen st env e t : f =
          | _ -> TVar a)
       | None -> TVar a in
     ex [a] (Conj [gen st env e1 t1;
-                  gen_clause ~arm:false st env t1 t (p', [], e2)])
+                  gen_clause ~arm:false {st with chain} env t1 t (p', [], e2)])
 
-and gen_clause ?(arm=true) st env t1 t2 (p, guards, e as cl) =
+(* With [receives], the clause takes the argument of a function whose type
+   a scheme gives: the argument, and every variable the pattern binds, is a
+   value of its type, which satisfies its datatype's invariant. *)
+and gen_clause ?(arm=true) ?(receives=false) st env t1 t2 (p, guards, e as cl) =
+  let chain = st.chain in
+  let st = {st with chain = false} in
   let plain = match p, guards with (PVar _ | One _), [] -> true | _ -> false in
   let st = if not arm || plain then st else
       {st with ctx = {st.ctx with arm = Some (clause_loc cl)}} in
   let fits =
     if single_assert_false e && guards = [] then Conj [] else pat_fits st p t1 in
   let bs, prem, penv, opened = pat_binds st p t1 in
+  let prem = if not receives then prem else
+      let loc = clause_loc cl in
+      let tys = List.fold_left (fun tys t -> if List.mem t tys then tys else tys @ [t])
+          [] (t1 :: List.map snd penv) in
+      let facts = List.concat_map (value_facts st.invariants loc) tys in
+      if facts <> [] then st.assumed := true;
+      prem @ facts in
   let st = if VarMap.is_empty opened then st else
       {st with ren = VarMap.union (fun _ a _ -> Some a) opened st.ren} in
   let env = List.map mono penv @ env in
@@ -333,7 +414,7 @@ and gen_clause ?(arm=true) st env t1 t2 (p, guards, e as cl) =
           [Smt.integer_atom (lin a1) loc; Smt.integer_atom (lin a2) loc] else [] in
       A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: ints @ conds)
       guards ([], [], []) in
-  let body = gen st env e t2 in
+  let body = gen {st with chain} env e t2 in
   Conj [fits; all bs (imp prem (ex gvs (Conj (checks @ [imp conds body]))))]
 
 (** {2 Toplevel items} *)
@@ -348,7 +429,7 @@ let builtin_constructors () =
 let definition st env x ((vs, phi, ty) as sch) e tests loc =
   let ws, own = renaming (closed_vars vs phi [ty]) in
   let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
-  let def_st = {st with ren = own} in
+  let def_st = {st with ren = own; chain = st.invariants <> []} in
   let body = all ws (imp phi' (gen def_st env e ty')) in
   let tests = List.map (fun test ->
       gen {st with ctx = {item = "a test of " ^ x; arm = None}} env test bool_typ)
@@ -374,8 +455,9 @@ let bound_schemes st p sch schs loc =
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
 
-let gen_item constructors env item =
-  let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx} in
+let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
+  let st ctx elim = {constructors; ren = VarMap.empty; elim; ctx; invariants;
+                     chain = false; witnessed = VarSet.empty; assumed} in
   match item with
   | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, loc) ->
@@ -412,7 +494,8 @@ let gen_item constructors env item =
     let ws, own = renaming (closed_vars vs phi [ty]) in
     let phi' = hvsubst_formula own phi and ty' = hvsubst_typ own ty in
     let body = all ws (imp phi' (Conj [pat_fits st p ty';
-                                       gen {st with ren = own} env e ty'])) in
+                                       gen {st with ren = own; chain = invariants <> []}
+                                         env e ty'])) in
     schs @ env, [name, Conj (body :: inhabited st name sch loc
                              :: bound_schemes st p sch schs loc)]
 
@@ -463,11 +546,6 @@ module Lin = struct
        with Failure _ -> None)
   let is_zero ((m, k) : t) = VarMap.is_empty m && sign_num k = 0
 end
-
-let num_term_of = function
-  | Alien (Num_term t) -> Some t
-  | TVar v when var_sort v = Num_sort -> Some (lin v)
-  | _ -> None
 
 let subst_leaf sb l = {l with atom = subst_atom sb l.atom}
 
@@ -706,6 +784,73 @@ let query solver ob goal =
   Smt.pop solver;
   answer
 
+(** {2 Deriving the invariants}
+
+    A bound enters round [r] of a family's invariant when every constructor
+    of the family implies it at its result indices, from its own numeric
+    guard and the round [r - 1] invariants of its fields. Round 0 is empty,
+    and the rounds stop when one adds nothing.
+
+    Why every value satisfies the result. A value of type [D(ī)] is a
+    constructor [K] of [D] applied to values, at an instance whose guard
+    holds, whose result indices are [ī], and whose fields have the field
+    types: the meaning the match rule already gives a datatype. The proof
+    is by induction on the round, never on the value: a bound of round [r]
+    follows from the guard of the value's constructor and from the bounds of
+    round [r - 1] on its fields, which hold of every value by induction. So
+    the result holds of cyclic values too. A bound that only a field's own
+    bound of the same round establishes, such as [0 ≤ n] for a tower of
+    successors, never enters, and rightly: [let rec t = Step t] has every
+    index. *)
+
+(* The numeric part of a constructor's guard. Dropping the rest only
+   weakens the premise. *)
+let numeric phi = List.filter (function
+    | A (Num_atom _) | CFalse _ -> true
+    | Eqty (a, b, _) -> num_term_of a <> None && num_term_of b <> None
+    | _ -> false) phi
+
+(** The invariants of the families of [annot], with every constructor of
+    the program, checked with [solver]. A query the solver cannot decide
+    derives nothing. *)
+let derive_invariants solver annot : invariants =
+  let rules d = List.filter_map (function
+      | IValConstr (_, _, _, phi, args, c_n, c_args, loc) when c_n = d ->
+        Some (numeric phi, args, c_args, loc)
+      | _ -> None) annot in
+  let families = List.filter_map (function
+      (* A literal is a value of [Num] that no constructor builds. *)
+      | ITypConstr (_, (CNam _ as d), sorts, _)
+        when List.mem Num_sort sorts && d <> numtype ->
+        let positions = None :: List.filter_map (fun x -> x)
+            (List.mapi (fun i s -> if s = Num_sort then Some (Some i) else None) sorts) in
+        let pool = List.concat_map (fun l -> List.filter_map (fun r ->
+            if l = r then None else Some (l, r)) positions) positions in
+        (match rules d with [] -> None | rules -> Some (d, pool, rules))
+      | _ -> None) annot in
+  let holds previous (guard, fields, c_args, loc) bound =
+    match bound_atom c_args loc bound with
+    | None -> false
+    | Some atom ->
+      let goal = Atoms [{atom; ctx = {item = "an invariant"; arm = None};
+                         what = "invariant"}] in
+      let prems = guard @ List.concat_map (value_facts previous loc) fields in
+      query solver {univ = []; prems; goal} goal = Smt.Unsat in
+  let rec close previous =
+    let next = List.map (fun (d, pool, rules) ->
+        let prior = try List.assoc d previous with Not_found -> [] in
+        d, List.filter (fun bound -> List.mem bound prior ||
+                                     List.for_all (fun r -> holds previous r bound) rules)
+          pool) families in
+    if next = previous then next else close next in
+  List.filter (fun (_, bounds) -> bounds <> [])
+    (close (List.map (fun (d, _, _) -> d, []) families))
+
+let pr_invariant ppf (d, bounds) =
+  let pos = function None -> "0" | Some i -> "#" ^ string_of_int i in
+  Format.fprintf ppf "%s: %s" (cns_str d)
+    (String.concat " ∧ " (List.map (fun (l, r) -> pos l ^ " ≤ " ^ pos r) bounds))
+
 let pr_place ppf loc =
   let col = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
   Format.fprintf ppf "line %d, column %d" loc.beg_pos.Lexing.pos_lnum col
@@ -777,14 +922,17 @@ let diagnose solver ob =
 (* At most this many failures are reported. *)
 let max_reported = 4
 
-let check_all solver obligations =
-  let failures = List.fold_left (fun acc ob ->
-      if List.length acc >= max_reported then acc else
+(* The failures of [obligations], until [limit] failures. *)
+let failures_of ?(limit=max_reported) solver obligations =
+  List.rev (List.fold_left (fun acc ob ->
+      if List.length acc >= limit then acc else
       match diagnose solver ob with
       | None -> acc
-      | Some failure -> failure :: acc) [] obligations in
+      | Some failure -> failure :: acc) [] obligations)
+
+let report failures =
   let refuted = List.exists (fun (_, _, r) -> r) failures in
-  match List.rev failures with
+  match failures with
   | [] -> ()
   | [msg, loc, _] -> raise (Rejected {msg = "Checker: " ^ msg; loc; refuted})
   | ((_, loc, _) :: _) as all ->
@@ -794,24 +942,82 @@ let check_all solver obligations =
              Format.fprintf ppf "  %a: %s" pr_place loc msg)) all in
     raise (Rejected {msg; loc; refuted})
 
-let generate annot =
-  let constructors = builtin_constructors () in
-  let _, items = List.fold_left (fun (env, acc) item ->
-      let env, fs = gen_item constructors env item in
-      env, acc @ fs) (builtin_gamma, []) annot in
-  items
-
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
+
+let check_all solver obligations = report (failures_of solver obligations)
+
+(* The items of [annot] in order, each with whether it assumes an
+   invariant. *)
+let generate_items ?invariants annot =
+  let constructors = builtin_constructors () in
+  let _, items = List.fold_left (fun (env, acc) item ->
+      let assumed = ref false in
+      let env, fs = gen_item ?invariants ~assumed constructors env item in
+      env, acc @ List.map (fun (x, f) -> x, f, assumed) fs) (builtin_gamma, []) annot in
+  List.map (fun (x, f, assumed) -> x, f, !assumed) items
+
+let generate annot = List.map (fun (x, f, _) -> x, f) (generate_items annot)
+
+(* Check the items; an item that fails is checked again with the
+   invariants, when [retry] generates them for it. [retry] is called at
+   most once, at the first failure, and returns the program's items again,
+   in the same order. *)
+let check_retrying solver retry per_item =
+  let second = ref None in
+  let regenerated () = match !second with
+    | Some items -> items
+    | None -> let items = Array.of_list (retry solver) in second := Some items; items in
+  let counted = ref 0 in
+  let first = List.mapi (fun i obligations ->
+      if !counted >= max_reported then [], false else
+      let rec go acc = function
+        | [] -> List.rev acc, false
+        | ob :: rest ->
+          match diagnose solver ob with
+          | None -> go acc rest
+          | Some failure ->
+            let _, _, assumed = (regenerated ()).(i) in
+            if assumed then [], true
+            else if List.length acc + 1 + !counted >= max_reported then
+              List.rev (failure :: acc), false
+            else go (failure :: acc) rest in
+      let failures, again = go [] obligations in
+      counted := !counted + List.length failures;
+      failures, again) per_item in
+  let again = List.concat (List.mapi (fun i (_, again) ->
+      if again then [i] else []) first) in
+  if again <> [] then (
+      let items = regenerated () in
+      let per_item = List.map (fun i ->
+          let x, f, _ = items.(i) in
+          if !verbose then Format.printf "@[<hv 2>Checker: %s, with invariants:@ %a@]@\n%!" x pr_f f;
+          i, obligations_of [x, f]) again in
+      let all = List.concat_map snd per_item in
+      stats.obligations <- stats.obligations + List.length all;
+      (* The session starts again, so that it declares the type
+         constructors of these obligations, in the same transcript. *)
+      Smt.reset solver;
+      Smt.declare solver (Smt.declare_types (collect_constructors all));
+      (* In program order, until the report is full. *)
+      report (List.rev (snd (List.fold_left (fun (i, acc) (failures, again) ->
+          let limit = max_reported - List.length acc in
+          let failures =
+            if limit <= 0 then []
+            else if again then failures_of ~limit solver (List.assoc i per_item)
+            else List.filteri (fun j _ -> j < limit) failures in
+          i + 1, List.rev_append failures acc) (0, []) first))))
+  else report (List.concat_map fst first)
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
     Horn export passes the definitions of its predicates here. *)
-let check_items ?(declarations=[]) items =
+let check_items ?(declarations=[]) ?retry items =
   let start = Unix.gettimeofday () in
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
-  let obligations = obligations_of items in
+  let per_item = List.map (fun item -> obligations_of [item]) items in
+  let obligations = List.concat per_item in
   if !verbose then List.iter (fun ob ->
       Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
   stats.obligations <- stats.obligations + List.length obligations;
@@ -833,7 +1039,9 @@ let check_items ?(declarations=[]) items =
         try
           Smt.declare solver (Smt.declare_types (collect_constructors obligations));
           List.iter (Smt.declare solver) declarations;
-          check_all solver obligations
+          match retry with
+          | None -> check_all solver obligations
+          | Some retry -> check_retrying solver retry per_item
         with Smt.Solver_failure msg ->
           raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)))
   end;
@@ -841,4 +1049,10 @@ let check_items ?(declarations=[]) items =
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
-let check_program annot = check_items (generate annot)
+let check_program annot =
+  let retry solver =
+    let invariants = derive_invariants solver annot in
+    if !verbose then List.iter (fun inv ->
+        Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
+    generate_items ~invariants annot in
+  check_items ~retry (generate annot)

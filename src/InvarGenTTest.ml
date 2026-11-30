@@ -65,7 +65,6 @@ let with_scratch_copy file k =
     of its limit before it finds the counterexample. A listed fixture that
     the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
-  "constructor_value_bounds", "#37";
   "reflected_result_key", "#38";
   "separated_result_keys", "#38";
   "result_dependent_key", "#38";

@@ -118,6 +118,90 @@ external use : ∀k. T k → Num k → Bool = "use"
 let rec late : Boxed → Bool = function Box n -> let x = tag in use x n
 |}
 
+(** {2 Datatype invariants (#37)} *)
+
+(* The checker's verdict on an annotated program: [None] when it accepts,
+   otherwise whether it refutes, and the message. *)
+let annotated_verdict source =
+  try Checker.check_program (annotated source); None
+  with Checker.Rejected {msg; refuted; _} -> Some (refuted, msg)
+
+let accepts_annotated source () =
+  match annotated_verdict source with
+  | None -> ()
+  | Some (_, msg) -> assert_failure msg
+
+let refutes_annotated source requirement () =
+  match annotated_verdict source with
+  | None -> assert_failure "the checker accepted the program"
+  | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
+  | Some (true, msg) ->
+    assert_bool (Printf.sprintf "the message names %s:\n%s" requirement msg)
+      (contains msg requirement)
+
+(* [LCons] requires [0 ≤ n + k - 1] at the recursive call: [l]'s index is
+   nonnegative only by the invariant of List. *)
+let invariant_append = {|
+datatype List : type * num
+datacons LNil : ∀a. List(a, 0)
+datacons LCons : ∀n, a [0 ≤ n]. a * List(a, n) ⟶ List(a, n+1)
+let rec append : ∀k, n, a. List (a, k) → List (a, n) → List (a, n + k) =
+  function LNil -> (fun l -> l)
+  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
+|}
+
+(* Cargo's invariant follows in the second round, from Packet's. *)
+let invariant_cargo = {|
+datatype Packet : num
+datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
+datatype Cargo : num
+datacons Load : ∀n. Packet n ⟶ Cargo n
+external consume : ∀n[0≤n]. Cargo n → Bool = "fun _ -> true"
+let rec unpack : ∀n. Cargo n → Bool = fun x -> consume x
+|}
+
+(* Successors of a tower would keep its index nonnegative only if their
+   field had it already; the cyclic value has every index. *)
+let invariant_tower = {|
+datatype Tower : num
+datacons Floor : Tower 0
+datacons Step : ∀n. Tower n ⟶ Tower (n+1)
+let rec spiral : ∀n. Tower n = Step spiral
+external nonnegative : ∀n[0≤n]. Tower n → Num n → Bool = "fun _ _ -> true"
+let rec use : ∀n. Tower n → Num n → Bool = fun tower n -> nonnegative tower n
+|}
+
+(* Only externals make a datatype without constructors. *)
+let invariant_phantom = {|
+datatype Phantom : num
+external need : ∀k[0≤k]. Phantom k → Bool = "fun _ -> true"
+let rec f : ∀k. Phantom k → Bool = fun p -> need p
+|}
+
+(* A function on cargo is not cargo. *)
+let invariant_domain = {|
+datatype Packet : num
+datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
+datatype Cargo : num
+datacons Load : ∀n. Packet n ⟶ Cargo n
+external need : ∀n[0≤n]. (Cargo n → Bool) → Bool = "fun _ -> true"
+let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
+|}
+
+(* A literal is a number that no constructor builds. *)
+let invariant_literal = {|
+datatype Num : num
+datacons NZero : Num 0
+let rec bad : Num (-1) → Bool = fun _ -> assert false
+|}
+
+(* A recursive value is not yet built inside its own definition. *)
+let invariant_knot = {|
+datatype D : num
+datacons K : ∀n[0≤n]. D n ⟶ D n
+let rec d : ∀n. D n = K d
+|}
+
 (** {2 The reproductions of the unsound acceptances} *)
 
 (* #6: a reachable arm erased to [assert false]. *)
@@ -238,6 +322,23 @@ let tests = "Checker" >::: [
         match check_annotated quantifier_order_ok with
         | None -> ()
         | Some msg -> assert_failure msg);
+    "#37: append relies on the invariant of List" >::
+      accepts_annotated invariant_append;
+    "#37: unpack relies on the invariant Cargo takes from Packet" >::
+      accepts_annotated invariant_cargo;
+    "#37: a later constructor that breaks the invariant removes it" >::
+      refutes_annotated (invariant_cargo ^ "datacons Owed : Cargo (-1)\n")
+        "requirement of consume";
+    "#37: a tower of successors has no invariant" >::
+      refutes_annotated invariant_tower "requirement of nonnegative";
+    "#37: a datatype without constructors has no invariant" >::
+      refutes_annotated invariant_phantom "requirement of need";
+    "#37: a function domain gives no invariant" >::
+      refutes_annotated invariant_domain "requirement of need";
+    "#37: a declared constructor of Num gives it no invariant" >::
+      refutes_annotated invariant_literal "assert false is reachable";
+    "#37: a recursive value cannot use its own invariant" >::
+      refutes_annotated invariant_knot "requirement of K";
     "a variable binding cannot publish a scheme its definition lacks" >:: (fun () ->
         (* The right-hand side is checked as String; the published scheme
            of the bound variable must follow from it. *)

@@ -326,6 +326,17 @@ let rec read_line s =
       raise (Solver_failure (s.name ^ ": " ^ line))
     else line
 
+(* The options and logic of a session. *)
+let configure s =
+  let is_cvc5 = String.starts_with ~prefix:"cvc5" s.name in
+  send s "(set-option :print-success false)";
+  if is_cvc5 then (
+    send s ("(set-option :rlimit-per " ^ string_of_int s.rlimit ^ ")");
+    send s ("(set-option :tlimit-per " ^ string_of_int s.timeout_ms ^ ")"))
+  else (
+    send s ("(set-option :timeout " ^ string_of_int s.timeout_ms ^ ")"));
+  send s "(set-logic ALL)"
+
 (** [start command ~rlimit ~timeout_ms] runs [command] (split on spaces),
     for example ["z3 -in"] or ["cvc5 --incremental"]. Each query is bounded
     by the solver's resource limit [rlimit], which does not depend on the
@@ -340,14 +351,7 @@ let start command ~rlimit ~timeout_ms =
   let name = Filename.basename prog in
   let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
   try
-  let is_cvc5 = String.starts_with ~prefix:"cvc5" name in
-  send s "(set-option :print-success false)";
-  if is_cvc5 then (
-    send s ("(set-option :rlimit-per " ^ string_of_int rlimit ^ ")");
-    send s ("(set-option :tlimit-per " ^ string_of_int timeout_ms ^ ")"))
-  else (
-    send s ("(set-option :timeout " ^ string_of_int timeout_ms ^ ")"));
-  send s "(set-logic ALL)";
+  configure s;
   send s "(echo \"ready\")";
   flush s.oc;
   let line = read_line s in
@@ -362,6 +366,10 @@ let start command ~rlimit ~timeout_ms =
     raise exn
 
 let declare s decl = send s decl
+
+(** Forget every declaration and assertion, and set the options again: the
+    session continues as if just started, in the same transcript. *)
+let reset s = send s "(reset)"; configure s
 let push s = send s "(push 1)"
 let pop s = send s "(pop 1)"
 let assert_ s term = send s ("(assert " ^ term ^ ")")
