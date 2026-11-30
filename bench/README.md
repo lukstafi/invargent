@@ -10,6 +10,16 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 
 `bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
+## The problems without the root preconditions
+
+```bash
+python3 bench/evaluate.py --entry any
+```
+
+With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes `results/entry_any.csv` and `results/entry_any.md`, and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. A problem that turns unsat is one whose root needs its precondition, which a CHC solver has no way to produce.
+
+InvarGenT's answer predicts each verdict. `-horn_check_answer -horn_entry any` passes when the precondition of every root holds of every input, and the problem is then satisfiable. When the check stops at an entry, some root's precondition excludes an input, and unsat is the outcome to expect. The report lists every verdict that differs from the prediction. Sat where unsat was expected means the root is safe on more inputs than the inferred precondition admits. Unsat where sat was expected points at the export or the solver.
+
 ## The benchmark set
 
 `programs.tsv` lists every example that has an expected signature (`.gadti.target`). For each one it gives the tier, the flags the test suite runs it with, and a note.

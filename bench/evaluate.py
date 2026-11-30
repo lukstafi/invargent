@@ -23,6 +23,13 @@ ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs.
 
 Only the Python standard library is needed.
+
+With --entry any the script compares two starting points instead. Each
+ordinary CHC problem is exported a second time with -horn_entry any, which
+asks for safety on every input, and the same solvers run on it. The
+verdicts are set beside those of the default export and beside InvarGenT's
+own answer, and go to entry_any.csv and entry_any.md; the files of the
+default run are left alone.
 """
 import argparse
 import concurrent.futures
@@ -163,6 +170,129 @@ def horn_stats(path):
     }
 
 
+def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, args):
+    """Run each solver on the clauses of one export and check its solution.
+    The columns get the prefix, and InvarGenT gets the flags of the entry
+    mode the clauses were exported with."""
+    for solver in solvers:
+        col = prefix + solver
+        if st["predicates"] == 0:
+            # The source gives every numeric constraint, or there is none.
+            res[col] = ("nothing to infer" if st["queries"] or st["quantified"]
+                        else "no numeric constraint")
+            continue
+        spec = SOLVERS[solver]
+        if (st["existential"] or st["quantified"]) and not spec["existential"]:
+            res[col] = "not CHC"
+            continue
+        path = horn_int if spec["int"] else horn
+        if not os.path.exists(path):
+            res[col] = "error"
+            continue
+        status, out, secs = run(spec["cmd"](path, args.chc_timeout),
+                                args.chc_timeout + (10 if spec["own_limit"] else 0),
+                                cwd=work,
+                                stdin=spec["stdin"](path))
+        v = verdict(out, status)
+        res[col] = v
+        res[col + "_time"] = "%.2f" % secs
+        if v == "sat" and spec["model"]:
+            model = os.path.join(work, col + ".model")
+            with open(model, "w") as f:
+                f.write(out)
+            status, out, _ = run(
+                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
+                 col + ".model"] + entry + (["-horn_int"] if spec["int"] else [])
+                + flags + [gadt],
+                args.infer_timeout, cwd=work)
+            res[col + "_model"] = undecided_or(status, out)
+
+
+ENTRIES = re.compile(r"^; Entries \(-horn_entry \w+\): (.*)$", re.M)
+# A toplevel signature of the .gadti, and the constraint of its scheme.
+VAL = re.compile(r"^val ([\w']+) :\s*(?:∀[^\[.]*(?:\[([^\]]*)\])?\.)?", re.M)
+
+
+def root_preconditions(horn, gadti):
+    """The roots the export gives an entry, and for each one with a
+    constrained scheme, the constraint as the signature prints it."""
+    m = ENTRIES.search(open(horn).read())
+    roots = [] if not m or m.group(1) == "none" else m.group(1).split(", ")
+    vals = VAL.findall(open(gadti).read()) if os.path.exists(gadti) else []
+    pres = []
+    for i, root in enumerate(roots):
+        # A name defined more than once: the entries are in source order.
+        same = [phi for name, phi in vals if name == root]
+        later = roots[i + 1:].count(root)
+        if len(same) > later and same[-1 - later]:
+            pres.append("%s: %s" % (root, normalize(same[-1 - later])))
+    return roots, pres
+
+
+def clauses_of(path):
+    return [l for l in open(path).read().splitlines() if not l.startswith("; Entries")]
+
+
+def checker_item(out):
+    """Where the checker stopped: the item its message names."""
+    for line in out.splitlines():
+        if line.startswith("Checker:"):
+            return line.rsplit(", in ", 1)[-1][:160] if ", in " in line else line[:160]
+    return ""
+
+
+def entry_any(res, name, st, horn, solvers, flags, work, args):
+    """The same problem with every root started from every input
+    (-horn_entry any): InvarGenT's answer checked against it, and the
+    solvers run on it."""
+    gadt = name + ".gadt"
+    entry = ["-horn_entry", "any"]
+    base = [EXE, "-no_verif", "-no_ml", "-no_sig"] + entry
+    horn_any = os.path.join(work, name + ".any.smt2")
+    horn_any_int = os.path.join(work, name + ".any.int.smt2")
+    # InvarGenT's answer solves these clauses only when the precondition it
+    # inferred for every root holds of every input.
+    status, out, _ = run(base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
+                         + flags + [gadt], args.infer_timeout, cwd=work)
+    res["any_answer_solves"] = undecided_or(status, out)
+    res["any_answer_stops_at"] = checker_item(out)
+    if not os.path.exists(horn_any):
+        res["any_export"] = "error"
+        return
+    st_any = horn_stats(horn_any)
+    res["any_export"] = ("not CHC" if st_any["existential"] or st_any["quantified"]
+                         else "ok")
+    roots, pres = root_preconditions(horn_any, os.path.join(work, name + ".gadti"))
+    res["roots"] = ", ".join(roots)
+    res["root_preconditions"] = "; ".join(pres)
+    res["entries_differ"] = "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
+    if any(SOLVERS[s]["int"] for s in solvers):
+        status, out, _ = run(
+            base + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"]
+            + flags + [gadt], args.infer_timeout, cwd=work)
+        res["any_answer_solves_int"] = undecided_or(status, out)
+        res["any_answer_stops_at_int"] = checker_item(out)
+    solve(res, "any_", entry, st_any, horn_any, horn_any_int, solvers, flags, gadt,
+          work, args)
+    for s in solvers:
+        res["any_" + s + "_expected"] = expected(res, s)
+
+
+def expected(res, solver):
+    """What InvarGenT's answer predicts under -horn_entry any. If the answer
+    still solves the clauses, they are satisfiable. If it stops at an entry,
+    the inferred precondition excludes some input, and a problem with no
+    solution is the outcome to expect."""
+    suffix = "_int" if SOLVERS[solver]["int"] else ""
+    answer = res.get("any_answer_solves" + suffix)
+    if answer == "passes":
+        return "sat"
+    if answer == "fails":
+        return ("unsat" if res.get("any_answer_stops_at" + suffix, "")
+                .startswith("the entry of ") else "answer fails elsewhere")
+    return ""
+
+
 def evaluate(row, args, solvers):
     name, tier, flags, note = row
     flags = flags.split()
@@ -216,38 +346,10 @@ def evaluate(row, args, solvers):
                 [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_check_answer"]
                 + flags + [gadt], args.infer_timeout, cwd=work)
             res["answer_solves"] = undecided_or(status, out)
-        for solver in solvers:
-            col = solver
-            if st["predicates"] == 0:
-                # The source gives every numeric constraint, or there is none.
-                res[col] = ("nothing to infer" if st["queries"] or st["quantified"]
-                            else "no numeric constraint")
-                continue
-            spec = SOLVERS[solver]
-            if (st["existential"] or st["quantified"]) and not spec["existential"]:
-                res[col] = "not CHC"
-                continue
-            path = horn_int if spec["int"] else horn
-            if not os.path.exists(path):
-                res[col] = "error"
-                continue
-            status, out, secs = run(spec["cmd"](path, args.chc_timeout),
-                                    args.chc_timeout + (10 if spec["own_limit"] else 0),
-                                    cwd=work,
-                                    stdin=spec["stdin"](path))
-            v = verdict(out, status)
-            res[col] = v
-            res[col + "_time"] = "%.2f" % secs
-            if v == "sat" and spec["model"]:
-                model = os.path.join(work, solver + ".model")
-                with open(model, "w") as f:
-                    f.write(out)
-                status, out, _ = run(
-                    [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
-                     solver + ".model"] + (["-horn_int"] if spec["int"] else [])
-                    + flags + [gadt],
-                    args.infer_timeout, cwd=work)
-                res[col + "_model"] = undecided_or(status, out)
+        solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
+        if args.entry == "any" and st["predicates"] \
+                and not (st["existential"] or st["quantified"]):
+            entry_any(res, name, st, horn, solvers, flags, work, args)
         return res
     finally:
         if not args.keep:
@@ -781,6 +883,174 @@ def markdown(results, solvers, tc, args):
     return "\n".join(out) + "\n"
 
 
+def tally(rs, col):
+    """Problems a solver found sat, found unsat, and left undecided."""
+    sat = sum(r.get(col) == "sat" for r in rs)
+    unsat = sum(r.get(col) == "unsat" for r in rs)
+    return "%d / %d / %d" % (sat, unsat, len(rs) - sat - unsat)
+
+
+def disagreements(rs, solvers):
+    """The verdicts under -horn_entry any that InvarGenT's answer does not
+    predict, as (program, solver, expected, verdict, what it means)."""
+    found = []
+    for r in rs:
+        for s in solvers:
+            exp, v = r.get("any_" + s + "_expected", ""), r.get("any_" + s, "")
+            stops = r.get("any_answer_stops_at" + ("_int" if SOLVERS[s]["int"] else ""), "")
+            if exp == "answer fails elsewhere":
+                found.append((r["program"], s, exp, v, "InvarGenT's answer stops at "
+                              + stops + ", not at an entry"))
+            elif exp == "unsat" and v == "sat":
+                model = r.get("any_" + s + "_model", "")
+                found.append((r["program"], s, exp, v,
+                              "the solution %s InvarGenT's check: %s"
+                              % (model, r.get("root_preconditions") or stops)
+                              if model == "passes" else
+                              "the solution does not pass InvarGenT's check (%s)" % model))
+            elif exp == "sat" and v == "unsat":
+                found.append((r["program"], s, exp, v,
+                              "InvarGenT's answer solves these clauses"))
+            elif v == "sat" and r.get("any_" + s + "_model") != "passes":
+                found.append((r["program"], s, exp, v,
+                              "the solution does not pass InvarGenT's check (%s)"
+                              % r.get("any_" + s + "_model", "")))
+    return found
+
+
+def entry_any_markdown(rs, solvers, tc, args):
+    real = [s for s in solvers if not SOLVERS[s]["int"]]
+    ints = [s for s in solvers if SOLVERS[s]["int"]]
+    unsat_some = [r for r in rs if any(r.get("any_" + s) == "unsat" for s in solvers)]
+    unsat_all = [r for r in rs if all(r.get("any_" + s) == "unsat" for s in solvers)]
+    needs = [r for r in rs if r.get("any_answer_solves") == "fails"]
+    out = ["# The CHC problems without the root preconditions", ""]
+    out += ["Generated by `bench/evaluate.py --entry any`. Toolchain and machine:", ""]
+    out += ["- " + l for l in tc]
+    out += ["- limits: InvarGenT %d s per program, each CHC solver %d s"
+            % (args.infer_timeout, args.chc_timeout), ""]
+    out += ["By default the export starts each root, a definition that no later "
+            "definition uses, from the precondition InvarGenT inferred for it "
+            "(`-horn_entry inferred`). With `-horn_entry any` the root starts from "
+            "every input, so a solution has to make it safe everywhere. This run "
+            "exports each problem both ways and gives both to the same solvers. The "
+            "problems are those of the accepted programs whose clauses are ordinary "
+            "CHC with at least one predicate.", ""]
+    out += ["## Summary", ""]
+    out += ["**Of the %d problems, %d are unsatisfiable without the root "
+            "preconditions**: at least one solver answers unsat under `-horn_entry "
+            "any`%s. %s"
+            % (len(rs), len(unsat_some),
+               ", and all of them do for %d" % len(unsat_all) if len(solvers) > 1 else "",
+               "; ".join("%s answers unsat on %d" %
+                         (s, sum(r.get("any_" + s) == "unsat" for r in rs))
+                         for s in solvers) + "."), ""]
+    out += ["An unsat verdict comes with no certificate that InvarGenT checks. "
+            + ("The integer reading weakens the clauses, so unsat on it implies "
+               "unsat over the reals, and not the reverse. " if ints else "")
+            + "InvarGenT's own answer predicts the verdict. When the answer still "
+            "solves the `any` clauses, every root's precondition holds of every "
+            "input, and the problem is satisfiable. When it stops at an entry, the "
+            "precondition excludes some input; that is so for %d of the %d problems. "
+            "If the precondition is the weakest one, the problem then has no "
+            "solution." % (len(needs), len(rs)), ""]
+    head = ["tier", "problems", "entry clauses change", "answer stops at an entry",
+            "unsat by some solver", "unsat by every solver"]
+    for s in solvers:
+        head += [s + ", inferred", s + ", any"]
+    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for tier in ["dsolve", "gadt", "sprint", "all"]:
+        ts = [r for r in rs if tier == "all" or r["tier"] == tier]
+        if not ts:
+            continue
+        cells = [tier, str(len(ts)),
+                 str(sum(r.get("entries_differ") == "yes" for r in ts)),
+                 str(sum(r in needs for r in ts)),
+                 str(sum(r in unsat_some for r in ts)),
+                 str(sum(r in unsat_all for r in ts))]
+        for s in solvers:
+            cells += [tally(ts, s), tally(ts, "any_" + s)]
+        out.append("| " + " | ".join(cells) + " |")
+    out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
+            "unknown, a timeout or an error. \"Entry clauses change\" counts the "
+            "problems whose two exports differ, which happens when a root's inferred "
+            "scheme has a numeric constraint. \"Answer stops at an entry\" counts "
+            "those where InvarGenT's answer no longer solves the clauses over the "
+            "reals.", ""]
+    out += ["## Verdicts InvarGenT's answer does not predict", ""]
+    found = disagreements(rs, solvers)
+    if found:
+        out += ["Each row is a solver's verdict under `-horn_entry any` that differs "
+                "from the one InvarGenT's answer predicts for the reading the solver "
+                "gets. A problem expected unsat and found sat, with a solution that "
+                "passes InvarGenT's check, has a root that is safe on more inputs "
+                "than its inferred precondition admits. A problem expected sat and "
+                "found unsat points at the export or at the solver.", ""]
+        head = ["program", "solver", "expected", "verdict", "detail"]
+        out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+        for row in found:
+            out.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+    else:
+        out += ["None: every sat and unsat verdict under `-horn_entry any` is the one "
+                "InvarGenT's answer predicts."]
+    out.append("")
+    undecided = [(r["program"], s, r.get("any_" + s + "_expected", ""), r.get("any_" + s, ""),
+                  r.get(s, ""))
+                 for r in rs for s in solvers if r.get("any_" + s) not in ("sat", "unsat")]
+    if undecided:
+        out += ["Undecided under `-horn_entry any`:", ""]
+        head = ["program", "solver", "expected", "any", "inferred"]
+        out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+        out += ["| " + " | ".join(row) + " |" for row in undecided]
+        out.append("")
+    out += ["## Programs", "",
+            "\"Root preconditions\" lists the roots whose inferred scheme has a "
+            "constraint, as the signature prints it. \"Answer\" is InvarGenT's "
+            "answer checked against the `any` clauses over the reals"
+            + (", and \"answer, Int\" against the integer reading" if ints else "")
+            + ". Each solver has its verdict on the default export, then its verdict, "
+            "time and checked solution under `any`.", ""]
+    head = ["program", "tier", "root preconditions", "answer"] \
+        + (["answer, Int"] if ints else [])
+    for s in solvers:
+        head += [s + ", inferred", s + ", any", "(s)", "solution"]
+    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in rs:
+        cells = [r["program"], r["tier"], r.get("root_preconditions", ""),
+                 r.get("any_answer_solves", "")] \
+            + ([r.get("any_answer_solves_int", "")] if ints else [])
+        for s in solvers:
+            cells += [r.get(s, ""), r.get("any_" + s, ""), r.get("any_" + s + "_time", ""),
+                      r.get("any_" + s + "_model", "")]
+        out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+    return "\n".join(out) + "\n"
+
+
+def write_entry_any(results, solvers, tc, args):
+    """The comparison of the two entry modes: entry_any.csv and entry_any.md."""
+    rs = [r for r in results if "any_answer_solves" in r]
+    cols = ["program", "tier", "predicates", "rules", "queries", "roots",
+            "root_preconditions", "entries_differ", "any_export", "answer_solves",
+            "answer_solves_int", "any_answer_solves", "any_answer_stops_at",
+            "any_answer_solves_int", "any_answer_stops_at_int"]
+    for s in solvers:
+        cols += [s, s + "_time", s + "_model"]
+        cols += ["any_" + s + c for c in ("", "_time", "_model", "_expected")]
+    cols += ["flags"]
+    with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
+        for l in tc:
+            f.write("# " + l + "\n")
+        f.write("# limits: InvarGenT %d s per program, each CHC solver %d s\n"
+                % (args.infer_timeout, args.chc_timeout))
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for r in rs:
+            w.writerow(r)
+    with open(os.path.join(args.out, "entry_any.md"), "w") as f:
+        f.write(entry_any_markdown(rs, solvers, tc, args))
+    print("Wrote %s/entry_any.{csv,md}" % args.out, file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -796,6 +1066,10 @@ def main():
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
                     help="CHC solvers to run if installed (default: all known)")
+    ap.add_argument("--entry", choices=["inferred", "any"], default="inferred",
+                    help="'any' also exports each ordinary CHC problem with "
+                    "-horn_entry any, runs the solvers on it, and writes "
+                    "entry_any.csv and entry_any.md instead of the results files")
     ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
@@ -851,7 +1125,9 @@ def main():
             r = fut.result()
             results.append(r)
             print("%-40s %-16s %s" % (r["program"], r.get("invargent", ""),
-                                      " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)),
+                                      " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)
+                                      + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
+                                         if args.entry == "any" else "")),
                   file=sys.stderr)
     dsolve = dsolve_table()
     lh = liquidhaskell_table()
@@ -864,6 +1140,9 @@ def main():
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
     os.makedirs(args.out, exist_ok=True)
+    if args.entry == "any":
+        write_entry_any(results, solvers, tc, args)
+        return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
         + ["flags", "note", "detail"]
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
