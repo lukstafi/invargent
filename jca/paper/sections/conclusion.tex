@@ -1,0 +1,38 @@
+\section{Variants and open problems}\label{sec:conclusion}
+
+\subparagraph*{Designated parameters.}
+Definition~4.1 of~\cite{Stafiniak15} also has designated parameter
+variables, which the validity condition may replace by terms and through
+which no universal variable may escape. Our lower bounds use no designated
+parameters, so they hold for the full definition. The upper bounds depend
+on the reading of the validity condition. If the replaced and the fresh
+variables are quantified existentially at the end of the prefix,
+\cref{thm:one,thm:monadic} hold unchanged. If the fresh variables are
+quantified universally in front, one implication remains \NP-complete when
+replacement terms may use any variable, and becomes $\Sone$-complete on
+branching signatures when one replacement term may not read one variable
+and escape is tested with the strict order of the prefix. With the order
+of~\cite{Stafiniak15} and every replaced variable designated, that last case
+is open. \todo{decide whether the proofs go into an appendix or a companion
+paper}
+
+\subparagraph*{Open problems.}
+\begin{enumerate}
+\item \emph{Rational trees.} The undecidability proof rests on the occurs
+  check. Over rational or infinite trees a value can contain itself, and
+  \cref{lem:slots} fails. We do not know whether \Jca{} with two
+  implications is decidable there.
+\item \emph{Monadic signatures.} For two or more unary symbols the problem
+  lies between \NP{} and \PSPACE, like word equations. Is it equivalent to
+  word equations under polynomial-time reductions?
+\item \emph{Two rigid equations.} \Cref{rem:two-sreu} reduces \Sreu{} with
+  two rigid equations to \Jca{} with two implications. A reduction in the
+  other direction would prove \Sreu{} with two rigid equations undecidable.
+\item \emph{Restricted declarations.} Which syntactic restrictions on the
+  index terms of constructors make answer existence decidable for the
+  constraints of \cref{sec:source}?
+\item \emph{Maximal answers.} Answer existence is the first question about
+  an abduction problem. The two implications of the introductory example
+  already have infinitely many maximally general answers. We leave the
+  computation of maximal answers above a given one to a companion paper.
+\end{enumerate}

@@ -1,0 +1,145 @@
+\section{Problems and normal forms}\label{sec:prelim}
+
+\subparagraph*{Finite trees.}
+A signature $\Sigma$ is a finite set of ranked symbols, single-sorted, with
+at least one constant. $\TS$ is the algebra of finite ground terms, where
+each symbol is interpreted as a constructor and equality is identity of
+trees. Terms may contain variables. A \emph{constraint} is a finite
+conjunction of equations $s \doteq t$, and $\top$ is the empty constraint.
+The size of a term or a constraint is the number of nodes of its
+representation as a directed acyclic graph with shared subterms. We use two
+standard facts.
+
+\begin{lemma}\label{lem:unif}
+\begin{enumerate}
+\item A constraint is satisfiable in $\TS$ if and only if it is unifiable,
+  and an idempotent most general unifier is computable in linear
+  time~\cite{PatersonWegman78}.
+\item Let $\Sigma$ be nontrivial. If $s$ and $t$ are distinct terms, then
+  $s\theta \neq t\theta$ for some ground substitution $\theta$.
+  Consequently, a satisfiable constraint $E$ with most general unifier
+  $\mu$ entails $s \doteq t$ in $\TS$ if and only if $s\mu = t\mu$.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}[Proof of (2)]
+Take a position where $s$ and $t$ differ. Two distinct constructors differ
+under every $\theta$. Two distinct variables receive two distinct ground
+terms. A variable $x$ against a term $u$ that contains $x$ differs under
+every $\theta$ by size. If $u$ does not contain $x$, choose $\theta$ on the
+variables of $u$ first and give $x$ a ground term other than $u\theta$.
+\end{proof}
+
+\subparagraph*{Joint constraint abduction.}
+
+\begin{definition}\label{def:jca}
+A \Jca{} instance over $\Sigma$ is a list of implications
+$D_i \imp C_i$, $1 \le i \le m$, where every $D_i$ and $C_i$ is a
+constraint. Let $X$ list the variables of the instance. An \emph{answer} is
+a constraint $A$ over $X$ and further variables $B$ such that, for every
+$i$,
+\begin{description}
+\item[relevance] $\TS \models \forall X\,\forall B.\ (D_i \land A \imp C_i)$,
+  and
+\item[consistency] $\TS \models \exists X\,\exists B.\ (D_i \land A)$.
+\end{description}
+\end{definition}
+
+This is Maher's definition~\cite{Maher05}. Consistency excludes an answer
+that makes a premise unsatisfiable and so satisfies relevance vacuously. In
+type inference it says that no case of a match is unreachable under the
+inferred type.
+
+With one implication an answer exists if and only if $D_1 \land C_1$ is
+unifiable. Any ground solution $g$ gives the answer $X \doteq g$, and
+conversely a witness of consistency satisfies $C_1$ by relevance.
+
+A \emph{tuple pattern} $P = (P_x)_{x \in X}$ assigns to each variable of the
+instance a term over \emph{parameters}, which are variables disjoint from
+$X$. Its instances are $\Inst(P) = \{P\theta : \theta \text{ ground}\}$. The
+relation of an answer $A$ is
+$S_A = \{g \in \TS^X : \TS \models \exists B.\, A[X := g]\}$. Relevance and
+consistency depend on $A$ only through $S_A$, since $B$ does not occur in
+the instance.
+
+\begin{lemma}[answers are patterns]\label{lem:pattern}
+For every answer $A$ of an instance with at least one implication there is a
+tuple pattern $P$ with $S_A = \Inst(P)$. Conversely, if $\Sigma$ is
+nontrivial, a tuple pattern $P$ presents an answer
+$\bigwedge_x x \doteq P_x$ if and only if, for every $i$, the constraint
+$D_i[X := P]$ is unifiable and its most general unifier makes the two sides
+of each equation of $C_i[X := P]$ identical. Over a one-element algebra
+every instance has the answer $\top$.
+\end{lemma}
+
+\begin{proof}
+$A$ is satisfiable by consistency. Let $\mu$ be an idempotent most general
+unifier of $A$, and let $P_x = x\mu$ with the residual variables renamed to
+parameters. A residual variable outside the tuple can take any ground value,
+so $S_A = \Inst(P)$. The converse is \cref{lem:unif}. In a one-element
+algebra every equation holds.
+\end{proof}
+
+By \cref{lem:pattern} a candidate pattern is checked in polynomial time, so
+answer existence is recursively enumerable. Different implications may be
+witnessed by different instances of the pattern.
+
+\subparagraph*{Quantifier prefixes.}
+In inference for nested and recursive definitions the variables are bound by
+a quantifier prefix, and the answer may not constrain a universal variable
+or let an existential variable depend on a later universal
+one~\cite{Stafiniak15}.
+
+\begin{definition}\label{def:jcaqp}
+A \Jcaqp{} instance is a \Jca{} instance together with a quantifier prefix
+$Q$ that binds each variable of $X$ once. An answer is a constraint $A$ as
+in \cref{def:jca} that is also \emph{valid} under the prefix:
+$\TS \models \forall B.\ Q.\ A$.
+\end{definition}
+
+A \Jca{} instance is the \Jcaqp{} instance with $Q = \exists X$. By
+\cref{lem:pattern} its answers can be presented as $X \doteq P$, and
+$\forall B\,\exists X.\ X \doteq P$ holds. So every lower bound for \Jca{}
+is a lower bound for \Jcaqp.
+
+\Cref{def:jcaqp} is Definition~4.1 of~\cite{Stafiniak15} without designated
+parameters, which \cref{sec:conclusion} discusses. One can instead quantify
+the fresh variables existentially after the prefix and require
+$\TS \models Q.\,\exists B.\,A$. By the next lemma the two readings admit
+the same answer relations.
+
+\begin{lemma}[prefix criterion]\label{lem:prefix}
+Let $\Sigma$ be nontrivial and let $P$ be a tuple pattern. The following are
+equivalent.
+\begin{enumerate}
+\item Some constraint $A$ with $S_A = \Inst(P)$ satisfies
+  $\TS \models \forall B.\,Q.\,A$.
+\item $\TS \models Q X.\ X \in \Inst(P)$.
+\item For every universal variable $u$ of $Q$, the term $P_u$ is a parameter
+  $p_u$. Distinct universal variables have distinct parameters. The
+  parameter $p_u$ does not occur in $P_e$ for any existential variable $e$
+  to the left of $u$.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+(1) implies (2) by fixing $B$. Assume (2) and read it as a game. At its turn
+a universal variable $u$ can take every ground value. A constructor at the
+root of $P_u$ excludes a value with another root, and a constant excludes
+the second element of $\TS$. So $P_u$ is a parameter. Two universal variables
+with the same parameter could not be given different values. If $p_u$
+occurred in $P_e$ at some position for an earlier existential $e$, the value
+chosen for $e$ would fix the value of $u$ before $u$ is played. For (3)
+implies (1), replace each $p_u$ by the variable $u$ in all $P_e$, let $B$ be
+the remaining parameters, and let $A$ be the conjunction of the equations
+$e \doteq P_e$ over the existential variables. For every value of $B$, each
+existential variable plays the value of its right-hand side, which mentions
+only universal variables to its left.
+\end{proof}
+
+We call the universal variables of a prefix \emph{inputs}, written $H$. The
+existential variables to the left of all inputs are \emph{data}, and the
+remaining existential variables are \emph{outputs}, written $Y$. By
+\cref{lem:prefix} an answer assigns to every output a term over earlier
+inputs and nuisance parameters, and to every datum a term over nuisance
+parameters only.

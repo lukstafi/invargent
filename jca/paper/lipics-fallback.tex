@@ -1,0 +1,81 @@
+% Stand-in for lipics-v2021.cls, loaded by jca-finite-trees.tex when the class
+% is not installed. It defines the LIPIcs front-matter commands and theorem
+% environments on top of article.cls, with a text block close to the LIPIcs
+% one so that the page count is a fair estimate. Delete this file once the
+% LIPIcs authors' kit sits next to the paper.
+\usepackage[a4paper,textwidth=14cm,textheight=22cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{xcolor}
+\usepackage[colorlinks,allcolors=blue!50!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\makeatletter
+\newcommand{\lipics@authors}{}
+\renewcommand{\author}[5]{%
+  \g@addto@macro\lipics@authors{\textbf{#1}\par{\small #2}\par}}
+\newcommand{\authorrunning}[1]{}
+\newcommand{\titlerunning}[1]{}
+\newcommand{\Copyright}[1]{}
+\newcommand{\ccsdesc}[2][]{\g@addto@macro\lipics@ccs{#2. }}
+\newcommand{\lipics@ccs}{}
+\newcommand{\lipics@keywords}{}
+\newcommand{\keywords}[1]{\renewcommand{\lipics@keywords}{#1}}
+\newcommand{\lipics@supplement}{}
+\newcommand{\supplement}[1]{\renewcommand{\lipics@supplement}{#1}}
+\newcommand{\lipics@ack}{}
+\newcommand{\acknowledgements}[1]{\renewcommand{\lipics@ack}{#1}}
+\newcommand{\category}[1]{}
+\newcommand{\relatedversion}[1]{}
+\newcommand{\funding}[1]{}
+\newcommand{\nolinenumbers}{}
+\newcommand{\hideLIPIcs}{}
+\newcommand{\EventEditors}[1]{}
+\newcommand{\EventNoEds}[1]{}
+\newcommand{\EventLongTitle}[1]{}
+\newcommand{\EventShortTitle}[1]{}
+\newcommand{\EventAcronym}[1]{}
+\newcommand{\EventYear}[1]{}
+\newcommand{\EventDate}[1]{}
+\newcommand{\EventLocation}[1]{}
+\newcommand{\EventLogo}[1]{}
+\newcommand{\SeriesVolume}[1]{}
+\newcommand{\ArticleNo}[1]{}
+\renewcommand{\maketitle}{%
+  \begin{center}{\LARGE\bfseries\@title\par}\end{center}
+  \medskip\noindent\lipics@authors\medskip}
+\renewenvironment{abstract}{%
+  \noindent\textbf{Abstract.}\ }{%
+  \par\medskip
+  \noindent\textbf{2012 ACM Subject Classification.}\ \lipics@ccs\par
+  \noindent\textbf{Keywords.}\ \lipics@keywords\par
+  \noindent\textbf{Supplementary material.}\ \lipics@supplement\par
+  \noindent\textbf{Acknowledgements.}\ \lipics@ack\par\bigskip}
+\makeatother
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{conjecture}[theorem]{Conjecture}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\newtheorem{remark}[theorem]{Remark}
+\newtheorem{claim}[theorem]{Claim}
+\newenvironment{claimproof}{\begin{proof}[Proof of the claim]}{\end{proof}}
+% The environments share one counter, so cleveref has to be told the name
+% of each.
+\AddToHook{env/lemma/begin}{\crefalias{theorem}{lemma}}
+\AddToHook{env/corollary/begin}{\crefalias{theorem}{corollary}}
+\AddToHook{env/proposition/begin}{\crefalias{theorem}{proposition}}
+\AddToHook{env/conjecture/begin}{\crefalias{theorem}{conjecture}}
+\AddToHook{env/definition/begin}{\crefalias{theorem}{definition}}
+\AddToHook{env/example/begin}{\crefalias{theorem}{example}}
+\AddToHook{env/remark/begin}{\crefalias{theorem}{remark}}
+\AddToHook{env/claim/begin}{\crefalias{theorem}{claim}}
+\crefname{conjecture}{Conjecture}{Conjectures}
+\crefname{claim}{Claim}{Claims}

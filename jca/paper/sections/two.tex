@@ -1,0 +1,366 @@
+\section{Two implications}\label{sec:two}
+
+\begin{theorem}\label{thm:two}
+Let $\Sigma$ be a branching signature. The set of \Jca{} instances over
+$\Sigma$ that have an answer is $\Sone$-complete. Hardness holds for
+instances with two implications, each with one equation as its premise and
+one equation as its conclusion.
+\end{theorem}
+
+Membership in $\Sone$ is \cref{lem:pattern}. The lower bound has three
+steps. \Cref{sec:chains} brings the source problem into a form with two
+chains of hypotheses. \Cref{sec:lists} reduces that form to two implications
+over a signature with auxiliary symbols. \Cref{sec:binary} removes the
+auxiliary symbols.
+
+\subsection{The source problem}\label{sec:chains}
+
+Let $\Sigma_0$ be a signature. A \emph{rigid equation with ground
+hypotheses} is a pair $E \vdash s \doteq t$ of a finite set $E$ of ground
+equations over $\Sigma_0$ and two terms $s,t$ over $\Sigma_0$ and variables
+$\tup x$. A ground substitution $d$ over $\Sigma_0$ \emph{solves} it if
+$sd$ and $td$ are congruent modulo $E$, written $sd \equiv_E td$, where
+$\equiv_E$ is the least congruence on $\Tof{\Sigma_0}$ that contains $E$. A
+system of rigid equations is solved by a substitution that solves all its
+members. \Sreu{} with ground hypotheses asks whether a system has a
+solution.
+
+\begin{theorem}[Veanes~\cite{Veanes97,VeanesThesis}; see
+  also~\cite{GurevichVeanes99}]\label{thm:veanes}
+\Sreu{} with ground hypotheses is $\Sone$-hard over signatures with one
+binary symbol and constants. Moreover, for every Turing machine $M$ there is
+a system $R_M$ with a variable $z$ such that $M$ accepts a word $w$ if and
+only if $R_M$ has a solution $d$ with $zd = \overline{w}$, where
+$\overline{w}$ is a ground term of size linear in $|w|$.
+\end{theorem}
+
+\begin{remark}\label{rem:veanes-signature}
+We take solutions over the symbols of the instance. The cited constructions
+allow a larger ambient signature. Their witnesses for accepted words use
+only the symbols of the instance, and a solution over the instance's symbols
+is a solution over any larger signature. So the equivalence with acceptance
+holds for our reading. \todo{re-check this against the published
+construction, and fix the theorem numbers}
+\end{remark}
+
+Two implications can check many rigid equations only if the hypothesis sets
+are arranged in chains. Call a system \emph{two-chained} if its rigid
+equations are split into two groups $G_1$ and $G_2$, each group is linearly
+ordered, and $E_j \subseteq E_i$ whenever $j$ precedes $i$ in the same
+group.
+
+\begin{lemma}\label{lem:chains}
+Every system of rigid equations with ground hypotheses over one binary
+symbol and constants can be transformed in polynomial time into a
+two-chained system of three rigid equations with ground hypotheses that has
+a solution if and only if the original system has one. The new system
+contains each term of the original goals once.
+\end{lemma}
+
+\begin{proof}[Proof idea]
+Give each of the $k$ rigid equations a private copy $c^i$ of every constant
+$c$, and write $u^i$ for the copy of a term $u$ in colour $i$, with a fresh
+variable $x_i$ for every variable $x$. Fix a constant $a$. Let
+$E = \bigcup_i E_i^i$, let $D$ collapse every monochromatic tree of colour
+$i$ to $a^i$, and let $S = \{c^i \doteq c^1\}$ identify the colours. The new
+system is
+\[
+  E \vdash \langle s_i^i \rangle_i \doteq \langle t_i^i \rangle_i, \qquad
+  E \cup D \vdash \langle x_i \rangle_{x,i} \doteq \langle a^i \rangle_{x,i},
+  \qquad
+  S \vdash \langle x_i \rangle_{x,i>1} \doteq \langle x_1 \rangle_{x,i>1},
+\]
+where $\langle\cdot\rangle$ are fresh tuple symbols. The second equation
+forces $x_i$ to be a tree of colour $i$, and the third forces the trees
+$x_i$ to be recolourings of one tree. A conversion from a tree of colour $i$
+modulo $E$ uses only equations of $E_i^i$, so the first equation states the
+original goals. The first two equations form a chain
+(\cref{app:chains}).
+\end{proof}
+
+\subsection{Proofs as pairs of lists}\label{sec:lists}
+
+Fix a two-chained system $R = (E_i \vdash s_i \doteq t_i)_i$ over
+$\Sigma_0$ with variables $\tup x$ and groups $G_1,G_2$. For a group index
+$\rho$ write $\rho'$ for the other one. We build an instance $I_R$ with two
+implications, called \emph{rows}. Row $\rho$ \emph{checks} the rigid
+equations of $G_\rho$.
+
+The signature $\Sigma_1$ extends $\Sigma_0$ by a constant $N$, a binary
+symbol $C_i$ for each $i$, a constant $K_{i,e}$ for each hypothesis
+$e \in E_i$, and the marker symbols introduced below. A conversion between
+$s_id$ and $t_id$ is a sequence of trees in which each step rewrites an
+occurrence of one side of a hypothesis into the other side. We split each
+step in two at the midpoint $K_{i,e}$. An \emph{edge} of $i$ is a pair of
+terms $(b^-,b^+)$ of one of three kinds:
+\[
+  (l,\;K_{i,e}) \qquad (K_{i,e},\;r) \qquad (C_i(t_i,N),\;N),
+\]
+where $e = (l \doteq r)$ ranges over $E_i$. The third kind is the \emph{end
+edge}. It is the only edge that mentions $\tup x$.
+
+The variables of $I_R$ are the \emph{data} $\tup x$, two \emph{proof
+coordinates} $Y_i,Z_i$ for each $i$, and two \emph{slots}
+$p_{i,b},p'_{i,b}$ for each edge $b$ of each $i$. Each edge has a marker
+symbol $M_{i,b}$. The \emph{protected coordinates} of $i$ are the data, the
+proof coordinates of all rigid equations in the other group, and the proof
+coordinates of all rigid equations that precede $i$ in its own group. Let
+$\tup c_i$ list them. Row $\rho$ is the implication $D_\rho \imp C_\rho$
+with
+\begin{align*}
+D_\rho &= \bigwedge_{i \in G_\rho}\bigwedge_b
+          \bigl(p_{i,b} \doteq b^- \land p'_{i,b} \doteq b^+\bigr)
+        \;\land \bigwedge_{i \in G_{\rho'}}\bigwedge_b
+          \bigl(p_{i,b} \doteq M_{i,b}(\tup c_i) \land
+                p'_{i,b} \doteq M_{i,b}(\tup c_i)\bigr),\\
+C_\rho &= \bigwedge_{i \in G_\rho} Y_i \doteq C_i(s_i,Z_i)
+        \;\land \bigwedge_{i \in G_{\rho'}} Y_i \doteq Z_i .
+\end{align*}
+So each slot has an endpoint of its edge as its value in the row that checks
+it, and a marker in the other row. The two slots of an edge have different
+values in the checking row and the same value in the other row.
+
+\begin{proposition}\label{prop:ranked}
+$R$ has a solution over $\Sigma_0$ if and only if $I_R$ has an answer over
+$\Sigma_1$.
+\end{proposition}
+
+\begin{proof}[Proof: from a solution to an answer]
+Let $d$ solve $R$. The pattern sets $P_{\tup x} = d$ and makes every slot a
+distinct parameter. Fix $i$ and a conversion
+$s_id = v_0, v_1, \ldots, v_n = t_id$ modulo $E_i$ that is already split at
+the midpoints. Consecutive trees $v_k,v_{k+1}$ differ at one position, where
+they have the two endpoints of an edge $b$ of $i$. Let $H_k$ be the common
+context with the slot of the endpoint in $v_k$ at that position, and let
+$J_k$ be the same context with the other slot of $b$. Let $q,q'$ be the
+slots of the end edge. Put
+\[
+  P_{Y_i} = C_i(H_0, C_i(H_1, \ldots C_i(H_{n-1}, q)\ldots)), \qquad
+  P_{Z_i} = C_i(J_0, C_i(J_1, \ldots C_i(J_{n-1}, q')\ldots)).
+\]
+In the row that checks $i$, the slots evaluate to the endpoints. The list
+$P_{Y_i}$ evaluates to $v_0,\ldots,v_{n-1}$ followed by $C_i(t_id,N)$, so it
+lists $v_0,\ldots,v_n$. The list $P_{Z_i}$ evaluates to $v_1,\ldots,v_n$.
+Hence $Y_i = C_i(s_id,Z_i)$. In the other row the two slots of each edge
+coincide, so $Y_i = Z_i$. Each premise determines all slots: first the
+checking slots, then the markers in the order of the chains. So each row has
+exactly one witness, and the conclusion holds at it.
+\end{proof}
+
+For the converse let $P$ be the pattern of an answer (\cref{lem:pattern}),
+and let $\theta_1,\theta_2$ be instances of $P$ that satisfy $D_1,D_2$.
+
+\begin{lemma}\label{lem:slots}
+Every slot coordinate of $P$ is a parameter, and distinct slots have
+distinct parameters. The parameter of a slot of $i$ occurs in no $P_c$ with
+$c$ a protected coordinate of $i$.
+\end{lemma}
+
+\begin{proof}
+A slot of $i \in G_\rho$ has an endpoint as its value under $\theta_\rho$
+and a term with root $M_{i,b}$ under $\theta_{\rho'}$. No endpoint has a
+marker at its root, so the slot's term has no constructor at its root. Two
+slots with the same parameter would agree under both witnesses. The two
+slots of one edge differ under $\theta_\rho$, because the two endpoints of
+an edge have different roots. Slots of different edges in one group differ
+under $\theta_{\rho'}$ by their marker symbols. Slots in different groups
+differ under $\theta_1$, where one is an endpoint and the other a marker.
+For the last claim, let $p$ be a slot of $i \in G_\rho$ and $c$ a protected
+coordinate. Under $\theta_{\rho'}$ the value of $p$ is a marker term with
+the value of $c$ as a proper subterm. If the parameter of $p$ occurred in
+$P_c$, the value of $c$ would contain the value of $p$, and a finite tree
+would be a proper subtree of itself.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:ranked}: from an answer to a solution]
+Replace every parameter of $P$ that is not a slot by one constant $c_0$ of
+$\Sigma_0$. The result $P'$ has fewer instances, so relevance still holds
+for it. By \cref{lem:slots} its data are a ground tuple $d'$, and
+$P'_{Y_i},P'_{Z_i}$ contain only slots of $i$ and of rigid equations that
+precede $i$ in its group.
+
+\emph{Replay.} Each premise still has a witness in $P'$, and the two
+witnesses have the same data $d'$. For row $\rho$, give the slots of
+$G_\rho$ their endpoints at $d'$. This fixes the proof coordinates of
+$G_\rho$. Then give the slots of $G_{\rho'}$ their markers in the order of
+the chain: the marker of $j$ mentions the data, the proof coordinates of
+$G_\rho$, and the proof coordinates of earlier members of $G_{\rho'}$, all
+of which are already fixed. Call the resulting instance $\sigma_\rho$. By
+relevance $C_\rho$ holds at $\sigma_\rho$.
+
+\emph{Projection.} Define $\pi\colon \Tof{\Sigma_1} \to \Tof{\Sigma_0}$ by
+recursion. It commutes with the symbols of $\Sigma_0$. It maps $N$ and the
+markers of end edges to $c_0$, maps $C_j(u,v)$ to $\pi(v)$, and maps
+$K_{j,e}$ and the markers of the two edges of $e = (l \doteq r)$ to $l$. Let
+$d = \pi(d')$. Then $\pi(u[d']) = u[d]$ for every term $u$ over $\Sigma_0$.
+
+\emph{Counting.} Fix $i \in G_\rho$. Let $\mathfrak A_i$ be the
+$\Sigma_1$-algebra on pairs of a class of $\equiv_{E_i}$ and a natural
+number, in which every symbol acts on first components as $\pi$ prescribes.
+The second component is $0$ for every symbol except $C_i$, and
+\[
+  C_i\bigl((u,m),(v,n)\bigr) = \bigl(v,\; n + [\,u \neq \cls{t_id}\,]\bigr).
+\]
+We claim that every slot $p$ in $P'_{Y_i}$ or $P'_{Z_i}$ has the same value
+in $\mathfrak A_i$ under $\sigma_\rho$ and under $\sigma_{\rho'}$. Such a
+slot belongs to some $j$ in the group of $i$ with $E_j \subseteq E_i$. If
+its edge comes from a hypothesis $l \doteq r$ of $E_j$, its values are among
+$l$, $K_{j,e}$, $r$ and a marker, which all denote $(\cls{l},0)$ because
+$l \equiv_{E_i} r$. If it is an end edge, its values are $N$, a marker, and
+$C_j(t_j[d'],N)$. The first two denote $(\cls{c_0},0)$. So does the third:
+for $j \neq i$ the symbol $C_j$ returns its second argument with count $0$,
+and for $j = i$ the head $t_i[d']$ denotes the class of $t_id$, which adds
+nothing to the count.
+
+By the claim, $Y_i$ has the same value in $\mathfrak A_i$ at $\sigma_\rho$
+and at $\sigma_{\rho'}$, and so has $Z_i$. Row $\rho'$ gives $Y_i = Z_i$ at
+$\sigma_{\rho'}$, and row $\rho$ gives $Y_i = C_i(s_i[d'],Z_i)$ at
+$\sigma_\rho$. So in $\mathfrak A_i$ the value $(v,n)$ of $Z_i$ at
+$\sigma_\rho$ equals $(v,\,n + [\cls{s_id} \neq \cls{t_id}])$. Hence
+$s_id \equiv_{E_i} t_id$. This holds for every $i$ with the same $d$.
+\end{proof}
+
+The protected coordinates are necessary. Take the hypothesis $a \doteq b$
+with goal $a \doteq a$ in one group and no hypothesis with goal
+$a \doteq b$ in the other. The system has no solution. With markers that
+carry no arguments, the second proof can borrow the slots of the first and
+pass both rows.
+
+\begin{remark}\label{rem:two-sreu}
+With one rigid equation per group the construction also handles hypotheses
+that contain variables, if midpoints carry the data and every node of a
+source term is wrapped in a fresh unary symbol. So \Sreu{} with two rigid
+equations reduces to \Jca{} with two implications. \Cref{thm:two} does not
+depend on this reduction.
+\end{remark}
+
+\subsection{One binary symbol and one constant}\label{sec:binary}
+
+\begin{proposition}\label{prop:binary}
+From a two-chained system $R$ with ground hypotheses one can compute in
+polynomial time a \Jca{} instance over $\{f/2,a/0\}$ with two implications,
+each with one premise equation and one conclusion equation, that has an
+answer if and only if $R$ has a solution.
+\end{proposition}
+
+Two things change when the auxiliary symbols go. First, fresh root symbols
+no longer separate the values of a slot. Instead every slot has the constant
+$a$ as its value in the checking row and a compound marker in the other row.
+An endpoint $c$ of an edge is represented by a pair of bodies, the tree $c$
+with one designated leaf replaced by a slot and a second bare slot. In the
+checking row the pair evaluates to $c$ and $a$. In the other row both
+evaluate to $c$ with a marker at the designated leaf. Second, the terms of
+an answer are arbitrary binary trees. They can place a slot at any position,
+including inside the code of a symbol. The projection $\pi$ of the previous
+proof therefore has to be defined on all binary trees and must commute with
+substitution for slots.
+
+We encode each symbol of $\Sigma_1$ by a \emph{macro}, a binary tree that
+carries a tag for the symbol and a list of the arguments. A bottom-up tree
+automaton assigns the same state to the constant $a$, to every macro
+whatever its arguments, and to every marker. A slot is replaced only by
+trees of that state, so a parser that reads states never changes its
+decision when a slot is filled. The decoder reads a tree in one of finitely
+many \emph{modes}, one for each hypothesis, and returns a fixed ground
+default when the tree does not parse in the current mode. The analogue of
+the claim in the proof of \cref{prop:ranked} is that the two values of every
+permitted slot decode to congruent terms in every mode, and not only in the
+mode in which the slot is meant to be read. \Cref{app:binary} gives the
+encoding and the proof.
+
+A conjunction of equations over $\{f,a\}$ packs into one equation between
+two lists built with $f$, so each row has one premise equation and one
+conclusion equation.
+
+\begin{proof}[Proof of \cref{thm:two}]
+\Cref{thm:veanes,lem:chains,prop:binary} give the lower bound over
+$\{f,a\}$. Let $\Sigma$ have a constant $a$ and a symbol $F$ of arity
+$k \ge 2$. Translate $f(u,v)$ to $F(u,v,a,\ldots,a)$. An answer of the
+binary instance translates symbol by symbol. Conversely, the slot and replay
+arguments apply to an answer over $\Sigma$ unchanged. Project the replayed
+rows to binary trees by keeping the first two arguments of $F$ and sending
+every other symbol to $a$. The projection commutes with substitution for
+slots and maps the translated templates and markers to their binary
+originals. The binary decoding then applies.
+\end{proof}
+
+\begin{remark}\label{rem:extension}
+For $k = 2$ the translation is the identity, and the proof shows that an
+instance of \cref{prop:binary} has an answer over $\{f,a\}$ if and only if
+it has one over a given signature that extends $\{f,a\}$. Answer existence
+is not monotone in the signature in general (\cref{sec:source}).
+\end{remark}
+
+\subsection{Sharpenings}\label{sec:sharp}
+
+\begin{corollary}[a fixed pair of implications]\label{cor:fixed}
+For every recursively enumerable language $L$ there are two implications
+over $\{f,a\}$, each with one equation per side and with one position left
+blank, and an injective linear-time encoding $w \mapsto b(w)$ of words as
+ground terms, such that the instance with $b(w)$ in the blank has an answer
+if and only if $w \in L$. The blank can be placed in a premise. With another
+pair it can be placed in a conclusion.
+\end{corollary}
+
+\begin{proof}
+Take $R_M$ from \cref{thm:veanes} for a machine accepting $L$ and add the
+rigid equation $\emptyset \vdash z \doteq \overline w$. Empty hypotheses
+test identity. The transformations of
+\cref{lem:chains,prop:binary} copy each goal term once. The word ends up in
+one premise if it is written on the right of the goal, and in one conclusion
+if it is written on the left. Nothing else in the instance depends on $w$.
+\end{proof}
+
+In particular the number of variables of a hard instance can be bounded.
+
+\begin{corollary}[one nontrivial conclusion]\label{cor:example}
+\Cref{thm:two} holds for instances in which the second implication is
+$D_2 \imp \top$.
+\end{corollary}
+
+\begin{proof}
+Replace $D_2 \imp C_2$ in the instance of \cref{prop:binary} by
+$D_2 \land C_2 \imp \top$. The slot lemma uses only the two premises. Ground
+the parameters that are not slots at their values in a witness of
+$D_2 \land C_2$. That witness survives and serves as the replayed second
+row. The first row is replayed as before.
+\end{proof}
+
+An implication $H \imp \top$ only requires the answer to have an instance
+that satisfies $H$. So one implication together with one required partial
+example is already undecidable. Another consequence of \cref{thm:two} is
+that no computable function of the instance size bounds the size of a
+smallest answer pattern.
+
+The premises of the hard instances mention all variables. The next theorem
+has premises that mention only data and inputs, under a prefix with one
+alternation.
+
+\begin{theorem}\label{thm:three-block-two}
+Over a branching signature, \Jcaqp{} is $\Sone$-complete for instances with
+prefix $\exists \tup x\,\forall \tup h\,\exists y$ and two implications of
+the form $\tup h \doteq \tup s_i(\tup x) \imp y \doteq t_i(\tup x)$.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+An \emph{interpolation problem} asks for ground data $d$ and a term
+$B(\tup\xi)$ with $B(\tup s_i(d)) = t_i(d)$ for $i = 1,2$. If it has a
+solution, then $\tup x \doteq d \land y \doteq B(\tup h)$ is an answer.
+Conversely, by \cref{lem:prefix} the pattern of an answer has distinct
+parameters for $\tup h$ that do not occur in the terms for $\tup x$. Ground
+all other parameters. The data become a ground tuple $d$, and the term for
+$y$ becomes a term $B(\tup h)$. Setting $\tup h$ to $\tup s_i(d)$ satisfies
+the $i$-th premise, and relevance gives $B(\tup s_i(d)) = t_i(d)$.
+Interpolation with two requests is $\Sone$-hard: for a ground rewrite system
+with rules $l_j \to r_j$, reachability of $t(d)$ from $s(d)$ for some $d$ is
+equivalent to the solvability of
+$B(\tup l,\cons(t,\nil)) = \cons(s,B(\tup r,\nil))$~\cite{GanzingerJV98},
+which is two requests after naming the inner value. The macros of
+\cref{sec:binary} transfer the problem to $\{f,a\}$
+(\cref{app:interpolation}).
+\end{proof}
+
+Without the prefix, the two implications of \cref{thm:three-block-two}
+express only symmetric convertibility, which is decidable for ground rules.
+The prefix restores the direction of rewriting, because it forbids the data
+to depend on the inputs.

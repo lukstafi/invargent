@@ -1,0 +1,153 @@
+\section{Introduction}\label{sec:intro}
+
+Abduction runs an implication backwards. Given a premise $D$ and a
+conclusion $C$, it asks for a hypothesis $A$ that is consistent with $D$ and
+makes $D \land A \imp C$ valid. In \emph{constraint} abduction the formulas
+are constraints of a fixed domain and validity is truth in a fixed
+model~\cite{Maher05}. We study the domain of type inference: the model is
+the algebra $\TS$ of finite trees over a signature $\Sigma$, and a constraint
+is a conjunction of equations between terms.
+
+Type inference for generalized algebraic data types (GADTs) produces such
+problems~\cite{SulzmannSS08,SimonetPottier07}. A case of a pattern match
+may assume the equations that its constructor imposes on the type of the
+matched value, and under them the body of the case must have the expected
+type. So each case contributes an implication $D_i \imp C_i$, and one type
+has to serve all cases. This is \emph{joint} constraint abduction, \Jca: find
+one conjunction of equations $A$ such that every $D_i \land A \imp C_i$ is
+valid in $\TS$ and every $D_i \land A$ is satisfiable. For example, over two
+constants $a,b$ and a binary $f$, the instance
+\[
+  (y \doteq f(a,x) \imp z \doteq a) \;\land\; (y \doteq f(b,x) \imp z \doteq b)
+\]
+has the answer $y \doteq f(z,\alpha)$ with a fresh variable
+$\alpha$~\cite{Stafiniak15}. Read as a type, the answer relates two indices
+of the type being inferred.
+
+The first-order theory of $\TS$ is
+decidable~\cite{Maher88,ComonLescanne89}, so one can decide whether a given
+$A$ is an answer, and even whether the implications themselves are jointly
+satisfiable. Deciding whether an answer \emph{exists} is a different
+problem, because an answer must be a single conjunction of equations. The
+instance
+\[
+  (h \doteq a \imp y \doteq k) \;\land\; (k \doteq a \imp y \doteq h)
+\]
+shows the difference. For all $h$ and $k$ some $y$ satisfies both
+implications. No term in $h$ and $k$ does so uniformly, and under the prefix
+$\forall h\,\forall k\,\exists y$ the instance has no answer
+(\cref{ex:crossing}). The thesis that introduced abduction under a
+quantifier prefix for invariant inference~\cite{Stafiniak15} left the
+decidability of answer existence open. It argued undecidability only for a
+variant in which validity is provability in first-order logic with equality,
+where Herbrandization connects the problem to simultaneous rigid
+$E$-unification~\cite{DegtyarevVoronkov96}. Herbrandization is not available
+in a fixed model.
+
+\subparagraph*{Results.}
+We classify answer existence by the number of implications, the quantifier
+prefix and the signature. Call $\Sigma$ \emph{branching} if it has a symbol
+of arity at least two, \emph{monadic} otherwise, and \emph{nontrivial} if
+$\TS$ has at least two elements. \Cref{tab:results} lists the bounds.
+
+\begin{itemize}
+\item \textbf{Two implications are undecidable} (\cref{thm:two}). Over one
+  binary symbol and one constant, \Jca{} with two implications is
+  $\Sone$-complete, even if each implication has one equation on each side.
+  One implication is decided by unification, so two is the exact threshold.
+  The bound transfers to every branching signature. It survives when the two
+  implications are fixed up to one ground subterm (\cref{cor:fixed}), and
+  when one conclusion is empty (\cref{cor:example}). The reduction starts
+  from simultaneous rigid $E$-unification with ground
+  hypotheses~\cite{Veanes97,GurevichVeanes99}.
+\item \textbf{One implication under a prefix is \NP-complete}
+  (\cref{thm:one}), over every nontrivial signature, when a quantifier
+  prefix binds the variables and the answer must be valid under it.
+  Successful instances have polynomial-size certificates. The problem is
+  \PTIME-complete for prefixes $\exists^*\forall^*\exists^*$ when the premise
+  mentions no existential variable that follows a universal one
+  (\cref{prop:three-block}). Two such implications are undecidable again
+  (\cref{thm:three-block-two}).
+\item \textbf{Monadic signatures are decidable} (\cref{thm:monadic}), in
+  \PSPACE{} for any number of implications, with or without a prefix.
+\item \textbf{The second implication is hard because it needs a second
+  witness} (\cref{sec:second}). If one assignment must satisfy all premises
+  together, the problem is \NEXP-complete. If the prefix is
+  $\forall^*\exists^*$ and the premises mention only universal variables and
+  form a chain under entailment, it is polynomial.
+\item \textbf{Programs generate the hard instances} (\cref{sec:source}).
+  Every two-implication instance is the typing constraint of a
+  recursion-free function with one two-case match over declared datatypes.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Implications & Prefix & Signature & Answer existence \\
+\midrule
+one & none & any & unification, linear time \\
+two, one equation per side & none & branching
+  & $\Sone$-complete (Thm.~\ref{thm:two}) \\
+two, input-only premises & $\exists^*\forall^*\exists$ & branching
+  & $\Sone$-complete (Thm.~\ref{thm:three-block-two}) \\
+one & any & nontrivial & \NP-complete (Thm.~\ref{thm:one}) \\
+one, input-only premise & $\exists^*\forall^*\exists^*$ & branching
+  & \PTIME-complete (Prop.~\ref{prop:three-block}) \\
+any number & any & monadic
+  & in \PSPACE, \NP-hard if nontrivial (Thm.~\ref{thm:monadic}) \\
+any number, common witness & any & branching
+  & \NEXP-complete (Thm.~\ref{thm:common}) \\
+any number, chain of input-only premises & $\forall^*\exists^*$ & any
+  & polynomial time (Thm.~\ref{thm:chain}) \\
+\bottomrule
+\end{tabular}
+\caption{Complexity of answer existence for equational joint constraint
+  abduction over finite trees. All signatures are finite, single-sorted and
+  contain a constant.}\label{tab:results}
+\end{table}
+
+\subparagraph*{The idea behind the lower bound.}
+An answer to a \Jca{} instance is, up to equivalence, a tuple of terms over
+fresh parameters, one term per variable of the instance. The instance cannot
+name those parameters. It can still control them. Suppose a coordinate $q$
+of the tuple must equal $a$ in a witness of one premise and $f(T,a)$ in a
+witness of the other, where $T$ is another coordinate. The two roots differ,
+so the term for $q$ is a bare parameter. In the second witness the value of
+$q$ properly contains the value of $T$, so that parameter cannot occur in
+the term for $T$: a finite tree is not a proper subtree of itself. With
+enough such coordinates the two implications evaluate one unknown term at
+two different argument tuples, and that is a proof-checking device. One
+tuple checks the endpoints of a rewrite proof. The other certifies that the
+proof is well formed.
+
+\subparagraph*{Related work.}
+Maher~\cite{Maher05} introduced Herbrand constraint abduction and showed
+that joint problems do not reduce to simple ones. Maher and
+Huang~\cite{MaherHuang08} compute the fully maximal answers of one
+implication. Sulzmann, Schrijvers and Stuckey~\cite{SulzmannSS08} cast GADT
+inference as Herbrand abduction and observed that a program can have
+infinitely many maximal types. None of these papers settles answer
+existence for joint problems. Practical GADT inference avoids abduction: it
+either requires annotations or solves implications only when their answer is
+forced~\cite{OutsideIn11}. Our source problem, simultaneous rigid
+$E$-unification, is undecidable~\cite{DegtyarevVoronkov96}, and remains so
+for ground hypotheses over one binary symbol~\cite{Veanes97,GurevichVeanes99}.
+The decidability of two rigid equations was left open
+in~\cite{GanzingerJV98,LevyVeanes00}. \Cref{rem:two-sreu} reduces that
+problem to two-implication \Jca, whose undecidability we obtain by another
+route. \todo{confirm that two-equation \Sreu{} is still open}
+The second lower bound uses the encoding of rigid reachability as
+second-order unification with one unknown~\cite{GanzingerJV98,LevyVeanes00}.
+Typability with polymorphic recursion is undecidable through
+semi-unification~\cite{Henglein93,KfouryTU93}, whereas our programs are
+recursion-free. In verification, abduction is posed over arithmetic and
+solved by quantifier elimination or
+enumeration~\cite{DilligDLM13,ReynoldsBLT20}.
+
+\subparagraph*{Mechanized components.}
+The combinatorial lemmas that carry the reductions are checked in
+Lean~4~\cite{Lean4}, and every reduction has an executable implementation
+tested against an independent unifier. The end-to-end equivalences are
+proved on paper. \Cref{app:mech} lists which is which.

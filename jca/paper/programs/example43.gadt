@@ -1,0 +1,17 @@
+(* Thesis Example 4.3 as a recursion-free program.
+   JCA instance over (x, y, z):
+     y = F(A, x)  ==>  z = A
+     y = F(B, x)  ==>  z = B
+   The indices of T are (x, y, z). K1 and K2 spell out the two premises,
+   Use1 and Use2 the two conclusions. *)
+datatype A
+datatype B
+datatype R
+datatype F : type * type
+datatype E : type * type
+datatype T : type * type * type
+datacons K1 : ∀a, b. E (a, b) ⟶ T (a, F (A, a), b)
+datacons K2 : ∀a, b. E (a, b) ⟶ T (a, F (B, a), b)
+datacons Use1 : ∀c. E (c, A) ⟶ R
+datacons Use2 : ∀c. E (c, B) ⟶ R
+let pick = function K1 w -> Use1 w | K2 w -> Use2 w

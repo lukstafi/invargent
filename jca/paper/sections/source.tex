@@ -1,0 +1,199 @@
+\section{Do programs generate the hard instances?}\label{sec:source}
+
+\Cref{thm:two} is about a constraint problem. Type inference meets only the
+instances that programs generate, and a lower bound for the general problem
+says nothing about inference if those instances have a special shape. This
+section shows that for GADTs they do not: a recursion-free function with one
+match generates an arbitrary two-implication instance.
+
+\subsection{The constraint of a match}
+
+We follow the constraint-based presentation of GADT typing
+in~\cite{SimonetPottier07} and its use for inference
+in~\cite{Stafiniak15}. A datatype $T$ has $n$ type parameters. A constructor
+\[
+  K : \forall \tup\beta.\ \tau_1 \times \cdots \times \tau_k \to
+      T(u_1,\ldots,u_n)
+\]
+fixes each index of its result to a type $u_j$ over the constructor's own
+variables $\tup\beta$. For a function that matches its argument of type
+$T(\tup\alpha)$ against constructors $K_1,\ldots,K_m$, the typing constraint
+is the conjunction over the cases of
+\begin{equation}\label{eq:case}
+  \forall \tup\beta_i.\ \bigl(\tup\alpha \doteq \tup u_i(\tup\beta_i)
+  \;\imp\; \Phi_i\bigr),
+\end{equation}
+where $\Phi_i$ is the typing constraint of the body of case $i$ under the
+assumption that the fields of $K_i$ have types $\tup\tau_i(\tup\beta_i)$.
+The unknowns $\tup\alpha$ are existential and to the left of all
+$\tup\beta_i$. A type scheme for the function assigns to each index a term
+over quantified type variables, so it is a tuple pattern, and it is sound if
+it satisfies relevance. The definition of a solution
+in~\cite[Definition~3.5]{Stafiniak15} also requires that an implication with
+a satisfiable premise keeps one under the answer, so that no case of the
+match is dead code. That is consistency.
+
+A match with crossing premises arises from two constructors that refine
+different indices.
+
+\begin{example}\label{ex:payload}
+Let $A$ be a type without parameters, and let
+$\mathit{Left} : \forall b.\ b \to \mathit{Tag}(A,b)$ and
+$\mathit{Right} : \forall a.\ a \to \mathit{Tag}(a,A)$. The function that
+returns the field of its argument has type $\mathit{Tag}(h,k) \to y$ subject
+to $h \doteq A \imp y \doteq k$ and $k \doteq A \imp y \doteq h$. Both
+$\forall t.\ \mathit{Tag}(A,t) \to t$ and
+$\forall t.\ \mathit{Tag}(t,A) \to t$ are sound, and no sound scheme given
+by a tuple pattern has both among its instances (\cref{prop:payload}). So
+this program, without recursion or nesting, has no principal type among
+conjunctions of equations.
+\end{example}
+
+\subsection{Every two-implication instance is a two-case match}
+
+Let $I$ consist of $D_1 \imp C_1$ and $D_2 \imp C_2$ over $\Sigma$ with
+variables $v_1,\ldots,v_n$. Assume that each $D_i \land C_i$ is unifiable.
+Otherwise $I$ has no answer. Let $\mu_i$ be an idempotent most general
+unifier of $D_i$ with residual variables $\tup\beta_i$, and let $\nu_i$ be
+a most general unifier of $C_i\mu_i$ with residual variables
+$\tup\gamma_i$. Declare a type constructor for every symbol of $\Sigma$,
+datatypes $T$ with $n$ parameters, $E_1$, $E_2$ and $R$, and the
+constructors
+\[
+  K_i : \forall \tup\beta_i.\ E_i(\tup\beta_i) \to T(v_1\mu_i,\ldots,v_n\mu_i),
+  \qquad
+  U_i : \forall \tup\gamma_i.\ E_i(\tup\beta_i\nu_i) \to R .
+\]
+The program $\mathit{pgm}(I)$ is the function
+\[
+  \mathtt{function}\ K_1\,w \to U_1\,w \ \mid\ K_2\,w \to U_2\,w .
+\]
+The result indices of $K_i$ spell out the solutions of the premise $D_i$.
+The argument type of $U_i$ spells out the solutions of the conclusion
+$C_i$ among them.
+
+The declarations add the type constructors $T$, $E_1$, $E_2$ and $R$ to the
+types that an inferred scheme may mention. Let $\Sigma^+$ be $\Sigma$ with
+these four symbols.
+
+\begin{proposition}\label{prop:translation}
+The typing constraint of $\mathit{pgm}(I)$ has a solution in which both
+cases are live if and only if $I$ has an answer over $\Sigma^+$. The types
+of $\mathit{pgm}(I)$ under such solutions are the types $T(P) \to R$ for the
+answer patterns $P$ of $I$ over $\Sigma^+$.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+By~\eqref{eq:case} the constraint for the type $T(\tup\alpha) \to R$ is the
+conjunction over $i = 1,2$ of
+\[
+  \forall \tup\beta_i.\ \bigl(\tup\alpha \doteq \tup v\mu_i \;\imp\;
+     \exists \tup\gamma_i.\ \tup\beta_i \doteq \tup\beta_i\nu_i\bigr).
+\]
+The residual variables $\tup\beta_i$ are among $\tup v$. So the premise is
+satisfiable for given $\tup\alpha$ exactly if $\tup\alpha$ satisfies $D_i$,
+and it then sets each $\beta$ to the corresponding $\alpha$. The conclusion
+holds exactly if $\tup\beta_i$ satisfies $C_i\mu_i$, that is, if
+$\tup\alpha$ satisfies $C_i$. Hence a pattern $P$ for $\tup\alpha$, which
+is a tuple of types and so of terms over $\Sigma^+$, is relevant and
+consistent for the constraint if and only if it is for $I$.
+Validity under the prefix holds for every such $P$: the unknowns
+$\tup\alpha$ precede the universal variables, and the values of
+$\tup\gamma_i$ are terms in $\tup\beta_i$.
+\end{proof}
+
+\todo{\Cref{prop:translation} is new in this draft. Check the proof against
+the constraint generation rules and the normal form
+of~\cite[Table~3.6, Proposition~3.4]{Stafiniak15}, in particular how the
+instantiation variables $\tup\gamma_i$ enter the prefix and the answer.}
+
+The larger signature matters, because new symbols can create answers. Over
+two constants $A,B$ take $h \doteq A \land k \doteq B \imp \top$ and
+$u \doteq v \imp h \doteq B \land k \doteq A$. The terms for $h$ and $k$ are
+distinct parameters, and over constants one equation between the terms for
+$u$ and $v$ cannot fix both. With a binary symbol $g$ the terms $g(h,k)$ and
+$g(B,A)$ do. The hard instances of \cref{sec:two} are not affected: by
+\cref{rem:extension} they have an answer over $\{f,a\}$ exactly if they have
+one over a signature that extends it.
+
+\begin{corollary}\label{cor:typing}
+Given datatype declarations and a recursion-free function that consists of
+one match with two cases, it is undecidable whether the function has a type
+scheme under which both cases are live. By \cref{cor:fixed} the function and
+the declarations can be fixed except for one ground type in the signature of
+one constructor.
+\end{corollary}
+
+We replayed the translation in InvarGenT~\cite{InvarGenT}, the
+implementation of~\cite{Stafiniak15}, at revision \code{34dedaa}
+(\cref{tab:replay}). On the first two programs the tool infers a type that
+is an answer of the instance. The second shows the mechanism of
+\cref{lem:slots}: the index $q$ equals a constant in one case and a term
+that contains two other indices in the other, and it comes out as a type
+variable that occurs nowhere else. The third instance has no answer,
+because $q$ is a parameter by the same argument, so $y \doteq F(A,z)$ holds
+in every instance of an answer and $y \doteq z$ fails. The tool reports that
+abduction failed. Its failure is not a proof, since it searches a restricted
+class of answers.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Program & Instance & Inferred type \\
+\midrule
+\code{example43} & $y \doteq F(A,x) \imp z \doteq A$,\ \
+                   $y \doteq F(B,x) \imp z \doteq B$
+  & $\forall a,b.\ T(a,F(b,a),b) \to R$ \\
+\code{slot} & $q \doteq A \imp y \doteq F(A,z)$,\ \
+              $q \doteq M(y,z) \imp y \doteq u$
+  & $\forall a,b.\ T(a,F(A,b),b,F(A,b)) \to R$ \\
+\code{slot\_unsolvable} & $q \doteq A \imp y \doteq F(A,z)$,\ \
+              $q \doteq M(y,z) \imp y \doteq z$
+  & none (abduction fails) \\
+\bottomrule
+\end{tabular}
+\caption{Programs $\mathit{pgm}(I)$ replayed in InvarGenT. The indices of
+  $T$ are the variables of the instance in the order $(x,y,z)$ and
+  $(q,y,z,u)$. Sources are in \cref{app:programs}.}\label{tab:replay}
+\end{table}
+
+\subsection{What the translation leaves open}
+
+The translation moves the whole reduction into the index terms of four
+constructor declarations. For a fixed machine those terms are fixed, but
+they are large and deeply nested. Declarations written by programmers are
+small. Two questions follow, and neither is answered by the results above.
+
+\subparagraph*{Which restrictions on declarations restore decidability?}
+Bounding the depth of the equations in an instance does not help: every
+compound subterm can be named by an additional variable that both premises
+define, which keeps two implications. This does not bound the depth of
+index terms. The translation writes the unifier of a premise into the
+result indices of $K_i$, and the unifier nests the named subterms again. We
+do not know whether index terms of bounded depth make answer existence
+decidable. The device of \cref{lem:slots} needs an index of one
+constructor to contain a variable that also occurs in another index of the
+same constructor. With constructors that have no such sharing, like those of
+\cref{ex:payload}, a premise relates no index to another, and the device is
+not available. We do not know the complexity of answer existence for them. \todo{state the restricted classes precisely and
+record what is known for each}
+
+\subparagraph*{Do the hard shapes occur in practice?}
+\pending{E1, corpus measurement. For the typing constraints of the 244
+programs in the InvarGenT example suite: implications per unknown, depth of
+index terms in premises, how often an index of a constructor contains a
+variable of another index, alternation depth of the prefix.}
+\pending{E2, replay of the reduction. Compile the systems used by the
+executable reduction of \cref{prop:binary}, and the fixed pair of
+\cref{cor:fixed}, into programs $\mathit{pgm}(I)$. Report size, outcome and
+time under the tool's default budgets.}
+\pending{E3, certificate search. Run the strategy search of
+\cref{prop:certificate} on the one-implication instances found in E1.}
+
+\Cref{cor:typing} does not say that an inference tool is faulty. It says
+that no procedure finds a type whenever one exists and reports failure
+otherwise, already for programs of this form. Typability with polymorphic
+recursion is undecidable for a different reason~\cite{Henglein93}, and the
+programs here have no recursion.

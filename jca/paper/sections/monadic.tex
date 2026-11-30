@@ -1,0 +1,59 @@
+\section{Monadic signatures}\label{sec:monadic}
+
+The occurs check drives the undecidability proof, and it needs a branching
+symbol to place one coordinate inside another next to further material.
+Without such a symbol the problem is decidable.
+
+\begin{theorem}\label{thm:monadic}
+Let $\Sigma$ be monadic. Answer existence for \Jca{} and for \Jcaqp{} over
+$\Sigma$, with any number of implications, is
+\begin{enumerate}
+\item in \PSPACE,
+\item \NP-complete if $\Sigma$ has exactly one unary symbol,
+\item \NP-complete if $\Sigma$ has no unary symbol and at least two
+  constants, and trivial if $\TS$ has one element.
+\end{enumerate}
+Satisfiability of systems of word equations over the unary symbols of
+$\Sigma$ reduces to \Jca{} over $\Sigma$ in polynomial time.
+\end{theorem}
+
+The upper bound guesses a polynomial amount of information and then solves
+one system of word equations. So monadic \Jca{} is in \NP{} if word equations
+are, and by the last statement every lower bound for word equations
+transfers to monadic \Jca. The exact complexity of word equations is open.
+
+\begin{proof}[Proof sketch]
+Let $\Gamma$ be the set of unary symbols. A term is a word over $\Gamma$
+applied to a leaf, which is a variable or a constant, and composition of
+unary symbols is concatenation of words.
+
+\emph{Upper bound.} A tuple pattern on $n$ variables is $P_x = W_x e_x$
+with a word $W_x$ and a leaf $e_x$. Guess the leaves among the constants and
+$n$ parameters. Keep the words $W_x$ as unknowns. For each implication
+compute a most general unifier of $D_i[X := P]$ symbolically. An equation
+between two terms with the same leaf becomes the word equation between
+their prefixes, by right cancellation. An equation $Ae \doteq Bd$ with
+distinct leaves is satisfiable only if one prefix extends the other and the
+shorter side ends in a parameter, say $e$. Guess the side, record the word
+equation $AU = B$ for a fresh word unknown $U$, and bind $e$ to $Ud$. Then
+require the two sides of each equation of $C_i[X := P]$ to have the same
+leaf and equal prefixes under the bindings. Each binding removes a
+parameter, so the guessed trace has polynomial size. The pattern is an
+answer exactly if the collected system of word equations has a solution,
+and satisfiability of word equations is in
+\PSPACE~\cite{Plandowski04,Jez17}. For a prefix, \cref{lem:prefix} adds the
+conditions that $W_u$ is empty and $e_u$ is a parameter for every universal
+$u$, that distinct universal variables have distinct parameters, and that
+the parameter of $u$ is not the leaf of an existential variable to its
+left.
+
+\emph{Lower bounds.} With one unary symbol, words are natural numbers and
+the guessed systems are linear equations over the naturals, which have small
+solutions~\cite{Papadimitriou81}. \Cref{app:monadic} embeds word equations
+into \Jca, which gives \NP-hardness for every nonempty set of unary symbols,
+and reduces graph $3$-colourability to \Jca{} over two constants.
+\end{proof}
+
+\Cref{thm:monadic} and \cref{thm:two} classify decidability of \Jca{} by
+the signature: answer existence is decidable if and only if the signature is
+monadic.
