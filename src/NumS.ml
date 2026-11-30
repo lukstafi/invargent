@@ -3071,6 +3071,13 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
      satisfiable. *)
   (* TODO: optimize -- don't redo work. *)
   let guard_brs = List.concat brs in
+  (* The cases discarded below as dead code. A case is discarded when its
+     premise contradicts the conclusions of the cases it implies. Two cases
+     with equivalent premises, such as siblings from splitting one
+     extremum, can each be discarded against the other, and then neither
+     is checked. So a discarded case only stays out of abduction: the
+     answer must still meet it, see [check_discarded]. *)
+  let discarded = ref [] in
   (*[* Format.printf "NumS.abd: brs processing past splitting@\n%!"; *]*)
   let brs = concat_map
       (fun obrs ->
@@ -3121,6 +3128,11 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                    Some ((nonrecursive_branch, chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                           (c_eqn, c_ineqn, c_optis, c_suboptis)), sample)
                  with Terms.Contradiction _ as e ->
+                   let br = nonrecursive_branch, chi_pos, prem_suboptis,
+                            (d_eqn, d_ineqn),
+                            (c_eqn, c_ineqn, c_optis, c_suboptis) in
+                   discarded := (fvs_br_concl br, ref max_int, max_int, br)
+                                :: !discarded;
                    if !nodeadcode then contr_exc := Some e;
                    None in
                (*if br = None then br
@@ -3140,7 +3152,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
-  let validate added_vs (eqs, ineqs, optis, suboptis) =
+  let check_brs ~all validate_brs added_vs (eqs, ineqs, optis, suboptis) =
     let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis in
     (*[* Format.printf
@@ -3153,7 +3165,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
         (fun (br_vs, brs_r, (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
-          if !verif_all_brs || chi_pos <> [] ||
+          if all || !verif_all_brs || chi_pos <> [] ||
              VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs
           then
             let prem_state =
@@ -3181,7 +3193,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
                 pr_eqn (u_eqn @ c_eqn) pr_ineqn (u_ineqn @ c_ineqn)
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
-              if !verif_all_brs ||
+              if all || !verif_all_brs ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs)
                    (fvs_sep_w_formula u)
@@ -3207,6 +3219,11 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     with e ->
       List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
       raise e in
+  let validate = check_brs ~all:false validate_brs in
+  (* Under the answer, a discarded case is dead (its premise is
+     contradictory) or its conclusion follows. *)
+  let check_discarded ans =
+    check_brs ~all:true (List.rev !discarded) VarSet.empty ans in
   let validation =
     map_some
       (fun (br_vs, brs_r, brs_n,
@@ -3295,6 +3312,7 @@ let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
     | Some checks, (_, _, _, _::_) ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
+  check_discarded ans;
   [], elim_uni @ ans_to_num_formula ans
 
 

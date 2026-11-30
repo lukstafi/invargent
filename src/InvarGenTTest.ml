@@ -587,6 +587,21 @@ let tests = "InvarGenT" >::: [
         ignore (infer_source (f ^ "let ok = accept Live"));
         assert_rejects "the inferred domain must exclude the erased branch at use" Num_contradiction
           (f ^ "let bad = accept Bad"));
+      "split cases of one premise cannot discard each other" >:: (fun () ->
+        (* Both extrema force [n = i = j]. Splitting them gives cases with
+           equivalent premises, each dead against the others' conclusions.
+           Discarding them all must not leave [lt x a] unchecked. *)
+        let code guard = "datatype Pair : num * num\n" ^
+          "datacons P : ∀i,j,n[n = max (i,j) ∧ n = min (i,j)]. " ^
+          "Num n * Num i ⟶ Pair (i,j)\n" ^
+          "external let lt : ∀i,j[" ^ guard ^ "]. Num i → Num j → Bool = " ^
+          "\"fun _ _ -> true\"\n" ^
+          "let rec f = function P (x, a) -> lt x a\n" in
+        ignore (infer_source (code "i ≤ j"));
+        assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
+          Num_contradiction (code "i + 1 ≤ j"));
+      "a satisfiable split premise keeps its branch" >::
+        run_example "extremum_split_live";
       "recursive uses satisfy the written guard" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
         ignore (infer_source (code ^ "f (x+1)"));
