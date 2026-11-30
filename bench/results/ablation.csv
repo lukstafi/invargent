@@ -1,867 +1,867 @@
-program,tier,strategy,outcome,time,baseline,baseline_time,detail
-affine_cyclic_values,sprint,none,accepts,0.11,accepts,0.11,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral"
-affine_cyclic_values,sprint,guard_erasure,same,0.13,accepts,0.11,
-affine_cyclic_values,sprint,cycle_affine,rejects,0.19,accepts,0.11,No answer in type: Answers do not converge
-affine_cyclic_values,sprint,cycle_planar,same,0.10,accepts,0.11,
-affine_cyclic_values,sprint,cycle_word,same,0.07,accepts,0.11,
-affine_cyclic_values,sprint,cycle_spectral,same,0.16,accepts,0.11,
-affine_cyclic_values,sprint,all,rejects,0.03,accepts,0.11,No answer in type: Answers do not converge
-affine_tag,sprint,none,accepts,0.04,accepts,0.04,reached: 
-affine_tag,sprint,all,same,0.11,accepts,0.04,
-avl_delmin_simpler,gadt,none,accepts,0.09,accepts,0.09,reached: guard_erasure
-avl_delmin_simpler,gadt,guard_erasure,same,0.11,accepts,0.09,
-avl_delmin_simpler,gadt,all,same,0.12,accepts,0.09,
-avl_tree,gadt,none,accepts,1.68,accepts,1.68,reached: value_patterns
-avl_tree,gadt,value_patterns,same,2.32,accepts,1.68,
-avl_tree,gadt,all,same,2.21,accepts,1.68,
-binary_plus,gadt,none,accepts,0.30,accepts,0.30,reached: guard_erasure
-binary_plus,gadt,guard_erasure,same,0.53,accepts,0.30,
-binary_plus,gadt,all,same,0.43,accepts,0.30,
-binary_plus_harder,gadt,none,timeout,180.01,timeout,180.01,reached: unknown
-binary_plus_harder,gadt,affine_retry,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,joint_retry,same,180.03,timeout,180.01,
-binary_plus_harder,gadt,combined_guards,same,180.02,timeout,180.01,
-binary_plus_harder,gadt,branch_packages,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,name_consumed_matches,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,guard_erasure,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,complement_proofs,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,boundary_probes,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,value_patterns,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,exclude_bands,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,sampled_calls,same,180.02,timeout,180.01,
-binary_plus_harder,gadt,symbolic_calls,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,guarded_calls,same,180.03,timeout,180.01,
-binary_plus_harder,gadt,call_inputs,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,guardless_callers,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,cycle_affine,same,180.02,timeout,180.01,
-binary_plus_harder,gadt,cycle_planar,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,cycle_word,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,cycle_spectral,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,cycle_caller,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,cycle_folded,same,180.02,timeout,180.01,
-binary_plus_harder,gadt,alias_reuse,same,180.01,timeout,180.01,
-binary_plus_harder,gadt,all,same,180.02,timeout,180.01,
-binary_upper_bound,gadt,none,accepts,0.36,accepts,0.36,reached: guard_erasure
-binary_upper_bound,gadt,guard_erasure,same,0.37,accepts,0.36,
-binary_upper_bound,gadt,all,same,0.36,accepts,0.36,
-binomial_heap,gadt,none,accepts,0.31,accepts,0.31,reached: value_patterns
-binomial_heap,gadt,value_patterns,same,0.29,accepts,0.31,
-binomial_heap,gadt,all,same,0.28,accepts,0.31,
-binomial_heap_nonrec,gadt,none,accepts,0.05,accepts,0.05,reached: 
-binomial_heap_nonrec,gadt,all,same,0.02,accepts,0.05,
-broader_guard,sprint,none,accepts,0.05,accepts,0.05,"reached: combined_guards,guard_erasure,value_patterns"
-broader_guard,sprint,combined_guards,rejects,0.01,accepts,0.05,No answer in num: numerical abduction failed
-broader_guard,sprint,guard_erasure,same,0.01,accepts,0.05,
-broader_guard,sprint,value_patterns,same,0.02,accepts,0.05,
-broader_guard,sprint,all,rejects,0.01,accepts,0.05,No answer in num: numerical abduction failed
-callback_input,sprint,none,accepts,1.41,accepts,1.41,"reached: guard_erasure,call_inputs"
-callback_input,sprint,guard_erasure,same,1.15,accepts,1.41,
-callback_input,sprint,call_inputs,rejects,3.35,accepts,1.41,No answer in type: term abduction failed
-callback_input,sprint,all,rejects,0.54,accepts,1.41,No answer in type: term abduction failed
-caller_cyclic_value,sprint,none,accepts,0.72,accepts,0.72,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller"
-caller_cyclic_value,sprint,guard_erasure,same,0.64,accepts,0.72,
-caller_cyclic_value,sprint,cycle_affine,same,0.65,accepts,0.72,
-caller_cyclic_value,sprint,cycle_planar,same,0.70,accepts,0.72,
-caller_cyclic_value,sprint,cycle_word,same,0.15,accepts,0.72,
-caller_cyclic_value,sprint,cycle_spectral,same,0.54,accepts,0.72,
-caller_cyclic_value,sprint,cycle_caller,rejects,0.73,accepts,0.72,No answer in num: numerical abduction failed
-caller_cyclic_value,sprint,all,rejects,0.04,accepts,0.72,No answer in num: numerical abduction failed
-capped_climb,sprint,none,accepts,0.07,accepts,0.07,reached: guard_erasure
-capped_climb,sprint,guard_erasure,same,0.05,accepts,0.07,
-capped_climb,sprint,all,same,0.03,accepts,0.07,
-capped_pair,sprint,none,accepts,0.18,accepts,0.18,reached: 
-capped_pair,sprint,all,same,0.09,accepts,0.18,
-choice_arms,sprint,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-choice_arms,sprint,guard_erasure,same,0.02,accepts,0.05,
-choice_arms,sprint,all,same,0.02,accepts,0.05,
-coherent_negative_guards,sprint,none,accepts,0.05,accepts,0.05,"reached: guard_erasure,value_patterns"
-coherent_negative_guards,sprint,guard_erasure,same,0.02,accepts,0.05,
-coherent_negative_guards,sprint,value_patterns,same,0.02,accepts,0.05,
-coherent_negative_guards,sprint,all,same,0.02,accepts,0.05,
-compact_array,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-compact_array,gadt,guard_erasure,same,0.01,accepts,0.03,
-compact_array,gadt,all,same,0.01,accepts,0.03,
-compare_term_indices,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-compare_term_indices,sprint,guard_erasure,same,0.02,accepts,0.03,
-compare_term_indices,sprint,all,same,0.02,accepts,0.03,
-concat_strings,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-concat_strings,gadt,guard_erasure,same,0.01,accepts,0.04,
-concat_strings,gadt,all,same,0.01,accepts,0.04,
-constructor_value_bounds,sprint,none,accepts,0.07,accepts,0.07,"reached: guard_erasure,value_patterns"
-constructor_value_bounds,sprint,guard_erasure,same,0.02,accepts,0.07,
-constructor_value_bounds,sprint,value_patterns,rejects,0.01,accepts,0.07,No answer in num: numerical abduction failed
-constructor_value_bounds,sprint,all,rejects,0.03,accepts,0.07,No answer in num: numerical abduction failed
-constructor_value_view,sprint,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-constructor_value_view,sprint,guard_erasure,same,0.04,accepts,0.04,
-constructor_value_view,sprint,all,same,0.02,accepts,0.04,
-crossing_caps,sprint,none,accepts,5.86,accepts,5.86,reached: 
-crossing_caps,sprint,all,same,4.56,accepts,5.86,
-crossing_caps_annotated,sprint,none,accepts,0.40,accepts,0.40,reached: 
-crossing_caps_annotated,sprint,all,same,0.27,accepts,0.40,
-double_rate_supplier,sprint,none,accepts,5.71,accepts,5.71,reached: 
-double_rate_supplier,sprint,all,same,4.60,accepts,5.71,
-equal1_wrong,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure
-equal1_wrong,gadt,guard_erasure,same,0.05,accepts,0.10,
-equal1_wrong,gadt,all,same,0.04,accepts,0.10,
-equal_assert,gadt,none,accepts,0.76,accepts,0.76,reached: guard_erasure
-equal_assert,gadt,guard_erasure,same,0.71,accepts,0.76,
-equal_assert,gadt,all,same,0.80,accepts,0.76,
-equal_test,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure
-equal_test,gadt,guard_erasure,same,0.07,accepts,0.10,
-equal_test,gadt,all,same,0.10,accepts,0.10,
-equal_triple,sprint,none,accepts,0.01,accepts,0.01,reached: guard_erasure
-equal_triple,sprint,guard_erasure,same,0.02,accepts,0.01,
-equal_triple,sprint,all,same,0.02,accepts,0.01,
-equational_reas,gadt,none,accepts,0.31,accepts,0.31,reached: guard_erasure
-equational_reas,gadt,guard_erasure,same,0.31,accepts,0.31,
-equational_reas,gadt,all,same,0.25,accepts,0.31,
-erased_interval,sprint,none,accepts,0.34,accepts,0.34,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-erased_interval,sprint,branch_packages,same,0.21,accepts,0.34,
-erased_interval,sprint,name_consumed_matches,same,0.34,accepts,0.34,
-erased_interval,sprint,guard_erasure,rejects,0.02,accepts,0.34,Bool
-erased_interval,sprint,complement_proofs,rejects,0.12,accepts,0.34,Bool
-erased_interval,sprint,boundary_probes,same,0.20,accepts,0.34,
-erased_interval,sprint,exclude_bands,same,0.31,accepts,0.34,
-erased_interval,sprint,guarded_calls,same,0.33,accepts,0.34,
-erased_interval,sprint,all,rejects,0.01,accepts,0.34,Bool
-eval,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-eval,gadt,guard_erasure,same,0.02,accepts,0.03,
-eval,gadt,all,same,0.03,accepts,0.03,
-eval_alt_syntax,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-eval_alt_syntax,gadt,guard_erasure,same,0.05,accepts,0.02,
-eval_alt_syntax,gadt,all,same,0.03,accepts,0.02,
-ex_config_pc,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-ex_config_pc,gadt,guard_erasure,same,0.02,accepts,0.02,
-ex_config_pc,gadt,all,same,0.02,accepts,0.02,
-filter,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure
-filter,gadt,guard_erasure,same,0.06,accepts,0.08,
-filter,gadt,all,same,0.17,accepts,0.08,
-filter_map,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure
-filter_map,gadt,guard_erasure,same,0.07,accepts,0.10,
-filter_map,gadt,all,same,0.07,accepts,0.10,
-fixed_orbit,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-fixed_orbit,sprint,guard_erasure,same,0.04,accepts,0.03,
-fixed_orbit,sprint,all,same,0.05,accepts,0.03,
-flatten_pairs,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-flatten_pairs,gadt,guard_erasure,same,0.01,accepts,0.02,
-flatten_pairs,gadt,all,same,0.01,accepts,0.02,
-flatten_quadrs,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-flatten_quadrs,gadt,guard_erasure,same,0.03,accepts,0.03,
-flatten_quadrs,gadt,all,same,0.02,accepts,0.03,
-flatten_septs,gadt,none,accepts,0.28,accepts,0.28,reached: guard_erasure
-flatten_septs,gadt,guard_erasure,same,0.27,accepts,0.28,
-flatten_septs,gadt,all,same,0.27,accepts,0.28,
-folded_cyclic_value,sprint,none,accepts,0.59,accepts,0.59,reached: 
-folded_cyclic_value,sprint,all,same,0.61,accepts,0.59,
-folded_quadratic_cycle,sprint,none,accepts,0.09,accepts,0.09,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse"
-folded_quadratic_cycle,sprint,guard_erasure,same,0.09,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_affine,same,0.12,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_planar,same,0.10,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_word,same,0.07,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_spectral,same,0.11,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_caller,same,0.08,accepts,0.09,
-folded_quadratic_cycle,sprint,cycle_folded,rejects,0.08,accepts,0.09,No answer in num: numerical abduction failed
-folded_quadratic_cycle,sprint,alias_reuse,timeout,180.02,accepts,0.09,
-folded_quadratic_cycle,sprint,all,rejects,0.10,accepts,0.09,No answer in num: numerical abduction failed
-four_state_interval,sprint,none,accepts,0.45,accepts,0.45,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls"
-four_state_interval,sprint,branch_packages,same,0.30,accepts,0.45,
-four_state_interval,sprint,name_consumed_matches,same,0.44,accepts,0.45,
-four_state_interval,sprint,guard_erasure,rejects,0.04,accepts,0.45,Bool
-four_state_interval,sprint,complement_proofs,rejects,0.26,accepts,0.45,Bool
-four_state_interval,sprint,boundary_probes,same,0.43,accepts,0.45,
-four_state_interval,sprint,exclude_bands,same,0.45,accepts,0.45,
-four_state_interval,sprint,sampled_calls,same,0.54,accepts,0.45,
-four_state_interval,sprint,all,rejects,0.02,accepts,0.45,Bool
-fractional_guard_result,sprint,none,accepts,0.14,accepts,0.14,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-fractional_guard_result,sprint,branch_packages,same,0.07,accepts,0.14,
-fractional_guard_result,sprint,name_consumed_matches,same,0.10,accepts,0.14,
-fractional_guard_result,sprint,guard_erasure,rejects,0.02,accepts,0.14,Bool
-fractional_guard_result,sprint,complement_proofs,rejects,0.04,accepts,0.14,Bool
-fractional_guard_result,sprint,boundary_probes,same,0.08,accepts,0.14,
-fractional_guard_result,sprint,exclude_bands,rejects,0.08,accepts,0.14,Bool
-fractional_guard_result,sprint,guarded_calls,same,0.11,accepts,0.14,
-fractional_guard_result,sprint,all,rejects,0.03,accepts,0.14,Bool
-function_alias,sprint,none,accepts,0.96,accepts,0.96,"reached: guard_erasure,call_inputs"
-function_alias,sprint,guard_erasure,same,0.93,accepts,0.96,
-function_alias,sprint,call_inputs,rejects,6.05,accepts,0.96,No answer in type: term abduction failed
-function_alias,sprint,all,rejects,0.27,accepts,0.96,No answer in type: term abduction failed
-guard_contract,sprint,none,accepts,2.65,accepts,2.65,"reached: guard_erasure,call_inputs,guardless_callers"
-guard_contract,sprint,guard_erasure,rejects,12.28,accepts,2.65,No answer in type: term abduction failed
-guard_contract,sprint,call_inputs,same,0.73,accepts,2.65,
-guard_contract,sprint,guardless_callers,same,1.23,accepts,2.65,
-guard_contract,sprint,all,rejects,0.37,accepts,2.65,No answer in type: term abduction failed
-guard_overflow,sprint,none,accepts,0.02,accepts,0.02,reached: value_patterns
-guard_overflow,sprint,value_patterns,same,0.01,accepts,0.02,
-guard_overflow,sprint,all,same,0.01,accepts,0.02,
-guarded_client_key,sprint,none,accepts,0.66,accepts,0.66,reached: guard_erasure
-guarded_client_key,sprint,guard_erasure,same,0.48,accepts,0.66,
-guarded_client_key,sprint,all,same,0.41,accepts,0.66,
-guarded_interval_bands,sprint,none,accepts,0.16,accepts,0.16,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes"
-guarded_interval_bands,sprint,branch_packages,same,0.13,accepts,0.16,
-guarded_interval_bands,sprint,name_consumed_matches,same,0.12,accepts,0.16,
-guarded_interval_bands,sprint,guard_erasure,rejects,0.02,accepts,0.16,Bool
-guarded_interval_bands,sprint,complement_proofs,rejects,0.15,accepts,0.16,Bool
-guarded_interval_bands,sprint,boundary_probes,same,0.20,accepts,0.16,
-guarded_interval_bands,sprint,all,rejects,0.01,accepts,0.16,Bool
-guarded_payload,sprint,none,accepts,1.01,accepts,1.01,"reached: guard_erasure,call_inputs"
-guarded_payload,sprint,guard_erasure,same,0.97,accepts,1.01,
-guarded_payload,sprint,call_inputs,rejects,5.72,accepts,1.01,No answer in type: term abduction failed
-guarded_payload,sprint,all,rejects,0.27,accepts,1.01,No answer in type: term abduction failed
-impossible_maximum,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-impossible_maximum,sprint,guard_erasure,same,0.02,accepts,0.03,
-impossible_maximum,sprint,all,same,0.02,accepts,0.03,
-inferred_folded_cycle,sprint,none,accepts,15.59,accepts,15.59,"reached: branch_packages,name_consumed_matches,guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse"
-inferred_folded_cycle,sprint,branch_packages,same,12.50,accepts,15.59,
-inferred_folded_cycle,sprint,name_consumed_matches,same,12.00,accepts,15.59,
-inferred_folded_cycle,sprint,guard_erasure,same,11.42,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_affine,same,11.79,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_planar,same,11.83,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_word,same,11.24,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_spectral,same,12.57,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_caller,same,12.46,accepts,15.59,
-inferred_folded_cycle,sprint,cycle_folded,rejects,1.26,accepts,15.59,No answer in num: Numeric inference exceeded the source coefficient range
-inferred_folded_cycle,sprint,alias_reuse,timeout,180.01,accepts,15.59,
-inferred_folded_cycle,sprint,all,rejects,0.05,accepts,15.59,No answer in num: Numeric inference exceeded the source coefficient range
-interior_interval,sprint,none,accepts,0.14,accepts,0.14,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs"
-interior_interval,sprint,branch_packages,same,0.09,accepts,0.14,
-interior_interval,sprint,name_consumed_matches,same,0.08,accepts,0.14,
-interior_interval,sprint,guard_erasure,rejects,0.01,accepts,0.14,Bool
-interior_interval,sprint,complement_proofs,rejects,0.08,accepts,0.14,Bool
-interior_interval,sprint,all,rejects,0.01,accepts,0.14,Bool
-interior_result_key,sprint,none,accepts,34.90,accepts,34.90,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-interior_result_key,sprint,affine_retry,same,22.05,accepts,34.90,
-interior_result_key,sprint,branch_packages,same,17.05,accepts,34.90,
-interior_result_key,sprint,name_consumed_matches,same,28.90,accepts,34.90,
-interior_result_key,sprint,guard_erasure,rejects,0.01,accepts,34.90,Bool
-interior_result_key,sprint,complement_proofs,rejects,9.89,accepts,34.90,Bool
-interior_result_key,sprint,exclude_bands,timeout,180.07,accepts,34.90,
-interior_result_key,sprint,all,rejects,0.01,accepts,34.90,Bool
-issue2,gadt,none,accepts,0.05,accepts,0.05,"reached: guard_erasure,value_patterns"
-issue2,gadt,guard_erasure,same,0.05,accepts,0.05,
-issue2,gadt,value_patterns,same,0.03,accepts,0.05,
-issue2,gadt,all,same,0.03,accepts,0.05,
-joint_affine_abduction,sprint,none,accepts,2.66,accepts,2.66,"reached: affine_retry,joint_retry,branch_packages,name_consumed_matches,value_patterns"
-joint_affine_abduction,sprint,affine_retry,rejects,0.80,accepts,2.66,No answer in num: numerical abduction failed
-joint_affine_abduction,sprint,joint_retry,rejects,1.46,accepts,2.66,No answer in num: numerical abduction failed
-joint_affine_abduction,sprint,branch_packages,same,2.04,accepts,2.66,
-joint_affine_abduction,sprint,name_consumed_matches,same,2.06,accepts,2.66,
-joint_affine_abduction,sprint,value_patterns,same,2.14,accepts,2.66,
-joint_affine_abduction,sprint,all,rejects,0.83,accepts,2.66,No answer in num: numerical abduction failed
-joint_native_guard,sprint,none,accepts,10.67,accepts,10.67,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-joint_native_guard,sprint,affine_retry,same,4.73,accepts,10.67,
-joint_native_guard,sprint,branch_packages,same,4.57,accepts,10.67,
-joint_native_guard,sprint,name_consumed_matches,same,9.51,accepts,10.67,
-joint_native_guard,sprint,guard_erasure,rejects,0.01,accepts,10.67,Bool
-joint_native_guard,sprint,complement_proofs,rejects,0.07,accepts,10.67,Bool
-joint_native_guard,sprint,boundary_probes,same,0.21,accepts,10.67,
-joint_native_guard,sprint,exclude_bands,rejects,14.44,accepts,10.67,Bool
-joint_native_guard,sprint,guarded_calls,same,9.54,accepts,10.67,
-joint_native_guard,sprint,all,rejects,0.01,accepts,10.67,Bool
-lattice_guard,sprint,none,accepts,1.69,accepts,1.69,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-lattice_guard,sprint,branch_packages,same,0.74,accepts,1.69,
-lattice_guard,sprint,name_consumed_matches,same,1.26,accepts,1.69,
-lattice_guard,sprint,guard_erasure,rejects,0.01,accepts,1.69,Bool
-lattice_guard,sprint,complement_proofs,rejects,0.23,accepts,1.69,Bool
-lattice_guard,sprint,boundary_probes,same,1.26,accepts,1.69,
-lattice_guard,sprint,exclude_bands,rejects,1.08,accepts,1.69,Bool
-lattice_guard,sprint,guarded_calls,same,1.25,accepts,1.69,
-lattice_guard,sprint,all,rejects,0.01,accepts,1.69,Bool
-limit_result_keys,sprint,none,accepts,4.38,accepts,4.38,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-limit_result_keys,sprint,affine_retry,same,1.73,accepts,4.38,
-limit_result_keys,sprint,branch_packages,same,1.80,accepts,4.38,
-limit_result_keys,sprint,name_consumed_matches,same,3.60,accepts,4.38,
-limit_result_keys,sprint,guard_erasure,rejects,0.01,accepts,4.38,Bool
-limit_result_keys,sprint,complement_proofs,rejects,2.70,accepts,4.38,Bool
-limit_result_keys,sprint,exclude_bands,timeout,180.01,accepts,4.38,
-limit_result_keys,sprint,all,rejects,0.01,accepts,4.38,Bool
-liquid_bcopy,dsolve,none,accepts,0.04,accepts,0.04,reached: value_patterns
-liquid_bcopy,dsolve,value_patterns,same,0.01,accepts,0.04,
-liquid_bcopy,dsolve,all,same,0.01,accepts,0.04,
-liquid_bcopy_simpler,dsolve,none,accepts,0.02,accepts,0.02,reached: value_patterns
-liquid_bcopy_simpler,dsolve,value_patterns,same,0.02,accepts,0.02,
-liquid_bcopy_simpler,dsolve,all,same,0.01,accepts,0.02,
-liquid_bsearch,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns
-liquid_bsearch,dsolve,value_patterns,same,0.02,accepts,0.03,
-liquid_bsearch,dsolve,all,same,0.02,accepts,0.03,
-liquid_bsearch2,dsolve,none,accepts,0.29,accepts,0.29,reached: value_patterns
-liquid_bsearch2,dsolve,value_patterns,same,0.18,accepts,0.29,
-liquid_bsearch2,dsolve,all,same,0.19,accepts,0.29,
-liquid_bsearch2_harder1,dsolve,none,accepts,0.25,accepts,0.25,reached: value_patterns
-liquid_bsearch2_harder1,dsolve,value_patterns,same,0.21,accepts,0.25,
-liquid_bsearch2_harder1,dsolve,all,same,0.19,accepts,0.25,
-liquid_bsearch2_harder2,dsolve,none,accepts,0.35,accepts,0.35,reached: 
-liquid_bsearch2_harder2,dsolve,all,same,0.30,accepts,0.35,
-liquid_bsearch2_harder3,dsolve,none,accepts,0.39,accepts,0.39,reached: 
-liquid_bsearch2_harder3,dsolve,all,same,0.30,accepts,0.39,
-liquid_bsearch2_harder4,dsolve,none,rejects,0.86,rejects,0.86,"reached: affine_retry,name_consumed_matches"
-liquid_bsearch2_harder4,dsolve,affine_retry,same,0.43,rejects,0.86,No answer in type: Answers do not converge
-liquid_bsearch2_harder4,dsolve,name_consumed_matches,same,0.84,rejects,0.86,No answer in type: Answers do not converge
-liquid_bsearch2_harder4,dsolve,all,same,0.48,rejects,0.86,No answer in type: Answers do not converge
-liquid_bsearch2_simpler,dsolve,none,accepts,0.25,accepts,0.25,reached: 
-liquid_bsearch2_simpler,dsolve,all,same,0.29,accepts,0.25,
-liquid_bsearch2_simpler2,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns
-liquid_bsearch2_simpler2,dsolve,value_patterns,same,0.01,accepts,0.03,
-liquid_bsearch2_simpler2,dsolve,all,same,0.01,accepts,0.03,
-liquid_bsearch_harder,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns
-liquid_bsearch_harder,dsolve,value_patterns,same,0.03,accepts,0.09,
-liquid_bsearch_harder,dsolve,all,same,0.03,accepts,0.09,
-liquid_bsearch_simpler,dsolve,none,accepts,0.05,accepts,0.05,reached: 
-liquid_bsearch_simpler,dsolve,all,same,0.04,accepts,0.05,
-liquid_dotprod,dsolve,none,accepts,0.08,accepts,0.08,reached: value_patterns
-liquid_dotprod,dsolve,value_patterns,same,0.03,accepts,0.08,
-liquid_dotprod,dsolve,all,same,0.02,accepts,0.08,
-liquid_dotprod_simpler,dsolve,none,accepts,0.05,accepts,0.05,reached: value_patterns
-liquid_dotprod_simpler,dsolve,value_patterns,same,0.03,accepts,0.05,
-liquid_dotprod_simpler,dsolve,all,same,0.02,accepts,0.05,
-liquid_fft,dsolve,none,accepts,7.88,accepts,7.88,reached: 
-liquid_fft,dsolve,all,same,6.76,accepts,7.88,
-liquid_fft_ffor,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns
-liquid_fft_ffor,dsolve,value_patterns,same,0.01,accepts,0.03,
-liquid_fft_ffor,dsolve,all,same,0.02,accepts,0.03,
-liquid_fft_full,dsolve,none,accepts,9.48,accepts,9.48,reached: value_patterns
-liquid_fft_full,dsolve,value_patterns,same,8.53,accepts,9.48,
-liquid_fft_full,dsolve,all,same,8.31,accepts,9.48,
-liquid_fft_full_asserted,dsolve,none,accepts,9.47,accepts,9.47,reached: value_patterns
-liquid_fft_full_asserted,dsolve,value_patterns,same,8.40,accepts,9.47,
-liquid_fft_full_asserted,dsolve,all,same,8.15,accepts,9.47,
-liquid_fft_simpler,dsolve,none,accepts,7.84,accepts,7.84,reached: 
-liquid_fft_simpler,dsolve,all,same,7.05,accepts,7.84,
-liquid_fft_tests,dsolve,none,accepts,1.48,accepts,1.48,reached: value_patterns
-liquid_fft_tests,dsolve,value_patterns,same,1.26,accepts,1.48,
-liquid_fft_tests,dsolve,all,same,1.40,accepts,1.48,
-liquid_gauss,dsolve,none,accepts,0.68,accepts,0.68,reached: value_patterns
-liquid_gauss,dsolve,value_patterns,same,0.73,accepts,0.68,
-liquid_gauss,dsolve,all,same,0.82,accepts,0.68,
-liquid_gauss2,dsolve,none,accepts,0.36,accepts,0.36,reached: value_patterns
-liquid_gauss2,dsolve,value_patterns,same,0.30,accepts,0.36,
-liquid_gauss2,dsolve,all,same,0.33,accepts,0.36,
-liquid_gauss_asserted,dsolve,none,accepts,0.32,accepts,0.32,reached: value_patterns
-liquid_gauss_asserted,dsolve,value_patterns,same,0.33,accepts,0.32,
-liquid_gauss_asserted,dsolve,all,same,0.31,accepts,0.32,
-liquid_gauss_harder,dsolve,none,rejects,1.41,rejects,1.41,"reached: affine_retry,name_consumed_matches,value_patterns"
-liquid_gauss_harder,dsolve,affine_retry,same,0.59,rejects,1.41,No answer in type: Answers do not converge
-liquid_gauss_harder,dsolve,name_consumed_matches,same,1.18,rejects,1.41,No answer in type: Answers do not converge
-liquid_gauss_harder,dsolve,value_patterns,same,1.16,rejects,1.41,No answer in type: Answers do not converge
-liquid_gauss_harder,dsolve,all,same,0.70,rejects,1.41,No answer in type: Answers do not converge
-liquid_gauss_harder_asserted,dsolve,none,accepts,0.95,accepts,0.95,reached: value_patterns
-liquid_gauss_harder_asserted,dsolve,value_patterns,same,0.72,accepts,0.95,
-liquid_gauss_harder_asserted,dsolve,all,same,0.71,accepts,0.95,
-liquid_gauss_rowElim,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns
-liquid_gauss_rowElim,dsolve,value_patterns,same,0.02,accepts,0.06,
-liquid_gauss_rowElim,dsolve,all,same,0.02,accepts,0.06,
-liquid_gauss_rowMax_2,dsolve,none,accepts,0.13,accepts,0.13,reached: 
-liquid_gauss_rowMax_2,dsolve,all,same,0.15,accepts,0.13,
-liquid_gauss_rowSwap,dsolve,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns"
-liquid_gauss_rowSwap,dsolve,guard_erasure,same,0.02,accepts,0.03,
-liquid_gauss_rowSwap,dsolve,value_patterns,same,0.02,accepts,0.03,
-liquid_gauss_rowSwap,dsolve,all,same,0.02,accepts,0.03,
-liquid_gauss_simpler,dsolve,none,accepts,1.03,accepts,1.03,reached: 
-liquid_gauss_simpler,dsolve,all,same,0.77,accepts,1.03,
-liquid_gauss_simpler_asserted,dsolve,none,accepts,0.99,accepts,0.99,reached: 
-liquid_gauss_simpler_asserted,dsolve,all,same,0.66,accepts,0.99,
-liquid_heapsort,dsolve,none,accepts,2.08,accepts,2.08,reached: value_patterns
-liquid_heapsort,dsolve,value_patterns,same,1.40,accepts,2.08,
-liquid_heapsort,dsolve,all,same,1.46,accepts,2.08,
-liquid_heapsort_heapify,dsolve,none,accepts,1.95,accepts,1.95,reached: 
-liquid_heapsort_heapify,dsolve,all,same,1.37,accepts,1.95,
-liquid_heapsort_heapify_simpler,dsolve,none,accepts,0.56,accepts,0.56,reached: 
-liquid_heapsort_heapify_simpler,dsolve,all,same,0.45,accepts,0.56,
-liquid_heapsort_heapify_simpler2,dsolve,none,accepts,2.12,accepts,2.12,reached: 
-liquid_heapsort_heapify_simpler2,dsolve,all,same,1.59,accepts,2.12,
-liquid_heapsort_heapify_simpler3,dsolve,none,accepts,3.15,accepts,3.15,reached: 
-liquid_heapsort_heapify_simpler3,dsolve,all,same,2.36,accepts,3.15,
-liquid_heapsort_heapsort,dsolve,none,accepts,0.04,accepts,0.04,reached: value_patterns
-liquid_heapsort_heapsort,dsolve,value_patterns,same,0.04,accepts,0.04,
-liquid_heapsort_heapsort,dsolve,all,same,0.03,accepts,0.04,
-liquid_heapsort_heapsort_simpler,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns
-liquid_heapsort_heapsort_simpler,dsolve,value_patterns,same,0.02,accepts,0.06,
-liquid_heapsort_heapsort_simpler,dsolve,all,same,0.03,accepts,0.06,
-liquid_isort,dsolve,none,accepts,0.11,accepts,0.11,reached: value_patterns
-liquid_isort,dsolve,value_patterns,same,0.10,accepts,0.11,
-liquid_isort,dsolve,all,same,0.09,accepts,0.11,
-liquid_isort_full,dsolve,none,accepts,0.36,accepts,0.36,reached: value_patterns
-liquid_isort_full,dsolve,value_patterns,same,0.24,accepts,0.36,
-liquid_isort_full,dsolve,all,same,0.31,accepts,0.36,
-liquid_isort_harder,dsolve,none,accepts,0.14,accepts,0.14,reached: value_patterns
-liquid_isort_harder,dsolve,value_patterns,same,0.11,accepts,0.14,
-liquid_isort_harder,dsolve,all,same,0.11,accepts,0.14,
-liquid_isort_simpler,dsolve,none,accepts,0.12,accepts,0.12,reached: value_patterns
-liquid_isort_simpler,dsolve,value_patterns,same,0.06,accepts,0.12,
-liquid_isort_simpler,dsolve,all,same,0.07,accepts,0.12,
-liquid_isort_simpler1,dsolve,none,accepts,0.07,accepts,0.07,reached: value_patterns
-liquid_isort_simpler1,dsolve,value_patterns,same,0.04,accepts,0.07,
-liquid_isort_simpler1,dsolve,all,same,0.05,accepts,0.07,
-liquid_isort_simpler2,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns
-liquid_isort_simpler2,dsolve,value_patterns,same,0.10,accepts,0.09,
-liquid_isort_simpler2,dsolve,all,same,0.08,accepts,0.09,
-liquid_isort_simpler3,dsolve,none,accepts,0.08,accepts,0.08,reached: value_patterns
-liquid_isort_simpler3,dsolve,value_patterns,same,0.05,accepts,0.08,
-liquid_isort_simpler3,dsolve,all,same,0.06,accepts,0.08,
-liquid_matmult,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns
-liquid_matmult,dsolve,value_patterns,same,0.10,accepts,0.13,
-liquid_matmult,dsolve,all,same,0.08,accepts,0.13,
-liquid_queen,dsolve,none,accepts,0.16,accepts,0.16,reached: value_patterns
-liquid_queen,dsolve,value_patterns,same,0.13,accepts,0.16,
-liquid_queen,dsolve,all,same,0.12,accepts,0.16,
-liquid_queen_simpler,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns
-liquid_queen_simpler,dsolve,value_patterns,same,0.08,accepts,0.09,
-liquid_queen_simpler,dsolve,all,same,0.07,accepts,0.09,
-liquid_quicksort,dsolve,none,rejects,0.02,rejects,0.02,reached: 
-liquid_quicksort,dsolve,all,same,0.01,rejects,0.02,Syntax error
-liquid_simplex,dsolve,none,accepts,2.21,accepts,2.21,reached: value_patterns
-liquid_simplex,dsolve,value_patterns,same,2.19,accepts,2.21,
-liquid_simplex,dsolve,all,same,2.26,accepts,2.21,
-liquid_simplex_harder,dsolve,none,accepts,10.32,accepts,10.32,reached: 
-liquid_simplex_harder,dsolve,all,same,13.62,accepts,10.32,
-liquid_simplex_step_2,dsolve,none,accepts,0.10,accepts,0.10,reached: value_patterns
-liquid_simplex_step_2,dsolve,value_patterns,same,0.06,accepts,0.10,
-liquid_simplex_step_2,dsolve,all,same,0.07,accepts,0.10,
-liquid_simplex_step_2a,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns
-liquid_simplex_step_2a,dsolve,value_patterns,same,0.07,accepts,0.06,
-liquid_simplex_step_2a,dsolve,all,same,0.08,accepts,0.06,
-liquid_simplex_step_3,dsolve,none,accepts,0.06,accepts,0.06,reached: 
-liquid_simplex_step_3,dsolve,all,same,0.03,accepts,0.06,
-liquid_simplex_step_3a,dsolve,none,accepts,0.76,accepts,0.76,reached: 
-liquid_simplex_step_3a,dsolve,all,same,1.26,accepts,0.76,
-liquid_simplex_step_4a,dsolve,none,accepts,0.17,accepts,0.17,reached: 
-liquid_simplex_step_4a,dsolve,all,same,0.11,accepts,0.17,
-liquid_simplex_step_5a,dsolve,none,accepts,1.18,accepts,1.18,reached: 
-liquid_simplex_step_5a,dsolve,all,same,1.29,accepts,1.18,
-liquid_simplex_step_6_2,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns
-liquid_simplex_step_6_2,dsolve,value_patterns,same,0.03,accepts,0.06,
-liquid_simplex_step_6_2,dsolve,all,same,0.03,accepts,0.06,
-liquid_simplex_step_6_3,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns
-liquid_simplex_step_6_3,dsolve,value_patterns,same,0.03,accepts,0.03,
-liquid_simplex_step_6_3,dsolve,all,same,0.02,accepts,0.03,
-liquid_simplex_step_6a,dsolve,none,accepts,0.65,accepts,0.65,reached: value_patterns
-liquid_simplex_step_6a,dsolve,value_patterns,same,0.60,accepts,0.65,
-liquid_simplex_step_6a,dsolve,all,same,0.63,accepts,0.65,
-liquid_simplex_step_6a_1,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns
-liquid_simplex_step_6a_1,dsolve,value_patterns,same,0.11,accepts,0.13,
-liquid_simplex_step_6a_1,dsolve,all,same,0.11,accepts,0.13,
-liquid_simplex_step_6a_2,dsolve,none,accepts,0.28,accepts,0.28,reached: value_patterns
-liquid_simplex_step_6a_2,dsolve,value_patterns,same,0.16,accepts,0.28,
-liquid_simplex_step_6a_2,dsolve,all,same,0.17,accepts,0.28,
-liquid_simplex_step_6a_3,dsolve,none,accepts,0.27,accepts,0.27,reached: value_patterns
-liquid_simplex_step_6a_3,dsolve,value_patterns,same,0.13,accepts,0.27,
-liquid_simplex_step_6a_3,dsolve,all,same,0.12,accepts,0.27,
-liquid_simplex_step_7a,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns
-liquid_simplex_step_7a,dsolve,value_patterns,same,0.05,accepts,0.13,
-liquid_simplex_step_7a,dsolve,all,same,0.05,accepts,0.13,
-liquid_tower,dsolve,none,accepts,0.40,accepts,0.40,reached: value_patterns
-liquid_tower,dsolve,value_patterns,same,0.20,accepts,0.40,
-liquid_tower,dsolve,all,same,0.21,accepts,0.40,
-liquid_tower_asserted,dsolve,none,accepts,0.81,accepts,0.81,reached: value_patterns
-liquid_tower_asserted,dsolve,value_patterns,same,0.68,accepts,0.81,
-liquid_tower_asserted,dsolve,all,same,0.61,accepts,0.81,
-liquid_tower_harder,dsolve,none,accepts,0.89,accepts,0.89,reached: value_patterns
-liquid_tower_harder,dsolve,value_patterns,same,0.50,accepts,0.89,
-liquid_tower_harder,dsolve,all,same,0.48,accepts,0.89,
-liquid_tower_showposts,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns
-liquid_tower_showposts,dsolve,value_patterns,same,0.02,accepts,0.06,
-liquid_tower_showposts,dsolve,all,same,0.03,accepts,0.06,
-liquid_tower_simpler,dsolve,none,accepts,0.18,accepts,0.18,reached: value_patterns
-liquid_tower_simpler,dsolve,value_patterns,same,0.10,accepts,0.18,
-liquid_tower_simpler,dsolve,all,same,0.09,accepts,0.18,
-liquid_vecswap,dsolve,none,accepts,0.14,accepts,0.14,reached: value_patterns
-liquid_vecswap,dsolve,value_patterns,same,0.06,accepts,0.14,
-liquid_vecswap,dsolve,all,same,0.07,accepts,0.14,
-liquid_vecswap_simpler,dsolve,none,accepts,0.11,accepts,0.11,reached: value_patterns
-liquid_vecswap_simpler,dsolve,value_patterns,same,0.06,accepts,0.11,
-liquid_vecswap_simpler,dsolve,all,same,0.06,accepts,0.11,
-list_head,gadt,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns"
-list_head,gadt,guard_erasure,same,0.01,accepts,0.03,
-list_head,gadt,value_patterns,same,0.01,accepts,0.03,
-list_head,gadt,all,same,0.01,accepts,0.03,
-local_guard_helper,sprint,none,accepts,2.97,accepts,2.97,"reached: guard_erasure,call_inputs,guardless_callers"
-local_guard_helper,sprint,guard_erasure,same,3.85,accepts,2.97,
-local_guard_helper,sprint,call_inputs,other type,0.28,accepts,2.97,
-local_guard_helper,sprint,guardless_callers,other type,1.88,accepts,2.97,
-local_guard_helper,sprint,all,rejects,0.13,accepts,2.97,"(Cargo, t99)"
-local_guard_pair,sprint,none,accepts,3.78,accepts,3.78,"reached: guard_erasure,call_inputs,guardless_callers"
-local_guard_pair,sprint,guard_erasure,rejects,27.85,accepts,3.78,"(Cargo, t100)"
-local_guard_pair,sprint,call_inputs,same,1.03,accepts,3.78,
-local_guard_pair,sprint,guardless_callers,same,2.52,accepts,3.78,
-local_guard_pair,sprint,all,rejects,0.41,accepts,3.78,"(Cargo, t100)"
-local_packed_guards,sprint,none,accepts,3.76,accepts,3.76,"reached: guard_erasure,call_inputs,guardless_callers"
-local_packed_guards,sprint,guard_erasure,rejects,65.68,accepts,3.76,Marker
-local_packed_guards,sprint,call_inputs,same,4.67,accepts,3.76,
-local_packed_guards,sprint,guardless_callers,same,2.65,accepts,3.76,
-local_packed_guards,sprint,all,rejects,2.17,accepts,3.76,No answer in type: term abduction failed
-marked_calls,sprint,none,accepts,0.91,accepts,0.91,"reached: guard_erasure,call_inputs"
-marked_calls,sprint,guard_erasure,same,1.09,accepts,0.91,
-marked_calls,sprint,call_inputs,rejects,1.78,accepts,0.91,"(Cargo, t83)"
-marked_calls,sprint,all,rejects,0.19,accepts,0.91,"(Cargo, t83)"
-max_capped_climb,sprint,none,accepts,0.06,accepts,0.06,reached: guard_erasure
-max_capped_climb,sprint,guard_erasure,same,0.03,accepts,0.06,
-max_capped_climb,sprint,all,same,0.03,accepts,0.06,
-moving_cap_interval,sprint,none,accepts,0.13,accepts,0.13,reached: 
-moving_cap_interval,sprint,all,same,0.13,accepts,0.13,
-moving_floor,sprint,none,accepts,0.12,accepts,0.12,reached: 
-moving_floor,sprint,all,same,0.06,accepts,0.12,
-moving_floor_calls,sprint,none,accepts,0.94,accepts,0.94,reached: 
-moving_floor_calls,sprint,all,same,1.12,accepts,0.94,
-moving_interval_guard,sprint,none,accepts,0.35,accepts,0.35,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-moving_interval_guard,sprint,branch_packages,same,0.19,accepts,0.35,
-moving_interval_guard,sprint,name_consumed_matches,same,0.28,accepts,0.35,
-moving_interval_guard,sprint,guard_erasure,rejects,0.01,accepts,0.35,Bool
-moving_interval_guard,sprint,complement_proofs,rejects,0.14,accepts,0.35,Bool
-moving_interval_guard,sprint,boundary_probes,same,0.24,accepts,0.35,
-moving_interval_guard,sprint,exclude_bands,same,0.26,accepts,0.35,
-moving_interval_guard,sprint,guarded_calls,same,0.22,accepts,0.35,
-moving_interval_guard,sprint,all,rejects,0.01,accepts,0.35,Bool
-moving_native_menu,sprint,none,accepts,2.43,accepts,2.43,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-moving_native_menu,sprint,affine_retry,same,1.24,accepts,2.43,
-moving_native_menu,sprint,branch_packages,same,1.23,accepts,2.43,
-moving_native_menu,sprint,name_consumed_matches,same,2.61,accepts,2.43,
-moving_native_menu,sprint,guard_erasure,rejects,0.01,accepts,2.43,Bool
-moving_native_menu,sprint,complement_proofs,rejects,0.84,accepts,2.43,Bool
-moving_native_menu,sprint,exclude_bands,rejects,4.10,accepts,2.43,Bool
-moving_native_menu,sprint,guarded_calls,same,2.51,accepts,2.43,
-moving_native_menu,sprint,all,rejects,0.01,accepts,2.43,Bool
-mutual_recursion_eval,gadt,none,accepts,0.25,accepts,0.25,reached: 
-mutual_recursion_eval,gadt,all,same,0.17,accepts,0.25,
-mutual_recursion_eval_docs,gadt,none,accepts,0.22,accepts,0.22,reached: 
-mutual_recursion_eval_docs,gadt,all,same,0.17,accepts,0.22,
-mutual_simple_recursion_eval,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-mutual_simple_recursion_eval,gadt,guard_erasure,same,0.04,accepts,0.05,
-mutual_simple_recursion_eval,gadt,all,same,0.04,accepts,0.05,
-non_outsidein_rx,gadt,none,accepts,0.01,accepts,0.01,reached: guard_erasure
-non_outsidein_rx,gadt,guard_erasure,same,0.01,accepts,0.01,
-non_outsidein_rx,gadt,all,same,0.01,accepts,0.01,
-non_pointwise_avl,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure
-non_pointwise_avl,gadt,guard_erasure,same,0.04,accepts,0.08,
-non_pointwise_avl,gadt,all,same,0.04,accepts,0.08,
-non_pointwise_avl_delmin,gadt,none,accepts,0.11,accepts,0.11,reached: guard_erasure
-non_pointwise_avl_delmin,gadt,guard_erasure,same,0.08,accepts,0.11,
-non_pointwise_avl_delmin,gadt,all,same,0.08,accepts,0.11,
-non_pointwise_avl_delmin2,gadt,none,accepts,0.21,accepts,0.21,reached: guard_erasure
-non_pointwise_avl_delmin2,gadt,guard_erasure,same,0.09,accepts,0.21,
-non_pointwise_avl_delmin2,gadt,all,same,0.08,accepts,0.21,
-non_pointwise_avl_delmin_modified,gadt,none,accepts,0.18,accepts,0.18,reached: guard_erasure
-non_pointwise_avl_delmin_modified,gadt,guard_erasure,same,0.06,accepts,0.18,
-non_pointwise_avl_delmin_modified,gadt,all,same,0.05,accepts,0.18,
-non_pointwise_avl_small,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-non_pointwise_avl_small,gadt,guard_erasure,same,0.01,accepts,0.04,
-non_pointwise_avl_small,gadt,all,same,0.01,accepts,0.04,
-non_pointwise_avl_small_rec,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-non_pointwise_avl_small_rec,gadt,guard_erasure,same,0.01,accepts,0.04,
-non_pointwise_avl_small_rec,gadt,all,same,0.01,accepts,0.04,
-non_pointwise_fd_comp,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure
-non_pointwise_fd_comp,gadt,guard_erasure,same,0.06,accepts,0.08,
-non_pointwise_fd_comp,gadt,all,same,0.06,accepts,0.08,
-non_pointwise_fd_comp2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-non_pointwise_fd_comp2,gadt,guard_erasure,same,0.02,accepts,0.05,
-non_pointwise_fd_comp2,gadt,all,same,0.02,accepts,0.05,
-non_pointwise_fd_comp_harder,gadt,none,accepts,0.11,accepts,0.11,reached: guard_erasure
-non_pointwise_fd_comp_harder,gadt,guard_erasure,same,0.05,accepts,0.11,
-non_pointwise_fd_comp_harder,gadt,all,same,0.04,accepts,0.11,
-non_pointwise_leq,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-non_pointwise_leq,gadt,guard_erasure,same,0.01,accepts,0.02,
-non_pointwise_leq,gadt,all,same,0.01,accepts,0.02,
-non_pointwise_run_state,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-non_pointwise_run_state,gadt,guard_erasure,same,0.01,accepts,0.03,
-non_pointwise_run_state,gadt,all,same,0.02,accepts,0.03,
-non_pointwise_run_state2,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-non_pointwise_run_state2,gadt,guard_erasure,same,0.02,accepts,0.02,
-non_pointwise_run_state2,gadt,all,same,0.01,accepts,0.02,
-non_pointwise_split,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-non_pointwise_split,gadt,guard_erasure,same,0.01,accepts,0.02,
-non_pointwise_split,gadt,all,same,0.01,accepts,0.02,
-non_pointwise_vary,gadt,none,rejects,0.08,rejects,0.08,"reached: branch_packages,name_consumed_matches,guard_erasure,call_inputs,guardless_callers"
-non_pointwise_vary,gadt,branch_packages,same,0.05,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_vary,gadt,name_consumed_matches,same,0.06,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_vary,gadt,guard_erasure,same,0.05,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_vary,gadt,call_inputs,same,0.06,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_vary,gadt,guardless_callers,same,0.06,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_vary,gadt,all,same,0.05,rejects,0.08,No answer in type: term abduction failed
-non_pointwise_zip1,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-non_pointwise_zip1,gadt,guard_erasure,same,0.02,accepts,0.04,
-non_pointwise_zip1,gadt,all,same,0.03,accepts,0.04,
-non_pointwise_zip1_modified,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-non_pointwise_zip1_modified,gadt,guard_erasure,same,0.02,accepts,0.04,
-non_pointwise_zip1_modified,gadt,all,same,0.02,accepts,0.04,
-non_pointwise_zip1_simpler,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-non_pointwise_zip1_simpler,gadt,guard_erasure,same,0.01,accepts,0.02,
-non_pointwise_zip1_simpler,gadt,all,same,0.01,accepts,0.02,
-non_pointwise_zip1_simpler2,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-non_pointwise_zip1_simpler2,gadt,guard_erasure,same,0.01,accepts,0.02,
-non_pointwise_zip1_simpler2,gadt,all,same,0.01,accepts,0.02,
-oblique_guard,sprint,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns"
-oblique_guard,sprint,guard_erasure,same,0.02,accepts,0.03,
-oblique_guard,sprint,value_patterns,same,0.02,accepts,0.03,
-oblique_guard,sprint,all,same,0.02,accepts,0.03,
-observed_coordinate,sprint,none,accepts,0.52,accepts,0.52,"reached: branch_packages,name_consumed_matches,guard_erasure"
-observed_coordinate,sprint,branch_packages,same,0.42,accepts,0.52,
-observed_coordinate,sprint,name_consumed_matches,rejects,2.80,accepts,0.52,No answer in num: numerical abduction failed
-observed_coordinate,sprint,guard_erasure,same,0.10,accepts,0.52,
-observed_coordinate,sprint,all,rejects,0.05,accepts,0.52,No answer in num: numerical abduction failed
-observed_tag,sprint,none,accepts,0.82,accepts,0.82,"reached: guard_erasure,call_inputs"
-observed_tag,sprint,guard_erasure,same,0.88,accepts,0.82,
-observed_tag,sprint,call_inputs,rejects,1.96,accepts,0.82,No answer in type: term abduction failed
-observed_tag,sprint,all,rejects,0.73,accepts,0.82,No answer in type: term abduction failed
-opaque_guard,sprint,none,accepts,1.73,accepts,1.73,"reached: guard_erasure,call_inputs,guardless_callers"
-opaque_guard,sprint,guard_erasure,same,1.98,accepts,1.73,
-opaque_guard,sprint,call_inputs,rejects,0.19,accepts,1.73,Cargo
-opaque_guard,sprint,guardless_callers,rejects,0.87,accepts,1.73,Cargo
-opaque_guard,sprint,all,rejects,0.09,accepts,1.73,"(Cargo, t88)"
-opposite_result_bands,sprint,none,accepts,20.29,accepts,20.29,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-opposite_result_bands,sprint,branch_packages,same,12.75,accepts,20.29,
-opposite_result_bands,sprint,name_consumed_matches,same,25.46,accepts,20.29,
-opposite_result_bands,sprint,guard_erasure,rejects,0.01,accepts,20.29,Bool
-opposite_result_bands,sprint,complement_proofs,rejects,0.21,accepts,20.29,Bool
-opposite_result_bands,sprint,exclude_bands,timeout,180.02,accepts,20.29,
-opposite_result_bands,sprint,all,rejects,0.01,accepts,20.29,Bool
-ordered_calls,sprint,none,accepts,0.79,accepts,0.79,"reached: guard_erasure,call_inputs"
-ordered_calls,sprint,guard_erasure,same,0.65,accepts,0.79,
-ordered_calls,sprint,call_inputs,rejects,4.34,accepts,0.79,No answer in type: term abduction failed
-ordered_calls,sprint,all,rejects,0.47,accepts,0.79,No answer in type: term abduction failed
-packed_closure,sprint,none,accepts,0.01,accepts,0.01,"reached: branch_packages,guard_erasure"
-packed_closure,sprint,branch_packages,rejects,0.01,accepts,0.01,t10 → t10
-packed_closure,sprint,guard_erasure,same,0.01,accepts,0.01,
-packed_closure,sprint,all,rejects,0.01,accepts,0.01,t10 → t10
-packed_payload,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-packed_payload,sprint,guard_erasure,same,0.01,accepts,0.03,
-packed_payload,sprint,all,same,0.01,accepts,0.03,
-pointwise_avl_ins,gadt,none,accepts,0.18,accepts,0.18,reached: guard_erasure
-pointwise_avl_ins,gadt,guard_erasure,same,0.10,accepts,0.18,
-pointwise_avl_ins,gadt,all,same,0.10,accepts,0.18,
-pointwise_avl_rotl,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-pointwise_avl_rotl,gadt,guard_erasure,same,0.01,accepts,0.02,
-pointwise_avl_rotl,gadt,all,same,0.01,accepts,0.02,
-pointwise_extract,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-pointwise_extract,gadt,guard_erasure,same,0.03,accepts,0.05,
-pointwise_extract,gadt,all,same,0.02,accepts,0.05,
-pointwise_extract0,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-pointwise_extract0,gadt,guard_erasure,same,0.01,accepts,0.03,
-pointwise_extract0,gadt,all,same,0.02,accepts,0.03,
-pointwise_extract1,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-pointwise_extract1,gadt,guard_erasure,same,0.03,accepts,0.04,
-pointwise_extract1,gadt,all,same,0.03,accepts,0.04,
-pointwise_extract2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-pointwise_extract2,gadt,guard_erasure,same,0.02,accepts,0.05,
-pointwise_extract2,gadt,all,same,0.02,accepts,0.05,
-pointwise_head,gadt,none,rejects,0.15,rejects,0.15,"reached: branch_packages,name_consumed_matches,guard_erasure,call_inputs,guardless_callers"
-pointwise_head,gadt,branch_packages,same,0.09,rejects,0.15,No answer in type: term abduction failed
-pointwise_head,gadt,name_consumed_matches,same,0.09,rejects,0.15,No answer in type: term abduction failed
-pointwise_head,gadt,guard_erasure,same,0.09,rejects,0.15,No answer in type: term abduction failed
-pointwise_head,gadt,call_inputs,same,0.09,rejects,0.15,No answer in type: term abduction failed
-pointwise_head,gadt,guardless_callers,same,0.08,rejects,0.15,No answer in type: term abduction failed
-pointwise_head,gadt,all,same,0.09,rejects,0.15,No answer in type: term abduction failed
-pointwise_rbtree_rotate,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure
-pointwise_rbtree_rotate,gadt,guard_erasure,same,0.02,accepts,0.08,
-pointwise_rbtree_rotate,gadt,all,same,0.02,accepts,0.08,
-pointwise_refine,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-pointwise_refine,gadt,guard_erasure,same,0.01,accepts,0.04,
-pointwise_refine,gadt,all,same,0.01,accepts,0.04,
-pointwise_run_state,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure
-pointwise_run_state,gadt,guard_erasure,same,0.01,accepts,0.03,
-pointwise_run_state,gadt,all,same,0.01,accepts,0.03,
-pointwise_zip2,gadt,none,accepts,0.14,accepts,0.14,reached: guard_erasure
-pointwise_zip2,gadt,guard_erasure,same,0.06,accepts,0.14,
-pointwise_zip2,gadt,all,same,0.05,accepts,0.14,
-pointwise_zip2_harder,gadt,none,accepts,0.07,accepts,0.07,reached: guard_erasure
-pointwise_zip2_harder,gadt,guard_erasure,same,0.04,accepts,0.07,
-pointwise_zip2_harder,gadt,all,same,0.05,accepts,0.07,
-pointwise_zip2_simpler1,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure
-pointwise_zip2_simpler1,gadt,guard_erasure,same,0.01,accepts,0.02,
-pointwise_zip2_simpler1,gadt,all,same,0.01,accepts,0.02,
-pointwise_zip2_simpler2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure
-pointwise_zip2_simpler2,gadt,guard_erasure,same,0.01,accepts,0.05,
-pointwise_zip2_simpler2,gadt,all,same,0.01,accepts,0.05,
-pointwise_zip2_simpler3,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure
-pointwise_zip2_simpler3,gadt,guard_erasure,same,0.01,accepts,0.04,
-pointwise_zip2_simpler3,gadt,all,same,0.01,accepts,0.04,
-pointwise_zip2_simpler4,gadt,none,accepts,0.09,accepts,0.09,reached: guard_erasure
-pointwise_zip2_simpler4,gadt,guard_erasure,same,0.03,accepts,0.09,
-pointwise_zip2_simpler4,gadt,all,same,0.04,accepts,0.09,
-private_result_key,sprint,none,accepts,16.84,accepts,16.84,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-private_result_key,sprint,branch_packages,same,10.82,accepts,16.84,
-private_result_key,sprint,name_consumed_matches,same,21.13,accepts,16.84,
-private_result_key,sprint,guard_erasure,rejects,0.01,accepts,16.84,Bool
-private_result_key,sprint,complement_proofs,rejects,0.22,accepts,16.84,Bool
-private_result_key,sprint,exclude_bands,timeout,180.01,accepts,16.84,
-private_result_key,sprint,all,rejects,0.01,accepts,16.84,Bool
-public_interval_bound,sprint,none,accepts,0.27,accepts,0.27,reached: guard_erasure
-public_interval_bound,sprint,guard_erasure,rejects,0.01,accepts,0.27,Bool
-public_interval_bound,sprint,all,rejects,0.01,accepts,0.27,Bool
-punctured_two_keys,sprint,none,accepts,8.64,accepts,8.64,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-punctured_two_keys,sprint,affine_retry,same,5.66,accepts,8.64,
-punctured_two_keys,sprint,branch_packages,same,5.67,accepts,8.64,
-punctured_two_keys,sprint,name_consumed_matches,same,11.68,accepts,8.64,
-punctured_two_keys,sprint,guard_erasure,rejects,0.01,accepts,8.64,Bool
-punctured_two_keys,sprint,complement_proofs,rejects,0.04,accepts,8.64,Bool
-punctured_two_keys,sprint,exclude_bands,same,11.78,accepts,8.64,
-punctured_two_keys,sprint,guarded_calls,same,11.75,accepts,8.64,
-punctured_two_keys,sprint,all,rejects,0.01,accepts,8.64,Bool
-redundant_supplier,sprint,none,accepts,1.37,accepts,1.37,reached: 
-redundant_supplier,sprint,all,same,1.31,accepts,1.37,
-reflected_floor,sprint,none,accepts,1.00,accepts,1.00,reached: 
-reflected_floor,sprint,all,same,1.21,accepts,1.00,
-reflected_result_key,sprint,none,accepts,8.92,accepts,8.92,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-reflected_result_key,sprint,affine_retry,same,5.70,accepts,8.92,
-reflected_result_key,sprint,branch_packages,same,6.19,accepts,8.92,
-reflected_result_key,sprint,name_consumed_matches,same,12.05,accepts,8.92,
-reflected_result_key,sprint,guard_erasure,rejects,0.01,accepts,8.92,Bool
-reflected_result_key,sprint,complement_proofs,rejects,0.03,accepts,8.92,Bool
-reflected_result_key,sprint,exclude_bands,same,12.31,accepts,8.92,
-reflected_result_key,sprint,guarded_calls,same,12.50,accepts,8.92,
-reflected_result_key,sprint,all,rejects,0.01,accepts,8.92,Bool
-result_dependent_key,sprint,none,accepts,8.28,accepts,8.28,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-result_dependent_key,sprint,affine_retry,same,5.44,accepts,8.28,
-result_dependent_key,sprint,branch_packages,same,5.55,accepts,8.28,
-result_dependent_key,sprint,name_consumed_matches,same,9.99,accepts,8.28,
-result_dependent_key,sprint,guard_erasure,rejects,0.01,accepts,8.28,Bool
-result_dependent_key,sprint,complement_proofs,rejects,0.03,accepts,8.28,Bool
-result_dependent_key,sprint,exclude_bands,same,12.03,accepts,8.28,
-result_dependent_key,sprint,guarded_calls,same,10.78,accepts,8.28,
-result_dependent_key,sprint,all,rejects,0.01,accepts,8.28,Bool
-scaled_coordinate,sprint,none,accepts,0.93,accepts,0.93,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure"
-scaled_coordinate,sprint,affine_retry,rejects,0.84,accepts,0.93,No answer in num: numerical abduction failed
-scaled_coordinate,sprint,branch_packages,same,0.86,accepts,0.93,
-scaled_coordinate,sprint,name_consumed_matches,rejects,2.35,accepts,0.93,No answer in num: numerical abduction failed
-scaled_coordinate,sprint,guard_erasure,same,0.20,accepts,0.93,
-scaled_coordinate,sprint,all,rejects,0.05,accepts,0.93,No answer in num: numerical abduction failed
-scaled_result_key,sprint,none,accepts,13.23,accepts,13.23,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-scaled_result_key,sprint,branch_packages,same,7.41,accepts,13.23,
-scaled_result_key,sprint,name_consumed_matches,same,15.24,accepts,13.23,
-scaled_result_key,sprint,guard_erasure,rejects,0.01,accepts,13.23,Bool
-scaled_result_key,sprint,complement_proofs,rejects,0.11,accepts,13.23,Bool
-scaled_result_key,sprint,exclude_bands,timeout,180.01,accepts,13.23,
-scaled_result_key,sprint,all,rejects,0.04,accepts,13.23,Bool
-separated_result_keys,sprint,none,accepts,22.97,accepts,22.97,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-separated_result_keys,sprint,branch_packages,same,13.67,accepts,22.97,
-separated_result_keys,sprint,name_consumed_matches,same,24.75,accepts,22.97,
-separated_result_keys,sprint,guard_erasure,rejects,0.02,accepts,22.97,Bool
-separated_result_keys,sprint,complement_proofs,rejects,1.72,accepts,22.97,Bool
-separated_result_keys,sprint,exclude_bands,same,22.11,accepts,22.97,
-separated_result_keys,sprint,guarded_calls,same,20.95,accepts,22.97,
-separated_result_keys,sprint,all,rejects,0.02,accepts,22.97,Bool
-separating_pair,sprint,none,accepts,0.04,accepts,0.04,reached: 
-separating_pair,sprint,all,same,0.04,accepts,0.04,
-shared_result_allowance,sprint,none,accepts,0.88,accepts,0.88,"reached: affine_retry,name_consumed_matches"
-shared_result_allowance,sprint,affine_retry,same,0.44,accepts,0.88,
-shared_result_allowance,sprint,name_consumed_matches,same,0.44,accepts,0.88,
-shared_result_allowance,sprint,all,rejects,0.34,accepts,0.88,No answer in type: Answers do not converge
-shifted_capped_climb,sprint,none,accepts,0.09,accepts,0.09,reached: 
-shifted_capped_climb,sprint,all,same,0.05,accepts,0.09,
-signed_tag,sprint,none,accepts,1.86,accepts,1.86,reached: 
-signed_tag,sprint,all,same,1.92,accepts,1.86,
-simple_eval,gadt,none,accepts,0.01,accepts,0.01,reached: guard_erasure
-simple_eval,gadt,guard_erasure,same,0.01,accepts,0.01,
-simple_eval,gadt,all,same,0.02,accepts,0.01,
-simple_when,gadt,none,accepts,0.02,accepts,0.02,reached: 
-simple_when,gadt,all,same,0.01,accepts,0.02,
-skew_floor,sprint,none,accepts,1.23,accepts,1.23,reached: 
-skew_floor,sprint,all,same,1.02,accepts,1.23,
-spectral_cyclic_value,sprint,none,accepts,0.55,accepts,0.55,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral"
-spectral_cyclic_value,sprint,guard_erasure,same,0.55,accepts,0.55,
-spectral_cyclic_value,sprint,cycle_affine,same,0.58,accepts,0.55,
-spectral_cyclic_value,sprint,cycle_planar,same,0.52,accepts,0.55,
-spectral_cyclic_value,sprint,cycle_word,same,0.18,accepts,0.55,
-spectral_cyclic_value,sprint,cycle_spectral,rejects,0.21,accepts,0.55,No answer in num: numerical abduction failed
-spectral_cyclic_value,sprint,all,rejects,0.09,accepts,0.55,No answer in num: numerical abduction failed
-split_shifted_climb,sprint,none,accepts,0.12,accepts,0.12,reached: 
-split_shifted_climb,sprint,all,same,0.06,accepts,0.12,
-staged_result_keys,sprint,none,accepts,32.79,accepts,32.79,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-staged_result_keys,sprint,affine_retry,same,14.08,accepts,32.79,
-staged_result_keys,sprint,branch_packages,same,13.07,accepts,32.79,
-staged_result_keys,sprint,name_consumed_matches,same,24.00,accepts,32.79,
-staged_result_keys,sprint,guard_erasure,rejects,0.01,accepts,32.79,Bool
-staged_result_keys,sprint,complement_proofs,rejects,0.11,accepts,32.79,Bool
-staged_result_keys,sprint,exclude_bands,same,25.22,accepts,32.79,
-staged_result_keys,sprint,guarded_calls,same,31.13,accepts,32.79,
-staged_result_keys,sprint,all,rejects,0.01,accepts,32.79,Bool
-state_coordinate,sprint,none,accepts,0.47,accepts,0.47,"reached: branch_packages,guard_erasure"
-state_coordinate,sprint,branch_packages,same,0.46,accepts,0.47,
-state_coordinate,sprint,guard_erasure,same,0.09,accepts,0.47,
-state_coordinate,sprint,all,rejects,0.06,accepts,0.47,No answer in num: numerical abduction failed
-state_dependent_interval,sprint,none,accepts,0.16,accepts,0.16,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls"
-state_dependent_interval,sprint,branch_packages,same,0.07,accepts,0.16,
-state_dependent_interval,sprint,name_consumed_matches,same,0.10,accepts,0.16,
-state_dependent_interval,sprint,guard_erasure,rejects,0.01,accepts,0.16,Bool
-state_dependent_interval,sprint,complement_proofs,rejects,0.07,accepts,0.16,Bool
-state_dependent_interval,sprint,boundary_probes,same,0.10,accepts,0.16,
-state_dependent_interval,sprint,exclude_bands,same,0.10,accepts,0.16,
-state_dependent_interval,sprint,sampled_calls,same,0.12,accepts,0.16,
-state_dependent_interval,sprint,all,rejects,0.01,accepts,0.16,Bool
-switched_result_band,sprint,none,accepts,14.94,accepts,14.94,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-switched_result_band,sprint,branch_packages,same,6.38,accepts,14.94,
-switched_result_band,sprint,name_consumed_matches,same,13.13,accepts,14.94,
-switched_result_band,sprint,guard_erasure,rejects,0.01,accepts,14.94,Bool
-switched_result_band,sprint,complement_proofs,rejects,0.09,accepts,14.94,Bool
-switched_result_band,sprint,exclude_bands,timeout,180.01,accepts,14.94,
-switched_result_band,sprint,all,rejects,0.01,accepts,14.94,Bool
-symbolic_floor_hint,sprint,none,accepts,0.09,accepts,0.09,reached: 
-symbolic_floor_hint,sprint,all,same,0.07,accepts,0.09,
-tagged_floor,sprint,none,accepts,2.43,accepts,2.43,reached: 
-tagged_floor,sprint,all,same,1.96,accepts,2.43,
-tied_result_keys,sprint,none,accepts,18.64,accepts,18.64,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands"
-tied_result_keys,sprint,branch_packages,same,7.75,accepts,18.64,
-tied_result_keys,sprint,name_consumed_matches,same,18.14,accepts,18.64,
-tied_result_keys,sprint,guard_erasure,rejects,0.01,accepts,18.64,Bool
-tied_result_keys,sprint,complement_proofs,rejects,0.13,accepts,18.64,Bool
-tied_result_keys,sprint,exclude_bands,rejects,38.23,accepts,18.64,Bool
-tied_result_keys,sprint,all,rejects,0.01,accepts,18.64,Bool
-tighter_supplier,sprint,none,accepts,1.74,accepts,1.74,reached: 
-tighter_supplier,sprint,all,same,1.53,accepts,1.74,
-translated_coordinate,sprint,none,accepts,1.36,accepts,1.36,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure"
-translated_coordinate,sprint,affine_retry,rejects,1.32,accepts,1.36,No answer in num: numerical abduction failed
-translated_coordinate,sprint,branch_packages,same,0.51,accepts,1.36,
-translated_coordinate,sprint,name_consumed_matches,rejects,3.34,accepts,1.36,No answer in num: numerical abduction failed
-translated_coordinate,sprint,guard_erasure,same,0.24,accepts,1.36,
-translated_coordinate,sprint,all,rejects,0.05,accepts,1.36,No answer in num: numerical abduction failed
-two_input_interval,sprint,none,accepts,1.22,accepts,1.22,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls,symbolic_calls"
-two_input_interval,sprint,branch_packages,same,0.70,accepts,1.22,
-two_input_interval,sprint,name_consumed_matches,same,0.95,accepts,1.22,
-two_input_interval,sprint,guard_erasure,rejects,0.02,accepts,1.22,Bool
-two_input_interval,sprint,complement_proofs,rejects,0.31,accepts,1.22,Bool
-two_input_interval,sprint,boundary_probes,same,0.94,accepts,1.22,
-two_input_interval,sprint,exclude_bands,same,0.92,accepts,1.22,
-two_input_interval,sprint,sampled_calls,same,0.95,accepts,1.22,
-two_input_interval,sprint,symbolic_calls,same,1.20,accepts,1.22,
-two_input_interval,sprint,all,rejects,0.02,accepts,1.22,Bool
-unit_floor_shift,sprint,none,accepts,0.11,accepts,0.11,reached: 
-unit_floor_shift,sprint,all,same,0.06,accepts,0.11,
-unreachable_payload,sprint,none,accepts,0.06,accepts,0.06,reached: guard_erasure
-unreachable_payload,sprint,guard_erasure,rejects,15.58,accepts,0.06,No answer in type: term abduction failed
-unreachable_payload,sprint,all,rejects,0.55,accepts,0.06,No answer in type: term abduction failed
-unused_result_key,sprint,none,accepts,14.80,accepts,14.80,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls"
-unused_result_key,sprint,affine_retry,same,11.44,accepts,14.80,
-unused_result_key,sprint,branch_packages,same,9.49,accepts,14.80,
-unused_result_key,sprint,name_consumed_matches,same,12.35,accepts,14.80,
-unused_result_key,sprint,guard_erasure,rejects,0.01,accepts,14.80,Bool
-unused_result_key,sprint,complement_proofs,rejects,0.15,accepts,14.80,Bool
-unused_result_key,sprint,exclude_bands,same,12.08,accepts,14.80,
-unused_result_key,sprint,guarded_calls,same,12.56,accepts,14.80,
-unused_result_key,sprint,all,rejects,0.01,accepts,14.80,Bool
-variable_width_interval,sprint,none,accepts,0.78,accepts,0.78,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls"
-variable_width_interval,sprint,branch_packages,same,0.43,accepts,0.78,
-variable_width_interval,sprint,name_consumed_matches,same,0.46,accepts,0.78,
-variable_width_interval,sprint,guard_erasure,rejects,0.02,accepts,0.78,Bool
-variable_width_interval,sprint,complement_proofs,rejects,0.09,accepts,0.78,Bool
-variable_width_interval,sprint,boundary_probes,same,0.44,accepts,0.78,
-variable_width_interval,sprint,exclude_bands,same,0.44,accepts,0.78,
-variable_width_interval,sprint,guarded_calls,same,0.14,accepts,0.78,
-variable_width_interval,sprint,all,rejects,0.01,accepts,0.78,Bool
-weighted_prefix_cycle,sprint,none,accepts,18.75,accepts,18.75,"reached: branch_packages,name_consumed_matches,guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse"
-weighted_prefix_cycle,sprint,branch_packages,same,17.53,accepts,18.75,
-weighted_prefix_cycle,sprint,name_consumed_matches,same,17.15,accepts,18.75,
-weighted_prefix_cycle,sprint,guard_erasure,same,16.88,accepts,18.75,
-weighted_prefix_cycle,sprint,cycle_affine,same,16.99,accepts,18.75,
-weighted_prefix_cycle,sprint,cycle_planar,rejects,17.87,accepts,18.75,No answer in num: numerical abduction failed
-weighted_prefix_cycle,sprint,cycle_word,same,15.13,accepts,18.75,
-weighted_prefix_cycle,sprint,cycle_spectral,same,16.50,accepts,18.75,
-weighted_prefix_cycle,sprint,cycle_caller,same,16.00,accepts,18.75,
-weighted_prefix_cycle,sprint,cycle_folded,rejects,1.27,accepts,18.75,No answer in num: Numeric inference exceeded the source coefficient range
-weighted_prefix_cycle,sprint,alias_reuse,other type,13.91,accepts,18.75,
-weighted_prefix_cycle,sprint,all,rejects,0.06,accepts,18.75,No answer in num: Numeric inference exceeded the source coefficient range
-word_guard_cycle,sprint,none,accepts,0.14,accepts,0.14,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word"
-word_guard_cycle,sprint,guard_erasure,same,0.03,accepts,0.14,
-word_guard_cycle,sprint,cycle_affine,same,0.04,accepts,0.14,
-word_guard_cycle,sprint,cycle_planar,same,0.03,accepts,0.14,
-word_guard_cycle,sprint,cycle_word,rejects,0.04,accepts,0.14,No answer in num: numerical abduction failed
-word_guard_cycle,sprint,all,rejects,0.04,accepts,0.14,No answer in num: numerical abduction failed
-written_callback,sprint,none,accepts,0.13,accepts,0.13,reached: guard_erasure
-written_callback,sprint,guard_erasure,same,0.03,accepts,0.13,
-written_callback,sprint,all,same,0.02,accepts,0.13,
+program,tier,strategy,outcome,time,baseline,baseline_time,detail,first_outcome
+affine_cyclic_values,sprint,none,accepts,0.11,accepts,0.11,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral",
+affine_cyclic_values,sprint,guard_erasure,same,0.13,accepts,0.11,,
+affine_cyclic_values,sprint,cycle_affine,rejects,0.19,accepts,0.11,No answer in type: Answers do not converge,
+affine_cyclic_values,sprint,cycle_planar,same,0.10,accepts,0.11,,
+affine_cyclic_values,sprint,cycle_word,same,0.07,accepts,0.11,,
+affine_cyclic_values,sprint,cycle_spectral,same,0.16,accepts,0.11,,
+affine_cyclic_values,sprint,all,rejects,0.03,accepts,0.11,No answer in type: Answers do not converge,
+affine_tag,sprint,none,accepts,0.04,accepts,0.04,reached: ,
+affine_tag,sprint,all,same,0.11,accepts,0.04,,
+avl_delmin_simpler,gadt,none,accepts,0.09,accepts,0.09,reached: guard_erasure,
+avl_delmin_simpler,gadt,guard_erasure,same,0.11,accepts,0.09,,
+avl_delmin_simpler,gadt,all,same,0.12,accepts,0.09,,
+avl_tree,gadt,none,accepts,1.68,accepts,1.68,reached: value_patterns,
+avl_tree,gadt,value_patterns,same,2.32,accepts,1.68,,
+avl_tree,gadt,all,same,2.21,accepts,1.68,,
+binary_plus,gadt,none,accepts,0.30,accepts,0.30,reached: guard_erasure,
+binary_plus,gadt,guard_erasure,same,0.53,accepts,0.30,,
+binary_plus,gadt,all,same,0.43,accepts,0.30,,
+binary_plus_harder,gadt,none,timeout,180.01,timeout,180.01,reached: unknown,timeout
+binary_plus_harder,gadt,affine_retry,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,joint_retry,same,180.03,timeout,180.01,,
+binary_plus_harder,gadt,combined_guards,same,180.02,timeout,180.01,,
+binary_plus_harder,gadt,branch_packages,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,name_consumed_matches,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,guard_erasure,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,complement_proofs,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,boundary_probes,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,value_patterns,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,exclude_bands,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,sampled_calls,same,180.02,timeout,180.01,,
+binary_plus_harder,gadt,symbolic_calls,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,guarded_calls,same,180.03,timeout,180.01,,
+binary_plus_harder,gadt,call_inputs,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,guardless_callers,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,cycle_affine,same,180.02,timeout,180.01,,
+binary_plus_harder,gadt,cycle_planar,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,cycle_word,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,cycle_spectral,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,cycle_caller,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,cycle_folded,same,180.02,timeout,180.01,,
+binary_plus_harder,gadt,alias_reuse,same,180.01,timeout,180.01,,
+binary_plus_harder,gadt,all,same,180.02,timeout,180.01,,
+binary_upper_bound,gadt,none,accepts,0.36,accepts,0.36,reached: guard_erasure,
+binary_upper_bound,gadt,guard_erasure,same,0.37,accepts,0.36,,
+binary_upper_bound,gadt,all,same,0.36,accepts,0.36,,
+binomial_heap,gadt,none,accepts,0.31,accepts,0.31,reached: value_patterns,
+binomial_heap,gadt,value_patterns,same,0.29,accepts,0.31,,
+binomial_heap,gadt,all,same,0.28,accepts,0.31,,
+binomial_heap_nonrec,gadt,none,accepts,0.05,accepts,0.05,reached: ,
+binomial_heap_nonrec,gadt,all,same,0.02,accepts,0.05,,
+broader_guard,sprint,none,accepts,0.05,accepts,0.05,"reached: combined_guards,guard_erasure,value_patterns",
+broader_guard,sprint,combined_guards,rejects,0.01,accepts,0.05,No answer in num: numerical abduction failed,
+broader_guard,sprint,guard_erasure,same,0.01,accepts,0.05,,
+broader_guard,sprint,value_patterns,same,0.02,accepts,0.05,,
+broader_guard,sprint,all,rejects,0.01,accepts,0.05,No answer in num: numerical abduction failed,
+callback_input,sprint,none,accepts,1.41,accepts,1.41,"reached: guard_erasure,call_inputs",
+callback_input,sprint,guard_erasure,same,1.15,accepts,1.41,,
+callback_input,sprint,call_inputs,rejects,3.35,accepts,1.41,No answer in type: term abduction failed,
+callback_input,sprint,all,rejects,0.54,accepts,1.41,No answer in type: term abduction failed,
+caller_cyclic_value,sprint,none,accepts,0.72,accepts,0.72,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller",
+caller_cyclic_value,sprint,guard_erasure,same,0.64,accepts,0.72,,
+caller_cyclic_value,sprint,cycle_affine,same,0.65,accepts,0.72,,
+caller_cyclic_value,sprint,cycle_planar,same,0.70,accepts,0.72,,
+caller_cyclic_value,sprint,cycle_word,same,0.15,accepts,0.72,,
+caller_cyclic_value,sprint,cycle_spectral,same,0.54,accepts,0.72,,
+caller_cyclic_value,sprint,cycle_caller,rejects,0.73,accepts,0.72,No answer in num: numerical abduction failed,
+caller_cyclic_value,sprint,all,rejects,0.04,accepts,0.72,No answer in num: numerical abduction failed,
+capped_climb,sprint,none,accepts,0.07,accepts,0.07,reached: guard_erasure,
+capped_climb,sprint,guard_erasure,same,0.05,accepts,0.07,,
+capped_climb,sprint,all,same,0.03,accepts,0.07,,
+capped_pair,sprint,none,accepts,0.18,accepts,0.18,reached: ,
+capped_pair,sprint,all,same,0.09,accepts,0.18,,
+choice_arms,sprint,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+choice_arms,sprint,guard_erasure,same,0.02,accepts,0.05,,
+choice_arms,sprint,all,same,0.02,accepts,0.05,,
+coherent_negative_guards,sprint,none,accepts,0.05,accepts,0.05,"reached: guard_erasure,value_patterns",
+coherent_negative_guards,sprint,guard_erasure,same,0.02,accepts,0.05,,
+coherent_negative_guards,sprint,value_patterns,same,0.02,accepts,0.05,,
+coherent_negative_guards,sprint,all,same,0.02,accepts,0.05,,
+compact_array,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+compact_array,gadt,guard_erasure,same,0.01,accepts,0.03,,
+compact_array,gadt,all,same,0.01,accepts,0.03,,
+compare_term_indices,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+compare_term_indices,sprint,guard_erasure,same,0.02,accepts,0.03,,
+compare_term_indices,sprint,all,same,0.02,accepts,0.03,,
+concat_strings,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+concat_strings,gadt,guard_erasure,same,0.01,accepts,0.04,,
+concat_strings,gadt,all,same,0.01,accepts,0.04,,
+constructor_value_bounds,sprint,none,accepts,0.07,accepts,0.07,"reached: guard_erasure,value_patterns",
+constructor_value_bounds,sprint,guard_erasure,same,0.02,accepts,0.07,,
+constructor_value_bounds,sprint,value_patterns,rejects,0.01,accepts,0.07,No answer in num: numerical abduction failed,
+constructor_value_bounds,sprint,all,rejects,0.03,accepts,0.07,No answer in num: numerical abduction failed,
+constructor_value_view,sprint,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+constructor_value_view,sprint,guard_erasure,same,0.04,accepts,0.04,,
+constructor_value_view,sprint,all,same,0.02,accepts,0.04,,
+crossing_caps,sprint,none,accepts,5.86,accepts,5.86,reached: ,
+crossing_caps,sprint,all,same,4.56,accepts,5.86,,
+crossing_caps_annotated,sprint,none,accepts,0.40,accepts,0.40,reached: ,
+crossing_caps_annotated,sprint,all,same,0.27,accepts,0.40,,
+double_rate_supplier,sprint,none,accepts,5.71,accepts,5.71,reached: ,
+double_rate_supplier,sprint,all,same,4.60,accepts,5.71,,
+equal1_wrong,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure,
+equal1_wrong,gadt,guard_erasure,same,0.05,accepts,0.10,,
+equal1_wrong,gadt,all,same,0.04,accepts,0.10,,
+equal_assert,gadt,none,accepts,0.76,accepts,0.76,reached: guard_erasure,
+equal_assert,gadt,guard_erasure,same,0.71,accepts,0.76,,
+equal_assert,gadt,all,same,0.80,accepts,0.76,,
+equal_test,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure,
+equal_test,gadt,guard_erasure,same,0.07,accepts,0.10,,
+equal_test,gadt,all,same,0.10,accepts,0.10,,
+equal_triple,sprint,none,accepts,0.01,accepts,0.01,reached: guard_erasure,
+equal_triple,sprint,guard_erasure,same,0.02,accepts,0.01,,
+equal_triple,sprint,all,same,0.02,accepts,0.01,,
+equational_reas,gadt,none,accepts,0.31,accepts,0.31,reached: guard_erasure,
+equational_reas,gadt,guard_erasure,same,0.31,accepts,0.31,,
+equational_reas,gadt,all,same,0.25,accepts,0.31,,
+erased_interval,sprint,none,accepts,0.34,accepts,0.34,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+erased_interval,sprint,branch_packages,same,0.21,accepts,0.34,,
+erased_interval,sprint,name_consumed_matches,same,0.34,accepts,0.34,,
+erased_interval,sprint,guard_erasure,rejects,0.02,accepts,0.34,Bool,
+erased_interval,sprint,complement_proofs,rejects,0.12,accepts,0.34,Bool,
+erased_interval,sprint,boundary_probes,same,0.20,accepts,0.34,,
+erased_interval,sprint,exclude_bands,same,0.31,accepts,0.34,,
+erased_interval,sprint,guarded_calls,same,0.33,accepts,0.34,,
+erased_interval,sprint,all,rejects,0.01,accepts,0.34,Bool,
+eval,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+eval,gadt,guard_erasure,same,0.02,accepts,0.03,,
+eval,gadt,all,same,0.03,accepts,0.03,,
+eval_alt_syntax,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+eval_alt_syntax,gadt,guard_erasure,same,0.05,accepts,0.02,,
+eval_alt_syntax,gadt,all,same,0.03,accepts,0.02,,
+ex_config_pc,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+ex_config_pc,gadt,guard_erasure,same,0.02,accepts,0.02,,
+ex_config_pc,gadt,all,same,0.02,accepts,0.02,,
+filter,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure,
+filter,gadt,guard_erasure,same,0.06,accepts,0.08,,
+filter,gadt,all,same,0.17,accepts,0.08,,
+filter_map,gadt,none,accepts,0.10,accepts,0.10,reached: guard_erasure,
+filter_map,gadt,guard_erasure,same,0.07,accepts,0.10,,
+filter_map,gadt,all,same,0.07,accepts,0.10,,
+fixed_orbit,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+fixed_orbit,sprint,guard_erasure,same,0.04,accepts,0.03,,
+fixed_orbit,sprint,all,same,0.05,accepts,0.03,,
+flatten_pairs,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+flatten_pairs,gadt,guard_erasure,same,0.01,accepts,0.02,,
+flatten_pairs,gadt,all,same,0.01,accepts,0.02,,
+flatten_quadrs,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+flatten_quadrs,gadt,guard_erasure,same,0.03,accepts,0.03,,
+flatten_quadrs,gadt,all,same,0.02,accepts,0.03,,
+flatten_septs,gadt,none,accepts,0.28,accepts,0.28,reached: guard_erasure,
+flatten_septs,gadt,guard_erasure,same,0.27,accepts,0.28,,
+flatten_septs,gadt,all,same,0.27,accepts,0.28,,
+folded_cyclic_value,sprint,none,accepts,0.59,accepts,0.59,reached: ,
+folded_cyclic_value,sprint,all,same,0.61,accepts,0.59,,
+folded_quadratic_cycle,sprint,none,accepts,0.09,accepts,0.09,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse",
+folded_quadratic_cycle,sprint,guard_erasure,same,0.09,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_affine,same,0.12,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_planar,same,0.10,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_word,same,0.07,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_spectral,same,0.11,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_caller,same,0.08,accepts,0.09,,
+folded_quadratic_cycle,sprint,cycle_folded,rejects,0.08,accepts,0.09,No answer in num: numerical abduction failed,
+folded_quadratic_cycle,sprint,alias_reuse,timeout,180.02,accepts,0.09,,timeout
+folded_quadratic_cycle,sprint,all,rejects,0.10,accepts,0.09,No answer in num: numerical abduction failed,
+four_state_interval,sprint,none,accepts,0.45,accepts,0.45,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls",
+four_state_interval,sprint,branch_packages,same,0.30,accepts,0.45,,
+four_state_interval,sprint,name_consumed_matches,same,0.44,accepts,0.45,,
+four_state_interval,sprint,guard_erasure,rejects,0.04,accepts,0.45,Bool,
+four_state_interval,sprint,complement_proofs,rejects,0.26,accepts,0.45,Bool,
+four_state_interval,sprint,boundary_probes,same,0.43,accepts,0.45,,
+four_state_interval,sprint,exclude_bands,same,0.45,accepts,0.45,,
+four_state_interval,sprint,sampled_calls,same,0.54,accepts,0.45,,
+four_state_interval,sprint,all,rejects,0.02,accepts,0.45,Bool,
+fractional_guard_result,sprint,none,accepts,0.14,accepts,0.14,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+fractional_guard_result,sprint,branch_packages,same,0.07,accepts,0.14,,
+fractional_guard_result,sprint,name_consumed_matches,same,0.10,accepts,0.14,,
+fractional_guard_result,sprint,guard_erasure,rejects,0.02,accepts,0.14,Bool,
+fractional_guard_result,sprint,complement_proofs,rejects,0.04,accepts,0.14,Bool,
+fractional_guard_result,sprint,boundary_probes,same,0.08,accepts,0.14,,
+fractional_guard_result,sprint,exclude_bands,rejects,0.08,accepts,0.14,Bool,
+fractional_guard_result,sprint,guarded_calls,same,0.11,accepts,0.14,,
+fractional_guard_result,sprint,all,rejects,0.03,accepts,0.14,Bool,
+function_alias,sprint,none,accepts,0.96,accepts,0.96,"reached: guard_erasure,call_inputs",
+function_alias,sprint,guard_erasure,same,0.93,accepts,0.96,,
+function_alias,sprint,call_inputs,rejects,6.05,accepts,0.96,No answer in type: term abduction failed,
+function_alias,sprint,all,rejects,0.27,accepts,0.96,No answer in type: term abduction failed,
+guard_contract,sprint,none,accepts,2.65,accepts,2.65,"reached: guard_erasure,call_inputs,guardless_callers",
+guard_contract,sprint,guard_erasure,rejects,12.28,accepts,2.65,No answer in type: term abduction failed,
+guard_contract,sprint,call_inputs,same,0.73,accepts,2.65,,
+guard_contract,sprint,guardless_callers,same,1.23,accepts,2.65,,
+guard_contract,sprint,all,rejects,0.37,accepts,2.65,No answer in type: term abduction failed,
+guard_overflow,sprint,none,accepts,0.02,accepts,0.02,reached: value_patterns,
+guard_overflow,sprint,value_patterns,same,0.01,accepts,0.02,,
+guard_overflow,sprint,all,same,0.01,accepts,0.02,,
+guarded_client_key,sprint,none,accepts,0.66,accepts,0.66,reached: guard_erasure,
+guarded_client_key,sprint,guard_erasure,same,0.48,accepts,0.66,,
+guarded_client_key,sprint,all,same,0.41,accepts,0.66,,
+guarded_interval_bands,sprint,none,accepts,0.16,accepts,0.16,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes",
+guarded_interval_bands,sprint,branch_packages,same,0.13,accepts,0.16,,
+guarded_interval_bands,sprint,name_consumed_matches,same,0.12,accepts,0.16,,
+guarded_interval_bands,sprint,guard_erasure,rejects,0.02,accepts,0.16,Bool,
+guarded_interval_bands,sprint,complement_proofs,rejects,0.15,accepts,0.16,Bool,
+guarded_interval_bands,sprint,boundary_probes,same,0.20,accepts,0.16,,
+guarded_interval_bands,sprint,all,rejects,0.01,accepts,0.16,Bool,
+guarded_payload,sprint,none,accepts,1.01,accepts,1.01,"reached: guard_erasure,call_inputs",
+guarded_payload,sprint,guard_erasure,same,0.97,accepts,1.01,,
+guarded_payload,sprint,call_inputs,rejects,5.72,accepts,1.01,No answer in type: term abduction failed,
+guarded_payload,sprint,all,rejects,0.27,accepts,1.01,No answer in type: term abduction failed,
+impossible_maximum,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+impossible_maximum,sprint,guard_erasure,same,0.02,accepts,0.03,,
+impossible_maximum,sprint,all,same,0.02,accepts,0.03,,
+inferred_folded_cycle,sprint,none,accepts,15.59,accepts,15.59,"reached: branch_packages,name_consumed_matches,guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse",
+inferred_folded_cycle,sprint,branch_packages,same,12.50,accepts,15.59,,
+inferred_folded_cycle,sprint,name_consumed_matches,same,12.00,accepts,15.59,,
+inferred_folded_cycle,sprint,guard_erasure,same,11.42,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_affine,same,11.79,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_planar,same,11.83,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_word,same,11.24,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_spectral,same,12.57,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_caller,same,12.46,accepts,15.59,,
+inferred_folded_cycle,sprint,cycle_folded,rejects,1.26,accepts,15.59,No answer in num: Numeric inference exceeded the source coefficient range,
+inferred_folded_cycle,sprint,alias_reuse,timeout,180.01,accepts,15.59,,timeout
+inferred_folded_cycle,sprint,all,rejects,0.05,accepts,15.59,No answer in num: Numeric inference exceeded the source coefficient range,
+interior_interval,sprint,none,accepts,0.14,accepts,0.14,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs",
+interior_interval,sprint,branch_packages,same,0.09,accepts,0.14,,
+interior_interval,sprint,name_consumed_matches,same,0.08,accepts,0.14,,
+interior_interval,sprint,guard_erasure,rejects,0.01,accepts,0.14,Bool,
+interior_interval,sprint,complement_proofs,rejects,0.08,accepts,0.14,Bool,
+interior_interval,sprint,all,rejects,0.01,accepts,0.14,Bool,
+interior_result_key,sprint,none,accepts,34.90,accepts,34.90,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+interior_result_key,sprint,affine_retry,same,22.05,accepts,34.90,,
+interior_result_key,sprint,branch_packages,same,17.05,accepts,34.90,,
+interior_result_key,sprint,name_consumed_matches,same,28.90,accepts,34.90,,
+interior_result_key,sprint,guard_erasure,rejects,0.01,accepts,34.90,Bool,
+interior_result_key,sprint,complement_proofs,rejects,9.89,accepts,34.90,Bool,
+interior_result_key,sprint,exclude_bands,timeout,180.07,accepts,34.90,,timeout
+interior_result_key,sprint,all,rejects,0.01,accepts,34.90,Bool,
+issue2,gadt,none,accepts,0.05,accepts,0.05,"reached: guard_erasure,value_patterns",
+issue2,gadt,guard_erasure,same,0.05,accepts,0.05,,
+issue2,gadt,value_patterns,same,0.03,accepts,0.05,,
+issue2,gadt,all,same,0.03,accepts,0.05,,
+joint_affine_abduction,sprint,none,accepts,2.66,accepts,2.66,"reached: affine_retry,joint_retry,branch_packages,name_consumed_matches,value_patterns",
+joint_affine_abduction,sprint,affine_retry,rejects,0.80,accepts,2.66,No answer in num: numerical abduction failed,
+joint_affine_abduction,sprint,joint_retry,rejects,1.46,accepts,2.66,No answer in num: numerical abduction failed,
+joint_affine_abduction,sprint,branch_packages,same,2.04,accepts,2.66,,
+joint_affine_abduction,sprint,name_consumed_matches,same,2.06,accepts,2.66,,
+joint_affine_abduction,sprint,value_patterns,same,2.14,accepts,2.66,,
+joint_affine_abduction,sprint,all,rejects,0.83,accepts,2.66,No answer in num: numerical abduction failed,
+joint_native_guard,sprint,none,accepts,10.67,accepts,10.67,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+joint_native_guard,sprint,affine_retry,same,4.73,accepts,10.67,,
+joint_native_guard,sprint,branch_packages,same,4.57,accepts,10.67,,
+joint_native_guard,sprint,name_consumed_matches,same,9.51,accepts,10.67,,
+joint_native_guard,sprint,guard_erasure,rejects,0.01,accepts,10.67,Bool,
+joint_native_guard,sprint,complement_proofs,rejects,0.07,accepts,10.67,Bool,
+joint_native_guard,sprint,boundary_probes,same,0.21,accepts,10.67,,
+joint_native_guard,sprint,exclude_bands,rejects,14.44,accepts,10.67,Bool,
+joint_native_guard,sprint,guarded_calls,same,9.54,accepts,10.67,,
+joint_native_guard,sprint,all,rejects,0.01,accepts,10.67,Bool,
+lattice_guard,sprint,none,accepts,1.69,accepts,1.69,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+lattice_guard,sprint,branch_packages,same,0.74,accepts,1.69,,
+lattice_guard,sprint,name_consumed_matches,same,1.26,accepts,1.69,,
+lattice_guard,sprint,guard_erasure,rejects,0.01,accepts,1.69,Bool,
+lattice_guard,sprint,complement_proofs,rejects,0.23,accepts,1.69,Bool,
+lattice_guard,sprint,boundary_probes,same,1.26,accepts,1.69,,
+lattice_guard,sprint,exclude_bands,rejects,1.08,accepts,1.69,Bool,
+lattice_guard,sprint,guarded_calls,same,1.25,accepts,1.69,,
+lattice_guard,sprint,all,rejects,0.01,accepts,1.69,Bool,
+limit_result_keys,sprint,none,accepts,4.38,accepts,4.38,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+limit_result_keys,sprint,affine_retry,same,1.73,accepts,4.38,,
+limit_result_keys,sprint,branch_packages,same,1.80,accepts,4.38,,
+limit_result_keys,sprint,name_consumed_matches,same,3.60,accepts,4.38,,
+limit_result_keys,sprint,guard_erasure,rejects,0.01,accepts,4.38,Bool,
+limit_result_keys,sprint,complement_proofs,rejects,2.70,accepts,4.38,Bool,
+limit_result_keys,sprint,exclude_bands,timeout,180.01,accepts,4.38,,timeout
+limit_result_keys,sprint,all,rejects,0.01,accepts,4.38,Bool,
+liquid_bcopy,dsolve,none,accepts,0.04,accepts,0.04,reached: value_patterns,
+liquid_bcopy,dsolve,value_patterns,same,0.01,accepts,0.04,,
+liquid_bcopy,dsolve,all,same,0.01,accepts,0.04,,
+liquid_bcopy_simpler,dsolve,none,accepts,0.02,accepts,0.02,reached: value_patterns,
+liquid_bcopy_simpler,dsolve,value_patterns,same,0.02,accepts,0.02,,
+liquid_bcopy_simpler,dsolve,all,same,0.01,accepts,0.02,,
+liquid_bsearch,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns,
+liquid_bsearch,dsolve,value_patterns,same,0.02,accepts,0.03,,
+liquid_bsearch,dsolve,all,same,0.02,accepts,0.03,,
+liquid_bsearch2,dsolve,none,accepts,0.29,accepts,0.29,reached: value_patterns,
+liquid_bsearch2,dsolve,value_patterns,same,0.18,accepts,0.29,,
+liquid_bsearch2,dsolve,all,same,0.19,accepts,0.29,,
+liquid_bsearch2_harder1,dsolve,none,accepts,0.25,accepts,0.25,reached: value_patterns,
+liquid_bsearch2_harder1,dsolve,value_patterns,same,0.21,accepts,0.25,,
+liquid_bsearch2_harder1,dsolve,all,same,0.19,accepts,0.25,,
+liquid_bsearch2_harder2,dsolve,none,accepts,0.35,accepts,0.35,reached: ,
+liquid_bsearch2_harder2,dsolve,all,same,0.30,accepts,0.35,,
+liquid_bsearch2_harder3,dsolve,none,accepts,0.39,accepts,0.39,reached: ,
+liquid_bsearch2_harder3,dsolve,all,same,0.30,accepts,0.39,,
+liquid_bsearch2_harder4,dsolve,none,rejects,0.86,rejects,0.86,"reached: affine_retry,name_consumed_matches",
+liquid_bsearch2_harder4,dsolve,affine_retry,same,0.43,rejects,0.86,No answer in type: Answers do not converge,
+liquid_bsearch2_harder4,dsolve,name_consumed_matches,same,0.84,rejects,0.86,No answer in type: Answers do not converge,
+liquid_bsearch2_harder4,dsolve,all,same,0.48,rejects,0.86,No answer in type: Answers do not converge,
+liquid_bsearch2_simpler,dsolve,none,accepts,0.25,accepts,0.25,reached: ,
+liquid_bsearch2_simpler,dsolve,all,same,0.29,accepts,0.25,,
+liquid_bsearch2_simpler2,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns,
+liquid_bsearch2_simpler2,dsolve,value_patterns,same,0.01,accepts,0.03,,
+liquid_bsearch2_simpler2,dsolve,all,same,0.01,accepts,0.03,,
+liquid_bsearch_harder,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns,
+liquid_bsearch_harder,dsolve,value_patterns,same,0.03,accepts,0.09,,
+liquid_bsearch_harder,dsolve,all,same,0.03,accepts,0.09,,
+liquid_bsearch_simpler,dsolve,none,accepts,0.05,accepts,0.05,reached: ,
+liquid_bsearch_simpler,dsolve,all,same,0.04,accepts,0.05,,
+liquid_dotprod,dsolve,none,accepts,0.08,accepts,0.08,reached: value_patterns,
+liquid_dotprod,dsolve,value_patterns,same,0.03,accepts,0.08,,
+liquid_dotprod,dsolve,all,same,0.02,accepts,0.08,,
+liquid_dotprod_simpler,dsolve,none,accepts,0.05,accepts,0.05,reached: value_patterns,
+liquid_dotprod_simpler,dsolve,value_patterns,same,0.03,accepts,0.05,,
+liquid_dotprod_simpler,dsolve,all,same,0.02,accepts,0.05,,
+liquid_fft,dsolve,none,accepts,7.88,accepts,7.88,reached: ,
+liquid_fft,dsolve,all,same,6.76,accepts,7.88,,
+liquid_fft_ffor,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns,
+liquid_fft_ffor,dsolve,value_patterns,same,0.01,accepts,0.03,,
+liquid_fft_ffor,dsolve,all,same,0.02,accepts,0.03,,
+liquid_fft_full,dsolve,none,accepts,9.48,accepts,9.48,reached: value_patterns,
+liquid_fft_full,dsolve,value_patterns,same,8.53,accepts,9.48,,
+liquid_fft_full,dsolve,all,same,8.31,accepts,9.48,,
+liquid_fft_full_asserted,dsolve,none,accepts,9.47,accepts,9.47,reached: value_patterns,
+liquid_fft_full_asserted,dsolve,value_patterns,same,8.40,accepts,9.47,,
+liquid_fft_full_asserted,dsolve,all,same,8.15,accepts,9.47,,
+liquid_fft_simpler,dsolve,none,accepts,7.84,accepts,7.84,reached: ,
+liquid_fft_simpler,dsolve,all,same,7.05,accepts,7.84,,
+liquid_fft_tests,dsolve,none,accepts,1.48,accepts,1.48,reached: value_patterns,
+liquid_fft_tests,dsolve,value_patterns,same,1.26,accepts,1.48,,
+liquid_fft_tests,dsolve,all,same,1.40,accepts,1.48,,
+liquid_gauss,dsolve,none,accepts,0.68,accepts,0.68,reached: value_patterns,
+liquid_gauss,dsolve,value_patterns,same,0.73,accepts,0.68,,
+liquid_gauss,dsolve,all,same,0.82,accepts,0.68,,
+liquid_gauss2,dsolve,none,accepts,0.36,accepts,0.36,reached: value_patterns,
+liquid_gauss2,dsolve,value_patterns,same,0.30,accepts,0.36,,
+liquid_gauss2,dsolve,all,same,0.33,accepts,0.36,,
+liquid_gauss_asserted,dsolve,none,accepts,0.32,accepts,0.32,reached: value_patterns,
+liquid_gauss_asserted,dsolve,value_patterns,same,0.33,accepts,0.32,,
+liquid_gauss_asserted,dsolve,all,same,0.31,accepts,0.32,,
+liquid_gauss_harder,dsolve,none,rejects,1.41,rejects,1.41,"reached: affine_retry,name_consumed_matches,value_patterns",
+liquid_gauss_harder,dsolve,affine_retry,same,0.59,rejects,1.41,No answer in type: Answers do not converge,
+liquid_gauss_harder,dsolve,name_consumed_matches,same,1.18,rejects,1.41,No answer in type: Answers do not converge,
+liquid_gauss_harder,dsolve,value_patterns,same,1.16,rejects,1.41,No answer in type: Answers do not converge,
+liquid_gauss_harder,dsolve,all,same,0.70,rejects,1.41,No answer in type: Answers do not converge,
+liquid_gauss_harder_asserted,dsolve,none,accepts,0.95,accepts,0.95,reached: value_patterns,
+liquid_gauss_harder_asserted,dsolve,value_patterns,same,0.72,accepts,0.95,,
+liquid_gauss_harder_asserted,dsolve,all,same,0.71,accepts,0.95,,
+liquid_gauss_rowElim,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns,
+liquid_gauss_rowElim,dsolve,value_patterns,same,0.02,accepts,0.06,,
+liquid_gauss_rowElim,dsolve,all,same,0.02,accepts,0.06,,
+liquid_gauss_rowMax_2,dsolve,none,accepts,0.13,accepts,0.13,reached: ,
+liquid_gauss_rowMax_2,dsolve,all,same,0.15,accepts,0.13,,
+liquid_gauss_rowSwap,dsolve,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns",
+liquid_gauss_rowSwap,dsolve,guard_erasure,same,0.02,accepts,0.03,,
+liquid_gauss_rowSwap,dsolve,value_patterns,same,0.02,accepts,0.03,,
+liquid_gauss_rowSwap,dsolve,all,same,0.02,accepts,0.03,,
+liquid_gauss_simpler,dsolve,none,accepts,1.03,accepts,1.03,reached: ,
+liquid_gauss_simpler,dsolve,all,same,0.77,accepts,1.03,,
+liquid_gauss_simpler_asserted,dsolve,none,accepts,0.99,accepts,0.99,reached: ,
+liquid_gauss_simpler_asserted,dsolve,all,same,0.66,accepts,0.99,,
+liquid_heapsort,dsolve,none,accepts,2.08,accepts,2.08,reached: value_patterns,
+liquid_heapsort,dsolve,value_patterns,same,1.40,accepts,2.08,,
+liquid_heapsort,dsolve,all,same,1.46,accepts,2.08,,
+liquid_heapsort_heapify,dsolve,none,accepts,1.95,accepts,1.95,reached: ,
+liquid_heapsort_heapify,dsolve,all,same,1.37,accepts,1.95,,
+liquid_heapsort_heapify_simpler,dsolve,none,accepts,0.56,accepts,0.56,reached: ,
+liquid_heapsort_heapify_simpler,dsolve,all,same,0.45,accepts,0.56,,
+liquid_heapsort_heapify_simpler2,dsolve,none,accepts,2.12,accepts,2.12,reached: ,
+liquid_heapsort_heapify_simpler2,dsolve,all,same,1.59,accepts,2.12,,
+liquid_heapsort_heapify_simpler3,dsolve,none,accepts,3.15,accepts,3.15,reached: ,
+liquid_heapsort_heapify_simpler3,dsolve,all,same,2.36,accepts,3.15,,
+liquid_heapsort_heapsort,dsolve,none,accepts,0.04,accepts,0.04,reached: value_patterns,
+liquid_heapsort_heapsort,dsolve,value_patterns,same,0.04,accepts,0.04,,
+liquid_heapsort_heapsort,dsolve,all,same,0.03,accepts,0.04,,
+liquid_heapsort_heapsort_simpler,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns,
+liquid_heapsort_heapsort_simpler,dsolve,value_patterns,same,0.02,accepts,0.06,,
+liquid_heapsort_heapsort_simpler,dsolve,all,same,0.03,accepts,0.06,,
+liquid_isort,dsolve,none,accepts,0.11,accepts,0.11,reached: value_patterns,
+liquid_isort,dsolve,value_patterns,same,0.10,accepts,0.11,,
+liquid_isort,dsolve,all,same,0.09,accepts,0.11,,
+liquid_isort_full,dsolve,none,accepts,0.36,accepts,0.36,reached: value_patterns,
+liquid_isort_full,dsolve,value_patterns,same,0.24,accepts,0.36,,
+liquid_isort_full,dsolve,all,same,0.31,accepts,0.36,,
+liquid_isort_harder,dsolve,none,accepts,0.14,accepts,0.14,reached: value_patterns,
+liquid_isort_harder,dsolve,value_patterns,same,0.11,accepts,0.14,,
+liquid_isort_harder,dsolve,all,same,0.11,accepts,0.14,,
+liquid_isort_simpler,dsolve,none,accepts,0.12,accepts,0.12,reached: value_patterns,
+liquid_isort_simpler,dsolve,value_patterns,same,0.06,accepts,0.12,,
+liquid_isort_simpler,dsolve,all,same,0.07,accepts,0.12,,
+liquid_isort_simpler1,dsolve,none,accepts,0.07,accepts,0.07,reached: value_patterns,
+liquid_isort_simpler1,dsolve,value_patterns,same,0.04,accepts,0.07,,
+liquid_isort_simpler1,dsolve,all,same,0.05,accepts,0.07,,
+liquid_isort_simpler2,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns,
+liquid_isort_simpler2,dsolve,value_patterns,same,0.10,accepts,0.09,,
+liquid_isort_simpler2,dsolve,all,same,0.08,accepts,0.09,,
+liquid_isort_simpler3,dsolve,none,accepts,0.08,accepts,0.08,reached: value_patterns,
+liquid_isort_simpler3,dsolve,value_patterns,same,0.05,accepts,0.08,,
+liquid_isort_simpler3,dsolve,all,same,0.06,accepts,0.08,,
+liquid_matmult,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns,
+liquid_matmult,dsolve,value_patterns,same,0.10,accepts,0.13,,
+liquid_matmult,dsolve,all,same,0.08,accepts,0.13,,
+liquid_queen,dsolve,none,accepts,0.16,accepts,0.16,reached: value_patterns,
+liquid_queen,dsolve,value_patterns,same,0.13,accepts,0.16,,
+liquid_queen,dsolve,all,same,0.12,accepts,0.16,,
+liquid_queen_simpler,dsolve,none,accepts,0.09,accepts,0.09,reached: value_patterns,
+liquid_queen_simpler,dsolve,value_patterns,same,0.08,accepts,0.09,,
+liquid_queen_simpler,dsolve,all,same,0.07,accepts,0.09,,
+liquid_quicksort,dsolve,none,rejects,0.02,rejects,0.02,reached: ,
+liquid_quicksort,dsolve,all,same,0.01,rejects,0.02,Syntax error,
+liquid_simplex,dsolve,none,accepts,2.21,accepts,2.21,reached: value_patterns,
+liquid_simplex,dsolve,value_patterns,same,2.19,accepts,2.21,,
+liquid_simplex,dsolve,all,same,2.26,accepts,2.21,,
+liquid_simplex_harder,dsolve,none,accepts,10.32,accepts,10.32,reached: ,
+liquid_simplex_harder,dsolve,all,same,13.62,accepts,10.32,,
+liquid_simplex_step_2,dsolve,none,accepts,0.10,accepts,0.10,reached: value_patterns,
+liquid_simplex_step_2,dsolve,value_patterns,same,0.06,accepts,0.10,,
+liquid_simplex_step_2,dsolve,all,same,0.07,accepts,0.10,,
+liquid_simplex_step_2a,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns,
+liquid_simplex_step_2a,dsolve,value_patterns,same,0.07,accepts,0.06,,
+liquid_simplex_step_2a,dsolve,all,same,0.08,accepts,0.06,,
+liquid_simplex_step_3,dsolve,none,accepts,0.06,accepts,0.06,reached: ,
+liquid_simplex_step_3,dsolve,all,same,0.03,accepts,0.06,,
+liquid_simplex_step_3a,dsolve,none,accepts,0.76,accepts,0.76,reached: ,
+liquid_simplex_step_3a,dsolve,all,same,1.26,accepts,0.76,,
+liquid_simplex_step_4a,dsolve,none,accepts,0.17,accepts,0.17,reached: ,
+liquid_simplex_step_4a,dsolve,all,same,0.11,accepts,0.17,,
+liquid_simplex_step_5a,dsolve,none,accepts,1.18,accepts,1.18,reached: ,
+liquid_simplex_step_5a,dsolve,all,same,1.29,accepts,1.18,,
+liquid_simplex_step_6_2,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns,
+liquid_simplex_step_6_2,dsolve,value_patterns,same,0.03,accepts,0.06,,
+liquid_simplex_step_6_2,dsolve,all,same,0.03,accepts,0.06,,
+liquid_simplex_step_6_3,dsolve,none,accepts,0.03,accepts,0.03,reached: value_patterns,
+liquid_simplex_step_6_3,dsolve,value_patterns,same,0.03,accepts,0.03,,
+liquid_simplex_step_6_3,dsolve,all,same,0.02,accepts,0.03,,
+liquid_simplex_step_6a,dsolve,none,accepts,0.65,accepts,0.65,reached: value_patterns,
+liquid_simplex_step_6a,dsolve,value_patterns,same,0.60,accepts,0.65,,
+liquid_simplex_step_6a,dsolve,all,same,0.63,accepts,0.65,,
+liquid_simplex_step_6a_1,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns,
+liquid_simplex_step_6a_1,dsolve,value_patterns,same,0.11,accepts,0.13,,
+liquid_simplex_step_6a_1,dsolve,all,same,0.11,accepts,0.13,,
+liquid_simplex_step_6a_2,dsolve,none,accepts,0.28,accepts,0.28,reached: value_patterns,
+liquid_simplex_step_6a_2,dsolve,value_patterns,same,0.16,accepts,0.28,,
+liquid_simplex_step_6a_2,dsolve,all,same,0.17,accepts,0.28,,
+liquid_simplex_step_6a_3,dsolve,none,accepts,0.27,accepts,0.27,reached: value_patterns,
+liquid_simplex_step_6a_3,dsolve,value_patterns,same,0.13,accepts,0.27,,
+liquid_simplex_step_6a_3,dsolve,all,same,0.12,accepts,0.27,,
+liquid_simplex_step_7a,dsolve,none,accepts,0.13,accepts,0.13,reached: value_patterns,
+liquid_simplex_step_7a,dsolve,value_patterns,same,0.05,accepts,0.13,,
+liquid_simplex_step_7a,dsolve,all,same,0.05,accepts,0.13,,
+liquid_tower,dsolve,none,accepts,0.40,accepts,0.40,reached: value_patterns,
+liquid_tower,dsolve,value_patterns,same,0.20,accepts,0.40,,
+liquid_tower,dsolve,all,same,0.21,accepts,0.40,,
+liquid_tower_asserted,dsolve,none,accepts,0.81,accepts,0.81,reached: value_patterns,
+liquid_tower_asserted,dsolve,value_patterns,same,0.68,accepts,0.81,,
+liquid_tower_asserted,dsolve,all,same,0.61,accepts,0.81,,
+liquid_tower_harder,dsolve,none,accepts,0.89,accepts,0.89,reached: value_patterns,
+liquid_tower_harder,dsolve,value_patterns,same,0.50,accepts,0.89,,
+liquid_tower_harder,dsolve,all,same,0.48,accepts,0.89,,
+liquid_tower_showposts,dsolve,none,accepts,0.06,accepts,0.06,reached: value_patterns,
+liquid_tower_showposts,dsolve,value_patterns,same,0.02,accepts,0.06,,
+liquid_tower_showposts,dsolve,all,same,0.03,accepts,0.06,,
+liquid_tower_simpler,dsolve,none,accepts,0.18,accepts,0.18,reached: value_patterns,
+liquid_tower_simpler,dsolve,value_patterns,same,0.10,accepts,0.18,,
+liquid_tower_simpler,dsolve,all,same,0.09,accepts,0.18,,
+liquid_vecswap,dsolve,none,accepts,0.14,accepts,0.14,reached: value_patterns,
+liquid_vecswap,dsolve,value_patterns,same,0.06,accepts,0.14,,
+liquid_vecswap,dsolve,all,same,0.07,accepts,0.14,,
+liquid_vecswap_simpler,dsolve,none,accepts,0.11,accepts,0.11,reached: value_patterns,
+liquid_vecswap_simpler,dsolve,value_patterns,same,0.06,accepts,0.11,,
+liquid_vecswap_simpler,dsolve,all,same,0.06,accepts,0.11,,
+list_head,gadt,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns",
+list_head,gadt,guard_erasure,same,0.01,accepts,0.03,,
+list_head,gadt,value_patterns,same,0.01,accepts,0.03,,
+list_head,gadt,all,same,0.01,accepts,0.03,,
+local_guard_helper,sprint,none,accepts,2.97,accepts,2.97,"reached: guard_erasure,call_inputs,guardless_callers",
+local_guard_helper,sprint,guard_erasure,same,3.85,accepts,2.97,,
+local_guard_helper,sprint,call_inputs,other type,0.28,accepts,2.97,,
+local_guard_helper,sprint,guardless_callers,other type,1.88,accepts,2.97,,
+local_guard_helper,sprint,all,rejects,0.13,accepts,2.97,"(Cargo, t99)",
+local_guard_pair,sprint,none,accepts,3.78,accepts,3.78,"reached: guard_erasure,call_inputs,guardless_callers",
+local_guard_pair,sprint,guard_erasure,rejects,27.85,accepts,3.78,"(Cargo, t100)",
+local_guard_pair,sprint,call_inputs,same,1.03,accepts,3.78,,
+local_guard_pair,sprint,guardless_callers,same,2.52,accepts,3.78,,
+local_guard_pair,sprint,all,rejects,0.41,accepts,3.78,"(Cargo, t100)",
+local_packed_guards,sprint,none,accepts,3.76,accepts,3.76,"reached: guard_erasure,call_inputs,guardless_callers",
+local_packed_guards,sprint,guard_erasure,rejects,65.68,accepts,3.76,Marker,
+local_packed_guards,sprint,call_inputs,same,4.67,accepts,3.76,,
+local_packed_guards,sprint,guardless_callers,same,2.65,accepts,3.76,,
+local_packed_guards,sprint,all,rejects,2.17,accepts,3.76,No answer in type: term abduction failed,
+marked_calls,sprint,none,accepts,0.91,accepts,0.91,"reached: guard_erasure,call_inputs",
+marked_calls,sprint,guard_erasure,same,1.09,accepts,0.91,,
+marked_calls,sprint,call_inputs,rejects,1.78,accepts,0.91,"(Cargo, t83)",
+marked_calls,sprint,all,rejects,0.19,accepts,0.91,"(Cargo, t83)",
+max_capped_climb,sprint,none,accepts,0.06,accepts,0.06,reached: guard_erasure,
+max_capped_climb,sprint,guard_erasure,same,0.03,accepts,0.06,,
+max_capped_climb,sprint,all,same,0.03,accepts,0.06,,
+moving_cap_interval,sprint,none,accepts,0.13,accepts,0.13,reached: ,
+moving_cap_interval,sprint,all,same,0.13,accepts,0.13,,
+moving_floor,sprint,none,accepts,0.12,accepts,0.12,reached: ,
+moving_floor,sprint,all,same,0.06,accepts,0.12,,
+moving_floor_calls,sprint,none,accepts,0.94,accepts,0.94,reached: ,
+moving_floor_calls,sprint,all,same,1.12,accepts,0.94,,
+moving_interval_guard,sprint,none,accepts,0.35,accepts,0.35,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+moving_interval_guard,sprint,branch_packages,same,0.19,accepts,0.35,,
+moving_interval_guard,sprint,name_consumed_matches,same,0.28,accepts,0.35,,
+moving_interval_guard,sprint,guard_erasure,rejects,0.01,accepts,0.35,Bool,
+moving_interval_guard,sprint,complement_proofs,rejects,0.14,accepts,0.35,Bool,
+moving_interval_guard,sprint,boundary_probes,same,0.24,accepts,0.35,,
+moving_interval_guard,sprint,exclude_bands,same,0.26,accepts,0.35,,
+moving_interval_guard,sprint,guarded_calls,same,0.22,accepts,0.35,,
+moving_interval_guard,sprint,all,rejects,0.01,accepts,0.35,Bool,
+moving_native_menu,sprint,none,accepts,2.43,accepts,2.43,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+moving_native_menu,sprint,affine_retry,same,1.24,accepts,2.43,,
+moving_native_menu,sprint,branch_packages,same,1.23,accepts,2.43,,
+moving_native_menu,sprint,name_consumed_matches,same,2.61,accepts,2.43,,
+moving_native_menu,sprint,guard_erasure,rejects,0.01,accepts,2.43,Bool,
+moving_native_menu,sprint,complement_proofs,rejects,0.84,accepts,2.43,Bool,
+moving_native_menu,sprint,exclude_bands,rejects,4.10,accepts,2.43,Bool,
+moving_native_menu,sprint,guarded_calls,same,2.51,accepts,2.43,,
+moving_native_menu,sprint,all,rejects,0.01,accepts,2.43,Bool,
+mutual_recursion_eval,gadt,none,accepts,0.25,accepts,0.25,reached: ,
+mutual_recursion_eval,gadt,all,same,0.17,accepts,0.25,,
+mutual_recursion_eval_docs,gadt,none,accepts,0.22,accepts,0.22,reached: ,
+mutual_recursion_eval_docs,gadt,all,same,0.17,accepts,0.22,,
+mutual_simple_recursion_eval,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+mutual_simple_recursion_eval,gadt,guard_erasure,same,0.04,accepts,0.05,,
+mutual_simple_recursion_eval,gadt,all,same,0.04,accepts,0.05,,
+non_outsidein_rx,gadt,none,accepts,0.01,accepts,0.01,reached: guard_erasure,
+non_outsidein_rx,gadt,guard_erasure,same,0.01,accepts,0.01,,
+non_outsidein_rx,gadt,all,same,0.01,accepts,0.01,,
+non_pointwise_avl,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure,
+non_pointwise_avl,gadt,guard_erasure,same,0.04,accepts,0.08,,
+non_pointwise_avl,gadt,all,same,0.04,accepts,0.08,,
+non_pointwise_avl_delmin,gadt,none,accepts,0.11,accepts,0.11,reached: guard_erasure,
+non_pointwise_avl_delmin,gadt,guard_erasure,same,0.08,accepts,0.11,,
+non_pointwise_avl_delmin,gadt,all,same,0.08,accepts,0.11,,
+non_pointwise_avl_delmin2,gadt,none,accepts,0.21,accepts,0.21,reached: guard_erasure,
+non_pointwise_avl_delmin2,gadt,guard_erasure,same,0.09,accepts,0.21,,
+non_pointwise_avl_delmin2,gadt,all,same,0.08,accepts,0.21,,
+non_pointwise_avl_delmin_modified,gadt,none,accepts,0.18,accepts,0.18,reached: guard_erasure,
+non_pointwise_avl_delmin_modified,gadt,guard_erasure,same,0.06,accepts,0.18,,
+non_pointwise_avl_delmin_modified,gadt,all,same,0.05,accepts,0.18,,
+non_pointwise_avl_small,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+non_pointwise_avl_small,gadt,guard_erasure,same,0.01,accepts,0.04,,
+non_pointwise_avl_small,gadt,all,same,0.01,accepts,0.04,,
+non_pointwise_avl_small_rec,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+non_pointwise_avl_small_rec,gadt,guard_erasure,same,0.01,accepts,0.04,,
+non_pointwise_avl_small_rec,gadt,all,same,0.01,accepts,0.04,,
+non_pointwise_fd_comp,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure,
+non_pointwise_fd_comp,gadt,guard_erasure,same,0.06,accepts,0.08,,
+non_pointwise_fd_comp,gadt,all,same,0.06,accepts,0.08,,
+non_pointwise_fd_comp2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+non_pointwise_fd_comp2,gadt,guard_erasure,same,0.02,accepts,0.05,,
+non_pointwise_fd_comp2,gadt,all,same,0.02,accepts,0.05,,
+non_pointwise_fd_comp_harder,gadt,none,accepts,0.11,accepts,0.11,reached: guard_erasure,
+non_pointwise_fd_comp_harder,gadt,guard_erasure,same,0.05,accepts,0.11,,
+non_pointwise_fd_comp_harder,gadt,all,same,0.04,accepts,0.11,,
+non_pointwise_leq,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+non_pointwise_leq,gadt,guard_erasure,same,0.01,accepts,0.02,,
+non_pointwise_leq,gadt,all,same,0.01,accepts,0.02,,
+non_pointwise_run_state,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+non_pointwise_run_state,gadt,guard_erasure,same,0.01,accepts,0.03,,
+non_pointwise_run_state,gadt,all,same,0.02,accepts,0.03,,
+non_pointwise_run_state2,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+non_pointwise_run_state2,gadt,guard_erasure,same,0.02,accepts,0.02,,
+non_pointwise_run_state2,gadt,all,same,0.01,accepts,0.02,,
+non_pointwise_split,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+non_pointwise_split,gadt,guard_erasure,same,0.01,accepts,0.02,,
+non_pointwise_split,gadt,all,same,0.01,accepts,0.02,,
+non_pointwise_vary,gadt,none,rejects,0.08,rejects,0.08,"reached: branch_packages,name_consumed_matches,guard_erasure,call_inputs,guardless_callers",
+non_pointwise_vary,gadt,branch_packages,same,0.05,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_vary,gadt,name_consumed_matches,same,0.06,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_vary,gadt,guard_erasure,same,0.05,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_vary,gadt,call_inputs,same,0.06,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_vary,gadt,guardless_callers,same,0.06,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_vary,gadt,all,same,0.05,rejects,0.08,No answer in type: term abduction failed,
+non_pointwise_zip1,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+non_pointwise_zip1,gadt,guard_erasure,same,0.02,accepts,0.04,,
+non_pointwise_zip1,gadt,all,same,0.03,accepts,0.04,,
+non_pointwise_zip1_modified,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+non_pointwise_zip1_modified,gadt,guard_erasure,same,0.02,accepts,0.04,,
+non_pointwise_zip1_modified,gadt,all,same,0.02,accepts,0.04,,
+non_pointwise_zip1_simpler,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+non_pointwise_zip1_simpler,gadt,guard_erasure,same,0.01,accepts,0.02,,
+non_pointwise_zip1_simpler,gadt,all,same,0.01,accepts,0.02,,
+non_pointwise_zip1_simpler2,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+non_pointwise_zip1_simpler2,gadt,guard_erasure,same,0.01,accepts,0.02,,
+non_pointwise_zip1_simpler2,gadt,all,same,0.01,accepts,0.02,,
+oblique_guard,sprint,none,accepts,0.03,accepts,0.03,"reached: guard_erasure,value_patterns",
+oblique_guard,sprint,guard_erasure,same,0.02,accepts,0.03,,
+oblique_guard,sprint,value_patterns,same,0.02,accepts,0.03,,
+oblique_guard,sprint,all,same,0.02,accepts,0.03,,
+observed_coordinate,sprint,none,accepts,0.52,accepts,0.52,"reached: branch_packages,name_consumed_matches,guard_erasure",
+observed_coordinate,sprint,branch_packages,same,0.42,accepts,0.52,,
+observed_coordinate,sprint,name_consumed_matches,rejects,2.80,accepts,0.52,No answer in num: numerical abduction failed,
+observed_coordinate,sprint,guard_erasure,same,0.10,accepts,0.52,,
+observed_coordinate,sprint,all,rejects,0.05,accepts,0.52,No answer in num: numerical abduction failed,
+observed_tag,sprint,none,accepts,0.82,accepts,0.82,"reached: guard_erasure,call_inputs",
+observed_tag,sprint,guard_erasure,same,0.88,accepts,0.82,,
+observed_tag,sprint,call_inputs,rejects,1.96,accepts,0.82,No answer in type: term abduction failed,
+observed_tag,sprint,all,rejects,0.73,accepts,0.82,No answer in type: term abduction failed,
+opaque_guard,sprint,none,accepts,1.73,accepts,1.73,"reached: guard_erasure,call_inputs,guardless_callers",
+opaque_guard,sprint,guard_erasure,same,1.98,accepts,1.73,,
+opaque_guard,sprint,call_inputs,rejects,0.19,accepts,1.73,Cargo,
+opaque_guard,sprint,guardless_callers,rejects,0.87,accepts,1.73,Cargo,
+opaque_guard,sprint,all,rejects,0.09,accepts,1.73,"(Cargo, t88)",
+opposite_result_bands,sprint,none,accepts,20.29,accepts,20.29,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+opposite_result_bands,sprint,branch_packages,same,12.75,accepts,20.29,,
+opposite_result_bands,sprint,name_consumed_matches,same,25.46,accepts,20.29,,
+opposite_result_bands,sprint,guard_erasure,rejects,0.01,accepts,20.29,Bool,
+opposite_result_bands,sprint,complement_proofs,rejects,0.21,accepts,20.29,Bool,
+opposite_result_bands,sprint,exclude_bands,timeout,180.00,accepts,20.29,,timeout
+opposite_result_bands,sprint,all,rejects,0.01,accepts,20.29,Bool,
+ordered_calls,sprint,none,accepts,0.79,accepts,0.79,"reached: guard_erasure,call_inputs",
+ordered_calls,sprint,guard_erasure,same,0.65,accepts,0.79,,
+ordered_calls,sprint,call_inputs,rejects,4.34,accepts,0.79,No answer in type: term abduction failed,
+ordered_calls,sprint,all,rejects,0.47,accepts,0.79,No answer in type: term abduction failed,
+packed_closure,sprint,none,accepts,0.01,accepts,0.01,"reached: branch_packages,guard_erasure",
+packed_closure,sprint,branch_packages,rejects,0.01,accepts,0.01,t10 → t10,
+packed_closure,sprint,guard_erasure,same,0.01,accepts,0.01,,
+packed_closure,sprint,all,rejects,0.01,accepts,0.01,t10 → t10,
+packed_payload,sprint,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+packed_payload,sprint,guard_erasure,same,0.01,accepts,0.03,,
+packed_payload,sprint,all,same,0.01,accepts,0.03,,
+pointwise_avl_ins,gadt,none,accepts,0.18,accepts,0.18,reached: guard_erasure,
+pointwise_avl_ins,gadt,guard_erasure,same,0.10,accepts,0.18,,
+pointwise_avl_ins,gadt,all,same,0.10,accepts,0.18,,
+pointwise_avl_rotl,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+pointwise_avl_rotl,gadt,guard_erasure,same,0.01,accepts,0.02,,
+pointwise_avl_rotl,gadt,all,same,0.01,accepts,0.02,,
+pointwise_extract,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+pointwise_extract,gadt,guard_erasure,same,0.03,accepts,0.05,,
+pointwise_extract,gadt,all,same,0.02,accepts,0.05,,
+pointwise_extract0,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+pointwise_extract0,gadt,guard_erasure,same,0.01,accepts,0.03,,
+pointwise_extract0,gadt,all,same,0.02,accepts,0.03,,
+pointwise_extract1,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+pointwise_extract1,gadt,guard_erasure,same,0.03,accepts,0.04,,
+pointwise_extract1,gadt,all,same,0.03,accepts,0.04,,
+pointwise_extract2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+pointwise_extract2,gadt,guard_erasure,same,0.02,accepts,0.05,,
+pointwise_extract2,gadt,all,same,0.02,accepts,0.05,,
+pointwise_head,gadt,none,rejects,0.15,rejects,0.15,"reached: branch_packages,name_consumed_matches,guard_erasure,call_inputs,guardless_callers",
+pointwise_head,gadt,branch_packages,same,0.09,rejects,0.15,No answer in type: term abduction failed,
+pointwise_head,gadt,name_consumed_matches,same,0.09,rejects,0.15,No answer in type: term abduction failed,
+pointwise_head,gadt,guard_erasure,same,0.09,rejects,0.15,No answer in type: term abduction failed,
+pointwise_head,gadt,call_inputs,same,0.09,rejects,0.15,No answer in type: term abduction failed,
+pointwise_head,gadt,guardless_callers,same,0.08,rejects,0.15,No answer in type: term abduction failed,
+pointwise_head,gadt,all,same,0.09,rejects,0.15,No answer in type: term abduction failed,
+pointwise_rbtree_rotate,gadt,none,accepts,0.08,accepts,0.08,reached: guard_erasure,
+pointwise_rbtree_rotate,gadt,guard_erasure,same,0.02,accepts,0.08,,
+pointwise_rbtree_rotate,gadt,all,same,0.02,accepts,0.08,,
+pointwise_refine,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+pointwise_refine,gadt,guard_erasure,same,0.01,accepts,0.04,,
+pointwise_refine,gadt,all,same,0.01,accepts,0.04,,
+pointwise_run_state,gadt,none,accepts,0.03,accepts,0.03,reached: guard_erasure,
+pointwise_run_state,gadt,guard_erasure,same,0.01,accepts,0.03,,
+pointwise_run_state,gadt,all,same,0.01,accepts,0.03,,
+pointwise_zip2,gadt,none,accepts,0.14,accepts,0.14,reached: guard_erasure,
+pointwise_zip2,gadt,guard_erasure,same,0.06,accepts,0.14,,
+pointwise_zip2,gadt,all,same,0.05,accepts,0.14,,
+pointwise_zip2_harder,gadt,none,accepts,0.07,accepts,0.07,reached: guard_erasure,
+pointwise_zip2_harder,gadt,guard_erasure,same,0.04,accepts,0.07,,
+pointwise_zip2_harder,gadt,all,same,0.05,accepts,0.07,,
+pointwise_zip2_simpler1,gadt,none,accepts,0.02,accepts,0.02,reached: guard_erasure,
+pointwise_zip2_simpler1,gadt,guard_erasure,same,0.01,accepts,0.02,,
+pointwise_zip2_simpler1,gadt,all,same,0.01,accepts,0.02,,
+pointwise_zip2_simpler2,gadt,none,accepts,0.05,accepts,0.05,reached: guard_erasure,
+pointwise_zip2_simpler2,gadt,guard_erasure,same,0.01,accepts,0.05,,
+pointwise_zip2_simpler2,gadt,all,same,0.01,accepts,0.05,,
+pointwise_zip2_simpler3,gadt,none,accepts,0.04,accepts,0.04,reached: guard_erasure,
+pointwise_zip2_simpler3,gadt,guard_erasure,same,0.01,accepts,0.04,,
+pointwise_zip2_simpler3,gadt,all,same,0.01,accepts,0.04,,
+pointwise_zip2_simpler4,gadt,none,accepts,0.09,accepts,0.09,reached: guard_erasure,
+pointwise_zip2_simpler4,gadt,guard_erasure,same,0.03,accepts,0.09,,
+pointwise_zip2_simpler4,gadt,all,same,0.04,accepts,0.09,,
+private_result_key,sprint,none,accepts,16.84,accepts,16.84,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+private_result_key,sprint,branch_packages,same,10.82,accepts,16.84,,
+private_result_key,sprint,name_consumed_matches,same,21.13,accepts,16.84,,
+private_result_key,sprint,guard_erasure,rejects,0.01,accepts,16.84,Bool,
+private_result_key,sprint,complement_proofs,rejects,0.22,accepts,16.84,Bool,
+private_result_key,sprint,exclude_bands,timeout,180.00,accepts,16.84,,timeout
+private_result_key,sprint,all,rejects,0.01,accepts,16.84,Bool,
+public_interval_bound,sprint,none,accepts,0.27,accepts,0.27,reached: guard_erasure,
+public_interval_bound,sprint,guard_erasure,rejects,0.01,accepts,0.27,Bool,
+public_interval_bound,sprint,all,rejects,0.01,accepts,0.27,Bool,
+punctured_two_keys,sprint,none,accepts,8.64,accepts,8.64,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+punctured_two_keys,sprint,affine_retry,same,5.66,accepts,8.64,,
+punctured_two_keys,sprint,branch_packages,same,5.67,accepts,8.64,,
+punctured_two_keys,sprint,name_consumed_matches,same,11.68,accepts,8.64,,
+punctured_two_keys,sprint,guard_erasure,rejects,0.01,accepts,8.64,Bool,
+punctured_two_keys,sprint,complement_proofs,rejects,0.04,accepts,8.64,Bool,
+punctured_two_keys,sprint,exclude_bands,same,11.78,accepts,8.64,,
+punctured_two_keys,sprint,guarded_calls,same,11.75,accepts,8.64,,
+punctured_two_keys,sprint,all,rejects,0.01,accepts,8.64,Bool,
+redundant_supplier,sprint,none,accepts,1.37,accepts,1.37,reached: ,
+redundant_supplier,sprint,all,same,1.31,accepts,1.37,,
+reflected_floor,sprint,none,accepts,1.00,accepts,1.00,reached: ,
+reflected_floor,sprint,all,same,1.21,accepts,1.00,,
+reflected_result_key,sprint,none,accepts,8.92,accepts,8.92,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+reflected_result_key,sprint,affine_retry,same,5.70,accepts,8.92,,
+reflected_result_key,sprint,branch_packages,same,6.19,accepts,8.92,,
+reflected_result_key,sprint,name_consumed_matches,same,12.05,accepts,8.92,,
+reflected_result_key,sprint,guard_erasure,rejects,0.01,accepts,8.92,Bool,
+reflected_result_key,sprint,complement_proofs,rejects,0.03,accepts,8.92,Bool,
+reflected_result_key,sprint,exclude_bands,same,12.31,accepts,8.92,,
+reflected_result_key,sprint,guarded_calls,same,12.50,accepts,8.92,,
+reflected_result_key,sprint,all,rejects,0.01,accepts,8.92,Bool,
+result_dependent_key,sprint,none,accepts,8.28,accepts,8.28,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+result_dependent_key,sprint,affine_retry,same,5.44,accepts,8.28,,
+result_dependent_key,sprint,branch_packages,same,5.55,accepts,8.28,,
+result_dependent_key,sprint,name_consumed_matches,same,9.99,accepts,8.28,,
+result_dependent_key,sprint,guard_erasure,rejects,0.01,accepts,8.28,Bool,
+result_dependent_key,sprint,complement_proofs,rejects,0.03,accepts,8.28,Bool,
+result_dependent_key,sprint,exclude_bands,same,12.03,accepts,8.28,,
+result_dependent_key,sprint,guarded_calls,same,10.78,accepts,8.28,,
+result_dependent_key,sprint,all,rejects,0.01,accepts,8.28,Bool,
+scaled_coordinate,sprint,none,accepts,0.93,accepts,0.93,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure",
+scaled_coordinate,sprint,affine_retry,rejects,0.84,accepts,0.93,No answer in num: numerical abduction failed,
+scaled_coordinate,sprint,branch_packages,same,0.86,accepts,0.93,,
+scaled_coordinate,sprint,name_consumed_matches,rejects,2.35,accepts,0.93,No answer in num: numerical abduction failed,
+scaled_coordinate,sprint,guard_erasure,same,0.20,accepts,0.93,,
+scaled_coordinate,sprint,all,rejects,0.05,accepts,0.93,No answer in num: numerical abduction failed,
+scaled_result_key,sprint,none,accepts,13.23,accepts,13.23,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+scaled_result_key,sprint,branch_packages,same,7.41,accepts,13.23,,
+scaled_result_key,sprint,name_consumed_matches,same,15.24,accepts,13.23,,
+scaled_result_key,sprint,guard_erasure,rejects,0.01,accepts,13.23,Bool,
+scaled_result_key,sprint,complement_proofs,rejects,0.11,accepts,13.23,Bool,
+scaled_result_key,sprint,exclude_bands,timeout,180.00,accepts,13.23,,timeout
+scaled_result_key,sprint,all,rejects,0.04,accepts,13.23,Bool,
+separated_result_keys,sprint,none,accepts,22.97,accepts,22.97,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+separated_result_keys,sprint,branch_packages,same,13.67,accepts,22.97,,
+separated_result_keys,sprint,name_consumed_matches,same,24.75,accepts,22.97,,
+separated_result_keys,sprint,guard_erasure,rejects,0.02,accepts,22.97,Bool,
+separated_result_keys,sprint,complement_proofs,rejects,1.72,accepts,22.97,Bool,
+separated_result_keys,sprint,exclude_bands,same,22.11,accepts,22.97,,
+separated_result_keys,sprint,guarded_calls,same,20.95,accepts,22.97,,
+separated_result_keys,sprint,all,rejects,0.02,accepts,22.97,Bool,
+separating_pair,sprint,none,accepts,0.04,accepts,0.04,reached: ,
+separating_pair,sprint,all,same,0.04,accepts,0.04,,
+shared_result_allowance,sprint,none,accepts,0.88,accepts,0.88,"reached: affine_retry,name_consumed_matches",
+shared_result_allowance,sprint,affine_retry,same,0.44,accepts,0.88,,
+shared_result_allowance,sprint,name_consumed_matches,same,0.44,accepts,0.88,,
+shared_result_allowance,sprint,all,rejects,0.34,accepts,0.88,No answer in type: Answers do not converge,
+shifted_capped_climb,sprint,none,accepts,0.09,accepts,0.09,reached: ,
+shifted_capped_climb,sprint,all,same,0.05,accepts,0.09,,
+signed_tag,sprint,none,accepts,1.86,accepts,1.86,reached: ,
+signed_tag,sprint,all,same,1.92,accepts,1.86,,
+simple_eval,gadt,none,accepts,0.01,accepts,0.01,reached: guard_erasure,
+simple_eval,gadt,guard_erasure,same,0.01,accepts,0.01,,
+simple_eval,gadt,all,same,0.02,accepts,0.01,,
+simple_when,gadt,none,accepts,0.02,accepts,0.02,reached: ,
+simple_when,gadt,all,same,0.01,accepts,0.02,,
+skew_floor,sprint,none,accepts,1.23,accepts,1.23,reached: ,
+skew_floor,sprint,all,same,1.02,accepts,1.23,,
+spectral_cyclic_value,sprint,none,accepts,0.55,accepts,0.55,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral",
+spectral_cyclic_value,sprint,guard_erasure,same,0.55,accepts,0.55,,
+spectral_cyclic_value,sprint,cycle_affine,same,0.58,accepts,0.55,,
+spectral_cyclic_value,sprint,cycle_planar,same,0.52,accepts,0.55,,
+spectral_cyclic_value,sprint,cycle_word,same,0.18,accepts,0.55,,
+spectral_cyclic_value,sprint,cycle_spectral,rejects,0.21,accepts,0.55,No answer in num: numerical abduction failed,
+spectral_cyclic_value,sprint,all,rejects,0.09,accepts,0.55,No answer in num: numerical abduction failed,
+split_shifted_climb,sprint,none,accepts,0.12,accepts,0.12,reached: ,
+split_shifted_climb,sprint,all,same,0.06,accepts,0.12,,
+staged_result_keys,sprint,none,accepts,32.79,accepts,32.79,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+staged_result_keys,sprint,affine_retry,same,14.08,accepts,32.79,,
+staged_result_keys,sprint,branch_packages,same,13.07,accepts,32.79,,
+staged_result_keys,sprint,name_consumed_matches,same,24.00,accepts,32.79,,
+staged_result_keys,sprint,guard_erasure,rejects,0.01,accepts,32.79,Bool,
+staged_result_keys,sprint,complement_proofs,rejects,0.11,accepts,32.79,Bool,
+staged_result_keys,sprint,exclude_bands,same,25.22,accepts,32.79,,
+staged_result_keys,sprint,guarded_calls,same,31.13,accepts,32.79,,
+staged_result_keys,sprint,all,rejects,0.01,accepts,32.79,Bool,
+state_coordinate,sprint,none,accepts,0.47,accepts,0.47,"reached: branch_packages,guard_erasure",
+state_coordinate,sprint,branch_packages,same,0.46,accepts,0.47,,
+state_coordinate,sprint,guard_erasure,same,0.09,accepts,0.47,,
+state_coordinate,sprint,all,rejects,0.06,accepts,0.47,No answer in num: numerical abduction failed,
+state_dependent_interval,sprint,none,accepts,0.16,accepts,0.16,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls",
+state_dependent_interval,sprint,branch_packages,same,0.07,accepts,0.16,,
+state_dependent_interval,sprint,name_consumed_matches,same,0.10,accepts,0.16,,
+state_dependent_interval,sprint,guard_erasure,rejects,0.01,accepts,0.16,Bool,
+state_dependent_interval,sprint,complement_proofs,rejects,0.07,accepts,0.16,Bool,
+state_dependent_interval,sprint,boundary_probes,same,0.10,accepts,0.16,,
+state_dependent_interval,sprint,exclude_bands,same,0.10,accepts,0.16,,
+state_dependent_interval,sprint,sampled_calls,same,0.12,accepts,0.16,,
+state_dependent_interval,sprint,all,rejects,0.01,accepts,0.16,Bool,
+switched_result_band,sprint,none,accepts,14.94,accepts,14.94,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+switched_result_band,sprint,branch_packages,same,6.38,accepts,14.94,,
+switched_result_band,sprint,name_consumed_matches,same,13.13,accepts,14.94,,
+switched_result_band,sprint,guard_erasure,rejects,0.01,accepts,14.94,Bool,
+switched_result_band,sprint,complement_proofs,rejects,0.09,accepts,14.94,Bool,
+switched_result_band,sprint,exclude_bands,timeout,180.00,accepts,14.94,,timeout
+switched_result_band,sprint,all,rejects,0.01,accepts,14.94,Bool,
+symbolic_floor_hint,sprint,none,accepts,0.09,accepts,0.09,reached: ,
+symbolic_floor_hint,sprint,all,same,0.07,accepts,0.09,,
+tagged_floor,sprint,none,accepts,2.43,accepts,2.43,reached: ,
+tagged_floor,sprint,all,same,1.96,accepts,2.43,,
+tied_result_keys,sprint,none,accepts,18.64,accepts,18.64,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands",
+tied_result_keys,sprint,branch_packages,same,7.75,accepts,18.64,,
+tied_result_keys,sprint,name_consumed_matches,same,18.14,accepts,18.64,,
+tied_result_keys,sprint,guard_erasure,rejects,0.01,accepts,18.64,Bool,
+tied_result_keys,sprint,complement_proofs,rejects,0.13,accepts,18.64,Bool,
+tied_result_keys,sprint,exclude_bands,rejects,38.23,accepts,18.64,Bool,
+tied_result_keys,sprint,all,rejects,0.01,accepts,18.64,Bool,
+tighter_supplier,sprint,none,accepts,1.74,accepts,1.74,reached: ,
+tighter_supplier,sprint,all,same,1.53,accepts,1.74,,
+translated_coordinate,sprint,none,accepts,1.36,accepts,1.36,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure",
+translated_coordinate,sprint,affine_retry,rejects,1.32,accepts,1.36,No answer in num: numerical abduction failed,
+translated_coordinate,sprint,branch_packages,same,0.51,accepts,1.36,,
+translated_coordinate,sprint,name_consumed_matches,rejects,3.34,accepts,1.36,No answer in num: numerical abduction failed,
+translated_coordinate,sprint,guard_erasure,same,0.24,accepts,1.36,,
+translated_coordinate,sprint,all,rejects,0.05,accepts,1.36,No answer in num: numerical abduction failed,
+two_input_interval,sprint,none,accepts,1.22,accepts,1.22,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,sampled_calls,symbolic_calls",
+two_input_interval,sprint,branch_packages,same,0.70,accepts,1.22,,
+two_input_interval,sprint,name_consumed_matches,same,0.95,accepts,1.22,,
+two_input_interval,sprint,guard_erasure,rejects,0.02,accepts,1.22,Bool,
+two_input_interval,sprint,complement_proofs,rejects,0.31,accepts,1.22,Bool,
+two_input_interval,sprint,boundary_probes,same,0.94,accepts,1.22,,
+two_input_interval,sprint,exclude_bands,same,0.92,accepts,1.22,,
+two_input_interval,sprint,sampled_calls,same,0.95,accepts,1.22,,
+two_input_interval,sprint,symbolic_calls,same,1.20,accepts,1.22,,
+two_input_interval,sprint,all,rejects,0.02,accepts,1.22,Bool,
+unit_floor_shift,sprint,none,accepts,0.11,accepts,0.11,reached: ,
+unit_floor_shift,sprint,all,same,0.06,accepts,0.11,,
+unreachable_payload,sprint,none,accepts,0.06,accepts,0.06,reached: guard_erasure,
+unreachable_payload,sprint,guard_erasure,rejects,15.58,accepts,0.06,No answer in type: term abduction failed,
+unreachable_payload,sprint,all,rejects,0.55,accepts,0.06,No answer in type: term abduction failed,
+unused_result_key,sprint,none,accepts,14.80,accepts,14.80,"reached: affine_retry,branch_packages,name_consumed_matches,guard_erasure,complement_proofs,exclude_bands,guarded_calls",
+unused_result_key,sprint,affine_retry,same,11.44,accepts,14.80,,
+unused_result_key,sprint,branch_packages,same,9.49,accepts,14.80,,
+unused_result_key,sprint,name_consumed_matches,same,12.35,accepts,14.80,,
+unused_result_key,sprint,guard_erasure,rejects,0.01,accepts,14.80,Bool,
+unused_result_key,sprint,complement_proofs,rejects,0.15,accepts,14.80,Bool,
+unused_result_key,sprint,exclude_bands,same,12.08,accepts,14.80,,
+unused_result_key,sprint,guarded_calls,same,12.56,accepts,14.80,,
+unused_result_key,sprint,all,rejects,0.01,accepts,14.80,Bool,
+variable_width_interval,sprint,none,accepts,0.78,accepts,0.78,"reached: branch_packages,name_consumed_matches,guard_erasure,complement_proofs,boundary_probes,exclude_bands,guarded_calls",
+variable_width_interval,sprint,branch_packages,same,0.43,accepts,0.78,,
+variable_width_interval,sprint,name_consumed_matches,same,0.46,accepts,0.78,,
+variable_width_interval,sprint,guard_erasure,rejects,0.02,accepts,0.78,Bool,
+variable_width_interval,sprint,complement_proofs,rejects,0.09,accepts,0.78,Bool,
+variable_width_interval,sprint,boundary_probes,same,0.44,accepts,0.78,,
+variable_width_interval,sprint,exclude_bands,same,0.44,accepts,0.78,,
+variable_width_interval,sprint,guarded_calls,same,0.14,accepts,0.78,,
+variable_width_interval,sprint,all,rejects,0.01,accepts,0.78,Bool,
+weighted_prefix_cycle,sprint,none,accepts,18.75,accepts,18.75,"reached: branch_packages,name_consumed_matches,guard_erasure,cycle_affine,cycle_planar,cycle_word,cycle_spectral,cycle_caller,cycle_folded,alias_reuse",
+weighted_prefix_cycle,sprint,branch_packages,same,17.53,accepts,18.75,,
+weighted_prefix_cycle,sprint,name_consumed_matches,same,17.15,accepts,18.75,,
+weighted_prefix_cycle,sprint,guard_erasure,same,16.88,accepts,18.75,,
+weighted_prefix_cycle,sprint,cycle_affine,same,16.99,accepts,18.75,,
+weighted_prefix_cycle,sprint,cycle_planar,rejects,17.87,accepts,18.75,No answer in num: numerical abduction failed,
+weighted_prefix_cycle,sprint,cycle_word,same,15.13,accepts,18.75,,
+weighted_prefix_cycle,sprint,cycle_spectral,same,16.50,accepts,18.75,,
+weighted_prefix_cycle,sprint,cycle_caller,same,16.00,accepts,18.75,,
+weighted_prefix_cycle,sprint,cycle_folded,rejects,1.27,accepts,18.75,No answer in num: Numeric inference exceeded the source coefficient range,
+weighted_prefix_cycle,sprint,alias_reuse,other type,13.91,accepts,18.75,,
+weighted_prefix_cycle,sprint,all,rejects,0.06,accepts,18.75,No answer in num: Numeric inference exceeded the source coefficient range,
+word_guard_cycle,sprint,none,accepts,0.14,accepts,0.14,"reached: guard_erasure,cycle_affine,cycle_planar,cycle_word",
+word_guard_cycle,sprint,guard_erasure,same,0.03,accepts,0.14,,
+word_guard_cycle,sprint,cycle_affine,same,0.04,accepts,0.14,,
+word_guard_cycle,sprint,cycle_planar,same,0.03,accepts,0.14,,
+word_guard_cycle,sprint,cycle_word,rejects,0.04,accepts,0.14,No answer in num: numerical abduction failed,
+word_guard_cycle,sprint,all,rejects,0.04,accepts,0.14,No answer in num: numerical abduction failed,
+written_callback,sprint,none,accepts,0.13,accepts,0.13,reached: guard_erasure,
+written_callback,sprint,guard_erasure,same,0.03,accepts,0.13,,
+written_callback,sprint,all,same,0.02,accepts,0.13,,
