@@ -2470,13 +2470,19 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           let ex_items =
             update_new_ex_types q new_ex_types sb sb_chi in
           let more_items = ref [] in
-          let all_exvs = fvs_formula exphi in
           (*[* Format.printf
             "LetVal: exphi=%a@\nexsb=%a@\n%!" pr_formula exphi
             pr_subst exsb; *]*)
-          let typ_sch_ex =
-            if VarSet.is_empty (VarSet.inter bs all_exvs) && exphi = []
-            then fun (x, res) ->
+          (* A bound variable holds only for some matches when its type
+             names a variable the pattern opens, or the pattern's
+             constraint speaks of its type: it is packed into an
+             existential type. *)
+          let hides (_, res) =
+            let res = subst_typ exsb res in
+            not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
+            || snd (prepare_scheme exphi res) <> [] in
+          let packed_vars = List.map fst (List.filter hides env) in
+          let plain (x, res) =
               let res' = subst_typ exsb res in
               let gvs, phi = prepare_scheme phi res' in
               (*[* Format.printf
@@ -2492,9 +2498,10 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 let time = Sys.time () in
                 Format.printf "(t=%.3fs)@\n" (time -. !ntime);
                 ntime := time);
-              x, typ_sch
-            else fun (x, res) ->
+              x, typ_sch in
+          let pack (x, res) =
               let res = subst_typ exsb res in
+              let item_phi = phi in
               let gvs, phi = prepare_scheme phi res in
               let exvs, exphi = prepare_scheme exphi res in
               (*[* Format.printf
@@ -2514,6 +2521,16 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                   (VarSet.diff gvs (VarSet.diff exvs pvs)) in
               let exvs = VarSet.elements exvs in
               let pvs = VarSet.elements pvs in
+              (* The hidden variables come from the pattern unnamed: name
+                 them, as [update_new_ex_types] does, so the export can
+                 print the existential type. *)
+              let hidden = List.filter (fun v -> not (List.mem v pvs)) exvs in
+              let nice_ex, (_, exphi) =
+                nice_ans ~fvs:(add_vars pvs (fvs_typ res)) (hidden, exphi) in
+              let res = hvsubst_typ nice_ex res in
+              let exvs = List.map
+                  (fun v -> try VarMap.find v nice_ex with Not_found -> v)
+                  exvs in
               let ety_id = incr extype_id; !extype_id in
               let ety_n = Extype ety_id in
               let extydec =
@@ -2523,7 +2540,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                      try fst (VarMap.find v sb) with Not_found -> TVar v)
                   pvs in
               let extydef = IValConstr
-                  (None, ety_n, exvs, phi, [res], ety_n, pts, loc) in
+                  (None, ety_n, exvs, exphi, [res], ety_n, pts, loc) in
               more_items := extydef :: extydec :: !more_items;
               let ex_sch = exvs, exphi, [res], ety_n, pvs in
               Hashtbl.add sigma (ety_n) ex_sch;
@@ -2533,8 +2550,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               *]*)
               (* Here in [ety] the variables are free, unlike the
                  occurrences in [exphi]. *)
-              let typ_sch =
-                gvs, phi, TCons (ety_n, List.map (fun v->TVar v) pvs) in
+              (* The parameters are the scheme's: generalize them under the
+                 constraint the definition puts on them. *)
+              let ety = TCons (ety_n, List.map (fun v->TVar v) pvs) in
+              let pgvs, pphi = prepare_scheme item_phi ety in
+              let gvs = VarSet.elements (add_vars gvs pgvs) in
+              let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
+              let typ_sch = gvs, phi, ety in
               if !inform_toplevel
               then Format.printf
                   "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme typ_sch;  
@@ -2544,8 +2566,32 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 Format.printf "(t=%.3fs)@\n" (time -. !ntime);
                 ntime := time);
               x, typ_sch in
+          let typ_sch_ex xres = if hides xres then pack xres else plain xres in
           let typ_schs = List.map typ_sch_ex env in
           gamma := typ_schs @ !gamma;
+          (* A packing binding becomes [let x1, ..., xn = match e with p ->
+             Ex1 x1, ..., xn]: the definition itself packs each hidden
+             variable into its existential type, so the export and the
+             checker see the plain rule for a constructor. *)
+          let p, e, top_sch =
+            if packed_vars = [] then p, e, top_sch else
+              let packed = List.map (fun (x, (_, _, ty)) ->
+                  match ty with
+                  | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
+                    Cons (k, [Var (x, loc)], loc)
+                  | _ -> Var (x, loc)) typ_schs in
+              let gvs, phi = List.fold_left (fun (gvs, phi) (_, (vs, psi, _)) ->
+                  add_vars vs gvs,
+                  phi @ List.filter (fun a -> not (List.mem a phi)) psi)
+                  (VarSet.empty, []) typ_schs in
+              let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
+              let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
+              let p', body, ty = match vars, packed, tys with
+                | [v], [b], [ty] -> v, b, ty
+                | _ -> PCons (tuple, vars, loc), Cons (tuple, packed, loc),
+                       TCons (tuple, tys) in
+              p', App (Lam (None, [p, [], body], loc), e, loc),
+              (VarSet.elements gvs, phi, ty) in
           ex_items @ List.rev !more_items
           @ [ILetVal (docu, p, e, top_sch, typ_schs, elim_extypes, loc)]
   in

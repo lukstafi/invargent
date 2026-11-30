@@ -1710,17 +1710,21 @@ let next_typ fvs =
     then aux (i+1) else v Type_sort in
   aux 0
 
-let next_num fvs =
+(* An index variable keeps its sort: numeric or order. *)
+let next_idx sort fvs =
   let rec aux i =
     let ch, n = i mod numvars_n, i / numvars_n in
     let v s = VNam (s, Char.escaped numvars.[ch] ^
                          (if n>0 then string_of_int n else "")) in
     if VarSet.mem (v Num_sort) fvs || VarSet.mem (v Type_sort) fvs
-    then aux (i+1) else v Num_sort in
+       || VarSet.mem (v Order_sort) fvs
+    then aux (i+1) else v sort in
   aux 0
 
+let next_num fvs = next_idx Num_sort fvs
+
 let next_var allvs s =
-  if s = Type_sort then next_typ allvs else next_num allvs
+  if s = Type_sort then next_typ allvs else next_idx s allvs
 
 let nice_ans ?sb ?(fvs=VarSet.empty) (vs, phi) =
   let named_vs, vs =
