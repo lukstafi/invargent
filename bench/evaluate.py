@@ -16,6 +16,12 @@ For every program in bench/programs.tsv:
    an independent solver process.
 
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
+
+With --ablation, the script instead runs InvarGenT alone with each proposal
+strategy switched off in turn (-disable), and writes ablation.csv and
+ablation.md: per strategy, the programs whose verdict or inferred type
+changes, and per program, the strategies it needs.
+
 Only the Python standard library is needed.
 """
 import argparse
@@ -60,12 +66,16 @@ def first_line(cmd):
 
 
 # CHC solvers: how to run one on a file with a time limit. Each prints
-# its verdict, and after "sat" its model as SMT-LIB define-funs. A solver
-# with "int" gets the integer reading of the clauses (-horn_int): Eldarica
-# 2.3 mis-converts rational terms and prints ill-sorted models for them.
+# its verdict. A solver with "int" gets the integer reading of the clauses
+# (-horn_int): Eldarica 2.3 mis-converts rational terms and prints
+# ill-sorted models for them. A solver with "model" prints its solution
+# after "sat" as SMT-LIB define-funs, which InvarGenT checks. A solver with
+# "existential" also runs on clauses with an existential head; the others
+# get "not CHC" for them. A solver whose command sets no time limit of its
+# own ("own_limit": False) is stopped at the limit itself.
 SOLVERS = {
     "spacer": {
-        "int": False,
+        "int": False, "model": True, "existential": False, "own_limit": True,
         "exe": "z3",
         "version": ["z3", "--version"],
         # z3 prints the model only on request.
@@ -75,21 +85,21 @@ SOLVERS = {
     # The same solver on the integer reading separates the solver from the
     # encoding.
     "spacer_int": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": True,
         "exe": "z3",
         "version": ["z3", "--version"],
         "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
         "stdin": lambda path: open(path).read() + "\n(get-model)\n",
     },
     "eldarica": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": True,
         "exe": "eld",
         "version": ["eld", "-h"],
         "cmd": lambda path, limit: ["eld", "-ssol", "-t:%d" % limit, path],
         "stdin": lambda path: None,
     },
     "golem": {
-        "int": True,
+        "int": True, "model": True, "existential": False, "own_limit": False,
         "exe": "golem",
         "version": ["golem", "--version"],
         "cmd": lambda path, limit: ["golem", "-l", "QF_LIA", "--print-witness", path],
@@ -102,7 +112,8 @@ def verdict(out, status):
     if status is None:
         return "timeout"
     for line in out.splitlines():
-        word = line.strip().lower()
+        # PCSat appends its iteration count: "sat,2".
+        word = line.strip().lower().split(",")[0]
         if word in ("sat", "unsat", "unknown", "timeout"):
             return word
     return "error"
@@ -207,21 +218,22 @@ def evaluate(row, args, solvers):
                 res[col] = ("nothing to infer" if st["queries"] or st["quantified"]
                             else "no numeric constraint")
                 continue
-            if st["existential"] or st["quantified"]:
+            spec = SOLVERS[solver]
+            if (st["existential"] or st["quantified"]) and not spec["existential"]:
                 res[col] = "not CHC"
                 continue
-            spec = SOLVERS[solver]
             path = horn_int if spec["int"] else horn
             if not os.path.exists(path):
                 res[col] = "error"
                 continue
             status, out, secs = run(spec["cmd"](path, args.chc_timeout),
-                                    args.chc_timeout + 10, cwd=work,
+                                    args.chc_timeout + (10 if spec["own_limit"] else 0),
+                                    cwd=work,
                                     stdin=spec["stdin"](path))
             v = verdict(out, status)
             res[col] = v
             res[col + "_time"] = "%.2f" % secs
-            if v == "sat":
+            if v == "sat" and spec["model"]:
                 model = os.path.join(work, solver + ".model")
                 with open(model, "w") as f:
                     f.write(out)
@@ -237,6 +249,387 @@ def evaluate(row, args, solvers):
             shutil.rmtree(work, ignore_errors=True)
         else:
             res["workdir"] = work
+
+
+# The ablation: InvarGenT alone, with each proposal strategy switched off in
+# turn (-disable). The checker is off (-no_check): the question is what the
+# search infers, and the checker's verdicts depend on the machine's load.
+ABLATION_FLAGS = ["-no_check", "-no_verif", "-no_ml", "-reached"]
+REACHED = re.compile(r"^Strategies reached: (.*)$", re.M)
+
+
+def strategies():
+    """The names -disable takes, as the binary lists them."""
+    out = subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                         text=True, check=True).stdout
+    return [line.split()[0] for line in out.splitlines() if line.strip()]
+
+
+def infer_alone(row, args, disable):
+    """One InvarGenT run on a program, with the strategies in `disable` off.
+    Returns its verdict (accepts, rejects or timeout), the time, the
+    normalized signature of an accepted program, the strategies the run
+    reached, and the last line of a rejection."""
+    name, flags = row[0], row[2].split()
+    work = tempfile.mkdtemp(prefix="invargent-ablation-")
+    try:
+        shutil.copy(os.path.join(EXAMPLES, name + ".gadt"), work)
+        status, out, secs = run(
+            [EXE] + ABLATION_FLAGS + (["-disable", ",".join(disable)] if disable else [])
+            + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
+        got = os.path.join(work, name + ".gadti")
+        res = {"time": secs, "signature": None, "detail": ""}
+        if status is None:
+            res["verdict"] = "timeout"
+        elif status < 0:
+            # Killed by a signal, such as the system's memory limit: no verdict.
+            res["verdict"] = "killed"
+            res["detail"] = "signal %d" % -status
+        elif status != 0:
+            res["verdict"] = "rejects"
+            # The error, without the hints printed after it.
+            lines = []
+            for l in out.splitlines():
+                if l.startswith(("Perhaps", "To allow", "To skip")):
+                    break
+                if l.strip() and not REACHED.match(l):
+                    lines.append(l.strip())
+            res["detail"] = (lines[-1:] or [""])[0][:160]
+        else:
+            res["verdict"] = "accepts"
+            res["signature"] = normalize(open(got).read()) if os.path.exists(got) else ""
+        m = REACHED.search(out)
+        # A run cut off by the time limit printed nothing: its reached set
+        # is unknown.
+        res["reached"] = None if m is None else [s for s in m.group(1).split(",") if s]
+        return res
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def compare(base, other):
+    """How a run with strategies off differs from the default run."""
+    if other["verdict"] == "killed":
+        return "killed"
+    if other["verdict"] == base["verdict"]:
+        if other["verdict"] == "accepts" and other["signature"] != base["signature"]:
+            return "other type"
+        return "same"
+    return other["verdict"]
+
+
+def load_average():
+    return "%.1f" % os.getloadavg()[0] if hasattr(os, "getloadavg") else "?"
+
+
+def ablation(rows, args, tc):
+    names = strategies()
+    load_start = load_average()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
+
+    def run_all(jobs):
+        futures = {pool.submit(infer_alone, row, args, disable): key
+                   for key, (row, disable) in jobs.items()}
+        done = {}
+        for fut in concurrent.futures.as_completed(futures):
+            done[futures[fut]] = fut.result()
+        return done
+
+    # 1. The default run of every program, recording what it reached.
+    base = run_all({row[0]: (row, []) for row in rows})
+    for row in rows:
+        b = base[row[0]]
+        print("%-40s %-8s %6.2fs reached %s" % (
+            row[0], b["verdict"], b["time"],
+            "unknown" if b["reached"] is None else ",".join(b["reached"]) or "-"),
+            file=sys.stderr)
+    # 2. Each strategy off in turn. A program runs only with the strategies
+    #    its default run reached: a switch the run never read cannot change
+    #    it. With --ablation-full, it runs with all of them. A program whose
+    #    default run timed out has no verdict to compare with, and is left out.
+    pairs = {}
+    for row in rows:
+        reached = base[row[0]]["reached"]
+        if base[row[0]]["verdict"] == "timeout":
+            continue
+        tried = names if args.ablation_full or reached is None else reached
+        for s in tried:
+            pairs[(row[0], s)] = (row, [s])
+        pairs[(row[0], "all")] = (row, ["all"])
+    off = run_all(pairs)
+    pool.shutdown()
+    # 3. Run each differing cell once more, alone: the time limit is
+    #    wall-clock, so a loaded machine can turn an answer into a timeout.
+    by_name = {row[0]: row for row in rows}
+    cells = {}
+    for (name, s), r in off.items():
+        outcome = compare(base[name], r)
+        if outcome != "same":
+            again = compare(base[name], infer_alone(by_name[name], args, [s]))
+            if again != outcome:
+                outcome = "unstable (%s, then %s)" % (outcome, again)
+        cells[(name, s)] = (outcome, r)
+    tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
+               % (load_start, load_average(), os.cpu_count() or 0)]
+    write_ablation(rows, names, base, cells, args, tc)
+
+
+def write_ablation(rows, names, base, cells, args, tc):
+    os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "ablation.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["program", "tier", "strategy", "outcome", "time",
+                    "baseline", "baseline_time", "detail"])
+        for row in rows:
+            b = base[row[0]]
+            w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
+                        b["verdict"], "%.2f" % b["time"],
+                        "reached: " + ("unknown" if b["reached"] is None
+                                       else ",".join(b["reached"]))])
+            for s in names + ["all"]:
+                if (row[0], s) in cells:
+                    outcome, r = cells[(row[0], s)]
+                    w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
+                                b["verdict"], "%.2f" % b["time"], r["detail"]])
+    header = tc + [
+        "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
+        "InvarGenT runs alone, with `-no_check`: the question is what the search "
+        "infers, and the checker's verdicts depend on the machine's load.",
+        "the time limit is wall-clock, so on a loaded machine a run can time out "
+        "that would finish on a quiet one. Only verdicts and types are claimed; "
+        "the times are not comparable across rows, nor with `results.md`.",
+        "every strategy is switched off on every program (`--ablation-full`)."
+        if args.ablation_full else
+        "a program runs only with the strategies its default run reached; a "
+        "switch the run never read cannot change it. A program whose default "
+        "run times out has no verdict to compare with, and is not ablated."]
+    render_ablation(args.out, header)
+
+
+def recheck_timeouts(args):
+    """Run every timed-out cell of ablation.csv again, alone, and record both
+    outcomes. A cell that finishes the second time takes that verdict."""
+    path = os.path.join(args.out, "ablation.csv")
+    records = list(csv.DictReader(open(path)))
+    by_name = {}
+    for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
+        if not line.startswith("#") and line.strip():
+            fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
+            by_name[fields[0]] = fields
+    timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
+                              for w in ("timeout", "killed"))
+    # Rerun with the limit of the run that wrote the table.
+    m = re.search(r"limit: InvarGenT (\d+) s", "\n".join(ablation_header(args.out)))
+    if m:
+        args.infer_timeout = int(m.group(1))
+    names = strategies()
+    programs = []
+    for r in records:
+        if timed_out(r) and r["program"] not in programs:
+            programs.append(r["program"])
+    load_start = load_average()
+    count = 0
+    for name in programs:
+        row = by_name[name]
+        # The default run again, for the signature the rechecked cells are
+        # compared with.
+        base = infer_alone(row, args, [])
+        for r in records:
+            if r["program"] != name or not timed_out(r):
+                continue
+            # A default run that times out again leaves nothing to compare
+            # with: the program is not ablated, and its cells are not rerun.
+            if base["verdict"] in ("timeout", "killed") and r["strategy"] != "none":
+                continue
+            count += 1
+            if r["strategy"] == "none":
+                again, outcome = base, base["verdict"]
+            else:
+                again = infer_alone(row, args, [r["strategy"]])
+                outcome = compare(base, again)
+            print("%-40s %-22s %s -> %s" % (name, r["strategy"], r["outcome"], outcome),
+                  file=sys.stderr)
+            r["first_outcome"] = r["outcome"]
+            r["outcome"] = outcome
+            r["time"] = "%.2f" % again["time"]
+            if r["strategy"] == "none":
+                r["baseline"] = outcome
+                r["detail"] = "reached: " + ("unknown" if base["reached"] is None
+                                             else ",".join(base["reached"]))
+        if base["verdict"] in ("timeout", "killed"):
+            continue
+        for r in records:
+            if r["program"] == name:
+                r["baseline"] = base["verdict"]
+        # A default run that finishes now, where it timed out before, has no
+        # strategy cells yet: run the strategies it reached, and all of them.
+        if not any(r["program"] == name and r["strategy"] != "none" for r in records):
+            at = max(i for i, r in enumerate(records) if r["program"] == name)
+            for s in (base["reached"] if base["reached"] is not None else names) + ["all"]:
+                again = infer_alone(row, args, [s])
+                count += 1
+                at += 1
+                records.insert(at, {
+                    "program": name, "tier": row[1], "strategy": s,
+                    "outcome": compare(base, again), "time": "%.2f" % again["time"],
+                    "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
+                    "detail": again["detail"], "first_outcome": "not run"})
+    fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
+              "baseline_time", "detail", "first_outcome"]
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for r in records:
+            w.writerow(r)
+    header = ablation_header(args.out) + [
+        "recheck (`--recheck`): %d cells that timed out were run again, one at a "
+        "time, on %s; load average %s at the start, %s at the end"
+        % (count, datetime.datetime.now().isoformat(timespec="seconds"),
+           load_start, load_average())]
+    render_ablation(args.out, header)
+
+
+def ablation_header(out):
+    """The header lines of an ablation.md written before, for --ablation-render."""
+    lines = []
+    for line in open(os.path.join(out, "ablation.md")):
+        if line.startswith("- "):
+            lines.append(line[2:].rstrip("\n"))
+        elif lines:
+            break
+    return lines
+
+
+def render_ablation(out_dir, header):
+    """Write ablation.md from ablation.csv. The header lines name the commit,
+    the machine and the limits of the run that wrote the CSV."""
+    # The strategies of the run are those its CSV names; the binary, when
+    # built, adds its descriptions and the strategies no program reached.
+    try:
+        listing = subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                                 text=True).stdout.splitlines()
+    except OSError:
+        listing = []
+    doc = dict(l.split(None, 1) for l in listing if l.strip())
+    names = []
+    progs, tier, base, cells = [], {}, {}, {}
+    for r in csv.DictReader(open(os.path.join(out_dir, "ablation.csv"))):
+        if r["strategy"] == "none":
+            progs.append(r["program"])
+            tier[r["program"]] = r["tier"]
+            reached = r["detail"][len("reached: "):]
+            base[r["program"]] = {
+                "verdict": r["outcome"], "time": float(r["time"]),
+                "reached": None if reached == "unknown"
+                else [s for s in reached.split(",") if s]}
+        else:
+            if r["strategy"] != "all" and r["strategy"] not in names:
+                names.append(r["strategy"])
+            first = r.get("first_outcome") or ""
+            cells[(r["program"], r["strategy"])] = r["outcome"] + (
+                "" if not first else ", rechecked" if first == r["outcome"]
+                else ", run when the default finished" if first == "not run"
+                else ", rechecked: first %s" % first)
+    # A program whose default run times out has no verdict to compare with,
+    # so it is outside the ablation.
+    for p in progs:
+        if base[p]["reached"]:
+            names += [s for s in base[p]["reached"] if s not in names]
+    # In the registry's order, then any the binary no longer has.
+    names = list(doc) + [s for s in names if s not in doc]
+    outside = [p for p in progs if base[p]["verdict"] in ("timeout", "killed")]
+    progs = [p for p in progs if p not in outside]
+    changed_cell = lambda p, s: not cells.get((p, s), "same").startswith(("same", "killed"))
+    # The programs whose default run consulted each strategy; a default run
+    # cut off by the time limit counts for every strategy.
+    reached = {s: [p for p in progs if base[p]["reached"] is None
+                   or s in base[p]["reached"]] for s in names}
+    changed = {s: [p for p in progs if changed_cell(p, s)] for s in names + ["all"]}
+    needs = {p: [s for s in names if changed_cell(p, s)] for p in progs}
+    affected = [p for p in progs if needs[p] or changed_cell(p, "all")]
+    # A killed run gives no verdict: such a program is not counted unchanged.
+    killed_cell = lambda p, s: cells.get((p, s), "").startswith("killed")
+    inconclusive = [p for p in progs
+                    if any(killed_cell(p, s) for s in names + ["all"])]
+    any_killed = bool(inconclusive)
+    out = ["# Ablation of the proposal strategies", ""]
+    out += ["Generated by `bench/evaluate.py --ablation`. Toolchain and machine:", ""]
+    out += ["- " + l for l in header] + [""]
+    out += ["Each run switches one strategy off (`invargent -disable <name>`) and is "
+            "compared with the default run of the same program, not with the "
+            "`.gadti.target`. `other type`: accepted with a different signature. "
+            "`rejects`, `timeout`, `accepts`: the verdict changed to this. A cell that "
+            "changed is run a second time alone; `unstable` means the two runs "
+            "disagree. The `all` row switches every strategy off at once, which also "
+            "shows the rows where two strategies cover for each other.", "",
+            "Not switched: the call openings at two endpoints, at the hull and at the "
+            "components (`Endpoints`, `Result_keys`), which #38 removes. They stay on "
+            "in every run, so they can mask the effect of `exclude_bands`. Nor is the "
+            "erasure of guarded arms through `impossible_guard` and "
+            "`Already_excluded`, which #6 removes, but it belongs to the mode that "
+            "`guard_erasure` switches off. So the `guard_erasure` row also counts "
+            "the programs that rest on those two routes, and cannot be judged until "
+            "#6 lands. Switches nest: `complement_proofs` is the pass that collects "
+            "the guard bands and the ambiguous comparisons, so without it "
+            "`boundary_probes` and the call proposals have nothing to work on, and "
+            "its row includes theirs. The "
+            "times of the cyclic-value rows include the check of each tight opening "
+            "the search exports (#44, `NumS.instance_opening`), which is part of "
+            "those strategies, not a strategy of its own.", ""]
+    # Per tier: how many programs give the same verdict and type with every
+    # strategy off, one at a time and all at once.
+    out += ["## Summary by tier", "",
+            "| tier | programs | default run times out: not ablated | ablated "
+            "| unchanged with every strategy off | changed |"
+            + (" a run was killed |" if any_killed else ""),
+            "|---|---|---|---|---|---|" + ("---|" if any_killed else "")]
+    for t in ["dsolve", "gadt", "sprint", "all"]:
+        ps = [p for p in progs if t == "all" or tier[p] == t]
+        off = [p for p in outside if t == "all" or tier[p] == t]
+        if not ps and not off:
+            continue
+        hit = [p for p in ps if p in affected]
+        open_ = [p for p in ps if p in inconclusive and p not in affected]
+        out.append("| %s | %d | %d | %d | %d | %d |" % (
+            t, len(ps) + len(off), len(off), len(ps),
+            len(ps) - len(hit) - len(open_), len(hit))
+            + (" %d |" % len(open_) if any_killed else ""))
+    out += ["", "A program is unchanged when its verdict and its inferred type are the "
+            "same with each strategy off in turn and with all of them off at once. "
+            "A program whose default run times out has no verdict to compare with, "
+            "so it is outside the ablation"
+            + (": " + ", ".join("%s (%s)" % (p, tier[p]) for p in outside)
+               if outside else "") + ".", ""]
+    out += ["## Strategies", "",
+            "| strategy | what it proposes | programs reaching it | programs changed | changes |",
+            "|---|---|---|---|---|"]
+    for s in names + ["all"]:
+        out.append("| %s | %s | %s | %d | %s |" % (
+            s, doc.get(s, "every strategy off").strip(),
+            len(reached[s]) if s in reached else len(progs), len(changed[s]),
+            ", ".join("%s (%s)" % (p, cells[(p, s)]) for p in changed[s])))
+    # A killed run has no verdict: its strategy is not shown to be unneeded.
+    unused = [s for s in names if reached[s] and not changed[s]
+              and not any(killed_cell(p, s) for p in progs)]
+    unreached = [s for s in names if not reached[s]]
+    out += ["", "**Needed by no program:** " + (", ".join(unused) if unused else "none")
+            + ". These are reached by some program, and switching any one of them off "
+            "changes no row.", "",
+            "**Reached by no program:** " + (", ".join(unreached) if unreached else "none")
+            + ".", ""]
+    out += ["## Programs that change", "",
+            "| program | tier | default run | time (s) | strategies it needs | all off |",
+            "|---|---|---|---|---|---|"]
+    for p in affected:
+        out.append("| %s | %s | %s | %.2f | %s | %s |" % (
+            p, tier[p], base[p]["verdict"], base[p]["time"],
+            ", ".join("%s (%s)" % (s, cells[(p, s)]) for s in needs[p]) or "none",
+            cells.get((p, "all"), "same")))
+    out += ["", "Programs not listed give the same verdict and type with every "
+            "strategy off, one at a time and all at once.", ""]
+    with open(os.path.join(out_dir, "ablation.md"), "w") as f:
+        f.write("\n".join(out))
+    print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
 def toolchain(solvers):
@@ -401,7 +794,27 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
+    ap.add_argument("--ablation", action="store_true",
+                    help="run InvarGenT alone with each proposal strategy off in turn, "
+                    "and write ablation.{csv,md} instead of the solver table")
+    ap.add_argument("--ablation-full", action="store_true",
+                    help="with --ablation, switch every strategy off on every program, "
+                    "not only the ones its default run reached")
+    ap.add_argument("--recheck", action="store_true",
+                    help="run each timed-out cell of the ablation.csv in --out again, "
+                    "alone, and rewrite the table")
+    ap.add_argument("--ablation-render", action="store_true",
+                    help="rewrite ablation.md from the ablation.csv in --out, "
+                    "keeping the header of the run that wrote it")
     args = ap.parse_args()
+    if args.recheck:
+        recheck_timeouts(args)
+        return
+    if args.ablation_render:
+        render_ablation(args.out, ablation_header(args.out))
+        return
+    if args.ablation_full:
+        args.ablation = True
 
     if not args.no_build:
         subprocess.run(["dune", "build"], cwd=ROOT, check=True,
@@ -416,6 +829,12 @@ def main():
         if args.tier and fields[1] not in args.tier:
             continue
         rows.append(fields)
+    if args.ablation:
+        # The solvers' versions do not matter here.
+        tc = toolchain([])[:4]
+        print("\n".join(tc), file=sys.stderr)
+        ablation(rows, args, tc)
+        return
     solvers = [s for s in args.solvers.split(",")
                if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
     tc = toolchain(solvers)

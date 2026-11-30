@@ -1,0 +1,98 @@
+(** Tests for the registry of proposal strategies (the ablation of #17).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+open OUnit
+
+(* The signature the command line would print for a fixture, run with the
+   integer target as the command line is, or the rejection it raises. *)
+let infer_fixture file =
+  let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+  match InvarGenTTest.infer_source ~integer_target:true source with
+  | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
+  | exception exn -> Error exn
+
+(* How a witness changes when its strategy is off. *)
+type change =
+  | Rejects of InvarGenTTest.rejection
+  | Rejects_saying of string  (** a rejection that [rejection] does not name *)
+  | Other_type
+
+(* Each strategy with a fixture whose outcome changes when that strategy
+   alone is off. A switch wired to nothing fails its row. *)
+let witnesses : (Strategy.t * string * change) list =
+  let open InvarGenTTest in
+  let open Strategy in
+  let r reason = Rejects reason in [
+    affine_retry, "joint_affine_abduction", r Num_abduction;
+    joint_retry, "joint_affine_abduction", r Num_abduction;
+    combined_guards, "broader_guard", r Num_abduction;
+    branch_packages, "packed_closure", r Type_mismatch;
+    name_consumed_matches, "observed_coordinate", r Num_budget;
+    value_patterns, "constructor_value_bounds", r Num_abduction;
+    exclude_bands, "fractional_guard_result", r Type_mismatch;
+    guardless_callers, "local_guard_helper", Other_type;
+    guard_erasure, "guarded_interval_bands", r Type_mismatch;
+    complement_proofs, "interior_interval", r Type_mismatch;
+    call_inputs, "callback_input", Rejects_saying "term abduction failed";
+    cycle_affine, "affine_cyclic_values", r Not_converging;
+    cycle_planar, "weighted_prefix_cycle", r Num_abduction;
+    cycle_word, "word_guard_cycle", r Num_abduction;
+    cycle_spectral, "spectral_cyclic_value", r Num_abduction;
+    cycle_caller, "caller_cyclic_value", r Num_abduction;
+    cycle_folded, "folded_quadratic_cycle", r Num_abduction;
+    alias_reuse, "weighted_prefix_cycle", Other_type;
+  ]
+
+(* The strategies that no program of bench/programs.tsv needs, as
+   bench/results/ablation.md found: the finding for #18. *)
+let no_witness : Strategy.t list =
+  Strategy.[boundary_probes; sampled_calls; symbolic_calls; guarded_calls]
+
+let tests = "Strategy" >::: [
+    "the strategy names are unique" >:: (fun () ->
+        let names = Strategy.names () in
+        assert_equal ~printer:string_of_int (List.length names)
+          (List.length (List.sort_uniq compare names)));
+    "an unknown strategy name is refused" >:: (fun () ->
+        match Strategy.without ["affine_retry,no_such_strategy"] (fun () -> ()) with
+        | () -> assert_failure "-disable accepted an unknown name"
+        | exception Arg.Bad msg ->
+          assert_bool msg (InvarGenTTest.contains msg "no_such_strategy"));
+    "a group switches off each of its strategies, and without restores them" >:: (fun () ->
+        (try Strategy.without ["cycles"] (fun () ->
+             assert_bool "cycle_word is still on" (not (Strategy.on Strategy.cycle_word));
+             assert_bool "affine_retry is off too" (Strategy.on Strategy.affine_retry);
+             raise Exit)
+         with Exit -> ());
+        assert_bool "cycle_word stays off afterwards" Strategy.cycle_word.Strategy.enabled);
+    "every strategy has a witness or is listed as needed by no fixture" >:: (fun () ->
+        let covered = List.map (fun (s, _, _) -> s) witnesses @ no_witness in
+        List.iter (fun s ->
+            assert_bool (s.Strategy.name ^ " has no witness and is not listed")
+              (List.memq s covered)) (Strategy.all ()));
+    "each strategy changes its witness when it is off" >:::
+    List.map (fun (s, file, expected) ->
+        (s.Strategy.name ^ ": " ^ file) >:: (fun () ->
+            let default = infer_fixture file in
+            let off = Strategy.without [s.Strategy.name] (fun () -> infer_fixture file) in
+            match default, off, expected with
+            | Error exn, _, _ ->
+              assert_failure (file ^ " is rejected by default: " ^ Printexc.to_string exn)
+            | Ok _, _, Rejects reason ->
+              InvarGenTTest.assert_rejected (file ^ " without " ^ s.Strategy.name) reason
+                (fun () -> match off with Ok _ -> () | Error exn -> raise exn)
+            | Ok _, Ok _, Rejects_saying _ ->
+              assert_failure (file ^ " is accepted without " ^ s.Strategy.name)
+            | Ok _, Error exn, Rejects_saying part ->
+              let shown = Terms.pr_to_str Terms.pr_exception exn in
+              assert_bool (file ^ " without " ^ s.Strategy.name ^ ": " ^ shown)
+                (InvarGenTTest.contains shown part)
+            | Ok before, Ok after, Other_type ->
+              assert_bool (file ^ " has the same signature without " ^ s.Strategy.name)
+                (not (Aux.equal_modulo_layout before after))
+            | Ok _, Error exn, Other_type ->
+              assert_failure (file ^ " is rejected without " ^ s.Strategy.name ^ ": "
+                              ^ Printexc.to_string exn)))
+      witnesses;
+  ]

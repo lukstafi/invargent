@@ -2138,18 +2138,19 @@ let run_in_mode setting mode search =
   try let result = search () in setting := previous; result
   with exn -> setting := previous; raise exn
 
-let with_retry setting search =
+let with_retry strategy setting search =
   match !setting with
   | Recover | Observe _ -> search ()
   | Ordinary ->
     let seen = ref false in
     try run_in_mode setting (Observe seen) search with
-    | (Terms.NoAnswer _ | Terms.Contradiction _) as original when !seen ->
+    | (Terms.NoAnswer _ | Terms.Contradiction _) as original
+      when !seen && Strategy.on strategy ->
       (try run_in_mode setting Recover search with
        | Terms.NoAnswer _ | Terms.Contradiction _ -> raise original
        | Failure msg when msg = "int_of_big_int" -> raise original)
 
-let with_affine_retry search = with_retry affine_search search
+let with_affine_retry search = with_retry Strategy.affine_retry affine_search search
 
 let observe_guard_choices search =
   let seen = ref false in
@@ -2161,7 +2162,7 @@ let with_combined_guards search = run_in_mode guard_choice Recover search
 (* Affine recovery can run on a tentative call policy. Joint recovery runs
    outside those policies so an existing successful declaration finishes first. *)
 let with_joint_retry search =
-  with_retry joint_search (fun () -> match !joint_search with
+  with_retry Strategy.joint_retry joint_search (fun () -> match !joint_search with
       | Recover -> run_in_mode affine_search Recover search
       | Ordinary | Observe _ -> search ())
 

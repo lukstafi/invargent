@@ -3,16 +3,18 @@
 # bench/liquid use, at the versions the results were produced with. Each step
 # is skipped when its tool is already there at the right version.
 #
-#   bench/setup.sh            Eldarica, GHC and cabal
+#   bench/setup.sh            Eldarica, Golem, GHC and cabal
+#   bench/setup.sh --solvers  only the CHC solvers: Eldarica and Golem
 #   bench/setup.sh --liquid   also build LiquidHaskell and check the ports
 #
-# Eldarica goes to $PREFIX (default ~/.local/bin). GHC and cabal come from ghcup,
+# Eldarica and Golem go to $PREFIX (default ~/.local/bin). GHC and cabal come from ghcup,
 # which must be installed first: `brew install ghcup` on macOS, or the installer
 # at https://www.haskell.org/ghcup/. z3 comes from the system package manager.
 set -euo pipefail
 
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 ELDARICA_VERSION=2.3
+GOLEM_VERSION=0.9.0
 GHC_VERSION=9.14.1
 CABAL_VERSION=3.16.1.0
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -61,6 +63,45 @@ else
   say "eldarica: installed $("$PREFIX/eld" -h 2>&1 | head -1) as $PREFIX/eld"
 fi
 
+# Golem: the release's static build, an archive holding the one binary.
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)
+    golem_asset=golem-arm-osx.tar.bz2
+    golem_sha=a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc ;;
+  Darwin-x86_64)
+    golem_asset=golem-x64-osx.tar.bz2
+    golem_sha=0c1a2855b1c64bbb43d472d87794134d2cce2d1df1f7859b8be7bb148eb561ad ;;
+  Linux-x86_64)
+    golem_asset=golem-x64-linux.tar.bz2
+    golem_sha=8209e804c6d4870e52d8d53b605a19145309445bffbd7e89f3ab4db31afdc490 ;;
+  *)
+    golem_asset="" ;;
+esac
+if command -v golem >/dev/null && golem --version 2>&1 | grep -q "$GOLEM_VERSION"; then
+  say "golem: $(golem --version 2>&1 | head -1) at $(command -v golem)"
+elif [ -z "$golem_asset" ]; then
+  say "golem: no release build for $(uname -s) $(uname -m). Skipping."
+else
+  gtmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp:-}" "$gtmp"' EXIT
+  curl -sSLf -o "$gtmp/$golem_asset" \
+    "https://github.com/usi-verification-and-security/golem/releases/download/v$GOLEM_VERSION/$golem_asset"
+  [ "$(sha256 "$gtmp/$golem_asset")" = "$golem_sha" ] \
+    || die "golem: checksum mismatch for $golem_asset"
+  tar -xjf "$gtmp/$golem_asset" -C "$gtmp" golem
+  mkdir -p "$PREFIX"
+  install -m 755 "$gtmp/golem" "$PREFIX/golem"
+  say "golem: installed $("$PREFIX/golem" --version 2>&1 | head -1) as $PREFIX/golem"
+fi
+
+if [ "${1:-}" = "--solvers" ]; then
+  case ":$PATH:" in
+    *":$PREFIX:"*) ;;
+    *) say "Add $PREFIX to PATH for eld and golem." ;;
+  esac
+  exit 0
+fi
+
 # GHC and cabal, from ghcup. bench/liquid/cabal.project names ghc-$GHC_VERSION,
 # so the defaults ghcup sets do not matter to the build.
 command -v ghcup >/dev/null \
@@ -87,5 +128,5 @@ case ":$PATH:" in
 esac
 case ":$PATH:" in
   *":$PREFIX:"*) ;;
-  *) say "Add $PREFIX to PATH for eld." ;;
+  *) say "Add $PREFIX to PATH for eld and golem." ;;
 esac
