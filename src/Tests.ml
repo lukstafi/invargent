@@ -6,9 +6,17 @@ let tests =
                     AbductionTest.tests; DisjElimTest.tests;
                     InvariantsTest.tests; InvarGenTTest.tests]
 
+(* ounit2 counts a todo case as a failure. The todo cases here record known
+   limitations, so they are reported as skips, with the reason kept. *)
+let rec todo_as_skip = function
+  | TestCase f ->
+    TestCase (fun () ->
+        try f () with OUnitTest.Todo msg -> skip_if true ("todo: " ^ msg))
+  | TestList tests -> TestList (List.map todo_as_skip tests)
+  | TestLabel (label, test) -> TestLabel (label, todo_as_skip test)
+
+(* run_test_tt_main reads ounit2's options (-runner, -shards, -only-test,
+   -list-test) from the command line and exits 1 when a case fails or
+   errors. Its default runner forks worker processes. *)
 let () =
-  let results = OUnit.run_test_tt ~verbose:true tests in
-  let failed = function
-    | OUnit.RFailure _ | OUnit.RError _ -> true
-    | OUnit.RSuccess _ | OUnit.RSkip _ | OUnit.RTodo _ -> false in
-  if List.exists failed results then exit 1
+  OUnit2.run_test_tt_main (OUnit.ounit2_of_ounit1 (todo_as_skip tests))
