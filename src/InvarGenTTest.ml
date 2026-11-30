@@ -12,11 +12,12 @@ let short_tests_only = ref false
 
 let input_file file =
   let f = open_in file in
-  let buf = Buffer.create 256 in
-  (try
-     while true do Buffer.add_channel buf f 1 done
-   with End_of_file -> ());
-  Buffer.contents buf
+  Fun.protect ~finally:(fun () -> close_in_noerr f) (fun () ->
+      let buf = Buffer.create 256 in
+      (try
+         while true do Buffer.add_channel buf f 1 done
+       with End_of_file -> ());
+      Buffer.contents buf)
 
 let signature_tokens text =
   let buf = Lexing.from_string text in
@@ -32,22 +33,24 @@ let example_path name =
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
     next to it. Tests run in parallel and several share an example, so
-    nothing is written beside the fixtures. *)
+    nothing is written beside the fixtures. Afterwards error locations
+    name the fixture again, not the deleted copy. *)
 let with_scratch_copy file k =
   let prefix = "invargent_" ^ Filename.basename file ^ "_" in
   let copy = Filename.temp_file prefix ".gadt" in
   let base = Filename.chop_suffix copy ".gadt" in
   let cleanup () =
-    List.iter (fun ext -> try Sys.remove (base ^ ext) with Sys_error _ -> ())
+    Defs.current_file_name := file ^ ".gadt";
+    List.iter (fun ext ->
+        let path = base ^ ext in
+        if Sys.file_exists path then Sys.remove path)
       [".gadt"; ".gadti"; ".ml"; ".mli"; ".cmi"; ".cmo"] in
-  match
-    let chan = open_out_bin copy in
-    output_string chan (input_file (file ^ ".gadt"));
-    close_out chan;
-    k base
-  with
-  | result -> cleanup (); result
-  | exception exn -> cleanup (); raise exn
+  Fun.protect ~finally:cleanup (fun () ->
+      let chan = open_out_bin copy in
+      Fun.protect ~finally:(fun () -> close_out_noerr chan) (fun () ->
+          output_string chan (input_file (file ^ ".gadt"));
+          close_out chan);
+      k base)
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
