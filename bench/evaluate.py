@@ -233,12 +233,36 @@ def clauses_of(path):
     return [l for l in open(path).read().splitlines() if not l.startswith("; Entries")]
 
 
-def checker_item(out):
-    """Where the checker stopped: the item its message names."""
-    for line in out.splitlines():
+def checker_items(out):
+    """Where the checker stopped: the items its message names, one for
+    each obligation that fails."""
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
         if line.startswith("Checker:"):
-            return line.rsplit(", in ", 1)[-1][:160] if ", in " in line else line[:160]
-    return ""
+            block = [line]
+            for l in lines[i + 1:]:
+                if not l.startswith("  "):
+                    break
+                block.append(l)
+            if len(block) > 1:
+                block = block[1:]
+            return [l.rsplit(", in ", 1)[-1][:160] if ", in " in l else l.strip()[:160]
+                    for l in block]
+    return []
+
+
+def export(cmd, path, res, args, work):
+    """Run InvarGenT to write the clauses at path. The default run has
+    already exported this program, so a run that ends without the file is
+    tried once more, and the row says so."""
+    status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+    if not os.path.exists(path) and status is not None:
+        first = (out.strip().splitlines() or [""])[-1][:160]
+        status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+        res["any_export_note"] = (
+            ("exported on a second try" if os.path.exists(path) else "no export")
+            + "; the first run ended: " + first)
+    return status, out
 
 
 def entry_any(res, name, st, horn, solvers, flags, work, args):
@@ -252,13 +276,15 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
-    status, out, _ = run(base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
-                         + flags + [gadt], args.infer_timeout, cwd=work)
-    res["any_answer_solves"] = undecided_or(status, out)
-    res["any_answer_stops_at"] = checker_item(out)
+    status, out = export(base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
+                         + flags + [gadt], horn_any, res, args, work)
     if not os.path.exists(horn_any):
         res["any_export"] = "error"
+        for s in solvers:
+            res["any_" + s] = "error"
         return
+    res["any_answer_solves"] = undecided_or(status, out)
+    res["any_answer_stops_at"] = "; ".join(checker_items(out))
     st_any = horn_stats(horn_any)
     res["any_export"] = ("not CHC" if st_any["existential"] or st_any["quantified"]
                          else "ok")
@@ -266,31 +292,40 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     res["roots"] = ", ".join(roots)
     res["root_preconditions"] = "; ".join(pres)
     res["entries_differ"] = "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
+    res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
-        status, out, _ = run(
+        status, out = export(
             base + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"]
-            + flags + [gadt], args.infer_timeout, cwd=work)
-        res["any_answer_solves_int"] = undecided_or(status, out)
-        res["any_answer_stops_at_int"] = checker_item(out)
+            + flags + [gadt], horn_any_int, res, args, work)
+        if os.path.exists(horn_any_int):
+            res["any_answer_solves_int"] = undecided_or(status, out)
+            res["any_answer_stops_at_int"] = "; ".join(checker_items(out))
+            res["any_expected_int"] = expected(res, "_int")
     solve(res, "any_", entry, st_any, horn_any, horn_any_int, solvers, flags, gadt,
           work, args)
-    for s in solvers:
-        res["any_" + s + "_expected"] = expected(res, s)
 
 
-def expected(res, solver):
-    """What InvarGenT's answer predicts under -horn_entry any. If the answer
-    still solves the clauses, they are satisfiable. If it stops at an entry,
-    the inferred precondition excludes some input, and a problem with no
-    solution is the outcome to expect."""
-    suffix = "_int" if SOLVERS[solver]["int"] else ""
+def expected(res, suffix):
+    """What InvarGenT's answer predicts under -horn_entry any, over the
+    reals or (suffix "_int") on the integer reading. If the answer still
+    solves the clauses, they are satisfiable. If it stops only at entries,
+    an inferred precondition excludes some input, and a problem with no
+    solution is the outcome to expect. There is no prediction when the
+    answer is not known to solve the default clauses."""
+    if res.get("answer_solves" + suffix) != "passes":
+        return ""
     answer = res.get("any_answer_solves" + suffix)
     if answer == "passes":
         return "sat"
     if answer == "fails":
-        return ("unsat" if res.get("any_answer_stops_at" + suffix, "")
-                .startswith("the entry of ") else "answer fails elsewhere")
+        stops = res.get("any_answer_stops_at" + suffix, "").split("; ")
+        return ("unsat" if all(i.startswith("the entry of ") for i in stops)
+                else "answer fails elsewhere")
     return ""
+
+
+def expected_for(res, solver):
+    return res.get("any_expected" + ("_int" if SOLVERS[solver]["int"] else ""), "")
 
 
 def evaluate(row, args, solvers):
@@ -896,7 +931,7 @@ def disagreements(rs, solvers):
     found = []
     for r in rs:
         for s in solvers:
-            exp, v = r.get("any_" + s + "_expected", ""), r.get("any_" + s, "")
+            exp, v = expected_for(r, s), r.get("any_" + s, "")
             stops = r.get("any_answer_stops_at" + ("_int" if SOLVERS[s]["int"] else ""), "")
             if exp == "answer fails elsewhere":
                 found.append((r["program"], s, exp, v, "InvarGenT's answer stops at "
@@ -919,11 +954,10 @@ def disagreements(rs, solvers):
 
 
 def entry_any_markdown(rs, solvers, tc, args):
-    real = [s for s in solvers if not SOLVERS[s]["int"]]
     ints = [s for s in solvers if SOLVERS[s]["int"]]
     unsat_some = [r for r in rs if any(r.get("any_" + s) == "unsat" for s in solvers)]
     unsat_all = [r for r in rs if all(r.get("any_" + s) == "unsat" for s in solvers)]
-    needs = [r for r in rs if r.get("any_answer_solves") == "fails"]
+    needs = [r for r in rs if r.get("any_expected") == "unsat"]
     out = ["# The CHC problems without the root preconditions", ""]
     out += ["Generated by `bench/evaluate.py --entry any`. Toolchain and machine:", ""]
     out += ["- " + l for l in tc]
@@ -937,23 +971,40 @@ def entry_any_markdown(rs, solvers, tc, args):
             "problems are those of the accepted programs whose clauses are ordinary "
             "CHC with at least one predicate.", ""]
     out += ["## Summary", ""]
+    count = lambda s: sum(r.get("any_" + s) == "unsat" for r in rs)
+    if len(unsat_some) == len(unsat_all):
+        who = ("Every solver answers" if len(solvers) > 1 else solvers[0] + " answers") \
+            + " unsat on each of them under `-horn_entry any`."
+    else:
+        who = ("At least one solver answers unsat on each of them under `-horn_entry "
+               "any`, and every solver does on %d (%s)."
+               % (len(unsat_all), ", ".join("%s on %d" % (s, count(s)) for s in solvers)))
+    solved = [r for r in rs if any(r.get("any_" + s) == "sat"
+                                   and r.get("any_" + s + "_model") == "passes"
+                                   for s in solvers)]
     out += ["**Of the %d problems, %d are unsatisfiable without the root "
-            "preconditions**: at least one solver answers unsat under `-horn_entry "
-            "any`%s. %s"
-            % (len(rs), len(unsat_some),
-               ", and all of them do for %d" % len(unsat_all) if len(solvers) > 1 else "",
-               "; ".join("%s answers unsat on %d" %
-                         (s, sum(r.get("any_" + s) == "unsat" for r in rs))
-                         for s in solvers) + "."), ""]
-    out += ["An unsat verdict comes with no certificate that InvarGenT checks. "
-            + ("The integer reading weakens the clauses, so unsat on it implies "
-               "unsat over the reals, and not the reverse. " if ints else "")
-            + "InvarGenT's own answer predicts the verdict. When the answer still "
-            "solves the `any` clauses, every root's precondition holds of every "
-            "input, and the problem is satisfiable. When it stops at an entry, the "
-            "precondition excludes some input; that is so for %d of the %d problems. "
-            "If the precondition is the weakest one, the problem then has no "
-            "solution." % (len(needs), len(rs)), ""]
+            "preconditions.** %s Of the other %d, %d have a solution from some solver "
+            "that passes InvarGenT's check, and %d are undecided by every solver."
+            % (len(rs), len(unsat_some), who, len(rs) - len(unsat_some), len(solved),
+               len(rs) - len(unsat_some) - len(solved)), ""]
+    agree = [r for r in rs if r.get("any_expected") == "sat"]
+    silent = [r for r in rs if r.get("any_expected", "") not in ("sat", "unsat")]
+    out += ["InvarGenT's own answer predicts each verdict. When the answer still "
+            "solves the `any` clauses, the precondition of every root holds of every "
+            "input, and the problem is satisfiable; that is so for %d problems. When "
+            "the check of the answer stops at an entry, a root's precondition "
+            "excludes some input; that is so for %d. If that precondition is the "
+            "weakest one, the problem has no solution."
+            % (len(agree), len(needs))
+            + (" The answer predicts nothing for %s: it is not known to solve the "
+               "clauses of the default export%s."
+               % (", ".join("`%s`" % r["program"] for r in silent),
+                  ", or the `any` export failed"
+                  if any(r.get("any_export") == "error" for r in silent) else "")
+               if silent else ""), ""]
+    out += ["An unsat verdict comes with no certificate that InvarGenT checks."
+            + (" The integer reading weakens the clauses, so unsat on it implies "
+               "unsat over the reals, and not the reverse." if ints else ""), ""]
     head = ["tier", "problems", "entry clauses change", "answer stops at an entry",
             "unsat by some solver", "unsat by every solver"]
     for s in solvers:
@@ -975,8 +1026,8 @@ def entry_any_markdown(rs, solvers, tc, args):
             "unknown, a timeout or an error. \"Entry clauses change\" counts the "
             "problems whose two exports differ, which happens when a root's inferred "
             "scheme has a numeric constraint. \"Answer stops at an entry\" counts "
-            "those where InvarGenT's answer no longer solves the clauses over the "
-            "reals.", ""]
+            "those where InvarGenT's answer solves the default clauses and no longer "
+            "solves the `any` clauses, over the reals.", ""]
     out += ["## Verdicts InvarGenT's answer does not predict", ""]
     found = disagreements(rs, solvers)
     if found:
@@ -994,8 +1045,7 @@ def entry_any_markdown(rs, solvers, tc, args):
         out += ["None: every sat and unsat verdict under `-horn_entry any` is the one "
                 "InvarGenT's answer predicts."]
     out.append("")
-    undecided = [(r["program"], s, r.get("any_" + s + "_expected", ""), r.get("any_" + s, ""),
-                  r.get(s, ""))
+    undecided = [(r["program"], s, expected_for(r, s), r.get("any_" + s, ""), r.get(s, ""))
                  for r in rs for s in solvers if r.get("any_" + s) not in ("sat", "unsat")]
     if undecided:
         out += ["Undecided under `-horn_entry any`:", ""]
@@ -1028,15 +1078,16 @@ def entry_any_markdown(rs, solvers, tc, args):
 
 def write_entry_any(results, solvers, tc, args):
     """The comparison of the two entry modes: entry_any.csv and entry_any.md."""
-    rs = [r for r in results if "any_answer_solves" in r]
+    rs = [r for r in results if "any_export" in r]
     cols = ["program", "tier", "predicates", "rules", "queries", "roots",
             "root_preconditions", "entries_differ", "any_export", "answer_solves",
             "answer_solves_int", "any_answer_solves", "any_answer_stops_at",
-            "any_answer_solves_int", "any_answer_stops_at_int"]
+            "any_expected", "any_answer_solves_int", "any_answer_stops_at_int",
+            "any_expected_int"]
     for s in solvers:
         cols += [s, s + "_time", s + "_model"]
-        cols += ["any_" + s + c for c in ("", "_time", "_model", "_expected")]
-    cols += ["flags"]
+        cols += ["any_" + s + c for c in ("", "_time", "_model")]
+    cols += ["any_export_note", "flags"]
     with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
         for l in tc:
             f.write("# " + l + "\n")
