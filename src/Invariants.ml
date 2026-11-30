@@ -327,6 +327,73 @@ let satisfiable q (ty_st, num_st) cnj =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   ty_st, NumS.satisfiable_exn ~state:num_st cnj_num
 
+let hidden_extremum_msg =
+  "A min/max requirement constrains a parameter beyond its precondition"
+
+let hidden_extremum_budget = 12
+let hidden_extremum_budget_msg =
+  "Too many min/max requirements on hidden indices to verify"
+
+(* The final residual is assumed at every negative branch, and it is
+   dropped when the scheme is published. A min/max atom has no linear
+   projection, so the solver can leave one that relates a parameter to a
+   hidden index, one that is neither universal nor a parameter. Group the
+   residual's numeric atoms by shared hidden indices; equations join a
+   group, so an alias of a parameter counts as the parameter. A group with
+   an extremum that reaches a parameter must have witnesses for its hidden
+   indices at every tuple of its other indices that the owning predicates'
+   solved invariants admit. Its other indices include any pattern-bound
+   universal, which ranges over all values. A group whose indices reach no
+   parameter is left to the checker. *)
+let check_hidden_extrema q rol sol residual =
+  let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
+  let owned b = Hashtbl.find q.b_vs b in
+  let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
+      VarSet.empty owners in
+  let hidden a = VarSet.filter (fun v -> not (VarSet.mem v params || q.uni_v v))
+      (NumDefs.fvs_atom a) in
+  let extremum = function
+    | NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false in
+  let rec group vs post rest =
+    let joined, rest = List.partition
+        (fun a -> not (VarSet.is_empty (VarSet.inter vs (hidden a)))) rest in
+    if joined = [] then vs, post, rest
+    else group (List.fold_left (fun vs a -> VarSet.union vs (hidden a)) vs joined)
+        (joined @ post) rest in
+  let rec check atoms =
+    match List.find_opt
+            (fun a -> extremum a && not (VarSet.is_empty (hidden a))) atoms with
+    | None -> ()
+    | Some seed ->
+      let witnesses, post, rest = group (hidden seed) [] atoms in
+      let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
+      let mine = List.filter
+          (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
+      if mine <> [] then begin
+        let invariant = concat_map (fun b ->
+            sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc)))
+            mine in
+        let admission = (solve ~use_quants:false q.op invariant).cnj_num in
+        let admitted = NumDefs.fvs_formula admission in
+        let loc = match List.filter (fun l -> l <> dummy_loc)
+                          (List.map NumDefs.atom_loc (seed :: post)) with
+          | l :: _ -> l | [] -> dummy_loc in
+        let reject () = raise (Contradiction
+            (Num_sort, hidden_extremum_msg, None, loc)) in
+        if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then reject ();
+        (* Projection splits every extremum into its two arms. Past the
+           budget, refuse without claiming a counterexample. *)
+        if List.length (List.filter extremum post) > hidden_extremum_budget
+        then raise (Contradiction (Num_sort, hidden_extremum_budget_msg, None, loc));
+        let witnessed =
+          try NumS.common_result_possible ~keys:(VarSet.union keys admitted)
+                ~witnesses ~admissions:[admission] ~post []
+          with Not_found -> false in
+        if not witnessed then reject ()
+      end;
+      check rest in
+  check (solve ~use_quants:false q.op residual).cnj_num
+
 (* 10 *)
 let strat q bvs b ans =
   let (_, ans_r), ans = fold_map
@@ -2054,6 +2121,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
        before projection. An inconsistent residual also makes every
        assert-false guard appear unreachable. *)
     let residual_state = satisfiable q empty_state ans_res in
+    check_hidden_extrema q rol sol ans_res;
     (*[* Format.printf "solve: checking assert false@\n%!"; *]*)
     List.iter (fun (cnj, loc) ->
         let reachable =

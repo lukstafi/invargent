@@ -104,6 +104,19 @@ let tests = "NumS" >::: [
     assert_bool "the positive gap can depend on the observation"
       (not (possible "0<=i ∧ i<=1" [interval;"i=0 ∧ k=2"] "k<=0"));
     assert_bool "empty admission imposes no package" (possible "i=0" [] "1<=0"));
+  "a min/max residual needs a witness at every admitted parameter (#7)" >:: (fun () ->
+    let v name = VNam (Num_sort,name) in
+    let witnessed domain post =
+      common_result_possible ~keys:(VarSet.singleton (v "n"))
+        ~witnesses:(VarSet.singleton (v "k"))
+        ~admissions:[numeric_formula domain] ~post:(numeric_formula post) [] in
+    let need = "min(k,n)<=0 ∧ 1<=k" in
+    assert_bool "k = 1 fails at n = 1" (not (witnessed "0=0" need));
+    assert_bool "n <= 0 admits k = 1" (witnessed "n<=0" need);
+    let post = "k=max(n + -1,1 + -n) ∧ 1<=k" in
+    assert_bool "max (n-1, 1-n) is below one at n = 1" (not (witnessed "0<=n ∧ n<=2" post));
+    assert_bool "the key two alone" (witnessed "n=2" post);
+    assert_bool "a total maximum has a witness everywhere" (witnessed "0=0" "k=max(n,1) ∧ 1<=k"));
   "only the observed payload must be integral" >:: (fun () ->
     let v name = VNam (Num_sort,name) in
     let l = Lin (1,1,v "l") in
