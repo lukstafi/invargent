@@ -74,10 +74,12 @@ let expected_rejections : (string * (finding * string)) list = [
   "interior_result_key", (Undecided, "#38");
   "erased_interval", (Undecided, "#38");
   "moving_interval_guard", (Undecided, "#38");
+  "limit_result_keys", (Undecided, "#38");
   "folded_cyclic_value", (Undecided, "#39");
   "inferred_folded_cycle", (Undecided, "#39");
   "weighted_prefix_cycle", (Undecided, "#39");
   "folded_quadratic_cycle", (Undecided, "#39");
+  "liquid_heapsort_heapify_simpler", (Undecided, "#39");
 ]
 
 (* The checker for a fixture: the ordinary one, or one that must reject. *)
