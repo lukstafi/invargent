@@ -76,6 +76,16 @@ Two limits of reading the table:
 
 Not switched: the call openings at two endpoints, at the hull and at the components, which #38 removes, and the erasure of guarded arms through `impossible_guard` and `Already_excluded`, which #6 removes. The retries inside abduction (the unsplit and `fixed_for` retries of `NumS.abd`, and the retry of `NumS.abd_branches` with dead-code cases kept) and the iteration of `Invariants.solve` (the widening window, `supplier_pass`, `recover_caller`) are not proposal strategies in the sense of #24. They are candidates for a second round.
 
+## Golem
+
+Golem 0.9.0 was run on the integer reading, with a 60 s limit, on 1 December 2026 at `f059705`, on an Apple M4 Pro (14 cores) shared with other batches. Golem was installed by hand from the archive `bench/setup.sh` pins, after its SHA-256 matched. The run wrote to a scratch directory: `results.md` keeps the columns produced on the maintainer's machine at `facc6d2`, and Golem's column joins it when the table is next regenerated there.
+
+- Golem solves 110 of the 114 accepted programs whose clauses are ordinary CHC with a numeric constraint, and each of its 110 solutions passes InvarGenT's check (`-horn_model`).
+- It solves all eleven programs that Spacer and Eldarica left unsolved in `results.md`: `liquid_fft`, `liquid_fft_simpler`, and the nine sprint fixtures.
+- It runs out of time on `caller_cyclic_value`, `inferred_folded_cycle`, `unit_floor_shift` and `weighted_prefix_cycle`.
+
+The counts differ from `results.md` because the source has moved on since `facc6d2`: InvarGenT now accepts 204 of the 221 programs.
+
 ## An existential-head solver: PCSat
 
 Twelve programs have an existential head, and no solver in the table takes them. CoAR's PCSat does ([hiroshi-unno/coar](https://github.com/hiroshi-unno/coar), read at its state of 23 November 2026). It has not been run here. This is what running it would take.
