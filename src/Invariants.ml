@@ -385,11 +385,18 @@ let check_hidden_extrema q ~brs rol sol residual =
     try Some (solve ~use_quants:false q.op phi).cnj_num with Contradiction _ -> None in
   (* All positive conclusions, and those whose premise the invariants imply. *)
   let obligations = lazy (
-    let invariant = NumS.satisfiable_exn (invariant_of owners) in
+    let invariant =
+      try Some (satisfiable q empty_state (concat_map (fun b ->
+          sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) owners))
+      with Contradiction _ -> None in
     let concls = List.map (fun (_, prem, concl) ->
-        let unconditional = match numeric (sb_formula_pred q false rol sol prem) with
-          | Some prem -> NumS.implies_cnj invariant prem
-          | None -> false in
+        (* The whole premise, type equations included. *)
+        let unconditional =
+          match invariant with
+          | None -> false
+          | Some invariant ->
+            try implies q invariant (sb_formula_pred q false rol sol prem)
+            with Contradiction _ -> false in
         unconditional, sb_formula_pred q true rol sol concl) brs in
     match numeric (concat_map snd concls),
           numeric (concat_map (fun (u, c) -> if u then c else []) concls) with
@@ -409,9 +416,13 @@ let check_hidden_extrema q ~brs rol sol residual =
       try Some (NumS.common_result_possible ~keys:(VarSet.union keys admitted)
                   ~witnesses ~admissions:[admission] ~post [])
       with Not_found -> Some false in
+  (* The first pass starts a group at each extremum. The recheck of a
+     replaced residual starts one at every atom with a hidden index, since
+     a replacement can leave a restriction with no extremum in it. *)
   let rec check ~fallback replaced kept atoms =
     match List.find_opt
-            (fun a -> extremum a && not (VarSet.is_empty (hidden a))) atoms with
+            (fun a -> (extremum a || not fallback) && not (VarSet.is_empty (hidden a)))
+            atoms with
     | None -> replaced, kept @ atoms
     | Some seed ->
       let witnesses, post, rest = group (hidden seed) [] atoms in
@@ -423,11 +434,13 @@ let check_hidden_extrema q ~brs rol sol residual =
         | l :: _ -> l | [] -> dummy_loc in
       let fail msg = raise (Contradiction (Num_sort, msg, None, loc)) in
       let verdict = if reaches then witnessed witnesses post else Some true in
-      match verdict, (if fallback then Lazy.force obligations else None) with
-      | Some true, _ -> check ~fallback replaced (post @ kept) rest
-      | first, None ->
+      match verdict with
+      | Some true -> check ~fallback replaced (post @ kept) rest
+      | first ->
+      match if fallback then Lazy.force obligations else None with
+      | None ->
         fail (if first = None then hidden_extremum_budget_msg else hidden_extremum_msg)
-      | _, Some (all, facts) ->
+      | Some (all, facts) ->
         let required, post, _ = group witnesses [] all in
         match witnessed required post with
         | Some true ->
