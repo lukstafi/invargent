@@ -16,7 +16,7 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 python3 bench/evaluate.py --entry any
 ```
 
-With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes `results/entry_any.csv` and `results/entry_any.md`, and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. A problem that turns unsat is one whose root needs its precondition, which a CHC solver has no way to produce.
+With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes `results/entry_any.csv` and `results/entry_any.md`, and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. A problem that turns unsat is one whose root needs a precondition. A CHC solver decides the clauses it is given and does not infer one.
 
 InvarGenT's answer predicts each verdict. `-horn_check_answer -horn_entry any` passes when the precondition of every root holds of every input, and the problem is then satisfiable. When the check stops at an entry, some root's precondition excludes an input, and unsat is the outcome to expect. The report lists every verdict that differs from the prediction. Sat where unsat was expected means the root is safe on more inputs than the inferred precondition admits. Unsat where sat was expected points at the export or the solver.
 
