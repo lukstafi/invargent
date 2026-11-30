@@ -885,6 +885,9 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_interval_bands";
       "a recursive package chooses its key from the input state" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "state_dependent_interval";
+      "an assert false arm still admits the state-dependent key (#70)" >::
+        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+          "state_dependent_interval_asserted";
       "private witnesses preserve the public interval bound" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "public_interval_bound";
       "a public package cannot promise a negative result at state zero" >:: (fun () ->

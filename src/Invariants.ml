@@ -344,8 +344,23 @@ let hidden_extremum_budget_msg =
    indices at every tuple of its other indices that the owning predicates'
    solved invariants admit. Its other indices include any pattern-bound
    universal, which ranges over all values. A group whose indices reach no
-   parameter is left to the checker. *)
-let check_hidden_extrema q rol sol residual =
+   parameter is left to the checker.
+
+   Abduction can add atoms to the residual that no branch requires, and
+   these can hold at fewer keys than the program needs (#70). When the
+   residual group fails, the obligations themselves decide: the numeric
+   conclusions of every positive branch, taken together and without their
+   premises, with the residual's equations, grouped from the same hidden
+   indices. Dropping the premises only makes this test stricter.
+
+   The negative branches then need facts about those witnesses. Only a
+   conclusion whose premise the invariants imply holds at every admitted
+   key, so only those conclusions, with the residual's equations, replace
+   the group in the numeric residual that is returned. A replacement can
+   join groups that were checked apart, so the returned residual is
+   checked once more as a whole, with no fallback. The result is [None]
+   when no group was replaced. *)
+let check_hidden_extrema q ~brs rol sol residual =
   let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
   let owned b = Hashtbl.find q.b_vs b in
   let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -360,39 +375,84 @@ let check_hidden_extrema q rol sol residual =
     if joined = [] then vs, post, rest
     else group (List.fold_left (fun vs a -> VarSet.union vs (hidden a)) vs joined)
         (joined @ post) rest in
-  let rec check atoms =
+  let invariant_of bs = (solve ~use_quants:false q.op (concat_map (fun b ->
+      sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) bs)).cnj_num in
+  let residual = (solve ~use_quants:false q.op residual).cnj_num in
+  (* The residual's equations name a branch's local indices by the
+     parameters they stand for. *)
+  let aliases = List.filter (function NumDefs.Eq _ -> true | _ -> false) residual in
+  let numeric phi =
+    try Some (solve ~use_quants:false q.op phi).cnj_num with Contradiction _ -> None in
+  (* All positive conclusions, and those whose premise the invariants imply. *)
+  let obligations = lazy (
+    let invariant =
+      try Some (satisfiable q empty_state (concat_map (fun b ->
+          sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) owners))
+      with Contradiction _ -> None in
+    let concls = List.map (fun (_, prem, concl) ->
+        (* The whole premise, type equations included. *)
+        let unconditional =
+          match invariant with
+          | None -> false
+          | Some invariant ->
+            try implies q invariant (sb_formula_pred q false rol sol prem)
+            with Contradiction _ -> false in
+        unconditional, sb_formula_pred q true rol sol concl) brs in
+    match numeric (concat_map snd concls),
+          numeric (concat_map (fun (u, c) -> if u then c else []) concls) with
+    | Some all, Some facts -> Some (all @ aliases, facts @ aliases)
+    | _ -> None) in
+  (* [Some true] when witnesses exist at every admitted key, [None] when
+     the group is past the budget. *)
+  let witnessed witnesses post =
+    let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
+    let admission = invariant_of (List.filter
+        (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners) in
+    let admitted = NumDefs.fvs_formula admission in
+    if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then Some false
+    (* Projection splits every extremum into its two arms. *)
+    else if List.length (List.filter extremum post) > hidden_extremum_budget then None
+    else
+      try Some (NumS.common_result_possible ~keys:(VarSet.union keys admitted)
+                  ~witnesses ~admissions:[admission] ~post [])
+      with Not_found -> Some false in
+  (* The first pass starts a group at each extremum. The recheck of a
+     replaced residual starts one at every atom with a hidden index, since
+     a replacement can leave a restriction with no extremum in it. *)
+  let rec check ~fallback replaced kept atoms =
     match List.find_opt
-            (fun a -> extremum a && not (VarSet.is_empty (hidden a))) atoms with
-    | None -> ()
+            (fun a -> (extremum a || not fallback) && not (VarSet.is_empty (hidden a)))
+            atoms with
+    | None -> replaced, kept @ atoms
     | Some seed ->
       let witnesses, post, rest = group (hidden seed) [] atoms in
       let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
-      let mine = List.filter
+      let reaches = List.exists
           (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
-      if mine <> [] then begin
-        let invariant = concat_map (fun b ->
-            sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc)))
-            mine in
-        let admission = (solve ~use_quants:false q.op invariant).cnj_num in
-        let admitted = NumDefs.fvs_formula admission in
-        let loc = match List.filter (fun l -> l <> dummy_loc)
-                          (List.map NumDefs.atom_loc (seed :: post)) with
-          | l :: _ -> l | [] -> dummy_loc in
-        let reject () = raise (Contradiction
-            (Num_sort, hidden_extremum_msg, None, loc)) in
-        if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then reject ();
-        (* Projection splits every extremum into its two arms. Past the
-           budget, refuse without claiming a counterexample. *)
-        if List.length (List.filter extremum post) > hidden_extremum_budget
-        then raise (Contradiction (Num_sort, hidden_extremum_budget_msg, None, loc));
-        let witnessed =
-          try NumS.common_result_possible ~keys:(VarSet.union keys admitted)
-                ~witnesses ~admissions:[admission] ~post []
-          with Not_found -> false in
-        if not witnessed then reject ()
-      end;
-      check rest in
-  check (solve ~use_quants:false q.op residual).cnj_num
+      let loc = match List.filter (fun l -> l <> dummy_loc)
+                        (List.map NumDefs.atom_loc (seed :: post)) with
+        | l :: _ -> l | [] -> dummy_loc in
+      let fail msg = raise (Contradiction (Num_sort, msg, None, loc)) in
+      let verdict = if reaches then witnessed witnesses post else Some true in
+      match verdict with
+      | Some true -> check ~fallback replaced (post @ kept) rest
+      | first ->
+      match if fallback then Lazy.force obligations else None with
+      | None ->
+        fail (if first = None then hidden_extremum_budget_msg else hidden_extremum_msg)
+      | Some (all, facts) ->
+        let required, post, _ = group witnesses [] all in
+        match witnessed required post with
+        | Some true ->
+          let _, facts, _ = group witnesses [] facts in
+          check ~fallback true (facts @ kept) rest
+        | None -> fail hidden_extremum_budget_msg
+        | Some false -> fail hidden_extremum_msg in
+  match check ~fallback:true false [] residual with
+  | false, _ -> None
+  | true, replaced ->
+    ignore (check ~fallback:false false [] replaced);
+    Some replaced
 
 (* 10 *)
 let strat q bvs b ans =
@@ -2121,7 +2181,9 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
        before projection. An inconsistent residual also makes every
        assert-false guard appear unreachable. *)
     let residual_state = satisfiable q empty_state ans_res in
-    check_hidden_extrema q rol sol ans_res;
+    let residual_state = match check_hidden_extrema q ~brs rol sol ans_res with
+      | None -> residual_state
+      | Some replaced -> fst residual_state, NumS.satisfiable_exn replaced in
     (*[* Format.printf "solve: checking assert false@\n%!"; *]*)
     List.iter (fun (cnj, loc) ->
         let reachable =
