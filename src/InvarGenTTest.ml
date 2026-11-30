@@ -938,9 +938,13 @@ let tests = "InvarGenT" >::: [
            test_case "avl_tree" ());
       "binomial_heap" >::
         (fun () ->
-           todo "TODO";
            skip_if !debug "debug";
            test_case "binomial_heap" ());
+      "binomial_heap_merge" >::
+        (fun () ->
+           todo "#29: no answer for merge";
+           skip_if !debug "debug";
+           test_case "binomial_heap_merge" ());
       "liquid_dotprod-simpler" >::
         (fun () ->
            skip_if !debug "debug";

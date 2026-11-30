@@ -1,22 +1,31 @@
 (** We follow the implementation from Chris Okasaki "Purely Functional
     Data Structures". The only difference is that instead of a generic
-    list type, we need two specific data types, [Forest] and [Heap]. *)
+    list type, we need two specific data types, [Forest] and [Heap].
 
-datatype Order : order
-datacons Zero : Order zero
-datacons Succ : ∀o. Order o ⟶ Order (succ o)
+    [Heap (a, k, n)] is a heap whose first tree has rank [k]. The empty
+    heap has no rank to give, so the second index [n] bounds the ranks
+    from above, and [HNil] takes [n] as its first index. A fresh [HNil]
+    leaves that index free, which the search cannot handle in a returned
+    value (#29), so the base cases return the matched empty heap.
+    A tree's children are ordered by decreasing rank and a heap's trees
+    by increasing rank, so [heap_of_forest] reverses, as Okasaki's
+    [rev] does.
 
-datatype Tree : type * order
-datatype Forest : type * order
-datatype Heap : type * order
+    [merge] and [delete_min] are in [binomial_heap_merge.gadt]: the
+    search gives no answer for [merge] (#29). *)
 
-datacons Node : ∀a, o. Order o * a * Forest (a, o) ⟶ Tree (a, o)
+datatype Tree : type * num
+datatype Forest : type * num
+datatype Heap : type * num * num
+
+datacons Node : ∀a, k [0≤k]. Num k * a * Forest (a, k) ⟶ Tree (a, k)
 datacons TCons :
-  ∀a, o. Tree (a, o) * Forest (a, o) ⟶ Forest (a, succ o)
-datacons TNil : ∀a. Forest (a, zero)
+  ∀a, n [0≤n]. Tree (a, n) * Forest (a, n) ⟶ Forest (a, n+1)
+datacons TNil : ∀a. Forest (a, 0)
 datacons HCons :
-  ∀a, p, q [succ p ≤ q]. Tree (a, p) * Heap (a, q) ⟶ Heap (a, p)
-datacons HNil : ∀a. Heap (a, top)
+  ∀a, k, m, n [0≤k ∧ k+1≤m ∧ m≤n].
+    Tree (a, k) * Heap (a, m, n) ⟶ Heap (a, k, n)
+datacons HNil : ∀a, n. Heap (a, n, n)
 
 external let leq : ∀a. a → a → Bool = "(<=)"
 
@@ -26,54 +35,40 @@ let root = function Node (_, x, _) -> x
 
 let link = function
   | (Node (r, x1, c1) as t1), (Node (_, x2, c2) as t2) ->
-    if leq x1 x2 then Node (Succ r, x1, TCons (t2, c1))
-    else Node (Succ r, x2, TCons (t1, c2))
+    match leq x1 x2 with
+    | True -> Node (r+1, x1, TCons (t2, c1))
+    | False -> Node (r+1, x2, TCons (t1, c2))
 
-let rec ins_tree t =
+let rec ins_tree = fun t ->
   efunction
   | HNil -> HCons (t, HNil)
   | HCons (t', ts') as ts ->
     ematch rank t, rank t' with
-    | i, Succ j when order i<=j -> HCons (t, ts)
-    | i, j when order i<=j && j<=i -> ins_tree (link (t, t')) ts'
-    | Succ i, j when order j<=i ->
+    | i, j when i+1<=j -> HCons (t, ts)
+    | i, j when i<=j && j<=i -> ins_tree (link (t, t')) ts'
+    | i, j when j+1<=i ->
       let rts = ins_tree t ts' in
       HCons (t', rts)
 
-let insert x ts = ins_tree (Node (Zero, x, TNil)) ts
-
-let rec merge = efunction
-  | HNil, HNil -> HNil
-  | (HCons (_,_) as ts1), HNil -> ts1
-  | HNil, (HCons (_,_) as ts2) -> ts2
-  | (HCons (t1, ts1') as ts1), (HCons (t2, ts2') as ts2) ->
-    ematch rank t1, rank t2 with
-    | i, j when order Succ i<=j ->
-      let rts = merge (ts1', ts2) in
-      HCons (t1, rts)
-    | i, j when order i<=j && j<=i ->
-      let rts = merge (ts1', ts2') in
-      ins_tree (link (t1, t2)) rts 
-    | i, j when order Succ j<=i ->
-      let rts = merge (ts1, ts2') in
-      HCons (t2, rts)
+let insert = fun x ts -> ins_tree (Node (0, x, TNil)) ts
 
 let rec remove_min_tree = efunction
   | HNil -> assert false
-  | HCons (t, HNil) -> t, HNil
+  | HCons (t, (HNil as e)) -> t, e
   | HCons (t, (HCons (_, _) as ts)) ->
     let t', ts' = remove_min_tree ts in
-    if leq (root t) (root t') then t, ts else t', HCons (t, ts')
+    ematch leq (root t) (root t') with
+    | True -> t, ts
+    | False -> t', HCons (t, ts')
 
 let find_min ts =
   let t, _ = remove_min_tree ts in
   root t
 
-let rec heap_of_forset = function
-  | TNil -> HNil
-  | TCons (t, ts) ->
-    HCons (t, heap_of_forset ts)
 
-let delete_min ts =
-  let Node (_, _, ts1), ts2 = remove_min_tree ts in
-  merge (heap_of_forest ts1, ts2)
+let rec rev_forest = fun acc ->
+  function
+  | TNil -> acc
+  | TCons (t, ts) -> rev_forest (HCons (t, acc)) ts
+
+let heap_of_forest = fun ts -> rev_forest HNil ts
