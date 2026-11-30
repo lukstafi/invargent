@@ -19,4 +19,9 @@ let rec todo_as_skip = function
    -list-test) from the command line and exits 1 when a case fails or
    errors. Its default runner forks worker processes. *)
 let () =
+  (* One worker per processor unless OUNIT_SHARDS or -shards says otherwise;
+     ounit2's own default reads /proc/cpuinfo and falls back to 2. *)
+  if Sys.getenv_opt "OUNIT_SHARDS" = None then
+    Unix.putenv "OUNIT_SHARDS"
+      (string_of_int (Domain.recommended_domain_count ()));
   OUnit2.run_test_tt_main (OUnit.ounit2_of_ounit1 (todo_as_skip tests))

@@ -258,12 +258,3 @@ let main () =
         "Perhaps some definition is used with requirements on@ its \
          inferred postcondition not warranted by the definition.@\n%!";
     exit 2
-  
-
-let () =
-  let executable = Filename.basename Sys.executable_name in
-  let chop f =
-    try Filename.chop_extension f with Invalid_argument _ -> f in
-  let executable = chop (chop executable) in
-  if executable <> "Tests" && executable <> "InvarGenTTest"
-  then main ()

@@ -27,13 +27,13 @@ jobs:
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
-      - run: opam install -y ocamlbuild ocamlfind num ounit2
+      - run: opam install -y . --deps-only --with-test
 
-      - name: Build the executable
-        run: opam exec -- make main
+      - name: Build
+        run: opam exec -- dune build
 
       - name: Run the test suite
-        run: opam exec -- make testnative
+        run: opam exec -- dune test
 
       - name: Check that the tests leave no untracked files
         run: |

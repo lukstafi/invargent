@@ -1,0 +1,17 @@
+; jca/ holds research notes and is not part of the build.
+(dirs src examples doc)
+
+; A plain `dune build` builds and stages what `dune install` installs. The
+; tests (which need ounit2) build under `dune test`, and the PDFs in doc/
+; (which need TeXmacs) under `dune build @pdf`.
+(rule
+ (alias default)
+ (deps
+  (alias_rec install))
+ (action
+  (progn)))
+
+; The compiler's own warning defaults, none of them fatal.
+(env
+ (_
+  (flags (-g))))

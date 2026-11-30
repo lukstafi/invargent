@@ -14,17 +14,18 @@ The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/buil
 
 Prose in the notes and the documentation follows the [style guide](doc/style-guide.md).
 
-Building needs OCaml 4.07 or later (tested on 5.3.0 and 5.5.1) with `ocamlbuild`, `ocamlfind` and the `num` package; the tests also need `ounit2` (`opam install ocamlbuild ocamlfind num ounit2`).
+Building needs OCaml 5.0 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.
 
-Makefile targets and installation:
 ```
-make main   # build the executable
-make docs   # build the documentation
-make test   # build and perform the tests, with stacktraces
-make testnative   # build and perform the tests, faster
-sudo cp ./invargent /usr/local/bin/invargent # optionally, install executable
-make clean  # remove the executable and intermediate files
+dune build              # build the executable, _build/install/default/bin/invargent
+dune test               # run the tests, one worker process per processor
+dune install            # optionally, install invargent into the current opam switch
+dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
+dune build @doc-private # build the API documentation into _build/default/_doc/_html (needs odoc)
+dune clean              # remove the build directory
 ```
+
+The test executable takes ounit2's options after `--`. For example, `dune exec src/Tests.exe -- -list-test` lists the cases, `-only-test <path>` runs a selection, `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process.
 
 The order domain is postponed to v2.1. The v2.0 release is focused on improving coverage (i.e. inferring the intended invariants for some cases where before InvarGenT would fail to infer anything).
 

@@ -1,14 +1,11 @@
 _build
 *~
-/*.native
-/*.byte
 __pycache__/
 jca/private/
 jca/.venv-pdf/
 jca/.thesis_extract/
-/invargent
 /_opam/
-# Written by the tests next to the fixtures; the tracked expectations are *.target.
+# Written by invargent run on an example; the tracked expectations are *.target.
 /examples/*.gadti
 /examples/*.ml
 /examples/*.mli

@@ -1,0 +1,1 @@
+let () = InvarGenT.main ()
