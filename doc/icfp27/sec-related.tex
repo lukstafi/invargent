@@ -1,0 +1,63 @@
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Type inference for GADTs}
+\hmg~\cite{simonet2007constraint} reduces type checking of annotated programs with GADTs to constraint solving, and our system is that reduction without the annotations.
+The mainstream answer to the loss of principal types is to require them at the points where they are lost and to propagate them in a principled way: stratified inference~\cite{pottier2006stratified}, the wobbly and rigid types of GHC~\cite{peytonjones2006simple}, complete and decidable inference~\cite{schrijvers2009complete}, OutsideIn~\cite{vytiniotis2011outsidein}, and ambivalent types in OCaml~\cite{garrigue2013ambivalent}.
+These systems are predictable and fast, and they decline to guess.
+We guess, and check.
+Lin and Sheard~\cite{lin2010pointwise,lin2010practical} infer types for GADT programs without annotations by a specialized unification, for type-level indices.
+Their benchmark programs are in our GADT tier.
+Sulzmann, Schrijvers and Stuckey~\cite{sulzmann2008type} proposed Herbrand constraint abduction~\cite{maher2005herbrand} for GADT inference.
+Our abduction works under a quantifier prefix, jointly over all branches, and over a second, numeric sort.
+
+\paragraph{Indexed and dependent types for ML}
+DML~\cite{xi1999dependent,xi2007dependent} gave ML types indexed by linear arithmetic, with existential types written $[n : \mathit{nat}]\ \tau$, and guarded recursive datatypes~\cite{xi2003guarded} are GADTs by another name, as are Zenger's indexed types~\cite{zenger1997indexed}.
+Our numeric programs could be written in DML.
+DML checks types that the programmer writes on every function, and elaborates the uses of existential types.
+We infer those types.
+Dunfield and Krishnaswami~\cite{dunfield2019sound} give a sound and complete bidirectional algorithm for a language with indexed types and existentials, again for annotated definitions.
+
+\paragraph{Existential types}
+L\"aufer and Odersky~\cite{laufer1994polymorphic} tie existential types to datatype constructors, and that is our encoding.
+Eisenberg et al.~\cite{eisenberg2021existential} infer where first-class existentials are packed and opened, given the types.
+We need the keyword \texttt{efunction} to say where a result is packed, we open at $\kw{let}$ without a marker, and we infer the type itself with its constraint.
+
+\paragraph{Liquid types}
+Liquid types~\cite{rondon2008liquid,kawaguchi2009type,vazou2014refinement,jhala2021refinement} refine the base types of a Hindley--Milner typing with conjunctions of qualifiers, found by predicate abstraction as the strongest solution of subtyping constraints.
+The method is the closest to ours in aim and the most successful in practice, and it differs on each row of Table~\ref{tab:given}.
+The shape is fixed before refinement starts, so refinements do not change which programs are typable in the underlying system, and a size index lives in a measure rather than in the type.
+The solution is the strongest one over a finite vocabulary, which is what a postcondition wants and not what a precondition wants: a function nobody calls gets the precondition false unless its type is written.
+Fusion~\cite{cosman2017local} removes the vocabulary for local bindings by eliminating their refinement variables, and still starts from given signatures for recursive functions.
+Abstract refinements~\cite{vazou2013abstract} quantify over refinements, which we do not.
+Liquid types handle higher-order functions with refined arguments and results uniformly.
+Our preconditions do not constrain what a function argument may return, and programs that need this are outside our reach.
+
+\paragraph{Inference of refinement types by other means}
+\begin{sloppypar}
+Knowles and Flanagan~\cite{knowles2007type} reconstruct general refinement types, with existential types appearing in the reconstruction.
+Unno and Kobayashi~\cite{unno2009dependent} infer dependent types with interpolants, and Terauchi~\cite{terauchi2010dependent} and Kobayashi et al.~\cite{kobayashi2011predicate} with counterexample-guided refinement.
+These methods verify a given whole program against its assertions and do not ask for the weakest preconditions of open functions.
+Hashimoto and Unno~\cite{hashimoto2015refinement} do ask: they optimize over solutions of Horn constraints to obtain maximally weak preconditions, which is the question our entry clauses sidestep.
+Zhu and Jagannathan~\cite{zhu2013compositional} and Zhu et al.~\cite{zhu2015learning} learn refinements from tests and counterexamples.
+Synquid~\cite{polikarpova2016program} uses liquid abduction to infer preconditions of components during synthesis.
+None of these treats the type shape as unknown.
+\end{sloppypar}
+
+\paragraph{Abduction and generalization for invariants}
+Abduction is used to infer loop invariants~\cite{dillig2013inductive}, frame conditions in separation logic~\cite{calcagno2009compositional}, and maximal specifications of unknown procedures~\cite{albarghouthi2016maximal}.
+Our use differs in that the abduced constraint mixes type equations with arithmetic and must respect a quantifier prefix.
+The convex hull as a join and the widening that forces convergence go back to Cousot and Halbwachs~\cite{cousot1978automatic}.
+Gulwani et al.~\cite{gulwani2008program} compute weakest preconditions and strongest postconditions over linear templates by constraint solving.
+
+\paragraph{Constrained Horn clauses}
+CHC are the common intermediate form for verification conditions~\cite{bjorner2015horn,grebenshchikov2012synthesizing}, with solvers based on property-directed reachability~\cite{komuravelli2014smt}, predicate abstraction and interpolation~\cite{hojjat2018eldarica,blicha2023golem}, and learning~\cite{champion2018ice}.
+Refinement type inference reduces to CHC once shapes are fixed~\cite{cosman2017local,champion2018ice}, and our export is such a reduction, taken after the shapes are found.
+Clauses with existential heads were introduced by Beyene et al.~\cite{beyene2013solving} and are among the constraint classes of Unno et al.~\cite{unno2021constraint}.
+In our setting they arise from existential types whose parameters are chosen at the point of packing.
+
+\paragraph{Checking the result instead of the procedure}
+Proof-carrying code~\cite{necula1997proof}, translation validation~\cite{pnueli1998translation} and certifying algorithms~\cite{mcconnell2011certifying} all move trust from a complex producer to a simple checker.
+Type inference is usually not built this way, because inference algorithms come with soundness proofs and the checker would duplicate them.
+A search with heuristics has no such proof to offer.
+For it the checker is the soundness argument, and its certificate is the natural one: the program with its types.

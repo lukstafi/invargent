@@ -1,0 +1,118 @@
+\section{The Search}
+\label{sec:search}
+
+The constraint of a program has the form $\Q.\ \bigwedge_i (D_i \Rightarrow C_i)$ with predicate variables in the $D_i$ and $C_i$.
+An invariant $\chi$ occurs in a premise where its definition is checked and in a conclusion where the definition is used.
+A postcondition $\chi_K$ occurs in a conclusion where a result is packaged and in a premise where a package is opened.
+We want invariants to be weak, so that a definition can be used widely, and postconditions to be strong, so that a use learns much.
+
+This section describes how \tool looks for an answer.
+It makes no claim that the answer is found when one exists, and \S\ref{sec:checker} does not depend on anything said here.
+
+\subsection{Abduction finds invariants}
+
+Fix candidate formulas for the predicate variables.
+Substituting them leaves a first-order problem: find what else must be assumed for every branch to hold.
+
+\begin{definition}[Joint constraint abduction under a quantifier prefix]
+An \emph{answer} to $\Q.\ \bigwedge_i (D_i \Rightarrow C_i)$ with parameters $\bar{\beta}$ is a formula $\exists \bar{\alpha}.A$, with $A$ a conjunction of atoms, such that
+\begin{itemize}
+\item $\mathcal{M} \vDash \bigwedge_i (D_i \wedge A \Rightarrow C_i)$ \hfill (relevance)
+\item $\mathcal{M} \vDash \Q.\ A[\bar{\alpha}\bar{\beta} := \bar{t}]$ for some terms $\bar{t}$ \hfill (validity)
+\item $\mathcal{M} \vDash \bigwedge_i \exists \FV(D_i, A).\ D_i \wedge A$ \hfill (consistency)
+\item an atom of $A$ that mentions a universally quantified variable of $\Q$ also mentions a parameter to its right in $\Q$. \hfill (no escape)
+\end{itemize}
+\end{definition}
+
+\noindent
+The parameters $\bar{\beta}$ are the variables of the invariants being solved for.
+Relevance says that the answer repairs every branch.
+Validity says that the answer can be met: the part of it that does not go into an invariant must hold outright.
+Consistency keeps the answer from repairing a branch by contradicting its premise.
+The last condition keeps a variable that is local to a branch from leaking into an invariant.
+
+The problem is \emph{joint} because one answer serves all branches.
+Maher studied the single-branch problem for equations over finite trees~\cite{maher2005herbrand,maher2008computing}, and Sulzmann, Schrijvers and Stuckey proposed it for GADT inference~\cite{sulzmann2008type}.
+There is in general no weakest answer.
+The search prefers answers that are weak and that keep working in later iterations.
+
+For type equations, the answers to one branch are computed from the most general unifier of $D_i \wedge C_i$, by replacing subterms of its bindings with variables that the premise equates to them~\cite{maher2005herbrand}.
+For linear arithmetic, the candidates for a conclusion atom $c$ that the premise does not imply are $c$ itself and the combinations $c + q\,d$, with $d$ an atom of the premise and $q$ from a small set of rationals.
+In \S\ref{sec:ov-dotprod} the conclusion $i + 1 \le k$ under the premise $i + 1 \le n$ has the candidate $n \le k$, which is the one that survives the recursive call.
+Candidates are ordered by a score, tried with backtracking, and validated against all branches seen so far.
+The joint answer is built one branch at a time, and a branch that fails sends the search back to an earlier choice.
+
+\subsection{Generalization finds postconditions}
+
+A postcondition must follow from every branch that returns a result.
+Given the premises $D_1, \dots, D_k$ of those branches, \emph{constraint generalization} finds a conjunction of atoms $G$ and renamings such that each $D_i$ implies its instance of $G$, with $G$ as strong as the search can make it.
+For type equations this is anti-unification~\cite{plotkin1970note}.
+For linear inequalities it is the convex hull of the polyhedra $D_i$ projected on the variables that the result type can mention, computed in half-space representation~\cite{fukuda2000extended}.
+The implementation extends the hull: it looks for equations between the hulled variables, and for atoms with $\min$ and $\max$ that hold in all branches where no linear atom does.
+The postcondition of \texttt{create} for AVL trees, $i = \max(k+1, n+1)$, is found this way.
+
+\subsection{The iteration}
+\label{sec:iteration}
+
+\begin{figure}
+\begin{tabbing}
+\quad\=\quad\=\quad\=\kill
+$F_\chi \leftarrow \mathbf{T}$ for every invariant $\chi$ \\
+\textbf{repeat} for $k = 0, 1, \dots$ up to a bound: \\
+\> $G_K \leftarrow$ generalization of the branches that conclude $\chi_K$, under the current $F$ \\
+\>\> \emph{for $k < 2$, only the branches without a recursive call} \\
+\>\> \emph{from a fixed $k$ on, keep only the atoms also present in the previous $G_K$} \\
+\> $\exists\bar{\alpha}.A \leftarrow$ joint abduction for $\Q.\ \bigwedge_i (D_i \Rightarrow C_i)[\chi := F_\chi,\ \chi_K := G_K]$ \\
+\>\> \emph{backtrack if a branch concluding $\mathbf{F}$ has a consistent premise under $A$} \\
+\> split $A$ into the atoms $A_\chi$ over the parameters of each $\chi$ and a residue $A_{\mathrm{res}}$ \\
+\> \textbf{if} every $A_\chi$ is $\mathbf{T}$ \textbf{then return} $(F, G)$ with $A_{\mathrm{res}}$ solved for the remaining variables \\
+\> $F_\chi \leftarrow F_\chi \wedge A_\chi$
+\end{tabbing}
+\caption{The main loop, without its retries.}
+\label{fig:loop}
+\end{figure}
+
+Figure~\ref{fig:loop} gives the main loop.
+Invariants start at true and are strengthened by what abduction asks for.
+Postconditions are recomputed in every iteration from the invariants of that iteration, so they do not accumulate errors.
+
+Two devices make postconditions converge.
+A branch with a recursive call cannot say anything about the result until the postcondition exists, so the first two iterations generalize over the other branches only.
+The result is too strong, as $k = 0$ was for \texttt{filter}, and later iterations weaken it.
+Weakening need not stop: a bound can move by one in every iteration.
+From a fixed iteration on, the loop therefore keeps only the atoms that two consecutive postconditions share, after writing each equation as two inequalities.
+This is a widening in the sense of abstract interpretation~\cite{cousot1977abstract,cousot1978automatic}.
+
+The residue is the part of an abduction answer that goes into no invariant.
+It constrains variables that are existential in the prefix, and it must be satisfiable for them: these are the types the program leaves implicit.
+The bug of \S\ref{sec:ov-reject} was a residue atom that was neither moved into an invariant nor checked.
+
+\subsection{Negative branches, minimum and maximum}
+
+A branch that concludes $\mathbf{F}$ comes from $\kw{assert\ false}$.
+It is not given to abduction.
+An answer is rejected, and the search backtracks, when the premise of such a branch is still satisfiable under it.
+For the numeric sort the negation of the premise is also used as a positive fact when exactly one of its disjuncts is consistent with the other branches.
+This step reads strict inequalities over the integers.
+
+Atoms with $\min$ and $\max$ are handled by case split.
+An atom $k \eqd \max(m, n)$ in a premise splits the branch in two, and in a conclusion the search has to establish which argument attains the maximum.
+
+\subsection{Proposal strategies}
+\label{sec:strategies}
+
+Around this loop the implementation has accumulated strategies that propose something the loop then tries.
+Some retry numeric abduction in another mode after a failure.
+Some propose that a guarded arm is unreachable and erase it to $\kw{assert\ false}$.
+Some propose how a call site instantiates a callee whose precondition depends on its result.
+Some handle recursive values, such as a cyclic list, whose index satisfies a recurrence.
+There are more than twenty, and several were written to make one more example go through.
+
+We do not describe them further, for two reasons.
+None of them is trusted: whatever a strategy proposes ends up in the annotated program and is checked.
+And which of them the results depend on is an empirical question, which \S\ref{sec:ablation} is designed to answer.
+
+\paragraph{No completeness}
+Abduction enumerates a finite set of candidates per atom, the iteration has a bound, and widening discards atoms that a longer run might have kept.
+The search can fail on a typable program, and \S\ref{sec:eval} reports \NAllRejects{} such failures and \NAllTimeout{} timeout in our benchmark set.
+It can also return an answer that is not a solution, which is the subject of the next section.

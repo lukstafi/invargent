@@ -1,0 +1,98 @@
+\section{The Typing Problem as Horn Clauses}
+\label{sec:horn}
+
+To compare with solvers for constrained Horn clauses (CHC) we must hand them a problem.
+They cannot be handed ours.
+The constraint of \S\ref{sec:types} has existential type variables whose solutions are type shapes, a disjunction for every $\kw{let}$, and predicate variables whose arity is not known until the shapes are.
+We therefore fix everything about our answer except its numeric constraints, and ask a solver to find those again.
+
+\subsection{The export}
+
+The export starts from an annotated program that the checker has accepted.
+It keeps the shape of every scheme and existential type, including which index positions share a variable.
+It replaces the numeric atoms of each inferred constraint by an uninterpreted predicate over the index variables of the type.
+An index position that holds a term, such as $n + 1$, first gets a fresh variable, so the predicate also has to express what the term was.
+A constraint the source gives, in a declaration or an annotation, stays as written.
+Then the checker's generator runs as in \S\ref{sec:checker}, and each obligation becomes a clause.
+
+For \texttt{dotprod} of \S\ref{sec:ov-dotprod} there are two predicates.
+$\mathit{pre}(k, n)$ stands for the precondition of \texttt{dotprod} on arrays of lengths $k$ and $n$.
+$\mathit{inv}(j, i, k, n)$ stands for the invariant of the inner \texttt{loop} called with bound $j$ and counter $i$.
+The exported file contains, in SMT-LIB:
+\[
+\begin{array}{ll}
+\mathit{pre}(k, n) \Rightarrow \mathit{inv}(k, 0, k, n) & \text{the call of the loop} \\
+\mathit{pre}(k, n) \wedge \mathit{inv}(j, i, k, n) \wedge i + 1 \le j \Rightarrow \mathit{inv}(j, i + 1, k, n) & \text{the recursive call} \\
+\mathit{pre}(k, n) \wedge \mathit{inv}(j, i, k, n) \wedge i + 1 \le j \Rightarrow 0 \le i \wedge i + 1 \le k \wedge i + 1 \le n & \text{the two accesses} \\
+k \le n \Rightarrow \mathit{pre}(k, n) & \text{the entry}
+\end{array}
+\]
+
+\paragraph{Entries}
+The last clause is not part of the typing problem.
+A CHC solver looks for some interpretation that satisfies the clauses, and a predicate that occurs only in premises can be false.
+Without the fourth clause, $\mathit{pre} = \mathit{inv} = \mathbf{F}$ solves the other three.
+With $\mathbf{T} \Rightarrow \mathit{pre}(k, n)$ in its place the clauses are unsatisfiable, since \texttt{dotprod} is unsafe when the second array is shorter.
+A satisfiability solver has no setting between the two that asks for the weakest $\mathit{pre}$.
+So for each definition that no later definition uses, which we call a \emph{root}, the export adds an entry clause: the precondition that \tool inferred implies the root's predicate.
+The solver then has to find the other predicates so that every root is safe on the domain we found.
+The export can also start roots from every input, or from nothing.
+
+\paragraph{Existential heads}
+A clause whose conclusion is an existentially quantified predicate application is not a Horn clause.
+Such clauses arise when a package is created and the parameters of its existential type are not determined by an equation.
+The export eliminates what it can by the one-point rule and by choosing a type witness when only one is possible.
+What remains is reported in the header of the file.
+Solvers for ordinary CHC do not accept these files, and \NAllExhead{} of our programs produce one.
+
+\paragraph{Reals and integers}
+The clauses are over \textsf{Real}, as our constraints are over the rationals.
+Guard operands carry an integrality premise when the target is OCaml's native integers.
+One of the solvers we use handles rational arithmetic poorly, so the export has a second reading in which every index is an \textsf{Int} and each atom is scaled to integer coefficients.
+For ordinary clauses the integer reading is a relaxation of the rational one.
+We run Spacer on both readings to separate the effect of the solver from that of the encoding.
+
+\subsection{Two guards on the export}
+\label{sec:horn-guards}
+
+An export can be wrong in two directions, and each would corrupt the comparison in its own way.
+If the clauses asked for more than the typing problem, a solver's failure would say nothing.
+If they asked for less, a solver's success would say nothing.
+
+\begin{description}
+\item[Our answer solves the clauses.] Each predicate is defined as the constraint it replaced, and the clauses are checked with the checker's solver. This holds for \NAllAnswerSolves{} of the \NAllWithPredicates{} accepted programs that have a predicate, and is undecided for \NAnswerUndecided{}. So the clauses ask no more than we solved.
+\item[A solver's solution passes our checker.] The solver's model, a definition for each predicate, is sent with the clauses to a fresh solver process, which must prove each clause. Every model returned in our experiments passes.
+\end{description}
+
+\noindent
+The second guard checks a model against the exported clauses and not against the program.
+\pending{Close the loop: write a solver's model back into the program as annotations and run the checker of \S\ref{sec:checker} on it. This validates the clauses against the typing rules by a path that does not go through the export.}
+
+\subsection{What each tool is given}
+
+\begin{table}
+\caption{What is given to each tool and what it infers. ``HM'' is the Hindley--Milner type of the unrefined program.}
+\label{tab:given}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lllll}
+\toprule
+ & \tool & DSolve & LiquidHaskell & CHC solver on export \\
+\midrule
+Type shapes with indices & inferred & HM, inferred & HM, inferred & given (our answer) \\
+Equations from GADT matches & inferred & not applicable & not applicable & given \\
+Preconditions of roots & inferred & inferred from uses & written & given (our answer) \\
+Other preconditions & inferred & inferred & inferred & inferred \\
+Postconditions & inferred & inferred & inferred & inferred \\
+Where a result is existential & keyword & implicit & implicit & given \\
+Vocabulary of constraints & built by search & qualifiers & qualifiers & the solver's own \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:given} sets the tools side by side.
+The rows are not of equal weight, and the table is there so that the numbers of \S\ref{sec:eval} are read against the right row.
+A Liquid-types tool starts from the Hindley--Milner type and refines its base types, so the shape is given by a decidable inference and the index structure of a GADT has no counterpart.
+DSolve checked whole programs and inferred the refinements of a function from its callers.
+LiquidHaskell checks a module against the signatures of its exports.
+A CHC solver on our export starts from the most: our shapes and our root preconditions.
+It is the only competitor whose vocabulary of constraints is as open as ours.

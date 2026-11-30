@@ -1,0 +1,213 @@
+\section{Evaluation}
+\label{sec:eval}
+
+The evaluation answers five questions.
+\begin{description}
+\item[Q1] How many programs does \tool type without annotation, and are the types the expected ones?
+\item[Q2] What does the checker reject?
+\item[Q3] How much annotation do the same programs need under Liquid types?
+\item[Q4] Given our type shapes and root preconditions, do CHC solvers find the numeric constraints?
+\item[Q5] Which proposal strategies do the results depend on?
+\end{description}
+
+\subsection{Setup}
+\label{sec:eval-setup}
+
+\paragraph{Programs}
+The benchmark set is every program in the repository that has an expected signature, \NAllPrograms{} in all.
+We did not select among them.
+They fall into three tiers, which we report separately because they do not carry the same weight.
+\begin{description}
+\item[DSolve] (\NDsolvePrograms{} programs). Translations of the benchmarks that the Liquid Types paper shares with DML~\cite{rondon2008liquid,xi1999dependent}, and variants of them: fragments, and versions made harder by removing an assertion or merging functions. Eleven are the whole programs of Table~1 of that paper.
+\item[GADT] (\NGadtPrograms{} programs). The examples of Lin and Sheard on type inference for GADTs~\cite{lin2010pointwise,lin2010practical}, evaluators, lists with length, binary numerals, and AVL trees. \NGadtNonumeric{} of the accepted ones have no numeric constraint.
+\item[Sprint] (\NSprintPrograms{} programs). Small programs written during three days of development in November 2026, each alongside the feature it tests. They are regression tests, written by the people who wrote the feature, and they overstate coverage. We include them because excluding them would be a selection, and because they contain most of the programs that are hard for the other tools.
+\end{description}
+
+\paragraph{What the programs contain besides code}
+No accepted program of the DSolve or GADT tier has a type annotation on a definition.
+In the Sprint tier, \NSprintUnannotated{} of the \NSprintAccepted{} accepted programs have none, and the others have a type annotation on some definition.
+The programs do contain three other things that a reader should know of.
+\begin{itemize}
+\item \emph{Existential markers.} \NAllMarkers{} accepted programs use \texttt{efunction} or one of its variants. The keyword says that a result is packaged and gives no type~(\S\ref{sec:ov-filter}). Among the eleven whole DSolve programs, \NMainMarkers{} use it.
+\item \emph{Assertions.} \NAllHints{} accepted programs, all in the DSolve tier and none among the eleven whole programs, contain an assertion of an inequality or a type equality. An assertion is checked, and it also tells the search a fact it may use.
+\item \emph{Options.} \NNondefaultFlags{} programs are run with a search option that differs from the default, such as a larger bound on iterations. The eleven whole DSolve programs run with defaults.
+\end{itemize}
+Primitives are declared with their types in every tool we compare, and those declarations are not counted for any of them.
+
+\paragraph{Outcomes}
+A program is \emph{accepted} when the search returns an answer and the checker proves every obligation.
+It has the \emph{expected type} when the printed signature equals the expected one up to layout.
+The other outcomes are a failure of the search, a timeout at 180\,s, and a rejection by the checker.
+
+\paragraph{Toolchain}
+One script builds the tool, runs every program, runs the solvers, and writes the tables in this paper.
+The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{} and Eldarica \NEldaricaVersion.
+\pending{Regenerate every table at the submission commit, which includes the repairs of \S\ref{sec:checker-found}, the datatype-invariant rule and the witnesses of \S\ref{sec:undecided}. Run on a second machine and report the rows that differ. All numbers in the text are generated from the result file and will update.}
+
+\subsection{Q1: Coverage}
+
+\begin{table}
+\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition.}
+\label{tab:summary}
+\small
+\SummaryTable
+\end{table}
+
+Table~\ref{tab:summary} gives the outcomes.
+\tool accepts \NAllAccepted{} of the \NAllPrograms{} programs, and \NAllExpected{} of the accepted ones have the expected type.
+In the DSolve tier it accepts \NDsolveAccepted{} of \NDsolvePrograms, all without annotation.
+In the GADT tier it accepts \NGadtAccepted{} of \NGadtPrograms, all without annotation.
+
+The \NAllDefinitions{} definitions of the accepted programs get a scheme each.
+\NAllExistentialTypes{} accepted programs have an existential type in an inferred signature.
+The median time is \NAllMedianTime\,s and the maximum \NAllMaxTime\,s, and \NAllOverTen{} programs take more than ten seconds.
+
+The search fails on \NAllRejects{} programs and times out on \NAllTimeout.
+Two of the failures are programs the parser does not accept, quicksort and a binomial heap.
+The others are a harder variant of binary search, a variant of Gaussian elimination whose inferred postcondition the search itself finds unwarranted, and two GADT examples on which abduction over types gives up.
+The timeout is a harder variant of the binary adder.
+
+When the type is accepted and is not the expected one, it is still a checked typing.
+There are \NAllUnexpected{} such cases.
+\pending{Classify the \NAllUnexpected{} cases: whether each inferred type is weaker than the expected one, stronger, or incomparable. The checker guarantees only that each is a typing.}
+
+\subsection{Q2: The checker}
+
+The checker rejects the answer of the search for \NAllChecker{} programs, \NSprintChecker{} of them in the Sprint tier.
+For \NCheckerRefuted{} the solver produces a counterexample: one program needed the datatype-invariant rule, which the checker did not yet have at the commit of these results, and five choose a witness with hindsight~(\S\ref{sec:checker-found}).
+For \NCheckerUndecided{} the solver cannot decide an obligation within its limit~(\S\ref{sec:undecided}).
+
+Read as a result about the search, these \NAllChecker{} programs are failures and we count them as such.
+Read as a result about the design, they are the cases where an unchecked tool would have printed a type that it could not justify.
+Every one of them was in the test suite as a passing test before the checker existed.
+
+\subsection{Q3: Liquid types}
+\label{sec:eval-liquid}
+
+\begin{table}
+\caption{The eleven whole DSolve benchmarks. Lines of program and the DML and DSolve annotation are from Table~1 of Rondon et al.~\cite{rondon2008liquid}. LH is the number of lines of refinement annotation in our LiquidHaskell port. The last three columns are CHC solvers on the exported clauses, with a 60\,s limit.}
+\label{tab:dsolve}
+\small
+\DsolveTable
+\end{table}
+
+Table~\ref{tab:dsolve} compares annotation on the eleven whole programs.
+
+The DML and DSolve columns are the published ones.
+DML is a type checker, and its \NMainDmlLines{} lines are the dependent types of the functions.
+DSolve generates qualifiers from templates and from the program text, and needed one extra qualifier for each of three programs.
+We could not run DSolve, which targets an OCaml of its time, so its column describes its own version of each program and not our translation.
+
+The LH column is first-hand.
+We ported each of our eleven programs to LiquidHaskell, keeping the structure, and added refinement signatures and qualifiers until the port checked.
+A script then removes each annotation line in turn and confirms that the port no longer checks, so no counted line is redundant.
+The library that states the primitives is not counted, and termination checking is off, as DSolve and \tool check safety only.
+The ports need \NMainLiquidLines{} lines in total.
+One program needs none.
+Eleven of the lines are the signatures of roots, which state the preconditions that \tool infers~(\S\ref{sec:ov-dotprod}).
+The other two are a qualifier for \texttt{tower}, as in DSolve, and the signature of a helper function for \texttt{gauss}.
+
+\tool needs no annotation on any of the eleven.
+It takes under a second for \NMainUnderOne{} of them and at most \NMainMaxTime\,s for any.
+
+The comparison has a known asymmetry in each direction.
+In favour of \tool: we wrote the ports, and a LiquidHaskell expert might need fewer lines by restructuring a program.
+Against it: the ports state halving as floor division, while our benchmarks declare it exact~(\S\ref{sec:threats}).
+\pending{(1) Rerun the eleven with \texttt{div2} and \texttt{div4} declared as floor division, $\forall n, k\,[2k \le n \wedge n \le 2k + 1].\ \Num(n) \to \Num(k)$, and report which still need no annotation. (2) Have the ports reviewed by a LiquidHaskell user. (3) Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). (4) For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
+
+\subsection{Q4: CHC solvers}
+\label{sec:eval-chc}
+
+\begin{table}
+\caption{CHC solvers on the exported problems. ``Numeric'' counts accepted programs with at least one unknown predicate. ``CHC'' excludes those with an existential head. ``Any'' and ``None'' count problems solved by at least one and by none of the three configurations.}
+\label{tab:chc}
+\small
+\ChcTable
+\end{table}
+
+Of the \NAllAccepted{} accepted programs, \NAllNonumeric{} have no numeric constraint and \NAllNothing{} have every numeric constraint given in the source.
+The remaining \NAllWithPredicates{} have something for a solver to find.
+We run Spacer~\cite{komuravelli2014smt}, as shipped in Z3, on the real and the integer reading, and Eldarica~\cite{hojjat2018eldarica} on the integer reading, each with its default configuration and a limit of 60\,s.
+Table~\ref{tab:chc} gives the results.
+
+\paragraph{The solvers do well on the problem they are given}
+\NAllChc{} problems are ordinary CHC.
+Eldarica solves \NAllEldarica{}, Spacer \NAllSpacer{} on the reals and \NAllSpacerInt{} on the integers, and at least one of them \NAllAny.
+Every model passes our check.
+On the eleven whole DSolve programs, at least one solver succeeds on all but \texttt{fft}.
+When a solver succeeds it is fast, usually well under a second, and faster than our search.
+
+We take this at face value.
+With the shapes and the root preconditions fixed, the numeric constraints of these programs are within the reach of current solvers, and a system could use one as a back end for that part.
+What the solvers were not asked for is what Table~\ref{tab:given} lists as given.
+
+\paragraph{Where they do not}
+\begin{sloppypar}
+\NAllNone{} problems are solved by no configuration: \NUnsolvedList.
+\NUnsolvedSprint{} of these are from the Sprint tier, written for features of our search, so they show that such programs exist and not how common they are.
+The two others are the fast Fourier transform and a variant of it, which \tool types in under nine seconds.
+\end{sloppypar}
+\pending{Diagnose \texttt{fft}: which predicate the solvers fail to find, and whether a longer limit or another configuration finds it. Add Golem, whose column is wired, and HoIce.}
+
+\begin{sloppypar}
+\NAllExhead{} programs yield an existential head and cannot be given to these solvers: \NExheadList.
+\NExheadSprint{} are from the Sprint tier.
+The others include the full \texttt{fft} with its test harness and two variants of \texttt{heapify}.
+\end{sloppypar}
+\pending{Run a solver for existentially quantified Horn clauses on these files, such as PCSat, which reads the same format. It prints no model, so its answers cannot be checked the way the others are.}
+
+\paragraph{Without the root preconditions}
+The entry clauses hand the solver the part of our answer that \S\ref{sec:horn} argues a satisfiability solver cannot produce.
+\pending{Export with entries from every input (\texttt{-horn\_entry any}) and report how many of the \NAllChc{} problems become unsatisfiable. That number is the count of programs whose roots need a precondition, and it measures what the entry clauses contribute.}
+
+\subsection{Q5: Which strategies matter}
+\label{sec:ablation}
+
+\S\ref{sec:strategies} said that the search has more than twenty proposal strategies and that we would not defend them one by one.
+An ablation tells which of them a reader needs to believe in.
+\pending{Give each strategy a switch. For each program, rerun with each strategy that its default run reached switched off, and with all of them off, with the checker off so that only the search is measured. Report, per strategy, the programs that reach it and the programs whose outcome changes; and per tier, the number of programs accepted with every strategy off. The search is deterministic for fixed input and options, which this experiment checks first. Expected finding, to be confirmed or refuted: the DSolve and GADT tiers depend on the main loop and the abduction retries, and the remaining strategies matter only in the Sprint tier.}
+
+\subsection{Threats to validity}
+\label{sec:threats}
+
+\paragraph{We wrote the benchmarks}
+The DSolve programs are translations of published benchmarks, and the GADT programs follow published examples, but the translations and every expected signature are ours.
+The Sprint tier was written with the search open on the other screen.
+We report tiers separately, state every headline number for the eleven whole DSolve programs as well, and make no claim about programs in the wild.
+\pending{Add a held-out tier: programs taken unchanged from an external source after the search is frozen, such as the remaining DML examples and data-structure benchmarks from the LiquidHaskell distribution. Report coverage on it with no change to the tool.}
+
+\paragraph{Variants inflate counts}
+The DSolve tier has \NDsolvePrograms{} entries for thirteen benchmarks: the eleven of Table~\ref{tab:dsolve}, \texttt{vecswap} and \texttt{quicksort}.
+A count over the tier weighs \texttt{simplex}, which has many fragments, more than \texttt{dotprod}.
+Table~\ref{tab:dsolve} avoids this by listing whole programs only, and the appendix lists every row.
+
+\paragraph{Rationals for integers}
+Indices are rationals and program numbers are integers.
+An obligation that holds for all rationals holds for all integers, so the reading is sound for programs that only add, compare and multiply by constants.
+Two things need care.
+The search uses integrality when it turns the negation of a guard into a fact, and the checker grants integrality to guard operands for the same reason, under an option that says the target is native integers.
+And a primitive that divides must be given a type the rationals validate.
+Our benchmarks declare halving as exact, which is true only of even arguments.
+The types we infer for programs that halve are therefore statements about a model in which halving is exact.
+\S\ref{sec:eval-liquid} lists the experiment that removes this assumption.
+
+\paragraph{Limits and machines}
+The checker's verdict can depend on the solver's limits, and \NCheckerUndecided{} rejections are of this kind.
+The solvers' limit of 60\,s is shorter than the 180\,s we give our own search.
+No accepted program needs more than \NAllMaxTime\,s of search, so the difference does not favour us on the programs compared.
+The solvers run in their default configurations, and a tuned configuration could solve more.
+
+\paragraph{The export}
+The comparison with CHC solvers is only as good as the export.
+\S\ref{sec:horn-guards} gives the two checks that guard it.
+Our answer fails the integer reading of \NAnswerFailsInt{} program, which has existential heads and is not given to any solver.
+
+\paragraph{Published numbers}
+DSolve's column is from 2008, on its authors' machine and on their version of each program.
+We use it for annotation counts and not for times.
+\draftnote{Check in the DSolve distribution whether its benchmark programs include the calls from which root preconditions were inferred; Table~\ref{tab:given} says so.}
+
+\paragraph{The trusted base}
+\S\ref{sec:trust} lists what acceptance rests on.
+A bug in the checker's generator that omits an obligation would be an unsoundness we have not found.
+The Horn export reuses that generator, so the two guards of \S\ref{sec:horn-guards} do not test it independently.

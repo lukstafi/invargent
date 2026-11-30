@@ -1,0 +1,180 @@
+\section{The Checker}
+\label{sec:checker}
+
+The search ends by writing its answer into the program.
+The checker takes that annotated program and decides whether it is well typed.
+A program is accepted, and output is written, only if the checker says yes.
+
+\subsection{The certificate}
+
+The annotated program contains, beyond the source:
+\begin{itemize}
+\item the scheme of every $\kw{let\ rec}$, toplevel or nested;
+\item the declaration of every existential type, that is, a constructor $K$ with its constraint;
+\item for every $\kw{let}$, whether it opens an existential type and which;
+\item every match arm that the search decided is unreachable, with its body replaced by $\kw{assert\ false}$;
+\item the witnesses the search chose for types that the program does not show: the parameters of an existential type where it is packed, and the indices of a scheme that do not occur in its type, at a use.
+\end{itemize}
+This is the answer $\I$ of \S\ref{sec:types} in program form: a formula for every predicate variable and a choice for every disjunction.
+It is also what the tool exports, as an interface file and as OCaml source, so what is checked is what the user gets.
+
+The checker does not receive the constraint that the search solved.
+That constraint is produced by a generator that runs in the mode of the search: an arm the search has excluded contributes no obligation, and several strategies add or reshape clauses.
+Checking the answer against it would check the search against its own reading of the program.
+
+\subsection{Obligations}
+
+The checker has its own implementation of Figure~\ref{fig:gen}.
+On an annotated program nothing in the figure is unknown.
+The rule for $\kw{let\ rec}$ uses the annotated scheme in place of $\chi$.
+The rule for $\kw{let}$ takes the annotated disjunct.
+An erased arm is an $\kw{assert\ false}$ and yields $\mathbf{F}$ under the premises of its pattern and guard, so the claim that the arm is unreachable becomes an obligation.
+
+The result is a closed first-order formula built from atoms with $\wedge$, $\Rightarrow$, $\forall$ and $\exists$.
+The checker splits it through conjunctions, universal quantifiers and implications into \emph{obligations}
+\[ \forall \bar{u}.\ P \Rightarrow G \]
+where $P$ is a conjunction of atoms and $G$ is either a conjunction of atoms or an existentially quantified formula that is not split further.
+Each obligation remembers the definition and the match arm it came from.
+
+\paragraph{No witness search}
+The existential variables of $G$ are the types that the program leaves implicit: the instance of a scheme at a use, the type of an intermediate expression.
+Most are fixed by an equation, as in $\exists \alpha.\ \alpha \eqd \tc{List}(a, n+1) \wedge \dots$.
+The checker eliminates these by the one-point rule, after decomposing equations between constructor terms.
+Both steps preserve equivalence.
+It does nothing else to find a witness.
+
+Where the certificate carries a witness, the checker uses it without trusting it.
+A witness is a term $t$ for a variable $v$, and the checker replaces $\exists v.\,Q$ by $\forall v.\ v \eqd t \Rightarrow Q$, which implies it.
+A wrong witness makes the obligation fail like any other conclusion, and a witness that names a variable out of scope is rejected as malformed.
+An existential with no witness is sent to the solver as an existential, inside the universal quantifiers that the program puts around it.
+
+The order matters.
+A type chosen at a call must not depend on a number that the call returns, because the typing rules choose the instance first.
+A search that picks such a witness with hindsight has not found a typing.
+Because the checker leaves the quantifiers where the rules put them, the solver rejects such an answer~(\S\ref{sec:checker-found}).
+
+\paragraph{The solver}
+Each obligation is printed in SMT-LIB and decided by an external solver, Z3~\cite{demoura2008z3} by default.
+The sort of types is an SMT datatype with one constructor for each type constructor of the program.
+The numeric sort is \textsf{Real}, with $\min$ and $\max$ expanded.
+The checker asserts $P$ and the negation of $G$ and asks for satisfiability.
+The obligation holds if the answer is \textsf{unsat}.
+On \textsf{sat} the program is rejected, and the message names the atom of $G$ that fails and the arm it belongs to.
+On \textsf{unknown}, or when a resource limit is reached, the program is rejected as well, with a message that says the obligation was not decided.
+The resource limit counts solver steps and not seconds, so that a verdict does not depend on the machine.
+A time limit backs it up, because one of the solver's tactics counts its steps unevenly.
+
+\subsection{Datatype invariants}
+\label{sec:invariants}
+
+One rule of the checker is not in Figure~\ref{fig:rules}.
+The search infers
+\[ \texttt{append} : \forall k, n, a.\ \tc{List}(a, k) \to \tc{List}(a, n) \to \tc{List}(a, n + k) . \]
+In the recursive branch the constructor \texttt{LCons} requires $0 \le n + k - 1$, and the scheme says nothing about the sign of $n$.
+The scheme is nonetheless right, because no list has a negative length.
+That fact is an invariant of the datatype, and the plain rules do not have it.
+The first version of the checker rejected this program.
+
+The checker now derives such invariants itself and may assume them for the arguments of a function.
+An invariant of a datatype is a set of bounds $s \le t$ where $s$ and $t$ are numeric parameters of the datatype or zero.
+A bound enters round $r$ if every constructor of the datatype implies it at its result indices, from the constructor's own constraint and the round $r-1$ bounds of its fields.
+Round $0$ is empty, and the rounds stop when one adds nothing.
+Every implication is decided by the same solver.
+
+\begin{lemma}[Datatype invariants]
+\label{lem:inv}
+Let $v$ be a value of type $\varepsilon(\bar{t})$ that is a constructor of $\varepsilon$ applied to values, at an instance whose constraint holds.
+Then $\bar{t}$ satisfies every bound of every round.
+\end{lemma}
+\begin{proof}
+By induction on the round, not on the value.
+A bound of round $r$ follows from the constraint of the constructor of $v$ and the bounds of round $r - 1$ on its fields, which hold of every value by the induction hypothesis.
+\end{proof}
+
+\noindent
+The induction is on the round because values can be cyclic: $\kw{let\ rec}\ t = \texttt{Step}\ t$ is a value.
+A bound that a constructor can establish only from the same bound on its own field, such as $0 \le n$ for a tower of successors with no base requirement, never enters a round, and the cyclic tower indeed has every index.
+
+The rule is used sparingly.
+A definition is first checked without it.
+If that fails, it is checked again with the invariant of the type of each function argument, and of each variable that the argument's pattern binds, added to the premises of the clause.
+The argument's indices are universally quantified by the scheme, so the added premise cannot be discharged by a choice of the solver.
+The invariant is assumed nowhere else.
+In particular it is not assumed for a variable, and so not for a recursive value inside its own definition.
+
+\subsection{What acceptance means}
+\label{sec:trust}
+
+\begin{theorem}[Checked programs are typable]
+\label{thm:checked}
+Let $\hat{P}$ be an annotated program that the checker accepts, and assume that every \textsf{unsat} answer of the solver is correct in $\mathcal{M}$.
+Then every toplevel definition of $\hat{P}$ has its annotated scheme in the system of Figure~\ref{fig:rules} extended with the rule that a function argument of type $\varepsilon(\bar{t})$ provides the invariant of $\varepsilon$ at $\bar{t}$.
+\end{theorem}
+\begin{proof}[Proof sketch]
+The formula the checker generates is $\I(\sem{\Gamma \vdash e : \tau})$ for the answer $\I$ that $\hat{P}$ records, with invariants added to premises where the extended rule allows.
+Splitting, decomposition and the one-point rule preserve equivalence, and a witness replaces an obligation by one that implies it, so if every obligation holds the formula holds.
+Theorem~\ref{thm:reduction} then gives the derivation.
+\end{proof}
+
+\pending{(1) Write the proof in full, including the correspondence between the checker's generator and Figure~\ref{fig:gen} for toplevel pattern bindings and tests. (2) Prove type soundness for the extended rule: by Lemma~\ref{lem:inv} the added premise is true of every argument value, so the semantic soundness argument of \hmg goes through; this needs to be written against the semantics, including values returned by primitives. (3) Report how many accepted programs need the invariant rule: \tbd{} of \NAllAccepted{}.}
+
+\paragraph{The trusted base}
+Acceptance rests on the following, and on nothing in \S\ref{sec:search}.
+\begin{itemize}
+\item The checker's generator and its SMT-LIB printer, about 1,650 lines of OCaml.
+\item The SMT solver's answer \textsf{unsat}. The checker can run with cvc5~\cite{barbosa2022cvc5} instead of Z3, and can log the session for replay in another solver.
+\item The parser, and the printer that writes the checked program as OCaml.
+\item The declared types of primitives.
+\item The reading of program integers as rationals~(\S\ref{sec:threats}).
+\end{itemize}
+\pending{Run the whole benchmark set with the checker on cvc5 and report the obligations on which the two solvers disagree (expected: none) and those that only one decides.}
+
+\subsection{What the checker found}
+\label{sec:checker-found}
+
+The checker was written after a review of the search found programs that were accepted and failed at run time.
+There were three kinds.
+\begin{description}
+\item[A dropped residue.] An atom with $\min$ or $\max$ that relates a parameter of the scheme to an existential variable was neither exported into the precondition nor rejected. \S\ref{sec:ov-reject} is the smallest instance. This was in the tool before the recent development.
+\item[A dropped branch.] Abduction discards a case of a premise as dead when it contradicts the conclusions of the other cases. When two cases came from splitting the same maximum, each removed the other, and the branch vanished with its obligation. This was also old.
+\item[A reachable arm erased.] A newer strategy proposes that a guarded arm is unreachable, from facts that hold only if a later step enforces them. The arm was exported as $\kw{assert\ false}$ and executed.
+\end{description}
+The checker rejects every reproduction of the three, each with a counterexample for the branch at fault.
+The first two have since been repaired in the search.
+The third is open at the time of writing: the search still proposes such erasures, and the checker refuses them.
+
+The checker then ran over the expected outputs of the test suite, which had been accepted as correct.
+It refuted six of them, of the first and third kind below, and the second kind came up on the way.
+\begin{description}
+\item[A scheme that needs a datatype invariant.] This is the \texttt{append} of \S\ref{sec:invariants}. The search was right and the rules were too weak. The checker gained the rule.
+\item[A hidden type exported as polymorphic.] A toplevel pattern binding that opened an existential type published the hidden type as a universally quantified variable. This was unsound and is fixed.
+\item[A witness chosen with hindsight.] In five programs the search instantiates a phantom index at a call after seeing the number the call returns. The answer is sound only by a parametricity argument that the typing rules do not contain. The checker rejects these programs, and we count them as rejected.
+\end{description}
+
+\noindent
+None of the six kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
+A mutation run before the checker existed changed one literal in each of a set of accepted programs and found two more unsound acceptances among about seventy accepted mutants.
+\pending{Repeat the mutation study with the checker on, at scale: mutate guards, literals and constructor constraints of every accepted benchmark; for each mutant the tool accepts, compile the exported OCaml and run its tests. Report the number of accepted mutants that fail an assertion at run time. The claim C1 predicts zero.}
+
+\subsection{What the checker cannot decide}
+\label{sec:undecided}
+
+When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and linear real arithmetic, and the solver decides it in milliseconds.
+This is the case for about 420 of the 439 programs of the test suite.
+\draftnote{Recount at the submission commit.}
+
+The others keep an existential under a universal quantifier.
+The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
+At the commit of our tables the certificate carried no witnesses, and this happened for \NCheckerUndecided{} programs of the benchmark set.
+They are rejected, and we report them as rejected, although no counterexample is known for any of them.
+
+The witnesses of the certificate are the remedy, and they were added after that commit.
+On seven programs measured by hand, the queries that keep a quantifier went from between two and eleven per program to none for six of them, and two programs that had been undecided are accepted.
+Two groups remain.
+A witness chosen with hindsight is not a witness in the order of the rules, so those programs keep their existential.
+And the search validates a witness before exporting it, at a cost that grows with the number of absolute values in it, so it exports none for one cyclic value with ten of them.
+\pending{Regenerate the tables with witnesses and report how many of the \NCheckerUndecided{} undecided programs become decided, and with which verdict.}
+
+The checker costs little.
+The test suite takes the same wall-clock time with and without it on a 16-core machine, and 14\% more CPU time.
+\pending{Per-program checking time and number of obligations for the benchmark set, as two columns of the full table.}

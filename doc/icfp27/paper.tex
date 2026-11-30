@@ -1,0 +1,148 @@
+%% Draft for ICFP 2027 (PACMPL). Submission deadline: 25 February 2027 (AoE).
+%% Format required by the call: acmsmall, screen, anonymous, review; 25 pages
+%% excluding the bibliography and a clearly marked appendix.
+%%
+%% Build: `dune build @paper` (regenerates numbers.tex and tables.tex from
+%% bench/results, then runs latexmk), or by hand:
+%%   python3 doc/icfp27/gen_numbers.py && (cd doc/icfp27 && latexmk -pdf paper.tex)
+%%
+%% Every evaluation number in the text is a macro \N... from numbers.tex.
+%% \pending{...} marks an experiment or proof that is not done yet. Setting
+%% \draftfalse hides the draft notes; it does not hide \pending boxes, so
+%% that none can be submitted by accident.
+\documentclass[acmsmall,screen,anonymous,review]{acmart}
+
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{mathpartir}
+\usepackage{fancyvrb}
+\usepackage{newunicodechar}
+\usepackage{xspace}
+\usepackage{tcolorbox}
+
+\newif\ifdraft
+\drafttrue
+
+%% Unicode in program listings.
+\newunicodechar{∀}{\ensuremath{\forall}}
+\newunicodechar{∃}{\ensuremath{\exists}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{⟶}{\ensuremath{\longrightarrow}}
+\newunicodechar{≤}{\ensuremath{\le}}
+\newunicodechar{∧}{\ensuremath{\land}}
+\DefineVerbatimEnvironment{code}{Verbatim}{fontsize=\small,xleftmargin=1.5em}
+
+%% The tool's name. The repository is public under the author's name:
+%% decide before submission whether the submitted text renames the tool.
+\newcommand{\tool}{\textsc{InvarGenT}\xspace}
+\newcommand{\mmg}{\ensuremath{\mathrm{MMG}_{\exists}(\mathrm{num})}\xspace}
+\newcommand{\hmg}{\ensuremath{\mathrm{HMG}(X)}\xspace}
+
+\newcommand{\kw}[1]{\ensuremath{\mathbf{#1}}}
+\newcommand{\tc}[1]{\ensuremath{\mathsf{#1}}}
+\newcommand{\Num}{\tc{Num}}
+\newcommand{\eqd}{\mathrel{\dot{=}}}
+\newcommand{\sem}[1]{\llbracket #1 \rrbracket}
+\newcommand{\FV}{\mathrm{FV}}
+\newcommand{\rulename}[1]{\textsc{#1}}
+\newcommand{\Q}{\mathcal{Q}}
+\newcommand{\I}{\mathcal{I}}
+
+\newtcolorbox{pendingbox}{colback=yellow!12,colframe=orange!70!black,
+  boxrule=0.5pt,left=4pt,right=4pt,top=2pt,bottom=2pt,fontupper=\small}
+\newcommand{\pending}[1]{\begin{pendingbox}\textbf{Pending.} #1\end{pendingbox}}
+\newcommand{\tbd}{\colorbox{yellow!40}{\textbf{??}}}
+\newcommand{\draftnote}[1]{\ifdraft{\color{orange!70!black}\small[#1]}\fi}
+
+\input{numbers}
+\input{tables}
+
+\setcopyright{none}
+\acmJournal{PACMPL}
+\acmVolume{11}
+\acmNumber{ICFP}
+\acmYear{2027}
+\citestyle{acmnumeric}
+
+\begin{document}
+
+\title{Annotation-Free Inference of GADT Types with Numeric Invariants and Existential Postconditions}
+\subtitle{Search for the Answer, Then Check It Independently}
+
+\author{Anonymous Author(s)}
+\affiliation{\institution{Anonymous Institution}\country{Anonymous Country}}
+
+\begin{abstract}
+A function over a size-indexed datatype has a type that says what it needs and what it returns:
+insertion into an AVL tree takes a tree of height $n$ and returns a tree of some height $k$ with $n \le k \le n+1$.
+We infer such types for recursive functions that carry no type annotation.
+The precondition of every function is a constraint on the indices of its arguments, and it is inferred by constraint abduction.
+The postcondition is the constraint of an existential type, and it is inferred by constraint generalization.
+The constraints are equations between types and linear arithmetic with minimum and maximum.
+
+Abduction and generalization are searches, and the implementation adds many heuristics to them.
+We therefore keep the search out of the trusted base.
+The search returns the program annotated with the types it found.
+An independent checker regenerates the typing constraint of that annotated program from the typing rules and sends each obligation to an SMT solver.
+A program is accepted only if every obligation is proved.
+A review of the search had found three kinds of unsound answer.
+The checker rejects all of them, and on its first run it exposed three further kinds of answer that the typing rules do not justify.
+
+We evaluate the system, \tool, on \NAllPrograms{} programs.
+It accepts \NAllAccepted{} of them, \NAllUnannotated{} without any type annotation, and the type is the expected one for \NAllExpected{}.
+On the eleven DSolve benchmarks it needs no annotation, where our LiquidHaskell ports need \NMainLiquidLines{} lines in total, most of them the preconditions of entry points.
+We also export each typing problem as constrained Horn clauses, with the type shapes and the entry preconditions of our answer given.
+Off-the-shelf solvers then find the remaining numeric predicates for \NAllAny{} of the \NAllChc{} problems that are ordinary Horn clauses.
+The comparison locates what is new: the shapes, the preconditions of entry points and the existential types, not the linear arithmetic.
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+<concept>
+<concept_id>10011007.10011006.10011008.10011024.10011025</concept_id>
+<concept_desc>Software and its engineering~Polymorphism</concept_desc>
+<concept_significance>300</concept_significance>
+</concept>
+<concept>
+<concept_id>10003752.10003790.10011740</concept_id>
+<concept_desc>Theory of computation~Type theory</concept_desc>
+<concept_significance>500</concept_significance>
+</concept>
+<concept>
+<concept_id>10003752.10010124.10010138.10010142</concept_id>
+<concept_desc>Theory of computation~Program verification</concept_desc>
+<concept_significance>500</concept_significance>
+</concept>
+<concept>
+<concept_id>10003752.10010124.10010138.10010139</concept_id>
+<concept_desc>Theory of computation~Invariants</concept_desc>
+<concept_significance>500</concept_significance>
+</concept>
+</ccs2012>
+\end{CCSXML}
+\ccsdesc[500]{Theory of computation~Type theory}
+\ccsdesc[500]{Theory of computation~Program verification}
+\ccsdesc[500]{Theory of computation~Invariants}
+\ccsdesc[300]{Software and its engineering~Polymorphism}
+
+\keywords{type inference, GADTs, existential types, invariants, constraint abduction, certifying algorithms, constrained Horn clauses, refinement types}
+
+\maketitle
+
+\input{sec-intro}
+\input{sec-overview}
+\input{sec-types}
+\input{sec-search}
+\input{sec-checker}
+\input{sec-horn}
+\input{sec-eval}
+\input{sec-related}
+\input{sec-conclusion}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\appendix
+\input{appendix}
+
+\end{document}
