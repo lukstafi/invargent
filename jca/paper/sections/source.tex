@@ -72,11 +72,15 @@ The result indices of $K_i$ spell out the solutions of the premise $D_i$.
 The argument type of $U_i$ spells out the solutions of the conclusion
 $C_i$ among them.
 
+The declarations add the type constructors $T$, $E_1$, $E_2$ and $R$ to the
+types that an inferred scheme may mention. Let $\Sigma^+$ be $\Sigma$ with
+these four symbols.
+
 \begin{proposition}\label{prop:translation}
 The typing constraint of $\mathit{pgm}(I)$ has a solution in which both
-cases are live if and only if $I$ has an answer. The types of
-$\mathit{pgm}(I)$ under such solutions are the types $T(P) \to R$ for the
-answer patterns $P$ of $I$.
+cases are live if and only if $I$ has an answer over $\Sigma^+$. The types
+of $\mathit{pgm}(I)$ under such solutions are the types $T(P) \to R$ for the
+answer patterns $P$ of $I$ over $\Sigma^+$.
 \end{proposition}
 
 \begin{proof}[Proof sketch]
@@ -90,8 +94,9 @@ The residual variables $\tup\beta_i$ are among $\tup v$. So the premise is
 satisfiable for given $\tup\alpha$ exactly if $\tup\alpha$ satisfies $D_i$,
 and it then sets each $\beta$ to the corresponding $\alpha$. The conclusion
 holds exactly if $\tup\beta_i$ satisfies $C_i\mu_i$, that is, if
-$\tup\alpha$ satisfies $C_i$. Hence a pattern $P$ for $\tup\alpha$ is
-relevant and consistent for the constraint if and only if it is for $I$.
+$\tup\alpha$ satisfies $C_i$. Hence a pattern $P$ for $\tup\alpha$, which
+is a tuple of types and so of terms over $\Sigma^+$, is relevant and
+consistent for the constraint if and only if it is for $I$.
 Validity under the prefix holds for every such $P$: the unknowns
 $\tup\alpha$ precede the universal variables, and the values of
 $\tup\gamma_i$ are terms in $\tup\beta_i$.
@@ -101,6 +106,15 @@ $\tup\gamma_i$ are terms in $\tup\beta_i$.
 the constraint generation rules and the normal form
 of~\cite[Table~3.6, Proposition~3.4]{Stafiniak15}, in particular how the
 instantiation variables $\tup\gamma_i$ enter the prefix and the answer.}
+
+The larger signature matters, because new symbols can create answers. Over
+two constants $A,B$ take $h \doteq A \land k \doteq B \imp \top$ and
+$u \doteq v \imp h \doteq B \land k \doteq A$. The terms for $h$ and $k$ are
+distinct parameters, and over constants one equation between the terms for
+$u$ and $v$ cannot fix both. With a binary symbol $g$ the terms $g(h,k)$ and
+$g(B,A)$ do. The hard instances of \cref{sec:two} are not affected: by
+\cref{rem:extension} they have an answer over $\{f,a\}$ exactly if they have
+one over a signature that extends it.
 
 \begin{corollary}\label{cor:typing}
 Given datatype declarations and a recursion-free function that consists of
@@ -153,10 +167,13 @@ they are large and deeply nested. Declarations written by programmers are
 small. Two questions follow, and neither is answered by the results above.
 
 \subparagraph*{Which restrictions on declarations restore decidability?}
-Bounding the depth of index terms alone does not help. Every compound
-subterm can be named by an additional index that both premises define, which
-keeps two implications and makes all index terms have depth one, at the cost
-of more indices. The device of \cref{lem:slots} needs an index of one
+Bounding the depth of the equations in an instance does not help: every
+compound subterm can be named by an additional variable that both premises
+define, which keeps two implications. This does not bound the depth of
+index terms. The translation writes the unifier of a premise into the
+result indices of $K_i$, and the unifier nests the named subterms again. We
+do not know whether index terms of bounded depth make answer existence
+decidable. The device of \cref{lem:slots} needs an index of one
 constructor to contain a variable that also occurs in another index of the
 same constructor. With constructors that have no such sharing, like those of
 \cref{ex:payload}, a premise relates no index to another, and the device is

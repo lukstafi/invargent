@@ -72,8 +72,9 @@ $\TS$ has at least two elements. \Cref{tab:results} lists the bounds.
   \PSPACE{} for any number of implications, with or without a prefix.
 \item \textbf{The second implication is hard because it needs a second
   witness} (\cref{sec:second}). If one assignment must satisfy all premises
-  together, the problem is \NEXP-complete. If the premises form a chain
-  under entailment, it is polynomial.
+  together, the problem is \NEXP-complete. If the prefix is
+  $\forall^*\exists^*$ and the premises mention only universal variables and
+  form a chain under entailment, it is polynomial.
 \item \textbf{Programs generate the hard instances} (\cref{sec:source}).
   Every two-implication instance is the typing constraint of a
   recursion-free function with one two-case match over declared datatypes.
@@ -95,7 +96,7 @@ one & any & nontrivial & \NP-complete (Thm.~\ref{thm:one}) \\
 one, input-only premise & $\exists^*\forall^*\exists^*$ & branching
   & \PTIME-complete (Prop.~\ref{prop:three-block}) \\
 any number & any & monadic
-  & in \PSPACE, \NP-hard (Thm.~\ref{thm:monadic}) \\
+  & in \PSPACE, \NP-hard if nontrivial (Thm.~\ref{thm:monadic}) \\
 any number, common witness & any & branching
   & \NEXP-complete (Thm.~\ref{thm:common}) \\
 any number, chain of input-only premises & $\forall^*\exists^*$ & any

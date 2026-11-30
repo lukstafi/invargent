@@ -499,10 +499,15 @@ of another run. The lower bounds are \cref{cor:compatible} and
 For each $i$ unify $D_i$ and check that $C_1 \land \cdots \land C_i$ can be
 solved for the outputs over the unifier, with the residual inputs rigid. The
 checks are necessary, because every earlier implication applies on the
-inputs of $D_i$. For sufficiency process the implications in order. Lift
-the bindings of the outputs found at stage $i$ to the global templates by
-reading the rigid letters as the inputs they stand for. Earlier conclusions
-remain identities, and inputs outside $D_i$ impose nothing at this stage.
+inputs of $D_i$. For sufficiency process the implications in order and
+keep a template for every output, initially a free output name. At stage
+$i$ substitute the current templates into $C_i$, apply the unifier of
+$D_i$, and solve for the output names that are still free. This succeeds by
+the check for $i$, because the templates describe all solutions of the
+earlier conclusions on the inputs of $D_{i-1}$. Lift only these new
+bindings to the templates, reading the rigid letters as the inputs they
+stand for. Earlier conclusions remain identities, and inputs outside $D_i$
+impose nothing at this stage.
 The equivalence with the sentence follows, because the sentence implies the
 checks.
 \end{proof}

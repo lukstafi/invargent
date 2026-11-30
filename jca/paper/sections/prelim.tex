@@ -64,18 +64,20 @@ the instance.
 
 \begin{lemma}[answers are patterns]\label{lem:pattern}
 For every answer $A$ of an instance with at least one implication there is a
-tuple pattern $P$ with $S_A = \Inst(P)$. Conversely, a tuple pattern $P$
-presents an answer $\bigwedge_x x \doteq P_x$ if and only if, for every $i$,
-the constraint $D_i[X := P]$ is unifiable and its most general unifier makes
-the two sides of each equation of $C_i[X := P]$ identical.
+tuple pattern $P$ with $S_A = \Inst(P)$. Conversely, if $\Sigma$ is
+nontrivial, a tuple pattern $P$ presents an answer
+$\bigwedge_x x \doteq P_x$ if and only if, for every $i$, the constraint
+$D_i[X := P]$ is unifiable and its most general unifier makes the two sides
+of each equation of $C_i[X := P]$ identical. Over a one-element algebra
+every instance has the answer $\top$.
 \end{lemma}
 
 \begin{proof}
 $A$ is satisfiable by consistency. Let $\mu$ be an idempotent most general
 unifier of $A$, and let $P_x = x\mu$ with the residual variables renamed to
 parameters. A residual variable outside the tuple can take any ground value,
-so $S_A = \Inst(P)$. The converse is \cref{lem:unif} when $\Sigma$ is
-nontrivial. In a one-element algebra every equation holds.
+so $S_A = \Inst(P)$. The converse is \cref{lem:unif}. In a one-element
+algebra every equation holds.
 \end{proof}
 
 By \cref{lem:pattern} a candidate pattern is checked in polynomial time, so

@@ -19,10 +19,11 @@ signature. On positive instances a term strategy of polynomial depth
 suffices.
 \end{theorem}
 
-The variant is not artificial. When the premises are input-only and jointly
-satisfiable, and all inputs precede all outputs, validity under the prefix
-already yields a common witness, because every input assignment extends to
-an instance of the answer. So the following is a statement about \Jcaqp{}
+The variant is not artificial. When the prefix is $\forall^*\exists^*$ and
+the premises are input-only and jointly satisfiable, validity under the
+prefix already yields a common witness, because every input assignment
+extends to an instance of the answer. Initial data would break this, since
+two premises could then be witnessed at different data. So the following is a statement about \Jcaqp{}
 itself.
 
 \begin{corollary}\label{cor:compatible}
