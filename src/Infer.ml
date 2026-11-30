@@ -147,6 +147,12 @@ let ex_intro_elim e =
 let fresh_chi_id = ref 0
 let fresh_expr_var_id = ref 0
 
+(* The package type and the opened value's type at each opening the search
+   chose, keyed by the pattern of the [let ... in] (compared physically),
+   as the opening decisions are. The parameters of the solved package type
+   are exported as the checker's witnesses. *)
+let package_openings : (pat * (int * typ * typ)) list ref = ref []
+
 let pack_value k e =
   let lc = expr_loc e in
   Letin (None, PVar ("xcase", lc), e, Cons (Extype k, [Var ("xcase", lc)], lc), lc)
@@ -1098,9 +1104,15 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
           (VarSet.t * cnstrnt * formula * (unit -> unit)) list * cnstrnt *)
       let disjs = List.map
           (fun (i, loc) ->
-             let trigger () = elim_extype := (p, Some i) :: !elim_extype in
              let k = Extype i in
              let bs,d_prem,value = open_package k ta0 loc in
+             (* An opening that a key chooses for a second typing is
+                not a plain witness (#38): its parameters stay to the
+                checker's solver. *)
+             let trigger () =
+               elim_extype := (p, Some i) :: !elim_extype;
+               if other = None then
+                 package_openings := (p, (i, ta0, value)) :: !package_openings in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
              let entered = Eqty (tb0,value,loc) :: d_prem in
              let again (bs,entered) package keys graph =
@@ -1663,6 +1675,87 @@ let infer_prog_mockup (prog : program) =
       live_packages extys @ extys_acc, VarSet.union pres pres_acc, cn_and cn cn_acc)
     cns ([], VarSet.empty, And [])
 
+let rec has_letrec : iexpr -> bool = function
+  | Letrec _ -> true
+  | Var _ | Num _ | String _ | AssertFalse _ -> false
+  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) -> has_letrec a || has_letrec b
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_letrec a
+  | Cons (_, args, _) -> List.exists has_letrec args
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.exists (fun (_, gs, e) ->
+        has_letrec e || List.exists (fun (a, b) -> has_letrec a || has_letrec b) gs) cls
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    has_letrec a || has_letrec b || has_letrec c
+
+(* The path to a variable in a type, by argument indices. *)
+let rec path_to v = function
+  | TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w))) when w = v -> Some []
+  | TCons (_, args) ->
+    let rec find i = function
+      | [] -> None
+      | t :: rest -> (match path_to v t with
+          | Some path -> Some (i :: path) | None -> find (i + 1) rest) in
+    find 0 args
+  | Fun (a, r) ->
+    (match path_to v a with
+     | Some path -> Some (0 :: path)
+     | None -> Option.map (fun path -> 1 :: path) (path_to v r))
+  | _ -> None
+
+(* The parameters of each package the definition opens, as the search
+   solved them: over the definition's indices and the indices of the
+   packages opened before. A site with any other variable, or a definition
+   with local schemes, whose names could shadow, exports nothing. *)
+let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
+  if has_letrec e then [] else
+  preserving_fresh_ids @@ fun () ->
+  let solved t = hvsubst_typ nice_sb (subst_typ res_sb t) in
+  (* The opened value's type is the package's predicate variable; its
+     solution gives the type, over the copies of the solution's variables
+     made for this opening. *)
+  let opened_type i value =
+    match value with
+    | TVar b ->
+      (match Hashtbl.find_opt sigma (Extype i) with
+       | Some (_, _, [ty], _, _) ->
+         let renaming = q.b_renaming b in
+         if VarMap.is_empty renaming then None
+         else Some (hvsubst_typ renaming ty)
+       | _ -> None)
+    | t -> Some t in
+  let selected = List.filter_map (function
+      | p, Some i ->
+        (match List.assq_opt p !package_openings with
+         | Some (j, package, value) when i = j ->
+           let value = match opened_type i value with Some t -> t | None -> value in
+           Some (p, i, solved package, solved value)
+         | _ -> None)
+      | _, None -> None) elim in
+  let scope = vars_of_list vs in
+  List.filter_map (fun (p, i, package, _) ->
+      match package with
+      | TCons (Extype k, ts) when k = i ->
+        (try
+           let refs = ref [] and ph = ref VarMap.empty in
+           let placeholder v =
+             if not (VarMap.mem v !ph) then (
+               let w = freshen_var v in
+               ph := VarMap.add v w !ph;
+               let r =
+                 if VarSet.mem v scope then WScope v
+                 else match List.find_map (fun (q, _, _, value) ->
+                     match q with
+                     | PVar (x, _) when q != p ->
+                       Option.map (fun path -> WOpened (q, x, path)) (path_to v value)
+                     | _ -> None) selected with
+                 | Some r -> r
+                 | None -> raise Not_found in
+               refs := (w, r) :: !refs) in
+           List.iter (fun t -> VarSet.iter placeholder (fvs_typ t)) ts;
+           Some (p, (List.map (hvsubst_typ !ph) ts, !refs))
+         with Not_found -> None)
+      | _ -> None) selected
+
 let annotate_expr q res_sb chi_sb nice_sb e : texpr =
   let typ_sch nice_sb ns =
     let _, ans =
@@ -1864,6 +1957,54 @@ let has_folded_domain (_,phi,result) loc =
   not (VarSet.subset (fvs_formula phi) public) &&
   (try NumS.is_folded_domain ~params:(VarSet.elements public) (numeric_admission phi) loc
    with Not_found -> false)
+
+(* The witnesses for the hidden indices of [scheme] at an instance whose
+   result indices are [args], under [premise]: the constraint of the
+   enclosing scheme, whose variables [outer] the witnesses may mention.
+   They are the search's tight opening, exported only when it satisfies
+   the instance on the whole premise. *)
+let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
+  preserving_fresh_ids @@ fun () ->
+  match ty with
+  | TCons (_,ts) when List.length ts=List.length args &&
+      List.for_all (fun t -> typ_sort t=Num_sort) (ts @ args) ->
+    (try
+       let fvs,ren = freshening vs in
+       let phi' = hvsubst_formula ren phi and ts' = List.map (hvsubst_typ ren) ts in
+       let eqs = List.map2 (fun t a -> NumDefs.Eq (NumS.num_of t,NumS.num_of a,loc)) ts' args in
+       let original = varmap_of_assoc (List.map2 (fun v w -> w,v) vs fvs) in
+       match NumS.instance_opening ~premise:(numeric_admission premise)
+               ~hidden:(vars_of_list fvs) (eqs @ numeric_admission phi') loc with
+       | None -> None
+       | Some defs ->
+         let params = fvs_typs ts' in
+         let outer = vars_of_list outer in
+         let refs = ref [] in
+         let refer t =
+           VarSet.iter (fun v ->
+               if not (List.mem_assoc v !refs) then
+                 if VarMap.mem v original then refs := (v,WScheme (VarMap.find v original)) :: !refs
+                 else if VarSet.mem v outer then refs := (v,WScope v) :: !refs
+                 else raise Not_found) (NumDefs.fvs_term t) in
+         let ws = List.filter_map (fun (v,d) ->
+             if VarSet.mem v params then None else
+               let wdef = match d with
+                 | NumS.Opening_eq t -> refer t; WEq (num t)
+                 | NumS.Opening_abs t -> refer t; WAbs t in
+               Some {wvar = VarMap.find v original; wdef}) defs in
+         if ws=[] then None else Some (ws,!refs)
+     with Not_found -> None)
+  | _ -> None
+
+(* The identity witness of a scheme's hidden variables at a use whose
+   enclosing definition has the same scheme. *)
+let identity_witnesses (vs,_,ty) =
+  preserving_fresh_ids @@ fun () ->
+  let hidden = List.filter (fun v -> not (VarSet.mem v (fvs_typ ty))) vs in
+  if hidden=[] then None else
+  let placeholders,_ = freshening hidden in
+  Some (List.map2 (fun v p -> {wvar = v; wdef = WEq (TVar p)}) hidden placeholders,
+        List.map2 (fun v p -> p,WScope v) hidden placeholders)
 
 let covers_numeric_alias actual written loc =
   let vs,phi,result = freshen_val_scheme actual in
@@ -2399,6 +2540,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 else fun () -> NumS.with_combined_guards trial) in
           let elim_extypes = concat_map (!) elim_cells in
           let nice_sb,sb_res,sb,typ_sch = recursive_answer bvs loc chi_id (q,phi_res,sb_chi) in
+          let packages = package_witnesses q sb nice_sb typ_sch e elim_extypes in
           let e = annotate_expr q sb sb_chi nice_sb e in
           let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
           gamma := (x, typ_sch) :: !gamma;
@@ -2409,11 +2551,11 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            | Some lc ->
              ex_items @
                [ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                         elim_extypes, loc)]
+                         {no_choices with opened = elim_extypes; packages}, loc)]
            | None ->
              ex_items @
                [ILetRecVal (docu, x, e, typ_sch,
-                            tests, elim_extypes, loc)])
+                            tests, {no_choices with opened = elim_extypes; packages}, loc)])
         | new_ex_types, LetVal (docu, p, e, defsig, loc) ->
           let avs, sig_vs, sig_cn, t = match defsig with
             | None ->
@@ -2593,7 +2735,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               p', App (Lam (None, [p, [], body], loc), e, loc),
               (VarSet.elements gvs, phi, ty) in
           ex_items @ List.rev !more_items
-          @ [ILetVal (docu, p, e, top_sch, typ_schs, elim_extypes, loc)]
+          @ [ILetVal (docu, p, e, top_sch, typ_schs,
+                     {no_choices with opened = elim_extypes}, loc)]
   in
   (* A plain alias can reuse a checked greatest or folded cycle scheme, including
      through other aliases. Match the scheme itself to respect shadowing. *)
@@ -2603,9 +2746,25 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       let install env scheme =
         (* direct_cycle has checked that every child is this same binding. *)
         let body = Cons (tag,List.map (function Var (v,l) -> Var (v,l) | _ -> assert false) args,lc) in
+        (* Each field opens the scheme at its own indices. *)
+        let uses = match scheme with
+          | vs,phi,TCons (_,ts) ->
+            (try
+               let _,_,fields,_,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
+               let to_scheme = List.fold_left2 (fun sb v t -> VarMap.add v (t,lc) sb)
+                   VarMap.empty params ts in
+               List.concat (List.map2 (fun arg field -> match arg,field with
+                   | Var (v,l),TCons (_,us) ->
+                     (match opening_witnesses ~premise:phi ~outer:vs scheme
+                              (List.map (subst_typ to_scheme) us) l with
+                      | Some w -> [(v,l),w]
+                      | None -> [])
+                   | _ -> []) args fields)
+             with Not_found | Invalid_argument _ -> [])
+          | _ -> [] in
         gamma := (x,scheme)::env;
         report_value x scheme;
-        [ILetRecVal (docu,x,body,scheme,[],[],loc)] in
+        [ILetRecVal (docu,x,body,scheme,[],{no_choices with uses},loc)] in
       (match direct_cycle x e,written with
        | None,_ -> infer_item None source
        | Some (name,params,guard,fields),Some scheme ->
@@ -2685,13 +2844,21 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           | Right items -> report_value x (List.assoc x !gamma); items))
     | [], LetVal (docu,(PVar (x,_) as pat),Var (y,lc),written,loc) ->
       let env = !gamma in
-      let install scheme =
+      let install ?witness scheme =
         gamma := (x,scheme)::env;
         report_value x scheme;
-        [ILetVal (docu,pat,Var (y,lc),scheme,[x,scheme],[],loc)] in
+        let uses = match witness with None -> [] | Some w -> [(y,lc),w] in
+        [ILetVal (docu,pat,Var (y,lc),scheme,[x,scheme],{no_choices with uses},loc)] in
       (match (try Some (List.assoc y env) with Not_found -> None),written with
-       | Some old,Some s when covers_numeric_alias old s loc -> install s
-       | Some old,None when List.memq old !reusable_cycle_schemes || has_folded_domain old loc -> install old
+       | Some old,Some s when covers_numeric_alias old s loc ->
+         let witness = match s,old with
+           | (svs,sphi,TCons (_,us)),_ ->
+             (try opening_witnesses ~premise:sphi ~outer:svs old us lc
+              with Not_found -> None)
+           | _ -> None in
+         install ?witness s
+       | Some old,None when List.memq old !reusable_cycle_schemes || has_folded_domain old loc ->
+         install ?witness:(identity_witnesses old) old
        | Some old,None ->
          let packages = !all_ex_types in
          let reuse () =
@@ -2826,7 +2993,8 @@ let prenexize cn =
   (* Start the prefix from existential quantifiers. *)
   loop ();
   (*[* Format.printf "prenexize: done@\n%!"; *]*)
-  {cmp_v; uni_v; same_as; upward_of}, remove_qns cn
+  {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},
+  remove_qns cn
 
 type 'a guarded_br = {
   guard_cnj : formula;
@@ -3306,4 +3474,5 @@ let simplify preserve q brs =
 let reset_state () =
   Hashtbl.clear phantom_enumeration;
   Hashtbl.clear phantom_enumeration_arg;
+  package_openings := [];
   fresh_expr_var_id := 0; fresh_chi_id := 0

@@ -790,6 +790,48 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * typ_scheme option * loc
 
+(** {2 Witnesses}
+
+    A witness is the search's choice for a variable that the plain typing
+    rules leave existential. The checker builds its definition and checks
+    the obligation with it, so a wrong witness fails like any other
+    conclusion. *)
+
+(** What a placeholder variable of a witness stands for. *)
+type wref =
+  | WScheme of var_name
+  (** A variable of the scheme instantiated at the use. *)
+  | WScope of var_name
+  (** A variable of an enclosing definition's scheme, by its name in the
+      annotated program. *)
+  | WOpened of pat * string * int list
+  (** The variable at the path in the type of a program variable bound by
+      the opening of a package at the pattern (compared physically). *)
+
+(** The definition of a hidden variable of an instantiated scheme. *)
+type wdef =
+  | WEq of typ
+  (** The variable equals the term. *)
+  | WAbs of NumDefs.term
+  (** The variable equals the absolute value of the term. *)
+
+type witness = { wvar : var_name; wdef : wdef }
+
+(** The placeholders of a group of witness terms. *)
+type wrefs = (var_name * wref) list
+
+(** The choices of the search in one toplevel definition: which package
+    each [let ... in] opens, the parameters of an opened package, and the
+    witnesses at uses of variables, keyed by the name and location of the
+    use. *)
+type choices = {
+  opened : (pat * int option) list;
+  packages : (pat * (typ list * wrefs)) list;
+  uses : ((string * loc) * (witness list * wrefs)) list;
+}
+
+let no_choices = { opened = []; packages = []; uses = [] }
+
 type annot_item =
 | ITypConstr of string option * cns_name * sort list * loc
 | IPrimTyp of string option * cns_name * sort list * string * loc
@@ -800,10 +842,10 @@ type annot_item =
     string option * string * typ_scheme * (string, string) choice * loc
 | ILetRecVal of
     string option * string * texpr * typ_scheme *
-      texpr list * (pat * int option) list * loc
+      texpr list * choices * loc
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
-      (pat * int option) list * loc
+      choices * loc
 
 let rec enc_funtype res = function
   | [] -> res
@@ -1800,6 +1842,10 @@ let fresh_var s =
 
 let freshen_var v =
   incr fresh_var_id; VId (var_sort v, !fresh_var_id)  
+
+let preserving_fresh_ids f =
+  let saved = !fresh_var_id in
+  Fun.protect ~finally:(fun () -> fresh_var_id := saved) f
 
 let parser_more_items = ref []
 let parser_unary_typs =

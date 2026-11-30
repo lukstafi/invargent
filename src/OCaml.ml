@@ -433,7 +433,7 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
     altsyn := false;
     pr_struct_items ~funtys ~lettys constrs ppf defined CNames.empty prog
   | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _)::prog ->
-    let expr = postprocess elim_extypes expr in
+    let expr = postprocess elim_extypes.opened expr in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -445,7 +445,7 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
     let vdef = match p with
       | One _ | PVar _ -> true
       | Zero | PAnd _ | PCons _ -> false in
-    let e = postprocess elim_extypes e in
+    let e = postprocess elim_extypes.opened e in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -456,8 +456,8 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys constrs ppf defined CNames.empty prog
   | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _)::prog ->
-    let expr = postprocess elim_extypes expr in
-    let tests = List.map (postprocess elim_extypes) tests in
+    let expr = postprocess elim_extypes.opened expr in
+    let tests = List.map (postprocess elim_extypes.opened) tests in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);

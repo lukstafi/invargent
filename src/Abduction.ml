@@ -40,7 +40,7 @@ exception Result of VarSet.t * var_name list * subst * t_validation
 let empty_q =
   {cmp_v = (fun _ _ -> Same_quant); uni_v = (fun _ -> false);
    same_as = (fun _ _ -> ());
-   upward_of = (fun _ _ -> true)}
+   upward_of = (fun _ _ -> true); b_renaming = (fun _ -> VarMap.empty)}
 
 (* TODO: optimize use of [cleanup] *)
 

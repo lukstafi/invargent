@@ -246,6 +246,14 @@ val replay_cycle : params:Defs.var_name list -> guard:NumDefs.formula -> fields:
   NumDefs.formula -> Defs.loc -> bool
 (** Check a numeric value alias after identifying the requested public tuple. *)
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
+(** A definition of a hidden index: a linear term, or the absolute value
+    of one. *)
+type opening_def = Opening_eq of NumDefs.term | Opening_abs of NumDefs.term
+(** The tight opening of the [hidden] indices of a formula under [premise],
+    in dependency order, when it satisfies every row on the whole premise.
+    At most six absolute values are validated. *)
+val instance_opening : premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
+  NumDefs.formula -> Defs.loc -> (Defs.var_name * opening_def) list option
 (** Enlarge a certified cone by exact field preimages until it covers the caller domains. *)
 val caller_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula -> fields:NumDefs.term list list ->
   demands:NumDefs.formula list -> Defs.loc -> NumDefs.formula option

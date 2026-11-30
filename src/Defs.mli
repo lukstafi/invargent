@@ -87,6 +87,10 @@ type quant_ops = {
   uni_v : var_name -> bool;
   same_as : var_name -> var_name -> unit;
   upward_of : var_name -> var_name -> bool;
+  b_renaming : var_name -> var_name VarMap.t;
+  (** The copies of a predicate solution's variables made for the
+      predicate's instance at a variable: empty unless the solver made
+      some. *)
 }
 val empty_q : quant_ops
 
