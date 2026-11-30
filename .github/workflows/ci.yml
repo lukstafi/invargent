@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: OCaml ${{ matrix.ocaml-compiler }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The versions the README names as tested.
+        ocaml-compiler: ["5.3.0", "5.5.1"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+
+      - run: opam install -y ocamlbuild ocamlfind num ounit2
+
+      - name: Build the executable
+        run: opam exec -- make main
+
+      - name: Run the test suite
+        run: opam exec -- make testnative
+
+      - name: Check that the tests leave no untracked files
+        run: |
+          untracked=$(git status --porcelain --untracked-files=all)
+          if [ -n "$untracked" ]; then
+            echo "$untracked"
+            exit 1
+          fi
