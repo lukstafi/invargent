@@ -2943,9 +2943,11 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
 
 (* FIXME: eliminate optis from premise, but first try simplifying
    them with both premise and conclusion of a branch. *)
-let abd_branches fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v)
-    ~upward_of ~nonparam_vars
+let abd_branches ~split fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming)
+    ?(b_of_v=empty_b_of_v) ~upward_of ~nonparam_vars
     ~discard ?(iter_no=2) ?caller_checks brs =
+  let want_split = !split in
+  split := false;
   let calls = lazy (map_some (fun (_, uses, prem, _) ->
       if uses = [] then None else Some (uses, prem)) brs) in
   abd_timeout_flag := false;
@@ -3205,12 +3207,19 @@ let abd_branches fixed_for q ~bvs ~xbvs ?(orig_ren=empty_renaming) ?(b_of_v=empt
       brs in
   (* An extremum can use the witness equations in the same conclusion.
      Establish those equations first, then use them at the same witnesses.
-     Validation still sees the original branch and its liveness obligation. *)
-  let brs = concat_map (fun ((pairs, (prem_eqs, prem_ineqs),
-                              (eqs, ineqs, optis, suboptis)) as branch) ->
-      if eqs = [] || (optis = [] && suboptis = []) then [branch]
-      else [pairs, (prem_eqs, prem_ineqs), (eqs, [], [], []);
-            pairs, (eqs @ prem_eqs, prem_ineqs), ([], ineqs, optis, suboptis)]) brs in
+     Validation still sees the original branch and its liveness obligation.
+     The caller sets [split] to ask for the split, and finds it set
+     afterwards only when some branch was split. *)
+  let brs =
+    if not want_split then brs else
+    let split_brs = concat_map (fun ((pairs, (prem_eqs, prem_ineqs),
+                                      (eqs, ineqs, optis, suboptis)) as branch) ->
+        if eqs = [] || (optis = [] && suboptis = []) then [branch]
+        else [pairs, (prem_eqs, prem_ineqs), (eqs, [], [], []);
+              pairs, (eqs @ prem_eqs, prem_ineqs), ([], ineqs, optis, suboptis)])
+        brs in
+    split := List.length split_brs > List.length brs;
+    split_brs in
   (*[* Format.printf "NumS.abd: split-brs=@\n| %a@\n%!"
     (pr_line_list "| " pr_sep_br) brs;
    *]*)
@@ -4680,8 +4689,31 @@ let satisfiable ?state cnj =
    Every provider keeps its conclusion, including the unconditional ones. *)
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     ~discard ?(iter_no=2) ?caller_checks brs =
-  let run fixed_for = abd_branches fixed_for q ~bvs ~xbvs ?orig_ren ?b_of_v
-      ~upward_of ~nonparam_vars ~discard ~iter_no ?caller_checks brs in
+  let run_split split fixed_for = abd_branches ~split fixed_for q ~bvs ~xbvs
+      ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
+      ?caller_checks brs in
+  (* Establishing witness equations first can leave no answer where the
+     whole conclusion has one: the moving-floor climb loses its stationary
+     calls that way. Abduce from the original branches when the split
+     ones fail, within the candidate budget of a retry. Keep the split
+     attempt's failure and its hints when both fail. *)
+  let run fixed_for =
+    let split = ref true in
+    try run_split split fixed_for with Terms.Suspect _ as e when !split ->
+      let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
+      let keep_split_failure () =
+        abd_timeout_flag := timed_out; abd_fail_flag := failed in
+      let unsplit () = run_split (ref false) fixed_for in
+      try
+        if !retry_fuel <> None then unsplit () else (
+          retry_fuel := Some !abd_timeout_count;
+          Fun.protect ~finally:(fun () -> retry_fuel := None)
+            (fun () -> try unsplit () with Retry_exhausted -> raise e))
+      with
+      | Terms.Suspect _ | Terms.Contradiction _ ->
+        keep_split_failure (); raise e
+      | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
+      | exn -> keep_split_failure (); raise exn in
   try run (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
