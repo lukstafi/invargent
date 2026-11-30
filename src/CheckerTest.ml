@@ -184,6 +184,15 @@ datacons Hid : ∀a. a ⟶ Hid
 let Hid y = Hid "ok"
 |}
 
+(* The packed field keeps the order sort of its hidden index. *)
+let hidden_order_index = {|
+datatype Order : order
+datatype Rank
+datacons Rank : ∀o. Order o ⟶ Rank
+external let rank : Rank = "assert false"
+let Rank r = rank
+|}
+
 (* The annotation inference published for [escaping_hidden_type] before
    #40: the definition at type Hid, and y at type ∀a. a. *)
 let escaped_hidden_type () =
@@ -228,6 +237,10 @@ let tests = "Checker" >::: [
           assert_bool msg (contains msg "in the type of y"));
     "#40: a toplevel pattern packs the hidden type it opens" >:: (fun () ->
         match verdict escaping_hidden_type with
+        | None -> ()
+        | Some (_, msg) -> assert_failure msg);
+    "#40: a packed hidden order index keeps its sort" >:: (fun () ->
+        match verdict hidden_order_index with
         | None -> ()
         | Some (_, msg) -> assert_failure msg);
     "a type index chosen before a later universal is rejected" >:: (fun () ->

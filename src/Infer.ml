@@ -2501,6 +2501,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               x, typ_sch in
           let pack (x, res) =
               let res = subst_typ exsb res in
+              let item_phi = phi in
               let gvs, phi = prepare_scheme phi res in
               let exvs, exphi = prepare_scheme exphi res in
               (*[* Format.printf
@@ -2549,8 +2550,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               *]*)
               (* Here in [ety] the variables are free, unlike the
                  occurrences in [exphi]. *)
-              let typ_sch =
-                gvs, phi, TCons (ety_n, List.map (fun v->TVar v) pvs) in
+              (* The parameters are the scheme's: generalize them under the
+                 constraint the definition puts on them. *)
+              let ety = TCons (ety_n, List.map (fun v->TVar v) pvs) in
+              let pgvs, pphi = prepare_scheme item_phi ety in
+              let gvs = VarSet.elements (add_vars gvs pgvs) in
+              let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
+              let typ_sch = gvs, phi, ety in
               if !inform_toplevel
               then Format.printf
                   "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme typ_sch;  
