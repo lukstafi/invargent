@@ -748,6 +748,20 @@ let tests = "InvarGenT" >::: [
         (fun () ->
            skip_if !debug "debug";
            test_case "mutual_recursion_eval" ());
+      "#40: a toplevel pattern packs the types it hides" >::
+        run_example "toplevel_pattern_hidden";
+      "#40: a packed hidden type is neither a number nor a function" >:: (fun () ->
+        let code = input_file (example_path "toplevel_pattern_hidden" ^ ".gadt") in
+        List.iter (fun use ->
+            match infer_source (code ^ "\nlet bad = " ^ use) with
+            | _ -> assert_failure ("accepted " ^ use)
+            | exception Terms.Contradiction (_, msg, Some (t1, t2), _) ->
+              let packed = function
+                | Terms.TCons (Terms.Extype _, _) -> true | _ -> false in
+              assert_equal ~printer:(fun x -> x) "Type mismatch" msg;
+              assert_bool ("the mismatch is not with the packed type of y in " ^ use)
+                (packed t1 || packed t2))
+          ["y + 1"; "y 3"]);
       "simple eval-annot" >::
         (fun () ->
            skip_if !debug "debug";
