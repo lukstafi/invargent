@@ -39,3 +39,11 @@ val solve :
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * chi_subst
+
+(** The message of the rejection when the final residual relates a
+    parameter to a hidden index by a min/max requirement that the
+    published precondition does not cover (#7). *)
+val hidden_extremum_msg : string
+(** The message when a residual group holds more min/max atoms than the
+    check enumerates: a budget stop, not a counterexample. *)
+val hidden_extremum_budget_msg : string
