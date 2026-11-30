@@ -277,7 +277,8 @@ def liquidhaskell_table():
             if line.startswith("#") or not line.strip():
                 continue
             f = line.rstrip("\n").split("\t")
-            table[f[0]] = {"port": f[1], "verdict": f[2], "lines": f[3]}
+            table[f[0]] = {"port": f[1], "verdict": f[2], "lines": f[3],
+                           "checked": len(f) > 4 and f[4] == "yes"}
     return table
 
 
@@ -354,7 +355,8 @@ def markdown(results, solvers, tc, args):
         r = by_name.get(example, {})
         l = lh.get(example)
         cells = [example, d["size_lines"], d["dml_lines"], d["dsolve_lines"], d["time"],
-                 (l["lines"] if l["verdict"] == "SAFE" else l["verdict"]) if l else "not ported",
+                 (l["lines"] if l["verdict"] == "SAFE" and l["checked"] else "unchecked")
+                 if l else "not ported",
                  r.get("invargent", "not run"), str(r.get("annotations", "")),
                  r.get("infer_time", "")]
         for s in solvers:
@@ -432,7 +434,8 @@ def main():
     for r in results:
         if r["program"] in dsolve:
             r["dsolve_annotation_lines"] = dsolve[r["program"]]["dsolve_lines"]
-        if r["program"] in lh and lh[r["program"]]["verdict"] == "SAFE":
+        if r["program"] in lh and lh[r["program"]]["verdict"] == "SAFE" \
+                and lh[r["program"]]["checked"]:
             r["liquidhaskell_annotation_lines"] = lh[r["program"]]["lines"]
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])

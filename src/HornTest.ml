@@ -93,6 +93,37 @@ let tests = "Horn" >::: [
         assert_equal ~printer:Fun.id "sat" answer;
         check_model ~int:true (annotated, annot) model);
 
+    "a parameter or local named like a definition is not a use of it" >:: (fun () ->
+        (* bsearch stays a root: g's parameter and h's local shadow it. *)
+        let source = bsearch () ^ "\nlet g bsearch = bsearch\n\
+                                   let h x = let bsearch = x in bsearch\n" in
+        let _, _, _, text = export source in
+        assert_header text "; Entries (-horn_entry inferred): bsearch");
+
+    "integer mode scales coefficients exactly" >:: (fun () ->
+        (* 3e18 fits an int; doubled, it does not. *)
+        let x = Defs.VNam (Defs.Num_sort, "x") in
+        let atom = Terms.A (Terms.Num_atom (NumDefs.Leq (
+            NumDefs.Lin (3_000_000_000_000_000_000, 1, x), NumDefs.Cst (1, 2), Defs.dummy_loc))) in
+        let saved = !Smt.int_mode in
+        Smt.int_mode := true;
+        let text = Fun.protect ~finally:(fun () -> Smt.int_mode := saved)
+            (fun () -> Smt.atom atom) in
+        assert_equal ~printer:Fun.id "(<= (* 6000000000000000000 |n_x|) 1)" text);
+
+    "-no_check still exports integer guards" >:: (fun () ->
+        (* The target is the command line's, not the checker's to set. *)
+        let file = Filename.temp_file "invargent" ".gadt" in
+        let ch = open_out file in
+        output_string ch (bsearch ());
+        close_out ch;
+        let out = Filename.temp_file "invargent" ".smt2" in
+        Checker.integer_target := false;
+        with_settings ~output:out (fun () ->
+            ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
+        let text = InvarGenTTest.input_file out in
+        assert_bool ("guard operands are integers:\n" ^ text) (contains text "(is_int "));
+
     "a wrong solution is refuted" >:: (fun () ->
         let annotated, annot = infer (bsearch ()) in
         let model = Filename.temp_file "invargent" ".model" in

@@ -1,4 +1,6 @@
-# LiquidHaskell ports (bench/liquid), written by bench/liquid/check.py.
+# LiquidHaskell ports (bench/liquid), written by bench/liquid/check.py
+# after every check passed: SAFE as written, each annotation line needed,
+# each mutation caught.
 # example	port	verdict	annotation_lines	all_needed
 liquid_dotprod	Dotprod	SAFE	1	yes
 liquid_bcopy	Bcopy	SAFE	1	yes

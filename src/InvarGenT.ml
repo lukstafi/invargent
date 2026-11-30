@@ -28,8 +28,8 @@ let solver = solve_checked []
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
 let check_annotated annot =
+  Checker.integer_target := !OCaml.num_is = "int";
   if !Checker.enabled then (
-    Checker.integer_target := !OCaml.num_is = "int";
     Checker.check_program annot;
     if !Infer.time_toplevel then
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
@@ -56,6 +56,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
+  (* The Horn export and its checks use the checker's generator too, with or
+     without -no_check. *)
+  Checker.integer_target := !OCaml.num_is = "int";
   check annot;
   (* The Horn export keeps the schemes the source gives. *)
   let annotated = Horn.annotated_names parsed in

@@ -41,8 +41,9 @@ original, so the counts compare the same programs.
   DSolve and InvarGenT check safety only.
 
 `python3 check.py` rechecks every port, shows each annotation line is needed
-(or, for a port with none, that a mutation is caught), prints the table below,
-and writes `../liquidhaskell.tsv` for `../evaluate.py`.
+(or, for a port with none, that a mutation is caught) and prints the table
+below. Only when every check passes does it write `../liquidhaskell.tsv` for
+`../evaluate.py`; otherwise it names the failures and exits 1.
 
 | port | DSolve program | InvarGenT example | verdict | annotation lines | each needed |
 |---|---|---|---|---|---|

@@ -304,23 +304,45 @@ let rec abstract_expr ?(outer=[]) scope e =
   | AssertLeq (a, b, c, loc) -> AssertLeq (go a, go b, go c, loc)
   | AssertEqty (a, b, c, loc) -> AssertEqty (go a, go b, go c, loc)
 
-let rec refs acc = function
+(* The variables a pattern binds. *)
+let rec pat_vars acc = function
+  | Zero | One _ -> acc
+  | PVar (x, _) -> x :: acc
+  | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
+  | PCons (_, args, _) -> List.fold_left pat_vars acc args
+
+(* The free variables of an expression: a parameter, a pattern variable or
+   a local definition of the same name as a toplevel definition is not a
+   use of it. *)
+let rec refs acc e =
+  let without bound fvs = List.filter (fun x -> not (List.mem x bound)) fvs in
+  match e with
   | Var (x, _) -> x :: acc
   | Num _ | String _ | AssertFalse _ -> acc
-  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _)
-  | Letin (_, _, a, b, _) -> refs (refs acc a) b
+  | NumAdd (a, b, _) | App (a, b, _) -> refs (refs acc a) b
+  | Letrec (_, _, x, a, b, _) -> without [x] (refs (refs [] a) b) @ acc
+  | Letin (_, p, a, b, _) -> refs acc a @ without (pat_vars [] p) (refs [] b)
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> refs acc a
   | Cons (_, args, _) -> List.fold_left refs acc args
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
-    List.fold_left (fun acc (_, guards, e) ->
-        List.fold_left (fun acc (a, b) -> refs (refs acc a) b) (refs acc e) guards)
+    List.fold_left (fun acc (p, guards, e) ->
+        let inner = List.fold_left (fun acc (a, b) -> refs (refs acc a) b) (refs [] e) guards in
+        without (pat_vars [] p) inner @ acc)
       acc cls
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> refs (refs (refs acc a) b) c
 
-let item_refs = function
-  | ILetRecVal (_, _, e, _, tests, _, _) -> List.fold_left refs (refs [] e) tests
-  | ILetVal (_, _, e, _, _, _, _) -> refs [] e
-  | _ -> []
+(* Whether [x], defined at toplevel, is used by the items after it: up to
+   the item that defines [x] again. A non-recursive redefinition's own body
+   still sees the old [x]. *)
+let rec used_later x = function
+  | [] -> false
+  | ILetRecVal (_, y, e, _, tests, _, _) :: later ->
+    if y = x then false
+    else List.mem x (List.fold_left refs (refs [] e) tests) || used_later x later
+  | ILetVal (_, p, e, _, _, _, _) :: later ->
+    List.mem x (refs [] e) || (not (List.mem x (pat_vars [] p)) && used_later x later)
+  | IPrimVal (_, y, _, _, _) :: later -> y <> x && used_later x later
+  | _ :: later -> used_later x later
 
 (* A root has an entry: the original and the abstracted scheme. *)
 type root = { root : string; orig : typ_scheme; abs : typ_scheme; loc : loc }
@@ -382,7 +404,7 @@ let abstract_program ?(annotated=[]) annot =
   let rec go acc roots = function
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
-      let used x = List.exists (fun it -> List.mem x (item_refs it)) later in
+      let used x = used_later x later in
       let item', root = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem x annotated ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
@@ -628,7 +650,7 @@ let normalize_body prems =
       else match a with
         | PredVarU (id, Alien (Num_term t), loc)
           when id = Smt.integer_pred && !Smt.int_mode ->
-          if Smt.multiplier [t] = 1 then [] else
+          if Smt.integral t then [] else
             [Eqty (TVar (Checker.fresh Num_sort), Alien (Num_term t), loc)]
         | a -> [a]) prems
 

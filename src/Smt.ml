@@ -85,49 +85,69 @@ let rec typ = function
 exception Unprintable of atom
 
 (* In integer mode, terms that are compared get integer coefficients: all
-   are multiplied by the least common multiple of their denominators. *)
-let rec denominators = function
-  | NumDefs.Cst (_, k) | NumDefs.Lin (_, k, _) -> [abs k]
-  | NumDefs.Add ts -> List.concat_map denominators ts
+   are multiplied by the least common multiple of their denominators. The
+   arithmetic is exact: a coefficient that fits an OCaml int can overflow
+   once multiplied. *)
+let q j k = Num.(num_of_int j // num_of_int k)
 
-let rec gcd a b = if b = 0 then a else gcd b (a mod b)
+let rec coefficients = function
+  | NumDefs.Cst (j, k) | NumDefs.Lin (j, k, _) -> [q j k]
+  | NumDefs.Add ts -> List.concat_map coefficients ts
 
+(** The least positive integer that makes every coefficient of [ts] an
+    integer. *)
 let multiplier ts =
-  List.fold_left (fun m k -> if k = 0 then m else m / gcd m k * k) 1
-    (List.concat_map denominators ts)
+  let open Num in
+  List.fold_left (fun m c ->
+      let d = num_of_big_int (Ratio.denominator_ratio
+                                (Ratio.normalize_ratio (ratio_of_num c))) in
+      let g = num_of_big_int (Big_int.gcd_big_int (big_int_of_num m) (big_int_of_num d)) in
+      m */ d // g)
+    (num_of_int 1) (List.concat_map coefficients ts)
 
-let rec times m = function
-  | NumDefs.Cst (j, k) -> NumDefs.Cst (j * (m / k), 1)
-  | NumDefs.Lin (j, k, v) -> NumDefs.Lin (j * (m / k), 1, v)
-  | NumDefs.Add ts -> NumDefs.Add (List.map (times m) ts)
+let integral t = Num.(multiplier [t] =/ num_of_int 1)
 
-let scaled ts =
-  if not !int_mode then ts else
-    let m = multiplier ts in
-    if m = 1 then ts else List.map (times m) ts
+(* An integer, in SMT-LIB. *)
+let int_lit x =
+  let s = Num.string_of_num (Num.abs_num x) in
+  if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
 
-let scaled1 t = List.hd (scaled [t])
+(* The term multiplied by [m], whose coefficients are then integers. *)
+let rec scaled_term m = function
+  | NumDefs.Cst (j, k) -> int_lit Num.(m */ q j k)
+  | NumDefs.Lin (j, k, v) ->
+    let c = Num.(m */ q j k) in
+    if Num.(c =/ num_of_int 1) then var_sym v
+    else "(* " ^ int_lit c ^ " " ^ var_sym v ^ ")"
+  | NumDefs.Add [] -> "0"
+  | NumDefs.Add [t] -> scaled_term m t
+  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map (scaled_term m) ts) ^ ")"
+
+(* Terms compared with each other: scaled together in integer mode. *)
+let compared ts =
+  if !int_mode then let m = multiplier ts in List.map (scaled_term m) ts
+  else List.map num_term ts
 
 let num_atom = function
   | NumDefs.Eq (a, b, _) ->
-    (match scaled [a; b] with
-     | [a; b] -> "(= " ^ num_term a ^ " " ^ num_term b ^ ")"
+    (match compared [a; b] with
+     | [a; b] -> "(= " ^ a ^ " " ^ b ^ ")"
      | _ -> assert false)
   | NumDefs.Leq (a, b, _) ->
-    (match scaled [a; b] with
-     | [a; b] -> "(<= " ^ num_term a ^ " " ^ num_term b ^ ")"
+    (match compared [a; b] with
+     | [a; b] -> "(<= " ^ a ^ " " ^ b ^ ")"
      | _ -> assert false)
   (* [Opti (a, b)] states max (a, b) = 0. Scaling each side by a positive
      factor keeps the sign. *)
   | NumDefs.Opti (a, b, _) ->
-    let a = num_term (scaled1 a) and b = num_term (scaled1 b) and z = rat 0 1 in
+    let a = List.hd (compared [a]) and b = List.hd (compared [b]) and z = rat 0 1 in
     "(and (<= " ^ a ^ " " ^ z ^ ") (<= " ^ b ^ " " ^ z ^ ") (or (= " ^ a
     ^ " " ^ z ^ ") (= " ^ b ^ " " ^ z ^ ")))"
   (* [Subopti (a, b)] states min (a, b) <= 0. *)
   | NumDefs.Subopti (a, b, _) ->
     let z = rat 0 1 in
-    "(or (<= " ^ num_term (scaled1 a) ^ " " ^ z ^ ") (<= "
-    ^ num_term (scaled1 b) ^ " " ^ z ^ "))"
+    "(or (<= " ^ List.hd (compared [a]) ^ " " ^ z ^ ") (<= "
+    ^ List.hd (compared [b]) ^ " " ^ z ^ "))"
 
 let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
@@ -176,9 +196,9 @@ let atom = function
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred && !int_mode ->
     (* [t] is an integer when [m t = m z] for an integer [z]. *)
     let m = multiplier [t] in
-    if m = 1 then "true" else
-      "(exists ((|z~int| Int)) (= (* " ^ string_of_int m ^ " |z~int|) "
-      ^ num_term (times m t) ^ "))"
+    if integral t then "true" else
+      "(exists ((|z~int| Int)) (= (* " ^ int_lit m ^ " |z~int|) "
+      ^ scaled_term m t ^ "))"
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
     "(is_int " ^ num_term t ^ ")"
   | Eqty (a, b, loc) when !int_mode && num_of_typ a <> None && num_of_typ b <> None ->

@@ -2,13 +2,15 @@
 """Check every port, count its annotation, and show each annotation is needed.
 
 For each port module: the module must be SAFE as written; with any one of its
-annotation lines removed it must be UNSAFE (otherwise the line is not counted
-as needed, and the script says so). A port with no annotation gets a mutation
-that must make it UNSAFE, so its verdict is not vacuous.
+annotation lines removed it must be UNSAFE. A port with a mutation (one with no
+annotation has one) must be UNSAFE under it, so its verdict is not vacuous.
 
-Writes the table of ports to stdout as Markdown, and the counts to
-../liquidhaskell.tsv, which ../evaluate.py reads. Needs ghc and cabal from
-ghcup on PATH (see ../setup.sh).
+Writes the table of ports to stdout as Markdown. Only when every port passes
+all three checks does it write the counts to ../liquidhaskell.tsv, which
+../evaluate.py reads; otherwise it names the failures and exits 1, and the
+TSV stays as it was.
+
+Needs ghc and cabal from ghcup on PATH (see ../setup.sh).
 """
 import os
 import re
@@ -85,18 +87,34 @@ def main():
         print("%-9s %s, %d annotation lines, %d needed%s" % (
             module, safe, len(annots), len(needed),
             ", mutation " + mutation if mutation else ""), file=sys.stderr)
-    with open(os.path.join(HERE, "..", "liquidhaskell.tsv"), "w") as f:
-        f.write("# LiquidHaskell ports (bench/liquid), written by bench/liquid/check.py.\n")
-        f.write("# example\tport\tverdict\tannotation_lines\tall_needed\n")
-        for module, program, example, safe, n, needed, unneeded, mutation in rows:
-            f.write("%s\t%s\t%s\t%d\t%s\n" % (example, module, safe, n,
-                                                 "yes" if not unneeded else "no"))
+    failures = []
+    for module, program, example, safe, n, needed, unneeded, mutation in rows:
+        if safe != "SAFE":
+            failures.append("%s is %s as written" % (module, safe))
+        for line in unneeded:
+            failures.append("%s stays SAFE without %s" % (module, line))
+        if module in MUTATIONS and mutation != "UNSAFE":
+            failures.append("%s is %s under its mutation" % (module, mutation))
+        if n == 0 and module not in MUTATIONS:
+            failures.append("%s has no annotation and no mutation" % module)
     print("| port | DSolve program | InvarGenT example | verdict | annotation lines | each needed |")
     print("|---|---|---|---|---|---|")
     for module, program, example, safe, n, needed, unneeded, mutation in rows:
         check = ("yes" if not unneeded else "no: " + "; ".join(unneeded)) if n else \
             ("none to remove; a mutation is " + mutation if mutation else "none to remove")
         print("| `%s` | %s | `%s` | %s | %d | %s |" % (module, program, example, safe, n, check))
+    if failures:
+        for f in failures:
+            print("check.py: " + f, file=sys.stderr)
+        print("check.py: not writing ../liquidhaskell.tsv", file=sys.stderr)
+        sys.exit(1)
+    with open(os.path.join(HERE, "..", "liquidhaskell.tsv"), "w") as f:
+        f.write("# LiquidHaskell ports (bench/liquid), written by bench/liquid/check.py\n")
+        f.write("# after every check passed: SAFE as written, each annotation line needed,\n")
+        f.write("# each mutation caught.\n")
+        f.write("# example\tport\tverdict\tannotation_lines\tall_needed\n")
+        for module, program, example, safe, n, needed, unneeded, mutation in rows:
+            f.write("%s\t%s\t%s\t%d\tyes\n" % (example, module, safe, n))
 
 
 if __name__ == "__main__":
