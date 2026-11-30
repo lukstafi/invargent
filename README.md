@@ -12,6 +12,8 @@ The `jca` directory holds the research notes on joint constraint abduction that 
 
 The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/build_agent_collab_html.sh`. Both need `pandoc` and a checkout of [lukstafi.github.io](https://github.com/lukstafi/lukstafi.github.io) for the page template, found beside this repository or through `SITE_DIR`.
 
+`jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. `latexmk -pdf jca-finite-trees.tex` in that directory builds it. It uses the LIPIcs class when that is installed and a stand-in layout otherwise. Open items print in red.
+
 The checks in `jca/agent-collab` rerun with `replay-all.py` in that directory. The Python checks need Python 3 with the packages in its `requirements.txt` (z3-solver and sympy), and OCaml's `ocaml` to run the generated programs. The drivers that take an InvarGenT executable run against `--compiler`:
 
 ```

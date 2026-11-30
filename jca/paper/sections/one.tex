@@ -1,0 +1,196 @@
+\section{One implication under a prefix}\label{sec:one}
+
+Without a prefix one implication is a unification problem. A prefix changes
+this, because an output must be given by a term in the inputs to its left.
+Consider the implication $u \doteq f(v,a) \imp y \doteq v$. Under
+$\forall u\,\forall v\,\exists y$ the answer $y \doteq v$ works. Under
+$\forall u\,\exists y\,\forall v$ the value of $y$ must be a term in $u$.
+Such a term can copy $u$ or build around it, but it cannot return the left
+child of $u$, so there is no answer.
+
+\begin{theorem}\label{thm:one}
+Let $\Sigma$ be nontrivial. Answer existence for \Jcaqp{} instances over
+$\Sigma$ with one implication is \NP-complete. It is \NP-hard already for
+prefixes of the form $\forall^*\exists^*$.
+\end{theorem}
+
+\subsection{Term strategies}
+
+Let $D \imp C$ be the implication. A \emph{term strategy} consists of a
+ground term $d_x$ for every datum $x$ and a term $B_y$ over the inputs to
+the left of $y$ for every output $y$. We write $D[d,B]$ and $C[d,B]$ for the
+premise and the conclusion with data and outputs replaced. Both mention only
+inputs.
+
+\begin{lemma}\label{lem:strategy}
+Let $\Sigma$ be nontrivial. A \Jcaqp{} instance with one implication has an
+answer if and only if some term strategy $(d,B)$ makes $D[d,B]$ unifiable
+and its most general unifier makes each equation of $C[d,B]$ an identity.
+\end{lemma}
+
+\begin{proof}
+A term strategy is the pattern of a valid answer by \cref{lem:prefix}, and
+the two conditions are consistency and relevance by \cref{lem:unif}.
+Conversely, take the pattern $P$ of an answer and an instance $\theta$ of
+$P$ that satisfies $D$. By \cref{lem:prefix} the inputs are distinct
+parameters. Replace every other parameter by its value under $\theta$. The
+new pattern has fewer instances, so relevance is preserved, and it still has
+the instance $\theta$. Its data are ground and its outputs are terms over
+earlier inputs.
+\end{proof}
+
+The witness $\theta$ comes from the one implication. With two implications
+the two witnesses may disagree on the nuisance parameters, and no single
+specialization keeps both.
+
+\subsection{Polynomial certificates}
+
+A candidate strategy is checked by one unification. The difficulty is that a
+smallest successful strategy has no obvious size bound: a body may contain
+large subtrees that the premise never inspects but whose values matter for
+the conclusion.
+
+\begin{proposition}\label{prop:certificate}
+If a \Jcaqp{} instance of size $n$ with one implication has an answer, then
+it has a term strategy whose data and bodies are represented by one shared
+term graph with a number of nodes polynomial in $n$.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+Fix a successful strategy $(d,B)$ and an input assignment $\eta$ that
+satisfies $D[d,B]$. Let $S$ be the set of ground values, at $\eta$, of the
+variables of the instance and of all subterms written in $D$ and $C$. It has
+at most $n$ elements, however large the strategy is.
+
+\emph{Depth.} Unify $D[d,B]$ by repeatedly following equal constructors to a
+first disagreement, where an unbound input $h$ faces a term $u$, and binding
+$h \mapsto u$. There are at most $|H|$ bindings, and each is found along one
+path. On each path mark the nodes whose value at $\eta$ lies in $S$. Rebuild
+every term by its value: keep a constructor that is written in the instance,
+and otherwise keep only the subterms that a path reaches before its next
+marked node. The rebuilt premise still forces the rebuilt bindings, and
+these still equalize the conclusion. The new strategy and witness have depth
+$O(n \cdot |H|)$.
+
+\emph{Sharing.} A shallow strategy can still have exponentially many
+distinct subterms. Record the nodes of the data and bodies that the
+derivation of the bindings visits. By the depth bound there are polynomially
+many. Each unvisited subtree becomes a placeholder, annotated with the
+inputs that occur in it. Only two things matter about a placeholder: its
+value once the bindings are applied, and that this value can be built from
+its annotated inputs. Replacing the subterms of these values that the
+record never names by a constant preserves both and leaves polynomially many
+distinct subterms, from which each placeholder is rebuilt.
+\Cref{app:certificate} gives the proof.
+\end{proof}
+
+\Cref{prop:certificate} and \cref{lem:strategy} put the problem in \NP: guess
+the term graph, check scopes, unify the premise, and test the conclusion.
+
+\subsection{Lower bounds}
+
+\begin{proposition}\label{prop:partition}
+Let $\Sigma$ be nontrivial and monadic. Answer existence for one implication
+with prefix $\forall^*\exists^*$ is \NP-hard, even for implications that
+mention no symbol of $\Sigma$.
+\end{proposition}
+
+\begin{proof}
+We reduce from \textsc{3-Partition}, which is strongly
+\NP-complete~\cite{GareyJohnson79}: given positive integers
+$w_1,\ldots,w_{3m}$ with sum $mB$ and $B/4 < w_i < B/2$, decide whether they
+split into $m$ groups of sum $B$. For each group $j$ take inputs
+$h_{j,0},\ldots,h_{j,B}$. For each item $i$ take outputs
+$y_{i,0},\ldots,y_{i,w_i}$. All inputs precede all outputs. The implication
+is
+\[
+  \bigwedge_i \bigwedge_{t=1}^{w_i} y_{i,0} \doteq y_{i,t}
+  \quad\imp\quad
+  \bigwedge_j \bigwedge_{s=1}^{B} h_{j,0} \doteq h_{j,s}.
+\]
+Given a partition, let $y_{i,0}$ be $h_{j,0}$ for the group $j$ of item $i$,
+and let the other $w_i$ outputs of the item be distinct inputs of group $j$
+other than $h_{j,0}$, so that each such input is used once. The premise then
+states exactly the conclusion.
+
+Conversely take a successful term strategy. A monadic term is a word of
+unary symbols applied to an input or a constant. Unifying two such terms
+binds at most one input. So the $mB$ premise equations bind at most $mB$ of
+the $m(B+1)$ inputs, and at least $m$ inputs stay unbound. The unifier makes
+all inputs of a group identical, so no two unbound inputs lie in one group.
+Hence exactly $m$ inputs stay unbound, one per group, every premise equation
+binds an input, and every input reduces to the unbound input of its group.
+The bodies of one item are all equal after unification. They cannot be
+ground, because their equations would bind nothing. So they are one word
+applied to inputs of one group, and the equations of the item connect inputs
+of that group only. Connecting the $B+1$ inputs of a group takes $B$
+equations, the items assigned to it supply $\sum w_i$, and the total is
+$mB$. So every group receives weight exactly $B$.
+\end{proof}
+
+On a branching signature one premise equation can bind several inputs, and
+the counting fails. Two other reductions cover this case. The first has a
+premise that tests outputs and keeps the prefix $\forall^*\exists^*$. The
+second has a premise that mentions only inputs. It needs one universal
+variable after the outputs, and \cref{prop:three-block} shows that this is
+necessary.
+
+\begin{proposition}\label{prop:colouring}
+Let $\Sigma$ be branching. Answer existence for one implication is \NP-hard
+\begin{enumerate}
+\item for the prefix $\forall^*\exists^*$ and the fixed premise
+  $y \doteq z$ between two outputs, and
+\item for the prefix $\forall^6\exists^*\forall$ and a fixed premise that
+  mentions only inputs.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}[Proof idea]
+Both reduce graph $3$-colourability~\cite{GareyJS76}. In (1) the conclusion
+pins $y$ to a ground list $G$ that contains every ordered pair of distinct
+colours once per edge, and asks each input $h_e$ to equal the pair of the
+endpoint terms of $e$. The premise can only compare the bodies of $y$ and
+$z$, so every $h_e$ must occur in one of them and its value must be a
+subterm of $G$. In (2) the six inputs are the pairs of distinct colours with
+the last input $r$ attached, and the output must list the pairs of endpoint
+terms with $r$ attached. A term over the inputs cannot produce $r$ alone, so
+it must use a whole input for every edge. \Cref{app:lower} has both proofs.
+\end{proof}
+
+\Cref{prop:certificate,prop:partition,prop:colouring} prove \cref{thm:one}.
+
+\subsection{Tractable cases}
+
+Call a premise \emph{input-only} if it mentions no output.
+
+\begin{proposition}\label{prop:three-block}
+Consider one implication with an input-only premise.
+\begin{enumerate}
+\item For prefixes $\exists^*\forall^*\exists^*$ answer existence is in
+  \PTIME, and it is \PTIME-complete on branching signatures.
+\item For arbitrary prefixes it is in \PTIME{} on monadic signatures and
+  \NP-complete on branching ones.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+Let $\mu$ be an idempotent most general unifier of $D$. The residual
+variables that occur in the terms for the data are fixed once the data are
+chosen. Every other residual variable is an input that stays free. Regard
+these as new constants $\tup r$. Substitute $\mu$ into $C$, treat every
+output as an unknown, and unify with $\tup r$ rigid. Reject if unification
+fails or puts a constant of $\tup r$ into a datum. In a prefix
+$\exists^*\forall^*\exists^*$ every output may use every input, so the
+unifier, with its residual variables set to $a$, is a strategy. This is two
+unifications. Hardness is that of unification~\cite{DworkKM84}. For an
+arbitrary prefix the unifier gives, for each output, a template that must be
+generated by constructors from the templates of earlier inputs. On a monadic
+signature this is a suffix test on words. On a branching signature
+\cref{prop:colouring}(2) gives hardness.
+\end{proof}
+
+A premise that tests outputs can make exactly one input assignment active.
+For a ground term $c$, the answer $y \doteq f(h,a)$ does this in
+$\forall h\,\exists y.\ (y \doteq f(c,a) \imp h \doteq c)$, and no ground
+term for $y$ works. With one universal variable the problem remains
+\PTIME-complete on branching signatures.

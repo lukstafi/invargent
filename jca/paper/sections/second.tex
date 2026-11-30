@@ -1,0 +1,62 @@
+\section{What the second implication adds}\label{sec:second}
+
+One implication is in \NP{} and two are undecidable. The proof of
+\cref{lem:strategy} locates the difference: with one implication all
+nuisance parameters can be fixed at the one witness, and with two
+implications the two witnesses may need different values. The results of
+this section confirm that the separate witnesses carry the undecidability.
+\Cref{app:tiling} has the proofs.
+
+In the \emph{common-witness} variant of \Jcaqp, consistency is replaced by
+the requirement that one assignment satisfies $A$ and all premises
+$D_1,\ldots,D_m$ together. Relevance is still required of each implication
+separately.
+
+\begin{theorem}\label{thm:common}
+The common-witness variant of \Jcaqp{} is \NEXP-complete over every
+branching signature and \NP-complete over every nontrivial monadic
+signature. On positive instances a term strategy of polynomial depth
+suffices.
+\end{theorem}
+
+The variant is not artificial. When the premises are input-only and jointly
+satisfiable, and all inputs precede all outputs, validity under the prefix
+already yields a common witness, because every input assignment extends to
+an instance of the answer. So the following is a statement about \Jcaqp{}
+itself.
+
+\begin{corollary}\label{cor:compatible}
+Over a branching signature, \Jcaqp{} with prefix $\forall^*\exists^*$ and two
+jointly satisfiable input-only premises is \NEXP-complete. The lower bound
+holds for equations of depth at most one.
+\end{corollary}
+
+The hard instances of \cref{cor:compatible} satisfy the sentence
+$\forall H\,\exists Y.\ \bigwedge_i (D_i \imp C_i)$ whether or not they have
+an answer. So answer existence stays \NEXP-hard under the promise that
+suitable outputs exist for every input. The same family contains positive
+instances of polynomial size on which every term strategy has at least
+$2^n$ distinct subterms, so \cref{prop:certificate} fails for two
+implications even when they share a witness.
+
+\begin{example}\label{ex:crossing}
+Under $\forall h\,\forall k\,\exists y$ consider
+$h \doteq a \imp y \doteq k$ and $k \doteq a \imp y \doteq h$. The premises
+are jointly satisfiable, and at $h = k = a$ both conclusions ask for
+$y = a$. Elsewhere at most one premise holds, so a value for $y$ exists at
+every input. No term $B(h,k)$ is an answer. A term with a constructor at its
+root is not $a$ at $h = k = a$. A ground term cannot equal every $k$. The
+term $h$ fails the first implication and $k$ fails the second.
+\end{example}
+
+The premises of \cref{ex:crossing} cross: neither entails the other. For
+input-only premises that do not cross, the gap between the sentence and an
+answer closes.
+
+\begin{theorem}\label{thm:chain}
+Consider \Jcaqp{} with prefix $\forall^*\exists^*$ and input-only premises
+such that $D_{i+1}$ entails $D_i$ for every $i$. Answer existence is
+decidable in polynomial time for any number of implications, and an answer
+exists if and only if every premise is satisfiable and
+$\TS \models \forall H\,\exists Y.\ \bigwedge_i (D_i \imp C_i)$.
+\end{theorem}

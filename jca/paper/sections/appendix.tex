@@ -1,0 +1,628 @@
+\section{Two chains: proof of \cref{lem:chains}}\label{app:chains}
+
+Let the system be $E_i \vdash s_i \doteq t_i$ for $1 \le i \le k$ over one
+binary symbol $g$, constants, and variables $\tup x$. For each $i$ and each
+constant $c$ take a fresh constant $c^i$, the copy of $c$ in \emph{colour}
+$i$. For a term $u$ let $u^i$ replace every constant by its copy in colour
+$i$ and every variable $x$ by a fresh variable $x_i$. The symbol $g$ is
+shared. Fix a constant $a$ of the system. Define the ground systems
+\begin{align*}
+E &= \textstyle\bigcup_i E_i^i,\\
+D &= \{c^i \doteq a^i : c \text{ a constant},\ 1 \le i \le k\} \cup
+     \{g(a^i,a^i) \doteq a^i : 1 \le i \le k\},\\
+S &= \{c^i \doteq c^1 : c \text{ a constant},\ 1 < i \le k\}.
+\end{align*}
+A family of goals is packed into one goal between two tuples built with a
+fresh symbol. No hypothesis mentions a tuple symbol, so two tuples are
+congruent modulo ground equations exactly if they are congruent
+componentwise. The new system is the one displayed in the proof idea of
+\cref{lem:chains}: the goals $s_i^i \doteq t_i^i$ under $E$, the goals
+$x_i \doteq a^i$ under $E \cup D$, and the goals $x_i \doteq x_1$ under $S$.
+The first two hypothesis sets form a chain in this order. Using $E \cup D$
+for the first goals would be wrong, because $D$ identifies all trees of one
+colour.
+
+\emph{From an original solution.} Let $d$ solve the original system. Give
+$x_i$ the tree $d_x^i$. A conversion modulo $E_i$ lifts to colour $i$. Every
+tree of colour $i$ collapses to $a^i$ modulo $D$, by induction on its size.
+The equations of $S$ identify the copies.
+
+\emph{To an original solution.} Take a solution of the new system. Each
+equation of $E \cup D$ has terms of a single colour on both sides. So a
+rewrite step preserves the set of colours at the leaves of a tree and the
+presence of a tuple symbol. A tree that converts to $a^i$ therefore consists
+of $g$ and constants of colour $i$. Hence each $x_i$ has a value of pure
+colour $i$. Modulo $S$ two trees are congruent exactly if replacing every
+$c^i$ by $c^1$ makes them equal. So the values of $x_1,\ldots,x_k$ are the
+recolourings of one ground tree $d_x$ over the original signature. Finally,
+a conversion modulo $E$ that starts from a tree of pure colour $i$ stays in
+that colour and uses only equations of $E_i^i$: a side of an equation of
+another colour has a leaf of that colour and matches no subtree. Erasing
+the colours from the first rigid equation gives every original goal for the
+substitution $d$.
+
+All steps are polynomial, and each term of an original goal is copied once.
+
+\section{One binary symbol and one constant: proof of \cref{prop:binary}}
+\label{app:binary}
+
+\subsection{Macros and their parser}
+
+Number the symbols to be encoded $0,\ldots,N-1$. Let $g = f(a,a)$,
+$t_0 = f(a,g)$ and $t_{i+1} = f(t_i,g)$. Argument lists are
+$L() = a$ and $L(u,\tup w) = f(f(g,u),L(\tup w))$. The \emph{macro} of
+symbol $i$ applied to $\tup u$ is $f(t_i,L(\tup u))$.
+
+A bottom-up automaton has states $0, G, E, L, T_0,\ldots,T_{N-1}$. The
+constant $a$ and every variable have state $0$. The state of $f(l,r)$ is $G$
+if both children have state $0$. It is $E$ if $l$ has state $G$, and $L$ if
+$l$ has state $E$. It is $T_0$ if $l$ has state $0$ and $r$ has state $G$,
+and $T_{i+1}$ if $l$ has state $T_i$, $r$ has state $G$ and $i+1 < N$. In
+all other cases it is $0$. So $g$ has state $G$, the tag $t_i$ has state
+$T_i$, a list cell has state $L$ and its head $f(g,u)$ has state $E$. Every
+macro has state $0$, whatever the states of its arguments.
+
+The \emph{parser} reads the root of a tree as symbol $i$ with arguments
+$\tup u$ if the left child has state $T_i$ and the right child consists of
+exactly the declared number of nodes of state $L$ whose left children have
+state $E$, followed by a remainder of state $0$. The arguments are the right
+children of those left children.
+
+\begin{lemma}[substitution]\label{lem:parser}
+Let $u$ be a tree over $f$, $a$ and variables, and let $\sigma$ replace
+variables by trees of state $0$. Every node of $u$ has the same state in $u$
+and in $u\sigma$. If the root of $u$ is not a variable, then $u$ parses as
+symbol $i$ with arguments $\tup u$ if and only if $u\sigma$ parses as symbol
+$i$ with arguments $\tup u\sigma$.
+\end{lemma}
+
+\begin{proof}
+States are computed bottom-up and $\sigma$ preserves the state of every
+leaf. The parser decides by states, and it descends only into nodes of
+state $L$ or $E$, which are not variables.
+\end{proof}
+
+\subsection{Templates, the editable leaf and markers}
+
+List the distinct hypotheses of both chains as $l_j \doteq r_j$ for
+$1 \le j < m$. The symbols to encode are unary \emph{wrappers}
+$W_1,\ldots,W_m$ and the symbols of $\Sigma_0$ and all $C_i$. The constant
+$N$ is encoded by $a$, and a variable by itself. A term $g(\tup u)$ is
+encoded as
+\[
+  e(g(\tup u)) = W_1(W_2(\cdots W_m(g(e(\tup u)))\cdots)),
+\]
+where each symbol stands for its macro. For a term $u$ with a symbol at its
+root, $u^{[j]}$ is $e(u)$ without its first $j$ wrappers. The wrappers
+select a \emph{mode}: the midpoint of hypothesis $j$ is $W_1\cdots W_j(a)$,
+and a rewrite step with hypothesis $j$ becomes the two half-steps
+\[
+  e(l_j) \;\longleftrightarrow\; W_1\cdots W_j(a) \;\longleftrightarrow\;
+  e(r_j).
+\]
+
+Every tree $c$ with a macro at its root has the constant $a$ at the path
+left, right, left, inside its tag. Write $c[u]$ for $c$ with that one leaf
+replaced by $u$. For a tuple $\tup c$ of protected coordinates and a ground
+identifier $v$, the \emph{marker} is
+$M_v(\tup c) = f(a, f(g, f(v, \mathit{pack}(\tup c))))$, where
+$\mathit{pack}$ is a list of the coordinates. A marker has state $0$ and
+does not parse, because its left child is not a tag. The tree $c[M_v(\tup
+c)]$ has state $0$ and parses exactly as $c$ does: replacing the leaf turns
+$g$ inside the tag into a tree that still has state $G$.
+
+Each \emph{use} of a template $c$ has its own identifier $v$ and two slots
+$q,p'$ with the following values.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Slot & Checking row & Other row \\
+\midrule
+$q$ & $a$ & $M_v(\tup c_i)$ \\
+$p'$ & $a$ & $c[M_v(\tup c_i)]$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The two \emph{bodies} $c[q]$ and $p'$ evaluate to $c$ and $a$ in the
+checking row and to the same tree in the other row. For each hypothesis $j$
+of $E_i$ there is one use with $c = l_j^{[j]}$ and one with
+$c = r_j^{[j]}$. Placed under the first $j$ wrappers, their bodies give the
+two half-steps. For the end of the list of $i$ there is one use with
+$c = e(C_i(t_i,N))$, whose bodies give $e(C_i(t_i,N))$ and $a$.
+
+The premise of row $\rho$ equates every slot to its value in that row. The
+conclusion equates $Y_i$ to the encoding of $C_i(s_i,Z_i)$ for
+$i \in G_\rho$ and to $Z_i$ for the other $i$. Lists built with $f$ pack
+each side into one equation. The instance has polynomial size: tags and
+wrappers are polynomial, each template is copied once per use, and the
+protected coordinates are variables.
+
+\subsection{From a solution to an answer}
+
+As in the proof of \cref{prop:ranked}. Encode the solution and the
+conversions, split each step into half-steps, and write $P_{Y_i}$ and
+$P_{Z_i}$ as lists of half-step bodies that end in the two bodies of the end
+use. To fill a row, set all its checking slots to $a$ and then evaluate the
+markers of the other group in the order of its chain.
+
+\subsection{From an answer to a solution}
+
+\emph{Slots.} Every slot has the value $a$ in one witness and a compound
+value in the other, so its term is a parameter. Slots are pairwise distinct.
+Two markers differ in their identifiers. A marker has left child $a$ and a
+patched template has a compound left child. Two patched templates display
+their markers, with the identifiers, at the same path. Slots of different
+groups are separated by the row in which one is $a$ and the other is
+compound. Every value in the other row contains each protected coordinate as
+a proper subterm, so \cref{lem:slots} holds.
+
+\emph{Replay.} As before: ground the remaining parameters, obtain common
+data $d'$, and build one instance per row.
+
+\emph{Decoder.} The decoder $\Delta_k$ maps a ground binary tree to a term
+over $\Sigma_0$, $N$ and the $C_i$, in a mode $k \in \{0,\ldots,m\}$. In
+mode $k < m$, a tree that parses as $W_{k+1}(w)$ is decoded as
+$\Delta_{k+1}(w)$. In mode $m$, a tree that parses as a symbol $g$ applied
+to $\tup w$ is decoded as $g$ applied to $\Delta_0(\tup w)$. Every other
+tree is decoded as the \emph{default} of the mode, which is $r_k$ for
+$1 \le k < m$ and $N$ for $k \in \{0,m\}$. The recursion is on proper
+subtrees. For a term $u$ over $\Sigma_0$ and the $C_i$ we have
+$\Delta_0(e(u)[d']) = u[\Delta_0(d')]$. Let $d$ be $\Delta_0(d')$ followed
+by the projection $\pi$ of \cref{prop:ranked}, which removes $N$ and the
+$C_i$.
+
+\begin{lemma}[agreement in every mode]\label{lem:allmodes}
+Fix $i$, and let $p$ be a slot of a use that belongs to $i$ or to a rigid
+equation before $i$ in its group. For every mode $k$, the two values of $p$
+decode in mode $k$ to terms with the same value in the algebra
+$\mathfrak A_i$ of \cref{prop:ranked}.
+\end{lemma}
+
+\begin{proof}
+For a slot $q$ the values $a$ and $M_v(\tup c)$ do not parse, so both decode
+to the default in every mode. For a slot $p'$ of a hypothesis use with
+$c = l_j^{[j]}$, the patched value parses as $c$ does. Its first wrapper is
+$W_{j+1}$. In a mode other than $j$ this wrapper is not the expected one,
+and the value decodes to the default, as $a$ does. In mode $j$ it decodes to
+$l_j$ and $a$ decodes to the default $r_j$, and $l_j \equiv_{E_i} r_j$
+because the hypothesis belongs to $E_i$. The case $c = r_j^{[j]}$ is the
+same with $r_j$ on both sides. For the end use of some $j'$ the patched
+value decodes to the default in every mode except $0$, where it decodes to
+$C_{j'}(t_{j'}[d],N)$ against $N$. These have the same value in
+$\mathfrak A_i$ by the computation in the proof of \cref{prop:ranked}.
+\end{proof}
+
+\begin{lemma}[lifting]\label{lem:lifting}
+Let $\sigma,\sigma'$ replace slot parameters by trees of state $0$ such
+that, for every slot and every mode, the two values decode to terms with the
+same value in $\mathfrak A_i$. Then for every tree $u$ over $f$, $a$ and
+slot parameters, and every mode $k$, the trees $u\sigma$ and $u\sigma'$
+decode in mode $k$ to terms with the same value in $\mathfrak A_i$.
+\end{lemma}
+
+\begin{proof}
+By induction on $u$. At a slot the claim is the assumption. Otherwise, by
+\cref{lem:parser} the trees $u$, $u\sigma$ and $u\sigma'$ parse in the same
+way, so the same case of the decoder applies to $u\sigma$ and $u\sigma'$.
+If it is a default, both results are the same term. Otherwise the results
+are the same symbol applied to the decodings of $\tup w\sigma$ and
+$\tup w\sigma'$ in the modes that the decoder prescribes, and the induction
+hypothesis applies to the arguments $\tup w$ of $u$.
+\end{proof}
+
+The lifting lemma is where agreement in every mode is needed. A body can
+place a slot under wrappers that put the decoder in any mode, and the slot's
+two values must agree there too.
+
+Apply \cref{lem:lifting} to the terms of $Y_i$ and $Z_i$ and the two
+replayed rows. Their decodings in mode $0$ have the same values in
+$\mathfrak A_i$ in both rows. The conclusion of the proof of
+\cref{prop:ranked} then applies word for word, and gives
+$s_id \equiv_{E_i} t_id$ for every $i$.
+
+\section{Interpolation over one binary symbol:
+  \texorpdfstring{\cref{thm:three-block-two}}{the three-block theorem}}
+\label{app:interpolation}
+
+Let $l_j \to r_j$, $1 \le j \le k$, be a ground rewrite system such that
+reachability of $t(d)$ from $s(d)$ for some ground $d$ is
+$\Sone$-hard~\cite{GanzingerJV98}. With fresh symbols $\cons,\nil$, the
+reachability question is equivalent to the existence of $d$ and a term
+$B(\tup\xi,\zeta)$ with
+\begin{equation}\label{eq:gjv}
+  B(\tup l,\cons(t(d),\nil)) = \cons\bigl(s(d),B(\tup r,\nil)\bigr).
+\end{equation}
+A rewrite sequence $v_0,\ldots,v_n$ gives $B$ as the list of contexts with
+the hole $\xi_j$ at the rewritten position of step $j$, ending in $\zeta$.
+\todo{quote the statement of~\cite{GanzingerJV98} for arbitrary $B$ and
+check its signature assumptions}
+
+Encode the terms with the macros and wrappers of \cref{app:binary}, with
+$m = k+1$, and use two slots $I_j,O_j$ per rule and one slot $T$.
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Slot & First request & Second request \\
+\midrule
+$I_j$ & $l_j^{[j]}$ & $a$ \\
+$O_j$ & $a$ & $r_j^{[j]}$ \\
+$T$ & $e(\cons(t,\nil))$ & $a$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The requests ask one body $y$ over the slots to evaluate to
+$e(\cons(s,z))$ at the first column and to $z$ at the second, for a datum
+$z$. A rewrite step with rule $j$ becomes the two half-steps
+$W_1\cdots W_j(l_j^{[j]}) \to W_1\cdots W_j(a) \to
+W_1\cdots W_j(r_j^{[j]})$, realized by the bodies $W_1\cdots W_j(I_j)$ and
+$W_1\cdots W_j(O_j)$. Conversely, decode an arbitrary body with the decoder
+of \cref{app:binary}, reading the slot $I_j$ in mode $j$ as the hole
+$\xi_j$, the slot $T$ in mode $0$ as $\zeta$, and every other slot
+occurrence as the default of the mode. By \cref{lem:parser} decoding
+commutes with filling the slots, and the two decoded requests
+give~\eqref{eq:gjv} with one $B$ and one $d$. Every argument is $a$ or a
+macro, so slots are filled with trees of state $0$.
+
+The two requests are the implications of \cref{thm:three-block-two}, with
+the slots as the inputs $\tup h$ and the data $d,z$ as $\tup x$.
+
+\section{Polynomial certificates: proof of \cref{prop:certificate}}
+\label{app:certificate}
+
+Fix a successful term strategy $(d,B)$, write $P = D[d,B]$ and
+$Q = C[d,B]$, and fix a ground input assignment $\eta$ that satisfies $P$.
+
+\subsection{Depth}
+
+Let $S$ be the set of ground values at $\eta$ of the variables of the
+instance and of all subterms written in $D$ and $C$. Call $v \in S$
+\emph{fixed at the root} if it is the value of a constructor application
+written in $D$ or $C$. The children of such a value belong to $S$.
+
+\emph{Guided unification.} While some equation of $P$ is not an identity,
+follow equal constructors from its root to a first disagreement. Both sides
+have the same value at $\eta$, so the disagreement is an unbound input $h$
+against a different term $u$ that does not contain $h$. Record the path and
+apply $h \mapsto u$ everywhere. There are at most $|H|$ such \emph{pivots}.
+Their composition is a most general unifier of $P$, and it makes $Q$ a
+conjunction of identities by \cref{lem:unif}.
+
+\emph{Retained paths.} A recorded path runs inside the common ground value
+of the two sides, from a value in $S$ to the value of $h$, which is in $S$.
+Mark the nodes on it whose value is in $S$. For consecutive marks with
+values $v$ and $w$ retain the relative path from $v$ to $w$, and collect
+the retained paths by their start value $v$ over all pivots. The paths
+collected at $v$ are pairwise incomparable, and a pivot contributes at most
+one, because values shrink along a path.
+
+\emph{Transformation.} Define $\pi(t)$ for a term $t$ over the inputs whose
+value $t\eta$ is some $v \in S$. If $t$ is an input, $\pi(t) = t$. If $v$ is
+fixed at the root, keep the root constructor and transform the children.
+Otherwise pack the transformed subterms of $t$ at the paths retained for
+$v$ into a fixed context, a list on a branching signature, or use a fixed
+constant if there are none. The subterms exist: an input strictly inside a
+retained path would have a value in $S$ before the next mark.
+
+\begin{lemma}\label{lem:pi}
+If a substitution $\rho$ of inputs satisfies $\rho(h)\eta = \eta(h)$ for
+every $h$, then $\pi(t\rho) = \pi(t)\widehat\rho$, where
+$\widehat\rho(h) = \pi(\rho(h))$.
+\end{lemma}
+
+\begin{proof}
+The two sides select the same paths, because $t$ and $t\rho$ have the same
+value at $\eta$. Along a selected path every proper prefix of $t$ is a
+constructor, so taking the subterm commutes with $\rho$.
+\end{proof}
+
+Let $d' = \pi(d)$, $B' = \pi(B)$ and $\eta' = \pi(\eta)$. By induction on
+the syntax of $D$ and $C$, whose constructors are fixed at the root,
+$D[d',B'] = \pi(P)$ and $C[d',B'] = \pi(Q)$ side by side. By \cref{lem:pi}
+applied to $\eta$, the assignment $\eta'$ satisfies $\pi(P)$.
+
+\emph{The shortened premise forces the conclusion.} Let $\theta$ satisfy
+$\pi(P)$ and let $\sigma_j$ be the $j$-th pivot $h_j \mapsto u_j$. Assume
+that $\theta$ satisfies $h_i \doteq \pi(u_i)$ for $i < j$. By \cref{lem:pi}
+the equations before pivot $j$ transform to
+$\pi(P)\widehat\sigma_1\cdots\widehat\sigma_{j-1}$, which $\theta$ then
+satisfies. Along the recorded path of pivot $j$ the two transformed sides
+have the same packing context or the same constructor between consecutive
+marks, so equality at the root forces equality at the retained child, and
+at the end $h_j \doteq \pi(u_j)$. By induction $\theta$ satisfies all
+transformed bindings. The original bindings make $Q$ a conjunction of
+identities, so by \cref{lem:pi} the transformed bindings do the same for
+$\pi(Q)$.
+
+\emph{Bound.} The transformed value of $v \in S$ is a context of
+$O(|H|+1)$ nodes over transformed values of proper subvalues in $S$. A
+branch visits at most $|S| \le n$ values, so the depth is $O(n(|H|+1))$,
+and the ground values at $\eta'$ share a graph of that size.
+
+\subsection{Sharing}
+
+Start from a strategy and witness of depth $L = O(n^2)$. Run the guided
+unification with bindings kept as pointers to the subterm found at the
+disagreement, and dereference bound inputs while following a path. The
+pointer graph is acyclic. Each step to a child consumes a level of a tree of
+depth at most $L$, and between two such steps there are at most $|H|$
+dereferences. So the nodes of the data and bodies visited while deriving
+the $|H|$ bindings number polynomially many.
+
+Keep the visited nodes and their ancestors. Replace every unvisited child
+subtree by a \emph{placeholder} $p$, and let $A_p$ be the set of inputs that
+occur in the omitted subtree. Regard the unbound inputs as fresh constants.
+Let $T_h$ be the fully dereferenced term of input $h$ and $U_p$ the fully
+dereferenced value of the subtree omitted at $p$. Then
+\begin{enumerate}
+\item reading the fragments with $h$ as $T_h$ and $p$ as $U_p$ makes all
+  equations of $D$ and $C$ identities,
+\item each binding term, read in the same way, has value $T_{h_i}$, and
+\item each $U_p$ is generated by the constructors from the terms $T_h$ with
+  $h \in A_p$.
+\end{enumerate}
+Mark the values of the constructor nodes of the fragments and of $D$ and
+$C$, and the fresh constants. There are polynomially many marked values.
+Transform every ground term by keeping the root and transforming the
+children if its value is marked, and by replacing it with a fixed constant
+otherwise. The transformation commutes with the evaluation of the fragments
+and of $D$ and $C$, so conditions (1) and (2) survive. Condition (3)
+survives: a generator transforms to the transformed generator, an unmarked
+value to the constant, and a marked constructor value is rebuilt from its
+transformed children. The transformed terms have polynomially many distinct
+subterms. Rebuild each placeholder from its permitted generators with one
+node per distinct subterm.
+
+\emph{Correctness.} Consistency is condition (1) with the fresh constants
+assigned ground terms. For relevance take any input assignment that
+satisfies the new premise and replay the recorded derivation. Every visited
+node is unchanged, so decomposition along the recorded paths proves each
+binding with its new right-hand side, and the pointer graph is still
+acyclic because each placeholder body uses a subset of its former inputs.
+The bindings determine all inputs from the unbound ones, and conditions (1)
+and (2) give every conclusion equation.
+
+\section{Remaining proofs for one implication and for programs}
+\label{app:lower}
+
+\begin{proof}[Proof of \cref{prop:colouring}]
+We work over $f$ and $a$. Other branching signatures are handled by padding
+as in the proof of \cref{thm:two}.
+
+(1) Let $c_1 = a$, $c_2 = f(a,a)$ and $c_3 = f(a,c_2)$ be the colours, let
+$\tau = f(c_2,a)$, and write $E(s,t) = f(\tau,f(s,t))$. The \emph{palette}
+is the list of the six terms $E(c_i,c_j)$ with $i \ne j$, built with $f$ and
+ending in $a$. Its only subterms of the form $E(s,t)$ are these six: no list
+cell, no colour and no pair $f(c_i,c_j)$ has left child $\tau$. For a graph
+with $m$ edges let $G$ be a list of $m$ copies of the palette. Take an input
+$h_e$ for each edge, and outputs $y$, $z$ and $x_v$ for each vertex. The
+implication is
+\[
+  y \doteq z \;\imp\; y \doteq G \,\land
+  \bigwedge_{e = uv} h_e \doteq E(x_u,x_v).
+\]
+Given a colouring, let $x_v$ be the colour of $v$, let $z$ be $G$, and let
+$y$ be $G$ with the pair of the endpoint colours in the $e$-th copy replaced
+by $h_e$, for every edge $e$. The premise holds exactly when every $h_e$
+equals that pair. Conversely, every $h_e$ occurs in the body of $y$ or of
+$z$. Otherwise we could change $h_e$ to $a$ at a witness, keep the premise,
+and violate $h_e \doteq E(x_u,x_v)$, whose right-hand side has a constructor
+at its root. At a witness both bodies evaluate to $G$, so the value of $h_e$
+is a subterm of $G$ of the form $E(s,t)$, and the values of $x_u,x_v$ are
+distinct colours.
+
+(2) Fix three distinct ground terms $c_1,c_2,c_3$. Take data $x_v$ for the
+vertices, inputs $h_{ij}$ for the ordered pairs of distinct colours, one
+output $y$, and a last input $r$. The premise is
+$\bigwedge_{i \ne j} h_{ij} \doteq f(f(c_i,c_j),r)$. The conclusion sets $y$
+to the list of the terms $f(f(x_u,x_v),r)$ over the edges $uv$, built with
+$f$ and ending in $a$. On the inputs that satisfy the premise, $r$ is free.
+A term over the six inputs cannot produce $r$ alone, since every input has
+root $f$. No list cell equals an input, because the second child of an input
+is $r$. So the body of $y$ builds every cell, and each list element must be
+a whole input $h_{ij}$, which forces $x_u = c_i$ and $x_v = c_j$. A
+colouring conversely gives the data and the body. The same proof works with
+the $x_v$ as outputs between the six inputs and $r$.
+\end{proof}
+
+\begin{proposition}\label{prop:payload}
+Let $B$ be a type without parameters other than $A$. No scheme given by a
+tuple pattern is sound for the function of \cref{ex:payload} and has both
+schemes of the example among its instances.
+\end{proposition}
+
+\begin{proof}
+The two schemes have the ground instances $(A,A,A)$, $(A,B,B)$ and
+$(B,A,B)$ of $(h,k,y)$. In a pattern with these three instances every
+coordinate takes both values, so all three coordinates are parameters. The
+parameter of $y$ differs from that of $h$ by the second instance and from
+that of $k$ by the third. So $(A,A,B)$ is an instance. It is unsound,
+because $\mathit{Left}$ applied to a value of type $A$ has type
+$\mathit{Tag}(A,A)$ and the function returns that value.
+\end{proof}
+
+\section{Monadic lower bounds: \cref{thm:monadic}}\label{app:monadic}
+
+\emph{Word equations.} Fix a unary symbol $g$ and a constant $a$. A variable
+$h$ whose value is $a$ in a witness of one premise and $g(a)$ in a witness of
+another is a bare parameter. The two implications
+$h \doteq g(z) \imp \top$ and $y \doteq z \imp h \doteq a$, with a private
+variable $z$, have an answer exactly when the term for $y$ ends in the
+parameter $p$ of $h$. The first excludes $p$ from the term for $z$ by the
+occurs check. If $p$ were absent from the term for $y$ as well, a witness of
+$y \doteq z$ would remain one after changing $p$, against relevance.
+Conversely, if $y$ is $w$ applied to $p$, let $z$ be $w$ applied to $a$.
+
+Take two such marker variables $h,k$, separated by an implication
+$h \doteq a \land k \doteq g(a) \imp \top$. Represent each word unknown $U$
+by two variables $U_h,U_k$ whose terms end in the parameters of $h$ and $k$,
+and add $h \doteq k \imp U_h \doteq U_k$, so that both carry the same word
+$u$. The implication $h \doteq V_k \imp U_h \doteq W_k$ states $UV = W$: its
+premise sets the parameter of $h$ to $v$ applied to the parameter of $k$,
+and cancellation on the right reads the conclusion as $uv = w$. Literal
+words are unconditional equations such as $U_h \doteq g(h)$. Naming partial
+products reduces a system of word equations to these forms.
+
+\emph{One unary symbol.} Reduce \textsc{3-Sat}. Each Boolean variable has
+two word unknowns $x,\bar x$ with $x\bar x = g$. Each clause has an equation
+that sets the concatenation of its three literals to $g$ followed by a slack
+word. On one letter this says that at least one literal has length one. On
+a larger alphabet the equations $x\bar x = g$ still force each word to be
+empty or $g$.
+
+\emph{Constants only.} There are finitely many patterns up to renaming, each
+checked by unification. For hardness reduce graph
+$3$-colourability~\cite{GareyJS76} with constants $a,b$. Take palette
+variables $h_1,h_2,h_3$ and a variable $x_v$ per vertex. The implications
+$\bigwedge_v x_v \doteq b \imp \top$ and
+$x_u \doteq a \land x_v \doteq b \imp \top$ for each edge $uv$ make every
+$x_v$ a parameter and separate the endpoints of each edge. The implication
+$h_1 \doteq a \land h_2 \doteq a \land h_3 \doteq a \imp \bigwedge_v x_v
+\doteq a$ forces the parameter of every $x_v$ to be the parameter of a
+palette variable: any other parameter could be set to $b$ while the premise
+stays true.
+
+\section{Common witnesses and chains: proofs for \cref{sec:second}}
+\label{app:tiling}
+
+\begin{proof}[Proof sketch of \cref{thm:common}]
+Fix all nuisance parameters at the common witness. This leaves a term
+strategy, and each implication is checked by its own unification of
+$D_i[d,B]$. All these unifications respect the one witness. The depth
+argument of \cref{app:certificate} applies to the pooled path segments of
+all $m$ runs. It gives a strategy of polynomial depth, hence of exponential
+size, or of polynomial size on a monadic signature. No run uses a binding
+of another run. The lower bounds are \cref{cor:compatible} and
+\cref{thm:one}.
+\end{proof}
+
+\begin{proof}[Proof sketch of \cref{thm:chain}]
+For each $i$ unify $D_i$ and check that $C_1 \land \cdots \land C_i$ can be
+solved for the outputs over the unifier, with the residual inputs rigid. The
+checks are necessary, because every earlier implication applies on the
+inputs of $D_i$. For sufficiency process the implications in order. Lift
+the bindings of the outputs found at stage $i$ to the global templates by
+reading the rigid letters as the inputs they stand for. Earlier conclusions
+remain identities, and inputs outside $D_i$ impose nothing at this stage.
+The equivalence with the sentence follows, because the sentence implies the
+checks.
+\end{proof}
+
+\subparagraph*{Outline of the lower bound in \cref{cor:compatible}.}
+
+The source is the tiling of a torus of side $2^n$ with a prescribed initial
+word, for a fixed tile set, which is \NEXP-hard~\cite{Tobies00}. An
+\emph{array} of depth $d$ over an alphabet is a perfect binary tree of depth
+$d$ whose leaves are inputs that name the letters. An output holds each
+array. A board is an array of depth $2n$ over the tiles. Three leaf
+substitutions on arrays of pairs express that one array is another with its
+last address bit moved to the front. After $n$ such rotations the board is
+indexed by rows first. Horizontal and vertical neighbours are then compared
+by polynomially many equations between subtrees at written address
+prefixes, using arrays over the legal pairs of tiles.
+
+A direct encoding uses one implication per kind of leaf substitution and
+two for checking shapes, with jointly satisfiable input-only premises. To
+use two implications, every input is given two prescribed values, one per
+premise. Stored arrays live in the second observation. Each occurrence of a
+substitution has a private array of colours in the first observation, with
+a \emph{copy} input and a \emph{map} input per letter that share the first
+observation and differ in the second. The shape of each array is checked by
+two independent probes of doubling registers in the premise where the array
+is not stored. \todo{write out the port table and the proof that every map
+is genuine}
+
+\section{Mechanized and executable components}\label{app:mech}
+
+\Cref{tab:mech} lists the Lean~4 files and what each proves. All files are
+in the directory \code{jca/agent-collab} of the supplementary material and
+are checked with Lean 4.19.0 and Mathlib. \todo{re-run the replay on the
+release commit and record its result here}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}lp{0.62\textwidth}l@{}}
+\toprule
+File & Checked statement & Used in \\
+\midrule
+\code{round-23-model} & A slot whose value properly contains a coordinate
+  does not occur in it. The shifted-list counting inference.
+  & Lem.~\ref{lem:slots}, Prop.~\ref{prop:ranked} \\
+\code{round-24-colors} & A conversion from a tree of one colour is a
+  conversion in the original system. & Lem.~\ref{lem:chains} \\
+\code{round-17-proof} & States of macros. Parsing commutes with
+  substitution, for every tag and arity. The counting model.
+  & Lem.~\ref{lem:parser} \\
+\code{round-25-marker} & State and non-parsing of markers. The editable
+  leaf. Distinct slot values. Lifting agreement in every mode through an
+  arbitrary body. & Lem.~\ref{lem:lifting} \\
+\code{round-14-reduction} & Slots forced by two guards. Interpolation
+  requests and \Jca{} answers, both directions.
+  & Thm.~\ref{thm:three-block-two} \\
+\code{round-19-prefix} & The prefix replaces the guards.
+  & Thm.~\ref{thm:three-block-two} \\
+\code{round-18-proof} & Comparable prefixes, cancellation and the binding
+  step for unary terms. & Thm.~\ref{thm:monadic} \\
+\code{round-20-subterms} & Replacing mixed residuals. Origin of mixed
+  subterms. & Prop.~\ref{prop:three-block} \\
+\code{round-28-projection} & \Cref{lem:pi}, for plans assumed aligned.
+  & Prop.~\ref{prop:certificate} \\
+\code{round-29-generators} & Compressing values preserves the marked
+  expressions and generation. & Prop.~\ref{prop:certificate} \\
+\code{round-46-probes} & Two probes type an array, given the table of port
+  observations. & Cor.~\ref{cor:compatible} \\
+\code{thesis-review-1} & The three-instance argument.
+  & Prop.~\ref{prop:payload} \\
+\bottomrule
+\end{tabular}
+\caption{Machine-checked lemmas.}\label{tab:mech}
+\end{table}
+
+The following are proved only on paper: the end-to-end equivalences of
+\cref{prop:ranked,prop:binary}, the agreement of slots in every mode
+(\cref{lem:allmodes}), the two-chain lemma beyond the colour argument, the
+forcing step and the counting bounds of \cref{prop:certificate}, the
+complexity bounds, the tiling reduction, and \cref{prop:translation}.
+
+Each reduction also has an executable implementation that builds instances
+and explicit answers and checks them with an independent unifier on shared
+term graphs. The compiler for \cref{prop:binary} builds both rows for a
+system with three rigid equations, accepts a proof that uses slots of an
+earlier stage, and rejects the reverse dependency and a corrupted proof.
+The decision procedures of \cref{sec:one} are compared with exhaustive
+search over all term strategies on small algebras. These tests exercise
+instances. They do not replace the proofs.
+
+\section{The programs of \cref{tab:replay}}\label{app:programs}
+
+The programs are in InvarGenT's source syntax. Type variables are written
+$a,b,c,t$.
+
+\begin{verbatim}
+(* example43 *)
+datatype A
+datatype B
+datatype R
+datatype F : type * type
+datatype E : type * type
+datatype T : type * type * type
+datacons K1 : all a, b. E (a, b) --> T (a, F (A, a), b)
+datacons K2 : all a, b. E (a, b) --> T (a, F (B, a), b)
+datacons Use1 : all c. E (c, A) --> R
+datacons Use2 : all c. E (c, B) --> R
+let pick = function K1 w -> Use1 w | K2 w -> Use2 w
+
+(* slot; slot_unsolvable has  Use2 : all b, t. E2 (b, b, t) --> R *)
+datatype A
+datatype R
+datatype F : type * type
+datatype M : type * type
+datatype E1 : type * type * type
+datatype E2 : type * type * type
+datatype T : type * type * type * type
+datacons K1 : all b, c, t. E1 (b, c, t) --> T (A, b, c, t)
+datacons K2 : all b, c, t. E2 (b, c, t) --> T (M (b, c), b, c, t)
+datacons Use1 : all c, t. E1 (F (A, c), c, t) --> R
+datacons Use2 : all b, c. E2 (b, c, b) --> R
+let slot = function K1 w -> Use1 w | K2 w -> Use2 w
+\end{verbatim}

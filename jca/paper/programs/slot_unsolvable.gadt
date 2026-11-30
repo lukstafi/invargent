@@ -1,0 +1,18 @@
+(* The same slot, with the second conclusion changed to y = z.
+   JCA instance over (q, y, z, u):
+     q = A        ==>  y = F(A, z)
+     q = M(y, z)  ==>  y = z
+   No answer exists: q must be a bare parameter, so y = F(A, z) holds in
+   every row of an answer, and then y = z fails by the occurs check. *)
+datatype A
+datatype R
+datatype F : type * type
+datatype M : type * type
+datatype E1 : type * type * type
+datatype E2 : type * type * type
+datatype T : type * type * type * type
+datacons K1 : ∀b, c, t. E1 (b, c, t) ⟶ T (A, b, c, t)
+datacons K2 : ∀b, c, t. E2 (b, c, t) ⟶ T (M (b, c), b, c, t)
+datacons Use1 : ∀c, t. E1 (F (A, c), c, t) ⟶ R
+datacons Use2 : ∀b, t. E2 (b, b, t) ⟶ R
+let slot = function K1 w -> Use1 w | K2 w -> Use2 w

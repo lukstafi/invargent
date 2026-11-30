@@ -1,0 +1,115 @@
+% Draft for FSCD 2027 (LIPIcs, 15 pages excluding references and appendices).
+% Abstract due 19 April 2027, paper due 26 April 2027.
+%
+% Build:  latexmk -pdf jca-finite-trees.tex
+% The LIPIcs class is used when lipics-v2021.cls is on the TeX path. Without
+% it the draft compiles against article.cls through lipics-fallback.tex.
+%
+% Open items are marked \todo{...}. Experiments that have not been run are
+% marked \pending{...}. Both print in colour, so that none survives unnoticed.
+\IfFileExists{lipics-v2021.cls}{%
+  \documentclass[a4paper,UKenglish,cleveref,autoref,thm-restate]{lipics-v2021}
+}{%
+  \documentclass[a4paper,10pt]{article}
+  \input{lipics-fallback}
+}
+
+\usepackage{booktabs}
+\usepackage{mathtools}
+\usepackage{enumitem}
+
+\bibliographystyle{plainurl}
+
+% --- notation -------------------------------------------------------------
+\newcommand{\TS}{\mathcal{T}(\Sigma)}
+\newcommand{\Tof}[1]{\mathcal{T}(#1)}
+\newcommand{\Inst}{\operatorname{Inst}}
+\newcommand{\mgu}{\operatorname{mgu}}
+\newcommand{\Jca}{\textsc{Jca}}
+\newcommand{\Jcaqp}{\textsc{Jcaqp}}
+\newcommand{\Sreu}{\textsc{Sreu}}
+\newcommand{\imp}{\Rightarrow}
+\newcommand{\nil}{\mathsf{nil}}
+\newcommand{\cons}{\mathsf{cons}}
+\newcommand{\tup}[1]{\bar{#1}}
+\newcommand{\cls}[1]{[#1]}
+\newcommand{\NP}{\textsf{NP}}
+\newcommand{\PTIME}{\textsf{P}}
+\newcommand{\PSPACE}{\textsf{PSPACE}}
+\newcommand{\NEXP}{\textsf{NEXP}}
+\newcommand{\Sone}{\Sigma^0_1}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% --- draft markers --------------------------------------------------------
+\newcommand{\todo}[1]{\textcolor{red}{[\textsc{todo}: #1]}}
+\newcommand{\pending}[1]{\textcolor{red}{[\textsc{pending}: #1]}}
+
+\title{Joint Constraint Abduction over Finite Trees: Undecidable from Two
+  Implications, NP-Complete for One under a Quantifier Prefix}
+
+\titlerunning{Joint Constraint Abduction over Finite Trees}
+
+\author{{\L}ukasz Stafiniak}{\todo{affiliation}}{\todo{email}}{\todo{ORCID}}{}
+
+\authorrunning{{\L}. Stafiniak}
+
+\Copyright{{\L}ukasz Stafiniak}
+
+\ccsdesc[500]{Theory of computation~Equational logic and rewriting}
+\ccsdesc[500]{Theory of computation~Type theory}
+\ccsdesc[300]{Theory of computation~Problems, reductions and completeness}
+
+\keywords{constraint abduction, finite trees, unification, rigid
+  E-unification, GADTs, type inference, undecidability}
+
+\supplement{Proof scripts, executable reductions and the three programs of
+  \cref{sec:source}: \url{https://github.com/lukstafi/invargent}, directory
+  \code{jca}. \todo{archive a release and cite its DOI}}
+
+\acknowledgements{\todo{Acknowledgements. State how AI systems were used in
+  finding and checking the proofs, as the venue's policy requires.}}
+
+\nolinenumbers
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Joint constraint abduction asks for one conjunction of equations that makes
+several implications $D_i \imp C_i$ valid over the finite trees of a
+signature and stays consistent with every premise $D_i$. Type inference for
+generalized algebraic data types poses this problem. Each case of a pattern
+match contributes an implication, and the answer is the inferred type.
+We prove that the existence of an answer is $\Sone$-complete already for two
+implications, each with one equation on either side, over one binary
+constructor and one constant. The bound transfers to every signature with a
+constant and a constructor of arity at least two. One implication is solved
+by unification, so two is the exact threshold. The reduction starts from
+simultaneous rigid $E$-unification with ground hypotheses. Its key device is
+the occurs check, which lets a premise forbid an unknown answer from using a
+parameter. When a quantifier prefix binds the variables and the answer must
+be valid under it, one implication is \NP-complete over every signature with
+at least two ground terms. Over signatures with only unary constructors and
+constants, the problem is decidable for any number of implications, in
+\PSPACE{} by a reduction to word equations. Finally we translate every
+two-implication instance into a recursion-free program with a single
+two-case match over declared datatypes, and replay the translation in a type
+inference tool on small instances.
+\end{abstract}
+
+\input{sections/intro}
+\input{sections/prelim}
+\input{sections/two}
+\input{sections/one}
+\input{sections/monadic}
+\input{sections/second}
+\input{sections/source}
+\input{sections/conclusion}
+
+\bibliography{references}
+
+\appendix
+\input{sections/appendix}
+
+\end{document}
