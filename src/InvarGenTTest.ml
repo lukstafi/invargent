@@ -68,6 +68,9 @@ let expected_rejections : (string * string) list = [
   "constructor_value_bounds", "#37";
   "reflected_result_key", "#38";
   "separated_result_keys", "#38";
+  "result_dependent_key", "#38";
+  "staged_result_keys", "#38";
+  "unused_result_key", "#38";
   "moving_native_menu", "#38";
   "joint_native_guard", "#38";
   "lattice_guard", "#38";
