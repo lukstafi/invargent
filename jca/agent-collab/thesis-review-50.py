@@ -1,4 +1,6 @@
 """Eliminate admitted term keys by two symbolic probes and ordinary unification."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 import argparse
 from pathlib import Path
 from random import Random

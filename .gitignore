@@ -4,6 +4,8 @@ __pycache__/
 jca/private/
 jca/.venv-pdf/
 jca/.thesis_extract/
+# Lake's packages and the replay's compiled notes.
+jca/agent-collab/.lake/
 /_opam/
 # Written by invargent run on an example; the tracked expectations are *.target.
 /examples/*.gadti

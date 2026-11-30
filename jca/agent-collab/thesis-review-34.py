@@ -1,4 +1,6 @@
 """Replay result-dependent typing, inferred admission and the signed counterexample."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="72c1ec3", compiler="positional")
 import argparse
 import re
 import runpy

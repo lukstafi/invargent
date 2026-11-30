@@ -1,4 +1,6 @@
 """Check which captured inputs suffice for recursive affine suppliers."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="a953fc1", compiler="--compiler")
 import argparse
 from fractions import Fraction
 from pathlib import Path

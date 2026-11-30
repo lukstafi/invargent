@@ -1,4 +1,6 @@
 """Check minimal captures against symbolic all-key opening in the free term algebra."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 import argparse
 from itertools import combinations, product
 from pathlib import Path

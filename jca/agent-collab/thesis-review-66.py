@@ -1,4 +1,6 @@
 """Replay the public and lifted parabola typings and optionally try them in InvarGenT."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 from argparse import ArgumentParser
 from itertools import product
 from pathlib import Path

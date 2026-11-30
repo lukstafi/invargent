@@ -1,4 +1,6 @@
 """Reconstruct signed affine tags in either field and execute their clients."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="f570a4b", compiler="positional")
 import argparse
 from pathlib import Path
 import runpy

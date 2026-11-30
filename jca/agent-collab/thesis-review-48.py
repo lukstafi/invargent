@@ -1,4 +1,6 @@
 """Construct key supports, compare finite solutions and replay negative numeric guards."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="b0a4ce7", compiler="--compiler")
 import argparse
 from itertools import product
 from pathlib import Path

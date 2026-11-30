@@ -1,4 +1,6 @@
 """Check witness equations, rate sharing and the exported scaled result bound."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="e5cd09c", compiler="positional")
 import argparse
 from pathlib import Path
 import runpy

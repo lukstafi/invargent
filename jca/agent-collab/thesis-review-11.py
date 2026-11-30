@@ -1,4 +1,6 @@
 """Reproduce the moving-floor calls with a built InvarGenT executable."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="e7dc91c", compiler="positional")
 import argparse
 from pathlib import Path
 import subprocess

@@ -1,4 +1,6 @@
 """Check shared interval choices, an explicit certificate and the outer-budget trace."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="311a5e4", compiler="positional")
 import argparse
 import os
 from pathlib import Path

@@ -1,4 +1,6 @@
 """Replay guard-local admission and compare the numeric implication checker with Z3."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="be8af94", compiler="positional")
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os

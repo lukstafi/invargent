@@ -1,0 +1,92 @@
+"""Check report mode of replay_support.py on a stand-in compiler and driver.
+
+The stand-in compiler accepts a program containing "good" and rejects any
+other. The driver expects three programs to be accepted, the third through a
+helper that raises, as the drivers' `compile_and_run` helpers do.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+
+COMPILER = """#!/usr/bin/env python3
+import sys
+sys.exit(0 if "good" in open(sys.argv[-1]).read() else 2)
+"""
+
+DRIVER = '''"""Stand-in driver."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="{revision}", compiler="positional")
+import subprocess
+import sys
+from pathlib import Path
+
+exe, work = sys.argv[1], Path(sys.argv[2])
+{before}
+
+def compile_and_run(name, text):
+    path = work / (name + ".gadt")
+    path.write_text(text)
+    if subprocess.run([exe, "-inform", path]).returncode:
+        raise RuntimeError(name + " rejected")
+    return name
+
+
+for name, text in (("first", "good"), ("second", "bad")):
+    path = work / (name + ".gadt")
+    path.write_text(text)
+    assert subprocess.run([exe, path]).returncode == 0, name
+signature = compile_and_run("third", "bad")
+assert signature == "third"
+print("driver finished")
+'''
+
+
+def replay(work, revision, before="", variable="0123456"):
+    driver = work / "driver.py"
+    driver.write_text(DRIVER.format(revision=revision, before=before))
+    env = dict(os.environ, PYTHONPATH=str(HERE))
+    env.pop("JCA_COMPILER_REVISION", None)
+    if variable:
+        env["JCA_COMPILER_REVISION"] = variable
+    return subprocess.run([sys.executable, driver, work / "compiler", work], env=env,
+                          text=True, capture_output=True)
+
+
+def main():
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        compiler = work / "compiler"
+        compiler.write_text(COMPILER)
+        compiler.chmod(0o755)
+
+        report = replay(work, "abcdef0")
+        assert report.returncode == 0, report.stdout + report.stderr
+        lines = report.stdout.splitlines()
+        assert "driver finished" in lines, report.stdout
+        assert lines[-1].startswith("replay: driver.py: 3 programs, 2 with behaviour that differs "
+                                    "from revision abcdef0"), lines[-1]
+        statuses = [line.split()[0] for line in lines
+                    if line.split() and line.split()[0] in ("same", "differs")]
+        assert statuses == ["same", "differs", "differs"], report.stdout
+        assert "RuntimeError: third rejected" in report.stdout, report.stdout
+        assert "and 1 later errors" in report.stdout, report.stdout
+
+        # Against the revision the note names, the first changed expectation fails.
+        for revision in ("0123456", "0123456789abcdef"):
+            strict = replay(work, revision)
+            assert strict.returncode == 1 and "AssertionError: second" in strict.stderr, strict.stderr
+        # So it does with the variable unset.
+        unset = replay(work, "abcdef0", variable=None)
+        assert unset.returncode == 1 and "AssertionError: second" in unset.stderr, unset.stderr
+        # A failure before any compiler run is the driver's own, in report mode too.
+        early = replay(work, "abcdef0", before='assert False, "no compiler yet"')
+        assert early.returncode == 1 and "no compiler yet" in early.stderr, early.stderr
+    print("Report mode records three programs, two differing, and keeps strict failures strict.")
+
+
+if __name__ == "__main__":
+    main()

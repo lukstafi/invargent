@@ -1,4 +1,6 @@
 """Replay the simultaneous producer update and the all-keys guard checks."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="f872939", compiler="--compiler")
 import argparse
 from fractions import Fraction
 from pathlib import Path

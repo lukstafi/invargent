@@ -339,7 +339,35 @@ let assert_rejects ?integer_target msg expected source =
   Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
       assert_rejected msg expected (fun () -> ignore (infer_source ?integer_target source)))
 
+(* The JCA notes in jca/agent-collab keep their own copies of the programs
+   they review. A copy that shares its name with a fixture in examples/
+   should match it byte for byte, except for these three, which the notes
+   reviewed before examples/ moved on (#21). *)
+let jca_copies_that_differ =
+  ["guarded_interval_bands"; "interior_interval"; "packed_payload"]
+
+let read_file path =
+  In_channel.with_open_bin path In_channel.input_all
+
+let jca_copy_differences () =
+  let jca =
+    if Sys.file_exists "./jca/agent-collab" then "./jca/agent-collab"
+    else "../jca/agent-collab" in
+  Sys.readdir jca |> Array.to_list |> List.sort compare
+  |> List.filter_map (fun file ->
+    if not (Filename.check_suffix file ".gadt") then None
+    else
+      let name = Filename.chop_suffix file ".gadt" in
+      let fixture = example_path name ^ ".gadt" in
+      if not (Sys.file_exists fixture) then None
+      else if read_file fixture = read_file (Filename.concat jca file) then None
+      else Some name)
+
 let tests = "InvarGenT" >::: [
+      "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
+        assert_equal ~printer:(String.concat ", ")
+          ~msg:"copies in jca/agent-collab that differ from examples/"
+          jca_copies_that_differ (jca_copy_differences ()));
       "a failed fully annotated solve restores the annotation settings" >:: (fun () ->
         let file, channel = Filename.open_temp_file "invargent_annotations" ".gadt" in
         output_string channel "let bad : Bool = 1";

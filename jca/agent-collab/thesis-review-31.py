@@ -1,4 +1,6 @@
 """Check symbolic recursive witnesses on bounded and unbounded observations."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="a549d0d", compiler="positional")
 import argparse
 from pathlib import Path
 import re

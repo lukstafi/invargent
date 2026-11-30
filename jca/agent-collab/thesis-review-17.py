@@ -1,4 +1,6 @@
 """Check external package openings and the four-constructor counterexample."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="80624f9", compiler="positional")
 import argparse
 from pathlib import Path
 import runpy

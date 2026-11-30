@@ -1,4 +1,6 @@
 """Check public interval bounds, scalar recovery and the two-input counterexample."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="bee08b1", compiler="positional")
 import argparse
 from pathlib import Path
 import re

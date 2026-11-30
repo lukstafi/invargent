@@ -1,4 +1,6 @@
 """Replay caller-bound inference on a moving floor and cap."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="02bc11c", compiler="positional")
 
 import argparse
 from pathlib import Path

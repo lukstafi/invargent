@@ -28,7 +28,8 @@
  (modules Main)
  (libraries invargent_lib))
 
-; The tests read their fixtures from ../examples, relative to _build/default/src.
+; The tests read their fixtures from ../examples, relative to _build/default/src,
+; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
 (test
  (name Tests)
  (package invargent)
@@ -45,4 +46,5 @@
   CheckerTest)
  (libraries invargent_lib ounit2 unix)
  (deps
-  (source_tree ../examples)))
+  (source_tree ../examples)
+  (glob_files ../jca/agent-collab/*.gadt)))

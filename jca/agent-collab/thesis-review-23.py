@@ -1,4 +1,6 @@
 """Check joint exclusions, their live boundaries and both package coordinates."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="a3151c0", compiler="positional")
 import argparse
 import os
 from pathlib import Path

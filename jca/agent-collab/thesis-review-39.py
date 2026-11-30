@@ -1,4 +1,6 @@
 """Check universal recursive typings against quantified linear rational arithmetic."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="ea0cf2c", compiler="positional")
 import argparse
 from itertools import product
 from pathlib import Path

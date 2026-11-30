@@ -1,4 +1,6 @@
 """Eliminate unsupported constructor invariants and replay guard and datatype examples."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="5bea865", compiler="--compiler")
 import argparse
 from dataclasses import dataclass
 from pathlib import Path

@@ -1,4 +1,6 @@
 """Compare projected admissions with quantified rational arithmetic and replay recursive calls."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="e3b1348", compiler="positional")
 import argparse
 from pathlib import Path
 import random

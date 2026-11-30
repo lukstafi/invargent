@@ -1,4 +1,6 @@
 """Compute exact unary caller domains and check explicit indexed evidence in InvarGenT."""
+import replay_support
+replay_support.guard(__name__, __file__, revision=None, compiler="--compiler")
 import argparse
 from itertools import product
 from pathlib import Path

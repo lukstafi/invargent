@@ -1,4 +1,6 @@
 """Place a package at its suppliers, then put a shared observation back in the loop."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="a3151c0", compiler="positional")
 import argparse
 import os
 from pathlib import Path
