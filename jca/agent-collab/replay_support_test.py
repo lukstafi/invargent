@@ -45,14 +45,15 @@ print("driver finished")
 '''
 
 
-def replay(work, revision, before="", variable="0123456"):
+def replay(work, revision, before="", variable="0123456", compiler="compiler"):
     driver = work / "driver.py"
     driver.write_text(DRIVER.format(revision=revision, before=before))
     env = dict(os.environ, PYTHONPATH=str(HERE))
     env.pop("JCA_COMPILER_REVISION", None)
+    env.pop("JCA_SAVE_PROGRAMS", None)
     if variable:
         env["JCA_COMPILER_REVISION"] = variable
-    return subprocess.run([sys.executable, driver, work / "compiler", work], env=env,
+    return subprocess.run([sys.executable, driver, work / compiler, work], env=env,
                           text=True, capture_output=True)
 
 
@@ -73,7 +74,8 @@ def main():
                     if line.split() and line.split()[0] in ("same", "differs")]
         assert statuses == ["same", "differs", "differs"], report.stdout
         assert "RuntimeError: third rejected" in report.stdout, report.stdout
-        assert "and 1 later errors" in report.stdout, report.stdout
+        assert "then left unfinished: driver.py:24: NameError" in report.stdout, report.stdout
+        assert lines[-1].endswith("; 1 statements left unfinished after a difference"), lines[-1]
 
         # Against the revision the note names, the first changed expectation fails.
         for revision in ("0123456", "0123456789abcdef"):
@@ -85,6 +87,10 @@ def main():
         # A failure before any compiler run is the driver's own, in report mode too.
         early = replay(work, "abcdef0", before='assert False, "no compiler yet"')
         assert early.returncode == 1 and "no compiler yet" in early.stderr, early.stderr
+        # A compiler that cannot be launched is not a difference.
+        (work / "inert").write_text(COMPILER)
+        inert = replay(work, "abcdef0", compiler="inert")
+        assert inert.returncode == 1 and "PermissionError" in inert.stderr, inert.stdout + inert.stderr
     print("Report mode records three programs, two differing, and keeps strict failures strict.")
 
 

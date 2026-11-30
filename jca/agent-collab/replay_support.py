@@ -10,23 +10,28 @@ Run as recorded, a driver ignores the guard and stops at the first expectation
 that fails. With JCA_COMPILER_REVISION set to the revision of the executable
 under test, a driver whose note names another revision (or none) runs in
 report mode instead. Report mode loads the driver, and the siblings it loads
-with `runpy.run_path`, from their source with two changes made in memory:
+with `runpy.run_path`, from their source with these changes made in memory:
 
 - Each compiler run, recognised as a subprocess whose arguments name a `.gadt`
   file, is one program. Its time is measured. A run that gives no answer within
   the driver's time limit counts as a difference, and the driver gets an empty
-  result with exit status -9.
+  result with exit status -9. A compiler that cannot be launched is an error,
+  not a difference.
 - A failed `assert` after a compiler run is a difference of the latest program
-  in the same thread, and the driver goes on to the next statement. So is a
-  subprocess that exits non-zero where the driver passed `check=True`.
+  the same thread compiled, and the driver goes on to the next statement. So is
+  a subprocess that exits non-zero where the driver passed `check=True`. A
+  thread that compiled nothing itself, such as one checking results that worker
+  threads compiled, has its differences listed under no program.
 - Any other exception raised after a compiler run is a difference of that
   program too. The driver abandons the smallest statement, or `for` iteration,
-  during which that program was compiled, and goes on after it. Once a program
-  differs, an exception that follows it (say, from a variable the abandoned
-  statement left unset) abandons just the statement that raised it, and is
-  counted rather than listed. Statements
-  inside a driver's own `try` are left alone, so its handlers still see their
-  exceptions.
+  during which that program was compiled, and goes on after it.
+- Once a program differs, an exception that follows it (say, from a variable
+  the abandoned statement left unset) abandons just the statement that raised
+  it. The report lists where, and the summary counts these statements, since
+  the checks they held did not run.
+- Statements inside a driver's own `try` are left alone, so its handlers still
+  see their exceptions. So are `while` loops, where abandoning an iteration
+  could skip the step that ends the loop.
 
 At the end the driver prints each program with its time and its differences,
 then one line starting `replay:`, and exits 0.
@@ -34,15 +39,15 @@ then one line starting `replay:`, and exits 0.
 Report mode does not hide what cannot be a compiler's doing. A failed
 assertion before the driver's first compiler run, and an exception raised
 while the latest program meets every expectation, propagate as usual. If one
-escapes the driver while the latest program has a difference, the summary line
-says where the driver stopped; otherwise the driver fails as it would without
-report mode.
+escapes the driver after a difference, the summary line says where the driver
+stopped; otherwise the driver fails as it would without report mode.
 
-The `compiler` argument is data for replay-all.py: "positional" when the
-executable is the first positional argument, otherwise the option that takes
-it. With JCA_SAVE_PROGRAMS set to a directory, report mode also copies each
-compiled program there with its options, for timing and bisection without the
-driver.
+The keywords after `revision` are data for replay-all.py: `compiler` is
+"positional" when the executable is the first positional argument, otherwise
+the option that takes it; `options` are flags the replay adds because they
+need nothing beyond that executable. With JCA_SAVE_PROGRAMS set to a
+directory, each compiled program is copied there with its options, in either
+mode, for timing and bisection without the driver.
 """
 import ast
 import builtins
@@ -71,13 +76,55 @@ def same_revision(expected, actual):
     return n >= 7 and expected[:n].lower() == actual[:n].lower()
 
 
-def guard(name, file, *, revision, compiler):
+def guard(name, file, *, revision, compiler, options=()):
     if name != "__main__" or _active:
         return
     actual = os.environ.get(REVISION_VARIABLE)
+    save = os.environ.get(SAVE_VARIABLE)
     if not actual or same_revision(revision, actual):
+        if save:
+            subprocess.run = _Saver(Path(file), Path(save)).wrap(subprocess.run)
         return
-    _Replay(Path(file), revision, actual).run(sys.modules["__main__"])
+    _Replay(Path(file), revision, actual, save).run(sys.modules["__main__"])
+
+
+def _program_file(args):
+    if not isinstance(args, (list, tuple)) or not args:
+        return None
+    if Path(str(args[0])).name.startswith("ocaml"):
+        return None
+    files = [a for a in args[1:] if str(a).endswith(".gadt")]
+    return Path(str(files[-1])) if files else None
+
+
+def _options(args, source):
+    return " ".join(str(a) for a in args[1:] if Path(str(a)) != source)
+
+
+class _Saver:
+    """Copy each program a driver compiles, and its options, to a directory."""
+
+    def __init__(self, driver, directory):
+        self.driver = driver
+        self.directory = directory
+        self.count = 0
+        self.lock = threading.Lock()
+
+    def save(self, source, options):
+        with self.lock:
+            self.count += 1
+            stem = f"{self.driver.stem}-{self.count:03d}-{source.stem}"
+        self.directory.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, self.directory / (stem + ".gadt"))
+        (self.directory / (stem + ".args")).write_text(options + "\n", encoding="utf-8")
+
+    def wrap(self, original):
+        def run(args, *rest, **kwargs):
+            source = _program_file(args)
+            if source is not None:
+                self.save(source, _options(args, source))
+            return original(args, *rest, **kwargs)
+        return run
 
 
 class _Program:
@@ -86,7 +133,7 @@ class _Program:
         self.label = label
         self.seconds = 0.0
         self.differences = []
-        self.later_errors = 0
+        self.unfinished = []
 
 
 def _call(name, *args):
@@ -97,7 +144,8 @@ class _Recover(ast.NodeTransformer):
     """Rewrite asserts as recorded checks, and let a statement that compiled a program fail alone.
 
     `assert test, msg` becomes `if not test: _jca_failed(msg, line, file)`.
-    A simple statement that calls a function, and the body of every `for` loop, run as
+    That statement, a simple statement that calls a function, an `if`, `with`
+    or `match` statement, and the body of every `for` loop run as
 
         _jca_mN = _jca_mark()
         try: <statement or body>
@@ -107,6 +155,7 @@ class _Recover(ast.NodeTransformer):
     mark, or the latest program it compiled already differs.
     """
     SIMPLE = (ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return)
+    COMPOUND = (ast.If, ast.With, ast.AsyncWith) + ((ast.Match,) if hasattr(ast, "Match") else ())
 
     def __init__(self, file):
         self.file = file
@@ -134,17 +183,21 @@ class _Recover(ast.NodeTransformer):
 
     def visit_Try(self, node):
         self.in_try += 1
-        node.body = [self.visit(s) for s in node.body]
-        node.body = [s for item in node.body for s in (item if isinstance(item, list) else [item])]
+        node.body = self.visit_list(node.body)
         self.in_try -= 1
-        for field in ("handlers", "orelse", "finalbody"):
-            setattr(node, field, [self.visit(x) for x in getattr(node, field)])
-        for field in ("orelse", "finalbody"):
-            setattr(node, field, [s for item in getattr(node, field)
-                                  for s in (item if isinstance(item, list) else [item])])
+        node.handlers = [self.visit(h) for h in node.handlers]
+        node.orelse = self.visit_list(node.orelse)
+        node.finalbody = self.visit_list(node.finalbody)
         return node
 
     visit_TryStar = visit_Try
+
+    def visit_list(self, statements):
+        result = []
+        for statement in statements:
+            visited = self.visit(statement)
+            result.extend(visited if isinstance(visited, list) else [visited])
+        return result
 
     def visit_FunctionDef(self, node):
         saved, self.in_try = self.in_try, 0
@@ -160,15 +213,15 @@ class _Recover(ast.NodeTransformer):
             node.body = self.protect(node.body, node, loop=True)
         return node
 
-    # Not `while`: abandoning an iteration could skip the step that ends the loop.
     visit_For = visit_AsyncFor = visit_loop
 
     def generic_visit(self, node):
         super().generic_visit(node)
-        if (isinstance(node, self.SIMPLE) and not self.in_try
-                and any(isinstance(n, ast.Call) for n in ast.walk(node))
-                and not any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await))
-                            for n in ast.walk(node))):
+        if self.in_try or any(isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await))
+                              for n in ast.walk(node)):
+            return node
+        if isinstance(node, self.COMPOUND) or (
+                isinstance(node, self.SIMPLE) and any(isinstance(n, ast.Call) for n in ast.walk(node))):
             return self.protect([node], node)
         return node
 
@@ -176,15 +229,6 @@ class _Recover(ast.NodeTransformer):
 def _compile(path):
     tree = _Recover(path.name).visit(ast.parse(path.read_text(encoding="utf-8"), str(path)))
     return compile(ast.fix_missing_locations(tree), str(path), "exec")
-
-
-def _program_file(args):
-    if not isinstance(args, (list, tuple)) or not args:
-        return None
-    if Path(str(args[0])).name.startswith("ocaml"):
-        return None
-    files = [a for a in args[1:] if str(a).endswith(".gadt")]
-    return Path(str(files[-1])) if files else None
 
 
 def _empty_output(stream, kwargs):
@@ -204,50 +248,49 @@ def _one_line(text, limit=400):
 
 
 class _Replay:
-    def __init__(self, driver, revision, actual):
+    def __init__(self, driver, revision, actual, save):
         self.driver = driver
         self.revision = revision
         self.actual = actual
         self.programs = []
+        self.unattributed = _Program(0, "(checked in a thread that compiled no program)")
         self.lock = threading.Lock()
         self.local = threading.local()
-        self.latest = None
-        save = os.environ.get(SAVE_VARIABLE)
-        self.save = Path(save) if save else None
+        self.saver = _Saver(driver, Path(save)) if save else None
 
-    # The program a difference belongs to: this thread's latest, else any thread's.
-    def current(self):
-        return getattr(self.local, "program", None) or self.latest
+    def own(self):
+        return getattr(self.local, "program", None)
 
-    def record(self, text):
-        program = self.current()
+    def record(self, program, text):
         with self.lock:
             program.differences.append(_one_line(text))
 
     def failed(self, detail, line, file):
         where = f"{file}:{line}"
-        if self.current() is None:
+        if not self.programs:
             raise AssertionError(f"{where}: {detail}" if detail is not None else where)
-        self.record(f"{where}: {detail!r}" if detail is not None else f"{where}: assertion failed")
+        self.record(self.own() or self.unattributed,
+                    f"{where}: {detail!r}" if detail is not None else f"{where}: assertion failed")
 
     def mark(self):
         return getattr(self.local, "count", 0)
 
     def skip(self, error, mark):
-        program = getattr(self.local, "program", None)
-        if self.mark() <= mark:
-            if not (program and program.differences):
-                raise error
-            with self.lock:
-                program.later_errors += 1
-            return
-        frame = error.__traceback__
-        where = None
+        program = self.own()
+        if program is None and self.unattributed.differences:
+            program = self.unattributed
+        frame, where = error.__traceback__, self.driver.name
         while frame is not None:
             if Path(frame.tb_frame.f_code.co_filename).parent == self.driver.parent:
                 where = f"{Path(frame.tb_frame.f_code.co_filename).name}:{frame.tb_lineno}"
             frame = frame.tb_next
-        self.record(f"{where or self.driver.name}: {type(error).__name__}: {error}")
+        if self.mark() > mark:
+            self.record(program, f"{where}: {type(error).__name__}: {error}")
+        elif program is not None and program.differences:
+            with self.lock:
+                program.unfinished.append(f"{where}: {type(error).__name__}")
+        else:
+            raise error
 
     def subprocess_run(self, original):
         def run(args, *rest, **kwargs):
@@ -256,35 +299,34 @@ class _Replay:
             if source is None:
                 result = original(args, *rest, **kwargs)
                 if check and result.returncode != 0:
-                    if self.current() is None:
+                    program = self.own() or (self.unattributed if self.programs else None)
+                    if program is None:
                         raise subprocess.CalledProcessError(result.returncode, args,
                                                             result.stdout, result.stderr)
-                    self.record(f"{Path(str(args[0])).name} exited with {result.returncode}")
+                    self.record(program, f"{Path(str(args[0])).name} exited with {result.returncode}")
                 return result
-            options = " ".join(str(a) for a in args[1:] if Path(str(a)) != source)
-            with self.lock:
-                program = _Program(len(self.programs) + 1, f"{source.stem} {options}".strip())
-                self.programs.append(program)
-                self.latest = program
-            self.local.program = program
-            self.local.count = self.mark() + 1
-            if self.save:
-                self.save.mkdir(parents=True, exist_ok=True)
-                stem = f"{self.driver.stem}-{program.index:03d}-{source.stem}"
-                shutil.copyfile(source, self.save / (stem + ".gadt"))
-                (self.save / (stem + ".args")).write_text(options + "\n", encoding="utf-8")
+            options = _options(args, source)
+            program = _Program(0, f"{source.stem} {options}".strip())
+            if self.saver:
+                self.saver.save(source, options)
             start = time.monotonic()
             try:
                 result = original(args, *rest, **kwargs)
             except subprocess.TimeoutExpired as timeout:
-                self.record(f"no answer within {timeout.timeout:g} s")
+                program.differences.append(f"no answer within {timeout.timeout:g} s")
                 result = subprocess.CompletedProcess(
                     args, -9, _empty_output(kwargs.get("stdout"), kwargs),
                     _empty_output(kwargs.get("stderr"), kwargs))
-            finally:
-                program.seconds = time.monotonic() - start
+            # An OSError (the compiler cannot be launched) propagates before the
+            # program is counted, so the driver fails on it.
+            program.seconds = time.monotonic() - start
+            with self.lock:
+                self.programs.append(program)
+                program.index = len(self.programs)
+            self.local.program = program
+            self.local.count = self.mark() + 1
             if check and result.returncode != 0:
-                self.record(f"the compiler exited with {result.returncode}")
+                self.record(program, f"the compiler exited with {result.returncode}")
             return result
         return run
 
@@ -326,31 +368,34 @@ class _Replay:
                 stopped = exit
         except Exception as error:
             stopped = error
-        if stopped is not None:
-            program = self.current()
-            if program is None or not program.differences:
-                raise stopped
-        sys.exit(self.report(stopped))
+        listed = self.programs + ([self.unattributed] if self.unattributed.differences else [])
+        if stopped is not None and not any(p.differences for p in listed):
+            raise stopped
+        sys.exit(self.report(listed, stopped))
 
-    def report(self, stopped):
+    def report(self, listed, stopped):
         expected = f"revision {self.revision}" if self.revision else "the revision the note leaves unnamed"
-        differing = [p for p in self.programs if p.differences]
         sys.stdout.flush()
         print(f"Behaviour of {self.driver.name} against {self.actual}, per program "
               f"(the note describes {expected}):")
-        for program in self.programs:
+        for program in listed:
             status = "differs" if program.differences else "same"
             print(f"  {status:7} {program.seconds:8.1f} s  {program.label}")
             for difference in program.differences:
                 print(f"            {difference}")
-            if program.later_errors:
-                print(f"            and {program.later_errors} later errors in the statements left unfinished")
+            if program.unfinished:
+                print(f"            then left unfinished: {', '.join(program.unfinished)}")
+        differing = sum(1 for p in self.programs if p.differences)
         total = sum(p.seconds for p in self.programs)
         line = (f"{SUMMARY_PREFIX} {self.driver.name}: {len(self.programs)} programs, "
-                f"{len(differing)} with behaviour that differs from {expected}, "
+                f"{differing} with behaviour that differs from {expected}, "
                 f"{total:.1f} s in the compiler")
+        if self.unattributed.differences:
+            line += f"; {len(self.unattributed.differences)} differences under no program"
+        unfinished = sum(len(p.unfinished) for p in listed)
+        if unfinished:
+            line += f"; {unfinished} statements left unfinished after a difference"
         if stopped is not None:
-            reason = _one_line(f"{type(stopped).__name__}: {stopped}", 200)
-            line += f"; stopped after {self.current().label}: {reason}"
+            line += f"; stopped: {_one_line(f'{type(stopped).__name__}: {stopped}', 200)}"
         print(line, flush=True)
         return 0

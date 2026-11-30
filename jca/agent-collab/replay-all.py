@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -71,8 +72,8 @@ def driver_contract(path):
     return guard
 
 
-def lean_order(files):
-    """Every file after the siblings it imports."""
+def lean_order(files, wanted):
+    """The wanted files, each after the siblings it imports, which are included."""
     names = {f.stem: f for f in files}
     imports = {f.stem: re.findall(r"^import\s+«?([\w.-]+?)»?\s*$", f.read_text(encoding="utf-8"), re.M)
                for f in files}
@@ -86,7 +87,8 @@ def lean_order(files):
                 visit(dependency)
         order.append(names[name])
     for name in sorted(names):
-        visit(name)
+        if wanted(names[name].name):
+            visit(name)
     return order
 
 
@@ -108,9 +110,14 @@ class Run:
             output = output if isinstance(output, str) else output.decode(errors="replace")
             passed, status = False, f"FAIL (no result within {self.timeout} s)"
         seconds = time.monotonic() - start
-        summary = [line for line in output.splitlines() if line.startswith("replay:")]
+        lines = output.splitlines()
+        summary = [line for line in lines if line.startswith("replay:")]
         print(f"{status:24} {seconds:8.1f} s  {label}", flush=True)
-        for line in summary:
+        # A driver's per-program report starts at its "Behaviour of" line. Without
+        # a log to keep it, it is printed here, so no difference goes unnamed.
+        report = [i for i, line in enumerate(lines) if line.startswith("Behaviour of ")]
+        shown = lines[report[-1]:] if report and not self.logs else summary
+        for line in shown:
             print(f"{'':36}{line}", flush=True)
         if self.logs:
             self.logs.mkdir(parents=True, exist_ok=True)
@@ -123,7 +130,7 @@ class Run:
         return passed
 
 
-def check_lean(run, compiler):
+def check_lean(run, compiler, wanted, env):
     lake = shutil.which("lake")
     if not lake:
         sys.exit("--lean needs `lake` on PATH (see the README).")
@@ -133,18 +140,19 @@ def check_lean(run, compiler):
                           capture_output=True, check=True).stdout.strip()
     build = HERE / ".lake" / "notes"
     build.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, LEAN_PATH=os.pathsep.join([str(build), base]))
     def clean(output):
         return "declaration uses 'sorry'" not in output
-    for file in lean_order(sorted(HERE.glob("*.lean"))):
+    for file in lean_order(sorted(HERE.glob("*.lean")), wanted):
         run(file.name, [lean, "-o", str(build / (file.stem + ".olean")), file.name],
-            env=env, ok=clean)
-    # The refined-datatypes generator checks its own two Lean files.
-    command = [sys.executable, "replay.py", "--lean", lean]
-    if compiler:
-        command += ["--compiler", str(compiler)]
-    run("refined-datatypes/replay.py", command, cwd=HERE / "refined-datatypes",
-        env=dict(os.environ, LEAN_PATH=base))
+            env=dict(env, LEAN_PATH=os.pathsep.join([str(build), base])), ok=clean)
+    # The refined-datatypes generator checks its own two Lean files, and with a
+    # compiler, unique.gadt under the same replay guard as the drivers.
+    if wanted("refined-datatypes/replay.py"):
+        command = [sys.executable, "replay.py", "--lean", lean]
+        if compiler:
+            command += ["--compiler", str(compiler)]
+        run("refined-datatypes/replay.py", command, cwd=HERE / "refined-datatypes",
+            env=dict(env, LEAN_PATH=base))
 
 
 def main():
@@ -158,6 +166,8 @@ def main():
     parser.add_argument("--logs", type=Path, help="write each check's output to this directory")
     parser.add_argument("--save-programs", type=Path,
                         help="copy each program a driver compiles to this directory")
+    parser.add_argument("--check-timeout", type=int, metavar="MS",
+                        help="pass -check_timeout MS to every compiler run (10000 by default)")
     args = parser.parse_args()
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
     selected = re.compile(args.only) if args.only else None
@@ -165,6 +175,8 @@ def main():
         return selected is None or selected.search(name)
 
     compiler = args.compiler.resolve(strict=True) if args.compiler else None
+    if compiler and not (compiler.is_file() and os.access(compiler, os.X_OK)):
+        parser.error(f"not an executable: {compiler}")
     revision = args.revision
     if compiler and not revision:
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, text=True,
@@ -172,14 +184,26 @@ def main():
     if compiler:
         print(f"Drivers run against {compiler} as revision {revision}.", flush=True)
 
-    if args.lean:
-        check_lean(run, compiler)
-
     env = dict(os.environ)
+    env.pop("JCA_COMPILER_REVISION", None)
+    env.pop("JCA_SAVE_PROGRAMS", None)
     if revision:
         env["JCA_COMPILER_REVISION"] = revision
     if args.save_programs:
         env["JCA_SAVE_PROGRAMS"] = str(args.save_programs.resolve())
+    with TemporaryDirectory() as tmp:
+        if compiler and args.check_timeout:
+            # The drivers spell out the compiler's options, so a wrapper adds this one.
+            wrapper = Path(tmp) / compiler.name
+            wrapper.write_text(f'#!/bin/sh\nexec "{compiler}" -check_timeout {args.check_timeout} "$@"\n')
+            wrapper.chmod(0o755)
+            compiler = wrapper
+        replay(args, run, compiler, wanted, env)
+
+
+def replay(args, run, compiler, wanted, env):
+    if args.lean:
+        check_lean(run, compiler, wanted, env)
     skipped = []
     for script in sorted(HERE.glob("*.py")):
         name = script.name
@@ -193,6 +217,7 @@ def main():
         if contract and compiler:
             command += [str(compiler)] if contract["compiler"] == "positional" else [
                 contract["compiler"], str(compiler)]
+            command += list(contract.get("options", ()))
         elif contract and contract["required"]:
             skipped.append(f"{name} (needs --compiler)")
             continue

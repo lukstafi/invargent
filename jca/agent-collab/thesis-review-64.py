@@ -1,6 +1,7 @@
 """Decide existence of a greatest polyhedral typing for the signed isometric class."""
 import replay_support
-replay_support.guard(__name__, __file__, revision="3584767", compiler="--compiler")
+replay_support.guard(__name__, __file__, revision="3584767", compiler="--compiler",
+                     options=["--unfold"])
 from argparse import ArgumentParser
 from fractions import Fraction as F
 from itertools import combinations

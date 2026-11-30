@@ -5,7 +5,8 @@ a.p <= c+t. Supply a nonempty caller in vertex/ray form, using both
 signs for a line. The standalone decision and examples use only Python.
 """
 import replay_support
-replay_support.guard(__name__, __file__, revision="48178c0", compiler="--compiler")
+replay_support.guard(__name__, __file__, revision="48178c0", compiler="--compiler",
+                     options=["--recognize"])
 from argparse import ArgumentParser
 from collections import deque
 from fractions import Fraction as F

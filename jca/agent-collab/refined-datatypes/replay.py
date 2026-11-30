@@ -1,4 +1,9 @@
 """Generate proof constructors from the search and check the resulting interfaces."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import replay_support
+replay_support.guard(__name__, __file__, revision="f159a3e", compiler="--compiler")
 import argparse
 import os
 import re

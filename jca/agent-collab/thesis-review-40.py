@@ -1,6 +1,7 @@
 """Replay the joint-abduction example and the finite rational sampling obstruction."""
 import replay_support
-replay_support.guard(__name__, __file__, revision="f11480e", compiler="--compiler")
+replay_support.guard(__name__, __file__, revision="f11480e", compiler="--compiler",
+                     options=["--chains"])
 import argparse
 from pathlib import Path
 import re
