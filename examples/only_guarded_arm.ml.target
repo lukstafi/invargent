@@ -1,0 +1,6 @@
+type num = int
+type seed =
+  | Pick : (*∀'i[i ≤ 0].*)(* i *) num -> seed
+let only : (seed -> bool) =
+  ((function Pick n when 1 <= n -> true): seed -> bool)
+let at_zero : bool = only (Pick 0)
