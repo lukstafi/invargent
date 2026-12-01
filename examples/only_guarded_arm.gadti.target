@@ -1,0 +1,7 @@
+datatype Seed
+
+datacons Pick : ∀i[i ≤ 0].Num i ⟶ Seed
+
+val only : Seed → Bool
+
+val at_zero : Bool

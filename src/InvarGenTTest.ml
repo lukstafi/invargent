@@ -524,6 +524,14 @@ let tests = "InvarGenT" >::: [
         run_example ~test_annot:true "unconstrained_result";
       "#9: a call that never returns has any result type" >::
         test_case ~test_annot:true "diverging_result";
+      "#9: a function whose only arm is unreachable keeps its result type" >::
+        (* Running the program applies [only] to [Pick 0], which its only
+           arm's guard rejects. *)
+        test_case ~test_annot:true ~after:(fun out ->
+            assert_equal ~printer:string_of_int 0
+              (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
+                            " 2>&1 | grep -q Match_failure")))
+          "only_guarded_arm";
       "arithmetic abduction combines independent premise rows" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "joint_affine_abduction";
