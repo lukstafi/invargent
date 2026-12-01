@@ -530,7 +530,7 @@ let tests = "InvarGenT" >::: [
         test_case ~test_annot:true ~after:(fun out ->
             assert_equal ~printer:string_of_int 0
               (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
-                            " 2>&1 | grep -q Match_failure")))
+                            " 2>&1 | grep -q '^Exception: Match_failure'")))
           "only_guarded_arm";
       "arithmetic abduction combines independent premise rows" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
