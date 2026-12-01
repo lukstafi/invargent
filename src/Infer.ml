@@ -717,7 +717,9 @@ type numeric_band = NumDefs.term guard_band
 type call_policy = Restrict_calls of formula | Exclude_bands of numeric_band list
 type admission = Admitted | Unavailable
 
-type replay = Outside_bands of cns_name * numeric_band list
+(* The bands an opening avoids, and the fresh instance it opens: a package
+   type, its variables, and the premises tying it to the call's arguments. *)
+type replay = Outside_bands of cns_name * numeric_band list * (typ * VarSet.t * formula)
 
 (* At an integer opening, failure of lo <= r <= hi has unit slack on
    at least one side. Fresh names avoid negating an input coefficient. *)
@@ -1047,9 +1049,10 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
           (fun (i, loc) ->
              let k = Extype i in
              let bs,d_prem,value = open_package k ta0 loc in
-             (* An opening that a key chooses for a second typing is
-                not a plain witness (#38): its parameters stay to the
-                checker's solver. *)
+             (* An opening outside the bands sees the result through a
+                fresh instance, not the call's own (#38). It is no plain
+                witness of the call: its parameters stay to the checker's
+                solver. *)
              let trigger () =
                elim_extype := (p, Some i) :: !elim_extype;
                if other = None then
@@ -1057,11 +1060,18 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
              let entered = Eqty (tb0,value,loc) :: d_prem in
              let bs,entered = match other with
-               | Some (Outside_bands (tag,bands)) when tag=k ->
+               | Some (Outside_bands (tag,bands,(package,fresh,premises))) when tag=k ->
+                 (* Every fact about the result must come from the one
+                    typing whose key excludes the bands. The admission
+                    proves such a key exists; this opening holds for every
+                    admitted instance, so it holds at that key, and the
+                    call's own instance stays unconstrained by it. *)
+                 let witnesses,post,value = open_package k package loc in
                  (match value with
                   | TCons (n,[r]) when n=numtype ->
                     let vars,phi = outside_bands loc (NumS.num_of r) bands in
-                    VarSet.union bs vars, phi @ entered
+                    VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
+                    Eqty (tb0,value,loc) :: premises @ post @ phi
                   | _ -> bs,entered)
                | _ -> bs,entered in
              if collecting then packages := (k, entered) :: !packages;
@@ -1380,7 +1390,17 @@ let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_bra
       (x, (VarSet.elements local @ vs, extra @ phi, t)) :: gamma,None
     | Exclude_bands bands ->
       let tag = match return_type tb with TCons (tag,_) -> tag | _ -> assert false in
-      let other sb = Outside_bands (tag,List.map (map_band (NumDefs.hvsubst_term sb)) bands) in
+      let vs,_,_ = def_typ and lc = expr_loc e in
+      (* A fresh copy of the whole scheme with the call's argument values:
+         the same coordinates vary here as in the admission check. *)
+      let other sb =
+        let fresh,copy = freshening vs in
+        let arrow = hvsubst_typ sb tb and opened = hvsubst_typ copy tb in
+        let same = List.map2 (fun a b -> Eqty (a,b,lc)) (arg_types opened) (arg_types arrow) in
+        let admitted = List.filter (function Terms.A (Num_atom _) -> true | _ -> false)
+            (hvsubst_formula copy sig_cn) in
+        Outside_bands (tag,List.map (map_band (NumDefs.hvsubst_term sb)) bands,
+                       (return_type opened,vars_of_list fresh,same @ admitted)) in
       gamma,Some (def_typ,def_typ,other) in
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ~value_patterns ~erase_bodies arities body_gamma e anchor in
