@@ -1103,8 +1103,9 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_client_key";
       "conditional admission must respect the exported key domain" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
-        (* The abduction stops on its budget (#69). *)
-        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Num_budget
+        (* With no second typing to propose (#38), the abduction fails
+           before its budget runs out. *)
+        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Num_abduction
           source);
       "two result keys cannot license each other in a cycle" >:: (fun () ->
         todo "#69: the assert false form of this fixture is not decided within 600 s";
@@ -1113,7 +1114,9 @@ let tests = "InvarGenT" >::: [
           source);
       "a second typing must admit the same recursive arguments" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Num_abduction
+        (* No call typing is left to propose (#38), and the search stops on
+           its abduction budget rather than refuting the arm. *)
+        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Num_budget
           source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
         let source = "external let sample : Num 0 → ∃j[0≤j ∧ j≤6]. Num j = \"fun _ -> 3\"\n" ^
