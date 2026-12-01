@@ -710,38 +710,14 @@ type guard_erasure =
   | Certified_guards of source_arm list * (source_arm * int) list
 
 type numeric_band = NumDefs.term guard_band
-type key_use =
-  | Endpoints of NumDefs.term * NumDefs.term
-  | Result_keys of NumDefs.term * var_name * NumS.key_probe list
+(* A call policy types each recursive call at one instance of its scheme,
+   whose key is fixed by the scheme's parameters and the call's arguments
+   before the result is opened. Choosing the key after the opening needs a
+   type of the form ∃l.∀k, which the system does not have (#38). *)
+type call_policy = Restrict_calls of formula | Exclude_bands of numeric_band list
+type admission = Admitted | Unavailable
 
-type key_query = {
-  key : var_name;
-  bounds : NumDefs.formula;
-  use : key_use
-}
-
-type call_policy = Restrict_calls of formula | Open_at_keys of key_query
-                 | Exclude_bands of numeric_band list
-type admission = Admitted | Unavailable | Retry_keys of key_query
-
-type replay =
-  | Fixed of typ
-  | Outside_bands of cns_name * numeric_band list
-  | After_result of cns_name * (typ -> (typ * VarSet.t * formula * cnstrnt) list)
-
-(* Each graph is total and single valued. Only fresh variable renamings are
-   applied to the input and payload expressions. *)
-let selected_key sb payload probe observed =
-  let open NumDefs in
-  let k = fresh_num_var () and r = fresh_num_var () and mid = fresh_num_var () in
-  let v x = Lin (1,1,x) in
-  let sub a b = add a (scale_term (-1) 1 b) in
-  let target = hvsubst_term (VarMap.add payload r sb) probe.NumS.target_value in
-  let low = hvsubst_term sb probe.NumS.clip_lower and high = hvsubst_term sb probe.NumS.clip_upper in
-  k, vars_of_list [r;mid;k],
-  [Eq (v r,observed,dummy_loc);
-   Opti (sub low (v mid),sub target (v mid),dummy_loc);
-   Opti (sub (v k) high,sub (v k) (v mid),dummy_loc)]
+type replay = Outside_bands of cns_name * numeric_band list
 
 (* At an integer opening, failure of lo <= r <= hi has unit slack on
    at least one side. Fresh names avoid negating an input coefficient. *)
@@ -1057,13 +1033,6 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       (* A single target can also guide abduction from the initial opening.
          In a family, later admissions can require an earlier postcondition.
          The exported predicate must certify the whole family before use. *)
-      let admission = match other with
-        | Some (After_result (tag,choose)) ->
-          let witnesses,prem,value = open_package tag ta0 loc in
-          (match choose value with
-           | [_,_,_,positive] -> All (witnesses,Impl (prem,positive))
-           | _ -> And [])
-        | _ -> And [] in
       let packages = ref [] in
       let plain = Eqty (tb0, ta0, loc) in
       let body_scope = if collecting then
@@ -1087,22 +1056,13 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
                  package_openings := (p, (i, ta0, value)) :: !package_openings in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
              let entered = Eqty (tb0,value,loc) :: d_prem in
-             let again (bs,entered) package keys graph =
-               let fresh,post,second = open_package k package loc in
-               VarSet.union bs (VarSet.union keys fresh),
-               Eqty (tb0,second,loc) :: graph @ post @ entered in
              let bs,entered = match other with
-               | Some (Fixed (TCons (tag,_) as second)) when tag=k ->
-                 again (bs,entered) second VarSet.empty []
                | Some (Outside_bands (tag,bands)) when tag=k ->
                  (match value with
                   | TCons (n,[r]) when n=numtype ->
                     let vars,phi = outside_bands loc (NumS.num_of r) bands in
                     VarSet.union bs vars, phi @ entered
                   | _ -> bs,entered)
-               | Some (After_result (tag,choose)) when tag=k ->
-                 List.fold_left (fun context (second,keys,graph,_) ->
-                     again context second keys graph) (bs,entered) (choose value)
                | _ -> bs,entered in
              if collecting then packages := (k, entered) :: !packages;
              bs, pcn, entered, trigger)
@@ -1118,7 +1078,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
         "constr_gen-Letin: [%d] t=%a@\ndisjs=@ %a@\n%!%!"
         count pr_ty t (pr_sep_list " ∨" (pr_disj_cnstrnt b0)) disjs;
       *]*)
-      Ex (vars_of_list (a0::extra_vars), cn_and cn1 (cn_and admission (Or (b0, disjs, cn2)))),
+      Ex (vars_of_list (a0::extra_vars), cn_and cn1 (Or (b0, disjs, cn2))),
       Letin (docu, p, e1, e2, loc)
     | ExLam (ety_id, cls, loc) ->
       let a0 = fresh_typ_var () in
@@ -1374,31 +1334,7 @@ let interval_call_key samples signature arrow body bands loc =
         concat_map (fun key -> concat_map (fun bands ->
             NumS.guarded_interval_call ~inputs ~key ~result ~bands ~checks
               ~post (numeric signature) loc) (band_sets checks)) keys in
-    (* Try fixed endpoints before choosing a key from the payload of the
-       first package. Only a saturated call can use either retry. *)
     let singles = function _::_::_ as bs -> List.map (fun b -> [b]) bs | _ -> [] in
-    let paired strategy () = match scheme with
-      | _,_,[TCons (n,[_])],_,_ when n=numtype ->
-        let pre = numeric signature in
-        concat_map (fun key ->
-            let endpoints = NumS.interval_endpoints ~inputs ~key pre loc in
-            let propose bounds use = Open_at_keys {key;bounds;use} in
-            match strategy,endpoints with
-            | `Endpoints,Some (lo,hi,defs) -> [propose defs (Endpoints (lo,hi))]
-            | (`Hull | `Components),Some (lower,upper,bounds) ->
-              (match Lazy.force package with
-               | None -> []
-               | Some (r,post) ->
-                 let probes,graph = if strategy=`Components then
-                     NumS.component_keys ~inputs ~key ~result:r ~post pre loc
-                   else List.map (fun target_value ->
-                       {NumS.target_value;clip_lower=lower;clip_upper=upper})
-                       (NumS.refuting_keys ~inputs ~key ~result:r post),[] in
-                 let query probes = propose (bounds @ graph) (Result_keys (lower,r,probes)) in
-                 List.map (fun p -> query [p]) probes @
-                 (match probes with _::_::_ -> [query probes] | _ -> []))
-            | _,None -> []) keys
-      | _ -> [] in
     let conditional = lazy (NumS.has_conditional_key_bound ~keys (numeric signature)) in
     let on_guard early () = match scheme with
       | _,_,[TCons (n,[_])],_,_ when n=numtype &&
@@ -1410,7 +1346,7 @@ let interval_call_key samples signature arrow body bands loc =
     gate Strategy.exclude_bands (on_guard true) ::
     List.map (fun generate () -> List.map (fun phi -> Restrict_calls (NumS.formula_of_sort phi)) (generate ()))
       (before @ List.map (gate Strategy.guarded_calls) [guarded singles; guarded (fun bs -> [bs])]) @
-    [paired `Endpoints; paired `Hull; paired `Components; gate Strategy.exclude_bands (on_guard false)]
+    [gate Strategy.exclude_bands (on_guard false)]
   | _ -> []
 
 let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
@@ -1445,42 +1381,7 @@ let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_bra
     | Exclude_bands bands ->
       let tag = match return_type tb with TCons (tag,_) -> tag | _ -> assert false in
       let other sb = Outside_bands (tag,List.map (map_band (NumDefs.hvsubst_term sb)) bands) in
-      gamma,Some (def_typ,def_typ,other)
-    | Open_at_keys query ->
-      let lc = expr_loc e in
-      let instance sb k =
-        let rename = VarMap.add query.key k sb in
-        let arrow = hvsubst_typ rename tb and id = fresh_typ_var () in
-        let required = PredVarU (chi_id,TVar id,lc) :: Eqty (TVar id,arrow,lc) ::
-            hvsubst_formula rename sig_cn in
-        arrow,id,required in
-      let graph = NumS.formula_of_sort query.bounds in
-      let tag = match return_type tb with TCons (tag,_) -> tag | _ -> assert false in
-      (match query.use with
-       | Endpoints (lower,upper) ->
-         let endpoint term =
-           let k = fresh_num_var () in
-           let arrow,_,phi = instance VarMap.empty k in
-           arrow, Eqty (TVar k,num term,lc)::phi in
-         let first,p = endpoint lower and second,q = endpoint upper in
-         let phi = graph @ p @ q in
-         let vs = VarSet.elements (fvs_formula phi) in
-         gamma,Some (def_typ,(vs,phi,first),fun sb -> Fixed (hvsubst_typ sb (return_type second)))
-       | Result_keys (lower,r,targets) ->
-         let terms = concat_map (fun p -> [p.NumS.target_value;p.NumS.clip_lower;p.NumS.clip_upper]) targets in
-         let other sb =
-           let choose = function
-             | TCons (n,[observed]) when n=numtype ->
-               List.map (fun target ->
-                   let k,keys,graph = selected_key sb r target (NumS.num_of observed) in
-                   let arrow,id,positive = instance sb k in
-                   let graph = NumS.formula_of_sort graph in
-                   return_type arrow, keys, graph, Ex (VarSet.add id keys,A (graph @ positive))) targets
-             | _ -> assert false in
-           After_result (tag,choose) in
-         let primary = Eqty (TVar query.key,num lower,lc) :: chi_b :: signature @ graph in
-         let vs = VarSet.union (fvs_formula primary) (VarSet.remove r (vars_of_map NumDefs.fvs_term terms)) in
-         gamma,Some (def_typ,(VarSet.elements vs,primary,tb),other)) in
+      gamma,Some (def_typ,def_typ,other) in
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
@@ -2164,56 +2065,6 @@ let check_key_admission ~integer_target policy bound signature written inferred 
         not (NumS.common_result_possible ?integer_result ~integer_inputs ~keys ~witnesses
                ~admissions:cells ~post (inside @ facts)) in
       if List.for_all refuted bands then Admitted else Unavailable
-    | Open_at_keys query ->
-      let original = original @ query.bounds in
-      let admission k =
-        let replace = hvsubst_term (VarMap.singleton query.key k) in
-        let sb,bindings = List.fold_left2 (fun (sb,phi) slot term -> match replace term with
-            | Lin (1,1,x) -> VarMap.add slot x sb,phi
-            | term -> let x = fresh_num_var () in VarMap.add slot x sb,eq (v x) term :: phi)
-            (VarMap.empty,[]) slots written_terms in
-        bindings,List.map (List.map (hvsubst_atom sb)) cells in
-      let check ?(vacuous=false) k extra =
-        let bindings,goals = admission k in
-        let pre = original @ extra @ bindings in
-        match NumS.satisfiable pre,goals with
-        | Left _,_ -> vacuous
-        | Right state,[goal] -> NumS.implies_cnj state goal
-        | Right _,alternatives ->
-          let impossible = [eq (Cst (0,1)) (Cst (1,1))] in
-          not (NumS.conditional_satisfiable pre
-                 (List.map (fun goal -> goal,impossible) alternatives)) in
-      let lower = match query.use with Endpoints (lo,_) | Result_keys (lo,_,_) -> lo in
-      let first = fresh_num_var () in
-      let initial = [eq (v first) lower] in
-      if not (check first initial) then Unavailable else
-      let opening key =
-        let _,value,post = open_package (hvsubst_typ (VarMap.singleton query.key key) package) in
-        value,post in
-      (match query.use with
-       | Endpoints (_,upper) ->
-         let high = fresh_num_var () in
-         if check high [eq (v high) upper] then Admitted else Unavailable
-       | Result_keys (lower,r,targets) ->
-         let observed,opened = opening first in
-         let queries = List.map (fun target ->
-             let k,_,graph = selected_key VarMap.empty r target observed in
-             target,k,graph) targets in
-         let extend facts (_,k,graph) =
-           let value,post = opening k in
-           eq observed value :: graph @ post @ facts in
-         (* Only already admitted typings may supply facts for a later round.
-            Fresh openings share their result and retain their private witnesses. *)
-         let rec certify facts keep pending =
-           let ready,rest = List.partition (fun (_,k,graph) ->
-               check ~vacuous:true k (graph @ facts)) pending in
-           if rest=[] then Admitted else if ready=[] then
-             (match keep with _::_::_ -> Retry_keys {query with use=Result_keys (lower,r,keep)}
-              | _ -> Unavailable)
-           else
-             let keep = List.rev_append (List.map (fun (t,_,_) -> t) ready) keep in
-             certify (List.fold_left extend facts ready) keep rest in
-         certify (initial @ opened) [] queries)
   with Not_found | Terms.Contradiction _ -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
@@ -2325,13 +2176,12 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                | Some answer ->
                  match admitted call_constraints answer with
                  | Admitted -> answer
-                 | retry ->
+                 | Unavailable ->
                    (* Restore the schemes installed for this tentative answer.
                       Every reduced family gets a new solve and admission check. *)
                    List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
                    all_ex_types := initial_packages;
-                   let next = match retry with Retry_keys q -> Open_at_keys q :: rest | _ -> rest in
-                   try_keys next groups) in
+                   try_keys rest groups) in
           try_keys [] (propose_call !bands) in
         (try
            try if Strategy.on Strategy.complement_proofs
@@ -2444,7 +2294,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               | _ -> [] in
             let admitted policy ((id,_,_,_),_,solution) = match policy with
               | Restrict_calls _ -> Admitted
-              | Open_at_keys _ | Exclude_bands _ ->
+              | Exclude_bands _ ->
                 (try
                    let _,_,_,scheme = recursive_answer bvs loc id solution in
                    check_key_admission ~integer_target policy bvs sig_cn t scheme loc
@@ -2453,7 +2303,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               let sig_cn,t = contract in
               solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
                 let retry_signature = match call_constraints with
-                  | Open_at_keys _ | Exclude_bands _ -> Lazy.force call_signature | Restrict_calls _ -> sig_cn in
+                  | Exclude_bands _ -> Lazy.force call_signature | Restrict_calls _ -> sig_cn in
                 let chi_id, _, cn, e, tests, elim_cells, preserve =
                   constr_gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
                     !gamma x e retry_signature t tests in
