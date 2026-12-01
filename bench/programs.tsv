@@ -3,6 +3,8 @@
 # flags the test suite runs it with. Tiers: dsolve (translated DSolve benchmarks),
 # gadt (other examples written before the November 2026 sprint), sprint (added
 # 21-23 Nov 2026, alongside the feature each one tests).
+# Six sprint examples lost their targets in #38: inference now rejects them,
+# and they stay here as rejections.
 affine_cyclic_values	sprint		
 affine_tag	sprint		
 avl_delmin_simpler	gadt		
@@ -32,7 +34,7 @@ equal_assert	gadt
 equal_test	gadt		
 equal_triple	sprint		
 equational_reas	gadt		
-erased_interval	sprint		
+erased_interval	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
 eval	gadt		
 eval_alt_syntax	gadt		
 ex_config_pc	gadt		
@@ -193,11 +195,11 @@ public_interval_bound	sprint
 punctured_two_keys	sprint		
 redundant_supplier	sprint		
 reflected_floor	sprint		
-reflected_result_key	sprint		checker refutes the inferred type (#38)
-result_dependent_key	sprint		
+reflected_result_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
+result_dependent_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
 scaled_coordinate	sprint		
 scaled_result_key	sprint		
-separated_result_keys	sprint		checker refutes the inferred type (#38)
+separated_result_keys	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
 separating_pair	sprint		
 shared_result_allowance	sprint		
 shifted_capped_climb	sprint		
@@ -207,7 +209,7 @@ simple_when	gadt
 skew_floor	sprint		
 spectral_cyclic_value	sprint		
 split_shifted_climb	sprint		
-staged_result_keys	sprint		
+staged_result_keys	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
 state_coordinate	sprint		
 state_dependent_interval	sprint		
 switched_result_band	sprint		
@@ -219,7 +221,7 @@ translated_coordinate	sprint
 two_input_interval	sprint		
 unit_floor_shift	sprint		
 unreachable_payload	sprint		
-unused_result_key	sprint		
+unused_result_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
 variable_width_interval	sprint		
 weighted_prefix_cycle	sprint		
 word_guard_cycle	sprint		

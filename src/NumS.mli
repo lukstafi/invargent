@@ -109,23 +109,6 @@ val symbolic_interval_calls :
     disjunction or opposing bounds include an exposed admission face. *)
 val has_conditional_key_bound : keys:Defs.var_name list -> NumDefs.formula -> bool
 
-(** Propose two extremal keys and the constraints defining their values. *)
-val interval_endpoints : inputs:Defs.VarSet.t -> key:Defs.var_name ->
-  NumDefs.formula -> Defs.loc -> (NumDefs.term * NumDefs.term * NumDefs.formula) option
-
-(** Candidate keys at the strict boundaries of a disjunctive package
-    inequality, using the observed payload and exposed input indices. *)
-val refuting_keys : inputs:Defs.VarSet.t -> key:Defs.var_name -> result:Defs.var_name ->
-  NumDefs.formula -> NumDefs.term list
-
-type key_probe = { target_value : NumDefs.term; clip_lower : NumDefs.term; clip_upper : NumDefs.term }
-
-(** Each proposal gives a target and the endpoints onto which to clip it.
-    The accompanying formula defines fresh extrema from the input indices. *)
-val component_keys : inputs:Defs.VarSet.t -> key:Defs.var_name -> result:Defs.var_name ->
-  post:NumDefs.formula -> NumDefs.formula -> Defs.loc ->
-  key_probe list * NumDefs.formula
-
 (** Select a legal key by guarded affine cases, allowing the interval's
     lower and upper offsets to depend on observed integer arguments. The graph
     covers the original key domain even if avoidance is impossible. When
@@ -282,9 +265,19 @@ val conditional_satisfiable :
     free observation whose value must be integral. With [integer_inputs] the
     checker also uses necessary joint integer constraints on the actual inputs
     and result. Admissions are a union of cells. The two sets of bound
-    coordinates must be fresh for [pre] and disjoint from one another. *)
+    coordinates must be fresh for [pre] and disjoint from one another.
+
+    With [alternatives], the postcondition is their disjunction and [post]
+    is ignored. With [integer_witness], a term of the witnesses must be
+    integral, jointly with [integer_inputs]: a cell of the projected
+    postcondition counts only when it can contain such a point.
+
+    Which order of quantifiers this decides depends on where the caller
+    puts a value. A free observation in [pre] is chosen before the keys;
+    the same value among the witnesses is chosen after them. *)
 val common_result_possible :
   ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
+  ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
 (** Incremental check whether |= Q.A. Raises [Contradiction]. *)

@@ -6397,7 +6397,8 @@ let integer_tuple_possible ~slack values state =
    First project the private package witnesses. A refuting tuple is admitted
    and violates every cell of that projection. Eliminate its coordinates,
    then look for an observation outside every projected refutation. *)
-let common_result_possible ?integer_result ?(integer_inputs=[]) ~keys ~witnesses ~admissions ~post pre =
+let common_result_possible ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) ?integer_witness
+    ~keys ~witnesses ~admissions ~post pre =
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
   let nonpositive = [Leq (gap,zero,dummy_loc)] in
@@ -6419,7 +6420,27 @@ let common_result_possible ?integer_result ?(integer_inputs=[]) ~keys ~witnesses
   match satisfiable pre with
   | Left _ -> false
   | Right initial ->
-    let failed_posts = List.map (complements positive) (project_exists ~vars:witnesses post) in
+    let posts = if alternatives = [] then [post] else alternatives in
+    let cells = match integer_witness with
+      | None -> concat_map (project_exists ~vars:witnesses) posts
+      | Some value ->
+        (* Keep the witness as a coordinate, and drop a cell only when no
+           admitted key and no premise leave it an integral point jointly
+           with the native inputs. The key stays rational, so it is
+           projected before the rounding. Dropping fewer cells refuses
+           more, so the filter errs only toward refusal. *)
+        let x = Terms.fresh_num_var () in
+        let named = Lin (1,1,x) in
+        let integral cell = List.exists (fun admission ->
+            match satisfiable (cell @ admission @ pre) with
+            | Left _ -> false
+            | Right state ->
+              integer_tuple_possible ~slack:(Terms.fresh_num_var ()) (named :: integer_inputs) state)
+            (if admissions = [] then [[]] else admissions) in
+        concat_map (project_exists ~vars:(VarSet.singleton x))
+          (List.filter integral (concat_map (fun post ->
+               project_exists ~vars:witnesses (Eq (named,value,dummy_loc) :: post)) posts)) in
+    let failed_posts = List.map (complements positive) cells in
     let rec refutations state facts = function
       | [] -> lazy (LazCons (project_exists ~vars:keys facts,laznil))
       | choices::rest -> lazconcat_map (fun more -> match extend state more with
@@ -6451,61 +6472,6 @@ let common_result_possible ?integer_result ?(integer_inputs=[]) ~keys ~witnesses
         collect (List.rev_append cells seen) tail in
     collect [] (refutations initial [] (admissions :: failed_posts))
 
-(* Solve a row a*k + t <= 0 for an integral affine endpoint. For the
-   complement a*k + t > 0, take the first integer across the boundary. *)
-let integer_key_boundary ~strict ~inputs ~key (vs,c,lc) =
-  let a = try List.assoc key vs with Not_found -> !/0 in
-  if a =/ !/0 then None else
-  let vs,c,_ = mult (minus_num !/1 // a) (List.remove_assoc key vs,c,lc) in
-  if not (List.for_all (fun (v,n) -> VarSet.mem v inputs && is_integer_num n) vs)
-  then None else
-  let lower = if strict then a >/ !/0 else a </ !/0 in
-  let c = match strict,lower with
-    | true,true -> floor_num c +/ !/1 | true,false -> ceiling_num c -/ !/1
-    | false,true -> ceiling_num c | false,false -> floor_num c in
-  let safe n = abs_num n <=/ !/max_int in
-  if not (safe c && List.for_all (fun (_,n) -> safe n) vs) then None else
-  Some (lower, expand_w (vs,c,lc))
-
-let refuting_regions ~inputs ~key ~result post =
-  let inputs = VarSet.add result inputs in
-  let boundary row = match integer_key_boundary ~strict:true ~inputs ~key row with
-    | Some (_,t) when VarSet.mem result (fvs_term t) -> Some t
-    | _ -> None in
-  map_some (function
-      | Subopti _ as atom ->
-        (match flatten ~cmp_v:compare atom with
-         | Subopti_w (x,y) ->
-           let targets = unique_sorted (map_some boundary [x;y]) in
-           if targets=[] then None else Some (targets,atom)
-         | _ -> None)
-      | _ -> None) post
-
-let refuting_keys ~inputs ~key ~result post =
-  unique_sorted (concat_map fst (refuting_regions ~inputs ~key ~result post))
-
-(* Extremal integral affine keys for two typings of the same call. *)
-let key_interval ?context ~inputs ~key pre loc =
-  let low,high = List.partition fst
-      (map_some (integer_key_boundary ~strict:false ~inputs ~key) (interval_rows pre)) in
-  let extreme minimum terms =
-    let dominates x y = match context with
-      | None -> false
-      | Some state -> implies_cnj state [if minimum then Leq (x,y,loc) else Leq (y,x,loc)] in
-    let keep best t =
-      if List.exists (fun x -> dominates x t) best then best
-      else t :: List.filter (fun x -> not (dominates t x)) best in
-    match List.rev (List.fold_left keep [] (unique_sorted (List.map snd terms))) with
-    | [] -> raise Not_found
-    | h::ts -> List.fold_left (fun (x,phi) y ->
-        let r = Lin (1,1,Terms.fresh_num_var ()) in
-        let side t = if minimum then add r (scale_term (-1) 1 t) else add t (scale_term (-1) 1 r) in
-        r, Opti (side x,side y,loc)::phi) (h,[]) ts in
-  try
-    let lower,lo = extreme false low and upper,hi = extreme true high in
-    Some (lower,upper,lo@hi)
-  with Not_found -> None
-
 (* A disjunct may leave a key free. Two opposite rays can also isolate
    an endpoint: the linear admission forces one arm's term nonnegative,
    so that arm can hold only at equality. Wider separated intervals can
@@ -6527,56 +6493,6 @@ let has_conditional_key_bound ~keys phi =
         List.exists (fun (u,v) -> (u=0) <> (v=0)) sides ||
         (List.exists (fun (u,v) -> u*v < 0) sides && (boundary a loc || boundary b loc))
       | _ -> false) phi
-
-let interval_endpoints ~inputs ~key pre loc =
-  match key_interval ~inputs ~key pre loc with
-  | Some (lo,hi,_) when lo=hi -> None
-  | interval -> interval
-
-type key_probe = { target_value : term; clip_lower : term; clip_upper : term }
-
-(* Project a refuting target onto each linear component which it can meet.
-   Only total extremum definitions leave this search. Cell premises guide
-   proposal generation and never become assumptions of the typing. *)
-let component_keys ~inputs ~key ~result ~post pre loc =
-  let uses_key atom = VarSet.mem key (fvs_atom atom) in
-  let split = function
-    | Subopti (a,b,lc) as atom when uses_key atom ->
-      let side t = Leq (t,Cst (0,1),lc) in Some ([side a],[side b])
-    | Opti (a,b,lc) as atom when uses_key atom ->
-      let zero = Cst (0,1) in
-      Some ([Eq (a,zero,lc); Leq (b,zero,lc)], [Eq (b,zero,lc); Leq (a,zero,lc)])
-    | _ -> None in
-  let choices = map_some split pre in
-  if choices=[] then [],[] else
-  let regions = refuting_regions ~inputs ~key ~result post in
-  if regions=[] then [],[] else
-  let common = List.filter (fun atom -> split atom=None) pre in
-  let independent = List.filter (fun atom -> not (uses_key atom)) in
-  let possible phi = match satisfiable phi with Left _ -> false | Right _ -> true in
-  let payload = independent post in
-  let rec visit context cell (probes,graphs as found) choices =
-    if not (possible cell) then found else match choices with
-    | (left,right)::rest ->
-      let found = visit context (left @ cell) found rest in
-      visit context (right @ cell) found rest
-    | [] ->
-      (* Discard a band only if its exclusion already holds throughout
-         this cell. Both boundary targets can lie outside a useful cell. *)
-      let hits = match satisfiable (payload @ cell) with
-        | Left _ -> []
-        | Right state -> concat_map (fun (targets,atom) ->
-            if implies_cnj state [atom] then [] else targets) regions in
-      if hits=[] then found else match key_interval ~context ~inputs ~key cell loc with
-      | None -> found
-      | Some (lo,hi,graph) ->
-        let project target_value = {target_value;clip_lower=lo;clip_upper=hi} in
-        List.rev_append (List.map project hits) probes, graph @ graphs in
-  try match satisfiable (independent common) with
-    | Left _ -> [],[]
-    | Right context ->
-      let probes,graphs = visit context common ([],[]) choices in unique_sorted probes,graphs
-  with Failure msg when msg = "int_of_big_int" -> [],[]
 
 (* A guarded graph can select different affine keys across an unbounded
    change of package width. Keep the key inside the call's permitted interval

@@ -188,9 +188,14 @@ def evaluate(row, args, solvers):
             res["invargent"] = "accepts"
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
-            res["expected_type"] = ("yes" if os.path.exists(got) and
-                                    normalize(open(got).read()) ==
-                                    normalize(open(target).read()) else "no")
+            # The examples #38 turned into rejections have no target, so
+            # an acceptance of one is recorded rather than compared.
+            if not os.path.exists(target):
+                res["expected_type"] = "no target"
+            else:
+                res["expected_type"] = ("yes" if os.path.exists(got) and
+                                        normalize(open(got).read()) ==
+                                        normalize(open(target).read()) else "no")
         horn = os.path.join(work, name + ".smt2")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
             return res
