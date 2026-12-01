@@ -9,5 +9,5 @@ let rec run : ∀i,j,k[0≤i ∧ i≤2 ∧ 0≤k ∧ k≤1]. (Num i, Num j) → 
   fun (flag,hi) -> efunction
   | Z -> let seed_value = seed flag in seed_value
   | S d -> let prior = run (flag,hi) d in
-           (match prior with r when 1 <= r && r <= hi -> True | _ -> 0)
+           (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
 test (let p = run (2,2) (S (S Z)) in observe p)

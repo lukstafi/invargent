@@ -14,5 +14,5 @@ let rec run : ∀i,k[0≤i ∧ i≤3 ∧ min(i+(-2),3 + -i)≤0 ∧ min(i,1 + -i
   State i → Nat → ∃j[k≤j ∧ j≤k+2]. Num j = fun s -> efunction
   | Z -> base s
   | S d -> let prior = run s d in
-           (match prior with r when 2 <= r && r <= 4 -> True | r when 10 <= r && r <= 12 -> True | _ -> base s)
+           (match prior with r when 2 <= r && r <= 4 -> assert false | r when 10 <= r && r <= 12 -> assert false | _ -> base s)
 test (let a = (let p = run A (S Z) in accept p) in let b = (let p = run B (S (S Z)) in accept p) in let c = (let p = run C (S Z) in accept p) in let p = run D (S Z) in accept p)

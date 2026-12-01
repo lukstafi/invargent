@@ -30,10 +30,10 @@ let witnesses : (Strategy.t * string * change) list =
     branch_packages, "packed_closure", r Type_mismatch;
     name_consumed_matches, "observed_coordinate", r Num_budget;
     value_patterns, "constructor_value_bounds", r Num_abduction;
-    exclude_bands, "fractional_guard_result", r Type_mismatch;
-    guardless_callers, "local_guard_helper", Other_type;
-    guard_erasure, "guarded_interval_bands", r Type_mismatch;
-    complement_proofs, "interior_interval", r Type_mismatch;
+    exclude_bands, "fractional_guard_result", r Num_budget;
+    guardless_callers, "local_guard_helper", r Quantifier_violation;
+    guard_erasure, "variable_width_interval", r Num_budget;
+    complement_proofs, "interior_interval", r Num_budget;
     call_inputs, "callback_input", Rejects_saying "term abduction failed";
     cycle_affine, "affine_cyclic_values", r Not_converging;
     cycle_planar, "weighted_prefix_cycle", r Num_abduction;

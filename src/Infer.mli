@@ -55,9 +55,10 @@ val infer_prog_mockup :
 
 (** Exported only for testing purposes. *)
 val uses_pos_assertions : bool ref
-(** With [integer_target=true] the annotations may erase bodies proved
-    unreachable under native integer comparisons. Use those annotations only
-    with the integer backend. The default preserves target independence.
+(** With [integer_target=true] the annotations may rely on native integer
+    comparisons to show a guarded [assert false] unreachable. Use those
+    annotations only with the integer backend. The default preserves target
+    independence. An arm of real code is never erased: it must type-check.
     [check_excluded locs] may defer negative goals at those locations until
     its final check. Both solvers must establish all negative clauses. *)
 val infer_prog :

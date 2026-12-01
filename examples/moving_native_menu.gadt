@@ -15,6 +15,6 @@ let rec run : ∀i,k[0≤i ∧ i≤2 ∧ 0≤k ∧ k≤1 ∧ min(k+2 i + -3,k+3 
   fun flag -> efunction
   | Z -> let initial = seed flag in initial
   | S d -> let prior = run flag d in
-           (match prior with r when 1 <= r -> True | r -> twice r)
+           (match prior with r when 1 <= r -> assert false | r -> twice r)
 test (let p = run 0 (S Z) in let _ = observe p in
       let q = run 1 (S Z) in observe q)

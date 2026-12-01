@@ -8,5 +8,5 @@ let rec run : ∀k,n[6≤n ∧ 1≤k ∧ k≤n ∧ min(k + -2,4 + -k)≤0]. Num 
   fun size -> efunction
   | Z -> (-5)
   | S d -> let prior = run size d in
-           (match prior with r when 1 <= r && r <= size -> True | _ -> (-5))
+           (match prior with r when 1 <= r && r <= size -> assert false | _ -> (-5))
 test (let p = run 9 (S (S Z)) in observe p)

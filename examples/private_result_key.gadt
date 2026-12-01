@@ -8,6 +8,6 @@ let rec run : ∀i,n,k,j[j≤k ∧ k≤j+1 ∧ 0≤i ∧ i≤1 ∧ 2≤n ∧ 0�
   fun flag width -> efunction
   | Z -> 0
   | S d -> let prior = run flag width d in
-           (match prior with r when 1 <= r && r <= flag -> True | _ -> 0)
+           (match prior with r when 1 <= r && r <= flag -> assert false | _ -> 0)
 test (let p = run 0 4 (S (S Z)) in let ok = observe p in
       let q = run 1 4 (S (S Z)) in observe q)

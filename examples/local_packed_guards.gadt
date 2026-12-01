@@ -31,14 +31,10 @@ test (let rec relay n = efunction
       match seed with
   | Pick n ->
     let returned = relay n (S Z) in
-    let ok0 = (match returned with r when 1 <= r ->
-      let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box
+    let ok0 = (match returned with r when 1 <= r -> assert false
      | _ -> True) in
     let ok1 = (match returned with r when 0 <= r -> note r | _ -> False) in
-    let ok2 = (match returned with r when 1 <= r ->
-      let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box
+    let ok2 = (match returned with r when 1 <= r -> assert false
      | _ -> True) in True)
 
 let checked = observed 73

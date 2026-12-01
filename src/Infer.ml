@@ -532,33 +532,6 @@ let guard_operand env = function
   | Num (n, _) -> Some (TCons (numtype, [num (NumDefs.Cst (n,1))]))
   | _ -> None
 
-let impossible_guard prem env guards =
-  let operand = guard_operand env in
-  let tests = map_some (fun (left, right) ->
-      match operand left, operand right with
-      | Some a, Some b -> Some (a, b, expr_loc left)
-      | _ -> None) guards in
-  tests <> [] &&
-    try
-      let solved = unify ~use_quants:false empty_q prem in
-      let used = ref (VarSet.union (fvs_formula prem) (fvs_typs (List.map snd env))) in
-      let indices = Hashtbl.create 2 in
-      let index loc ty = match subst_typ solved.cnj_typ ty with
-        | TCons (name, [t]) when name = numtype -> num_unbox ~t2:ty loc t
-        | TVar v ->
-          if not (Hashtbl.mem indices v) then (
-            let i = next_var !used Num_sort in
-            used := VarSet.add i !used;
-            Hashtbl.add indices v i);
-          NumDefs.Lin (1,1,Hashtbl.find indices v)
-        | _ -> raise Not_found in
-      let comparisons = List.map (fun (a,b,loc) ->
-          NumDefs.Leq (index loc a, index loc b, loc)) tests in
-      match NumS.satisfiable (comparisons @ solved.cnj_num) with
-      | Left _ -> true | Right _ -> false
-    with Contradiction _ | Not_found -> false
-       | Failure msg when msg = "int_of_big_int" -> false
-
 let guard_atom = function Eqty _ | Terms.A (Num_atom _) -> true | _ -> false
 
 let rec refined_pattern = function
@@ -730,11 +703,11 @@ let remaining_comparison mode context conditions =
   | _ -> None
 
 type source_arm = (unit, unit) clause
-type arm_check = Already_excluded | Check_with_postconditions of int option | Keep_arm
+type arm_check = Check_with_postconditions of int option | Keep_arm
 type guard_erasure =
-  | Keep_bodies | Direct_guards
+  | Keep_bodies
   | Collect_guards of (source_arm * (unit -> arm_check)) list ref * guard_bounds
-  | Certified_guards of source_arm list * source_arm list * (source_arm * int) list
+  | Certified_guards of source_arm list * (source_arm * int) list
 
 type numeric_band = NumDefs.term guard_band
 type key_use =
@@ -846,7 +819,6 @@ let value_patterns families relevant e arrow =
   collect (arg_types arrow) e
 
 let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arities gamma e t =
-  let erased_packages = ref None in
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1149,9 +1121,6 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       Ex (vars_of_list (a0::extra_vars), cn_and cn1 (cn_and admission (Or (b0, disjs, cn2)))),
       Letin (docu, p, e1, e2, loc)
     | ExLam (ety_id, cls, loc) ->
-      (match !erased_packages with
-       | Some ids -> ids := ety_id :: !ids
-       | None -> ());
       let a0 = fresh_typ_var () in
       let t0 = TVar a0 in
       let chi_id =
@@ -1196,35 +1165,13 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
     let pattern_scope = if collecting then lazy (Evaluated (A prem)) :: scope else scope in
     let body_scope = if not collecting || guards = [] then pattern_scope else
         lazy (let evaluation, tests = !returned in Evaluated (And [evaluation; A tests])) :: pattern_scope in
-    let body () = aux_in body_scope gamma' t2 e in
-    let eligible = not is_neg && not !force_nodeadcode && !erased_packages = None &&
-      erase_bodies <> Keep_bodies && (guards <> [] || count = 0 && refined_pattern p) in
-    (* A source assertion keeps its original body and negative obligation.
-       It can use the same comparison goals as a proposed exclusion. *)
+    (* An arm of real code is never erased: it must type-check (#6, #12).
+       A path ending in [assert false] keeps its negative obligation, and
+       a guarded one can use comparison goals to discharge it. *)
     let asserted_guard = match e with
-      | AssertFalse _ -> guards <> [] && !erased_packages = None
+      | AssertFalse _ -> guards <> []
       | _ -> false in
-    let proved, require_false = match erase_bodies with
-      | Certified_guards (proved, checked, _) -> List.memq arm proved, List.memq arm checked
-      | _ -> false, false in
-    let erase = eligible && (proved || require_false || impossible_guard prem env guards) in
-    let concl, e =
-      if not erase then body () else (
-        (* Still diagnose unbound names and malformed constructors in the
-           body. Its local annotations and assertions do not reach the solver. *)
-        let old_preserve = !preserve and old_elims = !elim_extype
-        and old_assertions = !uses_pos_assertions in
-        let ids = ref [] in
-        erased_packages := Some ids;
-        ignore (body ());
-        erased_packages := None;
-        if List.exists (fun id -> List.mem_assoc id !all_ex_types) !ids then
-          all_ex_types := List.filter (fun (id, _) -> not (List.mem id !ids)) !all_ex_types;
-        preserve := old_preserve;
-        elim_extype := old_elims;
-        uses_pos_assertions := old_assertions;
-        let obligation = if require_false then [CFalse (expr_loc e)] else [] in
-        A obligation, AssertFalse (expr_loc e)) in
+    let concl, e = aux_in body_scope gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -1244,31 +1191,24 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
         (VarSet.empty, And [], []) guards in
     returned := g_concl, g_cond;
     (match erase_bodies with
-     | Collect_guards (pending, bounds) when (eligible && not erase) || asserted_guard ->
+     | Collect_guards (pending, bounds) when asserted_guard ->
        let check () =
          let observations = Evaluated g_concl :: List.map Lazy.force pattern_scope in
          let context = lazy (guard_context contracts observations) in
-         if not asserted_guard && guards <> [] && (match Lazy.force context with
-             | Some (state, _) -> excludes_comparisons state (sep_formulas g_cond).cnj_num
-             | None -> false)
-         then Already_excluded
-         else if List.exists (function Entered_let (_, _, _, _ :: _) -> true | _ -> false) observations
+         if List.exists (function Entered_let (_, _, _, _ :: _) -> true | _ -> false) observations
          then (match bounds with
-           | Observe_comparisons seen | Prove_complements (seen,_) when asserted_guard ->
+           | Observe_comparisons seen | Prove_complements (seen,_) ->
              (* Leave source assertions in the ordinary searches. A later
                 replay may use a check-only negative at their original site. *)
              seen := true; Keep_arm
-           | Observe_comparisons seen ->
-             if g_cond <> [] then seen := true;
-             Check_with_postconditions None
-           | Prove_complements _ | Probe_boundaries _ ->
+           | Probe_boundaries _ ->
              Check_with_postconditions (remaining_comparison bounds (Lazy.force context) g_cond))
          else Keep_arm in
        pending := (arm, check) :: !pending
      | _ -> ());
     let checked = impl (neg_prem @ g_cond) concl in
     let checked = match erase_bodies with
-      | Certified_guards (_, _, bounds) when List.mem_assq arm bounds ->
+      | Certified_guards (_, bounds) when List.mem_assq arm bounds ->
         (* Make the failed comparison a conclusion at this opening. All uses
            share its call instance. The original negative remains checked. *)
         (match integer_complement (List.nth g_cond (List.assq arm bounds)) with
@@ -1591,7 +1531,7 @@ let can_erase_guarded_bodies prog =
     | _ -> true) prog
 
 let infer_prog_mockup (prog : program) =
-  let erase_bodies = if can_erase_guarded_bodies prog then Direct_guards else Keep_bodies in
+  let erase_bodies = Keep_bodies in
   let gamma = ref [] in
   let cns = List.map (function
     | _, TypConstr _ -> [], VarSet.empty, And []
@@ -2287,7 +2227,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       let cn, preserve, data = generate mode in
       let packages = live_packages packages in
       let solver = match mode, check_excluded with
-        | Certified_guards (_, (_ :: _ as checked), _), Some check ->
+        | Certified_guards ((_ :: _ as checked), _), Some check ->
           check (List.map (fun (_, _, body) -> expr_loc body) checked)
         | _ -> solver in
       let solution = solver ~uses_pos_assertions:!uses_pos_assertions
@@ -2298,18 +2238,17 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
     try run (Collect_guards (pending, bounds)) with
     | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original
       when msg <> "Answers do not converge" ->
-      let proved, proposals = List.fold_right (fun (arm, check) (proved, rest) ->
+      let proposals = List.fold_right (fun (arm, check) rest ->
           match check () with
-          | Already_excluded -> arm :: proved, rest
-          | Check_with_postconditions i -> proved, (arm, i) :: rest
-          | Keep_arm -> proved, rest) !pending ([], []) in
+          | Check_with_postconditions i -> (arm, i) :: rest
+          | Keep_arm -> rest) !pending [] in
       (* Check the package postcondition at each proposed exclusion, with
          the original guard operands and opening witnesses in scope. *)
       let unresolved = List.map fst proposals in
       (match bounds with
        | Prove_complements (_,bands) | Probe_boundaries bands -> bands := unique_sorted (map_some guard_band unresolved @ !bands)
        | _ -> ());
-      let choices = (if proved = [] then [] else [[]]) @
+      let choices =
           (match unresolved with
            | [] -> []
            | [_] -> [unresolved]
@@ -2326,7 +2265,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             | Probe_boundaries _ -> comparisons = [] &&
               not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
           if repeated then retry rest else
-          try run (Certified_guards (proved, checked, comparisons)) with exn ->
+          try run (Certified_guards (checked, comparisons)) with exn ->
             all_ex_types := before;
             match exn with
             | NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc) ->
