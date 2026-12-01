@@ -15,6 +15,6 @@ let rec run : ∀i,k,m,n[0≤n ∧ (-1)≤i ∧ i≤1 ∧ min(i+1,1 + -i)≤0 �
   State i → Num m → Num n → Nat → ∃l[k≤l ∧ l≤k+n]. Num l = fun s origin width -> efunction
   | Z -> base s origin
   | S d -> let prior = run s origin width d in
-           (match prior with r when origin <= r && r <= origin -> True | _ -> base s origin)
+           (match prior with r when origin <= r && r <= origin -> assert false | _ -> base s origin)
 test (let a = run Neg (-1000) 19 (S Z) in let t = negative a in
       let b = run Pos 1000 237 (S (S Z)) in positive b)

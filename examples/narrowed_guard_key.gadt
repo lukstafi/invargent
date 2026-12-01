@@ -8,5 +8,5 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
   fun flag width -> efunction
   | Z -> 1
   | S d -> let prior = run flag width d in
-           (match prior with r when 1 <= r && r <= flag -> True | _ -> 0)
+           (match prior with r when 1 <= r && r <= flag -> assert false | _ -> 0)
 test (let q = run 1 4 (S (S Z)) in observe q)

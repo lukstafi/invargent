@@ -12,6 +12,6 @@ let rec run : ∀i,k[0≤i ∧ i≤1 ∧ 0≤k ∧ k≤1 ∧ min(i+k + -1,2 + -i
   fun x lo -> efunction
   | Z -> x
   | S d -> let prior = run x lo d in
-           (match prior with r when lo <= r -> True | r -> next x r)
+           (match prior with r when lo <= r -> assert false | r -> next x r)
 test (let p = run 0 1 (S (S Z)) in let _ = observe p in
       let q = run 1 2 (S (S Z)) in observe q)

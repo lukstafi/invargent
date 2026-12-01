@@ -391,20 +391,16 @@ let tests = "Checker" >::: [
     "#6: the checker refutes a written erased arm of a guarded match" >::
       refutes erased_guard_written
         ["the branch ending in assert false is reachable"; "requirement of need"];
-    (* Inference refuses the proposal that erases the widened arm. Its
-       later call-key proposals then run numeric abduction past the
-       test's time limit. These two cases wait for #6, which removes that
-       erasure. *)
-    "#6: the widened band of state_dependent_interval" >:: (fun () ->
-        todo "#6: after #7 refuses the erased arm, numeric abduction over later call-key proposals runs past the time limit; restore with #6";
-        refused InvarGenTTest.Hidden_extremum
-          (replace_once (fixture_source "state_dependent_interval")
-             ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5") ());
-    "#6: the widened band of four_state_interval" >:: (fun () ->
-        todo "#6: after #7 refuses the erased arm, numeric abduction over later call-key proposals runs past the time limit; restore with #6";
-        refused InvarGenTTest.Hidden_extremum
-          (replace_once (fixture_source "four_state_interval")
-             ~sub:"r <= 12" ~by:"r <= 13") ());
+    (* The widened arm of real code is now reachable, and it is never
+       excluded: the original programs fail on its type. *)
+    "#6: the widened band of state_dependent_interval" >::
+      refused InvarGenTTest.Type_mismatch
+        (replace_once (InvarGenTTest.real_code_original "state_dependent_interval")
+           ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5");
+    "#6: the widened band of four_state_interval" >::
+      refused InvarGenTTest.Type_mismatch
+        (replace_once (InvarGenTTest.real_code_original "four_state_interval")
+           ~sub:"r <= 12" ~by:"r <= 13");
     "#7: inference refuses a min requirement on a parameter and an instance index" >::
       refused InvarGenTTest.Hidden_extremum dropped_extremum;
     "#7: the checker refutes a written min requirement" >::

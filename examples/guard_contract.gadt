@@ -26,10 +26,7 @@ let rec f t = efunction
   | S n -> f t n
 
 test (match seed with
-  | Pick n -> let k = seal (observed n) in (match k with m when 1 <= m ->
-      let unused = efunction x -> x in
-      let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box
+  | Pick n -> let k = seal (observed n) in (match k with m when 1 <= m -> assert false
   | _ -> True))
 
 let checked = observed 73

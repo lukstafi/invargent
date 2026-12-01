@@ -8,5 +8,5 @@ let rec run : ∀k,n[1≤k ∧ k≤n]. Num n → Nat →
   fun size -> efunction
   | Z -> 2
   | S d -> let prior = run size d in
-           (match prior with r when 1 <= r && r <= size -> True | _ -> 0)
+           (match prior with r when 1 <= r && r <= size -> assert false | _ -> 0)
 test (let p = run 3 (S (S Z)) in observe p)
