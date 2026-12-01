@@ -6397,7 +6397,8 @@ let integer_tuple_possible ~slack values state =
    First project the private package witnesses. A refuting tuple is admitted
    and violates every cell of that projection. Eliminate its coordinates,
    then look for an observation outside every projected refutation. *)
-let common_result_possible ?integer_result ?(integer_inputs=[]) ~keys ~witnesses ~admissions ~post pre =
+let common_result_possible ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) ?integer_witness
+    ~keys ~witnesses ~admissions ~post pre =
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
   let nonpositive = [Leq (gap,zero,dummy_loc)] in
@@ -6419,7 +6420,27 @@ let common_result_possible ?integer_result ?(integer_inputs=[]) ~keys ~witnesses
   match satisfiable pre with
   | Left _ -> false
   | Right initial ->
-    let failed_posts = List.map (complements positive) (project_exists ~vars:witnesses post) in
+    let posts = if alternatives = [] then [post] else alternatives in
+    let cells = match integer_witness with
+      | None -> concat_map (project_exists ~vars:witnesses) posts
+      | Some value ->
+        (* Keep the witness as a coordinate, and drop a cell only when no
+           admitted key and no premise leave it an integral point jointly
+           with the native inputs. The key stays rational, so it is
+           projected before the rounding. Dropping fewer cells refuses
+           more, so the filter errs only toward refusal. *)
+        let x = Terms.fresh_num_var () in
+        let named = Lin (1,1,x) in
+        let integral cell = List.exists (fun admission ->
+            match satisfiable (cell @ admission @ pre) with
+            | Left _ -> false
+            | Right state ->
+              integer_tuple_possible ~slack:(Terms.fresh_num_var ()) (named :: integer_inputs) state)
+            (if admissions = [] then [[]] else admissions) in
+        concat_map (project_exists ~vars:(VarSet.singleton x))
+          (List.filter integral (concat_map (fun post ->
+               project_exists ~vars:witnesses (Eq (named,value,dummy_loc) :: post)) posts)) in
+    let failed_posts = List.map (complements positive) cells in
     let rec refutations state facts = function
       | [] -> lazy (LazCons (project_exists ~vars:keys facts,laznil))
       | choices::rest -> lazconcat_map (fun more -> match extend state more with

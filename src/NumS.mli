@@ -265,9 +265,19 @@ val conditional_satisfiable :
     free observation whose value must be integral. With [integer_inputs] the
     checker also uses necessary joint integer constraints on the actual inputs
     and result. Admissions are a union of cells. The two sets of bound
-    coordinates must be fresh for [pre] and disjoint from one another. *)
+    coordinates must be fresh for [pre] and disjoint from one another.
+
+    With [alternatives], the postcondition is their disjunction and [post]
+    is ignored. With [integer_witness], a term of the witnesses must be
+    integral, jointly with [integer_inputs]: a cell of the projected
+    postcondition counts only when it can contain such a point.
+
+    Which order of quantifiers this decides depends on where the caller
+    puts a value. A free observation in [pre] is chosen before the keys;
+    the same value among the witnesses is chosen after them. *)
 val common_result_possible :
   ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
+  ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
 (** Incremental check whether |= Q.A. Raises [Contradiction]. *)

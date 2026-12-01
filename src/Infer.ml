@@ -2040,14 +2040,17 @@ let check_key_admission ~integer_target policy bound signature written inferred 
     match policy with
     | Restrict_calls _ -> assert false
     | Exclude_bands bands ->
+      (* One typing of the call must exclude every band. For each admitted
+         input there must be one key, of the inputs alone, at which no
+         result the package admits lies in any band:
+           ∀x. F(x) → ∃k. adm(x,k) ∧ ∀r,w. post(k,r,w) → r ∉ ∪B.
+         The result is therefore a witness under the key, never an
+         observation fixed before it (#38). *)
       ignore (NumS.satisfiable_exn original);
-      let _,observed,opened = open_package package in
       let candidate = TCons (tag,List.map (fun slot -> TVar slot) output_slots) in
       let witnesses,value,post = open_package candidate in
-      let post = eq observed value :: post and keys = vars_of_list output_slots in
+      let keys = vars_of_list output_slots in
       let same_inputs = List.map2 (fun slot (_,term) -> eq (v slot) term) input_slots inputs in
-      let facts = original @ opened @ same_inputs in
-      let integer_result = if integer_target then Some observed else None in
       (* A paired opening follows a fully applied call. Only an actual Num
          argument, or a Num component of an actual tuple, supplies a native
          value here. Numeric parameters inside an abstract type can be phantom. *)
@@ -2057,14 +2060,17 @@ let check_key_admission ~integer_target policy bound signature written inferred 
         | _ -> [] in
       let integer_inputs = if integer_target then concat_map native_values (arg_types written)
         else [] in
-      let refuted band =
-        let inside = match band with
-          | At_least lo -> [Leq (lo,observed,loc)]
-          | At_most hi -> [Leq (observed,hi,loc)]
-          | Between (lo,hi) -> [Leq (lo,observed,loc); Leq (observed,hi,loc)] in
-        not (NumS.common_result_possible ?integer_result ~integer_inputs ~keys ~witnesses
-               ~admissions:cells ~post (inside @ facts)) in
-      if List.for_all refuted bands then Admitted else Unavailable
+      let integer_witness = if integer_target then Some value else None in
+      let inside = function
+        | At_least lo -> [Leq (lo,value,loc)]
+        | At_most hi -> [Leq (value,hi,loc)]
+        | Between (lo,hi) -> [Leq (lo,value,loc); Leq (value,hi,loc)] in
+      let alternatives = List.map (fun band -> inside band @ post) bands in
+      if alternatives = [] then Unavailable else
+      let witnesses = VarSet.union witnesses (NumDefs.fvs_term value) in
+      if NumS.common_result_possible ~integer_inputs ?integer_witness ~alternatives
+          ~keys ~witnesses ~admissions:cells ~post:[] (original @ same_inputs)
+      then Unavailable else Admitted
   with Not_found | Terms.Contradiction _ -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
