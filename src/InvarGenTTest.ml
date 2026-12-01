@@ -65,11 +65,6 @@ let with_scratch_copy file k =
     of its limit before it finds the counterexample. A listed fixture that
     the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
-  "reflected_result_key", "#38";
-  "separated_result_keys", "#38";
-  "result_dependent_key", "#38";
-  "staged_result_keys", "#38";
-  "unused_result_key", "#38";
   "moving_native_menu", "#38";
   "joint_native_guard", "#38";
   "lattice_guard", "#38";
@@ -1005,32 +1000,63 @@ let tests = "InvarGenT" >::: [
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "variable_width_interval";
       "a guard can move with an observed input" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "moving_interval_guard";
-      "one recursive opening has independent offset witnesses at two keys" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "erased_interval";
-      "two admitted keys exclude both possible positive results" >::
+      "one recursive opening cannot take a different key for each guard" >:: (fun () ->
+        (* No typing of the call is left to propose, and the search stops on
+           its abduction budget rather than refuting the arm. *)
+        assert_rejects ~integer_target:true
+          "at state -1 and width two no interval holding -1 avoids both 0 and -2" Num_budget
+          (input_file (example_path "erased_interval" ^ ".gadt")));
+      "an opening outside one band takes no second key for another" >:: (fun () ->
+        (* Excluding the band at 1 admits a key below 2, and the band at 3
+           needs one above 2. Without the fresh opening (#38) the call's own
+           key excluded the second band, and the checker found both arms
+           reachable at size three. Without the test, size at most two
+           would leave one key for both. *)
+        assert_rejects ~integer_target:true
+          "at size three no key keeps the result away from both 1 and 3" Num_budget
+          ("datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
+           "external let observe : ∀i[0≤i]. Num i → Bool = \"fun v -> v >= 0\"\n" ^
+           "let rec run : ∀k,n[1≤k ∧ k≤n]. Num n → Nat →\n" ^
+           "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Num l =\n" ^
+           "  fun size -> efunction\n  | Z -> 0\n" ^
+           "  | S d -> let prior = run size d in\n" ^
+           "           (match prior with r when 1 <= r && r <= 1 -> assert false\n" ^
+           "            | q when 3 <= q && q <= 3 -> assert false | _ -> 0)\n" ^
+           "test (let p = run 3 (S (S Z)) in observe p)"));
+      "one fractional key excludes both possible positive results" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
-      "a recursive result can supply its own refuting key" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "result_dependent_key";
-      "the refuting key can depend on both the result and the input" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "reflected_result_key";
+      "a recursive result cannot supply its own refuting key" >:: (fun () ->
+        assert_rejects ~integer_target:true
+          "at size three no band of width two covers 1, 2 and 3" Num_abduction
+          (input_file (example_path "result_dependent_key" ^ ".gadt")));
+      "a refuting key cannot depend on the result" >:: (fun () ->
+        assert_rejects ~integer_target:true
+          "at size three every key admits a result between 1 and 3" Num_abduction
+          (input_file (example_path "reflected_result_key" ^ ".gadt")));
       "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
         assert_rejects ~integer_target:true "a base result of two reaches the guarded arm" Num_abduction
           source);
-      "one admitted result typing can license the next" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "staged_result_keys";
-      "a useful pair survives an unavailable third result key" >::
+      "one result typing cannot license the next" >:: (fun () ->
+        assert_rejects ~integer_target:true
+          "at size six no single key keeps every result out of the guard" Num_abduction
+          (input_file (example_path "staged_result_keys" ^ ".gadt")));
+      "no single key avoids both guards of the recursive result" >:: (fun () ->
+        (* No typing of the call is left to propose, and the search stops on
+           its abduction budget rather than refuting the arm. *)
+        assert_rejects ~integer_target:true
+          "at size three every key admits a guarded result" Num_budget
+          (input_file (example_path "unused_result_key" ^ ".gadt")));
+      "a refuting key cannot leave its own admitted interval" >::
         (fun () ->
-          todo "#69: the assert false form of this fixture is not decided within 600 s";
-          run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "unused_result_key" ());
-      "a refuting key stays inside its own admitted interval" >::
-        (fun () ->
-          todo "#69: the assert false form of this fixture takes about 230 s alone here and runs past CI's per-case limit";
-          run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "separated_result_keys" ());
+          todo "#69: inference takes about 400 s to reject the assert false form of this fixture";
+          assert_rejects ~integer_target:true
+            "at size two every key admits a guarded result" Num_contradiction
+            (input_file (example_path "separated_result_keys" ^ ".gadt")));
       "a written interval can contain a key removed by inference" >:: (fun () ->
-        todo "#69: the assert false form of this fixture is not decided within 600 s";
+        todo "#69: inference takes about 380 s to reject the assert false form of this fixture";
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
-        assert_rejects ~integer_target:true "minus two reaches the second guard" Num_abduction
+        assert_rejects ~integer_target:true "minus two reaches the second guard" Num_contradiction
           source);
       "a recursive key can be admitted under the consumer guard" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "switched_result_band";

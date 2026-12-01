@@ -117,6 +117,59 @@ let tests = "NumS" >::: [
     assert_bool "max (n-1, 1-n) is below one at n = 1" (not (witnessed "0<=n ∧ n<=2" post));
     assert_bool "the key two alone" (witnessed "n=2" post);
     assert_bool "a total maximum has a witness everywhere" (witnessed "0=0" "k=max(n,1) ∧ 1<=k"));
+  "one key must exclude every band before the result is chosen (#38)" >:: (fun () ->
+    let v name = VNam (Num_sort,name) in
+    let l = Lin (1,1,v "l") in
+    (* The plain order: ∀inputs ∃k ∀l. post → l outside every band. *)
+    let excluded ?(integral=false) ?(inputs=[]) pre domain post bands =
+      not (common_result_possible ~integer_inputs:inputs
+             ?integer_witness:(if integral then Some l else None)
+             ~keys:(VarSet.singleton (v "k")) ~witnesses:(VarSet.singleton (v "l"))
+             ~admissions:[numeric_formula domain] ~post:[]
+             ~alternatives:(List.map (fun b -> numeric_formula b @ numeric_formula post) bands)
+             (numeric_formula pre)) in
+    (* The order the admission used before: each band, and each result in
+       it, could find its own key. *)
+    let excluded_after pre domain post bands =
+      List.for_all (fun band ->
+          not (common_result_possible ~keys:(VarSet.singleton (v "k"))
+                 ~witnesses:VarSet.empty ~admissions:[numeric_formula domain]
+                 ~post:(numeric_formula post) (numeric_formula (pre ^ " ∧ " ^ band)))) bands in
+    let width = "1<=k ∧ k<=n" and band = "min(l+1 + -k,k+1 + -l)<=0" in
+    assert_bool "no open band of width two covers 1..3"
+      (not (excluded "n=3" width band ["1<=l ∧ l<=n"]));
+    assert_bool "a key after the result excludes 1..3"
+      (excluded_after "n=3" width band ["1<=l ∧ l<=n"]);
+    assert_bool "the key 3/2 excludes 1..2 in either order"
+      (excluded "n=2" width band ["1<=l ∧ l<=n"] &&
+       excluded_after "n=2" width band ["1<=l ∧ l<=n"]);
+    let offset = "i + -n<=k ∧ k<=i" and interval = "k<=l ∧ l<=k+n" in
+    let state = "i= -1 ∧ n=2" in
+    assert_bool "each guard alone has a key of its own"
+      (excluded state offset interval ["l=0"] && excluded state offset interval ["l= -2"]);
+    assert_bool "no single interval holding -1 avoids both 0 and -2"
+      (not (excluded state offset interval ["l=0"; "l= -2"]));
+    assert_bool "a key for each guard excludes both"
+      (excluded_after state offset interval ["l=0"; "l= -2"]));
+  "an integral result under the key drops fractional hits" >:: (fun () ->
+    let v name = VNam (Num_sort,name) in
+    let l = Lin (1,1,v "l") and i = Lin (1,1,v "i") in
+    let excluded integral inputs pre post band =
+      not (common_result_possible ~integer_inputs:inputs
+             ?integer_witness:(if integral then Some l else None)
+             ~keys:(VarSet.singleton (v "k")) ~witnesses:(VarSet.singleton (v "l"))
+             ~admissions:[numeric_formula "k=0"] ~post:[]
+             ~alternatives:[numeric_formula band @ numeric_formula post]
+             (numeric_formula pre)) in
+    let half = "0<=l ∧ 2 l<=3 ∧ min(l,3 + -2 l)<=0" in
+    assert_bool "only 3/2 lies in the band" (not (excluded false [] "0=0" half "1<=l ∧ l<=2"));
+    assert_bool "an integral result misses 3/2" (excluded true [] "0=0" half "1<=l ∧ l<=2");
+    let joint = "0<=l ∧ 2 l+2 i<=5 ∧ min(l,5 + -2 i + -2 l)<=0" in
+    let flag = "0<=i ∧ i<=2" in
+    assert_bool "a rational flag lets 5/2-i into the guard"
+      (not (excluded true [] flag joint "1<=l"));
+    assert_bool "an integral flag and result leave only zero"
+      (excluded true [i] flag joint "1<=l"));
   "only the observed payload must be integral" >:: (fun () ->
     let v name = VNam (Num_sort,name) in
     let l = Lin (1,1,v "l") in
