@@ -1015,7 +1015,9 @@ let tests = "InvarGenT" >::: [
           todo "#69: the assert false form of this fixture is not decided within 600 s";
           run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "unused_result_key" ());
       "a refuting key stays inside its own admitted interval" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "separated_result_keys";
+        (fun () ->
+          todo "#69: the assert false form of this fixture takes about 230 s alone here and runs past CI's per-case limit";
+          run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "separated_result_keys" ());
       "a written interval can contain a key removed by inference" >:: (fun () ->
         todo "#69: the assert false form of this fixture is not decided within 600 s";
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
