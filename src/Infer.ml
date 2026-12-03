@@ -1406,10 +1406,13 @@ let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_bra
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
-    (* A nonrecursive body may assume the written precondition at the
-       same indices that give its type shape. *)
+    (* Type equalities determine the shape exported to OCaml. The body
+       may assume the written precondition at the indices of that shape. *)
     let body = if nonrecursive_branch && sig_cn <> [] then
-        Ex (bvs, cn_and (A signature_shape) (impl sig_cn expr_cn))
+        let type_eqs, precondition = List.partition (function
+            | Eqty (t, _, _) -> typ_sort t = Type_sort
+            | _ -> false) sig_cn in
+        Ex (bvs, cn_and (A (signature_shape @ type_eqs)) (impl precondition expr_cn))
       else if signature = [] then expr_cn
       else cn_and (Ex (bvs, A signature)) expr_cn in
     All (anchor_vars, Impl ([chi_b], body)) in
@@ -1770,11 +1773,22 @@ let recursive_answer ?(written=[]) bvs loc chi_id (q,residual,predicates) =
     nice_ans ~fvs:(fvs_formula written) (List.assoc chi_id predicates) in
   let bound = vars_of_list (vs @ bvs) in
   let sb_res,_ = separate_subst ~bvs:bound ~apply:true q residual in
-  let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
-  let sb = update_sb ~more_sb sb_res in
-  (* The body used these atoms as premises. Every caller must prove them. *)
-  let written = hvsubst_formula nice_sb (subst_formula sb written) in
+  (* The body used these atoms as premises. Solve them with the inferred
+     constraints so the published type and its callers enforce both. *)
+  let written = hvsubst_formula nice_sb (subst_formula sb_res written) in
   let phi = written @ formula_diff phi written in
+  let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
+  let phi =
+    if written = [] then phi else (
+      (* A satisfiable inferred guard can become empty when restricted
+         by the written guard. Check their conjunction, including extrema. *)
+      let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
+      ignore (NumS.satisfiable_exn numeric);
+      List.filter (function
+          | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
+          | Terms.A (Num_atom a) -> not (VarSet.is_empty (NumDefs.fvs_atom a))
+          | _ -> true) phi) in
+  let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
   let free = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
   let escaping,gvs = List.partition (fun v -> not (List.mem v vs) && q.uni_v v) free in
