@@ -15,7 +15,6 @@ let debug = ref false(*[* true *]*)
 let test_common ?more_general ?more_existential ?no_num_abduction
     ?nodeadcode ?force_nodeadcode ?prefer_guess
     ?guess_from_postcond msg test =
-  let ntime = Sys.time () in
   Terms.reset_state ();
   Infer.reset_state ();
   let old_nodeadcode = !Defs.nodeadcode in
@@ -90,7 +89,6 @@ let test_common ?more_general ?more_existential ?no_num_abduction
          pr_ty ty pr_formula phi)
     !all_ex_types;
   *]*)
-  Format.printf " t=%.3fs " (Sys.time () -. ntime);
   q_ops, res, sol
 
 let test_case ?more_general ?more_existential

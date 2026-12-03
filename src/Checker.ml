@@ -1285,22 +1285,25 @@ let derive_invariants ?solver annot =
     Horn export passes the definitions of its predicates here. *)
 let check_items ?(declarations=[]) ?retry ?solver_hint items =
   let start = Unix.gettimeofday () in
-  if !verbose then List.iter (fun (x, f) ->
-      Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
-  let per_item = List.map (fun item -> obligations_of [item]) items in
-  let obligations = List.concat per_item in
-  if !verbose then List.iter (fun ob ->
-      Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
-  stats.obligations <- stats.obligations + List.length obligations;
-  (* Even an empty check diagnoses a missing solver. *)
-  with_solver ?hint:solver_hint (fun solver ->
-      Smt.declare solver (Smt.declare_types (collect_constructors obligations));
-      List.iter (Smt.declare solver) declarations;
-      let budget = new_diag_budget !timeout_ms in
-      match retry with
-      | None -> check_all ~budget solver obligations
-      | Some retry -> check_retrying ~budget solver retry per_item);
-  stats.time <- stats.time +. (Unix.gettimeofday () -. start)
+  Fun.protect
+    ~finally:(fun () ->
+        stats.time <- stats.time +. (Unix.gettimeofday () -. start))
+    (fun () ->
+      if !verbose then List.iter (fun (x, f) ->
+          Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
+      let per_item = List.map (fun item -> obligations_of [item]) items in
+      let obligations = List.concat per_item in
+      if !verbose then List.iter (fun ob ->
+          Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
+      stats.obligations <- stats.obligations + List.length obligations;
+      (* Even an empty check diagnoses a missing solver. *)
+      with_solver ?hint:solver_hint (fun solver ->
+          Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+          List.iter (Smt.declare solver) declarations;
+          let budget = new_diag_budget !timeout_ms in
+          match retry with
+          | None -> check_all ~budget solver obligations
+          | Some retry -> check_retrying ~budget solver retry per_item))
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)

@@ -5,17 +5,23 @@
 
 (data_only_dirs jca bench)
 
-; A plain `dune build` builds and stages what `dune install` installs. The
-; tests (which need ounit2) build under `dune test`, and the PDFs in doc/
-; (which need TeXmacs) under `dune build @pdf`.
+; A plain `dune build` stages what `dune install` installs and compiles the
+; test executables in src/ (which need ounit2). A build without ounit2 can
+; still run `dune build @install` (which `opam install .` runs). The PDFs in
+; doc/ (which need TeXmacs) build under `dune build @pdf`, and the paper
+; under `dune build @paper`.
 (rule
  (alias default)
  (deps
-  (alias_rec install))
+  (alias_rec install)
+  (alias_rec src/all))
  (action
   (progn)))
 
 ; The compiler's own warning defaults, none of them fatal.
+; odoc warnings are fatal so API doc comments stay clean.
 (env
  (_
-  (flags (-g))))
+  (flags (-g))
+  (odoc
+   (warnings fatal))))

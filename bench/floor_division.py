@@ -324,7 +324,7 @@ def main():
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:
-        subprocess.run(["dune", "build"], cwd=ev.ROOT, check=True,
+        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
     whole = [n for n in ev.dsolve_table()
              if not args.programs or n in args.programs]
