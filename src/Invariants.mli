@@ -43,8 +43,9 @@ val solve :
 (** The message of the rejection when the final residual relates an
     index (a scheme parameter, a pattern-bound index, or an opened
     existential witness) to a hidden index by a min/max requirement that
-    neither the published precondition nor the admitting branch premise
-    covers (#7, #76). *)
+    the current precondition and branch premises cannot cover. The
+    search also tries an exact linear precondition when it can express
+    the requirement in one owner's parameters (#7, #76, #93). *)
 val hidden_extremum_msg : string
 (** The message when a residual group holds more min/max atoms than the
     check enumerates: a budget stop, not a counterexample. *)

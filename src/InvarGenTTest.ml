@@ -838,10 +838,10 @@ let tests = "InvarGenT" >::: [
       "partial annotation for both symbolic floor shifts" >::
         test_case "symbolic_floor_hint"
           ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "#7: a min requirement relates the parameter to an instance index" >:: (fun () ->
-        assert_rejects "need s holds at k = 1 only when s ≤ 0" Hidden_extremum
-          (need_min ^ "let f = fun s -> need s");
-        assert_rejects "the same through an alias of the parameter" Hidden_extremum
+      "#93: a min requirement projects onto the parameter" >::
+        run_example "exported_min_precondition";
+      "#93: an alias preserves the projected precondition" >:: (fun () ->
+        assert_scheme "∀n[n ≤ 0]. Num n → Bool" "f"
           (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)"));
       "#77: the written precondition admits the min requirement" >::
@@ -864,14 +864,24 @@ let tests = "InvarGenT" >::: [
         assert_rejects "neither arm of the min requirement holds" Num_contradiction
           ("let f : ∀n[0 ≤ n ∧ n ≤ 1 ∧ min(1 + n, 2 + -n) ≤ 1/2]. Num n → Bool = " ^
            "fun s -> True"));
-      "#7: a max requirement on a phantom index" >:: (fun () ->
+      "#93: a max requirement projects onto the parameter" >::
+        run_example "exported_max_precondition";
+      "#93: min/max requirements on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)" in
-        assert_rejects "i ≤ max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum
-          (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^ f);
-        assert_rejects "i = max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum
+        assert_scheme "∀n[n ≤ 5 ∧ 3 ≤ n]. Num n → Bool" "f"
           (phantom_use ~mk:"k ≤ 5" ~use:"i = max (k, 3)" ^ f);
-        assert_rejects "min (k, 7) ≤ i with 5 ≤ k bounds i below by 5" Hidden_extremum
+        assert_scheme "∀n[5 ≤ n]. Num n → Bool" "f"
           (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
+      "#93: a projection can narrow an inferred guard under a written precondition" >:: (fun () ->
+        let body = "let f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s" in
+        let linear = "external let need : ∀i[i ≤ 0]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
+        List.iter (fun need ->
+            assert_scheme "∀n[n ≤ 0 ∧ n ≤ 1]. Num n → Bool" "f" (need ^ body))
+          [need_min; linear]);
+      "#93: a residual projecting to separated rays is refused" >:: (fun () ->
+        assert_rejects "witnesses exist for i ≤ -1 or i ≥ 1/2" Hidden_extremum
+          ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
+           "Num i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           List.iter (fun integer_target ->

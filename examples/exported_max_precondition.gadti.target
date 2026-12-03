@@ -1,0 +1,7 @@
+datatype Phantom : num
+
+external val mk : ∀k[k ≤ 5]. Num 0 → Phantom k
+
+external val use : ∀i, k[i≤max (k, 3)]. Num i → Phantom k → Bool
+
+val f : ∀n[n ≤ 5]. Num n → Bool

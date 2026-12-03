@@ -409,9 +409,8 @@ let tests = "Checker" >::: [
           (first_line [undecided; undecided]);
         assert_equal ~printer:Fun.id "Checker: [refuted] 2 obligations fail:"
           (first_line [undecided; refuted]));
-    (* Since #7, inference refuses these programs itself: each final
-       residual demands more of a parameter than its precondition says.
-       The written schemes below keep the checker's own coverage. *)
+    (* The written schemes keep the checker's coverage of requirements
+       that inference now refuses or adds to the inferred precondition. *)
     "#6: inference refuses the reachable erased arm of a guarded match" >::
       (* The refused residual keeps the arm, which then fails to type. *)
       refused InvarGenTTest.Type_mismatch erased_guard;
@@ -428,18 +427,24 @@ let tests = "Checker" >::: [
       refused InvarGenTTest.Type_mismatch
         (replace_once (InvarGenTTest.real_code_original "four_state_interval")
            ~sub:"r <= 12" ~by:"r <= 13");
-    "#7: inference refuses a min requirement on a parameter and an instance index" >::
-      refused InvarGenTTest.Hidden_extremum dropped_extremum;
+    "#93: a later caller must meet the projected minimum requirement" >::
+      refused InvarGenTTest.Num_abduction dropped_extremum;
     "#7: the checker refutes a written min requirement" >::
       refutes extremum_written ["requirement of need"];
     "#76: inference refuses a min requirement on a pattern-bound index" >::
       refused InvarGenTTest.Hidden_extremum dropped_pattern_extremum;
     "#76: the checker refutes a written min requirement on a pattern-bound index" >::
       refutes pattern_extremum_written ["requirement of need"];
-    "#7: inference refuses a max requirement on a phantom index" >::
+    "#93: replay must establish the projected maximum at a test in the same item" >::
       refused InvarGenTTest.Hidden_extremum dropped_max;
     "#7: the checker refutes a written max requirement" >::
       refutes max_written ["requirement of use"];
+    "#93: the checker proves both exported preconditions" >:: (fun () ->
+        List.iter (fun name ->
+            match verdict (fixture_source name) with
+            | None -> ()
+            | Some (_, msg) -> assert_failure msg)
+          ["exported_min_precondition"; "exported_max_precondition"]);
     "#7: inference refuses a written postcondition the body does not meet" >::
       refused ~iterations:4 InvarGenTTest.Hidden_extremum written_postcondition;
     "#7: the checker refutes the written postcondition at the arm" >::

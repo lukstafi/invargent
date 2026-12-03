@@ -1,0 +1,5 @@
+datatype Phantom : num
+external let mk : ∀k[k ≤ 5]. Num 0 → Phantom k = "fun _ -> Obj.magic 0"
+external let use : ∀i,k[i ≤ max(k, 3)]. Num i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
+let rec f = fun a -> use a (mk 0)
+test (f 5)

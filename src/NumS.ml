@@ -6453,12 +6453,17 @@ let atom_violations positive =
 (* A countermodel either satisfies an opening's postcondition or violates
    an admission atom. Each strict violation gets the same positive slack:
    finitely many positive differences have a positive minimum. *)
-let conditional_satisfiable pre openings =
+let conditional_satisfiable ?max_rows pre openings =
+  let charge = row_charge max_rows in
+  let satisfiable ?state cnj = satisfiable ?max_rows ?state cnj in
+  let implies_cnj state cnj = implies_cnj ?max_rows state cnj in
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
   let positive loc a b = Leq (Add [b;gap],a,loc) in
   let violations = atom_violations positive in
-  let rec possible state strict = function
+  let rec possible state strict openings =
+    charge 1;
+    match openings with
     | [] -> not strict || not (implies_cnj state [Leq (gap,zero,dummy_loc)])
     | (admits,post)::rest ->
       let branch strict facts = match satisfiable ~state facts with
@@ -6467,6 +6472,35 @@ let conditional_satisfiable pre openings =
       List.exists (fun atom -> not (implies_cnj state [atom]) &&
           List.exists (branch true) (violations atom)) admits in
   match satisfiable pre with Left _ -> false | Right state -> possible state false openings
+
+let project_single_cell ?max_rows ~vars ~admission phi =
+  let charge = row_charge max_rows in
+  let cells = project_exists ?max_rows ~vars phi in
+  let live = map_some (fun cell -> match satisfiable ?max_rows (admission @ cell) with
+      | Left _ -> None
+      | Right state -> Some (cell, state)) cells in
+  let entails cell = List.for_all (fun (_, state) ->
+      charge (List.length cell);
+      implies_cnj ?max_rows state cell) live in
+  let linear = function Eq _ | Leq _ -> true | _ -> false in
+  match live with
+  | [] -> None
+  | _ ->
+    let cells = List.map fst live in
+    match List.find_opt (fun cell -> List.for_all linear cell && entails cell) cells with
+    | Some _ as cell -> cell
+    | None ->
+      (* A facet of a convex union of linear cells comes from a boundary
+         of one of the cells. Test coverage, since a gap may still remain. *)
+      let rows = concat_map (function
+          | Eq (a,b,loc) -> [Leq (a,b,loc); Leq (b,a,loc)]
+          | Leq _ as a -> [a]
+          | _ -> []) (List.concat cells) in
+      let cell = List.filter (fun a -> entails [a]) (unique_sorted rows) in
+      let impossible = [Leq (Cst (1,1), Cst (0,1), dummy_loc)] in
+      if conditional_satisfiable ?max_rows (admission @ cell)
+          (List.map (fun c -> c, impossible) cells)
+      then None else Some cell
 
 (* At a final uncovered region the strict inequalities use one positive
    slack. For a fixed observation, feasibility persists as the slack tends
