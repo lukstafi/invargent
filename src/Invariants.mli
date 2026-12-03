@@ -51,3 +51,16 @@ val hidden_extremum_msg : string
 (** The message when a residual group holds more min/max atoms than the
     check enumerates: a budget stop, not a counterexample. *)
 val hidden_extremum_budget_msg : string
+
+(** Check hidden-index extrema in [residual] against the owning predicates'
+    invariants in [sol] and already-instantiated positive branch clauses [brs]
+    (containing no predicate variables [PredVarU] or [PredVarB]), as at the
+    end of {!solve}. Each owner entry [(chi, b, params)] binds predicate
+    identifier [chi] to anchor variable [b] and its owned parameters [params].
+    Returns [None] when no group was replaced, or [Some replaced] when a
+    fallback replacement succeeded and passed the joint recheck. *)
+val check_hidden_extrema_clauses :
+  Defs.quant_ops ->
+  owners:(int * Defs.var_name * Defs.var_name list) list ->
+  brs:(Terms.formula * Terms.formula) list ->
+  chi_subst -> Terms.formula -> NumDefs.formula option

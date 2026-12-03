@@ -659,6 +659,23 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     Covered (Some replaced)
   | exception Proposed export -> export
 
+let check_hidden_extrema_clauses q_ops ~owners ~brs sol residual =
+  let has_pred phi = List.exists (function
+      | PredVarU _ | PredVarB _ -> true | _ -> false) phi in
+  if List.exists (fun (prem, concl) -> has_pred prem || has_pred concl) brs then
+    invalid_arg "Invariants.check_hidden_extrema_clauses: uninstantiated predicate variable";
+  let q, _ = new_q q_ops in
+  List.iter (fun (chi, b, params) ->
+      q.add_bchi b chi ~posi:false ~chiK:false;
+      let rvs = List.fold_left (fun acc v -> VarMap.add v v acc)
+          VarMap.empty params in
+      q.add_b_vs_of b rvs) owners;
+  let brs = List.map (fun (prem, concl) -> true, prem, concl) brs in
+  match check_hidden_extrema q ~brs [] sol residual
+          ~can_export:false ~written:None with
+  | Covered replaced -> replaced
+  | Export _ -> assert false
+
 (* 10 *)
 let strat q bvs b ans =
   let (_, ans_r), ans = fold_map

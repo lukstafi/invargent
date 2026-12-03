@@ -468,6 +468,19 @@ let tests = "Checker" >::: [
         match verdict hidden_order_index with
         | None -> ()
         | Some (_, msg) -> assert_failure msg);
+    "#80: an order-indexed efunction result keeps its sort and passes the checker" >:: (fun () ->
+        let source = {|
+datatype Order : order
+datatype Choice
+datacons Left : ∀o. Order o ⟶ Choice
+datacons Right : ∀o. Order o ⟶ Choice
+let pick = efunction
+  | Left x -> x
+  | Right y -> y
+|} in
+        match verdict source with
+        | None -> ()
+        | Some (_, msg) -> assert_failure msg);
     "a type index chosen before a later universal is rejected" >:: (fun () ->
         match check_annotated quantifier_order with
         | None -> assert_failure "the checker accepted the early choice"
@@ -493,6 +506,62 @@ let tests = "Checker" >::: [
       refutes_annotated invariant_literal "assert false is reachable";
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
+    "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
+        let decls = annotated {|
+datatype Packet : num
+datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
+external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
+|} in
+        let packet v = TCons (CNam "Packet", [TVar v]) in
+        let bool_typ = TCons (booltype, []) in
+        let k = num_v "k" and n = num_v "n" in
+        let wrap body =
+          decls @ [ILetRecVal (None, "bad", body, ([], [], bool_typ),
+                               [], no_choices, dummy_loc)] in
+        let assert_refutes label body =
+          match Checker.check_program (wrap body) with
+          | () -> assert_failure ("the checker accepted " ^ label)
+          | exception Checker.Rejected {refuted = false; msg; _} ->
+            assert_failure (label ^ " was undecided:\n" ^ msg)
+          | exception Checker.Rejected {refuted = true; msg; _} ->
+            assert_bool (label ^ ": " ^ msg)
+              (contains msg "assert false is reachable") in
+        let bad_fun = Lam (None, [One dummy_loc, [], AssertFalse dummy_loc], dummy_loc) in
+        let ok_true = Cons (CNam "True", [], dummy_loc) in
+        (* Direct witness: [k] is free in [h]'s scheme, so z3 must not be
+           allowed to choose [k = -1] and falsify Packet's invariant [0 <= k]. *)
+        let direct =
+          Letrec (None, (([], [], Fun (packet k, bool_typ)), false),
+                  "h", bad_fun, ok_true, dummy_loc) in
+        assert_refutes "a local let rec with a free witness" direct;
+        (* Inherited witness: the outer [let rec] introduces witness [k];
+           the inner [let rec] reuses [k] from scope without introducing new
+           witnesses of its own, so [st.witnessed] must still block the invariant. *)
+        let id_fun = Lam (None, [PVar ("x", dummy_loc), [], Var ("x", dummy_loc)], dummy_loc) in
+        let nested =
+          Letrec (None, (([], [], Fun (packet k, packet k)), false),
+                  "f", id_fun,
+                  Letrec (None, (([], [], Fun (packet k, bool_typ)), false),
+                          "g", bad_fun, ok_true, dummy_loc),
+                  dummy_loc) in
+        assert_refutes "a nested local let rec reusing an enclosing witness" nested;
+        (* Positive control: even under an enclosing witness [k], a nested
+           [let rec] whose universally quantified type [Packet n] does not
+           mention [k] still receives Packet's invariant. *)
+        let use_need =
+          Lam (None,
+               [PVar ("x", dummy_loc), [],
+                App (Var ("need", dummy_loc), Var ("x", dummy_loc), dummy_loc)],
+               dummy_loc) in
+        let quantified =
+          Letrec (None, (([], [], Fun (packet k, packet k)), false),
+                  "f", id_fun,
+                  Letrec (None, (([n], [], Fun (packet n, bool_typ)), false),
+                          "ok", use_need, ok_true, dummy_loc),
+                  dummy_loc) in
+        match Checker.check_program (wrap quantified) with
+        | () -> ()
+        | exception Checker.Rejected {msg; _} -> assert_failure msg);
     "a variable binding cannot publish a scheme its definition lacks" >:: (fun () ->
         (* The right-hand side is checked as String; the published scheme
            of the bound variable must follow from it. *)
