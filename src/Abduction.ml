@@ -1131,7 +1131,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
        same bound at a recursive call. Preserve the call obligations
        already established by the full answer, including empty conclusions. *)
     let checks =
-      if not recover_caller then List.map (fun (_, _, p, c) -> p, c) brs_num
+      if not (recover_caller && Strategy.on Strategy.recover_caller)
+      then List.map (fun (_, _, p, c) -> p, c) brs_num
       else
         let full = lazy (NumS.satisfiable_exn ans_num) in
         List.map (fun (_, uses, prem, concl) ->

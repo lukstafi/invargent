@@ -249,6 +249,14 @@ let f = fun s -> need s
 let bad = f 1
 |}
 
+let dropped_pattern_extremum = {|
+datatype Hidden
+datacons Wrap : ∀n. Num n ⟶ Hidden
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+let f = function Wrap x -> need x
+let bad = f (Wrap 1)
+|}
+
 let dropped_max = {|
 datatype Phantom : num
 external let mk : ∀k [k ≤ 5]. Num 0 → Phantom k = "fun _ -> Obj.magic 0"
@@ -293,6 +301,13 @@ let rec f : ∀n. Num n → Num 0 =
 let extremum_written = {|
 external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
 let rec f : ∀n. Num n → Bool = fun s -> need s
+|}
+
+let pattern_extremum_written = {|
+datatype Hidden
+datacons Wrap : ∀n. Num n ⟶ Hidden
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+let rec f : Hidden → Bool = function Wrap x -> need x
 |}
 
 let max_written = {|
@@ -405,6 +420,10 @@ let tests = "Checker" >::: [
       refused InvarGenTTest.Hidden_extremum dropped_extremum;
     "#7: the checker refutes a written min requirement" >::
       refutes extremum_written ["requirement of need"];
+    "#76: inference refuses a min requirement on a pattern-bound index" >::
+      refused InvarGenTTest.Hidden_extremum dropped_pattern_extremum;
+    "#76: the checker refutes a written min requirement on a pattern-bound index" >::
+      refutes pattern_extremum_written ["requirement of need"];
     "#7: inference refuses a max requirement on a phantom index" >::
       refused InvarGenTTest.Hidden_extremum dropped_max;
     "#7: the checker refutes a written max requirement" >::

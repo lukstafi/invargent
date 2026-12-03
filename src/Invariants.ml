@@ -328,7 +328,7 @@ let satisfiable q (ty_st, num_st) cnj =
   ty_st, NumS.satisfiable_exn ~state:num_st cnj_num
 
 let hidden_extremum_msg =
-  "A min/max requirement constrains a parameter beyond its precondition"
+  "A min/max requirement constrains an index beyond its precondition or branch premise"
 
 let hidden_extremum_budget = 12
 let hidden_extremum_budget_msg =
@@ -336,36 +336,46 @@ let hidden_extremum_budget_msg =
 
 (* The final residual is assumed at every negative branch, and it is
    dropped when the scheme is published. A min/max atom has no linear
-   projection, so the solver can leave one that relates a parameter to a
-   hidden index, one that is neither universal nor a parameter. Group the
-   residual's numeric atoms by shared hidden indices; equations join a
-   group, so an alias of a parameter counts as the parameter. A group with
-   an extremum that reaches a parameter must have witnesses for its hidden
-   indices at every tuple of its other indices that the owning predicates'
-   solved invariants admit. Its other indices include any pattern-bound
-   universal, which ranges over all values. A group whose indices reach no
-   parameter is left to the checker.
+   projection, so the solver can leave one that relates a universal index
+   (a scheme parameter, a pattern-bound index, or an opened existential
+   witness) to a hidden index, one that is neither universal nor a
+   parameter. Group the residual's numeric atoms by shared hidden indices;
+   equations join a group, so an alias of an index counts as that index.
+   Any group with an extremum and at least one non-hidden key must have
+   witnesses for its hidden indices at every admitted tuple of keys,
+   respecting quantifier order: a hidden index quantified before a
+   universal key cannot vary with it.
 
-   Abduction can add atoms to the residual that no branch requires, and
-   these can hold at fewer keys than the program needs (#70). When the
-   residual group fails, the obligations themselves decide: the numeric
-   conclusions of every positive branch, taken together and without their
-   premises, with the residual's equations, grouped from the same hidden
-   indices. Dropping the premises only makes this test stricter.
+   Three layers decide a group:
+   1. Unconditionally under the owning predicates' solved invariants (fast
+      path; total extrema such as [k = max(n, 3)] pass here and stay in
+      the residual).
+   2. The unconditional obligation fallback (#70): abduction can add atoms
+      to the residual that no branch requires, so group all positive
+      conclusions with the residual's equations and check under the owning
+      invariants.
+   3. The branch-premise obligation check (#76): a requirement on a
+      pattern-bound or guarded index may hold only under its branch's
+      premise (constructor guard, [when] guard, or opened postcondition).
+      When the relevant live branches form a premise chain, check each
+      branch under its premise (unified with the residual's type
+      equations, with strictly outer defining equalities eliminated)
+      against its active conclusions. When they have incomparable premises,
+      check the joint obligations under their common premise.
 
-   The negative branches then need facts about those witnesses. Only a
-   conclusion whose premise the invariants imply holds at every admitted
-   key, so only those conclusions, with the residual's equations, replace
-   the group in the numeric residual that is returned. A replacement can
-   join groups that were checked apart, so the returned residual is
-   checked once more as a whole, with no fallback. The result is [None]
-   when no group was replaced. *)
+   When layer 2 or 3 accepts a group, only conclusions whose whole premise
+   the invariants imply replace it in the returned numeric residual, so a
+   branch-conditional requirement never leaks into an unrelated
+   [assert false] check. A replacement can join groups that were checked
+   apart, so the returned residual is rechecked unconditionally as a whole
+   with no fallback. The result is [None] when no group was replaced. *)
 let check_hidden_extrema q ~brs rol sol residual =
   let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
   let owned b = Hashtbl.find q.b_vs b in
   let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
       VarSet.empty owners in
-  let hidden a = VarSet.filter (fun v -> not (VarSet.mem v params || q.uni_v v))
+  let is_public v = VarSet.mem v params || q.uni_v v in
+  let hidden a = VarSet.filter (fun v -> not (is_public v))
       (NumDefs.fvs_atom a) in
   let extremum = function
     | NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false in
@@ -377,45 +387,159 @@ let check_hidden_extrema q ~brs rol sol residual =
         (joined @ post) rest in
   let invariant_of bs = (solve ~use_quants:false q.op (concat_map (fun b ->
       sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) bs)).cnj_num in
-  let residual = (solve ~use_quants:false q.op residual).cnj_num in
+  let owner_invariant keys = invariant_of (List.filter
+      (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners) in
+  let solved_residual = solve ~use_quants:false q.op residual in
+  let ty_res = to_formula solved_residual.cnj_typ in
+  let residual = solved_residual.cnj_num in
+  let num_eqs = List.filter (function NumDefs.Eq _ -> true | _ -> false) in
   (* The residual's equations name a branch's local indices by the
      parameters they stand for. *)
-  let aliases = List.filter (function NumDefs.Eq _ -> true | _ -> false) residual in
+  let aliases = num_eqs residual in
   let numeric phi =
     try Some (solve ~use_quants:false q.op phi).cnj_num with Contradiction _ -> None in
-  (* All positive conclusions, and those whose premise the invariants imply. *)
-  let obligations = lazy (
+  (* Shared lazy branch table preserving [sb_formula_pred] order, since
+     [matchup_vars] mutates [q]. *)
+  let clauses = lazy (
     let invariant =
       try Some (satisfiable q empty_state (concat_map (fun b ->
           sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) owners))
       with Contradiction _ -> None in
-    let concls = List.map (fun (_, prem, concl) ->
+    List.map (fun (_, raw_prem, concl) ->
+        let prem = sb_formula_pred q false rol sol raw_prem in
         (* The whole premise, type equations included. *)
         let unconditional =
           match invariant with
           | None -> false
           | Some invariant ->
-            try implies q invariant (sb_formula_pred q false rol sol prem)
+            try implies q invariant prem
             with Contradiction _ -> false in
-        unconditional, sb_formula_pred q true rol sol concl) brs in
-    match numeric (concat_map snd concls),
-          numeric (concat_map (fun (u, c) -> if u then c else []) concls) with
+        raw_prem, prem, unconditional, sb_formula_pred q true rol sol concl) brs) in
+  (* All positive conclusions, and those whose premise the invariants imply. *)
+  let obligations = lazy (
+    let rows = Lazy.force clauses in
+    match numeric (concat_map (fun (_, _, _, c) -> c) rows),
+          numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
     | Some all, Some facts -> Some (all @ aliases, facts @ aliases)
     | _ -> None) in
   (* [Some true] when witnesses exist at every admitted key, [None] when
      the group is past the budget. *)
-  let witnessed witnesses post =
+  let witnessed ?(extra_admission=[]) witnesses post =
     let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
-    let admission = invariant_of (List.filter
-        (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners) in
+    let base_keys = VarSet.union keys (NumDefs.fvs_formula extra_admission) in
+    let admission = owner_invariant base_keys @ extra_admission in
     let admitted = NumDefs.fvs_formula admission in
+    let all_keys = VarSet.union keys admitted in
     if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then Some false
     (* Projection splits every extremum into its two arms. *)
     else if List.length (List.filter extremum post) > hidden_extremum_budget then None
+    else if post = [] then Some true
     else
-      try Some (NumS.common_result_possible ~keys:(VarSet.union keys admitted)
-                  ~witnesses ~admissions:[admission] ~post [])
+      (* Hidden indices quantified before a universal key stay free so
+         [common_result_possible] picks one value before all keys. *)
+      let univ_keys = VarSet.filter is_public all_keys in
+      let inner = VarSet.filter
+          (fun w -> not (VarSet.exists (fun u -> q.cmp_v w u = Left_of) univ_keys))
+          witnesses in
+      try Some (NumS.common_result_possible ~keys:all_keys
+                  ~witnesses:inner ~admissions:[admission] ~post [])
       with Not_found -> Some false in
+  let outer_concls_of rows raw_prem =
+    concat_map (fun (p, _, _, c) ->
+        if subformula p raw_prem && not (subformula raw_prem p) then c else []) rows in
+  let ty_eqs = List.filter (function Eqty _ -> true | _ -> false) in
+  (* Eliminate defining equalities from strictly outer branches so guard
+     operands and [let] arithmetic resolve to universal indices without
+     importing abduced residual equations or current-branch conclusions. *)
+  let outer_eq_subst rows raw_prem prem =
+    let outer_concls = outer_concls_of rows raw_prem in
+    match numeric (ty_res @ ty_eqs prem @ outer_concls) with
+    | None -> VarMap.empty
+    | Some outer_num ->
+      let eqs = num_eqs outer_num in
+      if eqs = [] then VarMap.empty
+      else
+        let keep = VarSet.filter is_public (NumDefs.fvs_formula eqs) in
+        try
+          let _, nsb, _ = NumS.separate_subst q.op ~keep ~apply:false eqs in
+          nsb
+        with Contradiction _ -> VarMap.empty in
+  let check_at rows raw_prem prem prem_num required_b post_b =
+    let nsb = outer_eq_subst rows raw_prem prem in
+    let subst = if VarMap.is_empty nsb then fun f -> f
+      else List.map (NumDefs.nsubst_atom nsb) in
+    let prem_num = subst prem_num in
+    let post_b = subst post_b in
+    let required_b = VarSet.inter required_b (NumDefs.fvs_formula post_b) in
+    witnessed ~extra_admission:prem_num required_b post_b in
+  let check_branch_obligations witnesses required post_all =
+    let rows = Lazy.force clauses in
+    let prem_num_of raw_prem prem =
+      numeric (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem) in
+    let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
+        match prem_num_of raw_prem prem with
+        | None -> None
+        | Some prem_num -> Some (raw_prem, prem, prem_num, concl)) rows in
+    let relevant = List.filter (fun (_, _, _, concl) ->
+        match numeric (ty_res @ concl) with
+        | None -> true
+        | Some c ->
+          List.exists (fun a -> not (VarSet.is_empty (VarSet.inter required (hidden a)))) c)
+        live_rows in
+    if relevant = [] then Some true
+    else
+      let is_chain = List.for_all (fun (p1, _, _, _) ->
+          List.for_all (fun (p2, _, _, _) -> subformula p1 p2 || subformula p2 p1)
+            relevant) relevant in
+      (* Independent per-branch checks are sound on a chain only when no
+         shared witness is chosen before a branch's universal key; otherwise
+         different branches could pick incompatible values for that outer
+         witness. Fall back to the joint common-premise check in that case. *)
+      let has_outer_witness =
+        match relevant with
+        | [] | [_] -> false
+        | _ ->
+          let all_public = VarSet.filter is_public
+              (List.fold_left (fun acc (_, _, prem_num, _) ->
+                   VarSet.union acc (NumDefs.fvs_formula prem_num))
+                 (NumDefs.fvs_formula post_all) relevant) in
+          VarSet.exists (fun w ->
+              VarSet.exists (fun u -> q.cmp_v w u = Left_of) all_public) required in
+      if is_chain && not has_outer_witness then
+        let combine acc verdict = match acc, verdict with
+          | Some false, _ | _, Some false -> Some false
+          | None, _ | _, None -> None
+          | Some true, Some true -> Some true in
+        List.fold_left (fun acc (raw_prem, prem, prem_num, _) ->
+            if acc = Some false then acc else
+            let active_concl = concat_map (fun (p, _, _, c) ->
+                if subformula p raw_prem then c else []) rows in
+            let verdict = match numeric (ty_res @ ty_eqs prem @ active_concl) with
+              | None -> Some false
+              | Some concl_num ->
+                let required_b, post_b, _ = group witnesses [] (concl_num @ aliases) in
+                check_at rows raw_prem prem prem_num required_b post_b in
+            combine acc verdict)
+          (Some true) relevant
+      else
+        match relevant with
+        | [] -> assert false
+        | (raw0, prem0, _, _) :: rest ->
+          let common_raw = List.filter (fun a ->
+              List.for_all (fun (p, _, _, _) -> subformula [a] p) rest) raw0 in
+          let common_prem = List.filter (fun a ->
+              List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
+          match prem_num_of common_raw common_prem with
+          | None -> Some true
+          | Some prem_num ->
+            let joint_concl = concat_map (fun (p, _, _, c) ->
+                if List.exists (fun (rp, _, _, _) -> subformula p rp) relevant
+                then c else []) rows in
+            match numeric (ty_res @ ty_eqs common_prem @ joint_concl) with
+            | None -> Some false
+            | Some concl_num ->
+              let required_c, post_c, _ = group witnesses [] (concl_num @ aliases) in
+              check_at rows common_raw common_prem prem_num required_c post_c in
   (* The first pass starts a group at each extremum. The recheck of a
      replaced residual starts one at every atom with a hidden index, since
      a replacement can leave a restriction with no extremum in it. *)
@@ -427,13 +551,11 @@ let check_hidden_extrema q ~brs rol sol residual =
     | Some seed ->
       let witnesses, post, rest = group (hidden seed) [] atoms in
       let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
-      let reaches = List.exists
-          (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
       let loc = match List.filter (fun l -> l <> dummy_loc)
                         (List.map NumDefs.atom_loc (seed :: post)) with
         | l :: _ -> l | [] -> dummy_loc in
       let fail msg = raise (Contradiction (Num_sort, msg, None, loc)) in
-      let verdict = if reaches then witnessed witnesses post else Some true in
+      let verdict = if VarSet.is_empty keys then Some true else witnessed witnesses post in
       match verdict with
       | Some true -> check ~fallback replaced (post @ kept) rest
       | first ->
@@ -441,8 +563,11 @@ let check_hidden_extrema q ~brs rol sol residual =
       | None ->
         fail (if first = None then hidden_extremum_budget_msg else hidden_extremum_msg)
       | Some (all, facts) ->
-        let required, post, _ = group witnesses [] all in
-        match witnessed required post with
+        let required, post_all, _ = group witnesses [] all in
+        let fallback_verdict = match witnessed required post_all with
+          | Some true -> Some true
+          | Some false | None -> check_branch_obligations witnesses required post_all in
+        match fallback_verdict with
         | Some true ->
           let _, facts, _ = group witnesses [] facts in
           check ~fallback true (facts @ kept) rest
@@ -2093,7 +2218,8 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
         let supplier_pass =
           if supplier_pass = None && iter_no >= jump_at && not !initstep &&
              !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
-             not dissoc_abdsj && not !dropped_from_sol
+             not dissoc_abdsj && not !dropped_from_sol &&
+             Strategy.on Strategy.supplier_pass
           then Some (iter_no+1) else supplier_pass in
         finish supplier_pass rol2 sol2
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in

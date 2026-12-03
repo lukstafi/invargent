@@ -1193,7 +1193,7 @@ let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
     pr_ineqs ineqs; *]*)
   
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
-  !quant_viol_cnj
+  !quant_viol_cnj, optis1 @ more_ineqn
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
@@ -1211,7 +1211,7 @@ let solve_get_eqn ~use_quants ?strict ?(charge=ignore)
   let all_ineqn = ref [] in
   let all_quant_viol_cnj = ref [] in
   let rec loop ((eqs, ineqs, optis, suboptis),
-                eqn0, ineqn0, implicits, quant_viol_cnj) =
+                eqn0, ineqn0, implicits, quant_viol_cnj, _) =
     if implicits=[] then (
       all_eqn := eqn0 @ !all_eqn;
       all_ineqn := ineqn0 @ !all_ineqn;
@@ -3018,7 +3018,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
             disjunctions. Also recovers implicit equalities
             due to optis. *)
          try
-           let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_opti_eqn, _ =
+           let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_opti_eqn, _,
+               d_extremum_bounds =
              solve_aux ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
                ~eqs:VarMap.empty ~ineqs:VarMap.empty
                ~eqs':VarMap.empty ~cnj:[] ~cnj':[]
@@ -3051,9 +3052,14 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                     (*[* Format.printf
                       "NumS.abd-split: case@\nd_eqs=%a@\nd_ineqs=%a@\n%!"
                       pr_w_subst d_eqs pr_ineqs d_ineqs; *]*)
-                    Some (nonrecursive_branch, chi_pos, d_suboptis, d_eqs, d_ineqs,
-                          (d_opti_eqn @ o_eqn @ d_eqn, o_ineqn @ d_ineqn),
-                          concl)
+                    let eqn = d_opti_eqn @ o_eqn @ d_eqn
+                    and ineqn = o_ineqn @ d_ineqn in
+                    let br = (nonrecursive_branch, chi_pos, d_suboptis,
+                              d_eqs, d_ineqs, (eqn, ineqn), concl) in
+                    (* Guard implication also needs the weak opti bounds
+                       and the subopti arms that became linear bounds.
+                       The raw case rows drive candidate generation. *)
+                    Some (br, d_extremum_bounds @ ineqn)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
@@ -3072,7 +3078,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
   (* Raise [Contradiction] from [abd] when constraints are not
      satisfiable. *)
   (* TODO: optimize -- don't redo work. *)
-  let guard_brs = List.concat brs in
+  let guard_brs = if discard_dead then List.concat brs else [] in
   (* The cases discarded below as dead code. A case is discarded when its
      premise contradicts the conclusions of the cases it implies. Two cases
      with equivalent premises, such as siblings from splitting one
@@ -3087,9 +3093,9 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
       (fun obrs ->
          let contr_exc = ref None in
          let res = map_some
-             (fun ((nonrecursive_branch, chi_pos, prem_suboptis,
+             (fun (((nonrecursive_branch, chi_pos, prem_suboptis,
                     d_eqs, d_ineqs, (d_eqn, d_ineqn),
-                    (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
+                    (c_eqn, c_ineqn, c_optis, c_suboptis)) as br), _) ->
                let br =
                  try
                    (* Some equations from case splitting can lead to
@@ -3098,9 +3104,10 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                    let (g_eqn, g_ineqn, g_optis, g_suboptis) =
                      List.fold_left
                        (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
-                         ((_, _, _, _, _, (d2_eqn, d2_ineqn),
-                           (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
-                         if br == br2 || not discard_dead then g_acc
+                         (((_, _, _, _, _, (d2_eqn, _),
+                            (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2),
+                          d2_ineqn) ->
+                         if br == br2 then g_acc
                          else if implies_case ~cmp_v ~cmp_w q.uni_v
                              d_eqs d_ineqs
                              d2_eqn d2_ineqn [] []
@@ -3337,13 +3344,14 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
       ~discard validation ~validate ~neg_validate
       (VarMap.empty, VarMap.empty, [], []) brs in
   let ans = match caller_checks, ans with
-    | Some checks, (_, _, _, _::_) ->
+    | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
   let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
   match check_discarded ~deferred ans with
   | () -> [], elim_uni @ ans_to_num_formula ans
-  | exception (Terms.Contradiction _ as e) when discard_dead ->
+  | exception (Terms.Contradiction _ as e)
+    when discard_dead && Strategy.on Strategy.keep_discarded_retry ->
     (* Another answer may make the discarded cases dead. Search again with
        them kept, within the candidate budget of a retry, and report this
        failure if that search fails too. *)
@@ -4814,7 +4822,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         ~split:(if !split then Trace.Split else Trace.Unsplit)
         ~kept_dead:!kept_dead;
       ans
-    | exception (Terms.Suspect _ as e) when !split ->
+    | exception (Terms.Suspect _ as e)
+      when !split && Strategy.on Strategy.unsplit_retry ->
       let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
       let keep_split_failure () =
         abd_timeout_flag := timed_out; abd_fail_flag := failed in
@@ -4860,6 +4869,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let given = concat_map (function _,_,[],c -> c | _ -> []) active in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
     if VarSet.is_empty used then give_up ();
+    let providers = map_some (function
+        | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
+        | _ -> None) active in
+    let guards = lazy (unique_sorted (List.map (fun (_,_,d,_) -> d) brs)) in
+    let has_candidate =
+      given <> [] ||
+      (providers <> [] &&
+       List.exists (fun d ->
+           let size = List.length d in
+           List.exists (fun (n,p,_) -> n < size && subformula p d) providers)
+         (Lazy.force guards)) in
+    if not has_candidate || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
     let constants vars cnj =
       let eqs,_,_,_ = satisfiable_exn cnj in
       VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs in
@@ -4868,11 +4889,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let result = if VarMap.is_empty global then None else
         attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
     match result with Some answer -> answer | None ->
-      let providers = map_some (function
-          | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
-          | _ -> None) active in
       if providers=[] then give_up ();
-      let guards = unique_sorted (List.map (fun (_,_,d,_) -> d) brs) in
       let local = map_some (fun d ->
           let size = List.length d in
           let supplied = concat_map (fun (n,p,c) ->
@@ -4881,7 +4898,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             match attempt (fun () -> constants (fvs_formula d) (given @ d @ supplied)) with
             | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
               Some (d,fixed)
-            | _ -> None) guards in
+            | _ -> None) (Lazy.force guards) in
       if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
       match attempt (fun () -> retry Trace.Const_local fixed_for) with

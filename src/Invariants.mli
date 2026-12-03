@@ -40,9 +40,11 @@ val solve :
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * chi_subst
 
-(** The message of the rejection when the final residual relates a
-    parameter to a hidden index by a min/max requirement that the
-    published precondition does not cover (#7). *)
+(** The message of the rejection when the final residual relates an
+    index (a scheme parameter, a pattern-bound index, or an opened
+    existential witness) to a hidden index by a min/max requirement that
+    neither the published precondition nor the admitting branch premise
+    covers (#7, #76). *)
 val hidden_extremum_msg : string
 (** The message when a residual group holds more min/max atoms than the
     check enumerates: a budget stop, not a counterexample. *)
