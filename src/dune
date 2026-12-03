@@ -18,6 +18,7 @@
   DisjElimTest
   InvariantsTest
   InvarGenTTest
+  CheckProgramFlags
   CheckerTest
   HornTest
   StrategyTest)
@@ -52,3 +53,11 @@
  (deps
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)))
+
+(test
+ (name CheckProgramFlags)
+ (modules CheckProgramFlags)
+ (package invargent)
+ (libraries compiler-libs.common)
+ (deps InvarGenTTest.ml ../bench/programs.tsv)
+ (action (run %{test} InvarGenTTest.ml ../bench/programs.tsv)))

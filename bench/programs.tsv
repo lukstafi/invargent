@@ -5,7 +5,7 @@
 # 21-23 Nov 2026, alongside the feature each one tests).
 # Six sprint examples lost their targets in #38: inference now rejects them,
 # and they stay here as rejections.
-affine_cyclic_values	sprint		
+affine_cyclic_values	sprint	-full_annot	
 affine_tag	sprint		
 avl_delmin_simpler	gadt		
 avl_tree	gadt		
@@ -16,60 +16,61 @@ binomial_heap	gadt		todo in the test suite; does not parse (#29)
 binomial_heap_nonrec	gadt		
 broader_guard	sprint		
 callback_input	sprint		
-caller_cyclic_value	sprint		
+caller_cyclic_value	sprint	-full_annot	
 capped_climb	sprint		
 capped_pair	sprint	-iterations_timeout 24	
 choice_arms	sprint		
 coherent_negative_guards	sprint		
-compact_array	gadt		
-compare_term_indices	sprint		
-concat_strings	gadt		
-constructor_value_bounds	sprint		checker refutes the inferred type (#37)
+compact_array	gadt	-full_annot	
+compare_term_indices	sprint	-full_annot	
+concat_strings	gadt	-full_annot	
+constructor_value_bounds	sprint	-full_annot	checker refutes the inferred type (#37)
 constructor_value_view	sprint		
 crossing_caps	sprint		
 crossing_caps_annotated	sprint		
+diverging_result	sprint	-full_annot	
 double_rate_supplier	sprint		
 equal1_wrong	gadt		
 equal_assert	gadt		
 equal_test	gadt		
 equal_triple	sprint		
 equational_reas	gadt		
-erased_interval	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
+erased_interval	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
 eval	gadt		
 eval_alt_syntax	gadt		
 ex_config_pc	gadt		
 filter	gadt		
 filter_map	gadt		
-fixed_orbit	sprint		
+fixed_orbit	sprint	-full_annot	
 flatten_pairs	gadt		
 flatten_quadrs	gadt		
 flatten_septs	gadt	-term_abduction_timeout 3000 -num_abduction_rotations 4	
-folded_cyclic_value	sprint		
-folded_quadratic_cycle	sprint		
-four_state_interval	sprint		
-fractional_guard_result	sprint		
+folded_cyclic_value	sprint	-full_annot	
+folded_quadratic_cycle	sprint	-full_annot	
+four_state_interval	sprint		assert false form (#74)
+fractional_guard_result	sprint		assert false form (#74)
 function_alias	sprint		
-guard_contract	sprint		
+guard_contract	sprint		assert false form (#74)
 guard_overflow	sprint		
 guarded_client_key	sprint		
-guarded_interval_bands	sprint		
+guarded_interval_bands	sprint		assert false form (#74)
 guarded_payload	sprint		
 impossible_maximum	sprint		
-inferred_folded_cycle	sprint		
-interior_interval	sprint		
-interior_result_key	sprint		
-issue2	gadt		
+inferred_folded_cycle	sprint	-full_annot	
+interior_interval	sprint		assert false form (#74)
+interior_result_key	sprint		assert false form (#74)
+issue2	gadt	-full_annot -keep_assert_false	
 joint_affine_abduction	sprint		
-joint_native_guard	sprint		checker refutes the inferred type (#38)
-lattice_guard	sprint	-num_abduction_timeout 40	checker refutes the inferred type (#38)
-limit_result_keys	sprint	-num_abduction_timeout 40	
+joint_native_guard	sprint		assert false form (#74); todo in the test suite (#69); checker refutes the inferred type (#38)
+lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74); todo in the test suite (#69); checker refutes the inferred type (#38)
+limit_result_keys	sprint	-num_abduction_timeout 40	assert false form (#74)
 liquid_bcopy	dsolve		
 liquid_bcopy_simpler	dsolve		
 liquid_bsearch	dsolve		
 liquid_bsearch2	dsolve		
 liquid_bsearch2_harder1	dsolve		
 liquid_bsearch2_harder2	dsolve		
-liquid_bsearch2_harder3	dsolve		
+liquid_bsearch2_harder3	dsolve	-full_annot	
 liquid_bsearch2_harder4	dsolve		todo in the test suite
 liquid_bsearch2_simpler	dsolve		
 liquid_bsearch2_simpler2	dsolve		
@@ -111,7 +112,7 @@ liquid_matmult	dsolve
 liquid_queen	dsolve		
 liquid_queen_simpler	dsolve		
 liquid_quicksort	dsolve		
-liquid_simplex	dsolve		
+liquid_simplex	dsolve	-full_annot	
 liquid_simplex_harder	dsolve		
 liquid_simplex_step_2	dsolve		
 liquid_simplex_step_2a	dsolve		
@@ -135,17 +136,17 @@ liquid_vecswap	dsolve
 liquid_vecswap_simpler	dsolve		
 list_head	gadt		
 local_guard_helper	sprint		
-local_guard_pair	sprint		
-local_packed_guards	sprint		
+local_guard_pair	sprint		assert false form (#74)
+local_packed_guards	sprint		assert false form (#74)
 marked_calls	sprint		
 max_capped_climb	sprint		
 moving_cap_interval	sprint		
 moving_floor	sprint		
 moving_floor_calls	sprint		
-moving_interval_guard	sprint		
-moving_native_menu	sprint	-num_abduction_timeout 40	checker refutes the inferred type (#38)
+moving_interval_guard	sprint		assert false form (#74)
+moving_native_menu	sprint	-num_abduction_timeout 40	assert false form (#74); checker refutes the inferred type (#38)
 mutual_recursion_eval	gadt		
-mutual_recursion_eval_docs	gadt		
+mutual_recursion_eval_docs	gadt	-full_annot	
 mutual_simple_recursion_eval	gadt		
 non_outsidein_rx	gadt		
 non_pointwise_avl	gadt		
@@ -169,10 +170,11 @@ non_pointwise_zip1_simpler2	gadt	-prefer_guess
 oblique_guard	sprint		
 observed_coordinate	sprint		
 observed_tag	sprint		
+only_guarded_arm	sprint	-full_annot	
 opaque_guard	sprint		
-opposite_result_bands	sprint		
+opposite_result_bands	sprint		assert false form (#74)
 ordered_calls	sprint		
-packed_closure	sprint		
+packed_closure	sprint	-full_annot	
 packed_payload	sprint		
 pointwise_avl_ins	gadt		
 pointwise_avl_rotl	gadt		
@@ -190,16 +192,16 @@ pointwise_zip2_simpler1	gadt
 pointwise_zip2_simpler2	gadt		
 pointwise_zip2_simpler3	gadt		
 pointwise_zip2_simpler4	gadt		
-private_result_key	sprint		
-public_interval_bound	sprint		
-punctured_two_keys	sprint		
+private_result_key	sprint		assert false form (#74)
+public_interval_bound	sprint		assert false form (#74)
+punctured_two_keys	sprint		assert false form (#74)
 redundant_supplier	sprint		
 reflected_floor	sprint		
-reflected_result_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
-result_dependent_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
+reflected_result_key	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
+result_dependent_key	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
 scaled_coordinate	sprint		
-scaled_result_key	sprint		
-separated_result_keys	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
+scaled_result_key	sprint		assert false form (#74)
+separated_result_keys	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
 separating_pair	sprint		
 shared_result_allowance	sprint		
 shifted_capped_climb	sprint		
@@ -207,22 +209,23 @@ signed_tag	sprint
 simple_eval	gadt		
 simple_when	gadt		
 skew_floor	sprint		
-spectral_cyclic_value	sprint		
+spectral_cyclic_value	sprint	-full_annot	
 split_shifted_climb	sprint		
-staged_result_keys	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
+staged_result_keys	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
 state_coordinate	sprint		
-state_dependent_interval	sprint		
-switched_result_band	sprint		
+state_dependent_interval	sprint		assert false form (#74)
+switched_result_band	sprint		assert false form (#74)
 symbolic_floor_hint	sprint		
 tagged_floor	sprint		
-tied_result_keys	sprint		
+tied_result_keys	sprint		assert false form (#74)
 tighter_supplier	sprint		
 translated_coordinate	sprint		
-two_input_interval	sprint		
+two_input_interval	sprint		assert false form (#74); todo in the test suite (#69)
+unconstrained_result	sprint	-full_annot	
 unit_floor_shift	sprint		
-unreachable_payload	sprint		
-unused_result_key	sprint		inference rejects: no key chosen before the opening excludes the guard (#38)
-variable_width_interval	sprint		
-weighted_prefix_cycle	sprint		
-word_guard_cycle	sprint		
+unreachable_payload	sprint		assert false form (#74)
+unused_result_key	sprint		assert false form (#74); inference rejects: no key chosen before the opening excludes the guard (#38)
+variable_width_interval	sprint		assert false form (#74)
+weighted_prefix_cycle	sprint	-full_annot	
+word_guard_cycle	sprint	-full_annot	
 written_callback	sprint		

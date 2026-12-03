@@ -24,6 +24,8 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `programs.tsv` lists every example that has an expected signature (`.gadti.target`). For each one it gives the tier, the flags the test suite runs it with, and a note.
 
+`dune test` compares the flags with the literal fixture calls in `src/InvarGenTTest.ml`, including cases marked `todo`. If a fixture also has a separate fully annotated run, the table follows the unannotated run. A fixture run only with full annotations gets `-full_annot`.
+
 - `dsolve`: the translations of the DSolve benchmarks and their variants.
 - `gadt`: the other examples written before the November 2026 sprint, among them the AVL trees, the red-black rotation, the evaluators and `equational_reas`.
 - `sprint`: the examples added on 21–23 November 2026. Each was written alongside the feature it tests.
@@ -71,7 +73,7 @@ InvarGenT gets 180 s per program, the limit of the review drivers of #10. Each C
 
 The search falls back on proposal strategies when its first attempt fails. `invargent -list_strategies` names them, and `-disable` switches them off (see the main `README.md`). `python3 bench/evaluate.py --ablation` measures which results rest on which strategy. It writes `results/ablation.csv` and `results/ablation.md`, and leaves the solver table alone.
 
-- **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load. The flags in `programs.tsv` are copied from the test suite, and nothing keeps the two in step (#57), so the ablation inherits whatever drift the file has.
+- **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load.
 - **What is compared.** First the default run of each program. Then each strategy off in turn, and every strategy off at once. A run is compared with the default run of the same program, not with the `.gadti.target`: the verdict (accepts, rejects or timeout), and for an accepted program its signature.
 - **Which runs are needed.** A strategy is read only at its own site, by `Strategy.on`, and the search is deterministic for a given program and flags: its budgets count steps, not seconds. So a strategy that the default run never consulted cannot change that run, and a program is run only with the strategies its default run reached (`invargent -reached`). A program whose default run times out has no verdict to compare with, so it is not ablated, and the table lists it apart. `--ablation-full` runs every strategy on every program; on the `dsolve` tier it gives the same table.
 - **Load.** The search counts steps, so a verdict reached before the limit does not depend on the machine. The time limit is wall-clock, so a `timeout` does. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable. `python3 bench/evaluate.py --recheck` runs every cell that timed out again, one at a time, and the table records both outcomes. The header gives the load average at the start and the end of the run. Only verdicts and types are claimed; the times are not comparable across rows, nor with `results.md`.
