@@ -844,20 +844,26 @@ type choices = {
 
 let no_choices = { opened = []; packages = []; uses = [] }
 
+(** Whether a scheme or constructor in an annotated program came from the
+    source or was produced by inference. *)
+type provenance =
+  | Written
+  | Inferred
+
 type annot_item =
 | ITypConstr of string option * cns_name * sort list * loc
 | IPrimTyp of string option * cns_name * sort list * string * loc
 | IValConstr of
     string option * cns_name * var_name list * formula * typ list
-    * cns_name * typ list * loc
+    * cns_name * typ list * provenance * loc
 | IPrimVal of
     string option * string * typ_scheme * (string, string) choice * loc
 | ILetRecVal of
     string option * string * texpr * typ_scheme *
-      texpr list * choices * loc
+      texpr list * choices * provenance * loc
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
-      choices * loc
+      choices * provenance * loc
 
 let rec enc_funtype res = function
   | [] -> res
@@ -1344,23 +1350,23 @@ let pr_sig_item ppf = function
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external type@ %s@ :@ %a@]" (cns_str name)
       (pr_sep_list " *" pr_sort) sorts
-  | IValConstr (_, Extype _, _, _, _, Extype _, _, _)
+  | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
     when not !show_extypes -> ()
-  | IValConstr (docu, name, [], [], [], c_n, c_args, _) ->
+  | IValConstr (docu, name, [], [], [], c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     let res = TCons (c_n, c_args) in
     fprintf ppf "@[<2>datacons@ %s@ :@ %a@]" (cns_str name)
       pr_ty res
-  | IValConstr (docu, name, [], [], args, c_n, c_args, _) ->
+  | IValConstr (docu, name, [], [], args, c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     let res = TCons (c_n, c_args) in
     fprintf ppf "@[<2>datacons@ %s@ :@ %a@ ⟶@ %a@]" (cns_str name)
       (pr_sep_list " *" pr_ty) args pr_ty res
-  | IValConstr (docu, name, vs, [], [], c_n, c_args, _) ->
+  | IValConstr (docu, name, vs, [], [], c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1368,7 +1374,7 @@ let pr_sig_item ppf = function
     fprintf ppf "@[<2>datacons@ %s@ :@ ∀%a.@ %a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       pr_ty res
-  | IValConstr (docu, name, vs, phi, [], c_n, c_args, _) ->
+  | IValConstr (docu, name, vs, phi, [], c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1376,7 +1382,7 @@ let pr_sig_item ppf = function
     fprintf ppf "@[<2>datacons@ %s@ :@ ∀%a[%a].@ %a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       pr_formula phi pr_ty res
-  | IValConstr (docu, name, vs, [], args, c_n, c_args, _) ->
+  | IValConstr (docu, name, vs, [], args, c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1384,7 +1390,7 @@ let pr_sig_item ppf = function
     fprintf ppf "@[<2>datacons@ %s@ :@ ∀%a.%a@ ⟶@ %a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       (pr_sep_list " *" pr_ty) args pr_ty res
-  | IValConstr (docu, name, vs, phi, args, c_n, c_args, _) ->
+  | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1403,12 +1409,12 @@ let pr_sig_item ppf = function
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external val@ %s@ :@ %a@]" name pr_typscheme tysch
-  | ILetRecVal (docu, name, expr, tysch, tests, _, _) ->
+  | ILetRecVal (docu, name, expr, tysch, tests, _, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch
-  | ILetVal (docu, _, _, _, tyschs, _, _) ->
+  | ILetVal (docu, _, _, _, tyschs, _, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1450,7 +1456,7 @@ let pr_signature ppf p =
     if !show_extypes then p
     else List.filter (function
         | ITypConstr (_, Extype _, _, _)
-        | IValConstr (_, Extype _, _, _, _, Extype _, _, _) -> false
+        | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _) -> false
         | _ -> true) p in
   pr_line_list "\n" (fun ppf item -> pr_sig_item ppf (constructor_presentation item)) ppf p
 
@@ -1462,7 +1468,7 @@ let pr_struct_item ppf = function
     pr_sig_item (IPrimTyp (docu, name, sorts, expansion, lc)) expansion
   | ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
     let c_args = List.map (fun v -> TVar v) c_args in
-    pr_sig_item ppf (IValConstr (docu, name, vs, phi, args, c_n, c_args, lc))
+    pr_sig_item ppf (IValConstr (docu, name, vs, phi, args, c_n, c_args, Written, lc))
   | PrimVal (docu, name, tysch, Left ext_def, _) ->
     (match docu with
      | None -> ()

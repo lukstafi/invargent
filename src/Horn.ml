@@ -58,15 +58,6 @@ let set_entry = function
 let entry_name () = match !entry with
   | Entry_inferred -> "inferred" | Entry_any -> "any" | Entry_none -> "none"
 
-(** The source locations of the definitions whose schemes the source gives.
-    A location, not a name: a toplevel name can be defined more than once,
-    and only some of its definitions annotated. Inference keeps each
-    definition's location. *)
-let annotated_locs program =
-  List.filter_map (function
-      | LetRecVal (_, _, _, Some _, _, loc) | LetVal (_, _, _, Some _, loc) -> Some loc
-      | _ -> None) program
-
 (** {2 Predicates} *)
 
 (* [answer]: InvarGenT's own solution for the predicate, as the body of
@@ -214,16 +205,18 @@ let new_params args =
                     (VarSet.elements (NumDefs.fvs_term nt)))
          | t -> t) (List.filter is_num_typ args)))
 
-(* Decide which existential types get new parameters: those used in
-   exactly one inferred scheme, with numeric parameters that are not
-   distinct variables. Existential types of given schemes stay as they
-   are, and so do those used in several places. *)
-let plan_ex_params ~given_ex ~inferred_tys =
+(* Decide which existential types get new parameters: those produced by
+   inference, used in exactly one inferred scheme and in no unrewritten
+   type, with numeric parameters that are not distinct variables. Written
+   existential types stay as they are, and so do those used in several
+   places. *)
+let plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys =
   Hashtbl.reset ex_params;
+  let fixed = List.map fst (List.fold_left ex_uses [] fixed_tys) in
   let uses = List.fold_left ex_uses [] inferred_tys in
   let ids = List.sort_uniq compare (List.map fst uses) in
   List.iter (fun e ->
-      if not (List.mem e given_ex) then
+      if List.mem e inferred_ex && not (List.mem e fixed) then
         match List.filter (fun (e', _) -> e' = e) uses with
         | [_, args] ->
           let nums = List.filter is_num_typ args in
@@ -232,21 +225,6 @@ let plan_ex_params ~given_ex ~inferred_tys =
           if List.length vars <> List.length nums || not distinct then
             Hashtbl.replace ex_params e args
         | _ -> ()) ids
-
-(* The existential types a given scheme mentions, and those their
-   constructors' payloads mention, transitively: a written signature
-   ∃a.(a, ∃n[0≤n]. Num n) gives the inner bound too. *)
-let given_ex_types annot given_tys =
-  let payload = List.filter_map (function
-      | IValConstr (_, Extype i, _, _, args, _, c_args, _) -> Some (i, args @ c_args)
-      | _ -> None) annot in
-  let rec close given =
-    let more = List.concat_map (fun (i, tys) ->
-        if List.mem i given then List.map fst (List.fold_left ex_uses [] tys) else [])
-        payload in
-    let given' = List.sort_uniq compare (given @ more) in
-    if List.length given' = List.length given then given else close given' in
-  close (List.sort_uniq compare (List.map fst (List.fold_left ex_uses [] given_tys)))
 
 let rec rewrite_ex = function
   | TVar _ | Alien _ as t -> t
@@ -352,10 +330,10 @@ let rec refs acc e =
    still sees the old [x]. *)
 let rec used_later x = function
   | [] -> false
-  | ILetRecVal (_, y, e, _, tests, _, _) :: later ->
+  | ILetRecVal (_, y, e, _, tests, _, _, _) :: later ->
     if y = x then false
     else List.mem x (List.fold_left refs (refs [] e) tests) || used_later x later
-  | ILetVal (_, p, e, _, _, _, _) :: later ->
+  | ILetVal (_, p, e, _, _, _, _, _) :: later ->
     List.mem x (refs [] e) || (not (List.mem x (pat_vars [] p)) && used_later x later)
   | IPrimVal (_, y, _, _, _) :: later -> y <> x && used_later x later
   | _ :: later -> used_later x later
@@ -406,53 +384,56 @@ let abstract_choices (vs, phi, ty) choices =
   {choices with packages; uses = []}
 
 (** The program with its inferred numeric constraints abstracted, and the
-    roots. The schemes of the definitions at the [annotated] locations are
-    given, not inferred, and stay as they are. *)
-let abstract_program ?(annotated=[]) annot =
+    roots. Definitions and existential types marked [Written] came from the
+    source and stay as they are; only those marked [Inferred] become
+    predicates. *)
+let abstract_program annot =
   reset ();
-  (* Every type the source writes is given: external values, annotated
-     definitions and the source's datatype constructors; with
-     [given_ex_types], so are the existential types inside them. Only what
-     inference produced is abstracted. *)
-  let given_tys, inferred_tys = List.fold_left (fun (given, inferred) item ->
-      match item with
-      | IPrimVal (_, _, (_, _, ty), _, _) -> ty :: given, inferred
-      | IValConstr (_, CNam _, _, _, args, _, c_args, _) -> args @ c_args @ given, inferred
-      | ILetRecVal (_, _, e, (_, _, ty), tests, _, loc) ->
-        let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
-        if List.mem loc annotated then ty :: given, nested @ inferred
-        else given, ty :: nested @ inferred
-      | ILetVal (_, _, e, (_, _, ty), schs, _, loc) ->
-        let nested = expr_schemes [] e in
-        let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
-        if List.mem loc annotated then tys @ given, nested @ inferred
-        else given, tys @ nested @ inferred
-      | _ -> given, inferred) ([], []) annot in
-  let given_ex = given_ex_types annot given_tys in
-  plan_ex_params ~given_ex ~inferred_tys;
+  let inferred_ex, fixed_tys, inferred_tys =
+    List.fold_left (fun (inferred_ex, fixed, inferred) item ->
+        match item with
+        | IPrimVal (_, _, (_, _, ty), _, _) -> inferred_ex, ty :: fixed, inferred
+        | IValConstr (_, Extype i, _, _, args, _, _, Inferred, _) ->
+          i :: inferred_ex, args @ fixed, inferred
+        | IValConstr (_, _, _, _, args, _, c_args, _, _) ->
+          inferred_ex, args @ c_args @ fixed, inferred
+        | ILetRecVal (_, _, e, (_, _, ty), tests, _, prov, _) ->
+          let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
+          (match prov with
+           | Written -> inferred_ex, ty :: fixed, nested @ inferred
+           | Inferred -> inferred_ex, fixed, ty :: nested @ inferred)
+        | ILetVal (_, _, e, (_, _, ty), schs, _, prov, _) ->
+          let nested = expr_schemes [] e in
+          let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
+          (match prov with
+           | Written -> inferred_ex, tys @ fixed, nested @ inferred
+           | Inferred -> inferred_ex, fixed, tys @ nested @ inferred)
+        | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
+      ([], [], []) annot in
+  plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys;
   let rec go acc roots = function
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
       let used x = used_later x later in
       let item', item_roots = match item with
-        | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem loc annotated ->
+        | ILetRecVal (docu, x, e, sch, tests, elim, Written, loc) ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                      List.map (abstract_expr x) tests, abstract_choices sch elim, loc), []
-        | ILetVal (docu, p, e, sch, schs, elim, loc) when List.mem loc annotated ->
+                      List.map (abstract_expr x) tests, abstract_choices sch elim, Written, loc), []
+        | ILetVal (docu, p, e, sch, schs, elim, Written, loc) ->
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) (pat_name p) e, sch,
-                   schs, abstract_choices sch elim, loc), []
-        | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->
+                   schs, abstract_choices sch elim, Written, loc), []
+        | ILetRecVal (docu, x, e, sch, tests, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                      List.map (abstract_expr x) tests, abstract_choices abs elim, loc),
+                      List.map (abstract_expr x) tests, abstract_choices abs elim, Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
-        | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
+        | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                   schs, abstract_choices abs elim, loc),
+                   schs, abstract_choices abs elim, Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
-        | ILetVal (docu, p, e, sch, schs, elim, loc) ->
+        | ILetVal (docu, p, e, sch, schs, elim, Inferred, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
              inferred, gets a predicate, and is a root when unused later.
              The definition's own scheme gets one too. *)
@@ -461,10 +442,10 @@ let abstract_program ?(annotated=[]) annot =
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) name e, abs,
-                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs elim, loc),
+                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs elim,
+                   Inferred, loc),
           List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
-        | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, loc)
-          when not (List.mem i given_ex) ->
+        | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, Inferred, loc) ->
           let phi, c_args = rewrite_ex_constr i phi c_args loc in
           let tbl = ref [] in
           let args' = List.map (generalize tbl) args in
@@ -480,7 +461,7 @@ let abstract_program ?(annotated=[]) annot =
             let keep = VarSet.union (fvs_typs (args' @ c_args')) (fvs_formula rest) in
             let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
             let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
-            IValConstr (docu, name, vs', phi', args', c_n, c_args', loc), []
+            IValConstr (docu, name, vs', phi', args', c_n, c_args', Inferred, loc), []
         | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
       go (item' :: acc) (List.rev_append item_roots roots) later in
   go [] [] annot
@@ -503,7 +484,7 @@ let entry_formula r =
               :: replace_loc r.loc (hvsubst_formula ub phi')))))
 
 (** The constraint items of the abstracted program, with the entries. *)
-let generate ?annotated annot =
+let generate annot =
   (* Derive the same bounds as the checker before the constructor guards
      become predicates. The integer reading keeps these premises. *)
   let invariants =
@@ -511,7 +492,7 @@ let generate ?annotated annot =
     Smt.int_mode := false;
     Fun.protect ~finally:(fun () -> Smt.int_mode := saved)
       (fun () -> Checker.derive_invariants annot) in
-  let annot', roots = abstract_program ?annotated annot in
+  let annot', roots = abstract_program annot in
   let saved = !Checker.inhabited_obligations in
   Checker.inhabited_obligations := false;
   let items = Fun.protect
@@ -779,14 +760,14 @@ let pr_header ppf ~source ~roots cls =
   else p "; Numbers: Real.@\n"
 
 (** The clauses of a program, and its roots. *)
-let clauses ?annotated annot =
-  let items, roots = generate ?annotated annot in
+let clauses annot =
+  let items, roots = generate annot in
   let obligations = Checker.obligations_of items in
   List.concat_map clauses_of_obligation obligations, roots
 
-let export ?annotated ~source annot =
+let export ~source annot =
   with_mode @@ fun () ->
-  let cls, roots = clauses ?annotated annot in
+  let cls, roots = clauses annot in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
       let ppf = Format.formatter_of_out_channel ch in
@@ -841,15 +822,15 @@ let read_file fname =
     checker's obligations for the abstracted program and its entries,
     before the export's eliminations, which the solver decides only for
     small programs. Raises [Checker.Rejected] when an obligation fails. *)
-let check_model ?(full=false) ?annotated annot =
+let check_model ?(full=false) annot =
   with_mode @@ fun () ->
   let defs = definitions (read_file !model_file) in
   let items =
-    if full then fst (generate ?annotated annot) else
+    if full then fst (generate annot) else
       List.mapi (fun i c ->
           "clause " ^ string_of_int (i + 1),
           Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal))
-        (fst (clauses ?annotated annot)) in
+        (fst (clauses annot)) in
   (* A symbol may be written with or without the bars. *)
   let defined_name d =
     let rest = String.trim (String.sub d 11 (String.length d - 11)) in
@@ -884,9 +865,9 @@ let check_model ?(full=false) ?annotated annot =
 (** Check that InvarGenT's own answer solves the exported clauses: the
     export asks no more than the problem InvarGenT solved. Raises
     [Checker.Rejected] when a clause fails. *)
-let check_answer ?annotated annot =
+let check_answer annot =
   with_mode @@ fun () ->
-  let cls, _ = clauses ?annotated annot in
+  let cls, _ = clauses annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "
       ^ Smt.binders pr.params ^ " Bool " ^ pr.answer ^ ")") !preds in

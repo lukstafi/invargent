@@ -104,10 +104,10 @@ let annotated ?(normalize=false) source =
       | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
       | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
         IValConstr (d, name, vs, phi, args, c_n,
-                    List.map (fun v -> TVar v) c_args, l)
+                    List.map (fun v -> TVar v) c_args, Written, l)
       | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)
       | LetRecVal (d, x, e, Some sch, tests, l) ->
-        ILetRecVal (d, x, texpr e, sch, List.map texpr tests, no_choices, l)
+        ILetRecVal (d, x, texpr e, sch, List.map texpr tests, no_choices, Written, l)
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
 
@@ -341,7 +341,7 @@ let escaped_hidden_type () =
   @ [ILetVal (None, PCons (hid, [PVar ("y", dummy_loc)], dummy_loc),
               Cons (hid, [String ("ok", dummy_loc)], dummy_loc),
               ([], [], TCons (hid, [])), ["y", ([a], [], TVar a)], no_choices,
-              dummy_loc)]
+              Inferred, dummy_loc)]
 
 (** {2 The search's witnesses} *)
 
@@ -359,8 +359,8 @@ let num_v name = VNam (Num_sort, name)
    witnesses [ws] with placeholders [refs]. *)
 let with_use name ws refs items =
   List.map (function
-      | ILetRecVal (d, x, (Var (y, l) as e), sch, tests, ch, lc) when x = name ->
-        ILetRecVal (d, x, e, sch, tests, {ch with uses = [(y, l), (ws, refs)]}, lc)
+      | ILetRecVal (d, x, (Var (y, l) as e), sch, tests, ch, prov, lc) when x = name ->
+        ILetRecVal (d, x, e, sch, tests, {ch with uses = [(y, l), (ws, refs)]}, prov, lc)
       | item -> item) items
 
 (* The checker's verdict, and how many queries kept a quantifier. *)
@@ -520,7 +520,7 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         let k = num_v "k" and n = num_v "n" in
         let wrap body =
           decls @ [ILetRecVal (None, "bad", body, ([], [], bool_typ),
-                               [], no_choices, dummy_loc)] in
+                               [], no_choices, Inferred, dummy_loc)] in
         let assert_refutes label body =
           match Checker.check_program (wrap body) with
           | () -> assert_failure ("the checker accepted " ^ label)
@@ -571,7 +571,7 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         let a = VNam (Type_sort, "a") in
         let binding published =
           ILetVal (None, PVar ("s", dummy_loc), String ("ok", dummy_loc),
-                   ([], [], ty_string), ["s", published], no_choices, dummy_loc) in
+                   ([], [], ty_string), ["s", published], no_choices, Inferred, dummy_loc) in
         let verdict published =
           try Checker.check_program [binding published]; None
           with Checker.Rejected {msg; _} -> Some msg in
@@ -619,13 +619,13 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         (* The exported [v = |u|] becomes [v = u]. *)
         let changed = ref false in
         let items = List.map (function
-            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.uses <> [] ->
+            | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) when ch.uses <> [] ->
               let uses = List.map (fun (key, (ws, refs)) ->
                   key, (List.map (fun w -> match w.wdef with
                       | WAbs u when not !changed ->
                         changed := true; {w with wdef = WEq (num u)}
                       | _ -> w) ws, refs)) ch.uses in
-              ILetRecVal (d, x, e, sch, tests, {ch with uses}, lc)
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, lc)
             | item -> item) (infer_example "folded_cyclic_value") in
         assert_bool "no fold coordinate was exported" !changed;
         refuted_by_witness "a wrong fold coordinate" items);
@@ -636,20 +636,20 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
          | Some (_, msg), _ -> assert_failure msg);
         let changed = ref false in
         let broken = List.map (function
-            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.uses <> [] ->
+            | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) when ch.uses <> [] ->
               let uses = List.map (fun (key, (ws, refs)) ->
                   key, (List.map (fun w -> match w.wdef with
                       | WAbs u when not !changed ->
                         changed := true; {w with wdef = WEq (num u)}
                       | _ -> w) ws, refs)) ch.uses in
-              ILetRecVal (d, x, e, sch, tests, {ch with uses}, lc)
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, lc)
             | item -> item) items in
         assert_bool "no quadratic fold coordinate was exported" !changed;
         refuted_by_witness "a wrong quadratic fold coordinate" broken);
     "a wrong package parameter is refuted" >:: (fun () ->
         let changed = ref false in
         let items = List.map (function
-            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.packages <> [] ->
+            | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) when ch.packages <> [] ->
               changed := true;
               let packages = List.map (function
                   | p, (WParams params, refs) ->
@@ -657,7 +657,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
                         if typ_sort t = Num_sort then num (NumDefs.Cst (1000, 1)) else t)
                         params), refs)
                   | entry -> entry) ch.packages in
-              ILetRecVal (d, x, e, sch, tests, {ch with packages}, lc)
+              ILetRecVal (d, x, e, sch, tests, {ch with packages}, prov, lc)
             | item -> item) (infer_example "liquid_heapsort_heapify_simpler2") in
         assert_bool "no package parameters were exported" !changed;
         match counted items with
@@ -667,12 +667,12 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         let removed = ref false in
         let items = infer_example ~num_abduction_timeout:40 "limit_result_keys" in
         let body_only strip = List.map (function
-            | ILetRecVal (d, x, e, sch, _, ch, lc) ->
+            | ILetRecVal (d, x, e, sch, _, ch, prov, lc) ->
               let packages = if not strip then ch.packages else
                   List.filter (function
                       | PVar ("prior",_), (WIfLt _,_) -> removed := true; false
                       | _ -> true) ch.packages in
-              ILetRecVal (d, x, e, sch, [], {ch with packages}, lc)
+              ILetRecVal (d, x, e, sch, [], {ch with packages}, prov, lc)
             | item -> item) items in
         (match counted (body_only false) with
          | None, n -> assert_equal ~printer:string_of_int 0 n
@@ -688,14 +688,14 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
             List.find_map (fun (_,_,e) -> find_prior e) arms
           | _ -> None in
         let with_key make = List.map (function
-            | ILetRecVal (d, "run", e, (_,_,ty as sch), _, ch, lc) ->
+            | ILetRecVal (d, "run", e, (_,_,ty as sch), _, ch, prov, lc) ->
               let p = match find_prior e with
                 | Some p -> p | None -> assert_failure "no opening of prior" in
               let opened = match return_type ty with
                 | TCons (Extype i,_) -> [p,Some i]
                 | _ -> assert_failure "run does not return a package" in
               ILetRecVal (d, "run", e, sch, [],
-                          {ch with opened; packages = [p,make p]}, lc)
+                          {ch with opened; packages = [p,make p]}, prov, lc)
             | item -> item) items in
         let open NumDefs in
         let i = num_v "i" and k = num_v "k" in
@@ -726,7 +726,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
            scheme itself must be satisfiable. *)
         let binding = ILetVal (None, One dummy_loc, String ("ok", dummy_loc),
                                ([], [CFalse dummy_loc], TCons (numtype, [num (NumDefs.Cst (0, 1))])),
-                               [], no_choices, dummy_loc) in
+                               [], no_choices, Inferred, dummy_loc) in
         match Checker.check_program [binding] with
         | () -> assert_failure "the checker accepted a contradictory scheme"
         | exception Checker.Rejected {msg; _} ->
@@ -735,7 +735,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         let before = Checker.stats.Checker.time in
         let binding = ILetVal (None, One dummy_loc, String ("ok", dummy_loc),
                                ([], [CFalse dummy_loc], TCons (numtype, [num (NumDefs.Cst (0, 1))])),
-                               [], no_choices, dummy_loc) in
+                               [], no_choices, Inferred, dummy_loc) in
         match Checker.check_program [binding] with
         | () -> assert_failure "the checker accepted a contradictory scheme"
         | exception Checker.Rejected _ ->
@@ -780,7 +780,7 @@ let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
            so the checker runs on the fixtures directly without running abduction. *)
         let with_fixture_openings items =
           let extypes = List.filter_map (function
-              | IValConstr (_, Extype i, _, _, _, _, _, _) -> Some i
+              | IValConstr (_, Extype i, _, _, _, _, _, _, _) -> Some i
               | _ -> None) items in
           let seed_ex, run_ex = match extypes with
             | [s; r] -> s, r
@@ -806,9 +806,9 @@ let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
             | Letrec (_, _, _, e1, e2, _) -> collect (collect acc e1) e2
             | Var _ | Num _ | String _ | AssertFalse _ -> acc in
           List.map (function
-              | ILetRecVal (d, x, e, sch, tests, ch, lc) ->
+              | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) ->
                 let opened = List.fold_left collect (collect [] e) tests in
-                ILetRecVal (d, x, e, sch, tests, {ch with opened}, lc)
+                ILetRecVal (d, x, e, sch, tests, {ch with opened}, prov, lc)
               | item -> item) items in
         let old_int = !Checker.integer_target in
         Checker.integer_target := true;

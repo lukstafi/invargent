@@ -591,7 +591,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
      chain = false; witnessed = VarSet.empty; assumed} in
   match item with
   | ITypConstr _ | IPrimTyp _ -> env, []
-  | IValConstr (_, name, vs, phi, args, c_n, c_args, loc) ->
+  | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
     (* The export substitutes index equations into the result type. A match
        needs the result type up to the equations: restore a variable for
        every parameter that is not a distinct variable. *)
@@ -607,17 +607,17 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
     Hashtbl.replace constructors name (vs, List.rev eqs @ phi, args, c_n, params);
     env, []
   | IPrimVal (_, x, sch, _, _) -> (x, close sch) :: env, []
-  | ILetRecVal (_, x, e, sch, tests, choices, loc) ->
+  | ILetRecVal (_, x, e, sch, tests, choices, _, loc) ->
     let sch = close sch in
     let env = (x, sch) :: env in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     env, [x, definition st env x sch e tests loc]
-  | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, loc) ->
+  | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
     schs @ env, [x, Conj (f :: bound_schemes st p sch schs loc)]
-  | ILetVal (_, p, e, sch, schs, choices, loc) ->
+  | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in
@@ -990,7 +990,7 @@ let numeric phi = List.filter (function
 (* The candidate bounds of each family, with that family's constructors. *)
 let invariant_candidates annot =
   let rules d = List.filter_map (function
-      | IValConstr (_, _, _, phi, args, c_n, c_args, loc) when c_n = d ->
+      | IValConstr (_, _, _, phi, args, c_n, c_args, _, loc) when c_n = d ->
         Some (numeric phi, args, c_args, loc)
       | _ -> None) annot in
   List.filter_map (function

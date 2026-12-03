@@ -71,11 +71,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      without -no_check. *)
   Checker.integer_target := !OCaml.num_is = "int";
   check annot;
-  (* The Horn export keeps the schemes the source gives. *)
-  let annotated = Horn.annotated_locs parsed in
-  if !Horn.output_file <> "" then Horn.export ~annotated ~source:fname annot;
-  if !Horn.model_file <> "" then Horn.check_model ~annotated annot;
-  if !Horn.answer_check then Horn.check_answer ~annotated annot;
+  if !Horn.output_file <> "" then Horn.export ~source:fname annot;
+  if !Horn.model_file <> "" then Horn.check_model annot;
+  if !Horn.answer_check then Horn.check_answer annot;
   let write_file path printer =
     let channel = open_out path in
     let output = Format.formatter_of_out_channel channel in

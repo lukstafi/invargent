@@ -432,7 +432,7 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
     assert (CNames.is_empty defining);
     altsyn := false;
     pr_struct_items ~funtys ~lettys constrs ppf defined CNames.empty prog
-  | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _)::prog ->
+  | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
     let expr = postprocess elim_extypes.opened expr in
     (match docu with
      | None -> ()
@@ -441,7 +441,7 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
       name pr_typscheme (tysch, false) (pr_expr funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys constrs ppf defined CNames.empty prog
-  | ILetVal (docu, p, e, tysch, _, elim_extypes, _)::prog ->
+  | ILetVal (docu, p, e, tysch, _, elim_extypes, _, _)::prog ->
     let vdef = match p with
       | One _ | PVar _ -> true
       | Zero | PAnd _ | PCons _ -> false in
@@ -455,7 +455,7 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
       (pr_expr funtys lettys) e;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys constrs ppf defined CNames.empty prog
-  | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _)::prog ->
+  | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
     let expr = postprocess elim_extypes.opened expr in
     let tests = List.map (postprocess elim_extypes.opened) tests in
     (match docu with
@@ -477,7 +477,7 @@ let pr_ml ~funtys ~lettys ppf prog =
       types (Strings.singleton "unit");
   let constrs, prog = partition_map
       (function
-        | IValConstr (docu, name, vs, phi, args, c_n, c_args, _) ->
+        | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->
           Left (c_n, (docu, name, vs, phi, args, c_args))
         | i -> Right i)
       prog in
