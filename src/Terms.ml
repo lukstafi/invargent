@@ -1424,7 +1424,7 @@ let pr_sig_item ppf = function
       ppf tyschs
 
 let constructor_presentation = function
-  | IValConstr (docu, name, vs, phi, args, c_n, c_args, lc) as item ->
+  | IValConstr (docu, name, vs, phi, args, c_n, c_args, prov, lc) as item ->
     let zero t = match NumDefs.strip_zero_addends t with
       | NumDefs.Cst (0, _) -> true
       | _ -> false in
@@ -1448,7 +1448,7 @@ let constructor_presentation = function
            else (used, index :: seen, vs, eqs), t)
         (used, [], [], []) c_args in
     IValConstr (docu, name, vs @ List.rev rev_vs,
-                List.rev_append rev_eqs phi', args, c_n, c_args, lc)
+                List.rev_append rev_eqs phi', args, c_n, c_args, prov, lc)
   | item -> item
 
 let pr_signature ppf p =
