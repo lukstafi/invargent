@@ -5533,7 +5533,7 @@ let with_folded_domain ~params domain loc check =
               if p=next then raise Not_found;
               let w,used = cycle_abs p allowed leq in
               if equal_w ~cmp_v w raw || equal_w ~cmp_v w (mult !/(-1) raw) then
-                let defs = (p, Opening_abs (expand_w w)) :: (next, Opening_eq (expand_w rhs)) :: defs in
+                let defs = (p, `Abs w) :: (next, `Eq rhs) :: defs in
                 chain defs (VarSet.remove p (VarSet.remove next fresh)) next p (Some (c,s,weight)) u v
                   (without [row] eq) (without used leq)
               else None
@@ -5541,9 +5541,14 @@ let with_folded_domain ~params domain loc check =
         with Not_found -> None) eq in
   List.find_map (fun (x,u,rx) -> List.find_map (fun (y,v,ry) ->
       if x=y then None else
-      let defs = [y, Opening_abs (expand_w v); x, Opening_abs (expand_w u)] in
+      let defs = [y, `Abs v; x, `Abs u] in
       chain defs (VarSet.remove y (VarSet.remove x hidden)) x y None u v eq (without (rx @ ry) leq))
       starts) starts
+
+let expand_opening_defs defs =
+  List.map (function
+      | v, `Eq w -> v, Opening_eq (expand_w w)
+      | v, `Abs u -> v, Opening_abs (expand_w u)) defs
 
 let folded_cycle_defs ~params ~guard maps domain loc =
   try
@@ -5805,9 +5810,7 @@ let instance_opening ?lp_count ~premise ~hidden opening loc =
                 | Some ce_pos ->
                   branch (witness_point pt ce_pos u) (witness_point pt ce_neg neg_u)) in
       if leaf_rows <> [] && not (cells root_pt parent VarMap.empty defs) then None else
-      Some (List.map (function
-          | v,`Eq w -> v,Opening_eq (expand_w w)
-          | v,`Abs u -> v,Opening_abs (expand_w u)) defs)
+      Some (expand_opening_defs defs)
   with Not_found | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
@@ -5853,7 +5856,7 @@ let quadratic_fold_defs ~guard maps hidden domain loc =
       let v = List.find (fun v -> let u = variable v in
           has actual (minus d u) && has actual (minus (mult !/(-1) d) u)) (VarSet.elements !remaining) in
       remaining := VarSet.remove v !remaining;
-      defs := (v, Opening_abs (expand_w d)) :: !defs;
+      defs := (v, `Abs d) :: !defs;
       variable v in
     let n = power_num !/2 (!/(VarSet.cardinal hidden)) in
     let expected = List.map normalize_cycle_row (quadratic_fold witness n z x loc) in
@@ -5872,8 +5875,8 @@ let cycle_fold_opening ~params ~guard ~fields domain loc =
     if VarSet.is_empty hidden then None else
     let maps = cycle_maps params fields loc in
     match quadratic_fold_defs ~guard maps hidden domain loc with
-    | Some _ as defs -> defs
-    | None -> folded_cycle_defs ~params ~guard maps domain loc
+    | Some defs -> Some (expand_opening_defs defs)
+    | None -> Option.map expand_opening_defs (folded_cycle_defs ~params ~guard maps domain loc)
   with Not_found | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None
 

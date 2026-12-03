@@ -100,6 +100,12 @@ let tests = "NumS" >::: [
         assert_equal ~printer:string_of_int 4 (List.length defs);
         assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
           (!chain_lps <= 6));
+  "fold recognition stays in rationals when an isolated bound exceeds max_int" >:: (fun () ->
+    let v n = VNam (Num_sort, n) and c = string_of_int max_int in
+    let domain = numeric_formula
+        ("2 i≤1/" ^ c ^ " m ∧ -2 i≤1/" ^ c ^ " m ∧ j≤n ∧ -j≤n") in
+    assert_bool "non-fold scheme with oversized isolated bound returns false"
+      (not (is_folded_domain ~params:[v "i"; v "j"] domain dummy_loc)));
   "an alias can project a private bound outside the source coefficient range" >:: (fun () ->
     let v n = VNam (Num_sort,n) in
     let hidden = vars_of_list [v "j";v "k";v "m";v "n"] in
