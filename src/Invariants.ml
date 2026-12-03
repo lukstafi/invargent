@@ -2089,7 +2089,8 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
         let supplier_pass =
           if supplier_pass = None && iter_no >= jump_at && not !initstep &&
              !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
-             not dissoc_abdsj && not !dropped_from_sol
+             not dissoc_abdsj && not !dropped_from_sol &&
+             Strategy.on Strategy.supplier_pass
           then Some (iter_no+1) else supplier_pass in
         finish supplier_pass rol2 sol2
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in
