@@ -16,12 +16,12 @@ The examples declare `div2 : ∀n. Num (2 n) → Num n` and `div4 : ∀n. Num (4
 
 ## Summary
 
-- existential: of the eleven whole programs, 8 declare no division primitive and are unchanged. Of the 3 that halve, 0 are accepted as generated with the original types. liquid_bsearch gets its original types after an edit: runtime test lo <= m, type annotation on look. liquid_heapsort gets its original types after an edit: let-binding of the result of div2. Not accepted, edits included: liquid_fft. So 9 of the eleven are accepted with their original types and no annotation or assertion.
-- universal: of the eleven whole programs, 8 declare no division primitive and are unchanged. Of the 3 that halve, 2 are accepted as generated with the original types (liquid_heapsort, liquid_fft). Not accepted, edits included: liquid_bsearch. So 10 of the eleven are accepted with their original types and no annotation or assertion.
+- existential. 8 of 8 programs without a division primitive passed their baseline run. Of the 3 with a division primitive, 0 kept their original types as generated. liquid_bsearch gets its original types after an edit: runtime test lo <= m, type annotation on look. liquid_heapsort gets its original types after an edit: let-binding of the result of div2. No run matched the baseline signature for liquid_fft. 9 of 11 whole programs are accepted with their original types and no annotation or assertion.
+- universal. 8 of 8 programs without a division primitive passed their baseline run. Of the 3 with a division primitive, 2 kept their original types as generated (liquid_heapsort, liquid_fft). No run matched the baseline signature for liquid_bsearch. 10 of 11 whole programs are accepted with their original types and no annotation or assertion.
 - existential, over the 15 programs of the tier that call a division primitive: generated variants accepted, 1; with the original types, 1; originals accepted, 14.
 - universal, over the 15 programs of the tier that call a division primitive: generated variants accepted, 6; with the original types, 3; originals accepted, 14.
 
-## The eleven whole programs
+## Whole programs
 
 `same` means the signature of the original. `needs` is the smallest edit of `bench/floor` under which the program gets its original types. Times are wall-clock seconds for inference with the checker.
 
@@ -29,13 +29,13 @@ The examples declare `div2 : ∀n. Num (2 n) → Num n` and `div4 : ∀n. Num (4
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | liquid_dotprod | accepts |  | 0.14 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_bcopy | accepts |  | 0.13 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
-| liquid_bsearch | accepts | `val look : ∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Num k → Num n → Answer a`<br>`val bsearch : ∀n, a[0 ≤ n]. a → Array (a, n) → Answer a` | 0.12 | timeout |  | 180.02 | runtime test lo <= m, type annotation on look | rejects |  | 0.81 | no accepted edit found |
+| liquid_bsearch | accepts | `val look : ∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Num k → Num n → Answer a`<br>`val bsearch : ∀n, a[0 ≤ n]. a → Array (a, n) → Answer a` | 0.12 | timeout |  | 180.02 | runtime test lo <= m, type annotation on look | rejects |  | 0.81 | no matching edit |
 | liquid_queen | accepts |  | 0.29 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_isort | accepts |  | 0.27 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_tower | accepts |  | 0.27 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_matmult | accepts |  | 0.49 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_heapsort | accepts | `val heapify : ∀i, k, n, a[i ≤ k ∧ 0 ≤ n]. Num i → Array (a, k) → Num n → ()`<br>`val buildheap : ∀k, n, a[k ≤ n]. Num k → Array (a, n) → ()`<br>`val heapsort : ∀i, k, n, a[i ≤ k ∧ k ≤ n]. Num i → Num k → Array (a, n) → ()`<br>`val print_array : ∀i, k, n[0 ≤ n ∧ k ≤ i]. Array (String, i) → Num n → Num k → ()` | 1.97 | rejects |  | 1.14 | let-binding of the result of div2 | accepts | same | 1.73 | nothing |
-| liquid_fft | accepts | `val fft : ∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Num n` | 9.35 | rejects |  | 0.10 | no accepted edit found | accepts | same | 12.02 | nothing |
+| liquid_fft | accepts | `val fft : ∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Num n` | 9.35 | rejects |  | 0.10 | no matching edit | accepts | same | 12.02 | nothing |
 | liquid_simplex | accepts |  | 3.87 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 | liquid_gauss | accepts |  | 1.67 | no division primitive |  |  | nothing | no division primitive |  |  | nothing |
 
@@ -116,7 +116,7 @@ What InvarGenT printed for each floor-division program it did not accept.
 
 **Which type tests floor division.** The existential type does. Under the universal type the search chooses `k`. The checker's obligation at a call is `∃k. 2 k ≤ n ∧ n ≤ 2 k + 1` over the reals, and `k = n/2` satisfies it. A program accepted under the universal type has therefore not been shown to tolerate rounding.
 
-**bsearch.** `look` reads the array at `m = div2 (hi + lo)`, which needs `0 ≤ m`. From `0 ≤ lo ≤ hi` and the band, the rationals give `lo - 1/2 ≤ m`. Only the integers give `lo ≤ m`: with `lo = hi = 0` the band holds `m = -1/2`. So under the existential type the program has no typing over the rationals. The search reaches the 180 s limit. In one earlier run it reported "Answers do not converge" after 168 s. With `look` annotated with its original type it reports the same at once. A test `if lo <= m`, which always succeeds at run time, supplies the missing fact, and the search still fails without the annotation. With both the test and the annotation the program is accepted with its original types. Under the universal type a typing exists, with `k = (hi + lo)/2`, and the search does not find it, annotated or not.
+**bsearch.** `look` reads the array at `m = div2 (hi + lo)`, which needs `0 ≤ m`. From `0 ≤ lo ≤ hi` and the band, the rationals give `lo - 1/2 ≤ m`. Integer indices give `lo ≤ m`. With `lo = hi = 0`, the rational band admits `m = -1/2`, so it fails to justify the read under the original bounds. The search reaches the 180 s limit. With `look` annotated with its original type it reports "Answers do not converge". The test `if lo <= m`, which always succeeds at run time for these inputs, supplies the missing fact. The search accepts the original types with both the test and the annotation. Under the universal type a typing exists with `k = (hi + lo)/2`, which the search misses even with the annotation.
 
 **heapsort.** `buildheap` starts its loop at `div2 size - 1`, and `heapify` compares its indices with `size` before each access. No inferred type depends on the value of the half. An existential type is opened by `let`, so under the existential type the inline call is a type error ("Type mismatch"). Once the result is let-bound, the program is accepted with its original types.
 
@@ -124,4 +124,4 @@ What InvarGenT printed for each floor-division program it did not accept.
 
 **The other programs.** Seven of them declare `div2` and never call it. Under the universal type, `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with types that cover only small inputs: an array of size 1, an array of size at most 7/2, an upper index of at most 0. For `liquid_fft_full`, `liquid_fft_full_asserted` and `liquid_fft_tests` the search answers and the checker cannot decide the obligations of `div2`'s band in `ffttest`.
 
-**The primitive's code.** The variants keep the OCaml code of the examples, `x / 2`, which rounds toward zero. The band is true of it for `0 ≤ n` only. The LiquidHaskell ports use `div`, which rounds down.
+**The primitive's code.** The variants keep the OCaml implementation, which rounds toward zero. Its result lies in the band on nonnegative integers and on negative multiples of the divisor. The LiquidHaskell ports use `div`, which rounds down. The checker trusts the declared types of external primitives, so this experiment checks inference under the declared bands.
