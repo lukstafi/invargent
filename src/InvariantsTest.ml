@@ -246,6 +246,62 @@ let tests = "Invariants" >::: [
       assert_equal expected (required (parse "a=Num n2 ∧ n2=n1")) in
     check [a,0; i,1; j,2] false;
     check [i,0; a,1; j,1] true);
+  "#80: hidden extremum fallback keeps type-guarded branch conclusions out of facts" >:: (fun () ->
+    let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+    let b = VNam (Type_sort, "b") in
+    let a = VNam (Type_sort, "a") in
+    let k = VNam (Num_sort, "k") in
+    let marker = Eqty (TVar a, TCons (CNam "Marker", []), dummy_loc) in
+    let residual = parse "n1=min(k,1) ∧ 1<=n1" in
+    let brs = [
+      [marker], parse "n1=0";
+      [], parse "0<=n1";
+    ] in
+    let run inv =
+      Invariants.check_hidden_extrema_clauses empty_q
+        ~owners:[1, b, [a; k]] ~brs [1, ([a; k], inv)] residual in
+    (* Without [a = Marker] in the invariant, the type-guarded conclusion
+       [n1 = 0] must stay out of [facts], leaving [1 <= n1] satisfiable. *)
+    (match run (parse "0<=k ∧ k<=1") with
+     | None -> assert_failure "expected fallback replacement"
+     | Some replaced ->
+       let st = NumS.satisfiable_exn replaced in
+       assert_bool "unconditional conclusion should enter facts"
+         (NumS.implies_cnj st (NumS.sort_formula (parse "0<=n1")));
+       assert_bool "type-guarded conclusion must not enter facts"
+         (not (NumS.implies_cnj st (NumS.sort_formula (parse "n1=0")))));
+    (* Positive control: when the invariant establishes [a = Marker],
+       the branch is unconditional and [n1 = 0] enters [facts]. *)
+    match run (marker :: parse "0<=k ∧ k<=1") with
+    | None -> assert_failure "expected fallback replacement under refined invariant"
+    | Some replaced ->
+      let st = NumS.satisfiable_exn replaced in
+      assert_bool "implied type guard should allow n1 = 0 into facts"
+        (NumS.implies_cnj st (NumS.sort_formula (parse "n1=0"))));
+  "#80: hidden extremum recheck rejects a linear restriction left after replacement" >:: (fun () ->
+    let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+    let b = VNam (Type_sort, "b") in
+    let k = VNam (Num_sort, "k") in
+    (* Replacing [n1 = min(k,1) ∧ 1 <= n1] with [n1 = n2 ∧ n1 <= 0] leaves
+       the linear component [n1 = n2 ∧ n1 <= 0 ∧ k <= n2], which excludes
+       the admitted key [k = 1]. *)
+    let residual = parse "n1=min(k,1) ∧ 1<=n1 ∧ k<=n2" in
+    let brs = [[], parse "n1=n2 ∧ n1<=0"] in
+    let run inv =
+      Invariants.check_hidden_extrema_clauses empty_q
+        ~owners:[1, b, [k]] ~brs [1, ([k], inv)] residual in
+    (match run (parse "0<=k ∧ k<=1") with
+     | _ -> assert_failure "expected recheck to reject the linear restriction"
+     | exception Contradiction (Num_sort, msg, _, _) ->
+       assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg msg);
+    (* Positive control: when the invariant admits only [k <= 0],
+       [n1 = n2 = 0] witnesses every admitted key. *)
+    match run (parse "k<=0") with
+    | None -> assert_failure "expected fallback replacement when k <= 0"
+    | Some replaced ->
+      let st = NumS.satisfiable_exn replaced in
+      assert_bool "replacement should keep the linear restriction"
+        (NumS.implies_cnj st (NumS.sort_formula (parse "k<=n2 ∧ n1<=0"))));
   "simple eval" >::
     (fun () ->
       skip_if !debug "debug";
