@@ -61,22 +61,6 @@ let collect_cases suite =
       walk (OUnitTest.Label lbl :: path) labels t in
   walk [] [] suite
 
-let filter_by_names patterns suite =
-  let matches name =
-    List.exists (fun needle -> contains ~needle name) patterns in
-  let rec walk top labels = function
-    | OUnitTest.TestCase _ as tc ->
-      if matches (String.concat ":" (List.rev labels)) then Some tc else None
-    | OUnitTest.TestList ts ->
-      (match List.filter_map (walk false labels) ts with
-       | [] -> None
-       | kept -> Some (OUnitTest.TestList kept))
-    | OUnitTest.TestLabel (lbl, t) ->
-      let labels = if top then labels else lbl :: labels in
-      Option.map (fun kept -> OUnitTest.TestLabel (lbl, kept))
-        (walk false labels t) in
-  walk true [] suite
-
 let fail_cli msg =
   Printf.eprintf "%s\n%!" msg;
   exit 2
@@ -127,27 +111,30 @@ let () =
       if not (List.exists (fun (_, name) -> contains ~needle:pat name) all_cases) then
         fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
     only_name;
+  let matched_paths =
+    if only_name = [] then []
+    else
+      List.filter_map (fun (path, name) ->
+          if List.exists (fun needle -> contains ~needle name) only_name then
+            Some path
+          else None)
+        all_cases in
   if !list_test then (
     if only_name = [] then
       List.iter (fun (path, _) -> print_endline path) all_cases
     else
-      List.iter (fun (path, name) ->
-          if List.exists (fun needle -> contains ~needle name) only_name then
-            print_endline path)
-        all_cases)
+      List.iter print_endline matched_paths)
   else (
+    let filter_paths =
+      if only_name <> [] then matched_paths else only_test in
     let selected =
-      if only_name <> [] then
-        match filter_by_names only_name suite with
-        | Some s -> s
-        | None -> fail_cli "No tests matched -only-name."
-      else if only_test <> [] then
-        match OUnitTest.test_filter ~skip:true only_test suite with
+      if filter_paths = [] then suite
+      else
+        match OUnitTest.test_filter ~skip:true filter_paths suite with
         | Some s -> s
         | None ->
           fail_cli (Printf.sprintf "Filtering test %s led to no tests."
-                      (String.concat ", " only_test))
-      else suite in
+                      (String.concat ", " filter_paths)) in
     let logger =
       OUnitLogger.combine [
         OUnitLoggerStd.create conf OUnitLogger.shard_default;

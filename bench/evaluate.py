@@ -1332,7 +1332,7 @@ def main():
             ap.error("--entry any requires at least one installed requested CHC solver")
 
     if not args.no_build:
-        subprocess.run(["dune", "build"], cwd=ROOT, check=True,
+        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
     rows = []
     for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
