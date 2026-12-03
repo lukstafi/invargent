@@ -865,10 +865,52 @@ test (f (S Z) 1 0)
         ignore (infer_source (code ^ "f (x+1)"));
         assert_rejects "a recursive call at zero is outside the declared domain" Num_abduction
           (code ^ "f 0");
-        (* The decrement is rejected only when the main loop runs out of
-           iterations, not by a refutation of the guard. *)
-        assert_rejects "decrement eventually leaves the declared domain" Not_converging
+        assert_rejects "decrement eventually leaves the declared domain" Num_contradiction
           (code ^ "f (x+ -1)"));
+      "#78: recursive guard refutation" >:: (fun () ->
+        let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
+        with_iterations 40 (fun () ->
+          assert_rejects "raising the iteration budget still refutes the decrement" Num_contradiction
+            (code ^ "f (x+ -1)"));
+        assert_rejects "decrement by two leaves the declared domain" Num_contradiction
+          (code ^ "f (x+ -2)");
+        assert_rejects "a when guard already implied by the precondition still refutes" Num_contradiction
+          (code ^ "match x with n when 0 <= n -> f (n + -1) | _ -> 0");
+        ignore (infer_source
+          (code ^ "match x with n when 2 <= n -> f (n + -1) | _ -> 0\nlet ok = f 3"));
+        assert_rejects "increment leaves an upper bound" Num_contradiction
+          "let rec f : ∀i[i≤10]. Num i → Num 0 = fun x -> f (x + 1)";
+        assert_rejects "a two-step swap decreases the sum below its lower bound" Num_contradiction
+          "let rec f : ∀i,j[1≤i ∧ 1≤j]. Num i → Num j → Num 0 = fun x y -> f y (x + -1)";
+        ignore (infer_source
+          "let rec f : ∀i,j[1≤i ∧ -1≤j]. Num i → Num j → Num 0 = fun x y -> f (x + y) y");
+        assert_rejects "a strictly negative step leaves the lower bound" Num_contradiction
+          "let rec f : ∀i,j[1≤i ∧ j≤-1]. Num i → Num j → Num 0 = fun x y -> f (x + y) y";
+        ignore (infer_source
+          "let rec f : ∀i,k[1≤k ∧ k≤i]. Num i → Num 0 = fun x -> f (x + 1)");
+        assert_rejects "guard-only indices still refute the decrement" Num_contradiction
+          "let rec f : ∀i,k[1≤k ∧ k≤i]. Num i → Num 0 = fun x -> f (x + -1)";
+        assert_rejects "pattern-bound constructor index still refutes the decrement" Num_contradiction
+          ("datatype Box : num\ndatacons Wrap : ∀n. Num n ⟶ Box n\n" ^
+           "let rec f : ∀i[1≤i]. Box i → Num 0 = function Wrap x -> f (Wrap (x + -1))");
+        ignore (infer_source
+          ("external let pos : ∀i[1≤i]. Num i → Bool = \"fun _ -> true\"\n" ^
+           "let rec f = fun x y -> let _ = pos y in f (x + -1) 1"));
+        let helper_src =
+          "external let lower : ∀i[1≤i]. Num i → Num i = \"fun i -> i\"\n" ^
+          "let rec f = fun x -> f (lower x + -1)" in
+        (match infer_source helper_src with
+         | _ -> assert_failure "expected helper-guarded decrement to be rejected"
+         | exception (Terms.Contradiction (Defs.Num_sort, _, _, loc) as exn) ->
+           let shown = Terms.pr_to_str Terms.pr_exception exn in
+           assert_bool ("expected recursive occurrence line 2 as primary span, got:\n" ^ shown)
+             (loc.Defs.beg_pos.Lexing.pos_lnum = 2 &&
+              loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol = 21);
+           assert_bool ("expected helper guard provenance note, got:\n" ^ shown)
+             (contains shown "Callee guard originates here")
+         | exception exn ->
+           assert_failure ("expected numeric contradiction, got " ^
+                           Terms.pr_to_str Terms.pr_exception exn)));
       "written existential checks each returning branch" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "let f : Nat → ∃n[1≤n]. Num n = efunction Z -> 1 | S _ -> " in
