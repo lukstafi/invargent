@@ -1094,7 +1094,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           num_neg_cns in
       let variables = NumDefs.fvs_formula proposal in
       (* A restriction on a parameter can guide positive abduction.
-         An impossible guard needs no restriction on its local indices. *)
+         A ground proposal cannot narrow the local indices. *)
       if not (VarSet.is_empty variables) &&
          not (VarSet.exists (fun v -> VarSet.mem v bvs || q.uni_v v) variables) &&
          List.for_all (fun (guard, _) ->
