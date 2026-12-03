@@ -913,7 +913,16 @@ let tests = "InvarGenT" >::: [
           (hidden ^ "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
            "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
            "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
-           "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t"));
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
+        assert_rejects "one outer witness cannot satisfy incompatible nested branch bounds"
+          Hidden_extremum
+          (bounded "0 ≤ n ∧ n ≤ 1" ^ "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
+           "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
+           "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+           "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+           "external let both : Bool → Bool → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = let t = mk 0 in function BWrap x ->\n" ^
+           "  both (ge x t) (match x with m when m <= 0 -> le m t | _ -> True)"));
       "#76: pattern-bound min/max requirements admitted by branch premises" >:: (fun () ->
         let hidden = "datatype Hidden\ndatacons Wrap : ∀n. Num n ⟶ Hidden\n" in
         let bounded guard =

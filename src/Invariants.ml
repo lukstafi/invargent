@@ -432,7 +432,7 @@ let check_hidden_extrema q ~brs rol sol residual =
     if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then Some false
     (* Projection splits every extremum into its two arms. *)
     else if List.length (List.filter extremum post) > hidden_extremum_budget then None
-    else if VarSet.is_empty all_keys then Some true
+    else if post = [] then Some true
     else
       (* Hidden indices quantified before a universal key stay free so
          [common_result_possible] picks one value before all keys. *)
@@ -490,7 +490,21 @@ let check_hidden_extrema q ~brs rol sol residual =
       let is_chain = List.for_all (fun (p1, _, _, _) ->
           List.for_all (fun (p2, _, _, _) -> subformula p1 p2 || subformula p2 p1)
             relevant) relevant in
-      if is_chain then
+      (* Independent per-branch checks are sound on a chain only when no
+         shared witness is chosen before a branch's universal key; otherwise
+         different branches could pick incompatible values for that outer
+         witness. Fall back to the joint common-premise check in that case. *)
+      let has_outer_witness =
+        match relevant with
+        | [] | [_] -> false
+        | _ ->
+          let all_public = VarSet.filter is_public
+              (List.fold_left (fun acc (_, _, prem_num, _) ->
+                   VarSet.union acc (NumDefs.fvs_formula prem_num))
+                 (NumDefs.fvs_formula post_all) relevant) in
+          VarSet.exists (fun w ->
+              VarSet.exists (fun u -> q.cmp_v w u = Left_of) all_public) required in
+      if is_chain && not has_outer_witness then
         let combine acc verdict = match acc, verdict with
           | Some false, _ | _, Some false -> Some false
           | None, _ | _, None -> None
