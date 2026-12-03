@@ -266,7 +266,7 @@ let tests = "NumS" >::: [
       (not (excluded state offset interval ["l=0"; "l= -2"]));
     assert_bool "a key for each guard excludes both"
       (excluded_after state offset interval ["l=0"; "l= -2"]));
-  "a scalar return can require a strict split in its opening key" >:: (fun () ->
+  "a scalar return can require a strict split in its opening key (limit_result_keys)" >:: (fun () ->
     let v n = VNam (Num_sort,n) in
     let key = v "k" and result = v "l" in
     let propose admission post bands required =

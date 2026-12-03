@@ -93,6 +93,9 @@ let rec texpr : uexpr -> texpr = function
 and clause (p, guards, e) =
   p, List.map (fun (a, b) -> texpr a, texpr b) guards, texpr e
 
+(* Each definition gets [no_choices], which leaves [choices.opened] empty.
+   A program that opens existential packages needs [opened] populated on its
+   definitions, as [with_fixture_openings] does. *)
 let annotated ?(normalize=false) source =
   Terms.reset_state ();
   Infer.reset_state ();
@@ -663,7 +666,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         match counted items with
         | None, _ -> assert_failure "the checker accepted wrong package parameters"
         | Some (refuted, msg), _ -> assert_bool msg refuted);
-    "a quantified package opening compares every numeric index" >:: (fun () ->
+    "quantified premise encoding exposes package index equalities and opposite guard bounds" >:: (fun () ->
         let k = num_v "k" and w = num_v "w" in
         let i = num_v "i" and j = num_v "j" in
         let package tag args = TCons (Extype tag, args) in

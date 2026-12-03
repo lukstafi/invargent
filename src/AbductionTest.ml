@@ -71,7 +71,7 @@ let tests = "Abduction" >::: [
     let validation = [fvs_sb sb, (sb, NumS.empty_state)] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
-  "an impossible interval needs no negative abduction" >:: (fun () ->
+  "an impossible interval yields no local restriction" >:: (fun () ->
     Terms.reset_state ();
     Infer.reset_state ();
     (* In state_dependent_interval, the child key equals m at both states.

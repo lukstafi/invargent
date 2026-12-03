@@ -1,17 +1,20 @@
-; `dune build @pdf` rebuilds the PDFs with TeXmacs and promotes them into doc/.
+; `dune build @pdf` rebuilds the PDFs with TeXmacs and copies them into doc/.
+; Each rule declares no targets so `dune build @all` skips it even where
+; TeXmacs is installed; `(universe)` ensures reruns restore deleted outputs
+; (trading away incremental caching on `@pdf`).
 
 (rule
  (alias pdf)
- (mode promote)
- (targets invargent.pdf)
- (deps invargent-article.tm invargent.tm biblio.bib)
+ (deps (universe) (sandbox always) invargent-article.tm invargent.tm biblio.bib)
  (action
-  (run texmacs -c invargent-article.tm %{targets} -q)))
+  (progn
+   (run texmacs -c invargent-article.tm invargent.pdf -q)
+   (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent.pdf))))
 
 (rule
  (alias pdf)
- (mode promote)
- (targets invargent-manual.pdf)
- (deps invargent-manual-article.tm invargent-manual.tm)
+ (deps (universe) (sandbox always) invargent-manual-article.tm invargent-manual.tm)
  (action
-  (run texmacs -c invargent-manual-article.tm %{targets} -q)))
+  (progn
+   (run texmacs -c invargent-manual-article.tm invargent-manual.pdf -q)
+   (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent-manual.pdf))))
