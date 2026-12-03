@@ -782,6 +782,14 @@ let tests = "InvarGenT" >::: [
         assert_rejects "the same through an alias of the parameter" Hidden_extremum
           (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)"));
+      "#77: the written precondition admits the min requirement" >::
+        run_example "written_precondition";
+      "#77: the linear control keeps the same precondition" >::
+        run_example "written_precondition_linear";
+      "#77: a caller must prove the written precondition" >:: (fun () ->
+        let source = input_file (example_path "written_precondition" ^ ".gadt") in
+        assert_rejects "one is outside the declared domain" Num_abduction
+          (source ^ "\nlet outside = f 1"));
       "#7: a max requirement on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)" in
         assert_rejects "i ≤ max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum
@@ -839,7 +847,7 @@ let tests = "InvarGenT" >::: [
         same "∀n[n ≤ 5]. Num n → Bool"
           (scheme_of "f" (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ k" ^ "let rec f = fun a -> use a (mk 0)"));
         with_iterations 4 (fun () ->
-          same "Nat → ∃l[l ≤ 2 + -1].Num l"
+          same "∀n[0 ≤ n ∧ n ≤ 2 ∧ 2 ≤ n]. Nat → ∃l[l ≤ n + -1]. Num l"
             (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Num l =\n" ^
                               "  efunction\n  | Z -> 1\n  | S d -> 1"))));
       "the final answer independently rules out assert false" >:: (fun () ->

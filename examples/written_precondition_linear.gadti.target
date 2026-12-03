@@ -1,0 +1,5 @@
+external val need : ∀i[i ≤ 0]. Num i → Bool
+
+val f : ∀k[k ≤ 0]. Num k → Bool
+
+val at_boundary : Bool
