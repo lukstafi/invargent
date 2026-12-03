@@ -394,9 +394,9 @@ let rewrite_ex_constr e phi c_args loc =
    paths in constructor payloads survive generalization. *)
 let abstract_choices (vs, phi, ty) choices =
   let scope = vars_of_list (Checker.closed_vars vs phi [ty]) in
-  let packages = List.filter (fun (p, (_, refs)) ->
-      match List.assq_opt p choices.opened with
-      | Some (Some i) when not (Hashtbl.mem ex_params i) ->
+  let packages = List.filter (fun (p, (witness, refs)) ->
+      match witness, List.assq_opt p choices.opened with
+      | WParams _, Some (Some i) when not (Hashtbl.mem ex_params i) ->
         List.for_all (function
             | _, WScope v -> VarSet.mem v scope
             | _, WOpened _ -> true

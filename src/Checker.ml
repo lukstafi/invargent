@@ -204,7 +204,9 @@ let reject detail loc =
     The checker resolves its placeholders and builds the definition, an
     equation or [Opti (u - v, -u - v)] for [v = |u|]. Both have exactly one
     solution for every value of the other variables, so [∀v. D(v) ⟹ Q]
-    implies [∃v. Q]. A wrong witness makes the conclusion fail. *)
+    implies [∃v. Q]. A conditional package parameter uses the same rule
+    with an SMT [ite] over the indices in scope at the call. A wrong
+    witness makes the conclusion fail. *)
 
 let malformed what loc =
   reject ("the search's witness " ^ what ^ " is malformed") loc
@@ -466,22 +468,44 @@ let rec gen st env e t : f =
     let p' = match opened with
       | Some i -> PCons (Extype i, [p], loc)
       | None -> p in
-    let a = fresh Type_sort in
-    let t1 = match opened with
-      | Some i when List.mem_assq p st.choices.packages ->
-        (* The parameters of the package the search chose. *)
-        let params, refs = List.assq p st.choices.packages in
-        let ph = resolve_refs st ~scheme:VarMap.empty "for the package" loc refs in
-        let params = List.map (hvsubst_typ ph) params in
-        if List.exists (fun t -> not (VarSet.for_all (fun v ->
-            List.exists (fun (q, _) -> VarMap.find_opt q ph = Some v) refs)
-            (fvs_typ t))) params
-        then malformed "for the package" loc;
-        TCons (Extype i, params)
-      | _ -> TVar a in
-    ex [a] (Conj [gen st env e1 t1;
-                  gen_clause ~arm:false ?opening:(Option.map (fun _ -> p) opened)
-                    {st with chain} env t1 t (p', [], e2)])
+    let check t1 =
+      Conj [gen st env e1 t1;
+            gen_clause ~arm:false ?opening:(Option.map (fun _ -> p) opened)
+              {st with chain} env t1 t (p', [], e2)] in
+    let infer () = let a = fresh Type_sort in ex [a] (check (TVar a)) in
+    match opened, List.assq_opt p st.choices.packages with
+    | Some i, Some (witness, refs) ->
+      let tag = Extype i and what = "for the package" in
+      (match witness with
+       | WIfLt _ when !Smt.int_mode -> infer ()
+       | _ ->
+         let ph = resolve_refs st ~scheme:VarMap.empty what loc refs in
+         let in_scope vs =
+           if not (VarSet.for_all (fun v -> VarMap.mem v ph) vs) then malformed what loc in
+         match witness with
+         | WParams params ->
+           List.iter (fun t -> in_scope (fvs_typ t)) params;
+           check (TCons (tag, List.map (hvsubst_typ ph) params))
+         | WIfLt (a, b, yes, no) ->
+           (match Hashtbl.find_opt st.constructors tag with
+            | Some (_, _, _, _, [t]) when typ_sort t = Num_sort -> ()
+            | _ -> malformed what loc);
+           let rec valid = function
+             | NumDefs.Cst (_, d) -> d <> 0
+             | NumDefs.Lin (_, d, v) -> d <> 0 && var_sort v = Num_sort
+             | NumDefs.Add ts -> List.for_all valid ts in
+           let resolve term =
+             if not (valid term) then malformed what loc;
+             in_scope (NumDefs.fvs_term term);
+             NumDefs.hvsubst_term ph term in
+           let a = resolve a and b = resolve b
+           and yes = resolve yes and no = resolve no in
+           let key = fresh Num_sort in
+           (* The equation gives a key for every valuation in the outer
+              scope, before the package can introduce its payload. *)
+           all [key] (imp [Smt.conditional_key_atom (lin key) a b yes no loc]
+                        (check (TCons (tag, [TVar key])))))
+    | _ -> infer ()
 
 (* With [receives], the clause takes the argument of a function whose type
    a scheme gives: the argument, and every variable the pattern binds, is a
@@ -802,19 +826,26 @@ let rec split univ prems acc f =
 
 (** {2 Printing} *)
 
+let pr_premises ppf prems =
+  let print ppf = function
+    | PredVarU (id,_,_) as atom when id = Smt.conditional_key_pred ->
+      Format.pp_print_string ppf (Smt.atom atom)
+    | atom -> pr_atom ppf atom in
+  Aux.pr_sep_list " ∧" print ppf prems
+
 let rec pr_f ppf = function
   | Atoms ls ->
     Format.fprintf ppf "@[<hov 2>%a@]" pr_formula (List.map (fun l -> l.atom) ls)
   | Conj fs ->
     Format.fprintf ppf "@[<hv 0>%a@]"
       (Format.pp_print_list ~pp_sep:(fun ppf () -> Format.fprintf ppf " ∧@ ") pr_f) fs
-  | Imp (p, f) -> Format.fprintf ppf "@[<hv 2>[%a] ⟹@ %a@]" pr_formula p pr_f f
+  | Imp (p, f) -> Format.fprintf ppf "@[<hv 2>[%a] ⟹@ %a@]" pr_premises p pr_f f
   | All (vs, f) -> Format.fprintf ppf "@[<hv 2>∀%a.@ %a@]" pr_vars (vars_of_list vs) pr_f f
   | Ex (vs, f) -> Format.fprintf ppf "@[<hv 2>∃%a.@ (%a)@]" pr_vars (vars_of_list vs) pr_f f
 
 let pr_obligation ppf ob =
   Format.fprintf ppf "@[<hv 2>∀%a.@ [%a] ⟹@ %a@]"
-    pr_vars (vars_of_list ob.univ) pr_formula ob.prems pr_f ob.goal
+    pr_vars (vars_of_list ob.univ) pr_premises ob.prems pr_f ob.goal
 
 (** {2 Solving} *)
 

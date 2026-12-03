@@ -266,6 +266,27 @@ let tests = "NumS" >::: [
       (not (excluded state offset interval ["l=0"; "l= -2"]));
     assert_bool "a key for each guard excludes both"
       (excluded_after state offset interval ["l=0"; "l= -2"]));
+  "a scalar return can require a strict split in its opening key" >:: (fun () ->
+    let v n = VNam (Num_sort,n) in
+    let key = v "k" and result = v "l" in
+    let propose admission post bands required =
+      conditional_key ~scope:(vars_of_list [v "i";key]) ~key ~result
+        ~admission:(numeric_formula admission) ~post:(numeric_formula post)
+        ~bands:(List.map numeric_formula bands) ~required:(numeric_formula required) dummy_loc in
+    let equal a b = assert_bool (Format.asprintf "%a differs from %a" pr_term a pr_term b)
+        (implies_cnj (satisfiable_exn []) [Eq (a,b,dummy_loc)]) in
+    (match propose "0<=i ∧ i<=1 ∧ 0<=k ∧ k<=1 ∧ min(i+k + -1,2 + -i + -k)<=0"
+             "l<=1 ∧ min(k+l + -1,1 + -k)<=0" ["i+1<=l"]
+             "2 l + -i<=1 ∧ min(k+2 l + -i + -1,1 + -k)<=0" with
+     | Some (Terms.WIfLt (a,b,yes,no)) ->
+       equal (Add [b;scale_term (-1) 1 a]) (Add [Cst (1,1);Lin (-1,1,key)]);
+       equal yes (Add [Cst (1,2);Lin (-1,2,v "i");Lin (1,2,key)]);
+       equal no (Add [Cst (1,2);Lin (-1,2,v "i")])
+     | _ -> assert_failure "no strict conditional key");
+    (match propose "0<=k ∧ k<=2" "l+k<=2" ["2<=l"] "l<=1" with
+     | Some (Terms.WParams [Terms.Alien (Terms.Num_term t)]) -> equal t (Cst (1,1))
+     | _ -> assert_failure "no affine key");
+    assert_equal None (propose "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let v name = VNam (Num_sort,name) in
     let l = Lin (1,1,v "l") and i = Lin (1,1,v "i") in

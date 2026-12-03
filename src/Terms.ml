@@ -826,13 +826,19 @@ type witness = { wvar : var_name; wdef : wdef }
 (** The placeholders of a group of witness terms. *)
 type wrefs = (var_name * wref) list
 
+(** The package type at an opening. A conditional chooses its sole numeric
+    parameter with a strict guard on indices available before the opening. *)
+type package_witness =
+  | WParams of typ list
+  | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
+
 (** The choices of the search in one toplevel definition: which package
     each [let ... in] opens, the parameters of an opened package, and the
     witnesses at uses of variables, keyed by the name and location of the
     use. *)
 type choices = {
   opened : (pat * int option) list;
-  packages : (pat * (typ list * wrefs)) list;
+  packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * loc) * (witness list * wrefs)) list;
 }
 

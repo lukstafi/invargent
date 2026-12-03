@@ -377,7 +377,10 @@ let abs_refs = [num_v "u", WScheme (num_v "n")]
 
 (* Inference as [verdict] runs it, on a fixture, returning the annotated
    program. *)
-let infer_example name =
+let infer_example ?(num_abduction_timeout = !NumS.abd_timeout_count) name =
+  let saved = !NumS.abd_timeout_count in
+  NumS.abd_timeout_count := num_abduction_timeout;
+  Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved) @@ fun () ->
   let path = "./examples/" ^ name ^ ".gadt" in
   let path = if Sys.file_exists path then path else "../examples/" ^ name ^ ".gadt" in
   Terms.reset_state ();
@@ -648,16 +651,76 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         let items = List.map (function
             | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.packages <> [] ->
               changed := true;
-              let packages = List.map (fun (p, (params, refs)) ->
-                  p, (List.map (fun t ->
-                      if typ_sort t = Num_sort then num (NumDefs.Cst (1000, 1)) else t)
-                      params, refs)) ch.packages in
+              let packages = List.map (function
+                  | p, (WParams params, refs) ->
+                    p, (WParams (List.map (fun t ->
+                        if typ_sort t = Num_sort then num (NumDefs.Cst (1000, 1)) else t)
+                        params), refs)
+                  | entry -> entry) ch.packages in
               ILetRecVal (d, x, e, sch, tests, {ch with packages}, lc)
             | item -> item) (infer_example "liquid_heapsort_heapify_simpler2") in
         assert_bool "no package parameters were exported" !changed;
         match counted items with
         | None, _ -> assert_failure "the checker accepted wrong package parameters"
         | Some (refuted, msg), _ -> assert_bool msg refuted);
+    "the recursive opening needs its conditional key" >:: (fun () ->
+        let removed = ref false in
+        let items = infer_example ~num_abduction_timeout:40 "limit_result_keys" in
+        let body_only strip = List.map (function
+            | ILetRecVal (d, x, e, sch, _, ch, lc) ->
+              let packages = if not strip then ch.packages else
+                  List.filter (function
+                      | PVar ("prior",_), (WIfLt _,_) -> removed := true; false
+                      | _ -> true) ch.packages in
+              ILetRecVal (d, x, e, sch, [], {ch with packages}, lc)
+            | item -> item) items in
+        (match counted (body_only false) with
+         | None, n -> assert_equal ~printer:string_of_int 0 n
+         | Some (_, msg), _ -> assert_failure msg);
+        let _, n = counted (body_only true) in
+        assert_bool "no conditional key was exported at prior" !removed;
+        assert_bool "removing the recursive key left no quantified query" (n>0));
+    "a hand-written conditional key is checked at the strict boundary" >:: (fun () ->
+        let items = annotated ~normalize:true (fixture_source "limit_result_keys") in
+        let rec find_prior = function
+          | Letin (_, (PVar ("prior",_) as p), _, _, _) -> Some p
+          | Lam (_, arms, _) | ExLam (_, arms, _) ->
+            List.find_map (fun (_,_,e) -> find_prior e) arms
+          | _ -> None in
+        let with_key make = List.map (function
+            | ILetRecVal (d, "run", e, (_,_,ty as sch), _, ch, lc) ->
+              let p = match find_prior e with
+                | Some p -> p | None -> assert_failure "no opening of prior" in
+              let opened = match return_type ty with
+                | TCons (Extype i,_) -> [p,Some i]
+                | _ -> assert_failure "run does not return a package" in
+              ILetRecVal (d, "run", e, sch, [],
+                          {ch with opened; packages = [p,make p]}, lc)
+            | item -> item) items in
+        let open NumDefs in
+        let i = num_v "i" and k = num_v "k" in
+        let one = Cst (1,1) and key = Lin (1,1,k) in
+        let no = Add [Cst (1,2); Lin (-1,2,i)] in
+        let yes = Add [no; Lin (1,2,k)] in
+        let refs = [i,WScope i; k,WScope k] in
+        let run witness = counted (with_key (fun _ -> witness,refs)) in
+        (match run (WIfLt (key,one,yes,no)) with
+         | None, n -> assert_equal ~printer:string_of_int 0 n
+         | Some (_,msg), _ -> assert_failure msg);
+        let refutes reason = function
+          | Some (true,msg), n ->
+            assert_bool msg (contains msg reason);
+            assert_equal ~printer:string_of_int 0 n
+          | Some (false,msg), _ -> assert_failure msg
+          | None, _ -> assert_failure ("accepted a key that fails " ^ reason) in
+        refutes "assert false" (run (WParams [num yes]));
+        refutes "requirement of Ex" (run (WParams [num no]));
+        refutes "assert false" (run (WIfLt (one,key,no,yes)));
+        let own = num_v "own" in
+        refutes "witness for the package is malformed"
+          (counted (with_key (fun p ->
+               WIfLt (Lin (1,1,own),one,yes,no),
+               (own,WOpened (p,"prior",[0])) :: refs))));
     "a pattern binding with a contradictory scheme is rejected" >:: (fun () ->
         (* Under a false constraint the body's obligation is vacuous, so the
            scheme itself must be satisfiable. *)
