@@ -594,6 +594,16 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         | () -> assert_failure "the checker accepted a contradictory scheme"
         | exception Checker.Rejected {msg; _} ->
           assert_bool msg (contains msg "satisfiability of the type"));
+    "checker stats record wall time on a rejected program" >:: (fun () ->
+        let before = Checker.stats.Checker.time in
+        let binding = ILetVal (None, One dummy_loc, String ("ok", dummy_loc),
+                               ([], [CFalse dummy_loc], TCons (numtype, [num (NumDefs.Cst (0, 1))])),
+                               [], no_choices, dummy_loc) in
+        match Checker.check_program [binding] with
+        | () -> assert_failure "the checker accepted a contradictory scheme"
+        | exception Checker.Rejected _ ->
+          assert_bool "expected Checker.stats.time to advance on rejection"
+            (Checker.stats.Checker.time > before));
     "a missing solver is an error naming -no_check" >:: (fun () ->
         let old = !Checker.solver_command in
         Checker.solver_command := "invargent-no-such-solver -in";

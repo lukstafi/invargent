@@ -41,17 +41,25 @@ jobs:
           echo "$RUNNER_TEMP/z3-5.4.1-x64-glibc-2.39/bin" >> "$GITHUB_PATH"
           rm z3.zip
 
-      - run: opam install -y . --deps-only --with-test
+      - run: opam install -y . --deps-only --with-test --with-doc
 
       - name: Build
         run: opam exec -- dune build
 
+      - name: Build API documentation
+        run: opam exec -- dune build @doc-private
+
       # The runners are several times slower than the machine that measured
       # the checker's expected rejections; its time limit scales with them.
+      # --no-buffer streams per-case timings as cases finish, so a timed-out
+      # run still shows where it spent its time.
       - name: Run the test suite
         env:
           INVARGENT_CHECK_TIMEOUT_MS: "60000"
-        run: opam exec -- dune test
+        run: opam exec -- dune test --no-buffer
+
+      - name: Smoke-test bench/evaluate.py
+        run: opam exec -- python3 -B bench/test_evaluate.py
 
       - name: Check that the tests leave no untracked files
         run: |

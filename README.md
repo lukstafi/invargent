@@ -39,15 +39,16 @@ Prose in the notes and the documentation follows the style guide in [AGENTS.md](
 
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
 
-Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.
+Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the default build and the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them (`--with-doc` adds `odoc`).
 
 ```
-dune build              # build the executable, _build/install/default/bin/invargent
+dune build              # build _build/install/default/bin/invargent and the test executables
+dune build @install     # build only the executable (without ounit2)
 dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3, latexmk, acmart)
-dune build @doc-private # build the API documentation into _build/default/_doc/_html (needs odoc)
+dune build @doc-private # build the API documentation into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
 
@@ -57,7 +58,7 @@ Running `invargent` and the tests also needs the SMT solver [z3](https://github.
 
 The search falls back on proposal strategies and internal retries when its first attempt fails: retries in other modes, rewrites of the source, proposed typings of calls, guards for cyclic values, abduction-internal retries, and solver-iteration recovery passes. `-list_strategies` prints their names. `-disable name1,name2` switches the named strategies off, and so does `-disable cycles` for the six cyclic-value guards, or `-disable all`. A strategy that is off behaves as if it had no answer, so the search goes on to the next alternative. With nothing disabled the search is unchanged. `-reached` prints, on exit, the strategies the run consulted. `bench/evaluate.py --ablation` switches each strategy off in turn over the examples (see `bench/README.md`).
 
-The test executable takes ounit2's options after `--`. For example, `dune exec src/Tests.exe -- -list-test` lists the cases, `-only-test <path>` runs a selection, `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process.
+The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains the substring — combine it with `-list-test` to preview the matches. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` across rebases. `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
 
 To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
 

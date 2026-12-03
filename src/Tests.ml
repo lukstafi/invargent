@@ -1,25 +1,89 @@
 open OUnit
 
-let tests =
-  "InvarGenT" >::: [TermsTest.tests; InferTest.tests;
-                    OrderSTest.tests; NumSTest.tests;
-                    AbductionTest.tests; DisjElimTest.tests;
-                    InvariantsTest.tests; InvarGenTTest.tests;
-                    CheckerTest.tests; HornTest.tests;
-                    StrategyTest.tests; TraceTest.tests]
+let subsuites =
+  [TermsTest.tests; InferTest.tests;
+   OrderSTest.tests; NumSTest.tests;
+   AbductionTest.tests; DisjElimTest.tests;
+   InvariantsTest.tests; InvarGenTTest.tests;
+   CheckerTest.tests; HornTest.tests;
+   StrategyTest.tests; TraceTest.tests]
 
-(* ounit2 counts a todo case as a failure. The todo cases here record known
-   limitations, so they are reported as skips, with the reason kept. *)
-let rec todo_as_skip = function
+(* ounit2 counts a todo case as a failure, so todo cases become skips with
+   their reason kept. Each non-skipped case prints its wall time, OCaml CPU
+   time, and checker wall time so slow phases show up in CI logs. *)
+let rec prepare labels = function
   | TestCase f ->
+    let name = String.concat ":" (List.rev labels) in
     TestCase (fun () ->
-        try f () with OUnitTest.Todo msg -> skip_if true ("todo: " ^ msg))
-  | TestList tests -> TestList (List.map todo_as_skip tests)
-  | TestLabel (label, test) -> TestLabel (label, todo_as_skip test)
+        let wall0 = Unix.gettimeofday () in
+        let cpu0 = Sys.time () in
+        let check0 = Checker.stats.Checker.time in
+        let skipped = ref false in
+        let report_time () =
+          if not !skipped then (
+            let wall = Unix.gettimeofday () -. wall0 in
+            let cpu = Sys.time () -. cpu0 in
+            let check = Checker.stats.Checker.time -. check0 in
+            Format.print_flush ();
+            Printf.printf "[time] %s: wall=%.3fs cpu=%.3fs check=%.3fs\n%!"
+              name wall cpu check) in
+        Fun.protect ~finally:report_time (fun () ->
+            try f () with
+            | OUnitTest.Todo msg ->
+              skipped := true;
+              skip_if true ("todo: " ^ msg)
+            | OUnitTest.Skip _ as exn ->
+              skipped := true;
+              raise exn))
+  | TestList tests -> TestList (List.map (prepare labels) tests)
+  | TestLabel (label, test) -> TestLabel (label, prepare (label :: labels) test)
 
-(* run_test_tt_main reads ounit2's options (-runner, -shards, -only-test,
-   -list-test) from the command line and exits 1 when a case fails or
-   errors. Its default runner forks worker processes. *)
+let tests = "InvarGenT" >::: List.map (prepare []) subsuites
+
+let contains ~needle haystack =
+  let nlen = String.length needle and hlen = String.length haystack in
+  let rec at i =
+    i + nlen <= hlen && (String.sub haystack i nlen = needle || at (i + 1)) in
+  at 0
+
+(* Return (ounit2 path, stable label name) for every leaf case. The outer
+   "InvarGenT" root is omitted from the label name so -only-name InvarGenT
+   selects only the fixture sub-suite. *)
+let collect_cases suite =
+  let rec walk path labels = function
+    | OUnitTest.TestCase _ ->
+      [OUnitTest.string_of_path path, String.concat ":" (List.rev labels)]
+    | OUnitTest.TestList ts ->
+      List.concat (List.mapi (fun i t ->
+          walk (OUnitTest.ListItem i :: path) labels t) ts)
+    | OUnitTest.TestLabel (lbl, t) ->
+      let labels = if path = [] then labels else lbl :: labels in
+      walk (OUnitTest.Label lbl :: path) labels t in
+  walk [] [] suite
+
+let filter_by_names patterns suite =
+  let matches name =
+    List.exists (fun needle -> contains ~needle name) patterns in
+  let rec walk top labels = function
+    | OUnitTest.TestCase _ as tc ->
+      if matches (String.concat ":" (List.rev labels)) then Some tc else None
+    | OUnitTest.TestList ts ->
+      (match List.filter_map (walk false labels) ts with
+       | [] -> None
+       | kept -> Some (OUnitTest.TestList kept))
+    | OUnitTest.TestLabel (lbl, t) ->
+      let labels = if top then labels else lbl :: labels in
+      Option.map (fun kept -> OUnitTest.TestLabel (lbl, kept))
+        (walk false labels t) in
+  walk true [] suite
+
+let fail_cli msg =
+  Printf.eprintf "%s\n%!" msg;
+  exit 2
+
+(* Reads ounit2's options (-runner, -shards, -only-test, -list-test) plus
+   -only-name for position-independent substring selection, and exits 1 when
+   a case fails or errors. Its default runner forks worker processes. *)
 let () =
   (* A slower machine needs more time for the same verdicts. *)
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
@@ -30,4 +94,71 @@ let () =
   if Sys.getenv_opt "OUNIT_SHARDS" = None then
     Unix.putenv "OUNIT_SHARDS"
       (string_of_int (Domain.recommended_domain_count ()));
-  OUnit2.run_test_tt_main (OUnit.ounit2_of_ounit1 (todo_as_skip tests))
+  let suite = OUnit.ounit2_of_ounit1 tests in
+  let only_test = ref [] in
+  let only_name = ref [] in
+  let list_test = ref false in
+  let extra_specs = [
+    "-only-test",
+    Arg.String (fun str -> only_test := str :: !only_test),
+    "path Run only the selected tests (by ounit2 path).";
+    "-only-name",
+    Arg.String (fun str -> only_name := str :: !only_name),
+    "substring Run only tests whose name contains substring (repeatable).";
+    "-list-test",
+    Arg.Set list_test,
+    " List tests";
+  ] in
+  let preset =
+    match suite with
+    | OUnitTest.TestLabel (suite_name, _) -> ["suite_name", suite_name]
+    | OUnitTest.TestCase _ | OUnitTest.TestList _ -> [] in
+  let conf =
+    OUnitConf.load
+      ~preset:(OUnitChooser.preset (OUnitRunner.preset preset))
+      extra_specs in
+  let only_test = List.rev !only_test in
+  let only_name = List.rev !only_name in
+  if only_name <> [] && only_test <> [] then
+    fail_cli "Cannot combine -only-name and -only-test.";
+  let all_cases = collect_cases suite in
+  List.iter (fun pat ->
+      if pat = "" then fail_cli "Empty pattern for -only-name.";
+      if not (List.exists (fun (_, name) -> contains ~needle:pat name) all_cases) then
+        fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
+    only_name;
+  if !list_test then (
+    if only_name = [] then
+      List.iter (fun (path, _) -> print_endline path) all_cases
+    else
+      List.iter (fun (path, name) ->
+          if List.exists (fun needle -> contains ~needle name) only_name then
+            print_endline path)
+        all_cases)
+  else (
+    let selected =
+      if only_name <> [] then
+        match filter_by_names only_name suite with
+        | Some s -> s
+        | None -> fail_cli "No tests matched -only-name."
+      else if only_test <> [] then
+        match OUnitTest.test_filter ~skip:true only_test suite with
+        | Some s -> s
+        | None ->
+          fail_cli (Printf.sprintf "Filtering test %s led to no tests."
+                      (String.concat ", " only_test))
+      else suite in
+    let logger =
+      OUnitLogger.combine [
+        OUnitLoggerStd.create conf OUnitLogger.shard_default;
+        OUnitLoggerHTML.create conf;
+        OUnitLoggerJUnit.create conf;
+        OUnitLoggerCI.create conf;
+      ] in
+    let runner_name, runner = OUnitRunner.choice conf in
+    let chooser_name, chooser = OUnitChooser.choice conf in
+    OUnitLogger.infof logger "Runner: %s" runner_name;
+    OUnitLogger.infof logger "Chooser: %s" chooser_name;
+    let results = OUnitCore.run_test_tt conf logger runner chooser selected in
+    if not (OUnitResultSummary.was_successful results) then
+      exit 1)

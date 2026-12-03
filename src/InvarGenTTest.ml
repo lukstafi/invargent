@@ -117,7 +117,6 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file () =
   if !debug then Printexc.record_backtrace true;
-  let ntime = Sys.time () in
   Terms.reset_state ();
   Infer.reset_state ();
   let file = example_path file in
@@ -259,8 +258,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   NumS.abd_timeout_count := old_num_abd_timeout;
   NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
   Defs.nodeadcode := old_nodeadcode;
-  Invariants.timeout_count := old_iterations_timeout;
-  Format.printf " t=%.3fs " (Sys.time () -. ntime)
+  Invariants.timeout_count := old_iterations_timeout
 
 let run_example ?test_annot ?cmp_sig ?full_annot name () =
   test_case ?test_annot ?cmp_sig ?full_annot

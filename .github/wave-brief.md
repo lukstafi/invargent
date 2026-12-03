@@ -42,10 +42,10 @@ verified by running and what you verified by reading.
 - The toolchain is the box's opam switch `5.5.1` (already current in your shell: `which dune` is
   `~/.opam/5.5.1/bin/dune`) with `ounit2`, and z3 5.4.1 at `/opt/homebrew/bin/z3`, the version CI
   pins. Install nothing into the switch; a missing tool is a report to the coordinator.
-- `dune build` does not build `src/Tests.exe` (#94): build it with `dune build @all` or let
-  `dune test` build it. `dune build` takes seconds and needs no slot. It writes `_build/` in your
-  worktree, and two `dune` processes in one worktree block each other on its lock, so never start
-  a build while a batch of yours runs.
+- `dune build` compiles both `_build/install/default/bin/invargent` and the test executables
+  (`src/Tests.exe`, `src/CheckProgramFlags.exe`). It takes seconds and needs no slot. It writes
+  `_build/` in your worktree, and two `dune` processes in one worktree block each other on its
+  lock, so never start a build while a batch of yours runs.
 - **Every test batch is slot-wrapped, `--cpu`, with two shards and CI's checker time limit.** The
   box is shared with other workers and another wave, and the checker's verdicts on some fixtures
   depend on z3's time limit (#39): under load a short limit turns a proof into `Undecided`. The
@@ -54,11 +54,12 @@ verified by running and what you verified by reading.
 
       env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force
 
-  A targeted batch replaces `dune test --force` with `dune exec src/Tests.exe -- -only-test
-  <path> [-only-test <path>...]` (`dune exec src/Tests.exe -- -list-test` prints the paths; it
-  needs no slot). Test paths of the form `InvarGenT:7:InvarGenT:N` shift when a sibling adds a
-  case, so look a path up again after every rebase. Iterate on targeted batches. A slot refusal
-  leaves the suite unrun. Use the test batch's own exit status when recording a result.
+  A targeted batch replaces `dune test --force` with `dune exec src/Tests.exe -- -only-name
+  <substring> [-only-name <substring>...]` (`dune exec src/Tests.exe -- -only-name <substring>
+  -list-test` previews matching cases and needs no slot). OUnit2's positional `-only-test` paths
+  (`InvarGenT:7:InvarGenT:N`) shift when a sibling adds a case, so prefer `-only-name`. Iterate on
+  targeted batches. A slot refusal leaves the suite unrun. Use the test batch's own exit status
+  when recording a result.
 - **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
   This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
   rules for measurements, cross-box runs and batches expected to hold a slot past about
