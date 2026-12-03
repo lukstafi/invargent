@@ -17,6 +17,7 @@ By default the export starts each root, a definition that no later definition us
 ## Summary
 
 **Of the 114 problems, 70 received an unsat verdict under `-horn_entry any`.** Every solver answered unsat on 70.
+For 70 of these problems, a checked solution satisfies the default clauses on a reading where a solver reported unsat under `any`.
 42 have a solution from some solver that passes InvarGenT's check. Every solver left 2 undecided.
 
 Over the reals, InvarGenT's answer solves the `any` clauses for 42 problems. It solves the default clauses and reports failures only at entries under `any` for 69. If the inferred root preconditions are the weakest ones, those problems have no solution. The answer gives no sat or unsat prediction for `constructor_value_bounds`, `inferred_folded_cycle`, `weighted_prefix_cycle`.
@@ -38,9 +39,9 @@ The table lists mismatches, definite verdicts without a prediction for the solve
 
 | program | solver | expected | verdict | detail |
 |---|---|---|---|---|
-| constructor_value_bounds | spacer | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
-| constructor_value_bounds | spacer_int | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
-| constructor_value_bounds | eldarica | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
+| constructor_value_bounds | spacer | no prediction | unsat | InvarGenT's answer check fails at the arm at line 7, column 4 of the definition of append; the definition of unpack; the entry of use |
+| constructor_value_bounds | spacer_int | no prediction | unsat | InvarGenT's answer check fails at the arm at line 7, column 4 of the definition of append; the definition of unpack; the entry of use |
+| constructor_value_bounds | eldarica | no prediction | unsat | InvarGenT's answer check fails at the arm at line 7, column 4 of the definition of append; the definition of unpack; the entry of use |
 | inferred_folded_cycle | eldarica | no prediction | sat | InvarGenT's answer supplies no prediction for this reading (model check: passes) |
 
 Undecided under `-horn_entry any`:
@@ -72,7 +73,7 @@ Undecided under `-horn_entry any`:
 
 ## Programs
 
-"Root preconditions" lists the roots whose inferred scheme has a constraint, as the signature prints it. "Answer" is InvarGenT's answer checked against the `any` clauses over the reals, and "answer, Int" against the integer reading. Each solver has its verdict on the default export, then its verdict, time and checked solution under `any`.
+"Root preconditions" shows the constraints of roots that have one signature each. "Answer" is InvarGenT's answer checked against the `any` clauses over the reals, and "answer, Int" against the integer reading. Each solver has its verdict on the default export, then its verdict, time and checked solution under `any`.
 
 | program | tier | root preconditions | answer | answer, Int | spacer, inferred | spacer, any | (s) | solution | spacer_int, inferred | spacer_int, any | (s) | solution | eldarica, inferred | eldarica, any | (s) | solution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
