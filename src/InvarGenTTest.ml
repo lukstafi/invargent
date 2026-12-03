@@ -281,7 +281,7 @@ type rejection =
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
-  | Hidden_extremum  (** a min/max requirement constrains a parameter beyond its precondition (#7) *)
+  | Hidden_extremum  (** a min/max requirement constrains an index beyond its precondition or branch premise (#7, #76) *)
   | Type_abduction  (** term abduction finds no type answer *)
   | Source of string  (** a lexer, parser or scope error whose message contains the string *)
 
@@ -294,7 +294,7 @@ let pr_rejection = function
   | Reachable_assert -> "a reachable assert false"
   | Range -> "a range stop"
   | Not_converging -> "non-converging answers"
-  | Hidden_extremum -> "a min/max requirement beyond the precondition"
+  | Hidden_extremum -> "a min/max requirement beyond the precondition or branch premise"
   | Type_abduction -> "a failed term abduction"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
 
@@ -862,6 +862,117 @@ let tests = "InvarGenT" >::: [
           same "Nat → ∃l[l ≤ 2 + -1].Num l"
             (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Num l =\n" ^
                               "  efunction\n  | Z -> 1\n  | S d -> 1"))));
+      "#76: a min/max requirement on a pattern-bound index" >:: (fun () ->
+        let hidden = "datatype Hidden\ndatacons Wrap : ∀n. Num n ⟶ Hidden\n" in
+        let bounded guard =
+          "datatype Bounded\ndatacons BWrap : ∀n[" ^ guard ^ "]. Num n ⟶ Bounded\n" in
+        let phantom = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" in
+        assert_rejects "Wrap opens an unbounded n, so need x fails at n = 1" Hidden_extremum
+          (hidden ^ need_min ^ "let f = function Wrap x -> need x");
+        assert_rejects "the same through an alias of the pattern index" Hidden_extremum
+          (hidden ^ need_min ^
+           "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
+           "let f = function Wrap x -> need (id x)");
+        assert_rejects "Wrap opens an unbounded n for i ≤ max(k, 3) with k ≤ 5" Hidden_extremum
+          (hidden ^ phantom ^ "let f = function Wrap x -> use x (mk 0)");
+        assert_rejects "n ≤ 1 does not cover need x at n = 1" Hidden_extremum
+          (bounded "n ≤ 1" ^ need_min ^ "let f = function BWrap x -> need x");
+        assert_rejects "n ≤ 6 does not cover i ≤ max(k, 3) with k ≤ 5 at n = 6" Hidden_extremum
+          (bounded "n ≤ 6" ^ phantom ^ "let f = function BWrap x -> use x (mk 0)");
+        assert_rejects "0 ≤ x admits x = 1, where need x fails" Hidden_extremum
+          (hidden ^ need_min ^
+           "let f = function Wrap x when 0 <= x -> need x | Wrap _ -> False");
+        assert_rejects "y = x + 1 with y ≤ 6 fails at y = 6" Hidden_extremum
+          (hidden ^ phantom ^
+           "let f = function Wrap x -> let y = x + 1 in\n" ^
+           "  match y with m when m <= 6 -> use m (mk 0) | _ -> False");
+        assert_rejects "outer mk 0 with m ≤ 6 fails at m = 6" Hidden_extremum
+          (hidden ^ phantom ^
+           "let f = function Wrap x -> let t = mk 0 in\n" ^
+           "  match x with m when m <= 6 -> use m t | _ -> False");
+        assert_rejects "n ≤ m with unconstrained parameter m fails at m = n = 1" Hidden_extremum
+          ("datatype Box : num\ndatacons BWrap : ∀m, n[n ≤ m]. Num n ⟶ Box m\n" ^
+           need_min ^ "let f = function BWrap x -> need x");
+        assert_rejects "an unconstrained opened external existential fails need" Hidden_extremum
+          ("external let mk : ∀k. Num k → ∃n. Num n = \"fun _ -> 1\"\n" ^
+           need_min ^ "let f = fun a -> let x = mk a in need x");
+        assert_rejects "an inferred existential bounded by n ≤ 6 fails at n = 6" Hidden_extremum
+          (nat ^ "let rec mk_nat = efunction Z -> 6 | S n -> let r = mk_nat n in r + (-1)\n" ^
+           phantom ^ "let f = fun a -> let x = mk_nat a in use x (mk 0)");
+        assert_rejects "non-variable let pattern still refuses the dropped extremum" Hidden_extremum
+          (hidden ^ need_min ^ "let (f, g) = ((function Wrap x -> need x), 0)");
+        assert_rejects "an unsatisfied pattern extremum cannot hide assert false" Hidden_extremum
+          (hidden ^ need_min ^
+           "let f = function Wrap x -> let y = need x in\n" ^
+           "  (match x with m when 1 <= m -> assert false | _ -> y)");
+        assert_rejects "one bad arm beside a bounded arm is still refused" Hidden_extremum
+          ("datatype Hidden\ndatacons Good : ∀n[n ≤ 0]. Num n ⟶ Hidden\n" ^
+           "datacons Bad : ∀n. Num n ⟶ Hidden\n" ^ need_min ^
+           "let f = function Good x -> need x | Bad x -> need x");
+        assert_rejects "a witness chosen before Wrap cannot vary with n" Hidden_extremum
+          (hidden ^ "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
+           "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
+           "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t"));
+      "#76: pattern-bound min/max requirements admitted by branch premises" >:: (fun () ->
+        let hidden = "datatype Hidden\ndatacons Wrap : ∀n. Num n ⟶ Hidden\n" in
+        let bounded guard =
+          "datatype Bounded\ndatacons BWrap : ∀n[" ^ guard ^ "]. Num n ⟶ Bounded\n" in
+        let phantom = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" in
+        let accepts source = ignore (infer_source source) in
+        assert_scheme "Bounded → Bool" "f"
+          (bounded "n ≤ 0" ^ need_min ^ "let f = function BWrap x -> need x");
+        assert_scheme "Bounded → Bool" "f"
+          (bounded "n ≤ 5" ^ phantom ^ "let f = function BWrap x -> use x (mk 0)");
+        accepts (hidden ^ need_min ^
+                 "let f = function Wrap x when x <= 0 -> need x | Wrap _ -> False");
+        accepts (hidden ^ phantom ^
+                 "let f = function Wrap x when x <= 5 -> use x (mk 0) | Wrap _ -> False");
+        accepts (hidden ^ phantom ^
+                 "let f = function Wrap x -> let y = x + 1 in\n" ^
+                 "  match y with m when m <= 5 -> use m (mk 0) | _ -> False");
+        accepts (hidden ^ phantom ^
+                 "let f = function Wrap x -> let t = mk 0 in\n" ^
+                 "  match x with m when m <= 5 -> use m t | _ -> False");
+        assert_scheme "∀n[n ≤ 5]. Box n → Bool" "f"
+          ("datatype Box : num\ndatacons BWrap : ∀m, n[n ≤ m]. Num n ⟶ Box m\n" ^
+           phantom ^ "let f : ∀m[m ≤ 5]. Box m → Bool = function BWrap x -> use x (mk 0)");
+        assert_scheme "∀n. Box n → Bool" "f"
+          ("datatype Box : num\ndatacons BWrap : ∀m[m ≤ 5]. Num m ⟶ Box m\n" ^
+           "datacons Other : ∀m. Box m\n" ^
+           phantom ^ "let f = function BWrap x -> use x (mk 0) | Other -> False");
+        accepts (nat ^ "let rec mk_nat = efunction Z -> 5 | S n -> let r = mk_nat n in r + (-1)\n" ^
+                 phantom ^ "let f = fun a -> let x = mk_nat a in use x (mk 0)");
+        accepts (hidden ^
+                 "external let need0 : ∀i,k[min(k, i) ≤ 0]. Num i → Bool = \"fun _ -> true\"\n" ^
+                 "let f = function Wrap x -> need0 x");
+        accepts (hidden ^
+                 "external let cap : ∀i,k[k = max(i, 3)]. Num i → Num k = \"fun i -> max i 3\"\n" ^
+                 "let f = function Wrap x -> let y = cap x in\n" ^
+                 "  (match y with m when m <= 2 -> assert false | _ -> True)");
+        assert_scheme "∀n. Num n → Bool" "f"
+          (need_min ^ "let f = fun s -> match s with x when x <= 0 -> need s | _ -> True");
+        accepts (bounded "0 ≤ n ∧ n ≤ 2" ^
+                 "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
+                 "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
+                 "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+                 "let f = fun h -> let t = mk 0 in match h with BWrap x -> use x t"));
+      "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
+        let old_check = !Invariants.neg_constrns
+        and old_since = !Abduction.num_neg_since in
+        let restore () = Invariants.neg_constrns := old_check;
+          Abduction.num_neg_since := old_since in
+        Invariants.neg_constrns := false;
+        Abduction.num_neg_since := max_int / 2;
+        (try
+           assert_rejects "Other x with 6 <= x is reachable despite BWrap's m <= 5"
+             Reachable_assert
+             ("datatype Box : num\ndatacons BWrap : ∀m[m ≤ 5]. Num m ⟶ Box m\n" ^
+              "datacons Other : ∀m. Num m ⟶ Box m\n" ^
+              phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^
+              "let f = function BWrap x -> use x (mk 0) | Other x when 6 <= x -> assert false | Other _ -> False")
+         with e -> restore (); raise e);
+        restore ());
       "the final answer independently rules out assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in
