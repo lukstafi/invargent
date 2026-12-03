@@ -5244,17 +5244,18 @@ let affine_cycle_guard ~params ~guard ~fields loc =
   with Not_found -> Outside_directions
      | Failure msg when msg = "int_of_big_int" -> Outside_directions
 
+let eval_w point (vs,c,_) = List.fold_left (fun r (v,k) ->
+    try r +/ k */ VarMap.find v point with Not_found -> r) c vs
+
 (* Incremental feasibility for linear half-spaces in a small public space.
    If the current feasible point violates a new closed half-space, their
    intersection is feasible exactly when its boundary contains a feasible
    point. Substitution on that boundary removes a coordinate. *)
 let cycle_point ?(pivot=(fun () -> ())) rows =
-  let eval point (vs,c,_) = List.fold_left (fun r (v,k) ->
-      try r +/ k */ VarMap.find v point with Not_found -> r) c vs in
   let rec solve rows =
     let rec add point kept = function
       | [] -> Some point
-      | row::rest when eval point row <=/ !/0 -> add point (row::kept) rest
+      | row::rest when eval_w point row <=/ !/0 -> add point (row::kept) rest
       | ([],_,_)::_ -> None
       | (((v,k)::vs,c,lc) as row)::rest ->
         pivot ();
@@ -5262,21 +5263,61 @@ let cycle_point ?(pivot=(fun () -> ())) rows =
         let replace = subst_w ~cmp_v:state_cmp_v (VarMap.singleton v boundary) in
         match solve (List.rev_map replace kept) with
         | None -> None
-        | Some p -> add (VarMap.add v (eval p boundary) p) (row::kept) rest in
+        | Some p -> add (VarMap.add v (eval_w p boundary) p) (row::kept) rest in
     add VarMap.empty [] rows in
   solve rows
 
+(* Normalize a row by the magnitude of its leading coefficient so positive
+   scalar multiples share a direction while keeping their sign. *)
+let normalize_cycle_row ((vs,c,_) as w) =
+  let lead = match vs with (_,k)::_ -> k | [] -> c in
+  if lead =/ !/0 then w else mult (!/1 // abs_num lead) w
+
+(* Same normalized linear part with a smaller or equal constant is implied
+   without calling the LP solver. *)
+let row_dominated (vs1,c1,_) (vs2,c2,_) =
+  c1 <=/ c2 && List.length vs1 = List.length vs2 &&
+  List.for_all2 (fun (v1,k1) (v2,k2) -> v1 = v2 && k1 =/ k2) vs1 vs2
+
 (* A nonempty polyhedron entails a row iff its homogenized cone has no
    point with violation at least one. A recession violation can be added to
-   any feasible base point. Keep all intermediate coefficients rational. *)
-let cycle_entails ?pivot parent loc =
+   any feasible base point. Keep all intermediate coefficients rational.
+   Returns [None] on entailment or [Some (q, scale)] violating [row]. *)
+let cycle_entails_counterexample ?lp_count ?pivot parent loc =
   let cmp_v = state_cmp_v and scale = Terms.fresh_num_var () in
   let lift (vs,c,lc) = norm_w ~cmp_v ((scale,c)::vs,!/0,lc) in
   let cone = ([scale,!/(-1)],!/0,loc)::List.map lift parent in
-  fun ((vars,c,_) as row) -> if vars=[] then c <=/ !/0 else
-    List.exists (equal_w ~cmp_v row) parent ||
-    let vs,_,lc = mult !/(-1) (lift row) in
-    cycle_point ?pivot ((vs,!/1,lc)::cone)=None
+  let norm_parent = List.map normalize_cycle_row parent in
+  fun ((vars,c,_) as row) ->
+    if vars=[] then (if c <=/ !/0 then None else Some (VarMap.empty, !/1))
+    else
+      let norm_row = normalize_cycle_row row in
+      if List.exists (row_dominated norm_row) norm_parent then None
+      else (
+        (match lp_count with Some r -> incr r | None -> ());
+        let vs,_,lc = mult !/(-1) (lift row) in
+        match cycle_point ?pivot ((vs,!/1,lc)::cone) with
+        | None -> None
+        | Some q ->
+          let s = try VarMap.find scale q with Not_found -> !/0 in
+          Some (VarMap.remove scale q, s))
+
+let cycle_entails ?pivot parent loc =
+  let ce = cycle_entails_counterexample ?pivot parent loc in
+  fun row -> ce row = None
+
+(* Turn a homogenized violation [(q, s)] of [row] into a feasible point of
+   [parent] where [row > 0], shifting [pt] along a recession ray when [s = 0]. *)
+let witness_point pt (q, s) row =
+  if s >/ !/0 then VarMap.map (fun x -> x // s) q
+  else
+    let v0 = eval_w pt row in
+    let t = max_num !/1 (!/1 -/ v0) in
+    VarMap.merge (fun _ a b -> match a, b with
+        | Some x, Some y -> Some (x +/ t */ y)
+        | Some x, None -> Some x
+        | None, Some y -> Some (t */ y)
+        | None, None -> None) pt q
 
 (* Isolate an index in an affine row. For a negative coefficient an
    inequality gives a lower bound on this index. *)
@@ -5426,8 +5467,13 @@ let check_folded_fields ~params ~guard maps base (us,_,_ as u) (vs,_,_ as v) wei
       List.for_all (fun (s,cap) -> entails (diff ~cmp_v
           (mult (gain */ (!/1 +/ s */ s // (!/2 */ weight))) r) (sub cap))) caps) maps
 
-(* Match a planar folded norm to the actual rows of a written scheme. A
-   relaxed fold can only increase length. Tight folds preserve length and
+(* A definition of a hidden index: a linear term, or the absolute value of
+   one. Each term mentions only known indices and earlier definitions. *)
+type opening_def = Opening_eq of term | Opening_abs of term
+
+(* Match a planar folded norm to the actual rows of a written scheme,
+   returning its tight-opening definitions when [check] accepts the caps.
+   A relaxed fold can only increase length. Tight folds preserve length and
    map the preceding wedge into the next one. All private rows must be
    accounted for before using this certificate. *)
 let with_folded_domain ~params domain loc check =
@@ -5441,7 +5487,7 @@ let with_folded_domain ~params domain loc check =
   let starts = map_some (fun v -> try let u,used = cycle_abs v public leq in Some (v,u,used)
       with Not_found -> None) (VarSet.elements hidden) in
   let without used rows = List.filter (fun row -> not (List.memq row used)) rows in
-  let finish x y c s weight u v rows =
+  let finish defs x y c s weight u v rows =
     let wedge,terminal = List.partition (fun (vs,_,_) -> cycle_coefficient x vs </ !/0) rows in
     match wedge,terminal with
     | [wedge],_::_ ->
@@ -5455,17 +5501,19 @@ let with_folded_domain ~params domain loc check =
         if cx <=/ !/0 || not (is_public bound) || a </ !/0 ||
            (weight -/ a */ a) */ k >/ !/2 */ a then raise Not_found;
         a,bound in
-      k */ c >=/ s && check base u v weight (List.map cap terminal)
-    | _ -> false in
-  let rec chain fresh x y previous u v eq leq =
+      if k */ c >=/ s && check base u v weight (List.map cap terminal)
+      then Some (List.rev defs) else None
+    | _ -> None in
+  let rec chain defs fresh x y previous u v eq leq =
     match eq,previous with
-    | [],Some (c,s,weight) when VarSet.is_empty fresh -> (try finish x y c s weight u v leq with Not_found -> false)
-    | [],_ -> false
-    | _ -> List.exists (fun ((vs,b,_) as row) ->
+    | [],Some (c,s,weight) when VarSet.is_empty fresh ->
+      (try finish defs x y c s weight u v leq with Not_found -> None)
+    | [],_ -> None
+    | _ -> List.find_map (fun ((vs,b,_) as row) ->
         try
           let next = match List.filter (fun (p,_) -> p<>x && p<>y) vs with
             | [p,_] when VarSet.mem p fresh && b =/ !/0 -> p | _ -> raise Not_found in
-          let _,(terms,_,_) = cycle_bound next row in
+          let _,((terms,_,_) as rhs) = cycle_bound next row in
           let c = cycle_coefficient x terms and b = cycle_coefficient y terms in
           if c <=/ !/0 || c >=/ !/1 || b <=/ !/0 then raise Not_found;
           let s = (!/1 -/ c */ c) // b in
@@ -5475,22 +5523,39 @@ let with_folded_domain ~params domain loc check =
           if not fits then raise Not_found;
           let raw = norm_w ~cmp_v ([y,c;x,minus_num s],!/0,loc) in
           let allowed = vars_of_list [x;y] in
-          List.exists (fun p -> try
+          List.find_map (fun p -> try
               if p=next then raise Not_found;
               let w,used = cycle_abs p allowed leq in
-              (equal_w ~cmp_v w raw || equal_w ~cmp_v w (mult !/(-1) raw)) &&
-              chain (VarSet.remove p (VarSet.remove next fresh)) next p (Some (c,s,weight)) u v (without [row] eq) (without used leq)
-            with Not_found -> false) (VarSet.elements fresh)
-        with Not_found -> false) eq in
-  List.exists (fun (x,u,rx) -> List.exists (fun (y,v,ry) -> x<>y &&
-      chain (VarSet.remove y (VarSet.remove x hidden)) x y None u v eq (without (rx @ ry) leq)) starts) starts
+              if equal_w ~cmp_v w raw || equal_w ~cmp_v w (mult !/(-1) raw) then
+                let defs = (p, `Abs w) :: (next, `Eq rhs) :: defs in
+                chain defs (VarSet.remove p (VarSet.remove next fresh)) next p (Some (c,s,weight)) u v
+                  (without [row] eq) (without used leq)
+              else None
+            with Not_found -> None) (VarSet.elements fresh)
+        with Not_found -> None) eq in
+  List.find_map (fun (x,u,rx) -> List.find_map (fun (y,v,ry) ->
+      if x=y then None else
+      let defs = [y, `Abs v; x, `Abs u] in
+      chain defs (VarSet.remove y (VarSet.remove x hidden)) x y None u v eq (without (rx @ ry) leq))
+      starts) starts
+
+let expand_opening_defs defs =
+  List.map (function
+      | v, `Eq w -> v, Opening_eq (expand_w w)
+      | v, `Abs u -> v, Opening_abs (expand_w u)) defs
+
+let folded_cycle_defs ~params ~guard maps domain loc =
+  try
+    with_folded_domain ~params domain loc (fun base u v weight caps ->
+        check_folded_fields ~params ~guard maps base u v weight caps loc)
+  with Not_found | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
 
 let folded_cycle ~params ~guard maps domain loc =
-  with_folded_domain ~params domain loc (fun base u v weight caps ->
-      check_folded_fields ~params ~guard maps base u v weight caps loc)
+  folded_cycle_defs ~params ~guard maps domain loc <> None
 
 let is_folded_domain ~params domain loc =
-  try with_folded_domain ~params domain loc (fun _ _ _ _ _ -> true)
+  try with_folded_domain ~params domain loc (fun _ _ _ _ _ -> true) <> None
   with Not_found -> false
 
 (* Fourier-Motzkin projection, choosing the pivot with the fewest output
@@ -5638,59 +5703,108 @@ let cycle_alias ~premise ~hidden opening loc =
   with Not_found | Terms.Contradiction _ -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
-(* A definition of a hidden index: a linear term, or the absolute value of
-   one. Each term mentions only known indices and earlier definitions. *)
-type opening_def = Opening_eq of term | Opening_abs of term
-
 (* The tight opening of the hidden indices of [opening] under [premise],
    validated on the whole premise: on each cell where the absolute values
-   have fixed signs the definitions are affine, and every row of the
-   opening must follow. Coverage proved by fibres or projection does not
-   give a term, so it gives no opening here. *)
-let instance_opening ~premise ~hidden opening loc =
-  (* Validation splits on the sign of every absolute value: past this many
-     the cells cost more than the search itself. *)
-  let cmp_v = state_cmp_v and max_abs = 6 in
+   have fixed signs the definitions are affine, and every residual row of
+   the opening must follow. Defining rows hold identically by construction;
+   rows independent of every absolute value are checked once at the root;
+   signs entailed by the current cell do not branch. Coverage proved by
+   fibres or projection does not give a term, so it gives no opening here. *)
+let instance_opening ?lp_count ~premise ~hidden opening loc =
+  (* Cap feasible sign cells rather than the static count of absolute values
+     so premises that settle early signs still validate. *)
+  let cmp_v = state_cmp_v and max_cells = 64 in
+  let count_point rows =
+    (match lp_count with Some r -> incr r | None -> ());
+    cycle_point rows in
   try
     let parent = cycle_rows premise in
-    if cycle_point parent = None then None else
+    match count_point parent with
+    | None -> None
+    | Some root_pt ->
     let eq,leq,opt,subopt = split_flatten ~cmp_v opening in
     if opt<>[] || subopt<>[] then None else
     let vars rows = List.fold_left (fun vs w -> VarSet.union vs (fvs_w w)) VarSet.empty rows in
     let pending = VarSet.inter hidden (vars (eq @ leq)) in
     let known = VarSet.diff (vars (parent @ eq @ leq)) hidden in
-    let rec define known pending defs =
-      if VarSet.is_empty pending then Some (List.rev defs) else
+    let without used rows = List.filter (fun r -> not (List.memq r used)) rows in
+    let rec define known pending eq_rem leq_rem defs =
+      if VarSet.is_empty pending then Some (List.rev defs, eq_rem, leq_rem) else
       let from_eq = List.find_map (fun row ->
           match VarSet.elements (VarSet.inter pending (fvs_w row)) with
-          | [v] -> Some (v,`Eq (snd (cycle_bound v row))) | _ -> None) eq in
+          | [v] -> Some (v,`Eq (snd (cycle_bound v row)),[row],[]) | _ -> None) eq_rem in
       let choice = match from_eq with Some c -> Some c | None ->
         List.find_map (fun v -> try
-            let u,_ = cycle_abs v known leq in Some (v,`Abs u)
+            let u,used = cycle_abs v known leq_rem in Some (v,`Abs u,[],used)
           with Not_found -> None) (VarSet.elements pending) in
       match choice with
       | None -> None
-      | Some (v,d) -> define (VarSet.add v known) (VarSet.remove v pending) ((v,d)::defs) in
-    match define known pending [] with
+      | Some (v,d,used_eq,used_leq) ->
+        define (VarSet.add v known) (VarSet.remove v pending)
+          (without used_eq eq_rem) (without used_leq leq_rem) ((v,d)::defs) in
+    match define known pending eq leq [] with
     | None -> None
-    | Some defs ->
-      let abs = List.length (List.filter (function _,`Abs _ -> true | _ -> false) defs) in
-      if abs > max_abs then None else
-      let rec cells cell sb = function
+    | Some (defs, res_eq, res_leq) ->
+      let fixed_sb, abs_vars = List.fold_left (fun (sb, avs) -> function
+          | v, `Eq w ->
+            let w = subst_w ~cmp_v sb w in
+            if VarSet.is_empty (VarSet.inter (fvs_w w) avs) then
+              VarMap.add v w sb, avs
+            else sb, VarSet.add v avs
+          | v, `Abs _ -> sb, VarSet.add v avs) (VarMap.empty, VarSet.empty) defs in
+      let sub_fixed = subst_w ~cmp_v fixed_sb in
+      let res_eq = List.map sub_fixed res_eq and res_leq = List.map sub_fixed res_leq in
+      let is_fixed w = VarSet.is_empty (VarSet.inter (fvs_w w) abs_vars) in
+      let root_eq, leaf_eq = List.partition is_fixed res_eq
+      and root_leq, leaf_leq = List.partition is_fixed res_leq in
+      let root_entails = cycle_entails_counterexample ?lp_count parent loc in
+      let root_ok =
+        List.for_all (fun w -> root_entails w = None && root_entails (mult !/(-1) w) = None) root_eq &&
+        List.for_all (fun w -> root_entails w = None) root_leq in
+      if not root_ok then None else
+      let leaf_rows = leaf_eq @ List.map (mult !/(-1)) leaf_eq @ leaf_leq in
+      let splits_left = ref (max_cells - 1) in
+      let rec cells pt cell sb = function
         | [] ->
-          cycle_point cell = None ||
-          let entails = cycle_entails cell loc and sub = subst_w ~cmp_v sb in
-          List.for_all (fun w -> let w = sub w in entails w && entails (mult !/(-1) w)) eq &&
-          List.for_all (fun w -> entails (sub w)) leq
-        | (v,`Eq w)::rest -> cells cell (VarMap.add v (subst_w ~cmp_v sb w) sb) rest
+          let sub = subst_w ~cmp_v sb in
+          let rows = List.map sub leaf_rows in
+          if not (List.for_all (fun w -> eval_w pt w <=/ !/0) rows) then false else
+          let entails = cycle_entails_counterexample ?lp_count cell loc in
+          List.for_all (fun w -> entails w = None) rows
+        | (v,`Eq w)::rest -> cells pt cell (VarMap.add v (subst_w ~cmp_v sb w) sb) rest
         | (v,`Abs u)::rest ->
           let u = subst_w ~cmp_v sb u in
-          let side sign w = cells (mult sign u::cell) (VarMap.add v w sb) rest in
-          side !/(-1) u && side !/1 (mult !/(-1) u) in
-      if not (cells parent VarMap.empty defs) then None else
-      Some (List.map (function
-          | v,`Eq w -> v,Opening_eq (expand_w w)
-          | v,`Abs u -> v,Opening_abs (expand_w u)) defs)
+          match u with
+          | [],c,_ ->
+            let w = if c >=/ !/0 then u else mult !/(-1) u in
+            cells pt cell (VarMap.add v w sb) rest
+          | _ ->
+            let neg_u = mult !/(-1) u in
+            let entails = cycle_entails_counterexample ?lp_count cell loc in
+            let branch pt_pos pt_neg =
+              if !splits_left <= 0 then raise Not_found;
+              decr splits_left;
+              cells pt_pos (neg_u::cell) (VarMap.add v u sb) rest &&
+              cells pt_neg (u::cell) (VarMap.add v neg_u sb) rest in
+            let val_u = eval_w pt u in
+            if val_u >/ !/0 then (
+              match entails neg_u with
+              | None -> cells pt cell (VarMap.add v u sb) rest
+              | Some ce -> branch pt (witness_point pt ce neg_u))
+            else if val_u </ !/0 then (
+              match entails u with
+              | None -> cells pt cell (VarMap.add v neg_u sb) rest
+              | Some ce -> branch (witness_point pt ce u) pt)
+            else (
+              match entails neg_u with
+              | None -> cells pt cell (VarMap.add v u sb) rest
+              | Some ce_neg ->
+                match entails u with
+                | None -> cells pt cell (VarMap.add v neg_u sb) rest
+                | Some ce_pos ->
+                  branch (witness_point pt ce_pos u) (witness_point pt ce_neg neg_u)) in
+      if leaf_rows <> [] && not (cells root_pt parent VarMap.empty defs) then None else
+      Some (expand_opening_defs defs)
   with Not_found | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
@@ -5722,27 +5836,43 @@ let quadratic_fold witness n z x loc =
   fold n z x [minus z (scalar n)]
 
 (* Recognize the whole written lift up to row order, positive scaling and
-   renaming. Extra constraints could prevent a fresh opening at the child. *)
-let replay_quadratic_fold ~guard maps hidden domain loc =
+   renaming, and return its tight-opening definitions in dependency order.
+   Extra constraints could prevent a fresh opening at the child. *)
+let quadratic_fold_defs ~guard maps hidden domain loc =
   try
     let z,x = quadratic_cycle_coordinates guard maps loc in
     let minus = diff ~cmp_v:state_cmp_v and equal = equal_w ~cmp_v:state_cmp_v in
-    let normalize ((vs,c,_) as w) =
-      let first = match vs with (_,k)::_ -> k | [] -> c in
-      if first =/ !/0 then w else mult (!/1 // abs_num first) w in
-    let actual = List.map normalize (cycle_rows domain) in
-    let has rows w = List.exists (equal (normalize w)) rows in
-    let remaining = ref hidden in
+    let actual = List.map normalize_cycle_row (cycle_rows domain) in
+    let has rows w = List.exists (equal (normalize_cycle_row w)) rows in
+    let remaining = ref hidden and defs = ref [] in
     let witness d =
       let variable v = [v,!/1],!/0,loc in
       let v = List.find (fun v -> let u = variable v in
           has actual (minus d u) && has actual (minus (mult !/(-1) d) u)) (VarSet.elements !remaining) in
       remaining := VarSet.remove v !remaining;
+      defs := (v, `Abs d) :: !defs;
       variable v in
     let n = power_num !/2 (!/(VarSet.cardinal hidden)) in
-    let expected = List.map normalize (quadratic_fold witness n z x loc) in
-    List.for_all (has actual) expected && List.for_all (has expected) actual
-  with Not_found -> false
+    let expected = List.map normalize_cycle_row (quadratic_fold witness n z x loc) in
+    if List.for_all (has actual) expected && List.for_all (has expected) actual
+    then Some (List.rev !defs)
+    else None
+  with Not_found | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
+
+let replay_quadratic_fold ~guard maps hidden domain loc =
+  quadratic_fold_defs ~guard maps hidden domain loc <> None
+
+let cycle_fold_opening ~params ~guard ~fields domain loc =
+  try
+    let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
+    if VarSet.is_empty hidden then None else
+    let maps = cycle_maps params fields loc in
+    match quadratic_fold_defs ~guard maps hidden domain loc with
+    | Some defs -> Some (expand_opening_defs defs)
+    | None -> Option.map expand_opening_defs (folded_cycle_defs ~params ~guard maps domain loc)
+  with Not_found | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
 
 (* Check a union of convex cells directly against the constructor. A field
    can use a different cell at its child. Projecting the hidden coordinates

@@ -1883,6 +1883,21 @@ let has_folded_domain (_,phi,result) loc =
   (try NumS.is_folded_domain ~params:(VarSet.elements public) (numeric_admission phi) loc
    with Not_found -> false)
 
+(* Pack tight-opening definitions into witness terms and resolved references. *)
+let export_defs ~resolve ~skip ~name defs =
+  let refs = ref [] in
+  let refer t =
+    VarSet.iter (fun v ->
+        if not (List.mem_assoc v !refs) then
+          refs := (v,resolve v) :: !refs) (NumDefs.fvs_term t) in
+  let ws = List.filter_map (fun (v,d) ->
+      if skip v then None else
+        let wdef = match d with
+          | NumS.Opening_eq t -> refer t; WEq (num t)
+          | NumS.Opening_abs t -> refer t; WAbs t in
+        Some {wvar = name v; wdef}) defs in
+  if ws=[] then None else Some (ws,!refs)
+
 (* The witnesses for the hidden indices of [scheme] at an instance whose
    result indices are [args], under [premise]: the constraint of the
    enclosing scheme, whose variables [outer] the witnesses may mention.
@@ -1902,22 +1917,42 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
                ~hidden:(vars_of_list fvs) (eqs @ numeric_admission phi') loc with
        | None -> None
        | Some defs ->
-         let params = fvs_typs ts' in
-         let outer = vars_of_list outer in
-         let refs = ref [] in
-         let refer t =
-           VarSet.iter (fun v ->
-               if not (List.mem_assoc v !refs) then
-                 if VarMap.mem v original then refs := (v,WScheme (VarMap.find v original)) :: !refs
-                 else if VarSet.mem v outer then refs := (v,WScope v) :: !refs
-                 else raise Not_found) (NumDefs.fvs_term t) in
-         let ws = List.filter_map (fun (v,d) ->
-             if VarSet.mem v params then None else
-               let wdef = match d with
-                 | NumS.Opening_eq t -> refer t; WEq (num t)
-                 | NumS.Opening_abs t -> refer t; WAbs t in
-               Some {wvar = VarMap.find v original; wdef}) defs in
-         if ws=[] then None else Some (ws,!refs)
+         let params = fvs_typs ts' and outer = vars_of_list outer in
+         let resolve v =
+           if VarMap.mem v original then WScheme (VarMap.find v original)
+           else if VarSet.mem v outer then WScope v
+           else raise Not_found in
+         export_defs ~resolve ~skip:(fun v -> VarSet.mem v params)
+           ~name:(fun v -> VarMap.find v original) defs
+     with Not_found -> None)
+  | _ -> None
+
+(* Witnesses for a cyclic scheme's hidden indices expressed directly in the
+   scheme's own parameters and earlier hidden indices, when the cycle
+   certificate already builds the tight opening. *)
+let fold_witnesses (vs,phi,ty) ~params ~guard ~fields loc =
+  preserving_fresh_ids @@ fun () ->
+  match ty with
+  | TCons (_,ts) when List.length ts=List.length params ->
+    (try
+       let sparams = List.map (function
+           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when var_sort v=Num_sort -> v
+           | _ -> raise Not_found) ts in
+       if VarSet.cardinal (vars_of_list sparams)<>List.length params then None else
+       let ren = varmap_of_assoc (List.combine params sparams) in
+       let guard = numeric_admission (hvsubst_formula ren guard) in
+       let fields = List.map (function
+           | TCons (_,us) -> List.map (fun u -> NumS.num_of (hvsubst_typ ren u)) us
+           | _ -> raise Not_found) fields in
+       match NumS.cycle_fold_opening ~params:sparams ~guard ~fields
+               (numeric_admission phi) loc with
+       | None -> None
+       | Some defs ->
+         let param_set = fvs_typ ty and bound = vars_of_list vs in
+         let resolve v = if VarSet.mem v bound then WScheme v else raise Not_found in
+         export_defs ~resolve
+           ~skip:(fun v -> VarSet.mem v param_set || not (VarSet.mem v bound))
+           ~name:(fun v -> v) defs
      with Not_found -> None)
   | _ -> None
 
@@ -2649,15 +2684,18 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
         let uses = match scheme with
           | vs,phi,TCons (_,ts) ->
             (try
-               let _,_,fields,_,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
+               let _,cphi,fields,_,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
                let to_scheme = List.fold_left2 (fun sb v t -> VarMap.add v (t,lc) sb)
                    VarMap.empty params ts in
+               let fold_w = fold_witnesses scheme ~params ~guard:cphi ~fields lc in
                List.concat (List.map2 (fun arg field -> match arg,field with
                    | Var (v,l),TCons (_,us) ->
-                     (match opening_witnesses ~premise:phi ~outer:vs scheme
-                              (List.map (subst_typ to_scheme) us) l with
-                      | Some w -> [(v,l),w]
-                      | None -> [])
+                     let w = match fold_w with
+                       | Some _ as w -> w
+                       | None ->
+                         opening_witnesses ~premise:phi ~outer:vs scheme
+                           (List.map (subst_typ to_scheme) us) l in
+                     (match w with Some w -> [(v,l),w] | None -> [])
                    | _ -> []) args fields)
              with Not_found | Invalid_argument _ -> [])
           | _ -> [] in

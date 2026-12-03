@@ -235,9 +235,17 @@ val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.for
 type opening_def = Opening_eq of NumDefs.term | Opening_abs of NumDefs.term
 (** The tight opening of the [hidden] indices of a formula under [premise],
     in dependency order, when it satisfies every row on the whole premise.
-    At most six absolute values are validated. *)
-val instance_opening : premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
+    Validation settles signs entailed by the premise and caps the number of
+    feasible sign cells explored. When [lp_count] is given, each rational LP
+    solved increments it. *)
+val instance_opening : ?lp_count:int ref -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
   NumDefs.formula -> Defs.loc -> (Defs.var_name * opening_def) list option
+(** If a cyclic scheme's domain is a quadratic or planar fold certified for
+    [(params, guard, fields)], return the tight-opening definitions of its
+    hidden indices in dependency order. *)
+val cycle_fold_opening : params:Defs.var_name list -> guard:NumDefs.formula ->
+  fields:NumDefs.term list list -> NumDefs.formula -> Defs.loc ->
+  (Defs.var_name * opening_def) list option
 (** Enlarge a certified cone by exact field preimages until it covers the caller domains. *)
 val caller_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula -> fields:NumDefs.term list list ->
   demands:NumDefs.formula list -> Defs.loc -> NumDefs.formula option

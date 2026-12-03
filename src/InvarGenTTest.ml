@@ -75,6 +75,7 @@ let expected_rejections : (string * string) list = [
     must accept them on any machine. *)
 let quantifier_free = [
   "folded_cyclic_value"; "inferred_folded_cycle"; "weighted_prefix_cycle";
+  "folded_quadratic_cycle";
   "liquid_heapsort_heapify_simpler";
   "liquid_heapsort_heapify_simpler2"; "liquid_heapsort_heapify_simpler3";
 ]

@@ -46,7 +46,91 @@ let tests = "NumS" >::: [
     | None -> assert_failure "the product rotates the measured plane"
     | Some domain ->
       assert_bool "the inferred type closes under each original reflection"
-        (replay_cycle ~params ~guard ~fields domain dummy_loc));
+        (replay_cycle ~params ~guard ~fields domain dummy_loc);
+      (match cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
+       | Some (_ :: _) -> ()
+       | _ -> assert_failure "planar fold should export its tight-opening definitions"));
+  "quadratic fold exports its own witnesses and callers validate with settled signs (#44)" >:: (fun () ->
+    let v n = VNam (Num_sort, n) in
+    let params = [v "i"; v "j"] in
+    let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
+        | [Eq (_, term, _)] -> term | _ -> assert false) terms in
+    let fields = [field ["i + -1"; "j + -2 i + 1"]] in
+    let guard = numeric_formula "0≤j" in
+    let demands = [numeric_formula "i=1024 ∧ j=1048576"] in
+    match folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
+    | None -> assert_failure "expected a ten-fold quadratic domain"
+    | Some domain ->
+      let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
+      assert_equal ~printer:string_of_int 10 (VarSet.cardinal hidden);
+      (match cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
+       | Some defs -> assert_equal ~printer:string_of_int 10 (List.length defs)
+       | None -> assert_failure "quadratic fold should export all ten witnesses");
+      (* Extra constraints break the exact fold lift. *)
+      let extra = numeric_formula "0≤i" @ domain in
+      assert_equal None (cycle_fold_opening ~params ~guard ~fields extra dummy_loc);
+      let check_caller premise_s max_lps =
+        let lps = ref 0 in
+        match instance_opening ~lp_count:lps ~premise:(numeric_formula premise_s)
+                ~hidden domain dummy_loc with
+        | None -> assert_failure ("caller rejected: " ^ premise_s)
+        | Some defs ->
+          assert_equal ~printer:string_of_int 10 (List.length defs);
+          assert_bool (Printf.sprintf "%s used %d LPs (expected <= %d)" premise_s !lps max_lps)
+            (!lps <= max_lps) in
+      (* Point, ray and four-cell strip all settle their early signs past the old 6-abs cap. *)
+      check_caller "i=1024 ∧ j=1048576" 4;
+      check_caller "i=1024 ∧ 1048576≤j" 4;
+      check_caller "i≤4 ∧ 16≤j" 20;
+      (* All ten signs unsettled exceeds the cell cap cleanly. *)
+      assert_equal None (instance_opening ~premise:(numeric_formula "0≤i ∧ i≤1024 ∧ 1048576≤j")
+                           ~hidden domain dummy_loc);
+      (* A premise where ∃m holds via m=1 but the tight opening m=|i| fails at i=0 is refused. *)
+      let invalid = numeric_formula "i≤m ∧ -i≤m ∧ 1≤m" in
+      assert_equal None (instance_opening ~premise:(numeric_formula "-1≤i ∧ i≤1")
+                           ~hidden:(VarSet.singleton (v "m")) invalid dummy_loc);
+      (* A ray touching zero settles every sign in one cell instead of splitting 2^k cells. *)
+      let chain = numeric_formula
+          "i≤m ∧ -i≤m ∧ 2 m + -n≤0 ∧ -2 m + -n≤0 ∧ 3 n + -k≤0 ∧ -3 n + -k≤0 ∧ 4 k + -l≤0 ∧ -4 k + -l≤0 ∧ l≤24 i" in
+      let chain_lps = ref 0 in
+      match instance_opening ~lp_count:chain_lps ~premise:(numeric_formula "0≤i")
+              ~hidden:(vars_of_list [v "m"; v "n"; v "k"; v "l"]) chain dummy_loc with
+      | None -> assert_failure "settled ray opening should validate"
+      | Some defs ->
+        assert_equal ~printer:string_of_int 4 (List.length defs);
+        assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
+          (!chain_lps <= 6));
+  "fold recognition stays in rationals when an isolated bound exceeds max_int" >:: (fun () ->
+    let v n = VNam (Num_sort, n) and c = string_of_int max_int in
+    let domain = numeric_formula
+        ("2 i≤1/" ^ c ^ " m ∧ -2 i≤1/" ^ c ^ " m ∧ j≤n ∧ -j≤n") in
+    assert_bool "non-fold scheme with oversized isolated bound returns false"
+      (not (is_folded_domain ~params:[v "i"; v "j"] domain dummy_loc)));
+  "planar fold callers bound rational LPs on inferred_folded_cycle shapes (#44)" >:: (fun () ->
+    let v n = VNam (Num_sort, n) in
+    let params = [v "i"; v "j"; v "k"] in
+    let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
+        | [Eq (_, term, _)] -> term | _ -> assert false) terms in
+    let fields = [field ["7/9 i + -8/9 j"; "4/9 i + 7/9 j"; "65/64 k"]] in
+    let guard = numeric_formula "i≤1+k" in
+    let demands = List.map numeric_formula
+        ["i=2 ∧ j=0 ∧ k=1"; "-1≤i ∧ i≤1 ∧ -1≤j ∧ j≤1 ∧ k=1"; "1≤k ∧ -k≤i ∧ i≤k ∧ j=0"] in
+    match folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
+    | None -> assert_failure "expected a planar folded domain"
+    | Some domain ->
+      let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
+      let check_lps label premise_s eq_s max_lps =
+        let lps = ref 0 in
+        let opening = numeric_formula eq_s @ domain in
+        match instance_opening ~lp_count:lps ~premise:(numeric_formula premise_s)
+                ~hidden:(VarSet.union hidden (vars_of_list params)) opening dummy_loc with
+        | None -> assert_failure (label ^ " rejected")
+        | Some _ ->
+          assert_bool (Printf.sprintf "%s used %d LPs (expected <= %d)" label !lps max_lps)
+            (!lps <= max_lps) in
+      check_lps "root" "0=0" "i=2 ∧ j=0 ∧ k=1" 2;
+      check_lps "ray" "1≤n ∧ -n≤m ∧ m≤n" "i=m ∧ j=0 ∧ k=n" 12;
+      check_lps "box" "-1≤m ∧ m≤1 ∧ -1≤n ∧ n≤1" "i=m ∧ j=n ∧ k=1" 220);
   "an alias can project a private bound outside the source coefficient range" >:: (fun () ->
     let v n = VNam (Num_sort,n) in
     let hidden = vars_of_list [v "j";v "k";v "m";v "n"] in
