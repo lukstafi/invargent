@@ -715,7 +715,10 @@ type numeric_band = NumDefs.term guard_band
    before the result is opened. Choosing the key after the opening needs a
    type of the form ∃l.∀k, which the system does not have (#38). *)
 type call_policy = Restrict_calls of formula | Exclude_bands of numeric_band list
-type admission = Admitted | Unavailable
+type admission = Admitted | Unavailable | Refuted
+
+let unavailable_key_msg =
+  "No admitted call key avoids every guarded band"
 
 (* The bands an opening avoids, and the fresh instance it opens: a package
    type, its variables, and the premises tying it to the call's arguments. *)
@@ -2072,9 +2075,171 @@ let project_call_signature bound signature arrow =
   with Not_found -> signature
      | Failure msg when msg = "int_of_big_int" -> signature
 
+let rec has_num_sort = function
+  | t when typ_sort t = Num_sort -> true
+  | Fun (a, b) -> has_num_sort a || has_num_sort b
+  | TCons (_, ts) -> List.exists has_num_sort ts
+  | _ -> false
+
+let rec pat_names = function
+  | PVar (x, _) -> [x]
+  | PAnd (a, b, _) -> pat_names a @ pat_names b
+  | PCons (_, ps, _) -> concat_map pat_names ps
+  | One _ | Zero -> []
+
+let unwind_app expr =
+  let rec aux args = function
+    | App (f, a, _) -> aux (a :: args) f
+    | head -> head, args in
+  aux [] expr
+
+let unindexed_constructor tag =
+  match Hashtbl.find_opt sigma tag with
+  | Some (_, [], _, _, pvs) -> List.for_all (fun v -> var_sort v <> Num_sort) pvs
+  | _ -> false
+
+(* Checks whether [body] contains one recursive call to [name], reachable
+   without refining any indexed datatype and keeping every numeric-bearing
+   argument unchanged, whose opened result reaches guarded [assert false]
+   arms covering every concrete point band in [bands] before any live arm. *)
+let unconditional_call_guards name written body bands =
+  let open NumDefs in
+  let arg_tys = arg_types written in
+  let band_of_arm arm = match guard_band arm with
+    | Some (Between (Literal l, Literal u)) when l = u ->
+      Some (Between (Cst (l, 1), Cst (u, 1)))
+    | _ -> None in
+  let rec guarded_assert_bands aliases = function
+    | Letin (_, PVar (a, _), Var (src, _), rest, _) when List.mem src aliases ->
+      guarded_assert_bands (a :: aliases) rest
+    | Letin (_, p, rhs, rest, _) ->
+      let shadowed = pat_names p in
+      let remaining = List.filter (fun v -> not (List.mem v shadowed)) aliases in
+      guarded_assert_bands aliases rhs @ guarded_assert_bands remaining rest
+    | App (Lam (_, arms, _), Var (scrut, _), _) when List.mem scrut aliases ->
+      let rec walk acc = function
+        | [] -> acc
+        | ((_, (_ :: _), AssertFalse _) as arm) :: rest ->
+          let acc = match band_of_arm arm with Some b -> b :: acc | None -> acc in
+          walk acc rest
+        | (One _, [], rhs) :: _ -> acc @ guarded_assert_bands aliases rhs
+        | (PVar (x, _), [], rhs) :: _ -> acc @ guarded_assert_bands (x :: aliases) rhs
+        | _ -> acc in
+      walk [] arms
+    | _ -> [] in
+  let rec scan_body params shadowed = function
+    | Letin (_, p, rhs, rest, _) ->
+      let found = match p with
+        | PVar (res, _) ->
+          (match unwind_app rhs with
+           | Var (fn, _), args when fn = name && not (List.mem name shadowed)
+               && List.length args = List.length params ->
+             let same_num = List.for_all2 (fun (ty, param_opt) arg ->
+                 if not (has_num_sort ty) then true else
+                   match param_opt, arg with
+                   | Some v, Var (a, _) -> v = a && not (List.mem v shadowed)
+                   | _ -> false) params args in
+             if same_num then
+               let covered = guarded_assert_bands [res] rest in
+               List.for_all (fun b -> List.mem b covered) bands
+             else false
+           | _ -> false)
+        | _ -> false in
+      found || scan_body params (pat_names p @ shadowed) rest
+    | AssertLeq (_, _, rest, _) | AssertEqty (_, _, rest, _) ->
+      scan_body params shadowed rest
+    | _ -> false in
+  let rec walk_params params shadowed_name tys expr = match tys, expr with
+    | [], e -> scan_body (List.rev params) (if shadowed_name then [name] else []) e
+    | ty :: rest_tys, (Lam (_, arms, _) | ExLam (_, arms, _)) ->
+      let rec try_arms seen_tags = function
+        | [] -> false
+        | (p, [], rhs) :: rest_arms ->
+          let pnames = pat_names p in
+          let shadowed_name' = shadowed_name || List.mem name pnames in
+          let mask_params = List.map (fun (t, opt) ->
+              match opt with
+              | Some v when List.mem v pnames -> t, None
+              | _ -> t, opt) params in
+          let enter, next_tags, stop = match p with
+            | PVar (v, _) -> Some (Some v), seen_tags, true
+            | One _ -> Some None, seen_tags, true
+            | PCons (tag, ps, _)
+              when unindexed_constructor tag && not (List.mem tag seen_tags)
+                   && List.for_all (function PVar _ | One _ -> true | _ -> false) ps ->
+              Some None, tag :: seen_tags, false
+            | _ -> None, seen_tags, false in
+          let ok = match enter with
+            | Some binding -> walk_params ((ty, binding) :: mask_params) shadowed_name' rest_tys rhs
+            | None -> false in
+          ok || (not stop && try_arms next_tags rest_arms)
+        | _ :: rest_arms -> try_arms seen_tags rest_arms in
+      try_arms [] arms
+    | _ -> false in
+  walk_params [] false arg_tys body
+
+(* Collects concrete integer argument tuples from direct, unconditionally
+   evaluated calls to [name] in [tests]. *)
+let concrete_test_calls name written tests =
+  let open NumDefs in
+  let arg_tys = arg_types written in
+  let rec const_int = function
+    | Num (c, _) -> Some c
+    | NumCoef (k, e, _) -> Option.map (fun c -> k * c) (const_int e)
+    | _ -> None in
+  let constructor_indices tag c ts =
+    match Hashtbl.find_opt sigma c with
+    | Some (vs, phi, [], c_n, pvs) when c_n = tag && List.length pvs = List.length ts ->
+      let sb, rest = constructor_subst ~apply:true vs phi in
+      if rest <> [] then None else
+        let parts = List.map2 (fun t v ->
+            if typ_sort t <> Num_sort then Some [] else
+              match VarMap.find_opt v sb with
+              | Some (Alien (Num_term (Cst (n, 1))), _) -> Some [Cst (n, 1)]
+              | _ -> None) ts pvs in
+        if List.exists ((=) None) parts then None
+        else Some (concat_map (function Some xs -> xs | None -> []) parts)
+    | _ -> None in
+  let rec arg_constants ty expr = match ty, expr with
+    | TCons (n, [t]), e when n = numtype && typ_sort t = Num_sort ->
+      Option.map (fun c -> [Cst (c, 1)]) (const_int e)
+    | TCons (n, ts), Cons (m, es, _)
+      when n = tuple && m = tuple && List.length ts = List.length es ->
+      let parts = List.map2 arg_constants ts es in
+      if List.exists ((=) None) parts then None
+      else Some (concat_map (function Some xs -> xs | None -> []) parts)
+    | TCons (tag, ts), Cons (c, [], _) when has_num_sort ty ->
+      constructor_indices tag c ts
+    | t, _ when not (has_num_sort t) -> Some []
+    | _ -> None in
+  let extract_call args =
+    if List.length args <> List.length arg_tys then None else
+      let parts = List.map2 arg_constants arg_tys args in
+      if List.exists ((=) None) parts then None
+      else Some (concat_map (function Some xs -> xs | None -> []) parts) in
+  let rec collect acc = function
+    | Letin (_, p, a, b, _) ->
+      let acc = collect acc a in
+      if List.mem name (pat_names p) then acc else collect acc b
+    | App _ as expr ->
+      let head, args = unwind_app expr in
+      let acc = match head with
+        | Var (fn, _) when fn = name ->
+          (match extract_call args with Some csts -> csts :: acc | None -> acc)
+        | Lam _ | ExLam _ -> acc
+        | _ -> collect acc head in
+      List.fold_left collect acc args
+    | Cons (_, xs, _) -> List.fold_left collect acc xs
+    | NumAdd (a, b, _) -> collect (collect acc a) b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect acc a
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      collect (collect (collect acc a) b) c
+    | Var _ | Num _ | String _ | AssertFalse _ | Lam _ | ExLam _ | Letrec _ -> acc in
+  List.fold_left collect [] tests
+
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
-let check_key_admission ~integer_target policy bound signature written inferred loc =
+let check_key_admission ~integer_target ~name ~body ~tests policy bound signature written inferred loc =
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
@@ -2149,9 +2314,39 @@ let check_key_admission ~integer_target policy bound signature written inferred 
       let alternatives = List.map (fun band -> inside band @ post) bands in
       if alternatives = [] then Unavailable else
       let witnesses = VarSet.union witnesses (NumDefs.fvs_term value) in
-      if NumS.common_result_possible ~integer_inputs ?integer_witness ~alternatives
-          ~keys ~witnesses ~admissions:cells ~post:[] (original @ same_inputs)
-      then Unavailable else Admitted
+      match NumS.common_result_check ~integer_inputs ?integer_witness ~alternatives
+          ~keys ~witnesses ~admissions:cells ~post:[] (original @ same_inputs) with
+      | NumS.Covered -> Admitted
+      | NumS.Uncovered { exact; none_covered } ->
+        (* Report a definite refutation only when the admission check is exact
+           over the target domain and the guarded bands lie on one
+           unconditional recursive call. A single point-integer band forces
+           the opened result to be integral, and a concrete test call fixes
+           every input, so checking it against the written signature alone
+           uses no integer relaxation and depends on no inferred narrowing. *)
+        let point_integer_band = function
+          | Between (Cst (lo, 1), Cst (hi, 1)) -> lo = hi
+          | _ -> false in
+        let exact_bands = not integer_target || List.for_all point_integer_band bands in
+        let exact_domain =
+          exact && exact_bands && (not integer_target || List.length integer_inputs <= 1) in
+        let test_refuted () =
+          List.exists (fun csts ->
+              List.length csts = List.length inputs &&
+              let test_eqs = List.map2 (fun (_, term) c -> eq term c) inputs csts in
+              let test_pre = test_eqs @ decl @ same_inputs in
+              match NumS.satisfiable test_pre with
+              | Left _ -> false
+              | Right _ ->
+                (match NumS.common_result_check ~integer_inputs:[] ~alternatives
+                     ~keys ~witnesses ~admissions:written_cells ~post:[] test_pre with
+                 | NumS.Uncovered { exact = true; _ } -> true
+                 | _ -> false))
+            (concrete_test_calls name written tests) in
+        if exact_bands && unconditional_call_guards name written body bands &&
+           ((exact_domain && none_covered) || test_refuted ())
+        then Refuted
+        else Unavailable
   with Not_found | Terms.Contradiction _ -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
@@ -2216,6 +2411,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       retry choices in
   let solve_item ?(propose_call=(fun _ -> [])) ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
     let initial_packages = !all_ex_types in
+    let refuted = ref false in
     let search ?(call_constraints=Restrict_calls []) bounds =
       let run (e, tests) =
         try search_item bounds packages (generate e tests call_constraints)
@@ -2245,47 +2441,53 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           let gated (s, rewrite) e tests = if Strategy.on s then rewrite e tests else None in
           retry initial (List.map gated
                            (placements @ [Strategy.name_consumed_matches, name_consumed_matches]))) in
-    NumS.with_joint_retry (fun () ->
-      let seen = ref false in
-      try search (Observe_comparisons seen) with
-      | (NoAnswer _ | Contradiction _) as original when !seen ->
-        let ambiguous = ref false and bands = ref [] in
-        let try_proposals failed =
-          let saved = List.map (fun (i,_) -> Extype i, Hashtbl.find sigma (Extype i)) packages in
-          let rec try_keys candidates groups = match candidates, groups with
-            | [], [] -> raise failed
-            | [], next::rest -> try_keys (next ()) rest
-            | call_constraints::rest, _ ->
-              let candidate = try Some (search ~call_constraints (Observe_comparisons (ref false)))
-                with NoAnswer _ | Contradiction _ -> None in
-              (match candidate with
-               | None -> try_keys rest groups
-               | Some answer ->
-                 match admitted call_constraints answer with
-                 | Admitted -> answer
-                 | Unavailable ->
-                   (* Restore the schemes installed for this tentative answer.
-                      Every reduced family gets a new solve and admission check. *)
-                   List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
-                   all_ex_types := initial_packages;
-                   try_keys rest groups) in
-          try_keys [] (propose_call !bands) in
-        (try
-           try if Strategy.on Strategy.complement_proofs
-             then search (Prove_complements (ambiguous,bands)) else raise original with
-           | (NoAnswer _ | Contradiction _) as failed ->
-             (* A failed one-sided comparison can also need a different call
-                typing. Boundary probes resolve ambiguity between comparisons. *)
-             if not (!ambiguous && Strategy.on Strategy.boundary_probes)
-             then try_proposals failed else
-             (try search (Probe_boundaries bands) with
-              | (NoAnswer _ | Contradiction _) as probed -> try_proposals probed)
-         with exn ->
-           all_ex_types := initial_packages;
-           match exn with
-           | NoAnswer _ | Contradiction _ -> raise original
-           | Failure msg when msg = "int_of_big_int" -> raise original
-           | _ -> raise exn)) in
+    try
+      NumS.with_joint_retry (fun () ->
+        let seen = ref false in
+        try search (Observe_comparisons seen) with
+        | (NoAnswer _ | Contradiction _) as original when !seen ->
+          let ambiguous = ref false and bands = ref [] in
+          let try_proposals failed =
+            let saved = List.map (fun (i,_) -> Extype i, Hashtbl.find sigma (Extype i)) packages in
+            let rec try_keys candidates groups = match candidates, groups with
+              | [], [] -> raise failed
+              | [], next::rest -> try_keys (next ()) rest
+              | call_constraints::rest, _ ->
+                let candidate = try Some (search ~call_constraints (Observe_comparisons (ref false)))
+                  with NoAnswer _ | Contradiction _ -> None in
+                (match candidate with
+                 | None -> try_keys rest groups
+                 | Some answer ->
+                   match admitted call_constraints answer with
+                   | Admitted -> answer
+                   | (Unavailable | Refuted) as verdict ->
+                     if verdict = Refuted then refuted := true;
+                     (* Restore the schemes installed for this tentative answer.
+                        Every reduced family gets a new solve and admission check. *)
+                     List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
+                     all_ex_types := initial_packages;
+                     try_keys rest groups) in
+            try_keys [] (propose_call !bands) in
+          (try
+             try if Strategy.on Strategy.complement_proofs
+               then search (Prove_complements (ambiguous,bands)) else raise original with
+             | (NoAnswer _ | Contradiction _) as failed ->
+               (* A failed one-sided comparison can also need a different call
+                  typing. Boundary probes resolve ambiguity between comparisons. *)
+               if not (!ambiguous && Strategy.on Strategy.boundary_probes)
+               then try_proposals failed else
+               (try search (Probe_boundaries bands) with
+                | (NoAnswer _ | Contradiction _) as probed -> try_proposals probed)
+           with exn ->
+             all_ex_types := initial_packages;
+             match exn with
+             | NoAnswer _ | Contradiction _ -> raise original
+             | Failure msg when msg = "int_of_big_int" -> raise original
+             | _ -> raise exn))
+    with (NoAnswer _ | Contradiction _) when !refuted ->
+      NumS.abd_timeout_flag := false;
+      NumS.abd_fail_flag := false;
+      raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
   let ntime = ref (Sys.time ()) in
   let start_time = !ntime in
   let gamma = ref builtin_gamma in
@@ -2385,7 +2587,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               | Exclude_bands _ ->
                 (try
                    let _,_,_,scheme = recursive_answer bvs loc id solution in
-                   check_key_admission ~integer_target policy bvs sig_cn t scheme loc
+                   check_key_admission ~integer_target ~name:x ~body:e ~tests policy bvs sig_cn t scheme loc
                  with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
             let search ?(value_patterns=[]) ?(contract=(sig_cn,t)) () =
               let sig_cn,t = contract in
@@ -2426,9 +2628,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                  | Some (_,_,ty) ->
                    let patterns = hints (fvs_typ ty) ty in
                    if patterns=[] then raise failed;
+                   let timed_out = !NumS.abd_timeout_flag and failed_flag = !NumS.abd_fail_flag in
                    all_ex_types := initial;
                    try search ~value_patterns:patterns (),false
-                   with NoAnswer _ | Contradiction _ -> raise failed) in
+                   with NoAnswer _ | Contradiction _ ->
+                     NumS.abd_timeout_flag := timed_out;
+                     NumS.abd_fail_flag := failed_flag;
+                     raise failed) in
             let scheme ((id,_,_,_),_,solution) =
               let _,_,_,sch = recursive_answer ~written bvs loc id solution in sch in
             let improve current old_scheme trial =
