@@ -392,9 +392,10 @@ let check_hidden_extrema q ~brs rol sol residual =
   let solved_residual = solve ~use_quants:false q.op residual in
   let ty_res = to_formula solved_residual.cnj_typ in
   let residual = solved_residual.cnj_num in
+  let num_eqs = List.filter (function NumDefs.Eq _ -> true | _ -> false) in
   (* The residual's equations name a branch's local indices by the
      parameters they stand for. *)
-  let aliases = List.filter (function NumDefs.Eq _ -> true | _ -> false) residual in
+  let aliases = num_eqs residual in
   let numeric phi =
     try Some (solve ~use_quants:false q.op phi).cnj_num with Contradiction _ -> None in
   (* Shared lazy branch table preserving [sb_formula_pred] order, since
@@ -455,7 +456,7 @@ let check_hidden_extrema q ~brs rol sol residual =
     match numeric (ty_res @ ty_eqs prem @ outer_concls) with
     | None -> VarMap.empty
     | Some outer_num ->
-      let eqs = List.filter (function NumDefs.Eq _ -> true | _ -> false) outer_num in
+      let eqs = num_eqs outer_num in
       if eqs = [] then VarMap.empty
       else
         let keep = VarSet.filter is_public (NumDefs.fvs_formula eqs) in
@@ -530,7 +531,15 @@ let check_hidden_extrema q ~brs rol sol residual =
               List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
           match prem_num_of common_raw common_prem with
           | None -> Some true
-          | Some prem_num -> check_at rows common_raw common_prem prem_num required post_all in
+          | Some prem_num ->
+            let joint_concl = concat_map (fun (p, _, _, c) ->
+                if List.exists (fun (rp, _, _, _) -> subformula p rp) relevant
+                then c else []) rows in
+            match numeric (ty_res @ ty_eqs common_prem @ joint_concl) with
+            | None -> Some false
+            | Some concl_num ->
+              let required_c, post_c, _ = group witnesses [] (concl_num @ aliases) in
+              check_at rows common_raw common_prem prem_num required_c post_c in
   (* The first pass starts a group at each extremum. The recheck of a
      replaced residual starts one at every atom with a hidden index, since
      a replacement can leave a restriction with no extremum in it. *)
