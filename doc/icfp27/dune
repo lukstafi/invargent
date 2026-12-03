@@ -1,8 +1,8 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
 ; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
 ; The rule declares no targets so `dune build @all` skips it; `(universe)`
-; ensures reruns restore deleted outputs, and the copy resolves this directory
-; relative to `%{workspace_root}`.
+; ensures reruns restore deleted or reverted outputs (trading away incremental
+; caching on `@paper`).
 
 (rule
  (alias paper)
@@ -24,9 +24,7 @@
    (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)
    (run
     sh
-    -c
-    "ws=$(cd \"$1\" && pwd -P) && cur=$(pwd -P) && shift && case \"$cur\" in \"$ws\"/*) cp -f \"$@\" \"${DUNE_SOURCEROOT:?}/${cur#\"$ws\"/}/\" ;; *) echo 'cannot resolve source directory' >&2; exit 1 ;; esac"
-    _
+    %{dep:../copy-to-source.sh}
     %{workspace_root}
     numbers.tex
     tables.tex
