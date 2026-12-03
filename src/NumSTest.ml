@@ -862,6 +862,15 @@ let tests = "NumS" >::: [
   "row limit stops the strict abduction implication" >:: (fun () ->
     assert_abduction_row_limit ~check:"implies" ~limit:0 ~used:0 ["0<=i", "0<=i"] []);
 
+  "row limit stops ranking more general candidates" >:: (fun () ->
+    let saved = !more_general in
+    more_general := true;
+    Fun.protect ~finally:(fun () -> more_general := saved) (fun () ->
+        assert_abduction_row_limit ~check:"abd_simple.rank" ~limit:3 ~used:3
+          ["2 j<=k ∧ i<=i+j+1", "0<=j ∧ 0<=k+1";
+           "min(2,j+k+1)<=i+1 ∧ i+j<=-i", "j+k+1<=j"; "", "i+j+1<=j"]
+          (numeric_formula "2<=j ∧ i+1<=0")));
+
   "row limit leaves a cyclic implication unproved" >:: (fun () ->
     let i = VNam (Num_sort, "i") in
     let guard = numeric_formula "0<=i" in

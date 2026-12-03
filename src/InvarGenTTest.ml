@@ -791,9 +791,11 @@ let tests = "InvarGenT" >::: [
         let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
           "let f : ∀i. Num i → Num i = fun x -> positive x\nlet ok = f 1" in
         ignore (infer_source code);
-        let saved = !NumS.abd_candidates_count in
+        let saved = !NumS.abd_candidates_count and exhausted = !NumS.abd_candidates_flag in
         NumS.abd_candidates_count := 0;
-        Fun.protect ~finally:(fun () -> NumS.abd_candidates_count := saved) (fun () ->
+        Fun.protect ~finally:(fun () ->
+            NumS.abd_candidates_count := saved;
+            NumS.abd_candidates_flag := exhausted) (fun () ->
             assert_rejects "the stronger guard needs a candidate" Num_budget code;
             assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
             assert_bool "the step budget is separate" (not !NumS.abd_timeout_flag)));

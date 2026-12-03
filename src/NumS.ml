@@ -1435,7 +1435,7 @@ let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
 
 (* A streamlined portion of the [solve] algorithm dealing with
    inequalities. *)
-let implies_ineq ~cmp_v ~cmp_w ineqs ineq =
+let implies_ineq ~charge ~cmp_v ~cmp_w ineqs ineq =
   let project v (vars, cst, loc as lhs) rhs =
     if equal_w ~cmp_v lhs rhs
     then
@@ -1448,7 +1448,7 @@ let implies_ineq ~cmp_v ~cmp_w ineqs ineq =
     else diff ~cmp_v lhs rhs in
   let rec proj (ineqs : ineqs) ineqn0 =
     let handle_proj v k vars cst loc ineqn =
-      let trans_affine = trans_affine ~cmp_v ineqs in
+      let trans_affine = trans_affine ~charge ~cmp_v ineqs in
       let left, right =
         try VarMap.find v ineqs
         with Not_found -> affine_empty, affine_empty in
@@ -1456,12 +1456,14 @@ let implies_ineq ~cmp_v ~cmp_w ineqs ineq =
         (* Change sides wrt. to variable [v]. *)
         let ohs = mult (!/(-1) // k) (vars, cst, loc) in
         if k >/ !/0
-        then
+        then (
+          charge (CombMap.cardinal left);
           [], [ohs], affine_map ~is_lhs:true
-            (fun lhs -> project v lhs ohs) left
-        else
+            (fun lhs -> project v lhs ohs) left)
+        else (
+          charge (CombMap.cardinal right);
           [ohs], [], affine_map ~is_lhs:false
-            (fun rhs -> project v ohs rhs) right in
+            (fun rhs -> project v ohs rhs) right) in
       let more_ineqn = affine_to_ineqn more_ineqn in
       (*[* Format.printf
         "NumS.impl-project: try v=%s@\nmore_ineqn=@ %a@\n%!"
@@ -1698,9 +1700,11 @@ let abd_cands ~spend_first ~spend_candidate
   (*[* Format.printf "abd_cands: filtered@ %a@\n%!" pr_ineqn
     (List.map snd cands); *]*)
   let less (x_ineqs, (_, x)) (y_ineqs, (_, y)) =
+    spend_first ();
+    let implies ineqs w =
+      implies_ineq ~charge:(search_row_charge "abd_simple.rank") ~cmp_v ~cmp_w ineqs w in
     (*[* let res = *]*)
-    implies_ineq ~cmp_v ~cmp_w y_ineqs x &&
-    not (implies_ineq ~cmp_v ~cmp_w x_ineqs y)
+    implies y_ineqs x && not (implies x_ineqs y)
     (*[* in Format.printf "less: x=%a@ y=%a@ res=%b@\n%!"
       pr_w x pr_w y res;
       res *]*) in
@@ -2168,9 +2172,13 @@ let with_retry strategy setting search =
     try run_in_mode setting (Observe seen) search with
     | (Terms.NoAnswer _ | Terms.Contradiction _) as original
       when !seen && Strategy.on strategy ->
+      let exhausted = !abd_candidates_flag in
+      let keep_failure () =
+        abd_candidates_flag := exhausted || !abd_candidates_flag;
+        raise original in
       (try run_in_mode setting Recover search with
-       | Terms.NoAnswer _ | Terms.Contradiction _ -> raise original
-       | Failure msg when msg = "int_of_big_int" -> raise original)
+       | Terms.NoAnswer _ | Terms.Contradiction _ -> keep_failure ()
+       | Failure msg when msg = "int_of_big_int" -> keep_failure ())
 
 let with_affine_retry search = with_retry Strategy.affine_retry affine_search search
 
@@ -2211,11 +2219,13 @@ let intersect_equations ~cmp_v rows eqs =
 (* The goal is g = 0 and this premise fixes v = x. Each equation
    g + k(v-x) = 0 still proves the goal under the premise. A sibling
    row fixing v = x' and g = y determines k when x' differs from x. *)
-let sample_rotations ~cmp_v samples premises goals =
+let sample_rotations ~spend_first ~cmp_v samples premises goals =
   let fit sample rotations goal =
+    spend_first ();
     match subst_w ~cmp_v sample goal with
     | [], y, _ when y <>/ !/0 ->
       VarMap.fold (fun v binding acc ->
+          spend_first ();
           try match binding, VarMap.find v sample with
             | ([], x, loc), ([], x', _) when x <>/ x' ->
               let k = y // (x -/ x') in
@@ -2254,14 +2264,17 @@ let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
 (* Extend a goal by any combination of equations true in the current
    premise. Keep the goal last: elimination only subtracts an earlier
    row from a later one, so its coefficient stays one if it survives. *)
-let joint_sample_rotations ~cmp_v samples premises goals =
+let joint_sample_rotations ~spend_first ~cmp_v samples premises goals =
   let directions = List.map (norm_w ~cmp_v) (unsubst premises) in
   let fit acc goal =
-    let known = List.filter (fun sb -> let vars,_,_ = subst_w ~cmp_v sb goal in
+    let known = List.filter (fun sb ->
+        spend_first ();
+        let vars,_,_ = subst_w ~cmp_v sb goal in
         vars = []) samples in
     if List.length known < 2 || zero_p (subst_w ~cmp_v premises goal) then acc else
     let rows = List.fold_left (intersect_equations ~cmp_v) (directions @ [goal]) known in
     List.fold_left (fun acc row ->
+        spend_first ();
         let vars,_,_ as correction = diff ~cmp_v row goal in
         if vars <> [] && List.length vars < !abd_prune_at &&
            zero_p (subst_w ~cmp_v premises correction)
@@ -2760,7 +2773,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
       if !abd_rotations > 0 && !abd_prune_at > 1 && c_eqn0 <> [] &&
          not (VarMap.is_empty d_eqs0) && use_affine_fit () then (
         let try_fits fit =
-          let fitted = fit ~cmp_v samples d_eqs0 c_eqn0 in
+          let fitted = fit ~spend_first ~cmp_v samples d_eqs0 c_eqn0 in
           if not (WSet.is_empty fitted) then
             try loop validation (laz_of_list (WSet.elements fitted)) eqs_i ineqs_i optis_i suboptis_i
                 c_eqn0 c_ineqn0 c_optis0 c_suboptis0
@@ -4960,9 +4973,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          (Lazy.force guards)) in
     if not has_candidate || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
     let constants vars cnj =
-      let eqs,_,_,_ = satisfiable_exn cnj in
-      VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs in
-    let global = match attempt (fun () -> constants used given) with
+      try attempt (fun () ->
+          let eqs,_,_,_ = satisfiable_case_charged
+              ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
+          VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs)
+      with Projection_limit -> None in
+    let global = match constants used given with
       | None -> give_up () | Some fixed -> fixed in
     let result = if VarMap.is_empty global then None else
         attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
@@ -4973,7 +4989,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           let supplied = concat_map (fun (n,p,c) ->
               if n < size && subformula p d then c else []) providers in
           if supplied=[] then None else
-            match attempt (fun () -> constants (fvs_formula d) (given @ d @ supplied)) with
+            match constants (fvs_formula d) (given @ d @ supplied) with
             | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
               Some (d,fixed)
             | _ -> None) (Lazy.force guards) in
