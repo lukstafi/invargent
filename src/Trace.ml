@@ -95,3 +95,8 @@ let num_abd ~iter_no ~site ~retry ~split ~kept_dead =
     let site_str = match site with None -> "" | Some s -> " site=" ^ s in
     emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s t=%.3fs"
             iter_no site_str (attempt_str ~retry ~split ~kept_dead) (elapsed ()))
+
+let num_limit check used limit =
+  if enabled () then
+    emit (Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d t=%.3fs"
+            check used limit (elapsed ()))
