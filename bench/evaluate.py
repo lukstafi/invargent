@@ -308,7 +308,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
             res["any_" + s] = "error"
         return
     res["any_answer_solves"] = undecided_or(status, out)
-    res["any_answer_stops_at"] = "; ".join(checker_items(out))
+    res["any_answer_stops_at"] = checker_items(out)
     st_any = horn_stats(horn_any)
     res["any_export"] = ("not CHC" if st_any["existential"] or st_any["quantified"]
                          else "ok")
@@ -323,7 +323,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
             + flags + [gadt], horn_any_int, res, args, work)
         if complete:
             res["any_answer_solves_int"] = undecided_or(status, out)
-            res["any_answer_stops_at_int"] = "; ".join(checker_items(out))
+            res["any_answer_stops_at_int"] = checker_items(out)
             res["any_expected_int"] = expected(res, "_int")
         else:
             horn_any_int = None
@@ -332,7 +332,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
 
 
 def only_entry_failures(stops):
-    return bool(stops) and all(item.startswith("the entry of ") for item in stops.split("; "))
+    return bool(stops) and all(item.startswith("the entry of ") for item in stops)
 
 
 def expected(res, suffix):
@@ -341,7 +341,7 @@ def expected(res, suffix):
     if answer == "passes":
         return "sat"
     if (answer == "fails" and res.get("answer_solves" + suffix) == "passes"
-            and only_entry_failures(res.get("any_answer_stops_at" + suffix, ""))):
+            and only_entry_failures(res.get("any_answer_stops_at" + suffix, []))):
         return "unsat"
     return ""
 
@@ -961,12 +961,12 @@ def disagreements(rs, solvers):
         for s in solvers:
             exp, v = expected_for(r, s), r.get("any_" + s, "")
             suffix = reading_suffix(s)
-            stops = r.get("any_answer_stops_at" + suffix, "")
+            stops = r.get("any_answer_stops_at" + suffix, [])
             model = r.get("any_" + s + "_model", "")
             if r.get("any_answer_solves" + suffix) == "fails" and not only_entry_failures(stops):
                 detail = "InvarGenT's answer check fails"
                 if stops:
-                    detail += " at " + stops
+                    detail += " at " + "; ".join(stops)
                 else:
                     detail += " without identifying an obligation"
                 if v == "sat" and SOLVERS[s]["model"]:
@@ -980,7 +980,7 @@ def disagreements(rs, solvers):
             elif exp == "unsat" and v == "sat":
                 found.append((r["program"], s, exp, v,
                               "the solution %s InvarGenT's check: %s"
-                              % (model, r.get("root_preconditions") or stops)
+                              % (model, r.get("root_preconditions") or "; ".join(stops))
                               if model == "passes" else
                               "the solution does not pass InvarGenT's check (%s)" % model))
             elif exp == "sat" and v == "unsat":
@@ -1142,7 +1142,10 @@ def write_entry_any(results, solvers, tc, args):
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in rs:
-            w.writerow(r)
+            row = dict(r)
+            for field in ("any_answer_stops_at", "any_answer_stops_at_int"):
+                row[field] = "; ".join(r.get(field, []))
+            w.writerow(row)
     with open(os.path.join(args.out, "entry_any.md"), "w") as f:
         f.write(entry_any_markdown(rs, solvers, tc, args))
     print("Wrote %s/entry_any.{csv,md}" % args.out, file=sys.stderr)
