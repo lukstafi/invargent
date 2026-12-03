@@ -519,17 +519,19 @@ def recorded_strategies(header):
     return None
 
 
-def header_matches_head(header):
-    """Whether the header's invargent commit matches the current clean checkout."""
-    rev = next((l[len("invargent: "):].strip() for l in header
-                if l.startswith("invargent: ")), None)
-    if not rev:
-        return False
+def invargent_rev():
+    """The commit string written to the header of results.md and ablation.md."""
     git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
                                     capture_output=True, text=True).stdout.strip()
-    head = git("rev-parse", "HEAD") + (
+    return git("rev-parse", "HEAD") + (
         " (uncommitted changes)" if git("status", "--porcelain", "--", "src") else "")
-    return rev == head
+
+
+def header_matches_head(header):
+    """Whether the header's invargent commit matches the current checkout."""
+    rev = next((l[len("invargent: "):].strip() for l in header
+                if l.startswith("invargent: ")), None)
+    return rev == invargent_rev()
 
 
 def render_ablation(out_dir, header):
@@ -616,8 +618,10 @@ def render_ablation(out_dir, header):
             "the guard bands and the ambiguous comparisons, so without it "
             "`boundary_probes` and the call proposals have nothing to work on, and "
             "its row includes theirs. Inside numeric abduction, `fixed_for_retry` "
-            "retries through `unsplit_retry`, and `keep_discarded_retry` runs inside "
-            "`NumS.abd_branches`. The widening window of `Invariants.solve` "
+            "re-runs abduction with fixed constants, and that retry can itself use "
+            "`unsplit_retry` and `keep_discarded_retry`. A program that needs "
+            "either of those only inside the `fixed_for` retry also changes in the "
+            "`fixed_for_retry` row. The widening window of `Invariants.solve` "
             "(`disj_step.(5)`) is not switched. The "
             "times of the cyclic-value rows include the check of each tight opening "
             "the search exports (#44, `NumS.instance_opening`), which is part of "
@@ -679,8 +683,6 @@ def render_ablation(out_dir, header):
 
 
 def toolchain(solvers):
-    git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
-                                    capture_output=True, text=True).stdout.strip()
     cpu = "?"
     if sys.platform == "darwin":
         cpu = first_line(["sysctl", "-n", "machdep.cpu.brand_string"])
@@ -689,8 +691,7 @@ def toolchain(solvers):
         cpu = m.group(1) if m else "?"
     lines = [
         "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
-        "invargent: " + git("rev-parse", "HEAD")
-        + (" (uncommitted changes)" if git("status", "--porcelain", "--", "src") else ""),
+        "invargent: " + invargent_rev(),
         "ocaml: " + first_line(["ocamlfind", "ocamlopt", "-version"]),
         "machine: %s, %s, %d cores" % (platform.platform(), cpu, os.cpu_count() or 0),
     ]
