@@ -540,6 +540,23 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
             | item -> item) (infer_example "folded_cyclic_value") in
         assert_bool "no fold coordinate was exported" !changed;
         refuted_by_witness "a wrong fold coordinate" items);
+    "a quadratic fold checks quantifier-free and refutes a wrong coordinate" >:: (fun () ->
+        let items = infer_example "folded_quadratic_cycle" in
+        (match counted items with
+         | None, quantified -> assert_equal ~printer:string_of_int 0 quantified
+         | Some (_, msg), _ -> assert_failure msg);
+        let changed = ref false in
+        let broken = List.map (function
+            | ILetRecVal (d, x, e, sch, tests, ch, lc) when ch.uses <> [] ->
+              let uses = List.map (fun (key, (ws, refs)) ->
+                  key, (List.map (fun w -> match w.wdef with
+                      | WAbs u when not !changed ->
+                        changed := true; {w with wdef = WEq (num u)}
+                      | _ -> w) ws, refs)) ch.uses in
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, lc)
+            | item -> item) items in
+        assert_bool "no quadratic fold coordinate was exported" !changed;
+        refuted_by_witness "a wrong quadratic fold coordinate" broken);
     "a wrong package parameter is refuted" >:: (fun () ->
         let changed = ref false in
         let items = List.map (function
