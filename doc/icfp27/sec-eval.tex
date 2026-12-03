@@ -47,7 +47,7 @@ The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on a
 \subsection{Q1: Coverage}
 
 \begin{table}
-\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition. Lines are nonblank source lines, counted at the commit of this draft and not at the commit of the results.}
+\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition. Lines are nonblank source lines, counted in the files evaluated.}
 \label{tab:summary}
 \small
 \SummaryTable
@@ -58,7 +58,8 @@ Table~\ref{tab:summary} gives the outcomes.
 In the DSolve tier it accepts \NDsolveAccepted{} of \NDsolvePrograms, all without annotation.
 In the GADT tier it accepts \NGadtAccepted{} of \NGadtPrograms, all without annotation.
 
-The \NAllExpected{} programs with the expected type have \NAllDefinitions{} definitions between them, and \NAllExistentialTypes{} of these programs have an existential type in an inferred signature.
+The accepted programs have \NAllDefinitions{} definitions between them.
+Of these programs, \NAllExistentialTypes{} have an existential type in an inferred signature.
 The median time is \NAllMedianTime\,s and the maximum \NAllMaxTime\,s, and \NAllOverTen{} programs take more than ten seconds.
 
 The search fails on \NAllRejects{} programs and times out on \NAllTimeout.
@@ -73,8 +74,8 @@ There are \NAllUnexpected{} such cases.
 \subsection{Q2: The checker}
 
 The checker rejects the answer of the search for \NAllChecker{} programs, \NSprintChecker{} of them in the Sprint tier.
-For \NCheckerRefuted{} the solver produces a counterexample: one program needed the datatype-invariant rule, which the checker did not yet have at the commit of these results, and five choose a witness with hindsight~(\S\ref{sec:checker-found}).
-For \NCheckerUndecided{} the solver cannot decide an obligation within its limit~(\S\ref{sec:undecided}).
+The run records \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks.
+Open counts await a run that records the verdict for each rejection.
 
 Read as a result about the search, these \NAllChecker{} programs are failures and we count them as such.
 Read as a result about the design, they are the cases where an unchecked tool would have printed a type that it could not justify.

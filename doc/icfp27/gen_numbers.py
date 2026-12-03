@@ -8,8 +8,8 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
     dune build @paper                        # the same, then the PDF
 
 Inputs: bench/results/results.csv, bench/results/toolchain.txt,
-bench/dsolve.tsv, bench/liquidhaskell.tsv, examples/*.gadt and
-examples/*.gadti.target.
+bench/dsolve.tsv and bench/liquidhaskell.tsv. A count with missing
+measurements stays open until the table is rerun.
 """
 import argparse
 import csv
@@ -27,15 +27,7 @@ SOLVER_NAMES = {"spacer": "Spacer (Real)", "spacer_int": "Spacer (Int)",
 MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
         "liquid_fft", "liquid_simplex", "liquid_gauss"]
-# Checker rejections that the solver refutes, read off issues #37 and #38 for
-# the results at REFUTED_AT. The CSV keeps only the first line of the checker's
-# message, which does not say for every program whether an obligation was
-# refuted or left undecided, and a rerun can change the verdict of a program
-# without changing its name. So for results at another commit the two counts
-# are left open until bench/evaluate.py records the verdict itself.
-REFUTED_AT = "facc6d2"
-REFUTED = ["constructor_value_bounds", "joint_native_guard", "lattice_guard",
-           "moving_native_menu", "reflected_result_key", "separated_result_keys"]
+TBD = r"\tbd{}"
 
 
 def tex(s):
@@ -50,6 +42,15 @@ def brk(s):
 def word(n):
     """A macro-name suffix for a count: letters only."""
     return "".join("abcdefghij"[int(d)] for d in str(n))
+
+
+def recorded(rows, column, summarize=sum):
+    values = [r.get(column) for r in rows]
+    return TBD if any(v in (None, "") for v in values) else summarize(map(int, values))
+
+
+def programs_with(values):
+    return sum(v > 0 for v in values)
 
 
 def main():
@@ -71,20 +72,6 @@ def main():
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
                  % ", ".join(missing))
-
-    def src(p):
-        with open(path("examples", p + ".gadt"), encoding="utf-8") as f:
-            return f.read()
-
-    def target(p):
-        f = path("examples", p + ".gadti.target")
-        if not os.path.exists(f):
-            return ""
-        with open(f, encoding="utf-8") as h:
-            return h.read()
-
-    def loc(p):
-        return sum(1 for l in src(p).splitlines() if l.strip())
 
     toolchain = {}
     for line in open(path("bench", "results", "toolchain.txt"), encoding="utf-8"):
@@ -146,19 +133,14 @@ def main():
             "none": sum(not solved_by_any(r) for r in chc(rs)),
             "nothing": sum(r["spacer"] == "nothing to infer" for r in acc),
             "nonumeric": sum(r["spacer"] == "no numeric constraint" for r in acc),
-            "existential_types": sum(
-                bool(re.search(r"^val[^\n]*(\n {3}[^\n]*)*∃", target(r["program"]), re.M))
-                for r in acc if r["expected_type"] == "yes"),
-            "markers": sum(bool(re.search(r"\b(efunction|ematch|eif)\b", src(r["program"])))
-                           for r in acc),
-            "hints": sum(bool(re.search(r"\bassert\s+(num|type)\b", src(r["program"])))
-                         for r in acc),
-            "lines": sum(loc(r["program"]) for r in rs),
+            "existential_types": recorded(acc, "existential_signature"),
+            "markers": recorded(acc, "existential_markers", programs_with),
+            "hints": recorded(acc, "assertion_hints", programs_with),
+            "lines": recorded(rs, "source_lines"),
             "median_time": statistics.median(float(r["infer_time"]) for r in acc),
             "max_time": max(float(r["infer_time"]) for r in acc),
             "over_ten": sum(float(r["infer_time"]) > 10 for r in acc),
-            "definitions": sum(len(re.findall(r"^val ", target(r["program"]), re.M))
-                               for r in acc if r["expected_type"] == "yes"),
+            "definitions": recorded(acc, "definitions"),
         }
         for s_name in SOLVERS:
             s[s_name] = sum(r[s_name] == "sat" for r in chc(rs))
@@ -168,16 +150,11 @@ def main():
             define(name, "%.2f" % v if isinstance(v, float) else v)
 
     cr = [r for r in rows if r["invargent"] == "checker rejects"]
-    refuted = [r for r in cr if r["program"] in REFUTED]
-    if toolchain.get("invargent", "").startswith(REFUTED_AT):
-        define("CheckerRefuted", len(refuted))
-        define("CheckerUndecided", len(cr) - len(refuted))
-    else:
-        print("gen_numbers.py: the refuted/undecided split is verified for %s only; "
-              "left open" % REFUTED_AT, file=sys.stderr)
-        define("CheckerRefuted", r"\tbd")
-        define("CheckerUndecided", r"\tbd")
-    define("MaxLines", max(loc(r["program"]) for r in rows))
+    verdicts = [r.get("checker_verdict") for r in cr]
+    complete = all(v in ("refuted", "undecided") for v in verdicts)
+    define("CheckerRefuted", verdicts.count("refuted") if complete else TBD)
+    define("CheckerUndecided", verdicts.count("undecided") if complete else TBD)
+    define("MaxLines", recorded(rows, "source_lines", max))
     define("NondefaultFlags", sum(bool(r["flags"].strip()) for r in rows))
     define("AnswerUndecided",
            sum(r["answer_solves"] == "undecided" for r in rows))
@@ -218,7 +195,8 @@ def main():
     define("MainUnderOne", sum(float(by_name[p]["infer_time"]) < 1 for p in MAIN))
     define("MainMaxTime", "%.2f" % max(float(by_name[p]["infer_time"]) for p in MAIN))
     define("AllUnexpected", summary["all"]["accepted"] - summary["all"]["expected"])
-    define("MainMarkers", sum(bool(re.search(r"\b(efunction|ematch|eif)\b", src(p))) for p in MAIN))
+    define("MainMarkers",
+           recorded([by_name[p] for p in MAIN], "existential_markers", programs_with))
     for s_name in SOLVERS:
         define("Main" + s_name.replace("_", "").capitalize(),
                sum(by_name[p][s_name] == "sat" for p in MAIN))
@@ -250,7 +228,7 @@ def main():
             s = summary[tier]
             if tier == "all":
                 f.write("\\midrule\n")
-            f.write("%s & %d & %d & %d & %d & %d & %d & %d \\\\\n" % (
+            f.write("%s & %d & %s & %d & %d & %d & %d & %d \\\\\n" % (
                 TIER_NAMES[tier], s["programs"], s["lines"], s["accepted"], s["expected"],
                 s["unannotated"], s["checker"], s["rejects"] + s["timeout"]))
         f.write("\\bottomrule\n\\end{tabular}}\n\n")
