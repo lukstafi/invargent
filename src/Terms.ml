@@ -1446,6 +1446,9 @@ let pr_exception ppf = function
   | Report_toplevel (what, Some where) ->
     pr_loc_long ppf where;
     Format.fprintf ppf "%!\n%s\n%!" what
+  | Internal_inference_error (name, where, backtrace) ->
+    Format.fprintf ppf "%a\nInternal error while inferring %s (unexpected Not_found)\n%s%!"
+      pr_loc_long where name (Printexc.raw_backtrace_to_string backtrace)
   | Contradiction (sort, what, None, where) ->
     Format.fprintf ppf "%a\nContradiction in %s: %s\n%a%!"
       pr_error_loc where (sort_str sort) what pr_guard_notes where

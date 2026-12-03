@@ -656,21 +656,33 @@ let tests = "InvarGenT" >::: [
                    The first letter selects the sort: \
                    a b c r s t for type; i j k l m n for num; o p q for order") source);
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
-        let source = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n\n\
-                      let bad = positive 0" in
+        let positive = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"" in
+        let exact = "external let exact : ∀i[Num i = Num 1]. Num i → Num i = \"fun x -> x\"" in
+        let reject binding call =
+          match infer_source (binding ^ "\n\nlet bad = " ^ call) with
+          | _ -> assert_failure ("the invalid call was accepted: " ^ call)
+          | exception (Terms.NoAnswer _ as exn) ->
+            let shown = Terms.pr_to_str Terms.pr_exception exn in
+            assert_bool shown (contains shown "No answer in num: numerical abduction failed");
+            shown in
         let file = !Defs.current_file_name in
         Defs.current_file_name := "<inline source>";
         Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
-            match infer_source source with
-            | _ -> assert_failure "the call at zero is accepted"
-            | exception (Terms.NoAnswer _ as exn) ->
-              let shown = Terms.pr_to_str Terms.pr_exception exn in
-              assert_bool shown (String.starts_with
-                  ~prefix:"File \"<inline source>\", line 3, characters 10-20:"
-                  shown);
-              assert_bool shown (contains shown "No answer in num: numerical abduction failed");
-              assert_bool shown (contains shown "line 1, characters 29-34:");
-              assert_bool shown (contains shown "Note: Callee guard originates here.")));
+            List.iter (fun (binding, call, span, guard) ->
+                let shown = reject binding call in
+                let prefix = "File \"<inline source>\", " ^ span ^ ":" in
+                assert_bool shown (String.starts_with ~prefix shown);
+                assert_bool shown (contains shown (guard ^ ":\nNote: Callee guard originates here.")))
+              [positive, "positive 0", "line 3, characters 10-20", "line 1, characters 29-34";
+               positive, "(let ignored = 1 in positive) 0",
+               "line 3, characters 10-41", "line 1, characters 29-34";
+               exact, "exact 0", "line 3, characters 10-17", "line 1, characters 26-39"];
+            let shown = reject positive "(positive 1, positive 0)" in
+            assert_bool shown (String.starts_with
+                ~prefix:"File \"<inline source>\", lines 1-3, characters 29-33:" shown);
+            List.iter (fun span ->
+                assert_bool shown (contains shown (span ^ ":\nNote: A guard is required at this call.")))
+              ["line 3, characters 11-21"; "line 3, characters 23-33"]));
       "a missing solver predicate names the binding being inferred" >:: (fun () ->
         Terms.reset_state ();
         Infer.reset_state ();
@@ -682,12 +694,20 @@ let tests = "InvarGenT" >::: [
           if !remaining = 0 then q, residual, []
           else (decr remaining; q, residual, predicates) in
         let program = InvarGenT.parse (Lexing.from_string "let ready = 1\nlet broken = 2") in
-        match Infer.infer_prog solver (Infer.normalize_program program) with
-        | _ -> assert_failure "an incomplete solver answer is accepted"
-        | exception Defs.Report_toplevel (msg, Some loc) ->
-          assert_equal ~printer:Fun.id
-            "Internal error while inferring broken (unexpected Not_found)" msg;
-          assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum);
+        let file = !Defs.current_file_name and recording = Printexc.backtrace_status () in
+        Defs.current_file_name := "<inline source>";
+        Printexc.record_backtrace true;
+        Fun.protect ~finally:(fun () ->
+            Defs.current_file_name := file;
+            Printexc.record_backtrace recording) (fun () ->
+            match Infer.infer_prog solver (Infer.normalize_program program) with
+            | _ -> assert_failure "an incomplete solver answer is accepted"
+            | exception exn ->
+              let shown = Terms.pr_to_str Terms.pr_exception exn in
+              assert_bool shown (String.starts_with
+                  ~prefix:"File \"<inline source>\", line 2, characters 0-14:\n\
+                           Internal error while inferring broken (unexpected Not_found)\n" shown);
+              assert_bool shown (contains shown "Called from Infer.recursive_answer")));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in

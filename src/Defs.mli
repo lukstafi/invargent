@@ -35,6 +35,7 @@ val dummy_loc : loc
 val at_guard_use : loc -> loc -> loc
 
 exception Report_toplevel of string * loc option
+exception Internal_inference_error of string * loc * Printexc.raw_backtrace
 
 val min_pos : Lexing.position -> Lexing.position -> Lexing.position
 val max_pos : Lexing.position -> Lexing.position -> Lexing.position

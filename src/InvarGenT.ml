@@ -325,6 +325,9 @@ let main () =
   | Sys_error msg ->
     Format.printf "%s@\n%!" msg;
     exit 2
+  | Internal_inference_error _ as exn ->
+    Format.printf "%a@\n%!" pr_exception exn;
+    exit 2
   | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     if !Defs.deadcode_flag && !Defs.nodeadcode then Format.printf

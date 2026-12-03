@@ -841,9 +841,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       let phi = List.map (fun atom ->
           let origin = atom_loc atom in
           match call, atom with
-          | Some call, A _ ->
-            replace_loc_atom (at_guard_use call origin) atom
-          | Some call, Eqty (t, _, _) when typ_sort t <> Type_sort ->
+          | Some call, (A _ | Eqty _) ->
             replace_loc_atom (at_guard_use call origin) atom
           | _ when origin.call_guards <> [] ->
             replace_loc_atom {origin with call_guards = []} atom
@@ -1005,7 +1003,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       let gamma = (x, ([b], [chi_b], tb))::gamma in
       let cn1, e1 = aux gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
-      let cn2, e2 = aux gamma t e2 in
+      let cn2, e2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
@@ -1020,7 +1018,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
          Keep the binding in scope for every use of the alias. *)
       let value_cn, rhs = aux gamma ta rhs in
       let body_scope = if collecting then lazy (Evaluated value_cn) :: scope else scope in
-      let body_cn, body = aux_in body_scope ((name, ([], [], ta)) :: gamma) t body in
+      let body_cn, body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
       Ex (VarSet.singleton a, cn_and value_cn body_cn),
       Letin (docu, p, rhs, body, loc)
@@ -1051,7 +1049,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       let plain = Eqty (tb0, ta0, loc) in
       let body_scope = if collecting then
           lazy (Entered_let (cn1, ta0, plain, !packages)) :: scope else scope in
-      let cn2, (p, _, e2) = aux_cl_in body_scope count gamma tb0 t (p, [], e2) in
+      let cn2, (p, _, e2) = aux_cl_in body_scope ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated tb0=%a@ cn2=%a@\np2=%a@ e2=%a@\n%!"
         count pr_ty tb0 pr_cnstrnt cn2 pr_pat p pr_iexpr e2; *]*)
@@ -1119,7 +1117,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       Ex (vars_of_list [a0], cn_and cn_ex cn),
       e
 
-  and aux_cl_in scope ?(shadowed=false) count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(shadowed=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
@@ -1153,7 +1151,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
     let asserted_guard = match e with
       | AssertFalse _ -> guards <> []
       | _ -> false in
-    let concl, e = aux_in body_scope gamma' t2 e in
+    let concl, e = aux_in body_scope ?call gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -2818,6 +2816,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
     | source::rest ->
       let items =
         try infer source rest with Not_found ->
+          let backtrace = Printexc.get_raw_backtrace () in
           let name, loc = match snd source with
             | LetRecVal (_, x, _, _, _, loc)
             | PrimVal (_, x, _, _, loc) -> x, loc
@@ -2825,9 +2824,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             | TypConstr (_, tag, _, loc)
             | PrimTyp (_, tag, _, _, loc)
             | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
-          raise (Report_toplevel
-                   (Format.sprintf "Internal error while inferring %s (unexpected Not_found)" name,
-                    Some loc)) in
+          raise (Internal_inference_error (name, loc, backtrace)) in
       infer_items (List.rev_append items acc) rest in
   let items = infer_items [] prog in
   if !time_toplevel

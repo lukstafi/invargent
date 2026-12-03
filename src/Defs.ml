@@ -30,6 +30,7 @@ let at_guard_use call guard =
   {loc with call_guards = [use, origin]}
 
 exception Report_toplevel of string * loc option
+exception Internal_inference_error of string * loc * Printexc.raw_backtrace
 
 let min_pos p1 p2 =
   if p1.pos_cnum <> -1 && p1.pos_cnum < p2.pos_cnum then p1 else p2
@@ -189,25 +190,25 @@ let pr_loc_long ppf loc =
         !current_file_name loc.beg_pos.pos_lnum clbeg
         (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
 
+let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
+
 let pr_error_loc ppf loc =
-  match loc.call_guards with
-  | [] -> pr_loc_long ppf loc
-  | ((beg_pos, end_pos), _)::_ ->
+  match guard_calls loc with
+  | [beg_pos, end_pos] ->
     pr_loc_long ppf (make_loc beg_pos end_pos)
+  | _ -> pr_loc_long ppf loc
 
 let pr_guard_notes ppf loc =
-  match loc.call_guards with
-  | [] -> ()
-  | (first, _)::_ ->
-    let calls, guards = List.split loc.call_guards in
-    let print msg (beg_pos, end_pos) =
-      fprintf ppf "%a@\nNote: %s@\n"
-        pr_loc_long (make_loc beg_pos end_pos) msg in
-    List.iter (fun span ->
-        if span <> first then print "This call also contributes a guard." span)
-      (List.sort_uniq compare calls);
-    List.iter (print "Callee guard originates here.")
-      (List.sort_uniq compare (List.filter_map Fun.id guards))
+  let print msg (beg_pos, end_pos) =
+    fprintf ppf "%a@\nNote: %s@\n"
+      pr_loc_long (make_loc beg_pos end_pos) msg in
+  (match guard_calls loc with
+   | _::_::_ as calls ->
+     (* A branch can include guards from calls that would succeed alone. *)
+     List.iter (print "A guard is required at this call.") calls
+   | _ -> ());
+  List.iter (print "Callee guard originates here.")
+    (List.sort_uniq compare (List.filter_map snd loc.call_guards))
 
 let pr_loc_emb ppf loc =
   let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
