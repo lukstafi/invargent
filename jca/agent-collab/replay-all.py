@@ -1,13 +1,17 @@
 """Run every check in this directory: the Lean files, the Python scripts, and the drivers.
 
 The Lean files are checked with `--lean`, from a Lake environment set up as the
-README describes; files imported by a sibling are compiled first. The Python
-scripts that take no executable run without arguments. The drivers that take an
-InvarGenT executable, those that call `replay_support.guard`, run against
-`--compiler` with JCA_COMPILER_REVISION set to `--revision`. A driver whose note
-describes another revision reports each program whose behaviour differs, with
-its time, and passes; one whose note describes this revision fails on the
-first changed expectation, as recorded.
+README describes; files imported by a sibling are compiled first. Export
+`PATH=$HOME/.elan/bin:$PATH` so both setup and `--lean` find `lake`, and on
+macOS 27 run `lake` setup commands with `LEAN_CC=/usr/bin/clang` and
+`LIBRARY_PATH` pointing to the Lean 4.19.0 toolchain's `lib` and `lib/lean`
+directories so `dyld` loads the linked cache tool. The Python scripts that take
+no executable run without arguments. The drivers that take an InvarGenT
+executable, those that call `replay_support.guard`, run against `--compiler`
+with JCA_COMPILER_REVISION set to `--revision`. A driver whose note describes
+another revision reports each program whose behaviour differs, with its time,
+and passes; one whose note describes this revision fails on the first changed
+expectation, as recorded.
 
 Not replayed here: the modes that take an executable from an earlier revision
 (`--before`, `--trace` and the like) or an OCaml driver built from a patched
