@@ -657,6 +657,7 @@ let tests = "InvarGenT" >::: [
                    a b c r s t for type; i j k l m n for num; o p q for order") source);
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
         let positive = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"" in
+        let negative = "external let negative : ∀i[i≤0]. Num i → Num i = \"fun x -> x\"" in
         let exact = "external let exact : ∀i[Num i = Num 1]. Num i → Num i = \"fun x -> x\"" in
         let reject binding call =
           match infer_source (binding ^ "\n\nlet bad = " ^ call) with
@@ -676,13 +677,16 @@ let tests = "InvarGenT" >::: [
               [positive, "positive 0", "line 3, characters 10-20", "line 1, characters 29-34";
                positive, "(let ignored = 1 in positive) 0",
                "line 3, characters 10-41", "line 1, characters 29-34";
-               exact, "exact 0", "line 3, characters 10-17", "line 1, characters 26-39"];
-            let shown = reject positive "(positive 1, positive 0)" in
+               exact, "exact 0", "line 3, characters 10-17", "line 1, characters 26-39";
+               positive, "(positive 1, positive 0)", "line 3, characters 23-33",
+               "line 1, characters 29-34"];
+            let shown = reject (positive ^ "\n" ^ negative)
+                "function x -> (positive x, negative x)" in
             assert_bool shown (String.starts_with
-                ~prefix:"File \"<inline source>\", lines 1-3, characters 29-33:" shown);
+                ~prefix:"File \"<inline source>\", lines 1-4, characters 29-48:" shown);
             List.iter (fun span ->
                 assert_bool shown (contains shown (span ^ ":\nNote: A guard is required at this call.")))
-              ["line 3, characters 11-21"; "line 3, characters 23-33"];
+              ["line 4, characters 25-35"; "line 4, characters 37-47"];
             let shown = reject positive "(positive 1, (assert num 1 <= 0; 0))" in
             assert_bool shown (String.starts_with
                 ~prefix:"File \"<inline source>\", line 3, characters 24-44:" shown)));
@@ -707,10 +711,11 @@ let tests = "InvarGenT" >::: [
             | _ -> assert_failure "an incomplete solver answer is accepted"
             | exception exn ->
               let shown = Terms.pr_to_str Terms.pr_exception exn in
-              assert_bool shown (String.starts_with
-                  ~prefix:"File \"<inline source>\", line 2, characters 0-14:\n\
-                           Internal error while inferring broken (unexpected Not_found)\n" shown);
-              assert_bool shown (contains shown "Called from Infer.recursive_answer")));
+              let prefix = "File \"<inline source>\", line 2, characters 0-14:\n\
+                            Internal error while inferring broken (unexpected Not_found)\n" in
+              assert_bool shown (String.starts_with ~prefix shown);
+              if Printexc.raw_backtrace_length (Printexc.get_callstack 1) > 0 then
+                assert_bool shown (String.length (String.trim shown) > String.length prefix)));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in

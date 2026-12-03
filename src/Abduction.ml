@@ -1131,12 +1131,31 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           if lc.call_guards = [] then lc else
           (* An independent contradiction can explain the failed branch
              even when it also contains a guarded call. *)
-          let ordinary = map_some (function
-              | A (Num_atom atom) when (NumDefs.atom_loc atom).call_guards = [] -> Some atom
+          let atoms = map_some (function
+              | A (Num_atom atom) -> Some (guard_calls (NumDefs.atom_loc atom), atom)
               | _ -> None) cnj in
-          try match NumS.satisfiable ~max_rows:1000 ordinary with
+          let ordinary, guarded = List.partition (fun (calls, _) -> calls = []) atoms in
+          let ordinary = List.map snd ordinary in
+          let satisfiable = NumS.satisfiable ~max_rows:1000 in
+          try match satisfiable ordinary with
             | Left (Contradiction (_, _, _, where)) when where <> dummy_loc -> where
             | Left (Contradiction _) -> {lc with call_guards = []}
+            | Right _ ->
+              (match guard_calls lc with
+               | _::_::_ as calls ->
+                 let fails_at call =
+                   (* A row derived from several calls cannot isolate one. *)
+                   let local = List.filter_map (fun (uses, atom) ->
+                       if uses = [call] then Some atom else None) guarded in
+                   match satisfiable (ordinary @ local) with
+                   | Left (Contradiction _) -> true
+                   | Left exn -> raise exn
+                   | Right _ -> false in
+                 (match List.filter fails_at calls with
+                  | [call] ->
+                    {lc with call_guards = List.filter (fun (use, _) -> use = call) lc.call_guards}
+                  | _ -> lc)
+               | _ -> lc)
             | _ -> lc
           with NumS.Projection_limit -> lc in
         raise (NoAnswer (Num_sort, "numerical abduction failed",

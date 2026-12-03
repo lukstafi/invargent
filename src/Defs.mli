@@ -24,15 +24,18 @@ val deadcode_flag : bool ref
 
 (** Source location for reporting parsing and inference problems. *)
 type span = Lexing.position * Lexing.position
+(** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
   end_pos : Lexing.position;
   call_guards : (span * span option) list;
+  (** Each pair gives the call span and the guard's source span, if known. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
-(** [at_guard_use call origin] records where a guard was instantiated. *)
+(** [at_guard_use call guard] records where a guard was instantiated. *)
 val at_guard_use : loc -> loc -> loc
+val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
