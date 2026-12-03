@@ -602,4 +602,147 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
               assert_failure "the checker ran without a solver"
             with Report_toplevel (msg, _) ->
               assert_bool msg (contains msg "-no_check")));
+    "#82: a numeric failure behind a tuple pattern blames the numeric requirement" >:: (fun () ->
+        let source = {|
+external let need : ∀n[0 ≤ n]. Num n → Bool = "fun _ -> true"
+let rec f : ∀n, m. (Num n, Num m) → Bool = fun (x, _) -> need x
+|} in
+        match annotated_verdict source with
+        | None -> assert_failure "the checker accepted the program"
+        | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
+        | Some (true, msg) ->
+          assert_bool msg (contains msg "requirement of need");
+          assert_bool ("type equation blamed for a numeric failure:\n" ^ msg)
+            (not (contains msg "does not follow (type)")));
+    "#82: a genuine type mismatch beside a numeric requirement still blames the type" >:: (fun () ->
+        let source = {|
+external let need : ∀n[0 ≤ n]. Num n → Bool = "fun _ -> true"
+let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
+|} in
+        match annotated_verdict source with
+        | None -> assert_failure "the checker accepted the program"
+        | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
+        | Some (true, msg) ->
+          assert_bool msg (contains msg "does not follow (type)");
+          assert_bool ("numeric requirement blamed for a type mismatch:\n" ^ msg)
+            (not (contains msg "requirement of need")));
+    "#82: refuted fixtures blame numeric atoms and assert false, not type equations" >:: (fun () ->
+        (* Populate the package openings that inference records for the three
+           [let] bindings named [seed_value], [prior], and [p] in
+           [examples/joint_native_guard.gadt] and [examples/lattice_guard.gadt],
+           so the checker runs on the fixtures directly without running abduction. *)
+        let with_fixture_openings items =
+          let extypes = List.filter_map (function
+              | IValConstr (_, Extype i, _, _, _, _, _, _) -> Some i
+              | _ -> None) items in
+          let seed_ex, run_ex = match extypes with
+            | [s; r] -> s, r
+            | _ -> assert_failure "expected two existential packages" in
+          let rec collect acc = function
+            | Letin (_, (PVar (x, _) as p), e1, e2, _) ->
+              let acc = match x with
+                | "seed_value" -> (p, Some seed_ex) :: acc
+                | "prior" | "p" -> (p, Some run_ex) :: acc
+                | _ -> acc in
+              collect (collect acc e1) e2
+            | Letin (_, _, e1, e2, _) | App (e1, e2, _) | NumAdd (e1, e2, _) ->
+              collect (collect acc e1) e2
+            | NumCoef (_, e, _) | RuntimeFailure (e, _) -> collect acc e
+            | Cons (_, es, _) -> List.fold_left collect acc es
+            | Lam (_, cls, _) | ExLam (_, cls, _) ->
+              List.fold_left (fun acc (_, gs, e) ->
+                  let acc = List.fold_left (fun acc (a, b) ->
+                      collect (collect acc a) b) acc gs in
+                  collect acc e) acc cls
+            | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+              collect (collect (collect acc a) b) c
+            | Letrec (_, _, _, e1, e2, _) -> collect (collect acc e1) e2
+            | Var _ | Num _ | String _ | AssertFalse _ -> acc in
+          List.map (function
+              | ILetRecVal (d, x, e, sch, tests, ch, lc) ->
+                let opened = List.fold_left collect (collect [] e) tests in
+                ILetRecVal (d, x, e, sch, tests, {ch with opened}, lc)
+              | item -> item) items in
+        let old_int = !Checker.integer_target in
+        Checker.integer_target := true;
+        Fun.protect ~finally:(fun () -> Checker.integer_target := old_int) (fun () ->
+            List.iter (fun name ->
+                let items =
+                  with_fixture_openings (annotated ~normalize:true (fixture_source name)) in
+                match Checker.check_program items with
+                | () -> assert_failure ("the checker accepted " ^ name)
+                | exception Checker.Rejected {refuted = false; msg; _} ->
+                  assert_failure (name ^ " was undecided:\n" ^ msg)
+                | exception Checker.Rejected {refuted = true; msg; _} ->
+                  assert_bool (name ^ " blames requirement of run:\n" ^ msg)
+                    (contains msg "requirement of run");
+                  assert_bool (name ^ " blames assert false:\n" ^ msg)
+                    (contains msg "assert false is reachable");
+                  assert_bool (name ^ " must not blame type equations:\n" ^ msg)
+                    (not (contains msg "does not follow (type)")))
+              ["joint_native_guard"; "lattice_guard"]));
+    "#82: diagnosis stops once its program budget is spent" >:: (fun () ->
+        let source = {|
+external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Num n → Num m → Bool = "fun _ _ -> true"
+let rec f : ∀n, m. (Num n, Num m) → Bool = fun (x, y) -> need x y
+let rec g : ∀n, m. (Num n, Num m) → Bool = fun (x, y) -> need x y
+|} in
+        let obs = Checker.obligations_of (Checker.generate (annotated source)) in
+        let solver = Smt.start !Checker.solver_command
+            ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+            Smt.declare solver (Smt.declare_types (Checker.collect_constructors obs));
+            (* With an already-spent budget, each obligation runs only its
+               own verdict query and no diagnosis sub-queries. *)
+            let q0 = Checker.stats.Checker.queries in
+            let failures =
+              Checker.failures_of ~budget:(Checker.new_diag_budget 0) solver obs in
+            let q1 = Checker.stats.Checker.queries in
+            assert_equal ~printer:string_of_int 2 (List.length failures);
+            assert_equal ~printer:string_of_int (List.length obs) (q1 - q0);
+            List.iter (fun (msg, _, refuted) ->
+                assert_bool msg refuted;
+                assert_bool msg (contains msg "diagnosis time limit reached");
+                assert_bool ("fallback must not assert individual failures:\n" ^ msg)
+                  (not (contains msg "does not follow")))
+              failures;
+            (* With a live budget, diagnosis runs sub-queries and charges time
+               to the shared budget across the program. *)
+            let budget = Checker.new_diag_budget !Checker.timeout_ms in
+            let before = budget.Checker.remaining_ms in
+            let q2 = Checker.stats.Checker.queries in
+            let narrowed = Checker.failures_of ~budget solver obs in
+            let q3 = Checker.stats.Checker.queries in
+            assert_equal ~printer:string_of_int 2 (List.length narrowed);
+            assert_bool "diagnosis ran sub-queries" (q3 - q2 > List.length obs);
+            assert_bool "diagnosis charged elapsed time to budget"
+              (budget.Checker.remaining_ms < before);
+            List.iter (fun (msg, _, refuted) ->
+                assert_bool msg refuted;
+                assert_bool msg (contains msg "requirement of need");
+                assert_bool msg (not (contains msg "does not follow (type)")))
+              narrowed));
+    "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
+        let solver = Smt.start !Checker.solver_command
+            ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+        let log_path = Filename.temp_file "invargent_smt_" ".smt2" in
+        let ch = open_out log_path in
+        let old_log = !Smt.log in
+        Smt.log := Some ch;
+        Fun.protect
+          ~finally:(fun () ->
+              Smt.log := old_log;
+              close_out_noerr ch;
+              Smt.close solver;
+              if Sys.file_exists log_path then Sys.remove log_path)
+          (fun () ->
+              Smt.push solver;
+              Smt.assert_ solver "true";
+              let ans = Smt.check ~deadline:(Unix.gettimeofday () -. 1.) solver in
+              Smt.pop solver;
+              flush ch;
+              assert_equal (Smt.Unknown "timeout") ans;
+              let logged = InvarGenTTest.input_file log_path in
+              assert_bool ("solver was invoked:\n" ^ logged)
+                (not (contains logged "check-sat"))));
   ]

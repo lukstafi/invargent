@@ -830,21 +830,37 @@ let rec leaves_of = function
   | Conj fs -> List.concat_map leaves_of fs
   | Imp (_, f) | All (_, f) | Ex (_, f) -> leaves_of f
 
-(* Drop the leaf [drop] (compared physically). *)
-let rec without drop = function
-  | Atoms ls -> Atoms (List.filter (fun l -> l != drop) ls)
-  | Conj fs -> Conj (List.map (without drop) fs)
-  | Imp (p, f) -> Imp (p, without drop f)
-  | All (vs, f) -> All (vs, without drop f)
-  | Ex (vs, f) -> Ex (vs, without drop f)
+let is_trivial = function Atoms [] | Conj [] -> true | _ -> false
 
-(* Keep only the leaf [keep] (compared physically). *)
-let rec only keep = function
-  | Atoms ls -> Atoms (List.filter (fun l -> l == keep) ls)
-  | Conj fs -> Conj (List.map (only keep) fs)
-  | Imp (p, f) -> Imp (p, only keep f)
-  | All (vs, f) -> All (vs, only keep f)
-  | Ex (vs, f) -> Ex (vs, only keep f)
+(* Keep only leaves satisfying [pred], pruning empty subtrees and
+   quantifiers whose variables no longer appear. Every sort is inhabited,
+   so pruning a trivial quantified subtree preserves validity. *)
+let rec keep_where pred = function
+  | Atoms ls -> Atoms (List.filter pred ls)
+  | Conj fs ->
+    (match List.filter (fun f -> not (is_trivial f))
+             (List.map (keep_where pred) fs) with
+     | [] -> Conj []
+     | [f] -> f
+     | fs -> Conj fs)
+  | Imp (p, f) -> imp p (keep_where pred f)
+  | All (vs, f) ->
+    let f = keep_where pred f in
+    if is_trivial f then Conj []
+    else
+      let fvs = fvs_f f in
+      all (List.filter (fun v -> VarSet.mem v fvs) vs) f
+  | Ex (vs, f) ->
+    let f = keep_where pred f in
+    if is_trivial f then Conj []
+    else
+      let fvs = fvs_f f in
+      ex (List.filter (fun v -> VarSet.mem v fvs) vs) f
+
+let is_type_eq l =
+  match l.atom with
+  | Eqty (a, b, _) -> typ_sort a = Type_sort && typ_sort b = Type_sort
+  | _ -> false
 
 let typs_of_atom = function
   | Eqty (a, b, _) -> [a; b]
@@ -880,35 +896,39 @@ let rec quantified = function
   | Imp (_, f) -> quantified f
   | All _ | Ex _ -> true
 
-let query solver ob goal =
-  stats.queries <- stats.queries + 1;
-  let free = VarSet.diff
-      (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
-  match ob.univ, ob.prems, goal with
-  | [], [], Ex (us, g) when not !quantified_declarations
-                         && VarSet.is_empty free && not (quantified g) ->
-    (* A closed existential holds iff its body is satisfiable. *)
-    Smt.push solver;
-    List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
-    Smt.assert_ solver (smt_of g);
-    let answer = match Smt.check solver with
-      | Smt.Sat -> Smt.Unsat
-      | Smt.Unsat -> Smt.Sat
-      | Smt.Unknown _ as answer -> answer in
-    Smt.pop solver;
-    ignore us;
-    answer
-  | _ ->
-  if quantified goal then stats.quantified <- stats.quantified + 1;
-  Smt.push solver;
-  List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
-  List.iter (fun a -> Smt.assert_ solver (Smt.atom a)) ob.prems;
-  Smt.assert_ solver ("(not " ^ smt_of goal ^ ")");
-  let answer =
-    Smt.check ~quantified:(!quantified_declarations || quantified goal)
-      ~default_first:!quantified_declarations solver in
-  Smt.pop solver;
-  answer
+let query ?deadline solver ob goal =
+  let expired = match deadline with
+    | Some d -> Unix.gettimeofday () >= d
+    | None -> false in
+  if expired then Smt.Unknown "timeout" else
+  (stats.queries <- stats.queries + 1;
+   let free = VarSet.diff
+       (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
+   match ob.univ, ob.prems, goal with
+   | [], [], Ex (us, g) when not !quantified_declarations
+                          && VarSet.is_empty free && not (quantified g) ->
+     (* A closed existential holds iff its body is satisfiable. *)
+     Smt.push solver;
+     List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
+     Smt.assert_ solver (smt_of g);
+     let answer = match Smt.check ?deadline solver with
+       | Smt.Sat -> Smt.Unsat
+       | Smt.Unsat -> Smt.Sat
+       | Smt.Unknown _ as answer -> answer in
+     Smt.pop solver;
+     ignore us;
+     answer
+   | _ ->
+   if quantified goal then stats.quantified <- stats.quantified + 1;
+   Smt.push solver;
+   List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
+   List.iter (fun a -> Smt.assert_ solver (Smt.atom a)) ob.prems;
+   Smt.assert_ solver ("(not " ^ smt_of goal ^ ")");
+   let answer =
+     Smt.check ?deadline ~quantified:(!quantified_declarations || quantified goal)
+       ~default_first:!quantified_declarations solver in
+   Smt.pop solver;
+   answer)
 
 (** {2 Deriving the invariants}
 
@@ -982,10 +1002,17 @@ let pr_place ppf loc =
   let col = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
   Format.fprintf ppf "line %d, column %d" loc.beg_pos.Lexing.pos_lnum col
 
-let describe ?(decided=true) (leaf : leaf) =
+let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
   let where = match leaf.ctx.arm with
     | None -> leaf.ctx.item
     | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
+  if not blamed then
+    match leaf.atom with
+    | CFalse _ when leaf.what = "assert false" ->
+      "the branch ending in assert false, in " ^ where
+    | atom ->
+      Format.asprintf "%s (%s), in %s" (pr_to_str pr_atom atom) leaf.what where
+  else
   match leaf.atom with
   | CFalse _ when decided && leaf.what = "assert false" ->
     "the branch ending in assert false is reachable: its premises do not \
@@ -1005,55 +1032,128 @@ let failure_reason = function
     else " [the solver answered unknown: " ^ reason ^ "]"
   | Smt.Unsat -> assert false
 
-(* The description of a failing obligation, with a location. *)
-let diagnose solver ob =
-  let list ?decided ppf ls =
+(* Wall-clock time budget in milliseconds shared by all diagnosis queries
+   of one program check. *)
+type diag_budget = { mutable remaining_ms : float }
+
+let new_diag_budget timeout_ms =
+  { remaining_ms = float_of_int (max 0 timeout_ms) }
+
+(* Run a diagnosis sub-query within [budget]. Both building the filtered
+   goal and solving it share one wall-clock deadline and are charged to
+   [budget]. Returns [None] without calling [make_goal] or the solver when
+   less than one millisecond remains. *)
+let diag_query budget solver ob make_goal =
+  if int_of_float budget.remaining_ms <= 0 then None else
+  let start = Unix.gettimeofday () in
+  let deadline = start +. budget.remaining_ms /. 1000. in
+  let goal = make_goal () in
+  let answer = query ~deadline solver ob goal in
+  let elapsed_ms = max 0. ((Unix.gettimeofday () -. start) *. 1000.) in
+  budget.remaining_ms <- max 0. (budget.remaining_ms -. elapsed_ms);
+  Some answer
+
+(* The description of a failing obligation whose initial check returned
+   [answer], with a location. All follow-up queries draw from [budget]. *)
+let diagnose_failure ~budget solver ob answer =
+  let list ?decided ?blamed ppf ls =
     Format.pp_print_list (fun ppf l ->
         Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom)
-          (describe ?decided l))
+          (describe ?decided ?blamed l))
       ppf ls in
-  match query solver ob ob.goal with
-  | Smt.Unsat -> None
-  | Smt.Unknown _ as answer ->
+  match answer with
+  | Smt.Unsat -> assert false
+  | Smt.Unknown _ ->
     (* Undecided: name the conclusions without more queries, which could
        be undecided as well. *)
     let ls = leaves_of ob.goal in
-    Some ((match ls with
+    ((match ls with
         | [l] -> describe ~decided:false l ^ failure_reason answer
         | _ -> Format.asprintf "the solver could not decide whether these \
                                 conclusions hold%s:@\n%a"
-                 (failure_reason answer) (list ~decided:false) ls),
-          atom_loc (List.hd ls).atom, false)
-  | Smt.Sat as answer -> Some (
+                 (failure_reason answer) (list ~decided:false ?blamed:None) ls),
+     atom_loc (List.hd ls).atom, false)
+  | Smt.Sat ->
     let ls = leaves_of ob.goal in
-    let culprit = List.find_opt (fun l ->
-        match ls with
-        | [_] -> true
-        | _ -> query solver ob (only l ob.goal) = Smt.Sat) ls in
-    match culprit with
-    | Some l -> describe l ^ failure_reason answer, atom_loc l.atom, true
-    | None when ls = [] -> assert false
-    | None ->
-      (* The conclusions without which the others would hold. *)
-      let blamed = List.filter (fun l ->
-          query solver ob (without l ob.goal) = Smt.Unsat) ls in
-      let ls = if blamed = [] then ls else blamed in
+    if ls = [] then assert false;
+    let fallback ~exhausted candidates =
       Format.asprintf
-        (if blamed = [] then
-           "no common choice of types satisfies these conclusions together:@\n%a"
-         else "these conclusions cannot hold together with the others \
-               sharing their choice of types:@\n%a")
-        (list ?decided:None) ls,
-      atom_loc (List.hd ls).atom, true)
+        (if exhausted then
+           "these conclusions do not all hold [diagnosis time limit reached]:@\n%a"
+         else
+           "no common choice of types satisfies these conclusions together:@\n%a")
+        (list ?decided:None ~blamed:(not exhausted)) candidates,
+      atom_loc (List.hd candidates).atom, true in
+    let diagnose_scope goal fixed candidates =
+      match candidates with
+      | [] -> assert false
+      | [l] -> describe l ^ failure_reason answer, atom_loc l.atom, true
+      | _ ->
+        let rec find_single = function
+          | [] -> `None
+          | l :: rest ->
+            match diag_query budget solver ob (fun () ->
+                    keep_where (fun x -> fixed x || x == l) goal) with
+            | None -> `Exhausted
+            | Some Smt.Sat -> `Found l
+            | Some (Smt.Unsat | Smt.Unknown _) -> find_single rest in
+        match find_single candidates with
+        | `Found l -> describe l ^ failure_reason answer, atom_loc l.atom, true
+        | `Exhausted -> fallback ~exhausted:true candidates
+        | `None ->
+          (* The conclusions without which the others would hold. *)
+          let rec find_blamed acc = function
+            | [] -> `Done (List.rev acc)
+            | l :: rest ->
+              match diag_query budget solver ob (fun () ->
+                      keep_where (fun x -> x != l) goal) with
+              | None -> `Exhausted
+              | Some Smt.Unsat -> find_blamed (l :: acc) rest
+              | Some (Smt.Unknown _) when int_of_float budget.remaining_ms <= 0 ->
+                `Exhausted
+              | Some (Smt.Sat | Smt.Unknown _) -> find_blamed acc rest in
+          match find_blamed [] candidates with
+          | `Exhausted -> fallback ~exhausted:true candidates
+          | `Done [] -> fallback ~exhausted:false candidates
+          | `Done blamed ->
+            Format.asprintf
+              "these conclusions cannot hold together with the others \
+               sharing their choice of types:@\n%a"
+              (list ?decided:None ?blamed:None) blamed,
+            atom_loc (List.hd blamed).atom, true in
+    (* When type equations appear beside other conclusions, test them on
+       their own first. If they hold together, keep them fixed and restrict
+       both blame and the no-blame fallback to [others], so already-valid
+       equations that only tie existential indices to program types never
+       appear in a numeric failure report. *)
+    let type_eqs, others = List.partition is_type_eq ls in
+    if type_eqs = [] || others = [] then
+      diagnose_scope ob.goal (fun _ -> false) ls
+    else
+      let type_goal = lazy (keep_where is_type_eq ob.goal) in
+      match diag_query budget solver ob (fun () -> Lazy.force type_goal) with
+      | None -> fallback ~exhausted:true ls
+      | Some Smt.Unsat -> diagnose_scope ob.goal is_type_eq others
+      | Some Smt.Sat -> diagnose_scope (Lazy.force type_goal) (fun _ -> false) type_eqs
+      | Some (Smt.Unknown _) when int_of_float budget.remaining_ms <= 0 ->
+        fallback ~exhausted:true ls
+      | Some (Smt.Unknown _) -> diagnose_scope ob.goal (fun _ -> false) ls
+
+let diagnose ?(budget = new_diag_budget !timeout_ms) solver ob =
+  match query solver ob ob.goal with
+  | Smt.Unsat -> None
+  | (Smt.Sat | Smt.Unknown _) as answer ->
+    Some (diagnose_failure ~budget solver ob answer)
 
 (* At most this many failures are reported. *)
 let max_reported = 4
 
 (* The failures of [obligations], until [limit] failures. *)
-let failures_of ?(limit=max_reported) solver obligations =
+let failures_of ?(limit=max_reported) ?(budget = new_diag_budget !timeout_ms)
+    solver obligations =
   List.rev (List.fold_left (fun acc ob ->
       if List.length acc >= limit then acc else
-      match diagnose solver ob with
+      match diagnose ~budget solver ob with
       | None -> acc
       | Some failure -> failure :: acc) [] obligations)
 
@@ -1072,7 +1172,8 @@ let report failures =
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
 
-let check_all solver obligations = report (failures_of solver obligations)
+let check_all ?(budget = new_diag_budget !timeout_ms) solver obligations =
+  report (failures_of ~budget solver obligations)
 
 (* The items of [annot] in order, each with whether it assumes an
    invariant. *)
@@ -1090,8 +1191,10 @@ let generate ?invariants annot =
 (* Check the items; an item that fails is checked again with the
    invariants, when [retry] generates them for it. [retry] is called at
    most once, at the first failure, and returns the program's items again,
-   in the same order. *)
-let check_retrying solver retry per_item =
+   in the same order. Diagnosis is deferred until the failures to report
+   are known in program order, so discarded or truncated failures spend
+   none of [budget]. *)
+let check_retrying ~budget solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
     | Some items -> items
@@ -1102,17 +1205,24 @@ let check_retrying solver retry per_item =
       let rec go acc = function
         | [] -> List.rev acc, false
         | ob :: rest ->
-          match diagnose solver ob with
-          | None -> go acc rest
-          | Some failure ->
+          match query solver ob ob.goal with
+          | Smt.Unsat -> go acc rest
+          | (Smt.Sat | Smt.Unknown _) as answer ->
             let _, _, assumed = (regenerated ()).(i) in
             if assumed then [], true
             else if List.length acc + 1 + !counted >= max_reported then
-              List.rev (failure :: acc), false
-            else go (failure :: acc) rest in
+              List.rev ((ob, answer) :: acc), false
+            else go ((ob, answer) :: acc) rest in
       let failures, again = go [] obligations in
       counted := !counted + List.length failures;
       failures, again) per_item in
+  let diagnose_raw limit raw =
+    let rec take n acc = function
+      | [] -> List.rev acc
+      | _ when n <= 0 -> List.rev acc
+      | (ob, answer) :: rest ->
+        take (n - 1) (diagnose_failure ~budget solver ob answer :: acc) rest in
+    take limit [] raw in
   let again = List.concat (List.mapi (fun i (_, again) ->
       if again then [i] else []) first) in
   if again <> [] then (
@@ -1122,20 +1232,23 @@ let check_retrying solver retry per_item =
           if !verbose then Format.printf "@[<hv 2>Checker: %s, with invariants:@ %a@]@\n%!" x pr_f f;
           i, obligations_of [x, f]) again in
       let all = List.concat_map snd per_item in
+      let deferred = List.concat_map (fun (raw, _) -> List.map fst raw) first in
       stats.obligations <- stats.obligations + List.length all;
       (* The session starts again, so that it declares the type
-         constructors of these obligations, in the same transcript. *)
+         constructors of these obligations and any deferred failures, in
+         the same transcript. *)
       Smt.reset solver;
-      Smt.declare solver (Smt.declare_types (collect_constructors all));
+      Smt.declare solver (Smt.declare_types (collect_constructors (all @ deferred)));
       (* In program order, until the report is full. *)
-      report (List.rev (snd (List.fold_left (fun (i, acc) (failures, again) ->
+      report (List.rev (snd (List.fold_left (fun (i, acc) (raw, again) ->
           let limit = max_reported - List.length acc in
           let failures =
             if limit <= 0 then []
-            else if again then failures_of ~limit solver (List.assoc i per_item)
-            else List.filteri (fun j _ -> j < limit) failures in
+            else if again then failures_of ~limit ~budget solver (List.assoc i per_item)
+            else diagnose_raw limit raw in
           i + 1, List.rev_append failures acc) (0, []) first))))
-  else report (List.concat_map fst first)
+  else
+    report (List.concat_map (fun (raw, _) -> diagnose_raw max_reported raw) first)
 
 let with_solver ?(timeout = !timeout_ms) ?hint k =
   if !log_file <> "" && !Smt.log = None then
@@ -1183,9 +1296,10 @@ let check_items ?(declarations=[]) ?retry ?solver_hint items =
   with_solver ?hint:solver_hint (fun solver ->
       Smt.declare solver (Smt.declare_types (collect_constructors obligations));
       List.iter (Smt.declare solver) declarations;
+      let budget = new_diag_budget !timeout_ms in
       match retry with
-      | None -> check_all solver obligations
-      | Some retry -> check_retrying solver retry per_item);
+      | None -> check_all ~budget solver obligations
+      | Some retry -> check_retrying ~budget solver retry per_item);
   stats.time <- stats.time +. (Unix.gettimeofday () -. start)
 
 (** Raises [Rejected] when an obligation does not hold or the solver
