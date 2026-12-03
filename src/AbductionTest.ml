@@ -71,6 +71,26 @@ let tests = "Abduction" >::: [
     let validation = [fvs_sb sb, (sb, NumS.empty_state)] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
+  "an impossible interval needs no negative abduction" >:: (fun () ->
+    Terms.reset_state ();
+    Infer.reset_state ();
+    (* In state_dependent_interval, the child key equals m at both states.
+       Its interval [m,m+2] meets [2,4] exactly when 0 <= m <= 4.
+       Isolate the negative proposal from the positive search. *)
+    let old_no_num_abduction = !no_num_abduction in
+    no_num_abduction := true;
+    Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let keys = p_formula
+        ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
+         "m = max(-1, 24 i + -19)") in
+    let guard = p_formula "0 ≤ m ∧ m ≤ 4" in
+    let _, _, (_, answer) =
+      abd q ~bvs:(VarSet.singleton (VNam (Num_sort, "i"))) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+        [true, [], [], keys] [keys @ guard, dummy_loc] in
+    assert_equal ~printer:(pr_to_str pr_formula) [] answer);
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";

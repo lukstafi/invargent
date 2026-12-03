@@ -1090,8 +1090,17 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              try Some (snd (NumS.simplify q elimvs cnj), lc)
              with Contradiction _ -> None)
           neg_cns_post in
-      NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
-        num_neg_cns in
+      let proposal = NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
+          num_neg_cns in
+      let variables = NumDefs.fvs_formula proposal in
+      (* A restriction on a parameter can guide positive abduction.
+         A ground proposal cannot narrow the local indices. *)
+      if not (VarSet.is_empty variables) &&
+         not (VarSet.exists (fun v -> VarSet.mem v bvs || q.uni_v v) variables) &&
+         List.for_all (fun (guard, _) ->
+             not (is_right (NumS.satisfiable guard))) num_neg_cns
+      then []
+      else proposal in
   let neg_num_res =
     if !neg_before_abd then neg_num []
     else [] in
