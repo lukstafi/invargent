@@ -344,7 +344,14 @@ let tests = "NumS" >::: [
       (verdict "k+1≤0 ∧ 0≤k+n+1" "0≤n");
     (* Requiring k <= -2 pins -2 inside every interval [k, k+n] containing -1. *)
     assert_equal (Uncovered { exact = true; none_covered = true })
-      (verdict "k+2≤0 ∧ 0≤k+n+1" "1≤n"));
+      (verdict "k+2≤0 ∧ 0≤k+n+1" "1≤n");
+    (* A key available only at fractional n = 1/2 does not cover integer n in [0, 1]. *)
+    let frac_post = numeric_formula "2 n=1 ∧ k≤l ∧ l≤k+1" in
+    assert_equal (Uncovered { exact = true; none_covered = true })
+      (common_result_check ~integer_inputs:[Lin (1, 1, VNam (Num_sort, "n"))]
+         ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "k≤l ∧ l≤k+1"]
+         ~keys ~witnesses ~admissions:[frac_post]
+         ~post:[] (numeric_formula "0≤n ∧ n≤1")));
   "an extremum arm can settle the last private witness" >:: (fun () ->
     let hidden = VarSet.singleton (VNam (Num_sort,"m")) in
     let cells = project_exists ~vars:hidden

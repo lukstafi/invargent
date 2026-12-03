@@ -6647,7 +6647,10 @@ let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) 
         if not (uncovered realized initial seen) then Covered
         else
           let none_covered =
-            not (List.exists (fun cell -> extend initial cell <> None) seen) in
+            not (List.exists (fun cell ->
+                match extend initial cell with
+                | None -> false
+                | Some state -> realized state) seen) in
           Uncovered { exact = !exact; none_covered }
       | lazy (LazCons (cells,tail)) ->
         if List.for_all (fun cell -> uncovered (fun _ -> true) initial [cell]) cells
