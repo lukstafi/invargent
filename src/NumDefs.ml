@@ -212,15 +212,28 @@ let rec denom = function
 
 open Format
 
-let rec pr_term ppf = function
+let strip_zero_addends = function
+  | Add ts ->
+    let rec collect t acc = match t with
+      | Add ts -> List.fold_right collect ts acc
+      | Cst (0, _) -> acc
+      | t -> t :: acc in
+    (match List.fold_right collect ts [] with
+     | [] -> Cst (0, 1)
+     | [t] -> t
+     | ts -> Add ts)
+  | t -> t
+
+let rec pr_sum ppf = function
   | Cst (m, 1) -> fprintf ppf "%d" m
   | Cst (m, n) -> fprintf ppf "(%d/%d)" m n
   | Lin (1, 1, v) -> fprintf ppf "%s" (var_str v)
   | Lin (-1, 1, v) -> fprintf ppf "-%s" (var_str v)
   | Lin (m, 1, v) -> fprintf ppf "%d %s" m (var_str v)
   | Lin (m, n, v) -> fprintf ppf "(%d/%d) %s" m n (var_str v)
-  | Add [] -> fprintf ppf "0"
-  | Add cmb -> fprintf ppf "%a" (pr_sep_list " +" pr_term) cmb
+  | Add cmb -> fprintf ppf "%a" (pr_sep_list " +" pr_sum) cmb
+
+let pr_term ppf t = pr_sum ppf (strip_zero_addends t)
 
 let flatten t =
   let rec flat (vars, (j,k as cst) as acc) = function
@@ -327,6 +340,6 @@ let pr_nsubst ppf sb =
     fprintf ppf "%s:=%a" (var_str v) pr_term t) ppf
     (varmap_to_assoc sb)
 
-let term_no_parens = function
+let term_no_parens t = match strip_zero_addends t with
   | Lin (1, 1, _) | Cst _ -> true
   | _ -> false

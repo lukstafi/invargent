@@ -46,8 +46,8 @@ val ins_tree :
 
 val insert :
    ∀k, n, a.
-   a → Heap (a, n, k) → ∃i, j[1 ≤ i ∧ 0 ≤ j ∧ 0 + 1 ≤ i ∧ j + 1 ≤ i ∧
-     n + j ≤ k + 0 ∧ j≤max (0, k) ∧ min (0, n)≤j].Heap (a, j, i)
+   a → Heap (a, n, k) → ∃i, j[1 ≤ i ∧ 0 ≤ j ∧ 1 ≤ i ∧ j + 1 ≤ i ∧ n + j ≤ k ∧
+     j≤max (0, k) ∧ min (0, n)≤j].Heap (a, j, i)
 
 val remove_min_tree :
    ∀k, n, a[n + 1 ≤ k].
@@ -57,6 +57,6 @@ val remove_min_tree :
 val find_min : ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → a
 
 val rev_forest :
-   ∀k, n, a[k ≤ n]. Heap (a, 0 + k, n) → Forest (a, k) → Heap (a, 0, n)
+   ∀k, n, a[k ≤ n]. Heap (a, k, n) → Forest (a, k) → Heap (a, 0, n)
 
 val heap_of_forest : ∀n, a. Forest (a, n) → Heap (a, 0, n)

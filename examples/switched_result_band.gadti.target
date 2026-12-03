@@ -10,4 +10,4 @@ val run :
    ∀i, k, n[n ≤ 1 ∧ k ≤ i ∧ 2 ≤ i ∧ 0 ≤ k ∧ 0 ≤ n ∧
    min||max (k, -n + 1)].
    Num n → Num i → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
-     min||max (0 + -i + k + l, 0 + -l + -k + i + 2)].Num l
+     min||max (-i + k + l, -l + -k + i + 2)].Num l

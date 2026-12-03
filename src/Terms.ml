@@ -1303,6 +1303,23 @@ let pr_opt_tests pr_ann ppf = function
 
 let pr_opt_utests = pr_opt_tests (fun ppf _ -> fprintf ppf "")
 
+let var_letters = function
+  | Type_sort -> "abcrst"
+  | Num_sort -> "nkijml"
+  | Order_sort -> "opq"
+
+let next_var fvs sort =
+  let letters = var_letters sort in
+  let count = String.length letters in
+  let rec aux i =
+    let ch, n = i mod count, i / count in
+    let v s = VNam (s, Char.escaped letters.[ch] ^
+                         (if n>0 then string_of_int n else "")) in
+    if VarSet.mem (v Num_sort) fvs || VarSet.mem (v Type_sort) fvs
+       || VarSet.mem (v Order_sort) fvs
+    then aux (i+1) else v sort in
+  aux 0
+
 let pr_sig_item ppf = function
   | ITypConstr (_, Extype _, _, _) when not !show_extypes -> ()
   | ITypConstr (docu, name, [], _) ->
@@ -1400,6 +1417,32 @@ let pr_sig_item ppf = function
          fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch)
       ppf tyschs
 
+let constructor_presentation = function
+  | IValConstr (docu, name, vs, phi, args, c_n, c_args, lc) as item ->
+    let phi' = List.filter (function
+        | A (Num_atom (NumDefs.Opti (Cst (0, _), Cst (0, _), _))) -> false
+        | _ -> true) phi in
+    if List.length phi' = List.length phi then item else
+    (* Solving the guard can merge two result indices and leave a true
+       extremum. Give each repeated index a name so the equality is visible. *)
+    let used = VarSet.union (vars_of_list vs)
+        (VarSet.union (fvs_formula phi') (fvs_typs (args @ c_args))) in
+    let ((_, _, rev_vs, rev_eqs), c_args) = fold_map
+        (fun (used, seen, vs, eqs) t ->
+           match t with
+           | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+             when var_sort v = Num_sort ->
+             if VarSet.mem v seen then
+               let w = next_var used Num_sort in
+               (VarSet.add w used, seen, w :: vs, Eqty (t, TVar w, lc) :: eqs),
+               TVar w
+             else (used, VarSet.add v seen, vs, eqs), t
+           | _ -> (used, seen, vs, eqs), t)
+        (used, VarSet.empty, [], []) c_args in
+    IValConstr (docu, name, vs @ List.rev rev_vs,
+                List.rev_append rev_eqs phi', args, c_n, c_args, lc)
+  | item -> item
+
 let pr_signature ppf p =
   let p =
     if !show_extypes then p
@@ -1407,7 +1450,7 @@ let pr_signature ppf p =
         | ITypConstr (_, Extype _, _, _)
         | IValConstr (_, Extype _, _, _, _, Extype _, _, _) -> false
         | _ -> true) p in
-  pr_line_list "\n" pr_sig_item ppf p
+  pr_line_list "\n" (fun ppf item -> pr_sig_item ppf (constructor_presentation item)) ppf p
 
 let pr_struct_item ppf = function
   | TypConstr (docu, name, sorts, lc) ->
@@ -1748,36 +1791,6 @@ let cleanup q vs ans =
   
 
 (** {2 Nice variables} *)
-
-let typvars = "abcrst"
-let numvars = "nkijml"
-let typvars_n = String.length typvars
-let numvars_n = String.length numvars
-
-let next_typ fvs =
-  let rec aux i =
-    let ch, n = i mod typvars_n, i / typvars_n in
-    let v s = VNam (s, Char.escaped typvars.[ch] ^
-                         (if n>0 then string_of_int n else "")) in
-    if VarSet.mem (v Num_sort) fvs || VarSet.mem (v Type_sort) fvs
-    then aux (i+1) else v Type_sort in
-  aux 0
-
-(* An index variable keeps its sort: numeric or order. *)
-let next_idx sort fvs =
-  let rec aux i =
-    let ch, n = i mod numvars_n, i / numvars_n in
-    let v s = VNam (s, Char.escaped numvars.[ch] ^
-                         (if n>0 then string_of_int n else "")) in
-    if VarSet.mem (v Num_sort) fvs || VarSet.mem (v Type_sort) fvs
-       || VarSet.mem (v Order_sort) fvs
-    then aux (i+1) else v sort in
-  aux 0
-
-let next_num fvs = next_idx Num_sort fvs
-
-let next_var allvs s =
-  if s = Type_sort then next_typ allvs else next_idx s allvs
 
 let nice_ans ?sb ?(fvs=VarSet.empty) (vs, phi) =
   let named_vs, vs =

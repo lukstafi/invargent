@@ -483,6 +483,7 @@ val parser_last_num : int ref
 
 (** {2 Nice variables} *)
 
+val var_letters : Defs.sort -> string
 val next_var : Defs.VarSet.t -> Defs.sort -> Defs.var_name
 (** The [fvs] argument only lists additional variable names to
     consider "occupied" besides variables in the answer provided. *)

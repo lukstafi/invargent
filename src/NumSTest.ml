@@ -590,6 +590,16 @@ let tests = "NumS" >::: [
       (List.for_all (fun (_, br) -> implies_cnj (satisfiable_exn br) result) branches);
     assert_bool "inferred interval fits the caller" (implies_cnj (satisfiable_exn result) bounds));
 
+  "#89: printed index sums omit additive zero" >:: (fun () ->
+    let open NumDefs in
+    let zero = Cst (0, 1) in
+    let k = Lin (1, 1, VNam (Num_sort, "k")) in
+    let check expected term =
+      assert_equal ~printer:Fun.id expected (Format.asprintf "@[<hov>%a@]" pr_term term) in
+    check "k" (Add [zero; Add [k; Cst (0, 2)]]);
+    check "0" (Add [zero; Add []; zero]);
+    check "1 + k" (Add [Cst (1, 1); zero; k]));
+
   "printed extrema preserve the coefficient of the isolated variable" >:: (fun () ->
     let check source =
       let input = numeric_formula source in
