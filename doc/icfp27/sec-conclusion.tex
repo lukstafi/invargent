@@ -6,9 +6,10 @@ We cannot say in advance which programs it types.
 It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
 
 \paragraph{The checker rejects answers that may be right}
-\NCheckerUndecided{} programs are rejected because the solver cannot decide an obligation, and five because the search's witness order is not the order of the rules.
-The witnesses of \S\ref{sec:undecided} address the first group, by how much we have yet to measure.
-The second needs either a parametricity rule with its own soundness proof or a search that respects the order.
+The solver leaves \NCheckerUndecided{} benchmark programs undecided.
+The witnesses of \S\ref{sec:undecided} can help the solver decide these obligations.
+In the pre-witness run, five other programs failed because the search chose a witness out of the order of the rules.
+Those programs need either a parametricity rule with its own soundness proof or a search that respects the order.
 
 \paragraph{Higher-order programs}
 A precondition constrains the indices of a function's arguments.

@@ -18,7 +18,7 @@ For every program in bench/programs.tsv:
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
 
 The CSV records a checker verdict on success with checking enabled or
-from a line beginning "Checker: refuted: " or "Checker: undecided: ".
+from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
 Other diagnostics supply no verdict. The source metrics count nonblank
 lines and the tokens efunction, ematch, eif, assert num and assert type
 outside nested comments and strings. The signature metrics read only
@@ -145,7 +145,7 @@ def verdict(out, status):
     return "error"
 
 
-CHECKER_REJECTION = re.compile(r"^Checker: (refuted|undecided): [^\n]+$", re.M)
+CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
 
 
 def undecided_or(status, out):
@@ -172,9 +172,10 @@ def annotations(source):
     return len(ANNOT.findall(source))
 
 
-NON_CODE = re.compile(
-    r'''\(\*|\*\)|"(?:[^"\\]|\\(?:[\s\S]|\Z))*(?:"|\Z)'''
-    r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
+STRING = r'"(?:[^"\\]|\\(?:[\s\S]|\Z))*(?:"|\Z)'
+CODE_GAP = re.compile(r"\(\*|" + STRING)
+COMMENT_TOKEN = re.compile(
+    r"\(\*|\*\)|" + STRING + r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
 )
 MARKER = re.compile(r"(?<![\w'])(?:efunction|ematch|eif)(?![\w'])")
 ASSERTION = re.compile(r"(?<![\w'])assert\s+(?:num|type)(?![\w'])")
@@ -184,10 +185,15 @@ VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
 def without_comments_and_strings(source):
     """Preserve layout and token boundaries while hiding text in literals and comments."""
     parts = []
-    depth = end = 0
-    for match in NON_CODE.finditer(source):
+    depth = end = offset = 0
+    while True:
+        tokens = COMMENT_TOKEN if depth else CODE_GAP
+        match = tokens.search(source, offset)
+        if match is None:
+            break
+        offset = match.end()
         token = match.group()
-        if depth == 0 and (token == "(*" or token.startswith('"')):
+        if depth == 0:
             parts.append(source[end:match.start()])
             start = match.start()
         if token.startswith('"') and depth == 0:

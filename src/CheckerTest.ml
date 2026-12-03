@@ -405,9 +405,9 @@ let tests = "Checker" >::: [
           | () -> assert_failure "the checker accepted the obligations"
           | exception Checker.Rejected {msg; _} ->
             List.hd (String.split_on_char '\n' msg) in
-        assert_equal ~printer:Fun.id "Checker: undecided: 2 obligations fail:"
+        assert_equal ~printer:Fun.id "Checker: [undecided] 2 obligations fail:"
           (first_line [undecided; undecided]);
-        assert_equal ~printer:Fun.id "Checker: refuted: 2 obligations fail:"
+        assert_equal ~printer:Fun.id "Checker: [refuted] 2 obligations fail:"
           (first_line [undecided; refuted]));
     (* Since #7, inference refuses these programs itself: each final
        residual demands more of a parameter than its precondition says.

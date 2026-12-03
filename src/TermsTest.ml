@@ -39,6 +39,15 @@ let tests = "Terms" >::: [
           assert_failure "the earlier witness changed when its hole was filled"
       with Contradiction (Type_sort, "Quantifier violation", _, _) -> ());
 
+  "documentation comments keep string escapes" >::
+    (fun () ->
+      let text = {| Example: "a \" b" |} in
+      let input = Lexing.from_string ("(**" ^ text ^ "*) let x = 1") in
+      (match Lexer.token input with
+       | Parser.DOCUCOMMENT doc -> assert_equal ~printer:Fun.id text doc
+       | _ -> assert_failure "expected a documentation comment");
+      assert_equal Parser.LET (Lexer.token input));
+
   "parsing and printing" >::
     (fun () ->
       extype_id := 0;

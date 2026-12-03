@@ -172,15 +172,14 @@ This is the case for about 420 of the 439 programs of the test suite.
 
 The others keep an existential under a universal quantifier.
 The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
-At the commit of our tables the certificate carried no witnesses, and this happened for \NCheckerUndecided{} programs of the benchmark set.
-They are rejected, and we report them as rejected, although no counterexample is known for any of them.
+Before the certificate carried witnesses, the solver ran out of its limit on several programs in the benchmark set.
 
-The witnesses of the certificate are the remedy, and they were added after that commit.
+The certificate now records witnesses that remove some of these quantifiers.
 On seven programs measured by hand, the queries that keep a quantifier went from between two and eleven per program to none for six of them, and two programs that had been undecided are accepted.
 Two groups remain.
 A witness chosen with hindsight is not a witness in the order of the rules, so those programs keep their existential.
 And the search validates a witness before exporting it, at a cost that grows with the number of absolute values in it, so it exports none for one cyclic value with ten of them.
-\pending{Regenerate the tables with witnesses and report how many of the \NCheckerUndecided{} undecided programs become decided, and with which verdict.}
+\pending{Compare the pre-witness and current runs by program. Report the verdicts of the programs the pre-witness checker left undecided.}
 
 The checker costs little.
 The test suite takes the same wall-clock time with and without it on a 16-core machine, and 14\% more CPU time.

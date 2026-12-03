@@ -57,6 +57,12 @@
   let store_lexeme lexbuf =
     let s = Lexing.lexeme lexbuf in
     Buffer.add_string string_buff s
+
+  (* Signature output copies doc comments verbatim, including the escapes
+     that delimit strings inside them. *)
+  let store_string_escape lexbuf decode =
+    if in_comment () then store_lexeme lexbuf
+    else Buffer.add_char string_buff (decode ())
 }
 let digit = ['0'-'9']
 let lowercase = ['a'-'z']
@@ -248,20 +254,21 @@ and string = parse
       { () }
   | '\\' newline ([' ' '\t'] * (* as space *))
       { incr_lineno lexbuf;
+        if in_comment () then store_lexeme lexbuf;
         string lexbuf
       }
   | '\\' ['\\' '\'' '"' 'n' 't' 'b' 'r' ' ']
-      { Buffer.add_char string_buff(char_for_backslash(Lexing.lexeme_char lexbuf 1));
+      { store_string_escape lexbuf (fun () -> char_for_backslash (Lexing.lexeme_char lexbuf 1));
         string lexbuf }
   | '\\' ['0'-'9'] ['0'-'9'] ['0'-'9']
-      { Buffer.add_char string_buff(char_for_decimal_code lexbuf 1);
+      { store_string_escape lexbuf (fun () -> char_for_decimal_code lexbuf 1);
          string lexbuf }
   | '\\' 'x' ['0'-'9' 'a'-'f' 'A'-'F'] ['0'-'9' 'a'-'f' 'A'-'F']
-      { Buffer.add_char string_buff(char_for_hexadecimal_code lexbuf 2);
+      { store_string_escape lexbuf (fun () -> char_for_hexadecimal_code lexbuf 2);
          string lexbuf }
   | '\\' _
       { if in_comment ()
-        then string lexbuf
+        then (store_lexeme lexbuf; string lexbuf)
         else raise (Report_toplevel
                       ("Lexer error: illegal escape sequence",
 		       Some (curr_loc lexbuf))) }

@@ -199,7 +199,7 @@ type state = {
 }
 
 let rejection_message ~refuted detail =
-  Printf.sprintf "Checker: %s: %s"
+  Printf.sprintf "Checker: [%s] %s"
     (if refuted then "refuted" else "undecided") detail
 
 let reject detail loc =
