@@ -12,8 +12,12 @@ counts textual name occurrences outside their declaration prefixes. It does
 not parse GADT syntax or distinguish calls from mentions in comments, strings
 or shadowed bindings. Edit labels come from the opening `(* floor: ... *)`
 comment. Other layouts and declarations are outside the experiment.
-For compiler diagnostics it recognizes the checker's rejection footer and
-the `Checker:` prefix. It does not interpret the solver's messages.
+For compiler diagnostics it recognizes the exact rejection footer
+`To skip this check, use -no_check.` and the `Checker:` line prefix.
+Within a report with that footer, `could not decide`, `ran out of its
+limit` and `answered unknown` mark an undecided obligation. A grouped
+report with any such marker is recorded as `checker undecided`. The
+full diagnostic remains in the CSV.
 
 Two types are tried for a divisor d:
 
@@ -104,7 +108,10 @@ def run_one(name, flags, source, limit):
         elif status != 0:
             lines = out.splitlines()
             if "To skip this check, use -no_check." in lines:
-                res["outcome"] = "checker rejects"
+                if ev.undecided_or(status, out) == "undecided":
+                    res["outcome"] = "checker undecided"
+                else:
+                    res["outcome"] = "checker rejects"
             elif any(line.startswith("Checker:") for line in lines):
                 res["outcome"] = "checker error"
             else:
