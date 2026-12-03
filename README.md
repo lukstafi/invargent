@@ -28,9 +28,10 @@ On a shared M-series Mac in November 2026, the 70 Python checks that take no exe
 `--lean` also checks the 82 Lean files, compiling first the ones a sibling imports (about a minute together on the same shared Mac Studio once the mathlib cache is unpacked). It needs Lean 4.19.0 with mathlib v4.19.0, which `lean-toolchain`, `lakefile.toml` and `lake-manifest.json` in that directory pin. Set it up once in `jca/agent-collab` with `lake exe cache get`, which fetches the manifest's packages and downloads several gigabytes of mathlib (run `lake update` only to refresh the manifest). On macOS 27, any `lake` command that links an executable (`lake exe cache get`, `lake update`) fails with `dyld: __DATA_CONST segment missing SG_READ_ONLY flag` under the linker bundled in Lean 4.19. Linking with the system compiler works:
 
 ```
+export PATH=$HOME/.elan/bin:$PATH
 TC=$HOME/.elan/toolchains/leanprover--lean4---v4.19.0
 rm -f .lake/packages/mathlib/.lake/build/bin/cache
-PATH=$HOME/.elan/bin:$PATH LIBRARY_PATH=$TC/lib:$TC/lib/lean LEAN_CC=/usr/bin/clang lake exe cache get
+LIBRARY_PATH=$TC/lib:$TC/lib/lean LEAN_CC=/usr/bin/clang lake exe cache get
 ```
 
 Prose in the notes and the documentation follows the style guide in [AGENTS.md](AGENTS.md).
