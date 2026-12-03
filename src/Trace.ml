@@ -1,0 +1,97 @@
+(** Search trace for diagnosing convergence and numeric abduction (#90).
+
+    Tracing is off by default so standard output and expectations stay
+    unchanged. The [-trace] flag sends each line to stderr and flushes
+    at once, so a run stopped mid-pass still shows where it was.
+
+    The sink is global state for the same reason as {!Strategy}: the
+    sites lie in [Infer], [Invariants], and [NumS], with many callers
+    in between. Tests use {!capture} to collect lines without touching
+    stderr.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+let sink : (string -> unit) option ref = ref None
+let solve_start = ref 0.0
+
+let enabled () = !sink <> None
+
+let emit line =
+  match !sink with
+  | None -> ()
+  | Some f -> f line
+
+let to_stderr () =
+  sink := Some (fun line ->
+      try Printf.eprintf "%s\n%!" line
+      with Sys_error _ -> sink := None)
+
+(** Runs [f] while collecting every trace line it emits, then restores
+    the previous sink, also after an exception. *)
+let capture f =
+  let saved_sink = !sink in
+  let saved_start = !solve_start in
+  let lines = ref [] in
+  sink := Some (fun line -> lines := line :: !lines);
+  solve_start := Sys.time ();
+  Fun.protect
+    ~finally:(fun () ->
+        sink := saved_sink;
+        solve_start := saved_start)
+    (fun () ->
+        let res = f () in
+        res, List.rev !lines)
+
+let elapsed () = Sys.time () -. !solve_start
+
+let item name =
+  if enabled () then
+    emit (Printf.sprintf "TRACE item %s" name)
+
+let solve_begin () =
+  if enabled () then
+    solve_start := Sys.time ()
+
+let solve_retry name =
+  if enabled () then
+    emit (Printf.sprintf "TRACE solve retry=%s t=%.3fs" name (elapsed ()))
+
+let solve_end outcome iter_no =
+  if enabled () then
+    if iter_no >= 0 then
+      emit (Printf.sprintf "TRACE solve %s pass=%d t=%.3fs" outcome iter_no (elapsed ()))
+    else
+      emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
+
+let pass ~restart ~retry ~supplier iter_no =
+  if enabled () then
+    let tags =
+      (if restart then ["restart"] else []) @
+      (if retry then ["retry"] else []) @
+      (if supplier then ["supplier"] else []) in
+    let tag_str = match tags with
+      | [] -> ""
+      | _ -> " " ^ String.concat " " tags in
+    emit (Printf.sprintf "TRACE pass %d%s t=%.3fs" iter_no tag_str (elapsed ()))
+
+type split_mode = Unsplit | Split | Unsplit_fallback
+type retry_mode = Direct | Const_global | Const_local
+
+let split_mode_str = function
+  | Unsplit -> "unsplit"
+  | Split -> "split"
+  | Unsplit_fallback -> "unsplit-fallback"
+
+let attempt_str ~retry ~split ~kept_dead =
+  let base = match retry with
+    | Direct -> split_mode_str split
+    | Const_global -> "const-retry-global/" ^ split_mode_str split
+    | Const_local -> "const-retry-local/" ^ split_mode_str split in
+  if kept_dead then base ^ "+keep-dead" else base
+
+let num_abd ~iter_no ~site ~retry ~split ~kept_dead =
+  if enabled () then
+    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
+    emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s t=%.3fs"
+            iter_no site_str (attempt_str ~retry ~split ~kept_dead) (elapsed ()))

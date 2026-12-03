@@ -302,6 +302,8 @@ let main () =
         Printf.eprintf "Strategies reached: %s\n%!"
           (String.concat "," (List.map (fun s -> s.Strategy.name) (Strategy.reached ()))))),
     "On exit, print the proposal strategies this run consulted";
+    "-trace", Arg.Unit Trace.to_stderr,
+    " Print each search pass and which numeric abduction attempt answered, to stderr";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in

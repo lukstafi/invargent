@@ -1,0 +1,111 @@
+(** Tests for the search trace of {!Trace} (#90).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+open OUnit
+
+let infer_fixture ?(integer_target=true) file =
+  let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+  InvarGenTTest.infer_source ~integer_target source
+
+let starts_with prefix s =
+  let n = String.length prefix in
+  String.length s >= n && String.sub s 0 n = prefix
+
+let has_time line =
+  match String.split_on_char ' ' line |> List.rev with
+  | last :: _ when starts_with "t=" last && last.[String.length last - 1] = 's' ->
+    let body = String.sub last 2 (String.length last - 3) in
+    (match float_of_string_opt body with Some x -> x >= 0.0 | None -> false)
+  | _ -> false
+
+let assert_has_line ~msg pred lines =
+  assert_bool
+    (Printf.sprintf "%s; trace was:\n%s" msg (String.concat "\n" lines))
+    (List.exists pred lines)
+
+let global_const_source =
+  "datatype Nat\n\
+   datacons Z : Nat\n\
+   datacons S : Nat ⟶ Nat\n\
+   external let observe : ∀i. Num i → Bool = \"fun v -> v = 0\"\n\
+   let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0].\n\
+     Num i → Num n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Num l =\n\
+     fun flag width -> efunction\n\
+     | Z -> 0\n\
+     | S d -> 0\n\
+   test (let q = run 0 4 (S (S Z)) in let ok = observe q in\n\
+         let p = run 1 4 (S (S Z)) in observe p)\n"
+
+let tests = "Trace" >::: [
+    "tracing is off by default and capture restores state on exception" >:: (fun () ->
+        assert_bool "tracing should be off by default" (not (Trace.enabled ()));
+        (try ignore (Trace.capture (fun () ->
+             assert_bool "tracing should be enabled inside capture" (Trace.enabled ());
+             raise Exit))
+         with Exit -> ());
+        assert_bool "tracing should be off again after exception" (not (Trace.enabled ())));
+
+    "per-pass lines record pass number, elapsed time, and unsplit attempts" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "binomial_heap") in
+        assert_has_line ~msg:"expected item ins_tree"
+          ((=) "TRACE item ins_tree") lines;
+        assert_has_line ~msg:"expected pass 0 with time"
+          (fun l -> starts_with "TRACE pass 0 " l && has_time l) lines;
+        assert_has_line ~msg:"expected pass 2 with time"
+          (fun l -> starts_with "TRACE pass 2 " l && has_time l) lines;
+        assert_has_line ~msg:"expected unsplit numeric abduction attempt"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "attempt=unsplit " && has_time l) lines;
+        assert_has_line ~msg:"expected converged solve line"
+          (fun l -> starts_with "TRACE solve converged pass=" l && has_time l) lines);
+
+    "split attempt is recorded when witness-equation split answers" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
+        assert_has_line ~msg:"expected attempt=split"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "attempt=split " && has_time l) lines);
+
+    "unsplit-fallback and postcondition restart are recorded" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "moving_floor_rising_test") in
+        assert_has_line ~msg:"expected main-site unsplit-fallback"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "site=main " &&
+                    InvarGenTTest.contains l "attempt=unsplit-fallback " && has_time l) lines;
+        assert_has_line ~msg:"expected postcond-site numeric abduction line"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "site=postcond " && has_time l) lines;
+        assert_has_line ~msg:"expected restart pass tag"
+          (fun l -> starts_with "TRACE pass " l &&
+                    InvarGenTTest.contains l " restart " && has_time l) lines);
+
+    "local constant retry attempt is recorded" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "guarded_client_key") in
+        assert_has_line ~msg:"expected attempt=const-retry-local/..."
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "attempt=const-retry-local/" && has_time l) lines);
+
+    "global constant retry attempt is recorded" >:: (fun () ->
+        let _, lines = Trace.capture (fun () ->
+            InvarGenTTest.infer_source ~integer_target:true global_const_source) in
+        assert_has_line ~msg:"expected attempt=const-retry-global/..."
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "attempt=const-retry-global/" && has_time l) lines);
+
+    "timeout records the last pass reached before stopping" >:: (fun () ->
+        let saved = !Invariants.timeout_count in
+        let outcome, lines =
+          Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved) (fun () ->
+              Invariants.timeout_count := 2;
+              Trace.capture (fun () ->
+                  try ignore (infer_fixture "binomial_heap"); `Ok
+                  with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
+        assert_equal (`NoAnswer "Answers do not converge") outcome;
+        assert_has_line ~msg:"expected solve timeout at pass 2"
+          (fun l -> starts_with "TRACE solve timeout pass=2 " l && has_time l) lines);
+
+    "direct-cycle bindings emit an item line before cycle inference" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "word_guard_cycle") in
+        assert_has_line ~msg:"expected item node" ((=) "TRACE item node") lines;
+        assert_has_line ~msg:"expected item shear" ((=) "TRACE item shear") lines);
+  ]

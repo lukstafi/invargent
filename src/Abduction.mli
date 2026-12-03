@@ -87,6 +87,7 @@ val abd :
   upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
   nonparam_vars:Defs.VarSet.t ->
   ?iter_no:int ->
+  ?trace_site:string ->
   ?recover_caller:bool ->
   ?call_inputs:Terms.subst list ->
   discard:discarded ->

@@ -1331,7 +1331,11 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
     raise (NoAnswer (Type_sort, "Answers do not converge", None, loc)) in
   let initstep = ref true in
   let fallback_postcond = ref false in
+  let last_pass = ref (-1) in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
+    last_pass := iter_no;
+    Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
+      ~supplier:(supplier_pass = Some iter_no) iter_no;
     try
     (* A failed postcondition can restart inference from the base cases.
        After the jump, give the restarted approximation time to develop.
@@ -1790,7 +1794,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
             ~recover_caller:(rol1 <> [] && retry_proposal = None && not !initstep &&
                              not old_initstep && iter_no >= jump_at)
             ~b_of_v:q.find_b_of_v ~upward_of
-            ~nonparam_vars ~iter_no
+            ~nonparam_vars ~iter_no ~trace_site:"main"
             ~discard brs1 neg_cns1 in
         (*[* Format.printf
           "solve: iter_no=%d abd answer=@ %a@\n%!"
@@ -2045,7 +2049,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
                      let _, alien_eqs, (vs, dans_ans) =
                        Abduction.abd q'.op ~bvs:recbvs ~xbvs ~nonparam_vars
                          ~orig_ren ~b_of_v:q.find_b_of_v ~upward_of
-                         ~iter_no ~discard brs [] in
+                         ~iter_no ~trace_site:"postcond" ~discard brs [] in
                      assert (VarMap.is_empty alien_eqs); assert (vs = []);
                      postcond_forcing := dans_ans @ !postcond_forcing
                  with
@@ -2234,6 +2238,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
     | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
       let callers, producers = List.partition opens_result_at_caller brs in
       let propose call_inputs =
+        Trace.solve_retry "call_inputs";
         if callers = [] then start ~call_inputs brs, None else
         match start ~call_inputs producers with
         | Aux.Left _ -> err, None
@@ -2278,32 +2283,41 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
      stronger problem once. Keep the prefix, the constraints on guard
      evaluation, and the original negative checks. A solution of P => C
      uses the same witnesses to satisfy (P /\ G) => C. *)
-  let result = match search brs with
-    | Aux.Left (Type_sort, _) as err
-      when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
-      let external_premise p =
-        not (List.exists (function PredVarU _ -> true | _ -> false) p) in
-      let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
-      let guarded_calls = map_some (fun (_, p, c) ->
-          let recursive_call = function
-            | PredVarU (i, _, _) -> not (q.is_chiK i)
-            | _ -> false in
-          if external_premise p && List.exists numeric p && List.exists recursive_call c
-          then Some (p, List.filter numeric p) else None) brs in
-      if guarded_calls = [] then err else
-      let strengthen ((role, p, c) as row) =
-        if external_premise p then
-          let removed = concat_map (fun (guard, tests) ->
-              if subformula guard p then tests else []) guarded_calls in
-          role, formula_diff p removed, c
-        else row in
-      (match search (List.map strengthen brs) with
-       | Aux.Right _ as answer -> answer
-       | Aux.Left _ -> err)
-    | result -> result in
-  match result with
-  | Aux.Left (_, e) -> raise e
-  | Aux.Right (_, ans_res, rol, sol) ->
+  Trace.solve_begin ();
+  let final_pass, ans_res, rol, sol =
+    try
+      let result = match search brs with
+        | Aux.Left (Type_sort, _) as err
+          when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
+          let external_premise p =
+            not (List.exists (function PredVarU _ -> true | _ -> false) p) in
+          let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
+          let guarded_calls = map_some (fun (_, p, c) ->
+              let recursive_call = function
+                | PredVarU (i, _, _) -> not (q.is_chiK i)
+                | _ -> false in
+              if external_premise p && List.exists numeric p && List.exists recursive_call c
+              then Some (p, List.filter numeric p) else None) brs in
+          if guarded_calls = [] then err else
+          let strengthen ((role, p, c) as row) =
+            if external_premise p then
+              let removed = concat_map (fun (guard, tests) ->
+                  if subformula guard p then tests else []) guarded_calls in
+              role, formula_diff p removed, c
+            else row in
+          Trace.solve_retry "guardless_callers";
+          (match search (List.map strengthen brs) with
+           | Aux.Right _ as answer -> answer
+           | Aux.Left _ -> err)
+        | result -> result in
+      match result with
+      | Aux.Left (_, e) -> raise e
+      | Aux.Right answer -> answer
+    with exn ->
+      let bt = Printexc.get_raw_backtrace () in
+      Trace.solve_end (if !timeout_flag then "timeout" else "failed") !last_pass;
+      Printexc.raise_with_backtrace exn bt in
+  try
     (* Hidden indices in an inferred binding must have a joint witness
        before projection. An inconsistent residual also makes every
        assert-false guard appear unreachable. *)
@@ -2411,9 +2425,14 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
          ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs)) new_ex_types in
     List.iter (fun (name, scheme) -> Hashtbl.replace sigma name scheme) packages;
     (*[* Format.printf "solve: returning@\n%!"; *]*)
+    Trace.solve_end "converged" final_pass;
     {q.op with b_renaming = (fun b ->
          try Hashtbl.find q.b_renaming b with Not_found -> VarMap.empty)},
     ans_res, sol
+  with exn ->
+    let bt = Printexc.get_raw_backtrace () in
+    Trace.solve_end "failed-after-convergence" final_pass;
+    Printexc.raise_with_backtrace exn bt
 
 let solve ?(check_only=[]) ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;

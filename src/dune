@@ -20,7 +20,8 @@
   InvarGenTTest
   CheckerTest
   HornTest
-  StrategyTest)
+  StrategyTest
+  TraceTest)
  (libraries num unix))
 
 (executable
@@ -47,7 +48,8 @@
   InvarGenTTest
   CheckerTest
   HornTest
-  StrategyTest)
+  StrategyTest
+  TraceTest)
  (libraries invargent_lib ounit2 unix)
  (deps
   (source_tree ../examples)

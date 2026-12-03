@@ -2627,7 +2627,20 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
   (* A plain alias can reuse a checked greatest or folded cycle scheme, including
      through other aliases. Match the scheme itself to respect shadowing. *)
   let reusable_cycle_schemes = ref [] in
-  let infer source remaining = match source with
+  let item_name_of_pat p =
+    let rec collect acc = function
+      | PVar (x, _) -> x :: acc
+      | PAnd (p1, p2, _) -> collect (collect acc p2) p1
+      | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
+      | Zero | One _ -> acc in
+    match collect [] p with [] -> "_" | xs -> String.concat "," xs in
+  let infer source remaining =
+    if Trace.enabled () then (match snd source with
+      | LetRecVal (_, x, _, _, _, _) -> Trace.item x
+      | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
+      | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
+      | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
+    match source with
     | [], LetRecVal (docu,x,(Cons (tag,args,lc) as e),written,tests,loc) when signature_target written=None ->
       let install env scheme =
         (* direct_cycle has checked that every child is this same binding. *)
