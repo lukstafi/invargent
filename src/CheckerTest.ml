@@ -663,7 +663,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         match counted items with
         | None, _ -> assert_failure "the checker accepted wrong package parameters"
         | Some (refuted, msg), _ -> assert_bool msg refuted);
-    "a quantified package opening compares every numeric index" >:: (fun () ->
+    "quantified premise encoding exposes package index equalities and opposite guard bounds" >:: (fun () ->
         let k = num_v "k" and w = num_v "w" in
         let i = num_v "i" and j = num_v "j" in
         let package tag args = TCons (Extype tag, args) in
