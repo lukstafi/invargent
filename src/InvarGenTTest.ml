@@ -282,7 +282,7 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
-  | Num_budget  (** numeric abduction runs out of its search budget *)
+  | Num_budget  (** numeric abduction exhausts its budget and leaves the obligation undecided *)
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)

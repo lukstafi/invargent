@@ -860,7 +860,36 @@ let tests = "NumS" >::: [
       (numeric_formula "k+1<=0 ∧ 1<=i"));
 
   "row limit stops the strict abduction implication" >:: (fun () ->
-    assert_abduction_row_limit ~check:"implies" ~limit:0 ~used:0 ["0<=i", "0<=i"] []);
+    (* With a linear premise, only the strict solve spends projection rows. *)
+    assert_abduction_row_limit ~check:"abd_simple.initial_implies" ~limit:0 ~used:0
+      ["0<=i", "0<=i"] []);
+
+  "row limit in a kept-dead retry preserves the first rejection" >:: (fun () ->
+    (* The deferred branch can make the live branch look dead. Replaying it
+       fails, then keeping it in the retry pairs its new lower bound on n
+       with the two upper bounds. *)
+    let branches =
+      [true, [], numeric_formula "i<=0 ∧ n<=j ∧ n<=k", numeric_formula "1<=n";
+       false, [], numeric_formula "i<=0", numeric_formula "1<=i"] in
+    let public = vars_of_list (List.map (fun v -> VNam (Num_sort, v)) ["i"; "j"; "k"; "n"]) in
+    let saved = !early_num_abduction in
+    early_num_abduction := false;
+    Fun.protect ~finally:(fun () -> early_num_abduction := saved) (fun () ->
+        let run () = abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] ~iter_no:1 branches in
+        let rejection disabled = Strategy.without disabled (fun () ->
+            with_search_rows 1 (fun () -> Trace.capture (fun () ->
+                match run () with
+                | _ -> assert_failure "abduction returned an answer"
+                | exception Terms.Contradiction (Num_sort, msg, _, _) -> msg))) in
+        let first, _ = rejection ["keep_discarded_retry"] in
+        assert_bool first (String.starts_with ~prefix:"A branch discarded as dead code" first);
+        let retried, lines = rejection [] in
+        assert_equal ~printer:Fun.id first retried;
+        assert_row_stop ~check:"abd_branches.validation" ~used:0 ~limit:1 lines;
+        let _, answer = run () in
+        assert_bool "the default budget lets the retry establish the answer"
+          (implies_cnj (satisfiable_exn answer) (numeric_formula "1<=n"))));
 
   "row limit stops ranking more general candidates" >:: (fun () ->
     let saved = !more_general in
