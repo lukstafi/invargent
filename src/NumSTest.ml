@@ -24,6 +24,37 @@ let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
 let numeric_formula s =
   sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
 
+let with_search_rows limit f =
+  let saved = !search_max_rows in
+  search_max_rows := limit;
+  Fun.protect ~finally:(fun () -> search_max_rows := saved) f
+
+let assert_row_stop ~check ~used ~limit lines =
+  let prefix = Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d " check used limit in
+  assert_bool ("expected " ^ prefix ^ "in " ^ String.concat "\n" lines)
+    (List.exists (String.starts_with ~prefix) lines)
+
+let assert_abduction_row_limit ~check ~limit ~used branches expected =
+  let branches = List.map (fun (premise, goal) ->
+      true, [], (if premise = "" then [] else numeric_formula premise), numeric_formula goal)
+      branches in
+  let public = List.fold_left (fun acc (_, _, premise, goal) ->
+      VarSet.union acc (fvs_formula (premise @ goal))) VarSet.empty branches in
+  let run () =
+    snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+           ~nonparam_vars:VarSet.empty ~discard:[] branches) in
+  let outcome, lines = with_search_rows limit (fun () ->
+      Trace.capture (fun () ->
+          try Ok (run ()) with
+          | Terms.NoAnswer (Num_sort, msg, _, _) when msg = abd_projection_limit_msg ->
+            Error ())) in
+  assert_equal ~msg:"the bounded check must stop abduction" (Error ()) outcome;
+  assert_row_stop ~check ~used ~limit lines;
+  let answer = run () in
+  assert_bool "the default budget yields the expected answer"
+    (implies_cnj (satisfiable_exn answer) expected &&
+     implies_cnj (satisfiable_exn expected) answer)
+
 let tests = "NumS" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Num_sort,"i") and m = max_int in
@@ -811,6 +842,29 @@ let tests = "NumS" >::: [
     (* The state bounds n194 by -n191 ≤ -1. *)
     assert_bool "the uncapped check refutes the side"
       (not (Aux.is_right (satisfiable ~state side))));
+
+  "row limit stops the discarded-case replay" >:: (fun () ->
+    (* The answer makes the first premise dead. The final replay still
+       has to establish that fact before returning the answer. *)
+    assert_abduction_row_limit ~check:"abd_branches.check_discarded" ~limit:1 ~used:1
+      ["i+k<=k ∧ i+k+1<=2", "0<=i+j"; "", "1<=2 i"] (numeric_formula "1<=2 i"));
+
+  "row limit stops numeric candidate validation" >:: (fun () ->
+    assert_abduction_row_limit ~check:"abd_branches.validate" ~limit:2 ~used:2
+      ["", "j<=0 ∧ -j<=2"; "-k<=2", "i+j+1<=2 ∧ 0<=-k ∧ j<=1"]
+      (numeric_formula "k<=0 ∧ j<=0 ∧ -j<=2 ∧ i<=1"));
+
+  "row limit stops the strict abduction implication" >:: (fun () ->
+    assert_abduction_row_limit ~check:"implies" ~limit:0 ~used:0 ["0<=i", "0<=i"] []);
+
+  "row limit leaves a cyclic implication unproved" >:: (fun () ->
+    let i = VNam (Num_sort, "i") in
+    let guard = numeric_formula "0<=i" in
+    let run () = replay_cycle ~params:[i] ~guard ~fields:[] guard dummy_loc in
+    let proved, lines = with_search_rows 0 (fun () -> Trace.capture run) in
+    assert_bool "the exhausted replay has no proof" (not proved);
+    assert_row_stop ~check:"replay_cycle.implies" ~used:0 ~limit:0 lines;
+    assert_bool "one row establishes the implication" (with_search_rows 1 run));
 
   "a capped check answers as the uncapped one or not at all" >:: (fun () ->
     (* Random conjunctions over four variables, solved in two batches.
