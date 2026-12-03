@@ -31,8 +31,8 @@ let parse lexbuf =
   with Parsing.Parse_error ->
     raise (Report_toplevel
              ("Syntax error",
-              Some {beg_pos = Lexing.lexeme_start_p lexbuf;
-                    end_pos = Lexing.lexeme_end_p lexbuf}))
+              Some (make_loc (Lexing.lexeme_start_p lexbuf)
+                      (Lexing.lexeme_end_p lexbuf))))
 
 (** Runs the independent checker of [Checker] on the annotated program,
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a

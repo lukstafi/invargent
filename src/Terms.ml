@@ -1447,23 +1447,19 @@ let pr_exception ppf = function
     pr_loc_long ppf where;
     Format.fprintf ppf "%!\n%s\n%!" what
   | Contradiction (sort, what, None, where) ->
-    pr_loc_long ppf where;
-    Format.fprintf ppf "%!\nContradiction in %s: %s\n%!"
-      (sort_str sort) what
+    Format.fprintf ppf "%a\nContradiction in %s: %s\n%a%!"
+      pr_error_loc where (sort_str sort) what pr_guard_notes where
   | Contradiction (sort, what, Some (ty1, ty2), where) ->
-    pr_loc_long ppf where;
     Format.fprintf ppf
-      "%!\nContradiction in %s: %s\ntypes involved:\n%a\n%a\n%!"
-      (sort_str sort) what pr_ty ty1 pr_ty ty2
+      "%a\nContradiction in %s: %s\ntypes involved:\n%a\n%a\n%a%!"
+      pr_error_loc where (sort_str sort) what pr_ty ty1 pr_ty ty2 pr_guard_notes where
   | NoAnswer (sort, what, None, where) ->
-    pr_loc_long ppf where;
-    Format.fprintf ppf "%!\nNo answer in %s: %s\n%!"
-      (sort_str sort) what
+    Format.fprintf ppf "%a\nNo answer in %s: %s\n%a%!"
+      pr_error_loc where (sort_str sort) what pr_guard_notes where
   | NoAnswer (sort, what, Some (ty1, ty2), where) ->
-    pr_loc_long ppf where;
     Format.fprintf ppf
-      "%!\nNo answer in %s: %s\ntypes involved:\n%a\n%a\n%!"
-      (sort_str sort) what pr_ty ty1 pr_ty ty2
+      "%a\nNo answer in %s: %s\ntypes involved:\n%a\n%a\n%a%!"
+      pr_error_loc where (sort_str sort) what pr_ty ty1 pr_ty ty2 pr_guard_notes where
   | exn -> raise exn
 
 

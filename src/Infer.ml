@@ -826,7 +826,7 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
                other renaming)
        | _ -> None)
     | _ -> None in
-  let rec aux_in scope ?scrutinee ?operator gamma t e : cnstrnt * iexpr =
+  let rec aux_in scope ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
     let aux = aux_in scope in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
@@ -838,6 +838,16 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
       let vs, phi, res = match operator with
         | None -> freshen_val_scheme (List.assoc x gamma)
         | Some (phi,res) -> [],phi,res in
+      let phi = List.map (fun atom ->
+          let origin = atom_loc atom in
+          match call, atom with
+          | Some call, A _ ->
+            replace_loc_atom (at_guard_use call origin) atom
+          | Some call, Eqty (t, _, _) when typ_sort t <> Type_sort ->
+            replace_loc_atom (at_guard_use call origin) atom
+          | _ when origin.call_guards <> [] ->
+            replace_loc_atom {origin with call_guards = []} atom
+          | _ -> atom) phi in
       Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)),
       e
     | Num (i, loc) as e ->
@@ -918,7 +928,9 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
           argument := fst value;
           fn, value
         | _ ->
-          let fn = aux_in scope ?operator gamma (Fun (ta, t)) e1 in
+          (* The head's precondition can depend on any curried argument. *)
+          let call = match call with Some outer -> outer | None -> loc in
+          let fn = aux_in scope ?operator ~call gamma (Fun (ta, t)) e1 in
           fn, aux gamma ta e2 in
       Ex (VarSet.singleton a,
           cn_and cn1 (cn_and cn2 (A [NotEx (ta, loc)]))),
@@ -2803,7 +2815,20 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
     | _ -> infer_item None source in
   let rec infer_items acc = function
     | [] -> List.rev acc
-    | source::rest -> infer_items (List.rev_append (infer source rest) acc) rest in
+    | source::rest ->
+      let items =
+        try infer source rest with Not_found ->
+          let name, loc = match snd source with
+            | LetRecVal (_, x, _, _, _, loc)
+            | PrimVal (_, x, _, _, loc) -> x, loc
+            | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+            | TypConstr (_, tag, _, loc)
+            | PrimTyp (_, tag, _, _, loc)
+            | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
+          raise (Report_toplevel
+                   (Format.sprintf "Internal error while inferring %s (unexpected Not_found)" name,
+                    Some loc)) in
+      infer_items (List.rev_append items acc) rest in
   let items = infer_items [] prog in
   if !time_toplevel
   then Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);

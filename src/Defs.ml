@@ -13,9 +13,21 @@ let guess_from_postcond = ref true
 open Lexing
 open Aux
 
-type loc = {beg_pos : position; end_pos : position}
-let dummy_loc =
-  {beg_pos = dummy_pos; end_pos = dummy_pos}
+type span = position * position
+type loc = {
+  beg_pos : position;
+  end_pos : position;
+  call_guards : (span * span option) list;
+}
+
+let make_loc beg_pos end_pos = {beg_pos; end_pos; call_guards = []}
+let dummy_loc = make_loc dummy_pos dummy_pos
+
+let at_guard_use call guard =
+  let use = call.beg_pos, call.end_pos in
+  let origin = if guard = dummy_loc then None else Some (guard.beg_pos, guard.end_pos) in
+  let loc = if origin = None then call else guard in
+  {loc with call_guards = [use, origin]}
 
 exception Report_toplevel of string * loc option
 
@@ -30,8 +42,11 @@ let loc_union ?loc loc1 loc2 =
       if loc1 = dummy_loc then loc2
       else if loc2 = dummy_loc then loc1
       else
+        (* Span tests in the solver still see all contributing source. *)
 	{beg_pos = min_pos loc1.beg_pos loc2.beg_pos;
-	 end_pos = max_pos loc1.end_pos loc2.end_pos}
+	 end_pos = max_pos loc1.end_pos loc2.end_pos;
+         call_guards = union_merge compare (fun guard _ -> guard)
+             loc1.call_guards loc2.call_guards}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&
@@ -166,8 +181,6 @@ let pr_loc_long ppf loc =
   if loc = dummy_loc then fprintf ppf "@[<0>{no@ loc}@]" else
     let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
     if loc.end_pos.pos_lnum > loc.beg_pos.pos_lnum then
-      (* A span over several lines, such as a callee's guard joined with
-         its caller, names its last line too, as OCaml does. *)
       fprintf ppf "@[<2>File@ \"%s\",@ lines@ %d-%d,@ characters@ %d-%d:@]"
         !current_file_name loc.beg_pos.pos_lnum loc.end_pos.pos_lnum clbeg
         (loc.end_pos.pos_cnum - loc.end_pos.pos_bol)
@@ -175,6 +188,26 @@ let pr_loc_long ppf loc =
       fprintf ppf "@[<2>File@ \"%s\",@ line@ %d,@ characters@ %d-%d:@]"
         !current_file_name loc.beg_pos.pos_lnum clbeg
         (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
+
+let pr_error_loc ppf loc =
+  match loc.call_guards with
+  | [] -> pr_loc_long ppf loc
+  | ((beg_pos, end_pos), _)::_ ->
+    pr_loc_long ppf (make_loc beg_pos end_pos)
+
+let pr_guard_notes ppf loc =
+  match loc.call_guards with
+  | [] -> ()
+  | (first, _)::_ ->
+    let calls, guards = List.split loc.call_guards in
+    let print msg (beg_pos, end_pos) =
+      fprintf ppf "%a@\nNote: %s@\n"
+        pr_loc_long (make_loc beg_pos end_pos) msg in
+    List.iter (fun span ->
+        if span <> first then print "This call also contributes a guard." span)
+      (List.sort_uniq compare calls);
+    List.iter (print "Callee guard originates here.")
+      (List.sort_uniq compare (List.filter_map Fun.id guards))
 
 let pr_loc_emb ppf loc =
   let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in

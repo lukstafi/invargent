@@ -655,7 +655,7 @@ let tests = "InvarGenT" >::: [
           (Source "type variable <x> starts with a letter reserved for a future sort. \
                    The first letter selects the sort: \
                    a b c r s t for type; i j k l m n for num; o p q for order") source);
-      "a failing caller's error names the caller's line" >:: (fun () ->
+      "a failing caller's error points at the call and notes the guard" >:: (fun () ->
         let source = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n\n\
                       let bad = positive 0" in
         let file = !Defs.current_file_name in
@@ -665,7 +665,29 @@ let tests = "InvarGenT" >::: [
             | _ -> assert_failure "the call at zero is accepted"
             | exception (Terms.NoAnswer _ as exn) ->
               let shown = Terms.pr_to_str Terms.pr_exception exn in
-              assert_bool shown (contains shown "lines 1-3,")));
+              assert_bool shown (String.starts_with
+                  ~prefix:"File \"<inline source>\", line 3, characters 10-20:"
+                  shown);
+              assert_bool shown (contains shown "No answer in num: numerical abduction failed");
+              assert_bool shown (contains shown "line 1, characters 29-34:");
+              assert_bool shown (contains shown "Note: Callee guard originates here.")));
+      "a missing solver predicate names the binding being inferred" >:: (fun () ->
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let remaining = ref 1 in
+        let solver ~uses_pos_assertions ~new_ex_types ~preserve cn =
+          let q, residual, predicates =
+            InvarGenT.solver ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          (* Omit the answer for the second binding to exercise the lookup. *)
+          if !remaining = 0 then q, residual, []
+          else (decr remaining; q, residual, predicates) in
+        let program = InvarGenT.parse (Lexing.from_string "let ready = 1\nlet broken = 2") in
+        match Infer.infer_prog solver (Infer.normalize_program program) with
+        | _ -> assert_failure "an incomplete solver answer is accepted"
+        | exception Defs.Report_toplevel (msg, Some loc) ->
+          assert_equal ~printer:Fun.id
+            "Internal error while inferring broken (unexpected Not_found)" msg;
+          assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum);
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
