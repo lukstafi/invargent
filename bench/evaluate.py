@@ -29,7 +29,14 @@ ordinary CHC problem is exported a second time with -horn_entry any, which
 asks for safety on every input, and the same solvers run on it. The
 verdicts are set beside those of the default export and beside InvarGenT's
 own answer, and go to entry_any.csv and entry_any.md; the files of the
-default run are left alone.
+default run are left alone. The comparison reads the InvarGenT Horn
+export's header and clause lines, top-level `val` signatures for display,
+and checker diagnostics for the answer cross-check. Root precondition
+text is for display only. A prediction requires a passing default check
+and either a passing `any` check or reported failures at entry obligations.
+The comparison uses the solver's verdict line and checks models through
+`-horn_model`. It does not infer predictions from source annotations, parse
+arbitrary SMT-LIB, or validate an unsat certificate.
 """
 import argparse
 import concurrent.futures
@@ -926,8 +933,7 @@ def tally(rs, col):
 
 
 def disagreements(rs, solvers):
-    """The verdicts under -horn_entry any that InvarGenT's answer does not
-    predict, as (program, solver, expected, verdict, what it means)."""
+    """Mismatches, definite verdicts without predictions, and failed checks."""
     found = []
     for r in rs:
         for s in solvers:
@@ -936,6 +942,11 @@ def disagreements(rs, solvers):
             if exp == "answer fails elsewhere":
                 found.append((r["program"], s, exp, v, "InvarGenT's answer stops at "
                               + stops + ", not at an entry"))
+            elif not exp and v in ("sat", "unsat"):
+                detail = "InvarGenT's answer supplies no prediction for this reading"
+                if v == "sat" and SOLVERS[s]["model"]:
+                    detail += " (model check: %s)" % r.get("any_" + s + "_model", "missing")
+                found.append((r["program"], s, "no prediction", v, detail))
             elif exp == "unsat" and v == "sat":
                 model = r.get("any_" + s + "_model", "")
                 found.append((r["program"], s, exp, v,
@@ -946,7 +957,7 @@ def disagreements(rs, solvers):
             elif exp == "sat" and v == "unsat":
                 found.append((r["program"], s, exp, v,
                               "InvarGenT's answer solves these clauses"))
-            elif v == "sat" and r.get("any_" + s + "_model") != "passes":
+            elif v == "sat" and SOLVERS[s]["model"] and r.get("any_" + s + "_model") != "passes":
                 found.append((r["program"], s, exp, v,
                               "the solution does not pass InvarGenT's check (%s)"
                               % r.get("any_" + s + "_model", "")))
@@ -971,37 +982,35 @@ def entry_any_markdown(rs, solvers, tc, args):
             "problems are those of the accepted programs whose clauses are ordinary "
             "CHC with at least one predicate.", ""]
     out += ["## Summary", ""]
-    count = lambda s: sum(r.get("any_" + s) == "unsat" for r in rs)
-    if len(unsat_some) == len(unsat_all):
-        who = ("Every solver answers" if len(solvers) > 1 else solvers[0] + " answers") \
-            + " unsat on each of them under `-horn_entry any`."
+    if unsat_some:
+        out += ["**Of the %d problems, %d received an unsat verdict under "
+                "`-horn_entry any`.** Every solver answered unsat on %d."
+                % (len(rs), len(unsat_some), len(unsat_all))]
+    elif rs:
+        out += ["None of the %d problems received an unsat verdict under "
+                "`-horn_entry any`." % len(rs)]
     else:
-        who = ("At least one solver answers unsat on each of them under `-horn_entry "
-               "any`, and every solver does on %d (%s)."
-               % (len(unsat_all), ", ".join("%s on %d" % (s, count(s)) for s in solvers)))
+        out += ["The selected programs yielded no ordinary CHC problems."]
     solved = [r for r in rs if any(r.get("any_" + s) == "sat"
-                                   and r.get("any_" + s + "_model") == "passes"
-                                   for s in solvers)]
-    out += ["**Of the %d problems, %d are unsatisfiable without the root "
-            "preconditions.** %s Of the other %d, %d have a solution from some solver "
-            "that passes InvarGenT's check, and %d are undecided by every solver."
-            % (len(rs), len(unsat_some), who, len(rs) - len(unsat_some), len(solved),
-               len(rs) - len(unsat_some) - len(solved)), ""]
+                                  and r.get("any_" + s + "_model") == "passes"
+                                  for s in solvers)]
+    undecided = [(r["program"], s, expected_for(r, s), r.get("any_" + s, ""), r.get(s, ""))
+                 for r in rs for s in solvers if r.get("any_" + s) not in ("sat", "unsat")]
+    only_undecided = sum(all(r.get("any_" + s) not in ("sat", "unsat") for s in solvers)
+                         for r in rs)
+    if rs:
+        out += ["%d have a solution from some solver that passes InvarGenT's "
+                "check. Every solver left %d undecided." % (len(solved), only_undecided)]
+    out.append("")
     agree = [r for r in rs if r.get("any_expected") == "sat"]
     silent = [r for r in rs if r.get("any_expected", "") not in ("sat", "unsat")]
-    out += ["InvarGenT's own answer predicts each verdict. When the answer still "
-            "solves the `any` clauses, the precondition of every root holds of every "
-            "input, and the problem is satisfiable; that is so for %d problems. When "
-            "the check of the answer stops at an entry, a root's precondition "
-            "excludes some input; that is so for %d. If that precondition is the "
-            "weakest one, the problem has no solution."
+    out += ["Over the reals, InvarGenT's answer solves the `any` clauses for %d "
+            "problems. It solves the default clauses and reports failures only "
+            "at entries under `any` for %d. If the inferred root preconditions "
+            "are the weakest ones, those problems have no solution."
             % (len(agree), len(needs))
-            + (" The answer predicts nothing for %s: it is not known to solve the "
-               "clauses of the default export%s."
-               % (", ".join("`%s`" % r["program"] for r in silent),
-                  ", or the `any` export failed"
-                  if any(r.get("any_export") == "error" for r in silent) else "")
-               if silent else ""), ""]
+            + (" The answer gives no sat or unsat prediction for %s."
+               % ", ".join("`%s`" % r["program"] for r in silent) if silent else ""), ""]
     out += ["An unsat verdict comes with no certificate that InvarGenT checks."
             + (" The integer reading weakens the clauses, so unsat on it implies "
                "unsat over the reals, and not the reverse." if ints else ""), ""]
@@ -1028,12 +1037,12 @@ def entry_any_markdown(rs, solvers, tc, args):
             "scheme has a numeric constraint. \"Answer stops at an entry\" counts "
             "those where InvarGenT's answer solves the default clauses and no longer "
             "solves the `any` clauses, over the reals.", ""]
-    out += ["## Verdicts InvarGenT's answer does not predict", ""]
+    out += ["## Cross-check against InvarGenT's answer", ""]
     found = disagreements(rs, solvers)
     if found:
-        out += ["Each row is a solver's verdict under `-horn_entry any` that differs "
-                "from the one InvarGenT's answer predicts for the reading the solver "
-                "gets. A problem expected unsat and found sat, with a solution that "
+        out += ["The table lists mismatches, definite verdicts without a prediction "
+                "for the solver's reading, and failed answer or model checks. "
+                "A problem expected unsat and found sat, with a solution that "
                 "passes InvarGenT's check, has a root that is safe on more inputs "
                 "than its inferred precondition admits. A problem expected sat and "
                 "found unsat points at the export or at the solver.", ""]
@@ -1041,12 +1050,11 @@ def entry_any_markdown(rs, solvers, tc, args):
         out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
         for row in found:
             out.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+    elif any(r.get("any_" + s) in ("sat", "unsat") for r in rs for s in solvers):
+        out += ["Every definite verdict agrees with the prediction for its reading."]
     else:
-        out += ["None: every sat and unsat verdict under `-horn_entry any` is the one "
-                "InvarGenT's answer predicts."]
+        out += ["No definite verdicts to compare."]
     out.append("")
-    undecided = [(r["program"], s, expected_for(r, s), r.get("any_" + s, ""), r.get(s, ""))
-                 for r in rs for s in solvers if r.get("any_" + s) not in ("sat", "unsat")]
     if undecided:
         out += ["Undecided under `-horn_entry any`:", ""]
         head = ["program", "solver", "expected", "any", "inferred"]
@@ -1146,6 +1154,12 @@ def main():
     if args.ablation_full:
         args.ablation = True
 
+    if not args.ablation:
+        solvers = [s for s in args.solvers.split(",")
+                   if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
+        if args.entry == "any" and not solvers:
+            ap.error("--entry any requires at least one installed requested CHC solver")
+
     if not args.no_build:
         subprocess.run(["dune", "build"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
@@ -1165,8 +1179,6 @@ def main():
         print("\n".join(tc), file=sys.stderr)
         ablation(rows, args, tc)
         return
-    solvers = [s for s in args.solvers.split(",")
-               if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
     tc = toolchain(solvers)
     print("\n".join(tc), file=sys.stderr)
     results = []
