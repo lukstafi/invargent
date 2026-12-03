@@ -782,6 +782,26 @@ let tests = "InvarGenT" >::: [
         assert_rejects "the same through an alias of the parameter" Hidden_extremum
           (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)"));
+      "#77: the written precondition admits the min requirement" >::
+        run_example "written_precondition";
+      "#77: the linear control keeps the same precondition" >::
+        run_example "written_precondition_linear";
+      "#77: a caller must prove the written precondition" >:: (fun () ->
+        let source = input_file (example_path "written_precondition" ^ ".gadt") in
+        assert_rejects "one is outside the declared domain" Num_abduction
+          (source ^ "\nlet outside = f 1"));
+      "#77: solve the written constraints before publishing the type" >:: (fun () ->
+        let schemes, annot = infer_source
+            ("let equal : ∀a[a = Bool]. a = True\n" ^
+             "let ground : ∀n[min(0, 1) ≤ 0]. Bool = True") in
+        InvarGenT.check_annotated annot;
+        List.iter (fun name ->
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc name schemes)))
+          ["equal"; "ground"];
+        assert_rejects "neither arm of the min requirement holds" Num_contradiction
+          ("let f : ∀n[0 ≤ n ∧ n ≤ 1 ∧ min(1 + n, 2 + -n) ≤ 1/2]. Num n → Bool = " ^
+           "fun s -> True"));
       "#7: a max requirement on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)" in
         assert_rejects "i ≤ max (k, 3) with k ≤ 5 bounds i by 5" Hidden_extremum

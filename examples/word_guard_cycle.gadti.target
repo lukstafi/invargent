@@ -28,4 +28,4 @@ val shear :
 
 val edge : Shear (-9, 6, 1)
 
-val face : ∀k, n[k ≤ 0 ∧ n ≤ 1]. Shear (n, k, 0)
+val face : ∀k, n[n ≤ 1 ∧ k ≤ 0]. Shear (n, k, 0)
