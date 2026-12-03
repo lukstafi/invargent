@@ -99,4 +99,9 @@ let tests = "Trace" >::: [
         assert_equal (`NoAnswer "Answers do not converge") outcome;
         assert_has_line ~msg:"expected solve timeout at pass 2"
           (fun l -> starts_with "TRACE solve timeout pass=2 " l && has_time l) lines);
+
+    "direct-cycle bindings emit an item line before cycle inference" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "word_guard_cycle") in
+        assert_has_line ~msg:"expected item node" ((=) "TRACE item node") lines;
+        assert_has_line ~msg:"expected item shear" ((=) "TRACE item shear") lines);
   ]

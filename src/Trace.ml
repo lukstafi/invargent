@@ -23,7 +23,9 @@ let emit line =
   | Some f -> f line
 
 let to_stderr () =
-  sink := Some (fun line -> Printf.eprintf "%s\n%!" line)
+  sink := Some (fun line ->
+      try Printf.eprintf "%s\n%!" line
+      with Sys_error _ -> sink := None)
 
 (** Runs [f] while collecting every trace line it emits, then restores
     the previous sink, also after an exception. *)
