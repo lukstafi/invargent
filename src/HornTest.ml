@@ -260,6 +260,17 @@ let tests = "Horn" >::: [
         let annotated, annot, _, _ = export source in
         check_answer (annotated, annot));
 
+    "a missing solver names the datatype bounds needed by the export" >:: (fun () ->
+        let annotated, annot = infer "datatype Packet : num\n\
+                                      datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n\n" in
+        let saved = !Checker.solver_command in
+        Checker.solver_command := "invargent-no-such-solver -in";
+        Fun.protect ~finally:(fun () -> Checker.solver_command := saved) (fun () ->
+            match Horn.export ~annotated ~source:"test" annot with
+            | () -> assert_failure "the export ran without a solver"
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_bool msg (contains msg "Horn clauses need a solver to derive datatype bounds")));
+
     "a local package takes the indices of the enclosing definition" >:: (fun () ->
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)

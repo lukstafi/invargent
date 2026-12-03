@@ -1132,20 +1132,18 @@ let check_retrying solver retry per_item =
           i + 1, List.rev_append failures acc) (0, []) first))))
   else report (List.concat_map fst first)
 
-let with_solver ?(timeout = !timeout_ms) k =
-  (* The solver starts even with nothing to send: a missing solver is an
-     error for every program, not only for those with a hard obligation. *)
+let with_solver ?(timeout = !timeout_ms) ?hint k =
   if !log_file <> "" && !Smt.log = None then
     Smt.log := Some (open_out !log_file);
   let solver_error msg =
-    raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)) in
+    let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
+    raise (Report_toplevel ("Checker: " ^ msg, None)) in
   let solver =
     try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
     | Not_found ->
-      raise (Report_toplevel
-               ("Checker: the SMT solver `" ^ !solver_command ^ "` is not \
-                 installed or not in PATH. Install z3, choose a solver with \
-                 -check_solver, or turn the checker off with -no_check.", None))
+      solver_error ("the SMT solver `" ^ !solver_command ^ "` is not \
+                     installed or not in PATH. Install z3 or choose a solver \
+                     with -check_solver.")
     | Smt.Solver_failure msg -> solver_error msg in
   Fun.protect ~finally:(fun () -> Smt.close solver)
     (fun () -> try k solver with Smt.Solver_failure msg -> solver_error msg)
@@ -1161,12 +1159,13 @@ let derive_invariants ?solver annot =
     | None ->
       (* Export and model validation must derive the same premises. These
          quantifier-free queries use a resource limit independent of load. *)
-      with_solver ~timeout:0 (fun solver -> solve_invariants solver families)
+      with_solver ~timeout:0 ~hint:"Horn clauses need a solver to derive datatype bounds."
+        (fun solver -> solve_invariants solver families)
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
     Horn export passes the definitions of its predicates here. *)
-let check_items ?(declarations=[]) ?retry items =
+let check_items ?(declarations=[]) ?retry ?solver_hint items =
   let start = Unix.gettimeofday () in
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
@@ -1175,7 +1174,8 @@ let check_items ?(declarations=[]) ?retry items =
   if !verbose then List.iter (fun ob ->
       Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
   stats.obligations <- stats.obligations + List.length obligations;
-  with_solver (fun solver ->
+  (* Even an empty check diagnoses a missing solver. *)
+  with_solver ?hint:solver_hint (fun solver ->
       Smt.declare solver (Smt.declare_types (collect_constructors obligations));
       List.iter (Smt.declare solver) declarations;
       match retry with
@@ -1191,4 +1191,4 @@ let check_program annot =
     if !verbose then List.iter (fun inv ->
         Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
     generate_items ~invariants annot in
-  check_items ~retry (generate annot)
+  check_items ~retry ~solver_hint:"Use -no_check to skip the program check." (generate annot)

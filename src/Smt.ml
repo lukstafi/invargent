@@ -410,16 +410,14 @@ let check ?(quantified=false) ?(default_first=false) s =
     | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
   let tactic t = "(check-sat-using (try-for " ^ t ^ " "
                  ^ string_of_int s.timeout_ms ^ "))" in
-  (* For quantified goals z3's default strategy often gives up, while its
-     quantifier elimination decides linear arithmetic over datatypes. Of
+  (* Z3's quantifier elimination decides linear arithmetic over datatypes. Of
      its two tactics, [qe] decides more of the fixture obligations within
      the limits and counts resources more faithfully than [qe_rec]. Its
      resource units are smaller than the default strategy's, hence the
      scale. The [qsat] tactic goes first: it decides at once some
-     obligations on which [qe] runs out of its time limit (#39). The
-     default strategy does not help here: after the first [push] z3 answers
-     it with its incremental solver, which gives up on these
-     quantifiers. *)
+     obligations on which [qe] runs out of its time limit (#39). After a
+     [push], plain [check-sat] uses the incremental solver, which frequently
+     gives up on these quantified goals. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd
