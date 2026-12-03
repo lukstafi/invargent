@@ -1250,24 +1250,40 @@ let call_input_samples q branches sites =
       | _ -> []) branches
 
 (* Reject a recursive predicate whose unconditionally reached self-calls leave
-   the recession cone of its unconditional linear guards. Only type shapes
-   from [sol1] and branch constraints are used, never heuristic numeric guesses. *)
-let check_recursive_guards q chi_rec branches sol1 =
+   the recession cone of its unconditional linear guards. Only equations forced
+   by the original branches are used, never tentative aliases from [sol1]. *)
+let check_recursive_guards q chi_rec branches chi_ids =
+  preserving_fresh_ids @@ fun () ->
   let max_rows = 4096 in
-  let check_chi (chi_id, (vs_chi, shape_ans)) =
+  let rec template_of_typ slots = function
+    | TVar v when var_sort v = Num_sort ->
+      let s = fresh_num_var () in
+      slots := s :: !slots;
+      TVar s
+    | Alien (Num_term _) ->
+      let s = fresh_num_var () in
+      slots := s :: !slots;
+      TVar s
+    | TVar v when var_sort v = Order_sort ->
+      TVar (fresh_var Order_sort)
+    | Alien (Order_term _) ->
+      TVar (fresh_var Order_sort)
+    | TVar _ ->
+      TVar (fresh_typ_var ())
+    | TCons (c, args) ->
+      TCons (c, List.map (template_of_typ slots) args)
+    | Fun (t1, t2) ->
+      Fun (template_of_typ slots t1, template_of_typ slots t2) in
+  let instantiate_template ty =
+    let slots = ref [] in
+    let ty = template_of_typ slots ty in
+    ty, List.rev !slots in
+  let check_chi chi_id =
     if not (Hashtbl.mem chi_rec chi_id) then () else
-    let num_formals = List.filter (fun v -> var_sort v = Num_sort) vs_chi in
-    if num_formals = [] then () else
     let b = match List.filter (not % q.positive_b) (q.find_b chi_id) with
       | [b] -> b
       | _ -> raise Exit in
-    let ren_b = try Hashtbl.find q.b_renaming b with Not_found -> raise Exit in
-    let shape_eqs = List.filter (function Eqty _ -> true | _ -> false) shape_ans in
-    if shape_eqs = [] then () else
-    let shape_at var ren =
-      sb_phi_unary (TVar var) (subst_formula (renaming_sb ren) shape_eqs) in
-    let b_shape = shape_at b ren_b in
-    let b_vars = VarSet.add b (vars_of_list (varmap_codom ren_b)) in
+    let b_root = VarSet.singleton b in
     let candidates = map_some (fun (_, prem, concl) ->
         let has_self = List.exists (function
             | PredVarU (i, TVar v, _) -> i = chi_id && v = b
@@ -1294,7 +1310,9 @@ let check_recursive_guards q chi_rec branches sol1 =
         | PredVarU _ | PredVarB _ | NotEx _ -> false
         | _ -> true) in
     let unify_state raw_atoms =
-      let u = unify ~use_quants:false (q_protect b_vars) raw_atoms in
+      let u =
+        try unify ~use_quants:false (q_protect b_root) raw_atoms
+        with Contradiction _ -> raise Exit in
       if u.cnj_ord <> [] then raise Exit;
       match NumS.satisfiable ~max_rows u.cnj_num with
       | Left _ -> raise Exit
@@ -1302,11 +1320,10 @@ let check_recursive_guards q chi_rec branches sol1 =
         let protected =
           VarMap.fold (fun v (t, _) acc ->
               VarSet.add v (VarSet.union (fvs_typ t) acc))
-            u.cnj_typ (VarSet.union b_vars (NumDefs.fvs_formula u.cnj_num)) in
+            u.cnj_typ (VarSet.union b_root (NumDefs.fvs_formula u.cnj_num)) in
         u.cnj_typ, u.cnj_num, num_state, protected in
     let rec fixpoint accepted pending raw_atoms ty_sb num_cn num_state protected =
       let newly_accepted, still_pending = List.partition (fun (extra_prem, _) ->
-          if extra_prem = [] then true else
           try
             let u = unify ~use_quants:false (q_protect protected)
                 (subst_formula ty_sb extra_prem) in
@@ -1316,63 +1333,86 @@ let check_recursive_guards q chi_rec branches sol1 =
               let residual = NumS.residual_premise_guards ~protected u.cnj_num in
               residual = [] || NumS.implies_cnj ~max_rows num_state residual
           with Contradiction _ | NumS.Projection_limit -> false) pending in
-      if newly_accepted = [] then accepted, raw_atoms, num_cn else
+      if newly_accepted = [] then accepted, raw_atoms, ty_sb, num_cn else
       let more_atoms = concat_map (fun (extra_prem, concl) ->
           extra_prem @ non_pred_atoms concl) newly_accepted in
       let raw_atoms = more_atoms @ raw_atoms in
       let ty_sb, num_cn, num_state, protected = unify_state raw_atoms in
       fixpoint (newly_accepted @ accepted) still_pending raw_atoms ty_sb num_cn num_state protected in
-    let ty_sb0, num_cn0, num_state0, protected0 = unify_state b_shape in
-    let accepted, raw_atoms, guard_num =
-      fixpoint [] candidates b_shape ty_sb0 num_cn0 num_state0 protected0 in
+    let uncond, guarded = List.partition (fun (extra_prem, _) -> extra_prem = []) candidates in
+    if uncond = [] then () else
+    let seed_atoms = concat_map (fun (_, concl) -> non_pred_atoms concl) uncond in
+    let ty_sb0, num_cn0, num_state0, protected0 = unify_state seed_atoms in
+    let accepted, raw_atoms, ty_sb, guard_num =
+      fixpoint uncond guarded seed_atoms ty_sb0 num_cn0 num_state0 protected0 in
     let guard_linear = List.filter (function
         | NumDefs.Eq _ | NumDefs.Leq _ -> true
         | NumDefs.Opti _ | NumDefs.Subopti _ -> false) guard_num in
     if guard_linear = [] then () else
+    let b_ty = subst_typ ty_sb (TVar b) in
+    let from_ty, slots_from = instantiate_template b_ty in
+    if slots_from = [] then () else
+    let from_eq = Eqty (TVar b, from_ty, dummy_loc) in
+    let guard_with_slots =
+      match
+        try Some (unify ~use_quants:false (q_protect b_root) (from_eq :: raw_atoms))
+        with Contradiction _ -> None
+      with
+      | None -> raise Exit
+      | Some u ->
+        List.filter (function
+            | NumDefs.Eq _ | NumDefs.Leq _ -> true
+            | NumDefs.Opti _ | NumDefs.Subopti _ -> false) u.cnj_num in
     List.iter (fun (_, concl) ->
         List.iter (function
             | PredVarU (i, TVar b', pred_loc) when i = chi_id && b' <> b ->
-              (match Hashtbl.find_opt q.b_renaming b' with
+              let to_ty, slots_to = instantiate_template b_ty in
+              let params = List.combine slots_from slots_to in
+              let to_eq = Eqty (TVar b', to_ty, dummy_loc) in
+              (match
+                 try Some (unify ~use_quants:false (q_protect b_root)
+                             (to_eq :: from_eq :: raw_atoms))
+                 with Contradiction _ -> None
+               with
                | None -> ()
-               | Some ren_b' ->
-                 let params = map_some (fun v ->
-                     match VarMap.find_opt v ren_b, VarMap.find_opt v ren_b' with
-                     | Some v_from, Some v_to -> Some (v_from, v_to)
-                     | _ -> None) num_formals in
-                 if params <> [] then
-                   let b'_shape = shape_at b' ren_b' in
-                   (match
-                      try Some (unify ~use_quants:false (q_protect b_vars) (b'_shape @ raw_atoms))
-                      with Contradiction _ -> None
-                    with
-                    | None -> ()
-                    | Some u ->
-                      match NumS.refutes_recursive_step ~max_rows ~params
-                              ~guard:guard_linear u.cnj_num with
-                      | None -> ()
-                      | Some conflict_loc ->
-                        let call_span =
-                          match List.find_opt (function
-                              | Eqty (TVar v, _, _) | Eqty (_, TVar v, _) -> v = b'
-                              | _ -> false) concl with
-                          | Some atom ->
-                            (match (atom_loc atom).call_guards with
-                             | (use, _) :: _ -> Some use
-                             | [] -> None)
-                          | None -> None in
-                        let loc =
-                          if conflict_loc.call_guards <> [] then conflict_loc
-                          else match call_span with
-                            | Some (beg_pos, end_pos) ->
-                              at_guard_use (make_loc beg_pos end_pos) conflict_loc
-                            | None ->
-                              if conflict_loc <> dummy_loc then conflict_loc else pred_loc in
-                        raise (Contradiction (Num_sort,
-                            "Recursive call leaves the guard domain", None, loc))))
+               | Some u ->
+                 match NumS.refutes_recursive_step ~max_rows ~params
+                         ~guard:guard_with_slots u.cnj_num with
+                 | None -> ()
+                 | Some conflict_loc ->
+                   let eq_locs = map_some (function
+                       | Eqty (TVar v, _, lc) when v = b' -> Some lc
+                       | Eqty (_, TVar v, lc) when v = b' -> Some lc
+                       | _ -> None) concl in
+                   let call_loc =
+                     match find_map (fun lc -> match lc.call_guards with
+                         | ((beg_pos, end_pos), _) :: _ -> Some (make_loc beg_pos end_pos)
+                         | [] -> None) eq_locs with
+                     | Some lc -> lc
+                     | None ->
+                       match List.find_opt (fun lc -> lc <> dummy_loc) eq_locs with
+                       | Some lc -> lc
+                       | None -> pred_loc in
+                   let origins =
+                     let raw = match conflict_loc.call_guards with
+                       | _ :: _ -> List.map snd conflict_loc.call_guards
+                       | [] ->
+                         if conflict_loc = dummy_loc then []
+                         else [Some (conflict_loc.beg_pos, conflict_loc.end_pos)] in
+                     match List.filter ((<>) None) raw with
+                     | _ :: _ as known -> unique_sorted known
+                     | [] -> [None] in
+                   let loc =
+                     if call_loc = dummy_loc then conflict_loc else
+                     let use = call_loc.beg_pos, call_loc.end_pos in
+                     {call_loc with
+                      call_guards = List.map (fun origin -> use, origin) origins} in
+                   raise (Contradiction (Num_sort,
+                       "Recursive call leaves the guard domain", None, loc)))
             | _ -> ()) concl) accepted in
-  List.iter (fun entry ->
-      try check_chi entry
-      with Exit | NumS.Projection_limit -> ()) sol1
+  List.iter (fun chi_id ->
+      try check_chi chi_id
+      with Exit | NumS.Projection_limit -> ()) chi_ids
 
 let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
@@ -2393,7 +2433,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
           rol2 sol1 ans_res
       else (
         if iter_no = 1 && not finished1 && retry_proposal = None && discard = empty_dl then
-          check_recursive_guards q chi_rec branches sol1;
+          check_recursive_guards q chi_rec branches (List.map fst sol1);
         if iter_no >= !timeout_count
         then
           let unfinished1 =

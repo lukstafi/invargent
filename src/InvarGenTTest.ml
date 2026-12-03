@@ -857,7 +857,25 @@ let tests = "InvarGenT" >::: [
           "let rec f : ∀i,k[1≤k ∧ k≤i]. Num i → Num 0 = fun x -> f (x + -1)";
         assert_rejects "pattern-bound constructor index still refutes the decrement" Num_contradiction
           ("datatype Box : num\ndatacons Wrap : ∀n. Num n ⟶ Box n\n" ^
-           "let rec f : ∀i[1≤i]. Box i → Num 0 = function Wrap x -> f (Wrap (x + -1))"));
+           "let rec f : ∀i[1≤i]. Box i → Num 0 = function Wrap x -> f (Wrap (x + -1))");
+        ignore (infer_source
+          ("external let pos : ∀i[1≤i]. Num i → Bool = \"fun _ -> true\"\n" ^
+           "let rec f = fun x y -> let _ = pos y in f (x + -1) 1"));
+        let helper_src =
+          "external let lower : ∀i[1≤i]. Num i → Num i = \"fun i -> i\"\n" ^
+          "let rec f = fun x -> f (lower x + -1)" in
+        (match infer_source helper_src with
+         | _ -> assert_failure "expected helper-guarded decrement to be rejected"
+         | exception (Terms.Contradiction (Defs.Num_sort, _, _, loc) as exn) ->
+           let shown = Terms.pr_to_str Terms.pr_exception exn in
+           assert_bool ("expected recursive occurrence line 2 as primary span, got:\n" ^ shown)
+             (loc.Defs.beg_pos.Lexing.pos_lnum = 2 &&
+              loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol = 21);
+           assert_bool ("expected helper guard provenance note, got:\n" ^ shown)
+             (contains shown "Callee guard originates here")
+         | exception exn ->
+           assert_failure ("expected numeric contradiction, got " ^
+                           Terms.pr_to_str Terms.pr_exception exn)));
       "written existential checks each returning branch" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "let f : Nat → ∃n[1≤n]. Num n = efunction Z -> 1 | S _ -> " in

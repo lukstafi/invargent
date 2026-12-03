@@ -7441,6 +7441,7 @@ let residual_premise_guards ~protected phi =
    linear ranking functional bounded below on [guard] that decreases strictly
    on every step, refuting any nonempty invariant. *)
 let refutes_recursive_step ?max_rows ~params ~guard step =
+  Terms.preserving_fresh_ids @@ fun () ->
   let linear = List.filter (function
       | Eq _ | Leq _ -> true
       | Opti _ | Subopti _ -> false) in
