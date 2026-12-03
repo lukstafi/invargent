@@ -10,6 +10,8 @@ let early_num_abduction = ref (* false *)true
 let abd_rotations = ref (* 2 *)3(* 4 *)
 let abd_prune_at = ref (* 4 *)6(* 10 *)
 let abd_timeout_count = ref (* 500 *)1000(* 5000 *)
+let abd_candidates_count = ref 100_000
+let search_max_rows = ref 8_192
 let abd_discard_param_only = ref (* false *)true
 let abd_fail_timeout_count = ref 20
 let aggressive_discard = ref (* false *)true
@@ -67,6 +69,7 @@ let verif_incremental = ref (* true *)false
 
 let abd_fail_flag = ref false
 let abd_timeout_flag = ref false
+let abd_candidates_flag = ref false
 
 open Defs
 open NumDefs
@@ -925,11 +928,17 @@ let trans_wset ~cmp_v ineqs is_left wn =
 exception Projection_limit
 
 (* One count of created rows, shared by every solve it is passed to. *)
-let row_charge = function
+let row_charge ?(on_limit=ignore) = function
   | None -> ignore
   | Some limit ->
     let rows = ref 0 in
-    fun n -> rows := !rows + n; if !rows > limit then raise Projection_limit
+    fun n ->
+      if n > limit - !rows then (on_limit !rows; raise Projection_limit);
+      rows := !rows + n
+
+let search_row_charge check =
+  let limit = !search_max_rows in
+  row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
@@ -1313,10 +1322,10 @@ let implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
    individual affine forms have not become equations or bounds. First
    discharge consequences of the checked linear constraints. Otherwise
    keep the whole disjunction as an obligation at its predicate scope. *)
-let solve_scoped ~use_quants ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
+let solve_scoped ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
     ~cmp_v ~cmp_w uni_v =
   let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol =
-    solve_get_eqn ~use_quants ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
+    solve_get_eqn ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
       ~cmp_v ~cmp_w uni_v in
   let check is_eq (((vars, _, _), (vars', _, _)) as pair) =
     match vars @ vars' with
@@ -1332,7 +1341,7 @@ let solve_scoped ~use_quants ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
         if not (collect || reject) then None else
         let opt, sub, atom = if is_eq then [pair], [], Opti_w pair
           else [], [pair], Subopti_w pair in
-        if implies_case ~cmp_v ~cmp_w uni_v eqs ineqs [] [] opt sub then None
+        if implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs [] [] opt sub then None
         else if collect then Some atom
         else raise (Terms.Contradiction
                       (Num_sort, "Quantifier violation (numeric extremum)",
@@ -1380,6 +1389,10 @@ let implies ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
    not (exists_linear_case ?charge ~cmp_v ~cmp_w uni_v (fun e i -> not (proves e i))
           eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:true optis suboptis)))
 
+let search_implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis ce ci co cs =
+  implies ~charge:(search_row_charge "implies") ~cmp_v ~cmp_w uni_v
+    eqs ineqs optis suboptis ce ci co cs
+
 let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
     (c_eqn, c_ineqn, c_optis, c_suboptis) =
   let eqs' =
@@ -1408,14 +1421,14 @@ let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
   if c_eqn' = [] && c_ineqn' = [] then (
     (*[* Format.printf "NumS.implies_discard: empty@\n%!"; *]*)
     (* *)
-    (*[*let res =*]*)implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
+    (*[*let res =*]*)search_implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
       c_eqn c_ineqn c_optis c_suboptis
       (*[* in Format.printf "NumS.implies_discard: implied? %b@\n%!" res;
     res *]*)
     (* *)
     (* false *))
   else
-    (*[*let res =*]*)implies ~cmp_v ~cmp_w uni_v eqs' ineqs' optis suboptis
+    (*[*let res =*]*)search_implies ~cmp_v ~cmp_w uni_v eqs' ineqs' optis suboptis
       c_eqn' c_ineqn' c_optis c_suboptis 
       (*[* in Format.printf "NumS.implies_discard: implied? %b@\n%!" res;
     res *]*)
@@ -1604,6 +1617,7 @@ exception Omit_trans
    search try millions of them. *)
 let retry_fuel = ref None
 exception Retry_exhausted
+exception Candidates_exhausted
 
 let spend_retry_fuel () =
   match !retry_fuel with
@@ -1611,7 +1625,8 @@ let spend_retry_fuel () =
   | Some fuel when fuel <= 0 -> raise Retry_exhausted
   | Some fuel -> retry_fuel := Some (fuel - 1)
 
-let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
+let abd_cands ~spend_first ~spend_candidate
+    ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     ~bvs ~nonparam_vars ~discard_ineqs
     ~eqs_acc0 ~ineqs_acc0 ~optis_acc ~suboptis_acc
     ~b_ineqs ~bh_ineqs ~d_ineqn ~d_ineqs
@@ -1635,6 +1650,7 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
            (*[* Format.printf "NumS.abd_cands: c=%a@\n%!"
              pr_w c; *]*)
            List.map (fun d ->
+               spend_first ();
                let from_d =
                  if !concl_abd_penalty > 0 then
                    (* TODO: this can be optimized: e.g. compute the
@@ -1663,7 +1679,8 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
         (fun (vars2, cst2, lc2) ->
            let s = sign_num cst in
            if sign_num cst2 <> s then None
-           else
+           else (
+             spend_first ();
              let c = mult (!/(-1) // cst) (vars, !/0, lc) in
              let d = mult (!/(-1) // cst2) (vars2, !/0, lc2) in
              (*[* Format.printf
@@ -1672,7 +1689,7 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
                                      else diff ~cmp_v c d); *]*)
              if s > 0
              then Some (Some true, norm_by_gcd (diff ~cmp_v d c))
-             else Some (Some true, norm_by_gcd (diff ~cmp_v c d)))
+             else Some (Some true, norm_by_gcd (diff ~cmp_v c d))))
         d_ineqn in
   let cands = List.filter
       (no_scope_viol ~cmp_v:qcmp_v ~upward_of ~bvs % snd)
@@ -1692,9 +1709,10 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     then
       let cands = List.map
           (fun (_, w as sw) ->
-             spend_retry_fuel ();
+             spend_candidate ();
              let (_, ineqs, _, _), _, _, _, _ =
                solve_get_eqn ~use_quants:Ignore_viol
+                 ~charge:(search_row_charge "abd_simple.score")
                  ~ineqs:b_ineqs ~ineqn:[w] ~cmp_v ~cmp_w uni_v in
              ineqs, sw) cands in
       List.map snd (minimal ~less cands)
@@ -1836,6 +1854,7 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
   let cands =
     map_some
       (fun (prem_abduced, (vars, cst, _ as w)) ->
+         spend_first ();
          try
            (* This should be filtered out by verification! But
               anyway, checking here is faster. *)
@@ -1847,6 +1866,7 @@ let abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
               contributed to the answer and evaluate the candidate. *)
            let _, new_eqn, new_ineqn, _, new_viol as acc =
              solve_scoped ~use_quants:(Store_viol bvs)
+               ~charge:(search_row_charge "abd_simple.score")
                ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
                ~optis:optis_acc ~suboptis:suboptis_acc
                ~ineqn:[w] ~cmp_v ~cmp_w uni_v in
@@ -2064,7 +2084,8 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
               pr_w_subst d_eqs pr_ineqs d_ineqs
               pr_optis d_optis pr_suboptis d_suboptis; *]*)
             try
-              Right (solve ~eqs:d_eqs ~ineqs:d_ineqs
+              Right (solve ~charge:(search_row_charge "abd_simple.validate_incr")
+                       ~eqs:d_eqs ~ineqs:d_ineqs
                        ~optis:d_optis ~suboptis:d_suboptis
                        ~cnj':[a]
                        ~cmp_v ~cmp_w uni_v)
@@ -2086,7 +2107,8 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
               "NumS.abd-validate-incr: trying u=%a@\n%!"
               pr_w_formula u; *]*)
             let dc_eqs, dc_ineqs, dc_optis, dc_suboptis =
-              solve ~eqs:dc_eqs ~ineqs:dc_ineqs
+              solve ~charge:(search_row_charge "abd_simple.validate_incr")
+                ~eqs:dc_eqs ~ineqs:dc_ineqs
                 ~optis:dc_optis ~suboptis:dc_suboptis
                 ~cnj':(a::u)
                 ~cmp_v ~cmp_w uni_v in
@@ -2254,6 +2276,16 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
     (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis)) =
   let skip = ref skip in
   let counter = ref 0 in
+  let limit = !abd_candidates_count in
+  let candidates = ref 0 in
+  let spend_first, spend_candidate =
+    match !retry_fuel with
+    | Some _ -> ignore, spend_retry_fuel
+    | None ->
+      let spend () =
+        if !candidates >= limit then raise Candidates_exhausted;
+        incr candidates in
+      spend, spend in
   (* 1 *)
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
   and c_eqn' = List.map (subst_w ~cmp_v eqs_i) c_eqn in
@@ -2267,7 +2299,8 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
        conflicts with a live-code branch, should be discarded. *)
     let (d_eqs0, d_ineqs0, _, _), _, _, d_implicits, _ =
       (* TODO: could we speed up abduction by using Store_viol? *)
-      solve_get_eqn ~use_quants:Ignore_viol ~eqs:eqs_i ~eqs':VarMap.empty
+      solve_get_eqn ~use_quants:Ignore_viol
+        ~charge:(search_row_charge "abd_simple.solve") ~eqs:eqs_i ~eqs':VarMap.empty
         ~ineqs:ineqs_i ~eqn:d_eqn' ~ineqn:d_ineqn'
         ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
     (*[* Format.printf
@@ -2296,7 +2329,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
     *]*)
     (* Test if there is a fully maximal answer at all. *)
     let b_eqs, b_ineqs, b_optis, b_suboptis =
-      solve ~eqs:eqs_i ~ineqs:ineqs_i
+      solve ~charge:(search_row_charge "abd_simple.solve") ~eqs:eqs_i ~ineqs:ineqs_i
         ~eqn:(c_eqn0 @ d_eqn) ~ineqn:(c_ineqn0 @ d_ineqn)
         ~optis:(optis_i @ c_optis0)
         ~suboptis:(suboptis_i @ c_suboptis0)
@@ -2307,7 +2340,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
     *]*)
 
     if not
-        (implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
+        (search_implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
            c_eqn c_ineqn c_optis c_suboptis)
     then (
       (*[* Format.printf
@@ -2329,7 +2362,9 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
         (*[* Format.printf "add_eq/ineq_tr: a=%a@\n%!" pr_w a; *]*)
         let kas = lazmap (fun k -> mult k a) ks_eq in
         let add_kas tr =
-          lazmap_some (fun ka -> prune (sum_w ~cmp_v ka tr)) kas in
+          lazmap_some (fun ka ->
+              spend_first ();
+              prune (sum_w ~cmp_v ka tr)) kas in
         lazconcat_map add_kas eq_trs) in
     (*[* Format.printf
       "NumS.abd_simple: 2.@\neqs_i=@ %a@\nineqs_i=@ %a@\noptis_i=@ \
@@ -2395,7 +2430,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
         (pr_line_list "| "
            (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
       let b_eqs, b_ineqs, b_optis, b_suboptis =
-        solve ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
+        solve ~charge:(search_row_charge "abd_simple.solve") ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
           ~eqn:(c0eqn @ d_eqn) ~ineqn:(c0ineqn @ d_ineqn)
           ~optis:(optis_acc @ c0optis)
           ~suboptis:(suboptis_acc @ c0suboptis)
@@ -2411,7 +2446,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           discard in
 
       if taut a
-      || implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
+      || search_implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
            c_eqn c_ineqn c_optis c_suboptis
       then (
         (* 6 *)
@@ -2508,7 +2543,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
         loop validation eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
           c0eqn c0ineqn c0optis c0suboptis in
       let try_trans_a a' =
-        spend_retry_fuel ();
+        spend_candidate ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -2527,6 +2562,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
              variables contributed to the answer. *)
           let acc =
             solve_scoped ~use_quants:(Fail_viol bvs)
+              ~charge:(search_row_charge "abd_simple.solve")
               ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
               ~optis:(optin @ optis_acc) ~suboptis:(suboptin @ suboptis_acc)
               ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
@@ -2546,7 +2582,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           *]*)
           () in
       let try_trans_ineq (acc', w') =
-        spend_retry_fuel ();
+        spend_candidate ();
         try
           (* 7a *)
           (*[* Format.printf
@@ -2611,7 +2647,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
                    VarSet.is_empty (VarSet.inter vs goal_vars)
                 then Some bound else None) premises in
               if bounds <> [] &&
-                 implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
+                 search_implies ~cmp_v ~cmp_w uni_v b_eqs b_ineqs b_optis b_suboptis
                    [] [diff ~cmp_v g other] [] [] then
                 List.iter (fun bound ->
                   try_trans_a (Leq_w
@@ -2621,7 +2657,8 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
        | Leq_w w ->
          let (vars,_,_) as w = subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb w in
          let cands =
-           abd_cands ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
+           abd_cands ~spend_first ~spend_candidate
+             ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
              ~bvs ~nonparam_vars
              ~discard_ineqs ~eqs_acc0 ~ineqs_acc0 ~optis_acc ~suboptis_acc
              ~b_ineqs ~bh_ineqs ~d_ineqn:d_ineqn' ~d_ineqs w in
@@ -2640,9 +2677,10 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
                disjunction against the same scope and branch obligations. *)
             let proves_goal arm =
               try
-                let eqs,ineqs,optis,suboptis = solve ~cmp_v ~cmp_w uni_v
+                let eqs,ineqs,optis,suboptis =
+                  solve ~charge:(search_row_charge "abd_simple.solve") ~cmp_v ~cmp_w uni_v
                     ~eqs:d_eqs0 ~ineqs:d_ineqs0 ~ineqn:[arm] in
-                implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis [] [w] [] []
+                search_implies ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis [] [w] [] []
               with Terms.Contradiction _ -> true in
             if proves_goal left && proves_goal right then
               try_trans_a (Subopti_w (left,right))
@@ -2737,6 +2775,10 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
       Some ((ans_eqs, ans_ineqs, ans_optis, ans_suboptis), validation)
   with (* failed premise/\conclusion *)
   | Terms.Contradiction _ -> None
+  | Candidates_exhausted ->
+    abd_candidates_flag := true;
+    Trace.num_limit "abd_simple.candidates" !candidates limit;
+    None
   | Timeout ->
     abd_timeout_flag := true;
     (*[* Format.printf
@@ -2842,16 +2884,16 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     let peq, bounds, _, pairs = split_flatten ~cmp_v prem in
     if pairs = [] then [] else
     try
-      let sb, _, _, _ = solve ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
+      let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
       let pairs = List.map (subst_2w ~cmp_v sb) pairs in
       [sb, bounds, pairs]
     with Terms.Contradiction _ -> []) checks in
   let branch state prem =
     let e, i, o, s = state in
     try
-      let e, i, o, s = solve ~eqs:e ~ineqs:i ~optis:o ~suboptis:s ~cnj:prem
+      let e, i, o, s = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs:e ~ineqs:i ~optis:o ~suboptis:s ~cnj:prem
           ~cmp_v ~cmp_w q.uni_v in
-      let entails = implies ~cmp_v ~cmp_w q.uni_v e i o s in
+      let entails = search_implies ~cmp_v ~cmp_w q.uni_v e i o s in
       (* Disjunctions can hide a contradiction until their arms are split. *)
       if entails [] [([], !/1, dummy_loc)] [] [] then None else Some entails
     with Terms.Contradiction _ -> None in
@@ -2866,7 +2908,8 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     | Some _ -> List.for_all proves checks in
   let checked remaining bounds pairs =
     let candidate, new_eqn, new_ineqn, _, _ =
-      solve_scoped ~use_quants:(Fail_viol bvs) ~eqs ~ineqs ~optis
+      solve_scoped ~use_quants:(Fail_viol bvs)
+        ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs ~ineqs ~optis
         ~suboptis:(pairs @ remaining) ~ineqn:bounds ~cmp_v ~cmp_w q.uni_v in
     let added = VarSet.union (vars_of_map fvs_w (new_eqn @ new_ineqn @ bounds))
         (vars_of_map fvs_2w pairs) in
@@ -2879,7 +2922,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
   let translations = lazy (concat_map (fun (uses, prem) ->
       let peq, _, _, _ = split_flatten ~cmp_v prem in
       try
-        let sb, _, _, _ = solve ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
+        let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
         List.map (fun (_, rn) -> rn, sb) uses
       with Terms.Contradiction _ -> []) (Lazy.force calls)) in
   let drift_guards (a, b as pair) =
@@ -2923,8 +2966,8 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
       (* Reduce a disjunction to one arm only if the whole proposed guard
          entails it. This can expose a simple cap among several max bounds. *)
       let eqs, ineqs, opts, subs =
-        solve ~ineqn:bounds ~suboptis:pairs ~cmp_v ~cmp_w q.uni_v in
-      let forced w = implies ~cmp_v ~cmp_w q.uni_v eqs ineqs opts subs [] [w] [] [] in
+        solve ~charge:(search_row_charge "abd_branches.recover_caller") ~ineqn:bounds ~suboptis:pairs ~cmp_v ~cmp_w q.uni_v in
+      let forced w = search_implies ~cmp_v ~cmp_w q.uni_v eqs ineqs opts subs [] [w] [] [] in
       let linear, disj = List.fold_right (fun (a, b as p) (ws, ps) ->
           if forced a then a::ws, ps else if forced b then b::ws, ps
           else ws, p::ps) pairs (bounds, []) in
@@ -2997,6 +3040,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
   let calls = lazy (map_some (fun (_, uses, prem, _) ->
       if uses = [] then None else Some (uses, prem)) brs) in
   abd_timeout_flag := false;
+  abd_candidates_flag := false;
   let cmp_v = make_cmp q in
   let cmp_w (vars1,cst1,_) (vars2,cst2,_) =
     match vars1, vars2 with
@@ -3026,7 +3070,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
          try
            let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_opti_eqn, _,
                d_extremum_bounds =
-             solve_aux ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
+             solve_aux ~charge:(search_row_charge "abd_branches.prepare") ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
                ~eqs:VarMap.empty ~ineqs:VarMap.empty
                ~eqs':VarMap.empty ~cnj:[] ~cnj':[]
                ~eqn:d_eqn ~ineqn:d_ineqn
@@ -3052,7 +3096,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                     pr_eqn o_eqn pr_ineqn o_ineqn; *]*)
                   try
                     let d_eqs,d_ineqs,_,_ =
-                      solve ~cmp_v ~cmp_w q.uni_v
+                      solve ~charge:(search_row_charge "abd_branches.prepare") ~cmp_v ~cmp_w q.uni_v
                         ~eqs:d_eqs ~ineqs:d_ineqs
                         ~eqn:o_eqn ~ineqn:o_ineqn in
                     (*[* Format.printf
@@ -3114,7 +3158,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                             (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2),
                           d2_ineqn) ->
                          if br == br2 then g_acc
-                         else if implies_case ~cmp_v ~cmp_w q.uni_v
+                         else if implies_case ~charge:(search_row_charge "implies") ~cmp_v ~cmp_w q.uni_v
                              d_eqs d_ineqs
                              d2_eqn d2_ineqn [] []
                          then (
@@ -3132,14 +3176,16 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                            c2_optis @ g_optis, c2_suboptis @ g_suboptis)
                          else g_acc)
                        ([], [], [], []) guard_brs in
-                   let eqs, _, _, _ = solve ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
+                   let eqs, _, _, _ = solve ~charge:(search_row_charge "abd_branches.prepare")
+                       ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
                        ~cmp_v ~cmp_w q.uni_v in
                    (* Inherit equations from weaker premises when a sibling
                       constrains its numeric index through a local alias. *)
                    let sample = match !affine_search with
                      | Ordinary | Observe _ -> None
                      | Recover ->
-                       try let point, _, _, _ = solve ~eqs ~eqn:c_eqn ~cmp_v ~cmp_w q.uni_v in
+                       try let point, _, _, _ = solve ~charge:(search_row_charge "abd_branches.prepare")
+                             ~eqs ~eqn:c_eqn ~cmp_v ~cmp_w q.uni_v in
                          Some point
                        with Terms.Contradiction _ -> None in
                    Some ((nonrecursive_branch, chi_pos, prem_suboptis, (d_eqn, d_ineqn),
@@ -3192,7 +3238,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                 pr_eqn d_eqn pr_eqn c_eqn pr_ineqn d_ineqn pr_ineqn c_ineqn
                 pr_optis c_optis pr_suboptis c_suboptis; *]*)
               try
-                Right (solve ~eqs ~ineqs ~optis ~suboptis
+                Right (solve ~charge:(search_row_charge "abd_branches.validate")
+                         ~eqs ~ineqs ~optis ~suboptis
                          ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v)
               with Terms.Contradiction _ as e -> Left e in
             match prem_state with
@@ -3215,7 +3262,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                    (fvs_sep_w_formula u)
               then
                 let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
-                  solve ~eqs ~ineqs
+                  solve ~charge:(search_row_charge "abd_branches.validate") ~eqs ~ineqs
                     ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
                     ~optis:(optis @ u_optis @ c_optis)
                     ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
@@ -3248,7 +3295,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
       (fun (nonrecursive_branch, chi_pos, d_eqs, d_ineqs, (d_eqn, d_ineqn),
             (c_eqn, c_ineqn, c_optis, c_suboptis)) ->
          if iter_no > 1 || !early_num_abduction || nonrecursive_branch then
-           match solve ~eqs ~ineqs ~optis ~suboptis
+           match solve ~charge:(search_row_charge "abd_branches.check_discarded")
+                   ~eqs ~ineqs ~optis ~suboptis
                    ~eqn:(deferred @ unsubst d_eqs @ d_eqn)
                    ~ineqn:(unsolve d_ineqs @ d_ineqn)
                    ~cmp_v ~cmp_w q.uni_v with
@@ -3257,7 +3305,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
              let u_eqn, u_ineqn, u_optis, u_suboptis =
                subst_chi chi_sb chi_pos in
              let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
-             if not (implies ~cmp_v ~cmp_w q.uni_v eqs ineqs optis suboptis
+             if not (search_implies ~cmp_v ~cmp_w q.uni_v eqs ineqs optis suboptis
                        c_eqn c_ineqn (u_optis @ c_optis)
                        (u_suboptis @ c_suboptis))
              then raise (Terms.Contradiction
@@ -3272,10 +3320,10 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
          try
-           let (eqs, ineqs, _, _ as prem) = solve
+           let (eqs, ineqs, _, _ as prem) = solve ~charge:(search_row_charge "abd_branches.validation")
              ~eqn:d_eqn ~ineqn:d_ineqn
              ~cmp_v ~cmp_w q.uni_v in
-           let prem_n_concl = solve
+           let prem_n_concl = solve ~charge:(search_row_charge "abd_branches.validation")
                ~eqs ~ineqs
                ~eqn:c_eqn ~ineqn:c_ineqn ~optis:c_optis ~suboptis:c_suboptis
                ~cmp_v ~cmp_w q.uni_v in
@@ -3361,7 +3409,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
     (* Another answer may make the discarded cases dead. Search again with
        them kept, within the candidate budget of a retry, and report this
        failure if that search fails too. *)
-    let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
+    let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
+    and failed = !abd_fail_flag in
     let outer = !retry_fuel in
     if outer = None then retry_fuel := Some !abd_timeout_count;
     try
@@ -3375,7 +3424,10 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
           ans)
     with Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
        | Retry_exhausted ->
-      abd_timeout_flag := timed_out; abd_fail_flag := failed; raise e
+      abd_timeout_flag := timed_out;
+      abd_candidates_flag := exhausted;
+      abd_fail_flag := failed;
+      raise e
 
 
 let i2f = float_of_int
@@ -4811,6 +4863,8 @@ let satisfiable_charged ~charge ?state cnj =
 let satisfiable ?max_rows ?state cnj =
   satisfiable_charged ~charge:(row_charge max_rows) ?state cnj
 
+let abd_projection_limit_msg = "numerical abduction exhausted its projection row limit"
+
 (* A provider whose premise is a subformula of this guard holds here.
    Requiring fewer premise atoms orders the proofs of all imported facts.
    Every provider keeps its conclusion, including the unconditional ones. *)
@@ -4835,9 +4889,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       ans
     | exception (Terms.Suspect _ as e)
       when !split && Strategy.on Strategy.unsplit_retry ->
-      let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
+      let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
+      and failed = !abd_fail_flag in
       let keep_split_failure () =
-        abd_timeout_flag := timed_out; abd_fail_flag := failed in
+        abd_timeout_flag := timed_out;
+        abd_candidates_flag := exhausted;
+        abd_fail_flag := failed in
       let unsplit_kept_dead = ref false in
       let unsplit () =
         run_split ~kept_dead:unsplit_kept_dead (ref false) fixed_for in
@@ -4855,7 +4912,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
         ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead;
       ans in
-  try run Trace.Direct (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
+  match (try run Trace.Direct (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
        candidates; the ones that fail could check a million. When the
@@ -4867,13 +4924,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         retry_fuel := Some !abd_timeout_count;
       Fun.protect ~finally:(fun () -> retry_fuel := outer)
         (fun () -> run retry_kind fixed_for) in
-    let exhausted = ref false in
+    let exhausted = ref false and first_exhausted = !abd_candidates_flag in
     let attempt f = try Some (f ()) with
       | Terms.Contradiction _ | Terms.Suspect _ -> None
       | Retry_exhausted -> exhausted := true; None
       | Failure msg when msg = "int_of_big_int" -> None in
     let give_up () =
       if !exhausted then abd_timeout_flag := true;
+      abd_candidates_flag := first_exhausted;
       raise first in
     let active = List.filter (fun (ordinary,_,_,_) ->
         ordinary || iter_no > 1 || !early_num_abduction) brs in
@@ -4913,7 +4971,13 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
       match attempt (fun () -> retry Trace.Const_local fixed_for) with
-      | Some answer -> answer | None -> give_up ()
+      | Some answer -> answer | None -> give_up ()) with
+  | answer -> answer
+  | exception Projection_limit ->
+    let loc = List.fold_left (fun loc (_, _, prem, concl) ->
+        List.fold_left (fun loc atom -> loc_union loc (atom_loc atom)) loc (prem @ concl))
+        dummy_loc brs in
+    raise (Terms.NoAnswer (Num_sort, abd_projection_limit_msg, None, loc))
 
 
 let intersect_integer_bound (lo, hi) (b, d) =
@@ -5903,8 +5967,10 @@ let replay_cycle ~params ~guard ~fields domain loc =
             (cycle_rows cell)) cells) maps in
       let feasible = map_some (fun cell -> match satisfiable cell with
           | Left _ -> None | Right state -> Some state) cells in
+      let entails state goal =
+        implies_cnj_charged ~charge:(search_row_charge "replay_cycle.implies") state goal in
       feasible<>[] && List.for_all (fun state ->
-          implies_cnj state guard && List.for_all (List.exists (implies_cnj state)) children)
+          entails state guard && List.for_all (List.exists (entails state)) children)
         feasible
     with Not_found -> false in
   try
@@ -5920,7 +5986,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
        Keep it in rational arithmetic when it is used only for this proof. *)
     (try linear_cycle_check ~guard maps [project_cycle_domain hidden domain loc] loc
      with Not_found -> validate (project_exists ~vars:hidden domain))
-  with Terms.Contradiction _ -> false
+  with Terms.Contradiction _ | Projection_limit -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
 module RateMap = Map.Make (struct type t = num let compare = compare_num end)

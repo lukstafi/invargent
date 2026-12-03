@@ -185,6 +185,14 @@ let main () =
     "Keep less than N elements in abduction sums (default 6)";
     "-num_abduction_timeout", Arg.Set_int NumS.abd_timeout_count,
     "Limit on numerical simple abduction steps (default 1000)";
+    "-num_abduction_candidates", Arg.Int (fun n ->
+        if n < 0 then raise (Arg.Bad "Expected a nonnegative candidate limit");
+        NumS.abd_candidates_count := n),
+    "Limit on candidate work in a first numerical simple abduction search (default 100000)";
+    "-num_search_rows", Arg.Int (fun n ->
+        if n < 0 then raise (Arg.Bad "Expected a nonnegative row limit");
+        NumS.search_max_rows := n),
+    "Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
     "-num_abduction_fail", Arg.Set_int NumS.abd_fail_timeout_count,
     "Limit on backtracking steps in numerical joint abduction (default 10)";
     "-affine_penalty", Arg.Set_int NumS.affine_penalty,
@@ -338,6 +346,12 @@ let main () =
         "Perhaps increase the -term_abduction_fail parameter.@\n%!";
     if !NumS.abd_timeout_flag then Format.printf
         "Perhaps increase the -num_abduction_timeout parameter.@\n%!";
+    if !NumS.abd_candidates_flag then Format.printf
+        "Perhaps increase the -num_abduction_candidates parameter.@\n%!";
+    (match exn with
+     | NoAnswer (Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
+       Format.printf "Perhaps increase the -num_search_rows parameter.@\n%!"
+     | _ -> ());
     if !NumS.abd_fail_flag then Format.printf
         "Perhaps increase the -num_abduction_fail parameter.@\n%!";
     if !Invariants.timeout_flag then Format.printf

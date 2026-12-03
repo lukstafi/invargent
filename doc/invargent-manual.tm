@@ -979,6 +979,10 @@
     <item*|<verbatim|-num_abduction_timeout>>Limit on numerical simple
     abduction steps (default 1000).
 
+    <item*|<verbatim|-num_abduction_candidates>>Limit on candidate work in
+    each first simple numeric abduction search (default 100000). Candidate
+    generation, scoring and validation draw from the same limit.
+
     <item*|<verbatim|-num_abduction_fail>>Limit on backtracking steps in
     numerical joint abduction (default 10).
 

@@ -282,7 +282,7 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
-  | Num_budget  (** numeric abduction runs out of steps or backtracking: not a refutation *)
+  | Num_budget  (** numeric abduction runs out of its search budget *)
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
@@ -330,9 +330,12 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
+    Some Num_budget
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
-    if !NumS.abd_timeout_flag || !NumS.abd_fail_flag then Some Num_budget
+    if !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag
+    then Some Num_budget
     else Some Num_abduction
   | Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> Some Not_converging
   | Terms.NoAnswer (Defs.Type_sort, "term abduction failed", _, _) -> Some Type_abduction
@@ -784,6 +787,16 @@ let tests = "InvarGenT" >::: [
         ignore (infer_source (code ^ "let ok = f 1"));
         assert_rejects "the inferred guard must reach the caller" Num_abduction
           (code ^ "let bad = f 0"));
+      "candidate exhaustion stops a first numeric abduction search" >:: (fun () ->
+        let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
+          "let f : ∀i. Num i → Num i = fun x -> positive x\nlet ok = f 1" in
+        ignore (infer_source code);
+        let saved = !NumS.abd_candidates_count in
+        NumS.abd_candidates_count := 0;
+        Fun.protect ~finally:(fun () -> NumS.abd_candidates_count := saved) (fun () ->
+            assert_rejects "the stronger guard needs a candidate" Num_budget code;
+            assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
+            assert_bool "the step budget is separate" (not !NumS.abd_timeout_flag)));
       "a negative control fails on a typo and on the wrong reason" >:: (fun () ->
         let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
           "let f : ∀i. Num i → Num i = fun x -> positive x\n" in

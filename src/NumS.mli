@@ -20,6 +20,10 @@ val early_num_abduction : bool ref
 (** Keep less than N elements in abduction sums (default <6). *)
 val abd_prune_at : int ref
 val abd_timeout_count : int ref
+(** Candidate work allowed in the first search of one simple abduction. *)
+val abd_candidates_count : int ref
+(** Rows allowed in one abduction projection or cyclic replay implication. *)
+val search_max_rows : int ref
 val abd_fail_timeout_count : int ref
 (** Treat the numerical domain as integers when pruning
     formulas. Default [true]. *)
@@ -134,9 +138,12 @@ val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
 
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
+val abd_candidates_flag : bool ref
+val abd_projection_limit_msg : string
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory
-    and [Suspect] if no answer can be found. Optional [caller_checks] are the
+    and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
+    exhaustion. Optional [caller_checks] are the
     unsplit positive obligations used to validate a recovered input bound. *)
 val abd :
   Defs.quant_ops ->

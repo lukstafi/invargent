@@ -2605,6 +2605,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
          obligations alone, so it refutes the whole definition and replaces
          the earlier inconclusive failure (including any earlier error). *)
       NumS.abd_timeout_flag := false;
+      NumS.abd_candidates_flag := false;
       NumS.abd_fail_flag := false;
       raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
   let ntime = ref (Sys.time ()) in
@@ -2749,16 +2750,20 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                  | Some (_,_,ty) ->
                    let patterns = hints (fvs_typ ty) ty in
                    if patterns=[] then raise failed;
-                   let timed_out = !NumS.abd_timeout_flag and failed_flag = !NumS.abd_fail_flag in
+                   let timed_out = !NumS.abd_timeout_flag
+                   and exhausted = !NumS.abd_candidates_flag
+                   and failed_flag = !NumS.abd_fail_flag in
                    all_ex_types := initial;
                    try search ~value_patterns:patterns (),false
                    with NoAnswer _ | Contradiction _ ->
                      (match failed with
                       | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
                         NumS.abd_timeout_flag := false;
+                        NumS.abd_candidates_flag := false;
                         NumS.abd_fail_flag := false
                       | _ ->
                         NumS.abd_timeout_flag := timed_out || !NumS.abd_timeout_flag;
+                        NumS.abd_candidates_flag := exhausted || !NumS.abd_candidates_flag;
                         NumS.abd_fail_flag := failed_flag || !NumS.abd_fail_flag);
                      raise failed) in
             let scheme ((id,_,_,_),_,solution) =
