@@ -12,6 +12,8 @@ counts textual name occurrences outside their declaration prefixes. It does
 not parse GADT syntax or distinguish calls from mentions in comments, strings
 or shadowed bindings. Edit labels come from the opening `(* floor: ... *)`
 comment. Other layouts and declarations are outside the experiment.
+For compiler diagnostics it recognizes the checker's rejection footer and
+the `Checker:` prefix. It does not interpret the solver's messages.
 
 Two types are tried for a divisor d:
 
@@ -27,8 +29,8 @@ copy); the examples stay as they are. The hand-edited variants are in
 bench/floor/NAME.FORM.EDIT.gadt. Each starts with a comment `(* floor: ... *)`
 that says what the edit adds to the generated variant.
 
-Outputs: bench/results/floor_division.md and floor_division.csv. The notes
-of bench/floor/NOTES.md are appended to the Markdown file.
+Outputs: bench/results/floor_division.md and floor_division.csv.
+bench/floor/NOTES.md describes the original run.
 """
 import argparse
 import concurrent.futures
@@ -96,9 +98,17 @@ def run_one(name, flags, source, limit):
         res = {"time": "%.2f" % secs, "annotations": ev.annotations(source)}
         if status is None:
             res["outcome"] = "timeout"
+        elif status < 0:
+            res["outcome"] = "killed"
+            res["message"] = "signal %d" % -status
         elif status != 0:
-            checker = any(l.startswith("Checker:") for l in out.splitlines())
-            res["outcome"] = "checker rejects" if checker else "rejects"
+            lines = out.splitlines()
+            if "To skip this check, use -no_check." in lines:
+                res["outcome"] = "checker rejects"
+            elif any(line.startswith("Checker:") for line in lines):
+                res["outcome"] = "checker error"
+            else:
+                res["outcome"] = "rejects"
             res["message"] = message(out)
         else:
             res["outcome"] = "accepts"
@@ -121,6 +131,12 @@ def edits(name, form):
 
 def same(res, original):
     return res.get("signature") is not None and res["signature"] == original.get("signature")
+
+
+def original_types(res, original):
+    if original["outcome"] != "accepts":
+        return "unavailable"
+    return "yes" if same(res, original) else "no"
 
 
 def matching_edit(r, form):
@@ -212,8 +228,8 @@ def markdown(results, whole, tc, args):
             "Two floor-division types are tried.", "",
             "- existential: `div2 : ∀n. Num n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Num k`, and "
             "`4 k ≤ n ∧ n ≤ 4 k + 3` for `div4`. The caller learns only that the "
-            "result is in the band. The LiquidHaskell ports state the same "
-            "(`2 v <= x < 2 v + 2`).",
+            "result is in the band. On integers these bounds are equivalent to "
+            "the LiquidHaskell bounds (`2 v <= x < 2 v + 2`).",
             "- universal: `div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Num n → Num k`. "
             "InvarGenT solves for `k` at each call. Over the integers the band holds "
             "one `k`. Over the rationals, where InvarGenT and its checker reason, the "
@@ -227,8 +243,10 @@ def markdown(results, whole, tc, args):
             if n not in plain:
                 edit = matching_edit(results[n], form)
                 if edit is not None:
-                    got[n] = edit["edit"]
-        no_annot = [n for n, e in got.items() if "annotation" not in e and "assert" not in e]
+                    got[n] = edit
+        kept = ([results[n]["original"] for n in accepted_unchanged]
+                + [results[n][form] for n in plain] + list(got.values()))
+        no_annot = sum(r["annotations"] == 0 for r in kept)
         lost = [n for n in using if n not in plain and n not in got]
         s = ("- %s. %d of %d programs without a division primitive passed their "
              "baseline run. Of the %d with a division primitive, %d kept their "
@@ -236,12 +254,11 @@ def markdown(results, whole, tc, args):
              % (form, len(accepted_unchanged), len(unchanged), len(using), len(plain),
                 (" (%s)" % ", ".join(plain)) if plain else ""))
         for n, e in got.items():
-            s += " %s gets its original types after an edit: %s." % (n, e)
+            s += " %s gets its original types after an edit (%s)." % (n, e["edit"])
         if lost:
             s += " No run matched the baseline signature for %s." % ", ".join(lost)
         s += (" %d of %d whole programs are accepted with their original types and no "
-              "annotation or assertion."
-              % (len(accepted_unchanged) + len(plain) + len(no_annot), len(whole)))
+              "type annotations." % (no_annot, len(whole)))
         out.append(s)
     for form in FORMS:
         calling = [n for n in results if results[n]["calls"]]
@@ -271,7 +288,7 @@ def markdown(results, whole, tc, args):
     out += ["", "## The other programs of the tier that declare a division primitive", ""]
     out += table(rest, results, False)
     out += ["", "## Messages", "",
-            "What InvarGenT printed for each floor-division program it did not accept.", ""]
+            "Details for floor-division runs without a checked signature.", ""]
     for name in results:
         r = results[name]
         for form in FORMS:
@@ -282,9 +299,6 @@ def markdown(results, whole, tc, args):
                     continue
                 msg = x.get("message") or "no answer within %d s" % args.infer_timeout
                 out.append("- `%s`, %s: %s" % (name, label, short(msg)))
-    notes = os.path.join(FLOOR, "NOTES.md")
-    if os.path.exists(notes):
-        out += ["", open(notes).read().rstrip()]
     return "\n".join(out) + "\n"
 
 
@@ -300,6 +314,8 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
     args = ap.parse_args()
+    if shutil.which("z3") is None:
+        ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:
         subprocess.run(["dune", "build"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
@@ -364,8 +380,7 @@ def main():
                 runs += [(e["file"], e["edit"], e) for e in r["edits"][form]]
             for label, adds, x in runs:
                 w.writerow([name, r["flags"], label, adds, x["outcome"], x["time"],
-                            x["annotations"],
-                            "yes" if same(x, r["original"]) else "no",
+                            x["annotations"], original_types(x, r["original"]),
                             " ".join(x.get("signature", [])), x.get("message", "")])
     with open(os.path.join(args.out, "floor_division.md"), "w") as f:
         f.write(markdown(results, whole, tc, args))

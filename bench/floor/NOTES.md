@@ -1,4 +1,6 @@
-## Notes
+## Notes on the November 30 run
+
+These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [the archived results](../results/floor_division.md).
 
 **Which type tests floor division.** The existential type does. Under the universal type the search chooses `k`. The checker's obligation at a call is `∃k. 2 k ≤ n ∧ n ≤ 2 k + 1` over the reals, and `k = n/2` satisfies it. A program accepted under the universal type has therefore not been shown to tolerate rounding.
 

@@ -88,7 +88,7 @@ let fft px py = (* n must be a power of 2! *)
         let s2 = minus g_py_i1 g_py_i3 in
         let s2' = plus g_py_i1 g_py_i3 in
         array_set py i1 s2';
-        let s3 = minus r1 s2 in 
+        let s3 = minus r1 s2 in
         let r1 = plus r1 s2 in
         let s2 = minus r2 s1 in
         let r2 = plus r2 s1 in
@@ -106,7 +106,7 @@ let fft px py = (* n must be a power of 2! *)
           loop1 is i1 i2 i3 id;
           loop2 (2 * id + j - n2) (4 * id)) in
       loop2 j (2 * n2) in
-    ffor 1 n4 forbod; 
+    ffor 1 n4 forbod;
     let n2' = div2 n2 in
     let n4' = div2 n4 in
     loop n2' n4' in

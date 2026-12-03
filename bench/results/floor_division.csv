@@ -36,9 +36,9 @@ liquid_bsearch2_harder2,,universal,,timeout,180.01,0,no,,
 liquid_bsearch2_harder3,,original,,accepts,0.51,0,yes,"val bsearch : ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[k + 1 ≤ n ∧ 0 ≤ k + 1].Num k",
 liquid_bsearch2_harder3,,existential,,timeout,180.01,0,no,,
 liquid_bsearch2_harder3,,universal,,timeout,180.01,0,no,,
-liquid_bsearch2_harder4,,original,,rejects,0.79,0,no,,"File ""liquid_bsearch2_harder4.gadt"", lines 24-34, characters 0-42: No answer in type: Answers do not converge"
-liquid_bsearch2_harder4,,existential,,timeout,180.01,0,no,,
-liquid_bsearch2_harder4,,universal,,timeout,180.01,0,no,,
+liquid_bsearch2_harder4,,original,,rejects,0.79,0,unavailable,,"File ""liquid_bsearch2_harder4.gadt"", lines 24-34, characters 0-42: No answer in type: Answers do not converge"
+liquid_bsearch2_harder4,,existential,,timeout,180.01,0,unavailable,,
+liquid_bsearch2_harder4,,universal,,timeout,180.01,0,unavailable,,
 liquid_bsearch2_simpler,,original,,accepts,0.22,0,yes,"val look : ∀i, k, n, a[n + 1 ≤ i ∧ k ≤ n + 1 ∧ 0 ≤ k]. a → Array (a, i) → Num k → Num n → ∃k[k ≤ n ∧ 0 ≤ k + 1].Num k",
 liquid_bsearch2_simpler,,existential,,rejects,25.18,0,no,,"File ""liquid_bsearch2_simpler.gadt"", lines 22-34, characters 55-9: No answer in type: Answers do not converge"
 liquid_bsearch2_simpler,,universal,,accepts,0.23,0,no,"val look : ∀i, k, n, a[2 ≤ i ∧ k ≤ n + 1 ∧ 0 ≤ k ∧ n ≤ 0]. a → Array (a, i) → Num k → Num n → ∃i[k + i ≤ n ∧ 0 ≤ i + 1].Num i",
