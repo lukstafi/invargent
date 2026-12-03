@@ -10,6 +10,16 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 
 `bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
+## The problems without the root preconditions
+
+```bash
+python3 bench/evaluate.py --entry any
+```
+
+With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes `results/entry_any.csv` and `results/entry_any.md`, and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. When the inferred-entry clauses have a checked solution on the same arithmetic reading, an unsat verdict under `any` shows that some root needs a precondition.
+
+The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode.
+
 ## The benchmark set
 
 `programs.tsv` lists every example that has an expected signature (`.gadti.target`). For each one it gives the tier, the flags the test suite runs it with, and a note.
