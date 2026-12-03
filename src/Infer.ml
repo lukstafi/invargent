@@ -1769,14 +1769,20 @@ let prepare_scheme phi res =
   VarSet.union vs rvs, phi
 
 let recursive_answer ?(written=[]) bvs loc chi_id (q,residual,predicates) =
-  let nice_sb,(vs,phi) =
-    nice_ans ~fvs:(fvs_formula written) (List.assoc chi_id predicates) in
+  let answer = List.assoc chi_id predicates in
+  let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
   let sb_res,_ = separate_subst ~bvs:bound ~apply:true q residual in
   (* The body used these atoms as premises. Solve them with the inferred
-     constraints so the published type and its callers enforce both. *)
-  let written = hvsubst_formula nice_sb (subst_formula sb_res written) in
-  let phi = written @ formula_diff phi written in
+     constraints so the published type and its callers enforce both.
+     Reserve only names that survive the residual substitution. *)
+  let written = subst_formula sb_res written in
+  let nice_sb,(vs,phi) =
+    if written = [] then nice_sb,(vs,phi)
+    else nice_ans ~fvs:(fvs_formula written) answer in
+  let bound = vars_of_list (vs @ bvs) in
+  let written = hvsubst_formula nice_sb written in
+  let phi = phi @ formula_diff written phi in
   let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
   let phi =
     if written = [] then phi else (
