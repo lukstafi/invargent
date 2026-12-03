@@ -5267,18 +5267,6 @@ let cycle_point ?(pivot=(fun () -> ())) rows =
     add VarMap.empty [] rows in
   solve rows
 
-(* A nonempty polyhedron entails a row iff its homogenized cone has no
-   point with violation at least one. A recession violation can be added to
-   any feasible base point. Keep all intermediate coefficients rational. *)
-let cycle_entails ?pivot parent loc =
-  let cmp_v = state_cmp_v and scale = Terms.fresh_num_var () in
-  let lift (vs,c,lc) = norm_w ~cmp_v ((scale,c)::vs,!/0,lc) in
-  let cone = ([scale,!/(-1)],!/0,loc)::List.map lift parent in
-  fun ((vars,c,_) as row) -> if vars=[] then c <=/ !/0 else
-    List.exists (equal_w ~cmp_v row) parent ||
-    let vs,_,lc = mult !/(-1) (lift row) in
-    cycle_point ?pivot ((vs,!/1,lc)::cone)=None
-
 (* Normalize a row by the magnitude of its leading coefficient so positive
    scalar multiples share a direction while keeping their sign. *)
 let normalize_cycle_row ((vs,c,_) as w) =
@@ -5291,8 +5279,10 @@ let row_dominated (vs1,c1,_) (vs2,c2,_) =
   c1 <=/ c2 && List.length vs1 = List.length vs2 &&
   List.for_all2 (fun (v1,k1) (v2,k2) -> v1 = v2 && k1 =/ k2) vs1 vs2
 
-(* Like [cycle_entails], but returns a counterexample [(q, scale)] from the
-   homogenized cone when [row] fails to follow from [parent]. *)
+(* A nonempty polyhedron entails a row iff its homogenized cone has no
+   point with violation at least one. A recession violation can be added to
+   any feasible base point. Keep all intermediate coefficients rational.
+   Returns [None] on entailment or [Some (q, scale)] violating [row]. *)
 let cycle_entails_counterexample ?lp_count ?pivot parent loc =
   let cmp_v = state_cmp_v and scale = Terms.fresh_num_var () in
   let lift (vs,c,lc) = norm_w ~cmp_v ((scale,c)::vs,!/0,lc) in
@@ -5311,6 +5301,10 @@ let cycle_entails_counterexample ?lp_count ?pivot parent loc =
         | Some q ->
           let s = try VarMap.find scale q with Not_found -> !/0 in
           Some (VarMap.remove scale q, s))
+
+let cycle_entails ?pivot parent loc =
+  let ce = cycle_entails_counterexample ?pivot parent loc in
+  fun row -> ce row = None
 
 (* Turn a homogenized violation [(q, s)] of [row] into a feasible point of
    [parent] where [row > 0], shifting [pt] along a recession ray when [s = 0]. *)

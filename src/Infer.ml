@@ -1883,6 +1883,21 @@ let has_folded_domain (_,phi,result) loc =
   (try NumS.is_folded_domain ~params:(VarSet.elements public) (numeric_admission phi) loc
    with Not_found -> false)
 
+(* Pack tight-opening definitions into witness terms and resolved references. *)
+let export_defs ~resolve ~skip ~name defs =
+  let refs = ref [] in
+  let refer t =
+    VarSet.iter (fun v ->
+        if not (List.mem_assoc v !refs) then
+          refs := (v,resolve v) :: !refs) (NumDefs.fvs_term t) in
+  let ws = List.filter_map (fun (v,d) ->
+      if skip v then None else
+        let wdef = match d with
+          | NumS.Opening_eq t -> refer t; WEq (num t)
+          | NumS.Opening_abs t -> refer t; WAbs t in
+        Some {wvar = name v; wdef}) defs in
+  if ws=[] then None else Some (ws,!refs)
+
 (* The witnesses for the hidden indices of [scheme] at an instance whose
    result indices are [args], under [premise]: the constraint of the
    enclosing scheme, whose variables [outer] the witnesses may mention.
@@ -1902,22 +1917,13 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
                ~hidden:(vars_of_list fvs) (eqs @ numeric_admission phi') loc with
        | None -> None
        | Some defs ->
-         let params = fvs_typs ts' in
-         let outer = vars_of_list outer in
-         let refs = ref [] in
-         let refer t =
-           VarSet.iter (fun v ->
-               if not (List.mem_assoc v !refs) then
-                 if VarMap.mem v original then refs := (v,WScheme (VarMap.find v original)) :: !refs
-                 else if VarSet.mem v outer then refs := (v,WScope v) :: !refs
-                 else raise Not_found) (NumDefs.fvs_term t) in
-         let ws = List.filter_map (fun (v,d) ->
-             if VarSet.mem v params then None else
-               let wdef = match d with
-                 | NumS.Opening_eq t -> refer t; WEq (num t)
-                 | NumS.Opening_abs t -> refer t; WAbs t in
-               Some {wvar = VarMap.find v original; wdef}) defs in
-         if ws=[] then None else Some (ws,!refs)
+         let params = fvs_typs ts' and outer = vars_of_list outer in
+         let resolve v =
+           if VarMap.mem v original then WScheme (VarMap.find v original)
+           else if VarSet.mem v outer then WScope v
+           else raise Not_found in
+         export_defs ~resolve ~skip:(fun v -> VarSet.mem v params)
+           ~name:(fun v -> VarMap.find v original) defs
      with Not_found -> None)
   | _ -> None
 
@@ -1943,19 +1949,10 @@ let fold_witnesses (vs,phi,ty) ~params ~guard ~fields loc =
        | None -> None
        | Some defs ->
          let param_set = fvs_typ ty and bound = vars_of_list vs in
-         let refs = ref [] in
-         let refer t =
-           VarSet.iter (fun v ->
-               if not (List.mem_assoc v !refs) then
-                 if VarSet.mem v bound then refs := (v,WScheme v) :: !refs
-                 else raise Not_found) (NumDefs.fvs_term t) in
-         let ws = List.filter_map (fun (v,d) ->
-             if VarSet.mem v param_set || not (VarSet.mem v bound) then None else
-               let wdef = match d with
-                 | NumS.Opening_eq t -> refer t; WEq (num t)
-                 | NumS.Opening_abs t -> refer t; WAbs t in
-               Some {wvar = v; wdef}) defs in
-         if ws=[] then None else Some (ws,!refs)
+         let resolve v = if VarSet.mem v bound then WScheme v else raise Not_found in
+         export_defs ~resolve
+           ~skip:(fun v -> VarSet.mem v param_set || not (VarSet.mem v bound))
+           ~name:(fun v -> v) defs
      with Not_found -> None)
   | _ -> None
 
