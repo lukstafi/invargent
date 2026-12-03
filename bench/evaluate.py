@@ -397,6 +397,7 @@ def write_ablation(rows, names, base, cells, args, tc):
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
                                 b["verdict"], "%.2f" % b["time"], r["detail"]])
     header = tc + [
+        "strategies: " + ", ".join(names),
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
         "infers, and the checker's verdicts depend on the machine's load.",
@@ -424,10 +425,15 @@ def recheck_timeouts(args):
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
                               for w in ("timeout", "killed"))
     # Rerun with the limit of the run that wrote the table.
-    m = re.search(r"limit: InvarGenT (\d+) s", "\n".join(ablation_header(args.out)))
+    prior_header = ablation_header(args.out)
+    recorded = recorded_strategies(prior_header)
+    names = strategies()
+    if recorded != names:
+        sys.exit("ablation.csv was written with a different strategy registry; "
+                 "re-run --ablation instead of --recheck")
+    m = re.search(r"limit: InvarGenT (\d+) s", "\n".join(prior_header))
     if m:
         args.infer_timeout = int(m.group(1))
-    names = strategies()
     programs = []
     for r in records:
         if timed_out(r) and r["program"] not in programs:
@@ -505,6 +511,27 @@ def ablation_header(out):
     return lines
 
 
+def recorded_strategies(header):
+    """The strategy list recorded in an ablation.md header, or None for older runs."""
+    for line in header:
+        if line.startswith("strategies: "):
+            return [s.strip() for s in line[len("strategies: "):].split(",") if s.strip()]
+    return None
+
+
+def header_matches_head(header):
+    """Whether the header's invargent commit matches the current clean checkout."""
+    rev = next((l[len("invargent: "):].strip() for l in header
+                if l.startswith("invargent: ")), None)
+    if not rev:
+        return False
+    git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
+                                    capture_output=True, text=True).stdout.strip()
+    head = git("rev-parse", "HEAD") + (
+        " (uncommitted changes)" if git("status", "--porcelain", "--", "src") else "")
+    return rev == head
+
+
 def render_ablation(out_dir, header):
     """Write ablation.md from ablation.csv. The header lines name the commit,
     the machine and the limits of the run that wrote the CSV."""
@@ -540,8 +567,19 @@ def render_ablation(out_dir, header):
     for p in progs:
         if base[p]["reached"]:
             names += [s for s in base[p]["reached"] if s not in names]
-    # In the registry's order, then any the binary no longer has.
-    names = list(doc) + [s for s in names if s not in doc]
+    # Use the registry recorded for the run. An older CSV without one keeps
+    # only the strategies it observed when the binary has since moved on,
+    # rather than reporting newer switches as unreached.
+    recorded = recorded_strategies(header)
+    if recorded is not None:
+        names = recorded + [s for s in names if s not in recorded]
+    elif header_matches_head(header):
+        names = list(doc) + [s for s in names if s not in doc]
+    else:
+        print("Warning: ablation.csv has no recorded strategy list and comes "
+              "from another commit; omitting strategies not present in the CSV.",
+              file=sys.stderr)
+        names = [s for s in doc if s in names] + [s for s in names if s not in doc]
     outside = [p for p in progs if base[p]["verdict"] in ("timeout", "killed")]
     progs = [p for p in progs if p not in outside]
     changed_cell = lambda p, s: not cells.get((p, s), "same").startswith(("same", "killed"))

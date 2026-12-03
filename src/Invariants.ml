@@ -1663,9 +1663,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
              a solution after widening. A retry at this pass keeps its cuts. *)
           Abduction.abd q.op ~bvs ~xbvs ~orig_ren ~call_inputs
             ~recover_caller:(rol1 <> [] && retry_proposal = None && not !initstep &&
-                             not old_initstep && iter_no >= jump_at &&
-                             neg_cns1 = [] &&
-                             Strategy.on Strategy.recover_caller)
+                             not old_initstep && iter_no >= jump_at)
             ~b_of_v:q.find_b_of_v ~upward_of
             ~nonparam_vars ~iter_no
             ~discard brs1 neg_cns1 in

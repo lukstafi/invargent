@@ -3337,7 +3337,7 @@ let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
       ~discard validation ~validate ~neg_validate
       (VarMap.empty, VarMap.empty, [], []) brs in
   let ans = match caller_checks, ans with
-    | Some checks, (_, _, _, _::_) ->
+    | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
   let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
@@ -4845,21 +4845,27 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let given = concat_map (function _,_,[],c -> c | _ -> []) active in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
     if VarSet.is_empty used then give_up ();
+    let providers = map_some (function
+        | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
+        | _ -> None) active in
+    let guards = lazy (unique_sorted (List.map (fun (_,_,d,_) -> d) brs)) in
+    let has_candidate =
+      given <> [] ||
+      (providers <> [] &&
+       List.exists (fun d ->
+           let size = List.length d in
+           List.exists (fun (n,p,_) -> n < size && subformula p d) providers)
+         (Lazy.force guards)) in
+    if not has_candidate || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
     let constants vars cnj =
       let eqs,_,_,_ = satisfiable_exn cnj in
       VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs in
     let global = match attempt (fun () -> constants used given) with
       | None -> give_up () | Some fixed -> fixed in
-    let result =
-      if VarMap.is_empty global then None
-      else if not (Strategy.on Strategy.fixed_for_retry) then give_up ()
-      else attempt (fun () -> retry (fun _ -> global)) in
+    let result = if VarMap.is_empty global then None else
+        attempt (fun () -> retry (fun _ -> global)) in
     match result with Some answer -> answer | None ->
-      let providers = map_some (function
-          | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
-          | _ -> None) active in
       if providers=[] then give_up ();
-      let guards = unique_sorted (List.map (fun (_,_,d,_) -> d) brs) in
       let local = map_some (fun d ->
           let size = List.length d in
           let supplied = concat_map (fun (n,p,c) ->
@@ -4868,8 +4874,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             match attempt (fun () -> constants (fvs_formula d) (given @ d @ supplied)) with
             | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
               Some (d,fixed)
-            | _ -> None) guards in
-      if local=[] || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
+            | _ -> None) (Lazy.force guards) in
+      if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
       match attempt (fun () -> retry fixed_for) with
       | Some answer -> answer | None -> give_up ()
