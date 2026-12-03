@@ -325,6 +325,33 @@ let tests = "NumS" >::: [
       " ∧ min(2 l+i1 + -1," ^ top ^ " + -2 l + -1 i1)≤0" in
     assert_bool "each alternative has its own equality system" (not (possible (endpoints "3")));
     assert_bool "one attainable alternative suffices" (possible (endpoints "2")));
+  "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
+    let keys = VarSet.singleton (VNam (Num_sort, "k"))
+    and witnesses = VarSet.singleton (VNam (Num_sort, "l")) in
+    let post = numeric_formula "k≤l ∧ l≤k+n" in
+    let alternatives = [
+      numeric_formula "0≤l ∧ l≤0" @ post;
+      numeric_formula "0≤l+2 ∧ l+2≤0" @ post;
+    ] in
+    let verdict admissions pre =
+      common_result_check ~integer_inputs:[Lin (1, 1, VNam (Num_sort, "n"))]
+        ~alternatives ~keys ~witnesses ~admissions:[numeric_formula admissions]
+        ~post:[] (numeric_formula pre) in
+    (* At state -1 and n = 1, k = -3/2 avoids both 0 and -2. *)
+    assert_equal Covered (verdict "k+1≤0 ∧ 0≤k+n+1" "n=1");
+    (* At state -1 and n >= 0, n <= 1 is covered while n >= 2 is not. *)
+    assert_equal (Uncovered { exact = true; none_covered = false })
+      (verdict "k+1≤0 ∧ 0≤k+n+1" "0≤n");
+    (* Requiring k <= -2 pins -2 inside every interval [k, k+n] containing -1. *)
+    assert_equal (Uncovered { exact = true; none_covered = true })
+      (verdict "k+2≤0 ∧ 0≤k+n+1" "1≤n");
+    (* A key available only at fractional n = 1/2 does not cover integer n in [0, 1]. *)
+    let frac_post = numeric_formula "2 n=1 ∧ k≤l ∧ l≤k+1" in
+    assert_equal (Uncovered { exact = true; none_covered = true })
+      (common_result_check ~integer_inputs:[Lin (1, 1, VNam (Num_sort, "n"))]
+         ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "k≤l ∧ l≤k+1"]
+         ~keys ~witnesses ~admissions:[frac_post]
+         ~post:[] (numeric_formula "0≤n ∧ n≤1")));
   "an extremum arm can settle the last private witness" >:: (fun () ->
     let hidden = VarSet.singleton (VNam (Num_sort,"m")) in
     let cells = project_exists ~vars:hidden

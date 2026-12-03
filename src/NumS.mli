@@ -284,6 +284,20 @@ val conditional_satisfiable :
     Which order of quantifiers this decides depends on where the caller
     puts a value. A free observation in [pre] is chosen before the keys;
     the same value among the witnesses is chosen after them. *)
+type common_result =
+  | Covered
+  | Uncovered of { exact : bool; none_covered : bool }
+
+(** Same decision as [common_result_possible], also reporting whether the
+    uncovered check avoided integer overflow fallbacks ([exact]) and whether
+    every input in [pre] lacks a refuting key ([none_covered]). *)
+val common_result_check :
+  ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
+  ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
+  keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
+  admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula ->
+  common_result
+
 val common_result_possible :
   ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
   ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->

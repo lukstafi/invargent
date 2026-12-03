@@ -321,13 +321,6 @@ let rec abstract_expr ?(outer=[]) scope e =
   | AssertLeq (a, b, c, loc) -> AssertLeq (go a, go b, go c, loc)
   | AssertEqty (a, b, c, loc) -> AssertEqty (go a, go b, go c, loc)
 
-(* The variables a pattern binds. *)
-let rec pat_vars acc = function
-  | Zero | One _ -> acc
-  | PVar (x, _) -> x :: acc
-  | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
-  | PCons (_, args, _) -> List.fold_left pat_vars acc args
-
 (* A name for a pattern binding's own predicate: its variables. *)
 let pat_name p =
   match List.rev (pat_vars [] p) with

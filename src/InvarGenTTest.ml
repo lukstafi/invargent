@@ -287,6 +287,7 @@ type rejection =
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
   | Hidden_extremum  (** a min/max requirement constrains an index beyond its precondition or branch premise (#7, #76) *)
+  | Unavailable_key  (** no single admitted call key avoids every guarded band (#98) *)
   | Type_abduction  (** term abduction finds no type answer *)
   | Source of string  (** a lexer, parser or scope error whose message contains the string *)
 
@@ -300,6 +301,7 @@ let pr_rejection = function
   | Range -> "a range stop"
   | Not_converging -> "non-converging answers"
   | Hidden_extremum -> "a min/max requirement beyond the precondition or branch premise"
+  | Unavailable_key -> "no admitted call key avoids every guarded band"
   | Type_abduction -> "a failed term abduction"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
 
@@ -325,6 +327,8 @@ let rejection_of = function
     when starts_with "Quantifier violation" msg -> Some Quantifier_violation
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
+  | Terms.Contradiction (Defs.Num_sort, msg, _, _)
+    when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
@@ -1197,28 +1201,39 @@ let tests = "InvarGenT" >::: [
       "a guard can move with an observed input" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "moving_interval_guard";
       "one recursive opening cannot take a different key for each guard" >:: (fun () ->
-        (* No typing of the call is left to propose, and the search stops on
-           its abduction budget rather than refuting the arm. *)
         assert_rejects ~integer_target:true
-          "at state -1 and width two no interval holding -1 avoids both 0 and -2" Num_budget
+          "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
           (input_file (example_path "erased_interval" ^ ".gadt")));
       "an opening outside one band takes no second key for another" >:: (fun () ->
         (* Excluding the band at 1 admits a key below 2, and the band at 3
            needs one above 2. Without the fresh opening (#38) the call's own
            key excluded the second band, and the checker found both arms
            reachable at size three. Without the test, size at most two
-           would leave one key for both. *)
+           leaves one key for both. *)
+        let body =
+          "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
+          "external let observe : ∀i[0≤i]. Num i → Bool = \"fun v -> v >= 0\"\n" ^
+          "let rec run : ∀k,n[1≤k ∧ k≤n]. Num n → Nat →\n" ^
+          "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Num l =\n" ^
+          "  fun size -> efunction\n  | Z -> 0\n" ^
+          "  | S d -> let prior = run size d in\n" ^
+          "           (match prior with r when 1 <= r && r <= 1 -> assert false\n" ^
+          "            | q when 3 <= q && q <= 3 -> assert false | _ -> 0)\n" in
         assert_rejects ~integer_target:true
-          "at size three no key keeps the result away from both 1 and 3" Num_budget
-          ("datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-           "external let observe : ∀i[0≤i]. Num i → Bool = \"fun v -> v >= 0\"\n" ^
-           "let rec run : ∀k,n[1≤k ∧ k≤n]. Num n → Nat →\n" ^
-           "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Num l =\n" ^
-           "  fun size -> efunction\n  | Z -> 0\n" ^
-           "  | S d -> let prior = run size d in\n" ^
-           "           (match prior with r when 1 <= r && r <= 1 -> assert false\n" ^
-           "            | q when 3 <= q && q <= 3 -> assert false | _ -> 0)\n" ^
-           "test (let p = run 3 (S (S Z)) in observe p)"));
+          "at size three no key keeps the result away from both 1 and 3" Unavailable_key
+          (body ^ "test (let p = run 3 (S (S Z)) in observe p)");
+        let _, annot = infer_source ~integer_target:true
+            (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
+        InvarGenT.check_annotated annot;
+        let ml = Filename.temp_file "invargent_two_bands_" ".ml" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
+            let ch = open_out ml in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                let ppf = Format.formatter_of_out_channel ch in
+                OCaml.pr_ml ~funtys:false ~lettys:false ppf annot;
+                Format.pp_print_flush ppf ());
+            assert_equal ~printer:string_of_int 0
+              (Sys.command ("ocaml -noinit " ^ Filename.quote ml))));
       "one fractional key excludes both possible positive results" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
@@ -1238,10 +1253,8 @@ let tests = "InvarGenT" >::: [
           "at size six no single key keeps every result out of the guard" Num_abduction
           (input_file (example_path "staged_result_keys" ^ ".gadt")));
       "no single key avoids both guards of the recursive result" >:: (fun () ->
-        (* No typing of the call is left to propose, and the search stops on
-           its abduction budget rather than refuting the arm. *)
         assert_rejects ~integer_target:true
-          "at size three every key admits a guarded result" Num_budget
+          "at size three every key admits a guarded result" Num_abduction
           (input_file (example_path "unused_result_key" ^ ".gadt")));
       "a refuting key cannot leave its own admitted interval" >::
         (fun () ->
@@ -1310,9 +1323,7 @@ let tests = "InvarGenT" >::: [
           source);
       "a second typing must admit the same recursive arguments" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
-        (* No call typing is left to propose (#38), and the search stops on
-           its abduction budget rather than refuting the arm. *)
-        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Num_budget
+        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Unavailable_key
           source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
         let source = "external let sample : Num 0 → ∃j[0≤j ∧ j≤6]. Num j = \"fun _ -> 3\"\n" ^

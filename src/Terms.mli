@@ -44,6 +44,8 @@ type pat =
   | PCons of cns_name * pat list * lc
 
 val pat_loc : pat -> lc
+(** The variable names bound by a pattern, prepended to [acc]. *)
+val pat_vars : string list -> pat -> string list
 
 (** [string option] at [Letrec] and [Letin] are documentation
     comments. ['a] and ['b] parameters stand for annotations, e.g. type

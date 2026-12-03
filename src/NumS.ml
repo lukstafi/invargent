@@ -2662,8 +2662,10 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           | Subopti_w pair -> try_dominance pair; try_input_bound pair
           | _ -> ());
          try_trans_a a0;
+         (* [try_trans_a a0] already tried the identity transform. *)
          laziter
            (fun tr ->
+              if not (zero_p tr) then
               (*[* Format.printf
                 "NumS.abd_simple: [%d] 7. performing tr=@ %a@ \
                  on a0=@ %a@ ...@\n%!"
@@ -2685,7 +2687,11 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
       (pr_line_list "| "
          (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
     try
-      for rot = 1 to !abd_rotations do
+      (* Without a variable-bearing premise equation, [add_tr] leaves
+         [eq_trs] unchanged across rotations. *)
+      let has_eq_tr = List.exists (fun (vs, _, _) -> vs <> []) d_eqn' in
+      let max_rot = if has_eq_tr then !abd_rotations else min 1 !abd_rotations in
+      for rot = 1 to max_rot do
         let big_k = Array.init (rot - 1) (fun k -> !/(k+2)) in
         let big_k =
           Array.append big_k (Array.map (fun k-> !/1 // k) big_k) in
@@ -6557,11 +6563,15 @@ let integer_tuple_possible ~slack values state =
       with Terms.Contradiction _ -> false)
     (project_exists ~vars:hidden facts)
 
+type common_result =
+  | Covered
+  | Uncovered of { exact : bool; none_covered : bool }
+
 (* Can an observation satisfy every typing of these arguments?
    First project the private package witnesses. A refuting tuple is admitted
    and violates every cell of that projection. Eliminate its coordinates,
    then look for an observation outside every projected refutation. *)
-let common_result_possible ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) ?integer_witness
+let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) ?integer_witness
     ~keys ~witnesses ~admissions ~post pre =
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
@@ -6582,7 +6592,7 @@ let common_result_possible ?integer_result ?(integer_inputs=[]) ?(alternatives=[
     | _ -> assert false in
   let complements positive = concat_map (atom_violations positive) in
   match satisfiable pre with
-  | Left _ -> false
+  | Left _ -> Covered
   | Right initial ->
     let posts = if alternatives = [] then [post] else alternatives in
     let cells = match integer_witness with
@@ -6623,18 +6633,37 @@ let common_result_possible ?integer_result ?(integer_inputs=[]) ?(alternatives=[
        retain the cells for the final joint coverage test. *)
     let native = match integer_result with
       | None -> integer_inputs | Some value -> value :: integer_inputs in
+    let exact = ref true in
     let realized state = match native with
       | [] -> true
       | value :: rest ->
         (try integer_observation_possible ~slack:d value state &&
              (rest = [] || integer_tuple_possible ~slack:d native state)
-         with Failure msg when msg = "int_of_big_int" -> true) in
+         with Failure msg when msg = "int_of_big_int" ->
+           exact := false; true) in
     let rec collect seen = function
-      | lazy LazNil -> uncovered realized initial (unique_sorted seen)
+      | lazy LazNil ->
+        let seen = unique_sorted seen in
+        if not (uncovered realized initial seen) then Covered
+        else
+          let none_covered =
+            not (List.exists (fun cell ->
+                match extend initial cell with
+                | None -> false
+                | Some state -> realized state) seen) in
+          Uncovered { exact = !exact; none_covered }
       | lazy (LazCons (cells,tail)) ->
-        List.for_all (fun cell -> uncovered (fun _ -> true) initial [cell]) cells &&
-        collect (List.rev_append cells seen) tail in
+        if List.for_all (fun cell -> uncovered (fun _ -> true) initial [cell]) cells
+        then collect (List.rev_append cells seen) tail
+        else Covered in
     collect [] (refutations initial [] (admissions :: failed_posts))
+
+let common_result_possible ?integer_result ?integer_inputs ?alternatives ?integer_witness
+    ~keys ~witnesses ~admissions ~post pre =
+  match common_result_check ?integer_result ?integer_inputs ?alternatives ?integer_witness
+      ~keys ~witnesses ~admissions ~post pre with
+  | Covered -> false
+  | Uncovered _ -> true
 
 (* A disjunct may leave a key free. Two opposite rays can also isolate
    an endpoint: the linear admission forces one arm's term nonnegative,

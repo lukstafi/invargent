@@ -52,6 +52,12 @@ let pat_loc = function
   | PAnd (_, _, loc) -> loc
   | PCons (_, _, loc) -> loc
 
+let rec pat_vars acc = function
+  | Zero | One _ -> acc
+  | PVar (x, _) -> x :: acc
+  | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
+  | PCons (_, args, _) -> List.fold_left pat_vars acc args
+
 type ('a, 'b) expr =
 | Var of string * loc
 | Num of int * loc
