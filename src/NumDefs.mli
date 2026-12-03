@@ -63,6 +63,8 @@ val taut_atom_or_undir_opti : atom -> bool
 (** Equation between a variable and a constant. *)
 val equal_to_cst : atom -> bool
 
+(** Drop zero addends recursively for display. *)
+val strip_zero_addends : term -> term
 val pr_term : Format.formatter -> term -> unit
 val pr_atom : Format.formatter -> atom -> unit
 val pr_formula : Format.formatter -> formula -> unit

@@ -48,6 +48,19 @@ let tests = "Terms" >::: [
        | _ -> assert_failure "expected a documentation comment");
       assert_equal Parser.LET (Lexer.token input));
 
+  "#89: collapsed extrema can contain sums of zero" >:: (fun () ->
+    let i = VNam (Num_sort, "i") in
+    let loc = dummy_loc in
+    let phi = [
+      A (Num_atom (Opti (Add [Cst (0, 1)], Add [], loc)));
+      A (Num_atom (Opti (Add [], Lin (-1, 1, i), loc)));
+    ] in
+    let item = IValConstr
+        (None, CNam "P", [i], phi, [], CNam "Pair", [TVar i; TVar i], loc) in
+    assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+      "datacons P : ∀i, n[i = n ∧ min|max (0, -i)]. Pair (i, n)"
+      (Format.asprintf "%a" pr_signature [item]));
+
   "parsing and printing" >::
     (fun () ->
       extype_id := 0;

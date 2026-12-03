@@ -1419,8 +1419,12 @@ let pr_sig_item ppf = function
 
 let constructor_presentation = function
   | IValConstr (docu, name, vs, phi, args, c_n, c_args, lc) as item ->
+    let zero t = match NumDefs.strip_zero_addends t with
+      | NumDefs.Cst (0, _) -> true
+      | _ -> false in
     let phi' = List.filter (function
-        | A (Num_atom (NumDefs.Opti (Cst (0, _), Cst (0, _), _))) -> false
+        | A (Num_atom (NumDefs.Opti (left, right, _))) ->
+          not (zero left && zero right)
         | _ -> true) phi in
     if List.length phi' = List.length phi then item else
     (* Solving the guard can merge two result indices and leave a true
