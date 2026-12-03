@@ -113,7 +113,8 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
     ?prefer_bound_to_local ?prefer_bound_to_outer
     ?only_off_by_1 ?same_with_assertions ?reward_constrn
     ?abd_rotations ?num_abd_timeout
-    ?num_abd_fail_timeout ?nodeadcode ?(after=fun _ -> ()) file () =
+    ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
+    ?(after=fun _ -> ()) file () =
   if !debug then Printexc.record_backtrace true;
   let ntime = Sys.time () in
   Terms.reset_state ();
@@ -181,6 +182,8 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   (match nodeadcode with
    | None -> ()
    | Some nodeadcode -> Defs.nodeadcode := nodeadcode);
+  let old_iterations_timeout = !Invariants.timeout_count in
+  Option.iter (fun n -> Invariants.timeout_count := n) iterations_timeout;
   (try
      with_scratch_copy file (fun out ->
        let verif_res =
@@ -222,6 +225,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
      NumS.abd_timeout_count := old_num_abd_timeout;
      NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
      Defs.nodeadcode := old_nodeadcode;
+     Invariants.timeout_count := old_iterations_timeout;
      assert_failure msg
    | exn ->
      OCaml.drop_assert_false := old_drop_assert_false;
@@ -238,6 +242,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
      NumS.abd_timeout_count := old_num_abd_timeout;
      NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
      Defs.nodeadcode := old_nodeadcode;
+     Invariants.timeout_count := old_iterations_timeout;
      raise exn);
   OCaml.drop_assert_false := old_drop_assert_false;
   Abduction.richer_answers := old_richer_answers;
@@ -253,6 +258,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   NumS.abd_timeout_count := old_num_abd_timeout;
   NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
   Defs.nodeadcode := old_nodeadcode;
+  Invariants.timeout_count := old_iterations_timeout;
   Format.printf " t=%.3fs " (Sys.time () -. ntime)
 
 let run_example ?test_annot ?cmp_sig ?full_annot name () =
@@ -1000,13 +1006,9 @@ let tests = "InvarGenT" >::: [
              "let f = if 0 <= 0 then assert false else 1"
          with e -> restore (); raise e);
         restore ());
-      "the restarted pair inference gets a fresh widening window" >:: (fun () ->
-        let old = !Invariants.timeout_count in
-        Invariants.timeout_count := 24;
-        (try test_case "capped_pair"
-             ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) ()
-         with e -> Invariants.timeout_count := old; raise e);
-        Invariants.timeout_count := old);
+      "the restarted pair inference gets a fresh widening window" >::
+        test_case ~iterations_timeout:24 "capped_pair"
+          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
       "a guarded assertion constrains the matched argument" >:: (fun () ->
         let guard = "let rec f = function x when x <= 0 -> assert false | x -> x\n" in
         ignore (infer_source (guard ^ "let safe = f 1"));
