@@ -109,6 +109,15 @@ val symbolic_interval_calls :
     disjunction or opposing bounds include an exposed admission face. *)
 val has_conditional_key_bound : keys:Defs.var_name list -> NumDefs.formula -> bool
 
+(** Propose a scalar key from upper bounds on the payload. The same [key]
+    denotes the outer key in [admission] and [required] and the formal
+    parameter in [post]. Only terms over [scope] can be exported. *)
+val conditional_key :
+  scope:Defs.VarSet.t -> key:Defs.var_name -> result:Defs.var_name ->
+  admission:NumDefs.formula -> post:NumDefs.formula ->
+  bands:NumDefs.formula list -> required:NumDefs.formula ->
+  Defs.loc -> Terms.package_witness option
+
 (** Select a legal key by guarded affine cases, allowing the interval's
     lower and upper offsets to depend on observed integer arguments. The graph
     covers the original key domain even if avoidance is impossible. When

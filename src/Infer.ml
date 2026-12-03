@@ -799,7 +799,7 @@ let value_patterns families relevant e arrow =
     | _ -> [] in
   collect (arg_types arrow) e
 
-let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~erase_bodies arities gamma e t =
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1062,14 +1062,16 @@ let constr_gen_expr_with_arities ?paired ?(value_patterns=[]) ~erase_bodies arit
           (fun (i, loc) ->
              let k = Extype i in
              let bs,d_prem,value = open_package k ta0 loc in
-             (* An opening outside the bands sees the result through a
-                fresh instance, not the call's own (#38). It is no plain
-                witness of the call: its parameters stay to the checker's
-                solver. *)
+             (* A paired opening uses a fresh instance. Its parameters
+                need a certificate that applies to the call and the
+                continuation together. *)
              let trigger () =
                elim_extype := (p, Some i) :: !elim_extype;
-               if other = None then
-                 package_openings := (p, (i, ta0, value)) :: !package_openings in
+               match other, paired_openings with
+               | None, _ -> package_openings := (p, (i, ta0, value)) :: !package_openings
+               | Some (Outside_bands (tag,_,_)), Some sites when tag = k ->
+                 sites := (p,i) :: !sites
+               | _ -> () in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
              let entered = Eqty (tb0,value,loc) :: d_prem in
              let bs,entered = match other with
@@ -1372,7 +1374,7 @@ let interval_call_key samples signature arrow body bands loc =
     [gate Strategy.exclude_bands (on_guard false)]
   | _ -> []
 
-let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
+let gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -1417,7 +1419,7 @@ let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_bra
                        (return_type opened,vars_of_list fresh,same @ admitted)) in
       gamma,Some (def_typ,def_typ,other) in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ~value_patterns ~erase_bodies arities body_gamma e anchor in
+    constr_gen_expr_with_arities ?paired ?paired_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
     (* Type equalities determine the shape exported to OCaml. The body
        may assume the written precondition at the indices of that shape. *)
@@ -1435,8 +1437,8 @@ let gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_bra
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
 
-let constr_gen_letrec ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
-  with_live_packages erase_bodies (fun () -> gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
+let constr_gen_letrec ?paired_openings ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
 let constr_gen_let ~erase_bodies gamma p e ta =
   let pcns = constr_gen_pat p ta in
@@ -1645,7 +1647,7 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
                  | None -> raise Not_found in
                refs := (w, r) :: !refs) in
            List.iter (fun t -> VarSet.iter placeholder (fvs_typ t)) ts;
-           Some (p, (List.map (hvsubst_typ !ph) ts, !refs))
+           Some (p, (WParams (List.map (hvsubst_typ !ph) ts), !refs))
          with Not_found -> None)
       | _ -> None) selected
 
@@ -2150,6 +2152,152 @@ let iter_unconditional_arms written body visit =
       try_arms [] arms
     | _ -> () in
   walk [] [] arg_tys body
+
+(* Conditional keys are proposed for a direct paired opening in an
+   unconditional arm, with unchanged numeric arguments. The package has one
+   numeric parameter and a numeric payload. The continuation matches that
+   payload with leading guarded assertions and one live affine return. *)
+let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
+  if paired=[] then [] else
+  preserving_fresh_ids @@ fun () ->
+  let open NumDefs in
+  let num_index = function
+    | TCons (n,[t]) when n=numtype -> NumS.num_of t
+    | _ -> raise Not_found in
+  let bare = function
+    | Lin (1,1,v) when var_sort v=Num_sort -> v
+    | _ -> raise Not_found in
+  let substitute loc pairs =
+    List.map (NumDefs.subst_atom (fun _ _ t -> t)
+                (varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs))) in
+  let vs,admission,arrow = scheme in
+  let scope = vars_of_list vs and found = ref [] in
+  iter_unconditional_arms arrow body (fun params bound -> function
+      | Letin (_, (PVar (prior,_) as p), rhs, continuation, loc)
+        when List.mem_assq p paired && not (List.mem name bound) ->
+        (try
+           let i = List.assq p paired in
+           if List.assq p opened <> Some i then raise Not_found;
+           let tag = Extype i in
+           let key = match return_type arrow with
+             | TCons (t,[k]) when t=tag -> bare (NumS.num_of k)
+             | _ -> raise Not_found in
+           let _,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
+           let result,formal = match fields,formals with
+             | [t],[v] -> bare (num_index t),v
+             | _ -> raise Not_found in
+           if formal=result then raise Not_found;
+           let result_term = Lin (1,1,result) in
+           let post = substitute loc [formal,Lin (1,1,key)] (numeric_admission phi) in
+           if not (VarSet.subset (fvs_formula post) (vars_of_list [key;result])) then
+             raise Not_found;
+           let unchanged (ty,param) arg =
+             not (VarSet.mem key (fvs_typ ty)) &&
+             (not (has_num_sort ty) || match param,arg with
+              | Some a, Var (b,_) -> a=b
+              | _ -> false) in
+           (match unwind_app rhs with
+            | Var (f,_),args when f=name && List.length args=List.length params &&
+                                  List.for_all2 unchanged params args -> ()
+            | _ -> raise Not_found);
+           let outer v =
+             if v=prior then raise Not_found;
+             match List.find_map (fun (ty,param) ->
+                 if param=Some v then Some (num_index ty) else None) params with
+             | Some t -> t
+             | None -> raise Not_found in
+           let endpoint = function Literal n -> Cst (n,1) | Bound_value (v,_) -> outer v in
+           let guard arm =
+             match Option.map (map_band endpoint) (guard_band arm) with
+             | Some (At_least l) -> [Leq (l,result_term,loc)]
+             | Some (At_most u) -> [Leq (result_term,u,loc)]
+             | Some (Between (l,u)) -> [Leq (l,result_term,loc); Leq (result_term,u,loc)]
+             | None -> raise Not_found in
+           let rec arms bands = function
+             | (PVar _, _ :: _, AssertFalse _ as arm) :: rest -> arms (guard arm::bands) rest
+             | [PVar (payload,_), [], live] when bands<>[] -> bands,payload,live
+             | _ -> raise Not_found in
+           let bands,payload,live = match continuation with
+             | Letin (_,PVar (x,_),App (Lam (_,cls,_),Var (a,_),_),Cons (t,[Var (y,_)],_),_)
+               when x=y && t=tag && a=prior -> arms [] cls
+             | _ -> raise Not_found in
+           let operand = function
+             | Var (v,_) when v=payload -> result_term
+             | Var (v,_) -> outer v
+             | e -> (match const_int e with Some n -> Cst (n,1) | None -> raise Not_found) in
+           let required,output = match unwind_app live with
+             | Var (v,_),[] when v=payload -> [],result_term
+             | Var (f,_),args when f<>name && f<>prior && f<>payload && not (List.mem f bound) ->
+               let _,phi,ty = freshen_val_scheme (List.assoc f gamma) in
+               let formals = List.map (fun t -> bare (num_index t)) (arg_types ty) in
+               if List.length formals<>List.length args ||
+                  VarSet.cardinal (vars_of_list formals)<>List.length formals then raise Not_found;
+               let output = num_index (return_type ty) and pre = numeric_admission phi in
+               if not (VarSet.subset (VarSet.union (fvs_term output) (fvs_formula pre))
+                         (vars_of_list formals)) then raise Not_found;
+               let sub = List.combine formals (List.map operand args) in
+               let output = NumDefs.subst_term (fun _ _ t -> t)
+                   (varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) sub)) output in
+               substitute loc sub pre,output
+             | _ -> raise Not_found in
+           let required = required @ substitute loc [result,output] post in
+           let admission = numeric_admission admission in
+           let indices = VarSet.add key (vars_of_map fvs_typ (arg_types arrow)) in
+           if not (VarSet.subset (fvs_formula admission) (VarSet.inter scope indices)) then
+             raise Not_found;
+           match NumS.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
+           | None -> ()
+           | Some witness ->
+             let refs = VarSet.elements scope |> List.map (fun v -> v,WScope v) in
+             found := (p,(witness,refs)) :: !found
+         with Not_found | Contradiction _ -> ()
+            | Failure msg when msg = "int_of_big_int" -> ())
+      | _ -> ());
+  !found
+
+(* Tests can pick a fixed key for a concrete call when the opened value
+   only reaches an unconstrained numeric observer. Each test is a chain of
+   those opens and observations, with no payload used as a call argument. *)
+let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
+  let open NumDefs in
+  let zero = Cst (0,1) in
+  let rec data_literal = function
+    | Cons (_,args,_) -> List.for_all data_literal args
+    | _ -> false in
+  let observed values = function
+    | App (Var (f,_),Var (x,_),_) when f<>name && not (List.mem f values) &&
+                                       List.mem x values ->
+      (match List.assoc_opt f gamma with
+       | Some ([i],[],Fun (TCons (n,[t]),TCons (b,[]))) when n=numtype && b=booltype ->
+         (match NumS.num_of t with Lin (1,1,v) -> v=i | _ -> false)
+       | _ -> false)
+    | _ -> false in
+  let rec scan i key admission values = function
+    | Letin (_, (PVar (v,_) as p), rhs, rest, loc)
+      when List.assq_opt p opened=Some (Some i) && v<>name ->
+      (match unwind_app rhs with
+       | Var (f,_),args when f=name && List.length args=List.length (arg_types arrow) ->
+         let matches = List.concat (List.map2 (fun ty arg -> match ty,arg with
+             | TCons (n,[t]),Num (k,_) when n=numtype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
+             | ty,arg when not (has_num_sort ty) && data_literal arg -> []
+             | _ -> raise Not_found) (arg_types arrow) args) in
+         (match NumS.satisfiable ~max_rows:2000 (Eq (key,zero,loc) :: matches @ admission) with
+          | Left _ -> raise Not_found
+          | Right _ ->
+            (p,(WParams [num zero],[])) :: scan i key admission (v::values) rest)
+       | _ -> raise Not_found)
+    | Letin (_,One _,value,rest,_) when observed values value -> scan i key admission values rest
+    | value when observed values value -> []
+    | _ -> raise Not_found in
+  match return_type arrow with
+  | TCons (Extype i,[t]) when typ_sort t=Num_sort ->
+    (try
+       let admission = numeric_admission admission and key = NumS.num_of t in
+       List.concat_map (fun e ->
+           try scan i key admission [] e with Not_found | NumS.Projection_limit -> []) tests
+     with Not_found | Contradiction _ -> []
+        | Failure msg when msg = "int_of_big_int" -> [])
+  | _ -> []
 
 (* Necessary constraints projected onto [slot_vars] from unconditional
    non-recursive base arms that pack a constant or a direct [gamma] call. *)
@@ -2696,12 +2844,12 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             | LetVal (_, PVar (_, lc), _, _, _) -> Some lc
             | _ -> None in
           let written = if pat_loc = None then [] else sig_cn in
-          let (chi_id, e, tests, elim_cells), new_ex_types, (q, phi_res, sb_chi) =
+          let (chi_id, e, tests, elim_cells, paired_openings), new_ex_types, (q, phi_res, sb_chi) =
             let call_signature = lazy (project_call_signature bvs sig_cn t) in
             let propose_call bands = match pat_loc, defsig with
               | None, Some _ -> interval_call_key !constructor_samples (Lazy.force call_signature) t e bands loc
               | _ -> [] in
-            let admitted policy ((id,_,_,_),_,solution) = match policy with
+            let admitted policy ((id,_,_,_,_),_,solution) = match policy with
               | Restrict_calls _ -> Admitted
               | Exclude_bands _ ->
                 (try
@@ -2713,14 +2861,15 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
                 let retry_signature = match call_constraints with
                   | Exclude_bands _ -> Lazy.force call_signature | Restrict_calls _ -> sig_cn in
+                let paired_openings = ref [] in
                 let chi_id, _, cn, e, tests, elim_cells, preserve =
-                  constr_gen_letrec ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
+                  constr_gen_letrec ~paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
                     !gamma x e retry_signature t tests in
                 let preserve = add_vars preserve
                     (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
                 let written = if pat_loc <> None && retry_signature <> []
                   then Some (chi_id, t, retry_signature) else None in
-                cn, preserve, written, (chi_id, e, tests, elim_cells)) in
+                cn, preserve, written, (chi_id, e, tests, elim_cells, paired_openings)) in
             if new_ex_types<>[] || signature_target defsig<>None then search () else
             if lambda_depth e=0 then (
               match contract with
@@ -2729,7 +2878,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 let saved = !all_ex_types in
                 let proposal =
                   try
-                    let (id,_,_,_),packages,solution as answer = search ~contract () in
+                    let (id,_,_,_,_),packages,solution as answer = search ~contract () in
                     let _,_,_,scheme = recursive_answer bvs loc id solution in
                     if packages=[] && covers_cycle contract scheme loc then Some answer else None
                   with NoAnswer _ | Contradiction _ | Report_toplevel _ -> None
@@ -2761,7 +2910,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                         NumS.abd_timeout_flag := timed_out || !NumS.abd_timeout_flag;
                         NumS.abd_fail_flag := failed_flag || !NumS.abd_fail_flag);
                      raise failed) in
-            let scheme ((id,_,_,_),_,solution) =
+            let scheme ((id,_,_,_,_),_,solution) =
               let _,_,_,sch = recursive_answer ~written bvs loc id solution in sch in
             let improve current old_scheme trial =
               let saved = !all_ex_types in
@@ -2791,6 +2940,11 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           let elim_extypes = concat_map (!) elim_cells in
           let nice_sb,sb_res,sb,typ_sch = recursive_answer ~written bvs loc chi_id (q,phi_res,sb_chi) in
           let packages = package_witnesses q sb nice_sb typ_sch e elim_extypes in
+          let paired_packages = conditional_package_witness ~gamma:!gamma ~name:x ~scheme:typ_sch
+              ~body:e ~opened:elim_extypes !paired_openings in
+          let test_packages = if paired_packages=[] then [] else
+              fixed_test_packages ~gamma:!gamma ~name:x typ_sch elim_extypes tests in
+          let packages = paired_packages @ packages @ test_packages in
           let e = annotate_expr q sb sb_chi nice_sb e in
           let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
           gamma := (x, typ_sch) :: !gamma;

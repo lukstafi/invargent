@@ -47,6 +47,8 @@ Where the certificate carries a witness, the checker uses it without trusting it
 A witness is a term $t$ for a variable $v$, and the checker replaces $\exists v.\,Q$ by $\forall v.\ v \eqd t \Rightarrow Q$, which implies it.
 A wrong witness makes the obligation fail like any other conclusion, and a witness that names a variable out of scope is rejected as malformed.
 An existential with no witness is sent to the solver as an existential, inside the universal quantifiers that the program puts around it.
+A package parameter can also be an affine term selected by a strict comparison of indices in scope.
+The comparison fixes the parameter before the call, and the checker uses the same parameter when opening its result.
 
 The order matters.
 A type chosen at a call must not depend on a number that the call returns, because the typing rules choose the instance first.

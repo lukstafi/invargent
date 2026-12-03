@@ -167,6 +167,14 @@ let integer_pred = -1
 
 let integer_atom t loc = PredVarU (integer_pred, Alien (Num_term t), loc)
 
+(* The graph of a real-valued package witness. Its arguments are numeric
+   types so the checker's ordinary formula substitution also reaches them. *)
+let conditional_key_pred = -2
+
+let conditional_key_atom v a b yes no loc =
+  PredVarU (conditional_key_pred,
+            TCons (tuple, List.map (fun t -> Alien (Num_term t)) [v; a; b; yes; no]), loc)
+
 (** The Horn export replaces an inferred constraint by an uninterpreted
     predicate applied to the index variables it constrains. The atom is
     [PredVarU (id, TCons (tuple, args), loc)] with [id >= 0]; the arguments
@@ -201,6 +209,10 @@ let atom = function
       ^ scaled_term m t ^ "))"
   | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
     "(is_int " ^ num_term t ^ ")"
+  | PredVarU (id, TCons (c, [v; a; b; yes; no]), _)
+    when id = conditional_key_pred && c = tuple && not !int_mode ->
+    "(= " ^ typ v ^ " (ite (< " ^ typ a ^ " " ^ typ b ^ ") "
+    ^ typ yes ^ " " ^ typ no ^ "))"
   | Eqty (a, b, loc) when !int_mode && num_of_typ a <> None && num_of_typ b <> None ->
     (match num_of_typ a, num_of_typ b with
      | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))

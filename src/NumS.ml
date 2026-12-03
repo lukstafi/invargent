@@ -6466,6 +6466,75 @@ let atom_violations positive =
   | Opti (a,b,lc) -> [[positive lc a zero]; [positive lc b zero];
                        [positive lc zero a; positive lc zero b]]
 
+(* Match upper bounds across a scalar opening. A disjunct can supply a
+   candidate slope, but only the original formulas can certify a key. *)
+let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
+  let cmp_v = compare and zero = Cst (0,1) in
+  let coeff v (vs,_,_) = Option.value (List.assoc_opt v vs) ~default:!/0 in
+  let without v (vs,c,lc) = List.remove_assoc v vs,c,lc in
+  let upper phi =
+    let rows = concat_map (function
+        | Leq_w w -> [w]
+        | Eq_w w -> [w; mult !/(-1) w]
+        | Subopti_w (a,b) | Opti_w (a,b) -> [a;b])
+        (flatten_formula ~cmp_v phi) in
+    List.filter_map (fun w ->
+        let c = coeff result w in
+        if c >/ !/0 then Some (mult (minus_num !/1 // c) (without result w))
+        else None) rows in
+  let gap = Lin (1,1,Terms.fresh_num_var ()) in
+  let positive loc a b = Leq (Add [b;gap],a,loc) in
+  let charge = row_charge (Some 20000) in
+  let attempts = ref 0 in
+  let possible ~strict facts =
+    charge 1;
+    match satisfiable_charged ~charge facts with
+    | Left _ -> false
+    | Right state ->
+      not strict || not (implies_cnj_charged ~charge state [Leq (gap,zero,loc)]) in
+  let valid cell ~strict term =
+    incr attempts;
+    if !attempts > 128 then raise Projection_limit;
+    let subst = List.map (NumDefs.subst_atom (fun _ _ t -> t)
+                           (VarMap.singleton key (term,loc))) in
+    let holds pre conclusion =
+      List.for_all (fun a ->
+          List.for_all (fun bad -> not (possible ~strict:true (pre @ bad)))
+            (atom_violations positive a)) conclusion in
+    let pre = admission @ cell in
+    holds pre (subst admission) &&
+    let opening = subst post @ pre in
+    List.for_all (fun band -> not (possible ~strict (opening @ band))) bands &&
+    holds opening required in
+  try
+    let bounds = upper required in
+    let candidates = concat_map (fun cap ->
+        let c = coeff key cap in
+        if c =/ !/0 then [] else
+        List.filter_map (fun bound ->
+            charge 1;
+            let w = mult (!/1 // c) (diff ~cmp_v bound (without key cap)) in
+            if VarSet.subset (fvs_w w) scope then Some (expand_w w) else None)
+          bounds) (upper post) |> unique_sorted in
+    match List.find_opt (valid [] ~strict:false) candidates with
+    | Some t -> Some (Terms.WParams [Terms.Alien (Terms.Num_term t)])
+    | None ->
+      (* A key-only arm of the outer postcondition can remove its other
+         bound. Put the strict complement of that arm on the first cell. *)
+      let guards = concat_map (function
+          | Subopti (a,b,_) -> List.filter (fun t ->
+              let vs = fvs_term t in
+              VarSet.mem key vs && VarSet.subset vs scope) [a;b]
+          | _ -> []) post |> unique_sorted in
+      List.find_map (fun g ->
+          match List.find_opt (valid [positive loc g zero] ~strict:true) candidates with
+          | None -> None
+          | Some yes ->
+            Option.map (fun no -> Terms.WIfLt (zero,g,yes,no))
+              (List.find_opt (valid [Leq (g,zero,loc)] ~strict:false) candidates)) guards
+  with Projection_limit | Terms.Contradiction _ -> None
+     | Failure msg when msg = "int_of_big_int" -> None
+
 (* A countermodel either satisfies an opening's postcondition or violates
    an admission atom. Each strict violation gets the same positive slack:
    finitely many positive differences have a positive minimum. *)
