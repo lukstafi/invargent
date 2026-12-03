@@ -3056,8 +3056,9 @@ let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
                     and ineqn = o_ineqn @ d_ineqn in
                     let br = (nonrecursive_branch, chi_pos, d_suboptis,
                               d_eqs, d_ineqs, (eqn, ineqn), concl) in
-                    (* A normalized extremum can have become a bound
-                       before its case was split. *)
+                    (* Guard implication also needs the weak opti bounds
+                       and the subopti arms that became linear bounds.
+                       The raw case rows drive candidate generation. *)
                     Some (br, d_extremum_bounds @ ineqn)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
