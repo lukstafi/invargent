@@ -616,8 +616,9 @@ let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
             (not (contains msg "requirement of need")));
     "#82: refuted fixtures blame numeric atoms and assert false, not type equations" >:: (fun () ->
         (* Populate the package openings that inference records for the three
-           [let] bindings of [joint_native_guard] and [lattice_guard] so the
-           checker runs on the fixtures directly without running abduction. *)
+           [let] bindings named [seed_value], [prior], and [p] in
+           [examples/joint_native_guard.gadt] and [examples/lattice_guard.gadt],
+           so the checker runs on the fixtures directly without running abduction. *)
         let with_fixture_openings items =
           let extypes = List.filter_map (function
               | IValConstr (_, Extype i, _, _, _, _, _, _) -> Some i
@@ -712,10 +713,24 @@ let rec g : ∀n, m. (Num n, Num m) → Bool = fun (x, y) -> need x y
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
-        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-            Smt.push solver;
-            Smt.assert_ solver "true";
-            let ans = Smt.check ~deadline:(Unix.gettimeofday () -. 1.) solver in
-            Smt.pop solver;
-            assert_equal (Smt.Unknown "timeout") ans));
+        let log_path = Filename.temp_file "invargent_smt_" ".smt2" in
+        let ch = open_out log_path in
+        let old_log = !Smt.log in
+        Smt.log := Some ch;
+        Fun.protect
+          ~finally:(fun () ->
+              Smt.log := old_log;
+              close_out_noerr ch;
+              Smt.close solver;
+              if Sys.file_exists log_path then Sys.remove log_path)
+          (fun () ->
+              Smt.push solver;
+              Smt.assert_ solver "true";
+              let ans = Smt.check ~deadline:(Unix.gettimeofday () -. 1.) solver in
+              Smt.pop solver;
+              flush ch;
+              assert_equal (Smt.Unknown "timeout") ans;
+              let logged = InvarGenTTest.input_file log_path in
+              assert_bool ("solver was invoked:\n" ^ logged)
+                (not (contains logged "check-sat"))));
   ]

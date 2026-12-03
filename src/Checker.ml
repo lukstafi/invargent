@@ -1117,23 +1117,19 @@ let diagnose_failure ~budget solver ob answer =
               (list ?decided:None ?blamed:None) blamed,
             atom_loc (List.hd blamed).atom, true in
     (* When type equations appear beside other conclusions, test them on
-       their own first. If they hold together, keep them fixed so that
-       diagnosis blames the failing numeric or branch conclusions rather
-       than equations that only tie existential indices to program types. *)
+       their own first. If they hold together, keep them fixed and restrict
+       both blame and the no-blame fallback to [others], so already-valid
+       equations that only tie existential indices to program types never
+       appear in a numeric failure report. *)
     let type_eqs, others = List.partition is_type_eq ls in
     if type_eqs = [] || others = [] then
       diagnose_scope ob.goal (fun _ -> false) ls
     else
-      let type_goal = ref None in
-      let get_type_goal () = match !type_goal with
-        | Some g -> g
-        | None ->
-          let g = keep_where is_type_eq ob.goal in
-          type_goal := Some g; g in
-      match diag_query budget solver ob get_type_goal with
+      let type_goal = lazy (keep_where is_type_eq ob.goal) in
+      match diag_query budget solver ob (fun () -> Lazy.force type_goal) with
       | None -> fallback ~exhausted:true ls
       | Some Smt.Unsat -> diagnose_scope ob.goal is_type_eq others
-      | Some Smt.Sat -> diagnose_scope (get_type_goal ()) (fun _ -> false) type_eqs
+      | Some Smt.Sat -> diagnose_scope (Lazy.force type_goal) (fun _ -> false) type_eqs
       | Some (Smt.Unknown _) when int_of_float budget.remaining_ms <= 0 ->
         fallback ~exhausted:true ls
       | Some (Smt.Unknown _) -> diagnose_scope ob.goal (fun _ -> false) ls
