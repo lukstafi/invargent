@@ -577,7 +577,10 @@ def render_ablation(out_dir, header):
             "#6 lands. Switches nest: `complement_proofs` is the pass that collects "
             "the guard bands and the ambiguous comparisons, so without it "
             "`boundary_probes` and the call proposals have nothing to work on, and "
-            "its row includes theirs. The "
+            "its row includes theirs. Inside numeric abduction, `fixed_for_retry` "
+            "retries through `unsplit_retry`, and `keep_discarded_retry` runs inside "
+            "`NumS.abd_branches`. The widening window of `Invariants.solve` "
+            "(`disj_step.(5)`) is not switched. The "
             "times of the cyclic-value rows include the check of each tight opening "
             "the search exports (#44, `NumS.instance_opening`), which is part of "
             "those strategies, not a strategy of its own.", ""]

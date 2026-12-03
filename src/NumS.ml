@@ -3343,7 +3343,8 @@ let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
   let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
   match check_discarded ~deferred ans with
   | () -> [], elim_uni @ ans_to_num_formula ans
-  | exception (Terms.Contradiction _ as e) when discard_dead ->
+  | exception (Terms.Contradiction _ as e)
+    when discard_dead && Strategy.on Strategy.keep_discarded_retry ->
     (* Another answer may make the discarded cases dead. Search again with
        them kept, within the candidate budget of a retry, and report this
        failure if that search fails too. *)
@@ -4803,7 +4804,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      attempt's failure and its hints when both fail. *)
   let run fixed_for =
     let split = ref true in
-    try run_split split fixed_for with Terms.Suspect _ as e when !split ->
+    try run_split split fixed_for
+    with Terms.Suspect _ as e when !split && Strategy.on Strategy.unsplit_retry ->
       let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
       let keep_split_failure () =
         abd_timeout_flag := timed_out; abd_fail_flag := failed in
@@ -4848,8 +4850,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs in
     let global = match attempt (fun () -> constants used given) with
       | None -> give_up () | Some fixed -> fixed in
-    let result = if VarMap.is_empty global then None else
-        attempt (fun () -> retry (fun _ -> global)) in
+    let result =
+      if VarMap.is_empty global then None
+      else if not (Strategy.on Strategy.fixed_for_retry) then give_up ()
+      else attempt (fun () -> retry (fun _ -> global)) in
     match result with Some answer -> answer | None ->
       let providers = map_some (function
           | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
@@ -4865,7 +4869,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
               Some (d,fixed)
             | _ -> None) guards in
-      if local=[] then give_up ();
+      if local=[] || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
       match attempt (fun () -> retry fixed_for) with
       | Some answer -> answer | None -> give_up ()

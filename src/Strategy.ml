@@ -1,8 +1,10 @@
-(** The proposal strategies of the search, each with a name, so that a
-    run can switch some of them off (the ablation of #17).
+(** The proposal strategies and internal retries of the search, each with
+    a name, so that a run can switch some of them off (the ablations of
+    #17 and #88).
 
     A strategy is an alternative the search falls back to: a retry, a
-    source rewrite, a proposed call typing or a cyclic-value guard. Its
+    source rewrite, a proposed call typing, a cyclic-value guard, an
+    abduction-internal retry, or a solver-iteration recovery pass. Its
     site asks [on s] last in the condition under which the alternative
     would be tried. When [s] is off, the site behaves as if the
     alternative had no answer, so the search goes on to the next one.
@@ -69,11 +71,23 @@ let symbolic_calls = define "symbolic_calls"
 let guarded_calls = define "guarded_calls"
     "call proposal: restrict calls by intervals from the guards they reach"
 
-(* Whole-search retries of Invariants.solve. *)
+(* Whole-search retries and iteration passes of Invariants.solve. *)
 let call_inputs = define "call_inputs"
     "retry the search with samples of the inputs at result openings"
 let guardless_callers = define "guardless_callers"
     "retry the search with the numeric guards of recursive callers removed"
+let supplier_pass = define "supplier_pass"
+    "solver: retry one widening pass with tighter supplier caps on the interface"
+let recover_caller = define "recover_caller"
+    "solver: recover forced caller bounds after the widening jump"
+
+(* Abduction-internal retries of NumS. *)
+let unsplit_retry = define "unsplit_retry"
+    "abduction: retry from unsplit branches when witness-equation split fails"
+let fixed_for_retry = define "fixed_for_retry"
+    "abduction: retry with constants forced by unconditional or weaker branches"
+let keep_discarded_retry = define "keep_discarded_retry"
+    "abduction: retry with discarded cases kept when their check fails"
 
 (* The cyclic-value cascade of Infer.infer. *)
 let cycle_affine = define "cycle_affine"
