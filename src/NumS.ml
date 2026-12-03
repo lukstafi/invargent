@@ -6280,7 +6280,6 @@ let exact_planar_cycle_guard ~params ~guard ~fields loc =
 let quadratic_caller_guard ~params ~guard ~fields ~demands loc =
   let fuel = ref !abd_timeout_count in
   let spend () = decr fuel; if !fuel<0 then raise Not_found in
-  let cmp_v = state_cmp_v in
   let atom w = Leq (expand_w w,Cst (0,1),loc) in
   try
     let z,x = quadratic_cycle_coordinates guard (cycle_maps params fields loc) loc in
