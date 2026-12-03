@@ -396,20 +396,38 @@ let reason_unknown s =
   flush s.oc;
   read_line s
 
-let check ?(quantified=false) ?(default_first=false) s =
-  let answer ?(scale=1) cmd =
-    if is_z3 s then
-      send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")");
-    send s cmd;
-    flush s.oc;
-    match read_line s with
-    | "sat" -> Sat
-    | "unsat" -> Unsat
-    | "timeout" -> Unknown "timeout"
-    | "unknown" -> Unknown (reason_unknown s)
-    | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
-  let tactic t = "(check-sat-using (try-for " ^ t ^ " "
-                 ^ string_of_int s.timeout_ms ^ "))" in
+(* When [deadline] is given (a Unix timestamp in seconds), bound this check
+   and every step of its portfolio to finish by [deadline]. Per-query
+   timeouts are sent only to z3: cvc5 forbids changing [:tlimit-per] after
+   [set-logic] / [check-sat], so non-z3 solvers rely on [deadline] being
+   checked before each query. *)
+let check ?(quantified=false) ?(default_first=false) ?deadline s =
+  let remaining_ms () = match deadline with
+    | None -> Some s.timeout_ms
+    | Some d ->
+      let rem = (d -. Unix.gettimeofday ()) *. 1000. in
+      if rem <= 0. then None
+      else
+        let ms = max 1 (int_of_float (Float.ceil rem)) in
+        Some (if s.timeout_ms > 0 then min s.timeout_ms ms else ms) in
+  let answer ?(scale=1) make_cmd =
+    match remaining_ms () with
+    | None -> Unknown "timeout"
+    | Some ms ->
+      if is_z3 s then (
+        send s ("(set-option :timeout " ^ string_of_int ms ^ ")");
+        send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
+      send s (make_cmd ms);
+      flush s.oc;
+      match read_line s with
+      | "sat" -> Sat
+      | "unsat" -> Unsat
+      | "timeout" -> Unknown "timeout"
+      | "unknown" -> Unknown (reason_unknown s)
+      | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
+  let tactic t ms = "(check-sat-using (try-for " ^ t ^ " "
+                    ^ string_of_int ms ^ "))" in
+  let plain _ = "(check-sat)" in
   (* Z3's quantifier elimination decides linear arithmetic over datatypes. Of
      its two tactics, [qe] decides more of the fixture obligations within
      the limits and counts resources more faithfully than [qe_rec]. Its
@@ -432,7 +450,7 @@ let check ?(quantified=false) ?(default_first=false) s =
     portfolio ((10, tactic "default") :: qelim)
   else if quantified && is_z3 s then
     portfolio qelim
-  else answer ~scale:10 "(check-sat)"
+  else answer ~scale:10 plain
 
 let close s =
   if not s.closed then (
