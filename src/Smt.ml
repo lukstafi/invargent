@@ -437,8 +437,9 @@ let check ?(quantified=false) ?(default_first=false) ?deadline s =
       | "timeout" -> Unknown "timeout"
       | "unknown" -> Unknown (reason_unknown s)
       | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
-  let tactic t ms = "(check-sat-using (try-for " ^ t ^ " "
-                    ^ string_of_int ms ^ "))" in
+  let tactic t ms =
+    let t = if ms = 0 then t else "(try-for " ^ t ^ " " ^ string_of_int ms ^ ")" in
+    "(check-sat-using " ^ t ^ ")" in
   let plain _ = "(check-sat)" in
   (* Z3's quantifier elimination decides linear arithmetic over datatypes. Of
      its two tactics, [qe] decides more of the fixture obligations within

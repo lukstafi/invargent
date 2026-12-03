@@ -868,19 +868,21 @@ module BoundPairs = Map.Make (struct
 (* A guard with opposite bounds fixes an index. Exposing the equality lets
    quantifier elimination solve for the index before considering integrality. *)
 let opposite_bounds premises =
-  let bounds = ref (List.fold_left (fun bounds -> function
+  let bounds = List.fold_left (fun bounds -> function
       | A (Num_atom (NumDefs.Leq (a, b, _))) when a <> b ->
         BoundPairs.add (a, b) false bounds
-      | _ -> bounds) BoundPairs.empty premises) in
-  List.filter_map (function
-      | A (Num_atom (NumDefs.Leq (a, b, loc))) as bound ->
-        (match BoundPairs.find_opt (b, a) !bounds with
-         | None -> Some bound
-         | Some true -> None
+      | _ -> bounds) BoundPairs.empty premises in
+  let _, rev = List.fold_left (fun (bounds, rev) atom ->
+      match atom with
+      | A (Num_atom (NumDefs.Leq (a, b, loc))) ->
+        (match BoundPairs.find_opt (b, a) bounds with
+         | None -> bounds, atom :: rev
+         | Some true -> bounds, rev
          | Some false ->
-           bounds := BoundPairs.add (a, b) true (BoundPairs.add (b, a) true !bounds);
-           Some (A (Num_atom (NumDefs.Eq (a, b, loc)))))
-      | atom -> Some atom) premises
+           let bounds = BoundPairs.add (a, b) true (BoundPairs.add (b, a) true bounds) in
+           bounds, A (Num_atom (NumDefs.Eq (a, b, loc))) :: rev)
+      | _ -> bounds, atom :: rev) (bounds, []) premises in
+  List.rev rev
 
 let rec smt_of ?(premises=Smt.formula) = function
   | Atoms ls -> Smt.conj (List.map (fun l -> Smt.atom l.atom) ls)
@@ -989,6 +991,8 @@ let query ?deadline solver ob goal =
    if quantified goal then stats.quantified <- stats.quantified + 1;
    Smt.push solver;
    List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
+   (* These premises are outside the binders, so opposite bounds need no
+      rewrite for quantifier elimination. *)
    List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
      (List.concat_map index_equalities ob.prems);
    Smt.assert_ solver ("(not " ^ smt_query goal ^ ")");
