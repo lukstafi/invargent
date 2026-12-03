@@ -2081,12 +2081,6 @@ let rec has_num_sort = function
   | TCons (_, ts) -> List.exists has_num_sort ts
   | _ -> false
 
-let rec pat_names = function
-  | PVar (x, _) -> [x]
-  | PAnd (a, b, _) -> pat_names a @ pat_names b
-  | PCons (_, ps, _) -> concat_map pat_names ps
-  | One _ | Zero -> []
-
 let unwind_app expr =
   let rec aux args = function
     | App (f, a, _) -> aux (a :: args) f
@@ -2103,11 +2097,21 @@ let rec const_int = function
   | NumCoef (k, e, _) -> Option.map (fun c -> k * c) (const_int e)
   | _ -> None
 
-(* Walks outer parameters of [body], descending only into arms disjoint from
-   every earlier arm: an unguarded variable/wildcard as the first arm, or
-   distinct unguarded constructors of an unindexed datatype. Never skips a
-   guarded arm or an indexed constructor, so every reached body is typed
-   unconditionally for all numeric inputs. *)
+(* Structural recognisers for exact plain-order key refutations.
+   Recognised forms (fail-closed — every other shape stays [Unavailable]):
+   - Outer parameters through an unguarded first variable/wildcard arm or
+     distinct unguarded constructors of an unindexed datatype; never skips
+     guarded arms or indexed constructors.
+   - One recursive call binding [let x = f args in ...] with every
+     numeric-bearing argument kept unchanged, followed by aliases and
+     leading guarded [assert false] arms on point integer bands before any
+     live arm.
+   - Unconditional non-recursive base arms packing a constant integer or a
+     direct call to a known [gamma] function returning [Num] on outer
+     parameters or constants.
+   - Direct, unconditionally evaluated calls to [f] in [tests] with
+     concrete integer, tuple, or nullary indexed-constructor arguments,
+     stopping before continuations of [AssertFalse] / [RuntimeFailure]. *)
 let iter_unconditional_arms name written body visit =
   let arg_tys = arg_types written in
   let rec walk params shadowed_name tys expr = match tys, expr with
@@ -2116,7 +2120,7 @@ let iter_unconditional_arms name written body visit =
       let rec try_arms seen_tags = function
         | [] -> ()
         | (p, [], rhs) :: rest_arms ->
-          let pnames = pat_names p in
+          let pnames = pat_vars [] p in
           let shadowed_name' = shadowed_name || List.mem name pnames in
           let mask_params = List.map (fun (t, opt) ->
               match opt with
@@ -2138,6 +2142,64 @@ let iter_unconditional_arms name written body visit =
     | _ -> () in
   walk [] false arg_tys body
 
+(* Necessary constraints projected onto [slot_vars] from unconditional
+   non-recursive base arms that pack a constant or a direct [gamma] call. *)
+let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
+    ~value ~post ~slot_vars =
+  let open NumDefs in
+  let acc = ref [] in
+  let pack_expr = function
+    | Letin (_, PVar (x, _), rhs, Cons (t', [Var (y, _)], _), _)
+      when t' = tag && x = y -> Some rhs
+    | Cons (t', [rhs], _) when t' = tag -> Some rhs
+    | _ -> None in
+  let param_of_var params shadowed v =
+    if List.mem v shadowed then None else
+      List.find_map (fun (ty, opt) ->
+          match opt with Some p when p = v -> Some ty | _ -> None) params in
+  iter_unconditional_arms name written body (fun params shadowed e ->
+      match pack_expr e with
+      | None -> ()
+      | Some rhs ->
+        let facts = match const_int rhs with
+          | Some c -> Some (eq value (Cst (c, 1)) :: post)
+          | None ->
+            (match unwind_app rhs with
+             | Var (f, _), args when f <> name && not (List.mem f shadowed) ->
+               (match List.assoc_opt f gamma with
+                | None -> None
+                | Some sch ->
+                  let _, f_phi, f_ty = freshen_val_scheme sch in
+                  let f_args = arg_types f_ty in
+                  match return_type f_ty with
+                  | TCons (n, [ret_t]) when n = numtype && List.length f_args = List.length args ->
+                    (try
+                       let arg_eqs = concat_map (fun (f_ty, arg) ->
+                           match arg with
+                           | Var (v, _) ->
+                             (match param_of_var params shadowed v with
+                              | Some p_ty ->
+                                List.map (fun (a, b) -> eq a b) (align f_ty p_ty)
+                              | None -> if has_num_sort f_ty then raise Not_found else [])
+                           | _ ->
+                             match f_ty, const_int arg with
+                             | TCons (m, [t]), Some c when m = numtype ->
+                               [eq (NumS.num_of t) (Cst (c, 1))]
+                             | _ when not (has_num_sort f_ty) -> []
+                             | _ -> raise Not_found)
+                           (List.combine f_args args) in
+                       let f_num = numeric_admission f_phi in
+                       Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumS.num_of ret_t) :: post))
+                     with Not_found -> None)
+                  | _ -> None)
+             | _ -> None) in
+        match facts with
+        | None -> ()
+        | Some facts ->
+          let hidden = VarSet.diff (NumDefs.fvs_formula facts) slot_vars in
+          acc := NumS.project_exists ~vars:hidden facts :: !acc);
+  !acc
+
 (* Checks whether [body] contains one recursive call to [name], reachable
    without refining any indexed datatype and keeping every numeric-bearing
    argument unchanged, whose opened result reaches guarded [assert false]
@@ -2152,7 +2214,7 @@ let unconditional_call_guards name written body bands =
     | Letin (_, PVar (a, _), Var (src, _), rest, _) when List.mem src aliases ->
       guarded_assert_bands (a :: aliases) rest
     | Letin (_, p, rhs, rest, _) ->
-      let shadowed = pat_names p in
+      let shadowed = pat_vars [] p in
       let remaining = List.filter (fun v -> not (List.mem v shadowed)) aliases in
       guarded_assert_bands aliases rhs @ guarded_assert_bands remaining rest
     | App (Lam (_, arms, _), Var (scrut, _), _) when List.mem scrut aliases ->
@@ -2184,7 +2246,7 @@ let unconditional_call_guards name written body bands =
              else false
            | _ -> false)
         | _ -> false in
-      found || scan_body params (pat_names p @ shadowed) rest
+      found || scan_body params (pat_vars [] p @ shadowed) rest
     | AssertLeq (_, _, rest, _) | AssertEqty (_, _, rest, _) ->
       scan_body params shadowed rest
     | _ -> false in
@@ -2240,7 +2302,7 @@ let concrete_test_calls name written tests =
     | Letin (_, _, (RuntimeFailure _ as a), _, _) -> collect acc a
     | Letin (_, p, a, b, _) ->
       let acc = collect acc a in
-      if diverges a || List.mem name (pat_names p) then acc else collect acc b
+      if diverges a || List.mem name (pat_vars [] p) then acc else collect acc b
     | App _ as expr ->
       let head, args = unwind_app expr in
       let acc = match head with
@@ -2349,64 +2411,13 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
         let exact_domain =
           exact_bands && (not integer_target || List.length integer_inputs <= 1) in
         let slot_vars = vars_of_list slots in
-        let base_return_cells () =
-          let acc = ref [] in
-          let pack_expr = function
-            | Letin (_, PVar (x, _), rhs, Cons (t', [Var (y, _)], _), _)
-              when t' = tag && x = y -> Some rhs
-            | Cons (t', [rhs], _) when t' = tag -> Some rhs
-            | _ -> None in
-          let param_of_var params shadowed v =
-            if List.mem v shadowed then None else
-              List.find_map (fun (ty, opt) ->
-                  match opt with Some p when p = v -> Some ty | _ -> None) params in
-          iter_unconditional_arms name written body (fun params shadowed e ->
-              match pack_expr e with
-              | None -> ()
-              | Some rhs ->
-                let facts = match const_int rhs with
-                  | Some c -> Some (eq value (Cst (c, 1)) :: post)
-                  | None ->
-                    (match unwind_app rhs with
-                     | Var (f, _), args when f <> name && not (List.mem f shadowed) ->
-                       (match List.assoc_opt f gamma with
-                        | None -> None
-                        | Some sch ->
-                          let _, f_phi, f_ty = freshen_val_scheme sch in
-                          let f_args = arg_types f_ty in
-                          match return_type f_ty with
-                          | TCons (n, [ret_t]) when n = numtype && List.length f_args = List.length args ->
-                            (try
-                               let arg_eqs = concat_map (fun (f_ty, arg) ->
-                                   match arg with
-                                   | Var (v, _) ->
-                                     (match param_of_var params shadowed v with
-                                      | Some p_ty ->
-                                        List.map (fun (a, b) -> eq a b) (align f_ty p_ty)
-                                      | None -> if has_num_sort f_ty then raise Not_found else [])
-                                   | _ ->
-                                     match f_ty, const_int arg with
-                                     | TCons (m, [t]), Some c when m = numtype ->
-                                       [eq (NumS.num_of t) (Cst (c, 1))]
-                                     | _ when not (has_num_sort f_ty) -> []
-                                     | _ -> raise Not_found)
-                                   (List.combine f_args args) in
-                               let f_num = numeric_admission f_phi in
-                               Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumS.num_of ret_t) :: post))
-                             with Not_found -> None)
-                          | _ -> None)
-                     | _ -> None) in
-                match facts with
-                | None -> ()
-                | Some facts ->
-                  let hidden = VarSet.diff (NumDefs.fvs_formula facts) slot_vars in
-                  acc := NumS.project_exists ~vars:hidden facts :: !acc);
-          !acc in
         let domain_refuted () =
           if not exact_domain then false else
+          let base_cells = base_return_cells ~gamma ~name ~written ~body ~tag
+              ~align ~eq ~same_inputs ~value ~post ~slot_vars in
           let necessary_cells = List.fold_left (fun cur base ->
               concat_map (fun a -> List.map (fun b -> a @ b) base) cur)
-              written_cells (base_return_cells ()) in
+              written_cells base_cells in
           let saw_sat = ref false in
           let all_refuted = List.for_all (fun cell ->
               let fresh_out = List.fold_left (fun sb slot ->
@@ -2503,7 +2514,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       retry choices in
   let solve_item ?(propose_call=(fun _ -> [])) ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
     let initial_packages = !all_ex_types in
-    let refuted = ref false in
+    let exception Key_refuted in
     let search ?(call_constraints=Restrict_calls []) bounds =
       let run (e, tests) =
         try search_item bounds packages (generate e tests call_constraints)
@@ -2552,13 +2563,16 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                  | Some answer ->
                    match admitted call_constraints answer with
                    | Admitted -> answer
-                   | (Unavailable | Refuted) as verdict ->
-                     if verdict = Refuted then refuted := true;
+                   | Unavailable ->
                      (* Restore the schemes installed for this tentative answer.
                         Every reduced family gets a new solve and admission check. *)
                      List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
                      all_ex_types := initial_packages;
-                     try_keys rest groups) in
+                     try_keys rest groups
+                   | Refuted ->
+                     List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
+                     all_ex_types := initial_packages;
+                     raise Key_refuted) in
             try_keys [] (propose_call !bands) in
           (try
              try if Strategy.on Strategy.complement_proofs
@@ -2576,7 +2590,10 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
              | NoAnswer _ | Contradiction _ -> raise original
              | Failure msg when msg = "int_of_big_int" -> raise original
              | _ -> raise exn))
-    with (NoAnswer _ | Contradiction _) when !refuted ->
+    with Key_refuted ->
+      (* Refuted holds against the written signature and unconditional
+         obligations alone, so it refutes the whole definition and replaces
+         the earlier inconclusive failure (including any earlier error). *)
       NumS.abd_timeout_flag := false;
       NumS.abd_fail_flag := false;
       raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
@@ -2724,8 +2741,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                    all_ex_types := initial;
                    try search ~value_patterns:patterns (),false
                    with NoAnswer _ | Contradiction _ ->
-                     NumS.abd_timeout_flag := timed_out;
-                     NumS.abd_fail_flag := failed_flag;
+                     (match failed with
+                      | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
+                        NumS.abd_timeout_flag := false;
+                        NumS.abd_fail_flag := false
+                      | _ ->
+                        NumS.abd_timeout_flag := timed_out || !NumS.abd_timeout_flag;
+                        NumS.abd_fail_flag := failed_flag || !NumS.abd_fail_flag);
                      raise failed) in
             let scheme ((id,_,_,_),_,solution) =
               let _,_,_,sch = recursive_answer ~written bvs loc id solution in sch in
