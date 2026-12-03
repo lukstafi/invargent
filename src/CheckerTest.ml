@@ -93,6 +93,9 @@ let rec texpr : uexpr -> texpr = function
 and clause (p, guards, e) =
   p, List.map (fun (a, b) -> texpr a, texpr b) guards, texpr e
 
+(* Each definition gets [no_choices], which leaves [choices.opened] empty.
+   A program that opens existential packages needs [opened] populated on its
+   definitions, as [with_fixture_openings] does. *)
 let annotated ?(normalize=false) source =
   Terms.reset_state ();
   Infer.reset_state ();
