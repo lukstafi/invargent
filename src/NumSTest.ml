@@ -424,6 +424,28 @@ let tests = "NumS" >::: [
     ignore (holds q VarSet.empty empty_state
               (numeric_formula "n1<=max(2 n1,0)")));
 
+  "guard pruning keeps cases outside normalized extrema" >:: (fun () ->
+    let check premise guard consequence =
+      let premise = numeric_formula premise and goal = numeric_formula "0<=j" in
+      let live = true, [], premise, goal in
+      let recursive = false, [], numeric_formula guard,
+          numeric_formula consequence in
+      let _, answer = abd q ~iter_no:1 ~bvs:(fvs_formula goal) ~xbvs:[]
+          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+          [live; recursive] in
+      assert_bool guard (implies_cnj (satisfiable_exn (premise @ answer)) goal) in
+    (* On the first iteration the recursive case can supply guard facts,
+       but its requirement waits for the invariant. Report discarded cases
+       immediately so a retry cannot supply the missing requirement. *)
+    let early = !early_num_abduction and force = !force_nodeadcode in
+    early_num_abduction := false;
+    force_nodeadcode := true;
+    Fun.protect ~finally:(fun () ->
+        early_num_abduction := early;
+        force_nodeadcode := force) (fun () ->
+        check "1<=i" "min(1,i)<=0" "i<=0";
+        check "i<=-1" "0=max(i,-1)" "0<=i"));
+
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
       let guard = numeric_formula premise and goal = numeric_formula conclusion in
