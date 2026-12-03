@@ -849,12 +849,50 @@ let pr_obligation ppf ob =
 
 (** {2 Solving} *)
 
-let rec smt_of = function
+(* Injectivity makes equality at a numeric-indexed constructor a
+   conjunction of index equalities. A package opening can then stay in
+   arithmetic even when the key is quantified. *)
+let index_equalities = function
+  | Eqty (TCons (c, args), TCons (d, args'), loc)
+    when c = d && List.compare_lengths args args' = 0
+         && List.for_all (fun t -> num_term_of t <> None) args
+         && List.for_all (fun t -> num_term_of t <> None) args' ->
+    List.map2 (fun a b -> Eqty (a, b, loc)) args args'
+  | atom -> [atom]
+
+module BoundPairs = Map.Make (struct
+    type t = NumDefs.term * NumDefs.term
+    let compare = compare
+  end)
+
+(* A guard with opposite bounds fixes an index. Exposing the equality lets
+   quantifier elimination solve for the index before considering integrality. *)
+let opposite_bounds premises =
+  let bounds = List.fold_left (fun bounds -> function
+      | A (Num_atom (NumDefs.Leq (a, b, _))) when a <> b ->
+        BoundPairs.add (a, b) false bounds
+      | _ -> bounds) BoundPairs.empty premises in
+  let _, rev = List.fold_left (fun (bounds, rev) atom ->
+      match atom with
+      | A (Num_atom (NumDefs.Leq (a, b, loc))) ->
+        (match BoundPairs.find_opt (b, a) bounds with
+         | None -> bounds, atom :: rev
+         | Some true -> bounds, rev
+         | Some false ->
+           let bounds = BoundPairs.add (a, b) true (BoundPairs.add (b, a) true bounds) in
+           bounds, A (Num_atom (NumDefs.Eq (a, b, loc))) :: rev)
+      | _ -> bounds, atom :: rev) (bounds, []) premises in
+  List.rev rev
+
+let rec smt_of ?(premises=Smt.formula) = function
   | Atoms ls -> Smt.conj (List.map (fun l -> Smt.atom l.atom) ls)
-  | Conj fs -> Smt.conj (List.map smt_of fs)
-  | Imp (p, f) -> "(=> " ^ Smt.formula p ^ " " ^ smt_of f ^ ")"
-  | All (vs, f) -> Smt.forall vs (smt_of f)
-  | Ex (vs, f) -> Smt.exists vs (smt_of f)
+  | Conj fs -> Smt.conj (List.map (smt_of ~premises) fs)
+  | Imp (p, f) -> "(=> " ^ premises p ^ " " ^ smt_of ~premises f ^ ")"
+  | All (vs, f) -> Smt.forall vs (smt_of ~premises f)
+  | Ex (vs, f) -> Smt.exists vs (smt_of ~premises f)
+
+let smt_query = smt_of ~premises:(fun p ->
+    Smt.formula (List.concat_map index_equalities (opposite_bounds p)))
 
 let rec leaves_of = function
   | Atoms ls -> ls
@@ -941,7 +979,7 @@ let query ?deadline solver ob goal =
      (* A closed existential holds iff its body is satisfiable. *)
      Smt.push solver;
      List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
-     Smt.assert_ solver (smt_of g);
+     Smt.assert_ solver (smt_query g);
      let answer = match Smt.check ?deadline solver with
        | Smt.Sat -> Smt.Unsat
        | Smt.Unsat -> Smt.Sat
@@ -953,8 +991,11 @@ let query ?deadline solver ob goal =
    if quantified goal then stats.quantified <- stats.quantified + 1;
    Smt.push solver;
    List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
-   List.iter (fun a -> Smt.assert_ solver (Smt.atom a)) ob.prems;
-   Smt.assert_ solver ("(not " ^ smt_of goal ^ ")");
+   (* These premises are outside the binders, so opposite bounds need no
+      rewrite for quantifier elimination. *)
+   List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
+     (List.concat_map index_equalities ob.prems);
+   Smt.assert_ solver ("(not " ^ smt_query goal ^ ")");
    let answer =
      Smt.check ?deadline ~quantified:(!quantified_declarations || quantified goal)
        ~default_first:!quantified_declarations solver in

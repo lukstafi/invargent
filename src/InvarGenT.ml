@@ -280,7 +280,7 @@ let main () =
      the same verdict on every machine (default 1000000)";
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
     "Time limit for one checker obligation, in milliseconds \
-     (default 10000)";
+     (default 10000, 0 uses the resource limit alone)";
     "-horn", Arg.Set_string Horn.output_file,
     "Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
      this file: the type shapes of the inferred answer, with its numeric \

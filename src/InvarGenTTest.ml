@@ -57,7 +57,7 @@ let with_scratch_copy file k =
     targets as for any other fixture, and each must stay rejected, so that
     fixing the finding also updates this list.
 
-    The suite fails only on definite verdicts. When the solver runs out of
+    Most fixtures fail only on definite verdicts. When the solver runs out of
     its limit on an obligation, the tool rejects the program, but how far
     the solver gets depends on the machine and its load, so here the
     undecided obligation is reported and the fixture passes (#39). This
@@ -81,11 +81,17 @@ let quantifier_free = [
   "liquid_heapsort_heapify_simpler2"; "liquid_heapsort_heapify_simpler3";
 ]
 
+(** These quantified fixtures require a definite verdict. The checker uses
+    the solver's resource limit alone so runner load cannot change that
+    verdict. *)
+let must_decide = ["moving_interval_guard"; "moving_native_menu"]
+
 (* The checker for a fixture: a counterexample fails the test unless the
    fixture is listed, and a listed fixture must not be accepted. *)
 let checker_for file =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
+  let decide = List.mem name must_decide in
   if List.mem name quantifier_free then (fun annot ->
       let before = Checker.stats.Checker.quantified in
       InvarGenT.check_annotated annot;
@@ -94,7 +100,14 @@ let checker_for file =
         (Checker.stats.Checker.quantified - before))
   else
   fun annot ->
-    match InvarGenT.check_annotated annot, listed with
+    let check () =
+      if decide then (
+        let timeout = !Checker.timeout_ms in
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
+          (fun () -> InvarGenT.check_annotated annot))
+      else InvarGenT.check_annotated annot in
+    match check (), listed with
     | (), None -> ()
     | (), Some issue ->
       assert_failure (Printf.sprintf
@@ -102,6 +115,8 @@ let checker_for file =
                          expected rejections (%s)" name issue)
     | exception (Checker.Rejected {refuted = true; _} as exn) ->
       if listed = None then raise exn
+    | exception (Checker.Rejected {refuted = false; _} as exn) when decide ->
+      raise exn
     | exception Checker.Rejected {refuted = false; msg; _} ->
       let listing = match listed with
         | Some issue -> Printf.sprintf ", listed as refuted (%s)" issue

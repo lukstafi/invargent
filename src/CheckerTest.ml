@@ -663,6 +663,27 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         match counted items with
         | None, _ -> assert_failure "the checker accepted wrong package parameters"
         | Some (refuted, msg), _ -> assert_bool msg refuted);
+    "a quantified package opening compares every numeric index" >:: (fun () ->
+        let k = num_v "k" and w = num_v "w" in
+        let i = num_v "i" and j = num_v "j" in
+        let package tag args = TCons (Extype tag, args) in
+        let eq a b = Eqty (a, b, dummy_loc) in
+        let left = package 1 [TVar k; TVar w] in
+        let right = package 1 [TVar i; TVar j] in
+        let a = NumDefs.Lin (1, 1, k) and b = NumDefs.Lin (1, 1, j) in
+        let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+        let integer = Smt.integer_atom a dummy_loc in
+        let one_way = leq b (NumDefs.Cst (1, 1)) in
+        let premises = [eq left right; leq a b; integer; leq b a; one_way; leq a b] in
+        let body = Checker.All ([k; w], Checker.Imp (premises, Checker.Conj [])) in
+        let indices = Smt.formula
+            [eq (TVar k) (TVar i); eq (TVar w) (TVar j);
+             A (Num_atom (NumDefs.Eq (a, b, dummy_loc))); integer; one_way] in
+        assert_equal ~printer:Fun.id
+          (Smt.forall [k; w] ("(=> " ^ indices ^ " true)"))
+          (Checker.smt_query body);
+        let other_tag = eq left (package 2 [TVar i; TVar j]) in
+        assert_equal [other_tag] (Checker.index_equalities other_tag));
     "the recursive opening needs its conditional key" >:: (fun () ->
         let removed = ref false in
         let items = infer_example ~num_abduction_timeout:40 "limit_result_keys" in
