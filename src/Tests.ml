@@ -40,12 +40,6 @@ let rec prepare labels = function
 
 let tests = "InvarGenT" >::: List.map (prepare []) subsuites
 
-let contains ~needle haystack =
-  let nlen = String.length needle and hlen = String.length haystack in
-  let rec at i =
-    i + nlen <= hlen && (String.sub haystack i nlen = needle || at (i + 1)) in
-  at 0
-
 (* Return (ounit2 path, stable label name) for every leaf case. The outer
    "InvarGenT" root is omitted from the label name so -only-name InvarGenT
    selects only the fixture sub-suite. *)
@@ -65,9 +59,11 @@ let fail_cli msg =
   Printf.eprintf "%s\n%!" msg;
   exit 2
 
-(* Reads ounit2's options (-runner, -shards, -only-test, -list-test) plus
-   -only-name for position-independent substring selection, and exits 1 when
-   a case fails or errors. Its default runner forks worker processes. *)
+(* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name added;
+   keep it in step with upstream. Reads ounit2's options (-runner, -shards,
+   -only-test, -list-test) plus -only-name for position-independent substring
+   selection, and exits 1 when a case fails or errors. Its default runner
+   forks worker processes. *)
 let () =
   (* A slower machine needs more time for the same verdicts. *)
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
@@ -108,14 +104,14 @@ let () =
   let all_cases = collect_cases suite in
   List.iter (fun pat ->
       if pat = "" then fail_cli "Empty pattern for -only-name.";
-      if not (List.exists (fun (_, name) -> contains ~needle:pat name) all_cases) then
+      if not (List.exists (fun (_, name) -> CheckerTest.contains name pat) all_cases) then
         fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
     only_name;
   let matched_paths =
     if only_name = [] then []
     else
       List.filter_map (fun (path, name) ->
-          if List.exists (fun needle -> contains ~needle name) only_name then
+          if List.exists (fun pat -> CheckerTest.contains name pat) only_name then
             Some path
           else None)
         all_cases in
