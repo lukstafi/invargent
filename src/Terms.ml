@@ -1429,16 +1429,14 @@ let constructor_presentation = function
         (VarSet.union (fvs_formula phi') (fvs_typs (args @ c_args))) in
     let ((_, _, rev_vs, rev_eqs), c_args) = fold_map
         (fun (used, seen, vs, eqs) t ->
-           match t with
-           | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-             when var_sort v = Num_sort ->
-             if VarSet.mem v seen then
-               let w = next_var used Num_sort in
-               (VarSet.add w used, seen, w :: vs, Eqty (t, TVar w, lc) :: eqs),
-               TVar w
-             else (used, VarSet.add v seen, vs, eqs), t
-           | _ -> (used, seen, vs, eqs), t)
-        (used, VarSet.empty, [], []) c_args in
+           if typ_sort t <> Num_sort then (used, seen, vs, eqs), t else
+           let index = num_unbox ~t2:t lc t in
+           if List.mem index seen then
+             let w = next_var used Num_sort in
+             (VarSet.add w used, seen, w :: vs, Eqty (t, TVar w, lc) :: eqs),
+             TVar w
+           else (used, index :: seen, vs, eqs), t)
+        (used, [], [], []) c_args in
     IValConstr (docu, name, vs @ List.rev rev_vs,
                 List.rev_append rev_eqs phi', args, c_n, c_args, lc)
   | item -> item

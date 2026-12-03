@@ -844,6 +844,13 @@ let tests = "InvarGenT" >::: [
           Num_contradiction (code "i + 1 ≤ j"));
       "a satisfiable split premise keeps its branch" >::
         run_example "extremum_split_live";
+      "#89: repeated affine result indices print an equality" >:: (fun () ->
+        let _, annot = infer_source {|
+datatype Pair : num * num
+datacons P : ∀i,j,k[2 j = 3 i ∧ j = max (j,k) ∧ j = min (j,k)]. Pair (j,k)
+|} in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "∀i, n[(3/2) i = n]. Pair ((3/2) i, n)"));
       "#89: order packages print order variable names" >:: (fun () ->
         let _, annot = infer_source {|
 datatype Order : order
