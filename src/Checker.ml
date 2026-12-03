@@ -67,13 +67,6 @@ let inhabited_obligations = ref true
 (* Treat every goal as quantified: the declarations sent before the
    obligations (a Horn solver's model) may contain quantifiers. *)
 let quantified_declarations = ref false
-(* The parameters of existential types that only a [let ... in] opens: the
-   variables of the enclosing definitions they stand for. The plain typing
-   rules leave them to be chosen where the package is made; InvarGenT builds
-   them from the enclosing definition's indices. The Horn export fills this
-   table, so that its clauses do not choose them; the checker leaves it
-   empty. *)
-let local_ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
 (** The checker does not accept the program. [refuted] says that some
     obligation has a counterexample; otherwise the solver could only not
@@ -187,7 +180,7 @@ type state = {
      the program variables with their types. *)
   opened_envs : (pat * (string * typ) list) list;
   ctx : ctx;
-  (* The index invariants of datatypes: empty unless a first check failed. *)
+  (* The index bounds derived from datatype constructors. *)
   invariants : invariants;
   (* The expected type is the type of a definition's scheme, or a part of it
      reached along its arrows: its variables are universally quantified. *)
@@ -289,18 +282,14 @@ let instance_witnesses st x loc (vs, _, ty) sb =
         v, atom) ws in
     List.map fst defs, List.map snd defs
 
-(* A fresh instance of a constructor, and the renaming that made it. *)
-let constructor_renamed st k loc =
+(* A fresh instance of a constructor. *)
+let constructor st k loc =
   try
     let vs, phi, args, c_n, c_args = Hashtbl.find st.constructors k in
     let ws, sb = renaming (closed_vars vs phi (args @ c_args)) in
-    sb, ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
+    ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
     List.map (hvsubst_typ sb) c_args
   with Not_found -> reject ("Checker: undefined constructor " ^ cns_str k) loc
-
-let constructor st k loc =
-  let _, ws, phi, args, c_n, c_args = constructor_renamed st k loc in
-  ws, phi, args, c_n, c_args
 
 let check_arity k expected found loc =
   if expected <> found then
@@ -333,35 +322,29 @@ let rec pat_fits st p t =
       (Conj [leaves st.ctx "pattern" [Eqty (TCons (c_n, c_args), t, loc)];
              all (VarSet.elements bvs) inner])
 
-(* What a successful match binds: variables, premises, environment, and
-   the names in scope it adds. Only opening a package listed in
-   [local_ex_params] adds names: its variables, under their own names. *)
+(* The variables, premises and environment of a successful match. *)
 let rec pat_binds st p t =
-  let union = VarMap.union (fun _ a _ -> Some a) in
   match p with
-  | Zero | One _ -> [], [], [], VarMap.empty
-  | PVar (x, _) -> [], [], [x, t], VarMap.empty
+  | Zero | One _ -> [], [], []
+  | PVar (x, _) -> [], [], [x, t]
   | PAnd (p1, p2, _) ->
-    let vs1, prem1, env1, ren1 = pat_binds st p1 t
-    and vs2, prem2, env2, ren2 = pat_binds st p2 t in
-    vs1 @ vs2, prem1 @ prem2, env1 @ env2, union ren1 ren2
+    let vs1, prem1, env1 = pat_binds st p1 t
+    and vs2, prem2, env2 = pat_binds st p2 t in
+    vs1 @ vs2, prem1 @ prem2, env1 @ env2
   | PCons (CNam "Tuple", args, loc) ->
     let vs = List.map (fun _ -> fresh Type_sort) args in
     let tys = List.map (fun v -> TVar v) vs in
-    List.fold_left2 (fun (vs, prem, env, ren) p t ->
-        let vs', prem', env', ren' = pat_binds st p t in
-        vs @ vs', prem @ prem', env @ env', union ren ren')
-      (vs, [Eqty (TCons (tuple, tys), t, loc)], [], VarMap.empty) args tys
+    List.fold_left2 (fun (vs, prem, env) p t ->
+        let vs', prem', env' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env')
+      (vs, [Eqty (TCons (tuple, tys), t, loc)], []) args tys
   | PCons (k, args, loc) ->
-    let sb, ws, phi, argtys, c_n, c_args = constructor_renamed st k loc in
+    let ws, phi, argtys, c_n, c_args = constructor st k loc in
     check_arity k (List.length argtys) (List.length args) loc;
-    let opened = match k with
-      | Extype i when Hashtbl.mem local_ex_params i -> sb
-      | _ -> VarMap.empty in
-    List.fold_left2 (fun (vs, prem, env, ren) p t ->
-        let vs', prem', env', ren' = pat_binds st p t in
-        vs @ vs', prem @ prem', env @ env', union ren ren')
-      (ws, Eqty (TCons (c_n, c_args), t, loc) :: phi, [], opened) args argtys
+    List.fold_left2 (fun (vs, prem, env) p t ->
+        let vs', prem', env' = pat_binds st p t in
+        vs @ vs', prem @ prem', env @ env')
+      (ws, Eqty (TCons (c_n, c_args), t, loc) :: phi, []) args argtys
 
 let mono (x, t) = x, ([], [], t)
 
@@ -490,14 +473,7 @@ let rec gen st env e t : f =
             (fvs_typ t))) params
         then malformed "for the package" loc;
         TCons (Extype i, params)
-      | Some i ->
-        (match Hashtbl.find_opt local_ex_params i with
-         | Some params when List.for_all (function
-             | TVar v -> VarMap.mem v st.ren
-             | _ -> false) params ->
-           TCons (Extype i, List.map (hvsubst_typ st.ren) params)
-         | _ -> TVar a)
-      | None -> TVar a in
+      | _ -> TVar a in
     ex [a] (Conj [gen st env e1 t1;
                   gen_clause ~arm:false ?opening:(Option.map (fun _ -> p) opened)
                     {st with chain} env t1 t (p', [], e2)])
@@ -513,7 +489,7 @@ and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e
       {st with ctx = {st.ctx with arm = Some (clause_loc cl)}} in
   let fits =
     if single_assert_false e && guards = [] then Conj [] else pat_fits st p t1 in
-  let bs, prem, penv, opened = pat_binds st p t1 in
+  let bs, prem, penv = pat_binds st p t1 in
   let prem = if not receives then prem else
       let loc = clause_loc cl in
       let tys = List.fold_left (fun tys t -> if List.mem t tys then tys else tys @ [t])
@@ -521,8 +497,6 @@ and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e
       let facts = List.concat_map (value_facts st.invariants loc) tys in
       if facts <> [] then st.assumed := true;
       prem @ facts in
-  let st = if VarMap.is_empty opened then st else
-      {st with ren = VarMap.union (fun _ a _ -> Some a) opened st.ren} in
   let st = match opening with
     | None -> st
     | Some key -> {st with opened_envs = (key, penv) :: st.opened_envs} in
@@ -569,7 +543,7 @@ let bound_schemes st p sch schs loc =
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
       let us, uphi, uty = instantiate sch in
-      let bs, prem, penv, _ = pat_binds st p uty in
+      let bs, prem, penv = pat_binds st p uty in
       let xty' = hvsubst_typ xsb xty in
       let xt = try List.assoc x penv with Not_found ->
         reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
@@ -957,15 +931,13 @@ let numeric phi = List.filter (function
     | Eqty (a, b, _) -> num_term_of a <> None && num_term_of b <> None
     | _ -> false) phi
 
-(** The invariants of the families of [annot], with every constructor of
-    the program, checked with [solver]. A query the solver cannot decide
-    derives nothing. *)
-let derive_invariants solver annot : invariants =
+(* The candidate bounds of each family, with that family's constructors. *)
+let invariant_candidates annot =
   let rules d = List.filter_map (function
       | IValConstr (_, _, _, phi, args, c_n, c_args, loc) when c_n = d ->
         Some (numeric phi, args, c_args, loc)
       | _ -> None) annot in
-  let families = List.filter_map (function
+  List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
       | ITypConstr (_, (CNam _ as d), sorts, _)
         when List.mem Num_sort sorts && d <> numtype ->
@@ -974,7 +946,10 @@ let derive_invariants solver annot : invariants =
         let pool = List.concat_map (fun l -> List.filter_map (fun r ->
             if l = r then None else Some (l, r)) positions) positions in
         (match rules d with [] -> None | rules -> Some (d, pool, rules))
-      | _ -> None) annot in
+      | _ -> None) annot
+
+(** A query that the solver cannot decide derives no bound. *)
+let solve_invariants solver families : invariants =
   let holds previous (guard, fields, c_args, loc) bound =
     match bound_atom c_args loc bound with
     | None -> false
@@ -1104,7 +1079,8 @@ let generate_items ?invariants annot =
       env, acc @ List.map (fun (x, f) -> x, f, assumed) fs) (builtin_gamma, []) annot in
   List.map (fun (x, f, assumed) -> x, f, !assumed) items
 
-let generate annot = List.map (fun (x, f, _) -> x, f) (generate_items annot)
+let generate ?invariants annot =
+  List.map (fun (x, f, _) -> x, f) (generate_items ?invariants annot)
 
 (* Check the items; an item that fails is checked again with the
    invariants, when [retry] generates them for it. [retry] is called at
@@ -1156,10 +1132,40 @@ let check_retrying solver retry per_item =
           i + 1, List.rev_append failures acc) (0, []) first))))
   else report (List.concat_map fst first)
 
+let with_solver ?(timeout = !timeout_ms) ?hint k =
+  if !log_file <> "" && !Smt.log = None then
+    Smt.log := Some (open_out !log_file);
+  let solver_error msg =
+    let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
+    raise (Report_toplevel ("Checker: " ^ msg, None)) in
+  let solver =
+    try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
+    | Not_found ->
+      solver_error ("the SMT solver `" ^ !solver_command ^ "` is not \
+                     installed or not in PATH. Install z3 or choose a solver \
+                     with -check_solver.")
+    | Smt.Solver_failure msg -> solver_error msg in
+  Fun.protect ~finally:(fun () -> Smt.close solver)
+    (fun () -> try k solver with Smt.Solver_failure msg -> solver_error msg)
+
+(** Derive bounds from the original constructors. The checker can reuse
+    its solver when it retries a failed definition. *)
+let derive_invariants ?solver annot =
+  match invariant_candidates annot with
+  | [] -> []
+  | families ->
+    match solver with
+    | Some solver -> solve_invariants solver families
+    | None ->
+      (* Export and model validation must derive the same premises. These
+         quantifier-free queries use a resource limit independent of load. *)
+      with_solver ~timeout:0 ~hint:"Horn clauses need a solver to derive datatype bounds."
+        (fun solver -> solve_invariants solver families)
+
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
     Horn export passes the definitions of its predicates here. *)
-let check_items ?(declarations=[]) ?retry items =
+let check_items ?(declarations=[]) ?retry ?solver_hint items =
   let start = Unix.gettimeofday () in
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
@@ -1168,38 +1174,21 @@ let check_items ?(declarations=[]) ?retry items =
   if !verbose then List.iter (fun ob ->
       Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
   stats.obligations <- stats.obligations + List.length obligations;
-  (* The solver starts even with nothing to send: a missing solver is an
-     error for every program, not only for those with a hard obligation. *)
-  begin
-    if !log_file <> "" && !Smt.log = None then
-      Smt.log := Some (open_out !log_file);
-    let solver =
-      try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:!timeout_ms with
-      | Not_found ->
-        raise (Report_toplevel
-                 ("Checker: the SMT solver `" ^ !solver_command ^ "` is not \
-                   installed or not in PATH. Install z3, choose a solver with \
-                   -check_solver, or turn the checker off with -no_check.", None))
-      | Smt.Solver_failure msg ->
-        raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)) in
-    Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-        try
-          Smt.declare solver (Smt.declare_types (collect_constructors obligations));
-          List.iter (Smt.declare solver) declarations;
-          match retry with
-          | None -> check_all solver obligations
-          | Some retry -> check_retrying solver retry per_item
-        with Smt.Solver_failure msg ->
-          raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)))
-  end;
+  (* Even an empty check diagnoses a missing solver. *)
+  with_solver ?hint:solver_hint (fun solver ->
+      Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+      List.iter (Smt.declare solver) declarations;
+      match retry with
+      | None -> check_all solver obligations
+      | Some retry -> check_retrying solver retry per_item);
   stats.time <- stats.time +. (Unix.gettimeofday () -. start)
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
 let check_program annot =
   let retry solver =
-    let invariants = derive_invariants solver annot in
+    let invariants = derive_invariants ~solver annot in
     if !verbose then List.iter (fun inv ->
         Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
     generate_items ~invariants annot in
-  check_items ~retry (generate annot)
+  check_items ~retry ~solver_hint:"Use -no_check to skip the program check." (generate annot)

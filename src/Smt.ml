@@ -308,11 +308,12 @@ let in_path prog =
 (** When set, every command sent to a solver is copied here. *)
 let log : out_channel option ref = ref None
 
-let send s cmd =
+let send ?(record=true) s cmd =
   output_string s.oc cmd;
   output_char s.oc '\n';
   match !log with
-  | Some ch -> output_string ch cmd; output_char ch '\n'
+  | Some ch when record -> output_string ch cmd; output_char ch '\n'
+  | Some _ -> ()
   | None -> ()
 
 let rec read_line s =
@@ -351,6 +352,8 @@ let start command ~rlimit ~timeout_ms =
   let name = Filename.basename prog in
   let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
   try
+  (* Start each recorded session with fresh declarations and options. *)
+  Option.iter (fun ch -> output_string ch "(reset)\n") !log;
   configure s;
   send s "(echo \"ready\")";
   flush s.oc;
@@ -405,18 +408,16 @@ let check ?(quantified=false) ?(default_first=false) s =
     | "timeout" -> Unknown "timeout"
     | "unknown" -> Unknown (reason_unknown s)
     | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
-  let tactic t = "(check-sat-using (try-for (then " ^ t ^ " smt) "
+  let tactic t = "(check-sat-using (try-for " ^ t ^ " "
                  ^ string_of_int s.timeout_ms ^ "))" in
-  (* For quantified goals z3's default strategy often gives up, while its
-     quantifier elimination decides linear arithmetic over datatypes. Of
+  (* Z3's quantifier elimination decides linear arithmetic over datatypes. Of
      its two tactics, [qe] decides more of the fixture obligations within
      the limits and counts resources more faithfully than [qe_rec]. Its
      resource units are smaller than the default strategy's, hence the
      scale. The [qsat] tactic goes first: it decides at once some
-     obligations on which [qe] runs out of its time limit (#39). The
-     default strategy does not help here: after the first [push] z3 answers
-     it with its incremental solver, which gives up on these
-     quantifiers. *)
+     obligations on which [qe] runs out of its time limit (#39). After a
+     [push], plain [check-sat] uses the incremental solver, which frequently
+     gives up on these quantified goals. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd
@@ -424,18 +425,18 @@ let check ?(quantified=false) ?(default_first=false) s =
       match answer ~scale cmd with
       | Unknown _ -> portfolio rest
       | result -> result in
-  (* With quantified definitions (a Horn solver's model), the default
-     strategy often decides at once what quantifier elimination cannot:
-     there the obligations' quantifiers come from the model, not the goal. *)
+  (* Quantified model definitions can need the default tactic. Invoke it
+     explicitly so a pushed scope still uses the non-incremental strategy. *)
+  let qelim = [10, tactic "(then qsat smt)"; 100, tactic "(then qe smt)"] in
   if quantified && is_z3 s && default_first then
-    portfolio [10, "(check-sat)"; 10, tactic "qsat"; 100, tactic "qe"]
+    portfolio ((10, tactic "default") :: qelim)
   else if quantified && is_z3 s then
-    portfolio [10, tactic "qsat"; 100, tactic "qe"]
+    portfolio qelim
   else answer ~scale:10 "(check-sat)"
 
 let close s =
   if not s.closed then (
     s.closed <- true;
-    (try send s "(exit)"; flush s.oc with Sys_error _ -> ());
+    (try send ~record:false s "(exit)"; flush s.oc with Sys_error _ -> ());
     ignore (try Unix.close_process (s.ic, s.oc)
             with Unix.Unix_error _ | Sys_error _ -> Unix.WEXITED 0))
