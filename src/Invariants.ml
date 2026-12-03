@@ -1249,6 +1249,131 @@ let call_input_samples q branches sites =
           (domains v conclusion)
       | _ -> []) branches
 
+(* Reject a recursive predicate whose unconditionally reached self-calls leave
+   the recession cone of its unconditional linear guards. Only type shapes
+   from [sol1] and branch constraints are used, never heuristic numeric guesses. *)
+let check_recursive_guards q chi_rec branches sol1 =
+  let max_rows = 4096 in
+  let check_chi (chi_id, (vs_chi, shape_ans)) =
+    if not (Hashtbl.mem chi_rec chi_id) then () else
+    let num_formals = List.filter (fun v -> var_sort v = Num_sort) vs_chi in
+    if num_formals = [] then () else
+    let b = match List.filter (not % q.positive_b) (q.find_b chi_id) with
+      | [b] -> b
+      | _ -> raise Exit in
+    let ren_b = try Hashtbl.find q.b_renaming b with Not_found -> raise Exit in
+    let shape_eqs = List.filter (function Eqty _ -> true | _ -> false) shape_ans in
+    if shape_eqs = [] then () else
+    let shape_at var ren =
+      sb_phi_unary (TVar var) (subst_formula (renaming_sb ren) shape_eqs) in
+    let b_shape = shape_at b ren_b in
+    let b_vars = VarSet.add b (vars_of_list (varmap_codom ren_b)) in
+    let candidates = map_some (fun (_, prem, concl) ->
+        let has_self = List.exists (function
+            | PredVarU (i, TVar v, _) -> i = chi_id && v = b
+            | _ -> false) prem in
+        let plain_prem = List.for_all (function
+            | PredVarU (i, TVar v, _) -> i = chi_id && v = b
+            | PredVarU _ | PredVarB _ | A (Order_atom _) | CFalse _ -> false
+            | _ -> true) prem in
+        if not (has_self && plain_prem) then None else
+        let extra_prem = List.filter (function
+            | PredVarU (i, TVar v, _) when i = chi_id && v = b -> false
+            | NotEx _ -> false
+            | _ -> true) prem in
+        Some (extra_prem, concl)) branches in
+    let q_protect protected =
+      let cmp_v v1 v2 =
+        let c1 = VarSet.mem v1 protected and c2 = VarSet.mem v2 protected in
+        if c1 && c2 then Same_quant
+        else if c1 then Left_of
+        else if c2 then Right_of
+        else q.op.Defs.cmp_v v1 v2 in
+      {q.op with cmp_v} in
+    let non_pred_atoms = List.filter (function
+        | PredVarU _ | PredVarB _ | NotEx _ -> false
+        | _ -> true) in
+    let unify_state raw_atoms =
+      let u = unify ~use_quants:false (q_protect b_vars) raw_atoms in
+      if u.cnj_ord <> [] then raise Exit;
+      match NumS.satisfiable ~max_rows u.cnj_num with
+      | Left _ -> raise Exit
+      | Right num_state ->
+        let protected =
+          VarMap.fold (fun v (t, _) acc ->
+              VarSet.add v (VarSet.union (fvs_typ t) acc))
+            u.cnj_typ (VarSet.union b_vars (NumDefs.fvs_formula u.cnj_num)) in
+        u.cnj_typ, u.cnj_num, num_state, protected in
+    let rec fixpoint accepted pending raw_atoms ty_sb num_cn num_state protected =
+      let newly_accepted, still_pending = List.partition (fun (extra_prem, _) ->
+          if extra_prem = [] then true else
+          try
+            let u = unify ~use_quants:false (q_protect protected)
+                (subst_formula ty_sb extra_prem) in
+            if u.cnj_ord <> [] then false
+            else if VarMap.exists (fun v _ -> VarSet.mem v protected) u.cnj_typ then false
+            else
+              let residual = NumS.residual_premise_guards ~protected u.cnj_num in
+              residual = [] || NumS.implies_cnj ~max_rows num_state residual
+          with Contradiction _ | NumS.Projection_limit -> false) pending in
+      if newly_accepted = [] then accepted, raw_atoms, num_cn else
+      let more_atoms = concat_map (fun (extra_prem, concl) ->
+          extra_prem @ non_pred_atoms concl) newly_accepted in
+      let raw_atoms = more_atoms @ raw_atoms in
+      let ty_sb, num_cn, num_state, protected = unify_state raw_atoms in
+      fixpoint (newly_accepted @ accepted) still_pending raw_atoms ty_sb num_cn num_state protected in
+    let ty_sb0, num_cn0, num_state0, protected0 = unify_state b_shape in
+    let accepted, raw_atoms, guard_num =
+      fixpoint [] candidates b_shape ty_sb0 num_cn0 num_state0 protected0 in
+    let guard_linear = List.filter (function
+        | NumDefs.Eq _ | NumDefs.Leq _ -> true
+        | NumDefs.Opti _ | NumDefs.Subopti _ -> false) guard_num in
+    if guard_linear = [] then () else
+    List.iter (fun (_, concl) ->
+        List.iter (function
+            | PredVarU (i, TVar b', pred_loc) when i = chi_id && b' <> b ->
+              (match Hashtbl.find_opt q.b_renaming b' with
+               | None -> ()
+               | Some ren_b' ->
+                 let params = map_some (fun v ->
+                     match VarMap.find_opt v ren_b, VarMap.find_opt v ren_b' with
+                     | Some v_from, Some v_to -> Some (v_from, v_to)
+                     | _ -> None) num_formals in
+                 if params <> [] then
+                   let b'_shape = shape_at b' ren_b' in
+                   (match
+                      try Some (unify ~use_quants:false (q_protect b_vars) (b'_shape @ raw_atoms))
+                      with Contradiction _ -> None
+                    with
+                    | None -> ()
+                    | Some u ->
+                      match NumS.refutes_recursive_step ~max_rows ~params
+                              ~guard:guard_linear u.cnj_num with
+                      | None -> ()
+                      | Some conflict_loc ->
+                        let call_span =
+                          match List.find_opt (function
+                              | Eqty (TVar v, _, _) | Eqty (_, TVar v, _) -> v = b'
+                              | _ -> false) concl with
+                          | Some atom ->
+                            (match (atom_loc atom).call_guards with
+                             | (use, _) :: _ -> Some use
+                             | [] -> None)
+                          | None -> None in
+                        let loc =
+                          if conflict_loc.call_guards <> [] then conflict_loc
+                          else match call_span with
+                            | Some (beg_pos, end_pos) ->
+                              at_guard_use (make_loc beg_pos end_pos) conflict_loc
+                            | None ->
+                              if conflict_loc <> dummy_loc then conflict_loc else pred_loc in
+                        raise (Contradiction (Num_sort,
+                            "Recursive call leaves the guard domain", None, loc))))
+            | _ -> ()) concl) accepted in
+  List.iter (fun entry ->
+      try check_chi entry
+      with Exit | NumS.Projection_limit -> ()) sol1
+
 let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
   (*[* List.iter
@@ -2266,42 +2391,45 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
       then loop ~branches ?supplier_pass ~jump_at (iter_no+1)
           (if !use_prior_discards then discard else empty_dl)
           rol2 sol1 ans_res
-      else if iter_no >= !timeout_count
-      then
-        let unfinished1 =
-          concat_map2
-            (fun (i,(_,ans2)) (j,(_,ans1)) ->
-               formula_diff ans2 ans1)
-            sol2 sol1 in
-        let unfinished2 =
-          concat_map2
-            (fun (i,(_,ans2)) (j,(_,ans1)) ->
-               formula_diff ans2 ans1)
-            rol2 rol1 in
-        let unfinished3 =
-          concat_map2
-            (fun (i,(_,ans1)) (j,(_,ans2)) ->
-               formula_diff ans1 ans2)
-            rol1 rol2 in
-        (*[* Format.printf
-          "solve-loop: unfinished!@\nunf1=%a@\nunf2=%a@\nunf3=%a@\n%!"
-          pr_formula unfinished1 pr_formula unfinished2
-          pr_formula unfinished3; *]*)
-        let loc = formula_loc
-            (!unfinished_postcond @
-               unfinished1 @ unfinished2 @ unfinished3) in
-        exhausted loc
-      else
-        (* Both predicates can repeat while widening renews a caller demand.
-           Try its tighter supplier caps on the existing interface for one pass.
-           Subsequent passes use the ordinary jump and stopping test. *)
-        let supplier_pass =
-          if supplier_pass = None && iter_no >= jump_at && not !initstep &&
-             !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
-             not dissoc_abdsj && not !dropped_from_sol &&
-             Strategy.on Strategy.supplier_pass
-          then Some (iter_no+1) else supplier_pass in
-        finish supplier_pass rol2 sol2
+      else (
+        if iter_no = 1 && not finished1 && retry_proposal = None && discard = empty_dl then
+          check_recursive_guards q chi_rec branches sol1;
+        if iter_no >= !timeout_count
+        then
+          let unfinished1 =
+            concat_map2
+              (fun (i,(_,ans2)) (j,(_,ans1)) ->
+                 formula_diff ans2 ans1)
+              sol2 sol1 in
+          let unfinished2 =
+            concat_map2
+              (fun (i,(_,ans2)) (j,(_,ans1)) ->
+                 formula_diff ans2 ans1)
+              rol2 rol1 in
+          let unfinished3 =
+            concat_map2
+              (fun (i,(_,ans1)) (j,(_,ans2)) ->
+                 formula_diff ans1 ans2)
+              rol1 rol2 in
+          (*[* Format.printf
+            "solve-loop: unfinished!@\nunf1=%a@\nunf2=%a@\nunf3=%a@\n%!"
+            pr_formula unfinished1 pr_formula unfinished2
+            pr_formula unfinished3; *]*)
+          let loc = formula_loc
+              (!unfinished_postcond @
+                 unfinished1 @ unfinished2 @ unfinished3) in
+          exhausted loc
+        else
+          (* Both predicates can repeat while widening renews a caller demand.
+             Try its tighter supplier caps on the existing interface for one pass.
+             Subsequent passes use the ordinary jump and stopping test. *)
+          let supplier_pass =
+            if supplier_pass = None && iter_no >= jump_at && not !initstep &&
+               !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
+               not dissoc_abdsj && not !dropped_from_sol &&
+               Strategy.on Strategy.supplier_pass
+            then Some (iter_no+1) else supplier_pass in
+          finish supplier_pass rol2 sol2)
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in
   let start ?(call_inputs=[]) branches =
     initstep := true;

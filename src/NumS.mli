@@ -329,3 +329,21 @@ val separate_subst :
   Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
 
 val transitive_cl : Defs.quant_ops -> NumDefs.formula -> NumDefs.formula
+
+(** Eliminate numeric variables outside [protected] that are defined by linear
+    equations in a branch premise, returning the constraints that still
+    restrict [protected]. *)
+val residual_premise_guards :
+  protected:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula
+
+(** Decide whether every step satisfying [guard] and [step] leaves the
+    recession cone of [guard] along [params]. When [guard] and [step] are
+    jointly satisfiable and no step stays in that cone, Farkas's lemma yields
+    a linear ranking functional bounded below on [guard] that decreases by a
+    positive constant on each step, refuting any nonempty invariant. *)
+val refutes_recursive_step :
+  ?max_rows:int ->
+  params:(Defs.var_name * Defs.var_name) list ->
+  guard:NumDefs.formula ->
+  NumDefs.formula ->
+  Defs.loc option

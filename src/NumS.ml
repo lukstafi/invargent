@@ -7414,3 +7414,59 @@ let transitive_cl q cnj =
          Leq (lhs, rhs, lc)::cnj)
       ineqs cnj in
   other @ cnj
+
+(* Eliminate fresh pattern-bound numeric variables defined by linear equations
+   in a branch premise. Every remaining atom restricts [protected] and must be
+   entailed before the branch counts as unconditional. *)
+let residual_premise_guards ~protected phi =
+  let cmp_v = state_cmp_v in
+  let rec eliminate acc = function
+    | [] -> List.rev acc
+    | Eq_w (vars, _, _ as w) :: rest ->
+      (match List.find_opt (fun (v, _) -> not (VarSet.mem v protected)) vars with
+       | Some (v, _) ->
+         let _, rhs = extract_v_subst v w in
+         let sb = VarMap.singleton v (norm_w ~cmp_v rhs) in
+         let subst = subst_w_formula ~cmp_v sb in
+         eliminate [] (subst (List.rev_append acc rest))
+       | None -> eliminate (Eq_w w :: acc) rest)
+    | atom :: rest -> eliminate (atom :: acc) rest in
+  try expand_formula (eliminate [] (flatten_formula ~cmp_v phi))
+  with Failure msg when msg = "int_of_big_int" -> phi
+
+(* A nonempty invariant satisfying [guard] and [step] must admit a step in the
+   recession cone of [guard], i.e. [A (v' - v) + B (z' - z) <= 0] for fresh
+   copies [z'] of non-parameter variables. When [guard @ step] is satisfiable
+   but adding those homogeneous differences is not, Farkas's lemma exhibits a
+   linear ranking functional bounded below on [guard] that decreases strictly
+   on every step, refuting any nonempty invariant. *)
+let refutes_recursive_step ?max_rows ~params ~guard step =
+  let linear = List.filter (function
+      | Eq _ | Leq _ -> true
+      | Opti _ | Subopti _ -> false) in
+  let guard = linear guard in
+  if guard = [] || params = [] then None else
+  let step = linear step in
+  let base = guard @ step in
+  try
+    match satisfiable ?max_rows base with
+    | Left _ -> None
+    | Right state ->
+      let param_map = varmap_of_assoc params in
+      let ren = VarSet.fold (fun v acc ->
+          let target =
+            try VarMap.find v param_map
+            with Not_found -> Terms.fresh_num_var () in
+          VarMap.add v target acc) (fvs_formula guard) VarMap.empty in
+      let recession = List.map (function
+          | Eq (t1, t2, lc) ->
+            Eq (Add [hvsubst_term ren t1; t2], Add [t1; hvsubst_term ren t2], lc)
+          | Leq (t1, t2, lc) ->
+            Leq (Add [hvsubst_term ren t1; t2], Add [t1; hvsubst_term ren t2], lc)
+          | Opti _ | Subopti _ -> assert false) guard in
+      match satisfiable ?max_rows ~state recession with
+      | Left (Terms.Contradiction (_, _, _, lc)) -> Some lc
+      | Left _ -> Some dummy_loc
+      | Right _ -> None
+  with Projection_limit -> None
+     | Failure msg when msg = "int_of_big_int" -> None
