@@ -59,9 +59,10 @@ verified by running and what you verified by reading.
   needs no slot). Test paths of the form `InvarGenT:7:InvarGenT:N` shift when a sibling adds a
   case, so look a path up again after every rebase. Iterate on targeted batches. A slot refusal
   leaves the suite unrun. Use the test batch's own exit status when recording a result.
-- **A standing reservation that covers the full suite satisfies the full-suite request in
-  *Requests*.** The separate request rules for measurements, cross-box runs and batches
-  expected to hold a slot past about 20 minutes still apply. The suite has about 580 cases.
+- **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
+  This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
+  rules for measurements, cross-box runs and batches expected to hold a slot past about
+  20 minutes still apply. The suite has about 580 cases.
   The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
   time under load. Run it once before you open the PR and once on the final head before you
   merge. CI runs it on every PR push for OCaml 5.3.0 and 5.5.1 on Ubuntu.
@@ -78,11 +79,12 @@ verified by running and what you verified by reading.
   `<file>.gadti` and `<file>.ml` beside its input, so never run it on a path inside the worktree
   except through the test suite (CI fails a PR whose tests leave untracked files). `-no_check`
   turns the checker off, `-check_log <file>` writes the solver session.
-- Both Macs have z3 and Eldarica (`eld`). Lean 4.19 is on `mac-studio`; see the task part for
-  the environment Mathlib needs. Regenerate tables on the box named in the task part.
-  Verify that the required solvers are on `PATH` and use `bench/evaluate.py --solvers` to select
-  the columns the task calls for. The script skips solvers it cannot find. See `bench/README.md`
-  for the pinned versions, including Golem 0.9.0.
+- Both Macs have z3, Eldarica (`eld`) and Golem 0.9.0. Golem is in `~/.local/bin`. Lean 4.19
+  is on `mac-studio`. See the task part for the environment Mathlib needs there.
+  `macbook-pro` has no Lean. Regenerate tables on the box named in the task part.
+  Run `which golem eld` to check `PATH` before regenerating a solver table, then use
+  `bench/evaluate.py --solvers` to select the columns the task calls for. The script skips
+  solvers it cannot find. See `bench/README.md` for the pinned versions and setup.
 - The pre-sprint compiler some issues compare against is `3804807~1`; it predates Dune and OCaml
   5. #21's last comment gives the recipe for building an old revision, should you need one. Build
   it under `@@SCR@@/`, never in the worktree.
