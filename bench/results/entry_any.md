@@ -16,9 +16,10 @@ By default the export starts each root, a definition that no later definition us
 
 ## Summary
 
-**Of the 114 problems, 70 are unsatisfiable without the root preconditions.** Every solver answers unsat on each of them under `-horn_entry any`. Of the other 44, 42 have a solution from some solver that passes InvarGenT's check, and 2 are undecided by every solver.
+**Of the 114 problems, 70 received an unsat verdict under `-horn_entry any`.** Every solver answered unsat on 70.
+42 have a solution from some solver that passes InvarGenT's check. Every solver left 2 undecided.
 
-InvarGenT's own answer predicts each verdict. When the answer still solves the `any` clauses, the precondition of every root holds of every input, and the problem is satisfiable; that is so for 42 problems. When the check of the answer stops at an entry, a root's precondition excludes some input; that is so for 69. If that precondition is the weakest one, the problem has no solution. The answer predicts nothing for `constructor_value_bounds`, `inferred_folded_cycle`, `weighted_prefix_cycle`: it is not known to solve the clauses of the default export.
+Over the reals, InvarGenT's answer solves the `any` clauses for 42 problems. It solves the default clauses and reports failures only at entries under `any` for 69. If the inferred root preconditions are the weakest ones, those problems have no solution. The answer gives no sat or unsat prediction for `constructor_value_bounds`, `inferred_folded_cycle`, `weighted_prefix_cycle`.
 
 An unsat verdict comes with no certificate that InvarGenT checks. The integer reading weakens the clauses, so unsat on it implies unsat over the reals, and not the reverse.
 
@@ -31,9 +32,16 @@ An unsat verdict comes with no certificate that InvarGenT checks. The integer re
 
 A solver's cell counts sat / unsat / undecided, where undecided is unknown, a timeout or an error. "Entry clauses change" counts the problems whose two exports differ, which happens when a root's inferred scheme has a numeric constraint. "Answer stops at an entry" counts those where InvarGenT's answer solves the default clauses and no longer solves the `any` clauses, over the reals.
 
-## Verdicts InvarGenT's answer does not predict
+## Cross-check against InvarGenT's answer
 
-None: every sat and unsat verdict under `-horn_entry any` is the one InvarGenT's answer predicts.
+The table lists mismatches, definite verdicts without a prediction for the solver's reading, and failed answer or model checks. A problem expected unsat and found sat, with a solution that passes InvarGenT's check, has a root that is safe on more inputs than its inferred precondition admits. A problem expected sat and found unsat points at the export or at the solver.
+
+| program | solver | expected | verdict | detail |
+|---|---|---|---|---|
+| constructor_value_bounds | spacer | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
+| constructor_value_bounds | spacer_int | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
+| constructor_value_bounds | eldarica | no prediction | unsat | InvarGenT's answer supplies no prediction for this reading |
+| inferred_folded_cycle | eldarica | no prediction | sat | InvarGenT's answer supplies no prediction for this reading (model check: passes) |
 
 Undecided under `-horn_entry any`:
 
