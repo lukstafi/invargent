@@ -334,9 +334,20 @@ let hidden_extremum_budget = 12
 let hidden_extremum_budget_msg =
   "Too many min/max requirements on hidden indices to verify"
 
+let owner_predicate q b = PredVarU (q.find_chi b, TVar b, dummy_loc)
+
+type extremum_check =
+  | Covered of NumDefs.formula option
+  | Export of {
+      owner : var_name;
+      guard : NumDefs.formula;
+      instantiated : NumDefs.formula;
+      refusal : exn;
+    }
+
 (* The final residual is assumed at every negative branch, and it is
-   dropped when the scheme is published. A min/max atom has no linear
-   projection, so the solver can leave one that relates a universal index
+   dropped when the scheme is published. The solver can leave a min/max
+   atom that relates a universal index
    (a scheme parameter, a pattern-bound index, or an opened existential
    witness) to a hidden index, one that is neither universal nor a
    parameter. Group the residual's numeric atoms by shared hidden indices;
@@ -368,8 +379,11 @@ let hidden_extremum_budget_msg =
    branch-conditional requirement never leaks into an unrelated
    [assert false] check. A replacement can join groups that were checked
    apart, so the returned residual is rechecked unconditionally as a whole
-   with no fallback. The result is [None] when no group was replaced. *)
-let check_hidden_extrema q ~brs rol sol residual =
+   with no fallback. A failed group may instead propose a linear guard
+   for one owner. Its hidden indices must all follow its keys, and the
+   guard must preserve live branch premises. The caller replays inference
+   with that guard before trusting the residual. *)
+let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
   let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
   let owned b = Hashtbl.find q.b_vs b in
   let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -385,8 +399,8 @@ let check_hidden_extrema q ~brs rol sol residual =
     if joined = [] then vs, post, rest
     else group (List.fold_left (fun vs a -> VarSet.union vs (hidden a)) vs joined)
         (joined @ post) rest in
-  let invariant_of bs = (solve ~use_quants:false q.op (concat_map (fun b ->
-      sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) bs)).cnj_num in
+  let instance b = sb_atom_pred q false rol sol (owner_predicate q b) in
+  let invariant_of bs = (solve ~use_quants:false q.op (concat_map instance bs)).cnj_num in
   let owner_invariant keys = invariant_of (List.filter
       (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners) in
   let solved_residual = solve ~use_quants:false q.op residual in
@@ -402,8 +416,7 @@ let check_hidden_extrema q ~brs rol sol residual =
      [matchup_vars] mutates [q]. *)
   let clauses = lazy (
     let invariant =
-      try Some (satisfiable q empty_state (concat_map (fun b ->
-          sb_atom_pred q false rol sol (PredVarU (q.find_chi b, TVar b, dummy_loc))) owners))
+      try Some (satisfiable q empty_state (concat_map instance owners))
       with Contradiction _ -> None in
     List.map (fun (_, raw_prem, concl) ->
         let prem = sb_formula_pred q false rol sol raw_prem in
@@ -464,6 +477,8 @@ let check_hidden_extrema q ~brs rol sol residual =
           let _, nsb, _ = NumS.separate_subst q.op ~keep ~apply:false eqs in
           nsb
         with Contradiction _ -> VarMap.empty in
+  let prem_num_of rows raw_prem prem =
+    numeric (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem) in
   let check_at rows raw_prem prem prem_num required_b post_b =
     let nsb = outer_eq_subst rows raw_prem prem in
     let subst = if VarMap.is_empty nsb then fun f -> f
@@ -474,10 +489,8 @@ let check_hidden_extrema q ~brs rol sol residual =
     witnessed ~extra_admission:prem_num required_b post_b in
   let check_branch_obligations witnesses required post_all =
     let rows = Lazy.force clauses in
-    let prem_num_of raw_prem prem =
-      numeric (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem) in
     let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
-        match prem_num_of raw_prem prem with
+        match prem_num_of rows raw_prem prem with
         | None -> None
         | Some prem_num -> Some (raw_prem, prem, prem_num, concl)) rows in
     let relevant = List.filter (fun (_, _, _, concl) ->
@@ -529,7 +542,7 @@ let check_hidden_extrema q ~brs rol sol residual =
               List.for_all (fun (p, _, _, _) -> subformula [a] p) rest) raw0 in
           let common_prem = List.filter (fun a ->
               List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
-          match prem_num_of common_raw common_prem with
+          match prem_num_of rows common_raw common_prem with
           | None -> Some true
           | Some prem_num ->
             let joint_concl = concat_map (fun (p, _, _, c) ->
@@ -540,6 +553,66 @@ let check_hidden_extrema q ~brs rol sol residual =
             | Some concl_num ->
               let required_c, post_c, _ = group witnesses [] (concl_num @ aliases) in
               check_at rows common_raw common_prem prem_num required_c post_c in
+  let keeps_live_branches cell =
+    let rows = Lazy.force clauses in
+    List.for_all (fun (raw_prem, prem, _, _) ->
+        match prem_num_of rows raw_prem prem with
+        | None -> true
+        | Some prem_num ->
+          let sb = outer_eq_subst rows raw_prem prem in
+          let subst = List.map (NumDefs.nsubst_atom sb) in
+          match NumS.satisfiable (subst prem_num) with
+          | Left _ -> true
+          | Right state ->
+            match NumS.satisfiable ~state (subst cell) with
+            | Left _ -> false | Right _ -> true) rows in
+  let proposal witnesses post keys refusal =
+    match List.filter (fun b -> VarSet.subset keys (owned b)) owners with
+    | [b] ->
+      (try
+         let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
+         let shape = subst_typ solved.cnj_typ (TVar b) in
+         let interface = fvs_typ shape in
+         let written = match written with
+           | Some (id, ty, pre) when id = q.find_chi b ->
+             (* Align the two types before reading the written bounds in
+                the owner's coordinates. Branch-local facts play no part. *)
+             let pre = (solve ~use_quants:false q.op
+                          (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
+             let _, _, pre = NumS.separate_subst q.op ~keep:interface ~apply:true pre in
+             pre
+           | _ -> [] in
+         let base = invariant_of [b] in
+         let admission = base @ written in
+         let admitted_keys = VarSet.union keys (NumDefs.fvs_formula admission) in
+         if not (VarSet.subset admitted_keys (VarSet.inter interface (owned b))) ||
+            not (VarSet.is_empty (VarSet.inter admitted_keys witnesses)) ||
+            VarSet.exists (fun w ->
+                VarSet.exists (fun u -> q.cmp_v w u = Left_of) admitted_keys) witnesses
+         then raise Not_found;
+         match NumS.project_single_cell ~max_rows:10000 ~vars:witnesses ~admission post with
+         | Some cell ->
+           let state = NumS.satisfiable_exn (base @ cell) in
+           let cell = cell @ List.filter (fun a -> not (NumS.implies_cnj state [a])) written in
+           if witnessed ~extra_admission:cell witnesses post <> Some true ||
+              not (keeps_live_branches cell)
+           then raise Not_found;
+           let renaming = Hashtbl.find q.b_renaming b in
+           let inverse = VarSet.fold (fun v inverse ->
+               let formals = VarMap.filter (fun _ w -> v = w) renaming in
+               match VarSet.elements (varmap_domain formals) with
+               | [formal] -> VarMap.add v formal inverse
+               | [] when not (VarMap.mem v renaming) -> inverse
+               | _ -> raise Not_found) (NumDefs.fvs_formula cell) VarMap.empty in
+           let guard = List.map (NumDefs.hvsubst_atom inverse) cell in
+           if Strategy.on Strategy.export_precondition
+           then Some (Export {owner=b; guard; instantiated=cell; refusal})
+           else None
+         | _ -> None
+       with Not_found | NumS.Projection_limit | Contradiction _ -> None
+          | Failure msg when msg = "int_of_big_int" -> None)
+    | _ -> None in
+  let exception Proposed of extremum_check in
   (* The first pass starts a group at each extremum. The recheck of a
      replaced residual starts one at every atom with a hidden index, since
      a replacement can leave a restriction with no extremum in it. *)
@@ -556,12 +629,18 @@ let check_hidden_extrema q ~brs rol sol residual =
         | l :: _ -> l | [] -> dummy_loc in
       let fail msg = raise (Contradiction (Num_sort, msg, None, loc)) in
       let verdict = if VarSet.is_empty keys then Some true else witnessed witnesses post in
+      let refuse () =
+        let refusal = Contradiction (Num_sort, hidden_extremum_msg, None, loc) in
+        match if fallback && can_export && verdict = Some false
+              then proposal witnesses post keys refusal else None with
+        | Some export -> raise (Proposed export)
+        | None -> raise refusal in
       match verdict with
       | Some true -> check ~fallback replaced (post @ kept) rest
       | first ->
       match if fallback then Lazy.force obligations else None with
       | None ->
-        fail (if first = None then hidden_extremum_budget_msg else hidden_extremum_msg)
+        if first = None then fail hidden_extremum_budget_msg else refuse ()
       | Some (all, facts) ->
         let required, post_all, _ = group witnesses [] all in
         let fallback_verdict = match witnessed required post_all with
@@ -572,12 +651,13 @@ let check_hidden_extrema q ~brs rol sol residual =
           let _, facts, _ = group witnesses [] facts in
           check ~fallback true (facts @ kept) rest
         | None -> fail hidden_extremum_budget_msg
-        | Some false -> fail hidden_extremum_msg in
+        | Some false -> refuse () in
   match check ~fallback:true false [] residual with
-  | false, _ -> None
+  | false, _ -> Covered None
   | true, replaced ->
     ignore (check ~fallback:false false [] replaced);
-    Some replaced
+    Covered (Some replaced)
+  | exception Proposed export -> export
 
 (* 10 *)
 let strat q bvs b ans =
@@ -1169,7 +1249,7 @@ let call_input_samples q branches sites =
           (domains v conclusion)
       | _ -> []) branches
 
-let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
+let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
   (*[* List.iter
     (fun (prem,concl) ->
@@ -2284,7 +2364,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
      evaluation, and the original negative checks. A solution of P => C
      uses the same witnesses to satisfy (P /\ G) => C. *)
   Trace.solve_begin ();
-  let final_pass, ans_res, rol, sol =
+  let answer =
     try
       let result = match search brs with
         | Aux.Left (Type_sort, _) as err
@@ -2318,24 +2398,51 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
       Trace.solve_end (if !timeout_flag then "timeout" else "failed") !last_pass;
       Printexc.raise_with_backtrace exn bt in
   try
-    (* Hidden indices in an inferred binding must have a joint witness
-       before projection. An inconsistent residual also makes every
-       assert-false guard appear unreachable. *)
-    let residual_state = satisfiable q empty_state ans_res in
-    let residual_state = match check_hidden_extrema q ~brs rol sol ans_res with
-      | None -> residual_state
-      | Some replaced -> fst residual_state, NumS.satisfiable_exn replaced in
-    (*[* Format.printf "solve: checking assert false@\n%!"; *]*)
-    List.iter (fun (cnj, loc) ->
-        let reachable =
-          try
-            let guard = sb_formula_pred q false rol sol cnj in
-            ignore (satisfiable q residual_state guard);
-            true
-          with Contradiction _ -> false in
-        if reachable then raise (Contradiction
-            (Type_sort, "A branch with \"assert false\" is possible", None, loc)))
-      neg_cns;
+    let rec settle ((pass, ans_res, rol, sol) as answer) =
+      (* An inconsistent residual would make every assert-false guard
+         appear unreachable. *)
+      let residual_state = satisfiable q empty_state ans_res in
+      let can_export = check_only = [] && pass < !timeout_count in
+      match check_hidden_extrema q ~can_export ~written ~brs rol sol ans_res with
+      | Covered replacement ->
+        let residual_state = match replacement with
+          | None -> residual_state
+          | Some num -> fst residual_state, NumS.satisfiable_exn num in
+        List.iter (fun (cnj, loc) ->
+            let reachable =
+              try
+                let guard = sb_formula_pred q false rol sol cnj in
+                ignore (satisfiable q residual_state guard);
+                true
+              with Contradiction _ -> false in
+            if reachable then raise (Contradiction
+                (Type_sort, "A branch with \"assert false\" is possible", None, loc)))
+          neg_cns;
+        answer
+      | Export {owner; guard; instantiated; refusal} ->
+        let saved_timeout = !timeout_flag in
+        let fail () = timeout_flag := saved_timeout; raise refusal in
+        let keeps_guard rol sol =
+          let phi = sb_atom_pred q false rol sol (owner_predicate q owner) in
+          let _, state = satisfiable q empty_state phi in
+          NumS.implies_cnj state instantiated in
+        (try
+           let id = q.find_chi owner in
+           let sol = List.map (fun (i, (vs, phi)) ->
+               if i <> id then i, (vs, phi)
+               else i, (vs @ VarSet.elements (VarSet.diff (NumDefs.fvs_formula guard)
+                                                 (vars_of_list vs)),
+                        NumS.num_to_formula guard @ phi)) sol in
+           if not (keeps_guard rol sol) then raise refusal;
+           Trace.solve_retry "export_precondition";
+           match loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [] with
+           | Aux.Left _ -> fail ()
+           | Aux.Right replay ->
+             let _, _, rol, sol as replayed = settle replay in
+             if keeps_guard rol sol then replayed else fail ()
+         with NoAnswer _ | Contradiction _ -> fail ()
+            | Failure msg when msg = "int_of_big_int" -> fail ()) in
+    let final_pass, ans_res, rol, sol = settle answer in
     let bvs = bparams !timeout_count in
     (* Push parameters to the right so that they are kept in answers. *)
     let q_op =
@@ -2431,12 +2538,12 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
     ans_res, sol
   with exn ->
     let bt = Printexc.get_raw_backtrace () in
-    Trace.solve_end "failed-after-convergence" final_pass;
+    Trace.solve_end "failed-after-convergence" !last_pass;
     Printexc.raise_with_backtrace exn bt
 
-let solve ?(check_only=[]) ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
+let solve ?(check_only=[]) ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;
-  let run () = solve_constraints check_only q_ops new_ex_types exty_res_chi brs in
+  let run () = solve_constraints check_only written q_ops new_ex_types exty_res_chi brs in
   if not uses_pos_assertions || !same_with_assertions then run () else
   let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
   let restore () =

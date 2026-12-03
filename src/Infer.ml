@@ -1449,7 +1449,8 @@ type solution =
   quant_ops * Terms.formula *
     (int * (Defs.var_name list * Terms.formula)) list
 
-type solver = uses_pos_assertions:bool -> new_ex_types:(int * loc) list ->
+type solver = ?written:(int * typ * formula) ->
+  uses_pos_assertions:bool -> new_ex_types:(int * loc) list ->
   preserve:VarSet.t -> cnstrnt -> solution
 
 type program = ((int * Defs.loc) list * Terms.struct_item) list
@@ -2469,13 +2470,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
   let search_item bounds packages generate =
     let run mode =
       uses_pos_assertions := false;
-      let cn, preserve, data = generate mode in
+      let cn, preserve, written, data = generate mode in
       let packages = live_packages packages in
       let solver = match mode, check_excluded with
         | Certified_guards ((_ :: _ as checked), _), Some check ->
           check (List.map (fun (_, _, body) -> expr_loc body) checked)
         | _ -> solver in
-      let solution = solver ~uses_pos_assertions:!uses_pos_assertions
+      let solution = solver ?written ~uses_pos_assertions:!uses_pos_assertions
           ~new_ex_types:packages ~preserve cn in
       data, packages, solution in
     if not (check_guards && Strategy.on Strategy.guard_erasure) then run Keep_bodies else
@@ -2717,7 +2718,9 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                     !gamma x e retry_signature t tests in
                 let preserve = add_vars preserve
                     (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
-                cn, preserve, (chi_id, e, tests, elim_cells)) in
+                let written = if pat_loc <> None && retry_signature <> []
+                  then Some (chi_id, t, retry_signature) else None in
+                cn, preserve, written, (chi_id, e, tests, elim_cells)) in
             if new_ex_types<>[] || signature_target defsig<>None then search () else
             if lambda_depth e=0 then (
               match contract with
@@ -2820,7 +2823,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 let cn = impl sig_cn cn in
                 let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
                 let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
-                cn, preserve, (bs, exphi, env, p, e, elim_cell, preserve)) in
+                cn, preserve, None, (bs, exphi, env, p, e, elim_cell, preserve)) in
           let elim_extypes = !elim_cell in
           (*[* Format.printf "Infer: solved.@\n%!"; *]*)
           (*[* Format.printf

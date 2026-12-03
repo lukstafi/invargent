@@ -35,7 +35,8 @@ val forced_call_guard : Defs.quant_ops -> (Terms.formula * Terms.formula) list -
   Terms.formula -> bool
 
 val solve :
-  ?check_only:Defs.loc list -> uses_pos_assertions:bool ->
+  ?check_only:Defs.loc list -> ?written:(int * Terms.typ * Terms.formula) ->
+  uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * chi_subst
@@ -43,8 +44,9 @@ val solve :
 (** The message of the rejection when the final residual relates an
     index (a scheme parameter, a pattern-bound index, or an opened
     existential witness) to a hidden index by a min/max requirement that
-    neither the published precondition nor the admitting branch premise
-    covers (#7, #76). *)
+    the current precondition and branch premises cannot cover. The
+    search also tries an exact linear precondition when it can express
+    the requirement in one owner's parameters (#7, #76, #93). *)
 val hidden_extremum_msg : string
 (** The message when a residual group holds more min/max atoms than the
     check enumerates: a budget stop, not a counterexample. *)

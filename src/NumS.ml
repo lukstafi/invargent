@@ -4781,8 +4781,7 @@ let state_has_case ?charge accepts (eqs, bounds, optis, suboptis) =
   exists_linear_case ?charge ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
-let satisfiable_case_exn ?max_rows ?state accepts cnj =
-  let charge = row_charge max_rows in
+let satisfiable_case_charged ~charge ?state accepts cnj =
   let eqs, ineqs, optis, suboptis = match state with
     | None -> None, None, None, None
     | Some (eqs, ineqs, optis, suboptis) ->
@@ -4797,14 +4796,20 @@ let satisfiable_case_exn ?max_rows ?state accepts cnj =
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
+let satisfiable_case_exn ?max_rows ?state accepts cnj =
+  satisfiable_case_charged ~charge:(row_charge max_rows) ?state accepts cnj
+
 let satisfiable_exn ?max_rows ?state cnj =
   satisfiable_case_exn ?max_rows ?state (fun _ _ -> true) cnj
 
 (* [Projection_limit] passes through: running out of rows is not a
    contradiction. *)
-let satisfiable ?max_rows ?state cnj =
-  try Right (satisfiable_exn ?max_rows ?state cnj)
+let satisfiable_charged ~charge ?state cnj =
+  try Right (satisfiable_case_charged ~charge ?state (fun _ _ -> true) cnj)
   with Terms.Contradiction _ as e -> Left e
+
+let satisfiable ?max_rows ?state cnj =
+  satisfiable_charged ~charge:(row_charge max_rows) ?state cnj
 
 (* A provider whose premise is a subformula of this guard holds here.
    Requiring fewer premise atoms orders the proofs of all imported facts.
@@ -5131,18 +5136,21 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
         | Failure msg when msg = "int_of_big_int" -> None) [!/1; !/(-1)]
   with Not_found -> []
 
-let implies_cnj ?max_rows (eqs, ineqs, optis, suboptis) cnj =
+let implies_cnj_charged ~charge (eqs, ineqs, optis, suboptis) cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~cmp_v cnj in
-  implies ~charge:(row_charge max_rows) ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
+  implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
     c_eqn c_ineqn c_optis c_suboptis
+
+let implies_cnj ?max_rows state cnj =
+  implies_cnj_charged ~charge:(row_charge max_rows) state cnj
 
 (* Solve each hidden-dependent linear case with private variables first.
    The solver has paired every lower bound with every upper bound. Its
    remaining bounds for a pivot mention only later variables, so a valuation
    of the retained rows extends in reverse pivot order over the rationals. *)
-let project_exists ?max_rows ~vars phi =
+let project_exists_charged ~charge ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
@@ -5154,7 +5162,6 @@ let project_exists ?max_rows ~vars phi =
   let visible x _ = not (VarSet.mem x vars) in
   let independent pair = VarSet.is_empty (VarSet.inter vars (fvs_2w pair)) in
   let unrestricted _ = false in
-  let charge = row_charge max_rows in
   try
     let eqs,bounds,optis,suboptis =
       solve ~charge ~cnj:dependent ~cmp_v ~cmp_w unrestricted in
@@ -5191,6 +5198,9 @@ let project_exists ?max_rows ~vars phi =
     | []::_ -> [shared]
     | _ -> List.map (fun cell -> shared @ cell) (unique_sorted cells)
   with Terms.Contradiction _ -> []
+
+let project_exists ?max_rows ~vars phi =
+  project_exists_charged ~charge:(row_charge max_rows) ~vars phi
 
 let cycle_rows phi =
   let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v phi in
@@ -6459,12 +6469,16 @@ let atom_violations positive =
 (* A countermodel either satisfies an opening's postcondition or violates
    an admission atom. Each strict violation gets the same positive slack:
    finitely many positive differences have a positive minimum. *)
-let conditional_satisfiable pre openings =
+let conditional_satisfiable_charged ~charge pre openings =
+  let satisfiable = satisfiable_charged ~charge in
+  let implies_cnj = implies_cnj_charged ~charge in
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
   let positive loc a b = Leq (Add [b;gap],a,loc) in
   let violations = atom_violations positive in
-  let rec possible state strict = function
+  let rec possible state strict openings =
+    charge 1;
+    match openings with
     | [] -> not strict || not (implies_cnj state [Leq (gap,zero,dummy_loc)])
     | (admits,post)::rest ->
       let branch strict facts = match satisfiable ~state facts with
@@ -6473,6 +6487,49 @@ let conditional_satisfiable pre openings =
       List.exists (fun atom -> not (implies_cnj state [atom]) &&
           List.exists (branch true) (violations atom)) admits in
   match satisfiable pre with Left _ -> false | Right state -> possible state false openings
+
+let conditional_satisfiable pre openings =
+  conditional_satisfiable_charged ~charge:ignore pre openings
+
+let project_single_cell ?max_rows ~vars ~admission phi =
+  let charge = row_charge max_rows in
+  let cells = project_exists_charged ~charge ~vars phi in
+  let linear = function Eq _ | Leq _ -> true | _ -> false in
+  let live = concat_map (fun cell ->
+      match satisfiable_charged ~charge (admission @ cell) with
+      | Left _ -> []
+      | Right state when List.for_all linear cell -> [cell, state]
+      | Right state ->
+        (* Elimination can leave an extremum on public coordinates. Its
+           arms can supply facets of the linear cell we are looking for. *)
+        let cases = ref [] in
+        ignore (state_has_case ~charge (fun eqs bounds ->
+            charge 1;
+            let state = eqs, bounds, [], [] in
+            cases := (formula_of_state state, state) :: !cases;
+            false) state);
+        !cases) cells in
+  let entails cell = List.for_all (fun (_, state) ->
+      charge (List.length cell);
+      implies_cnj_charged ~charge state cell) live in
+  match live with
+  | [] -> None
+  | _ ->
+    let cells = List.map fst live in
+    match List.find_opt entails cells with
+    | Some _ as cell -> cell
+    | None ->
+      (* A facet of a convex union of linear cells comes from a boundary
+         of one of the cells. Test coverage, since a gap may still remain. *)
+      let rows = concat_map (function
+          | Eq (a,b,loc) -> [Leq (a,b,loc); Leq (b,a,loc)]
+          | Leq _ as a -> [a]
+          | _ -> []) (List.concat cells) in
+      let cell = List.filter (fun a -> entails [a]) (unique_sorted rows) in
+      let impossible = [Leq (Cst (1,1), Cst (0,1), dummy_loc)] in
+      if conditional_satisfiable_charged ~charge (admission @ cell)
+          (List.map (fun c -> c, impossible) cells)
+      then None else Some cell
 
 (* At a final uncovered region the strict inequalities use one positive
    slack. For a fixed observation, feasibility persists as the slack tends

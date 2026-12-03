@@ -362,6 +362,33 @@ let tests = "NumS" >::: [
               (function Subopti _ -> true | _ -> false) cell));
         assert_bool "the projected witness is private"
           (VarSet.is_empty (VarSet.inter hidden (fvs_formula cell)))) cells);
+  "a min/max projection can have one linear cell across two arms" >:: (fun () ->
+    let vars = VarSet.singleton (VNam (Num_sort,"j")) in
+    let project ?(admission=[]) phi =
+      project_single_cell ~vars ~admission (numeric_formula phi) in
+    let assert_domain expected = function
+      | None -> assert_failure "the projection has no single cell"
+      | Some cell ->
+        let expected = numeric_formula expected in
+        assert_bool "the cell implies the expected domain"
+          (implies_cnj (satisfiable_exn cell) expected);
+        assert_bool "the expected domain implies the cell"
+          (implies_cnj (satisfiable_exn expected) cell) in
+    assert_domain "i ≤ 5" (project "i ≤ max(j,3) ∧ j ≤ 5");
+    assert_domain "-4 ≤ i ∧ i ≤ 3"
+      (project "i ≤ j ∧ j ≤ i + 2 ∧ -2 ≤ j ∧ j ≤ 3 ∧ min(j,1 + -j) ≤ 0");
+    assert_equal None (project "i ≤ j ∧ j ≤ i + 1/2 ∧ min(j,1 + -j) ≤ 0");
+    assert_domain "i ≤ 0"
+      (project ~admission:(numeric_formula "i ≤ 1/4")
+         "i ≤ j ∧ j ≤ i + 1/2 ∧ min(j,1 + -j) ≤ 0");
+    assert_domain "i ≤ 0 ∧ 1 ≤ k"
+      (project ~admission:(numeric_formula "1 ≤ k") "j = k ∧ min(i,j) ≤ 0"));
+  "projection and cell equivalence use the same row budget" >:: (fun () ->
+    let vars = VarSet.singleton (VNam (Num_sort,"j")) in
+    let post = numeric_formula "i ≤ j ∧ j ≤ 5" in
+    ignore (project_exists ~max_rows:2 ~vars post);
+    assert_raises Projection_limit (fun () ->
+        ignore (project_single_cell ~max_rows:2 ~vars ~admission:[] post)));
   "project private admission witnesses onto shared coordinates" >:: (fun () ->
     let hidden = vars_of_list [VNam (Num_sort,"j"); VNam (Num_sort,"l")] in
     let check domain expected =

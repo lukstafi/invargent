@@ -214,6 +214,11 @@ val implies_cnj : ?max_rows:int -> state -> NumDefs.formula -> bool
     of conjunctions. Atoms independent of [vars] retain their original form. *)
 val project_exists :
   ?max_rows:int -> vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
+(** Return a linear cell if it is equivalent under [admission] to the
+    nonempty projection. No variable in [vars] may occur in the admission. *)
+val project_single_cell :
+  ?max_rows:int -> vars:Defs.VarSet.t -> admission:NumDefs.formula ->
+  NumDefs.formula -> NumDefs.formula option
 type cycle_domain = Outside_directions | Empty_cycle | Cycle_guard of NumDefs.formula
 
 (** A recursive data value with affine field indices. Project a common

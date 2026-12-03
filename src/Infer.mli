@@ -49,7 +49,10 @@ type program = ((int * Defs.loc) list * Terms.struct_item) list
 type solution =
   Defs.quant_ops * Terms.formula *
     (int * (Defs.var_name list * Terms.formula)) list
-type solver = uses_pos_assertions:bool -> new_ex_types:(int * Defs.loc) list ->
+(** [written] gives a nonrecursive definition's unary predicate, declared
+    type, and precondition. *)
+type solver = ?written:(int * Terms.typ * Terms.formula) ->
+  uses_pos_assertions:bool -> new_ex_types:(int * Defs.loc) list ->
   preserve:Defs.VarSet.t -> cnstrnt -> solution
 val infer_prog_mockup :
   program -> (int * Defs.loc) list * Defs.VarSet.t * cnstrnt
