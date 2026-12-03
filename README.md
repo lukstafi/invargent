@@ -61,7 +61,7 @@ The test executable takes ounit2's options after `--`. For example, `dune exec s
 
 To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
 
-`-trace` prints each search pass (its number and elapsed CPU time) and which numeric abduction attempt answered (`split`, `unsplit`, `unsplit-fallback`, or a constant retry) to stderr, flushing each line as it runs so a stopped run still shows where it was.
+`-trace` prints each search pass (its number and elapsed CPU time) and each answering numeric abduction call (its site, `main` or `postcond`, and attempt: `split`, `unsplit`, `unsplit-fallback`, or a constant retry) to stderr, flushing each line as it runs so a stopped run still shows where it was.
 
 The order domain is postponed to v2.1. The v2.0 release is focused on improving coverage (i.e. inferring the intended invariants for some cases where before InvarGenT would fail to infer anything).
 

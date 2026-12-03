@@ -68,9 +68,13 @@ let tests = "Trace" >::: [
 
     "unsplit-fallback and postcondition restart are recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "moving_floor_rising_test") in
-        assert_has_line ~msg:"expected attempt=unsplit-fallback"
+        assert_has_line ~msg:"expected main-site unsplit-fallback"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "site=main " &&
                     InvarGenTTest.contains l "attempt=unsplit-fallback " && has_time l) lines;
+        assert_has_line ~msg:"expected postcond-site numeric abduction line"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "site=postcond " && has_time l) lines;
         assert_has_line ~msg:"expected restart pass tag"
           (fun l -> starts_with "TRACE pass " l &&
                     InvarGenTTest.contains l " restart " && has_time l) lines);

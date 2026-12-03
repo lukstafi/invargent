@@ -90,7 +90,8 @@ let attempt_str ~retry ~split ~kept_dead =
     | Const_local -> "const-retry-local/" ^ split_mode_str split in
   if kept_dead then base ^ "+keep-dead" else base
 
-let num_abd ~iter_no ~retry ~split ~kept_dead =
+let num_abd ~iter_no ~site ~retry ~split ~kept_dead =
   if enabled () then
-    emit (Printf.sprintf "TRACE num_abd pass=%d attempt=%s t=%.3fs"
-            iter_no (attempt_str ~retry ~split ~kept_dead) (elapsed ()))
+    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
+    emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s t=%.3fs"
+            iter_no site_str (attempt_str ~retry ~split ~kept_dead) (elapsed ()))

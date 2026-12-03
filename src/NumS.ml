@@ -4796,7 +4796,7 @@ let satisfiable ?max_rows ?state cnj =
    Requiring fewer premise atoms orders the proofs of all imported facts.
    Every provider keeps its conclusion, including the unconditional ones. *)
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
-    ~discard ?(iter_no=2) ?caller_checks brs =
+    ~discard ?(iter_no=2) ?trace_site ?caller_checks brs =
   let run_split ~kept_dead split fixed_for =
     abd_branches ~kept_dead ~split fixed_for q ~bvs ~xbvs
       ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
@@ -4810,7 +4810,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let split = ref true and kept_dead = ref false in
     match run_split ~kept_dead split fixed_for with
     | ans ->
-      Trace.num_abd ~iter_no ~retry:retry_kind
+      Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
         ~split:(if !split then Trace.Split else Trace.Unsplit)
         ~kept_dead:!kept_dead;
       ans
@@ -4832,7 +4832,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           keep_split_failure (); raise e
         | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
         | exn -> keep_split_failure (); raise exn in
-      Trace.num_abd ~iter_no ~retry:retry_kind
+      Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
         ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead;
       ans in
   try run Trace.Direct (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
