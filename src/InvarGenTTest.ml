@@ -432,11 +432,12 @@ let real_code_originals = [
 ]
 
 (** The scheme inference gives [name], compared by its tokens. *)
-let assert_scheme ?integer_target expected name source =
-  let sigs, _ = infer_source ?integer_target source in
+let assert_scheme ?integer_target ?(check=false) expected name source =
+  let sigs, annot = infer_source ?integer_target source in
   let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
   assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
-    (signature_tokens expected = signature_tokens actual)
+    (signature_tokens expected = signature_tokens actual);
+  if check then InvarGenT.check_annotated annot
 
 let pick_seed = "datatype Seed\ndatacons Pick : ∀i[i≤0]. Num i ⟶ Seed\n"
 
@@ -841,9 +842,9 @@ let tests = "InvarGenT" >::: [
       "#93: a min requirement projects onto the parameter" >::
         run_example "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
-        assert_scheme "∀n[n ≤ 0]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
           (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
-           "let f = fun s -> need (id s)"));
+           "let f = fun s -> need (id s)\nlet good = f 0"));
       "#77: the written precondition admits the min requirement" >::
         run_example "written_precondition";
       "#77: the linear control keeps the same precondition" >::
@@ -867,26 +868,38 @@ let tests = "InvarGenT" >::: [
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
-        let f = "let rec f = fun a -> use a (mk 0)" in
-        assert_scheme "∀n[n ≤ 5 ∧ 3 ≤ n]. Num n → Bool" "f"
+        let f = "let rec f = fun a -> use a (mk 0)\ntest (f 5)" in
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Num n → Bool" "f"
           (phantom_use ~mk:"k ≤ 5" ~use:"i = max (k, 3)" ^ f);
-        assert_scheme "∀n[5 ≤ n]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[5 ≤ n]. Num n → Bool" "f"
           (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
       "#93: a projection can narrow an inferred guard under a written precondition" >:: (fun () ->
-        let body = "let f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s" in
+        let body = "let f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s\nlet good = f 0" in
         let linear = "external let need : ∀i[i ≤ 0]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
         List.iter (fun need ->
-            assert_scheme "∀n[n ≤ 0 ∧ n ≤ 1]. Num n → Bool" "f" (need ^ body))
+            assert_scheme ~integer_target:true ~check:true
+              "∀n[n ≤ 0 ∧ n ≤ 1]. Num n → Bool" "f" (need ^ body))
           [need_min; linear]);
       "#93: a residual projecting to separated rays is refused" >:: (fun () ->
         assert_rejects "witnesses exist for i ≤ -1 or i ≥ 1/2" Hidden_extremum
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
            "Num i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
-      "#93: the written domain can leave one cell of a projected union" >:: (fun () ->
-        assert_scheme "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Num n → Bool" "f"
+      "#93: an annotated binding exports the surviving cell of its residual" >:: (fun () ->
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Num n → Bool" "f"
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
            "Num i → Bool = \"fun _ -> true\"\n" ^
-           "let f : ∀n[n ≤ 21/4]. Num n → Bool = fun s -> need s"));
+           "let f : ∀n[n ≤ 21/4]. Num n → Bool = fun s -> need s\nlet good = f 5"));
+      "#93: the written domain has no witness in the residual left by abduction" >:: (fun () ->
+        let check extremum domain =
+          assert_rejects ~integer_target:true "the residual has no witness under the written bound"
+            Hidden_extremum
+            ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ " ^ extremum ^ "]. " ^
+             "Num i → Bool = \"fun _ -> true\"\n" ^
+             "let f : ∀n[" ^ domain ^ "]. Num n → Bool = fun s -> need s") in
+        (* Abduction adds a lower bound on the hidden witness in each case.
+           This removes the left arm before projection. *)
+        check "min(k,1 + -k) ≤ 0" "n ≤ 1/4";
+        check "min(k,-k) ≤ -1" "n ≤ 0");
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           List.iter (fun integer_target ->
