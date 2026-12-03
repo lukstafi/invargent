@@ -9,4 +9,4 @@ external val observe : ∀i[0 ≤ i]. Num i → Bool
 val run :
    ∀k, n[k ≤ 2 ∧ (5/4) ≤ k ∧ n ≤ k ∧ 1 ≤ n].
    Num k → Nat → ∃l[0 ≤ l ∧ l ≤ k ∧
-     min||max (0 + -n + l + 1, 0 + -l + n + 1)].Num l
+     min||max (-n + l + 1, -l + n + 1)].Num l

@@ -836,11 +836,34 @@ let tests = "InvarGenT" >::: [
           "external let lt : ∀i,j[" ^ guard ^ "]. Num i → Num j → Bool = " ^
           "\"fun _ _ -> true\"\n" ^
           "let rec f = function P (x, a) -> lt x a\n" in
-        ignore (infer_source (code "i ≤ j"));
+        let _, annot = infer_source (code "i ≤ j") in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed
+          (contains printed "∀i, n[i = n].Num i * Num i ⟶ Pair (i, n)");
         assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
           Num_contradiction (code "i + 1 ≤ j"));
       "a satisfiable split premise keeps its branch" >::
         run_example "extremum_split_live";
+      "#89: repeated affine result indices print an equality" >:: (fun () ->
+        let _, annot = infer_source {|
+datatype Pair : num * num
+datacons P : ∀i,j,k[2 j = 3 i ∧ j = max (j,k) ∧ j = min (j,k)]. Pair (j,k)
+|} in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "∀i, n[(3/2) i = n]. Pair ((3/2) i, n)"));
+      "#89: order packages print order variable names" >:: (fun () ->
+        let _, annot = infer_source {|
+datatype Order : order
+datatype Choice
+datacons Left : ∀o. Order o ⟶ Choice
+datacons Right : ∀o. Order o ⟶ Choice
+let pick = efunction
+  | Left x -> x
+  | Right y -> y
+|} in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "Choice → ∃o.Order o"));
       "#80: abd_branches retries with discarded cases kept when a deferred recursive branch discards a live case" >:: (fun () ->
         let source = {|
 datatype Nat

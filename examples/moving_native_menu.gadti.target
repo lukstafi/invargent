@@ -8,8 +8,8 @@ external val observe : ∀i. Num i → Bool
 
 external val seed :
    ∀i[0 ≤ i ∧ i ≤ 2].
-   Num i → ∃l[0 ≤ l ∧ l ≤ 1 ∧ min||max (l + 0, 0 + 3 + -2 i) ∧
-     min||max (l + 0, 0 + 2 i + -3)].Num l
+   Num i → ∃l[0 ≤ l ∧ l ≤ 1 ∧ min||max (l, 3 + -2 i) ∧
+     min||max (l, 2 i + -3)].Num l
 
 external val twice : ∀j. Num j → Num (2 j)
 

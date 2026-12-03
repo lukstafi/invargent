@@ -53,24 +53,20 @@ let fraction j k =
 
 (* The first letter of a type variable selects its sort. Each sort is
    listed with its keyword in the source syntax. *)
-let sort_letters =
-  [Type_sort, "type", ['a';'b';'c';'r';'s';'t'];
-   Num_sort, "num", ['i';'j';'k';'l';'m';'n'];
-   Order_sort, "order", ['o';'p';'q']]
+let variable_sorts = [Type_sort; Num_sort; Order_sort]
 
 let name_sort loc v =
-  match List.find_opt (fun (_, _, letters) -> List.mem v.[0] letters)
-          sort_letters with
-  | Some (sort, _, _) -> sort
+  match List.find_opt (fun sort -> String.contains (var_letters sort) v.[0])
+          variable_sorts with
+  | Some sort -> sort
   | None ->
-    (* The message is built from [sort_letters], so that it lists the
-       letters this function accepts. *)
-    let group (_, keyword, letters) =
-      String.concat " " (List.map (String.make 1) letters) ^ " for " ^ keyword in
+    let group sort =
+      let letters = List.sort compare (List.of_seq (String.to_seq (var_letters sort))) in
+      String.concat " " (List.map (String.make 1) letters) ^ " for " ^ sort_str sort in
     syntax_error
       ("type variable <"^v^"> starts with a letter reserved for a future sort. \
         The first letter selects the sort: "
-       ^ String.concat "; " (List.map group sort_letters))
+       ^ String.concat "; " (List.map group variable_sorts))
       loc
 
 let more_items = parser_more_items
