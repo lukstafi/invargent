@@ -16,7 +16,7 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 python3 bench/evaluate.py --entry any
 ```
 
-With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes `results/entry_any.csv` and `results/entry_any.md`, and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. When the inferred-entry clauses have a checked solution on the same arithmetic reading, an unsat verdict under `any` shows that some root needs a precondition.
+With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes [`results/entry_any.csv`](results/entry_any.csv) and [`results/entry_any.md`](results/entry_any.md), and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. When the inferred-entry clauses have a checked solution on the same arithmetic reading, an unsat verdict under `any` shows that some root needs a precondition.
 
 The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode.
 
@@ -125,6 +125,6 @@ The examples declare halving as exact, `div2 : ∀n. Num (2 n) → Num n`, and t
 python3 bench/floor_division.py
 ```
 
-The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes `results/floor_division.md` and `results/floor_division.csv`. The generated variants go to a scratch directory, and `--emit DIR` keeps a copy.
+The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The notes on the original run](floor/NOTES.md) describe the results at `72d7d32`.
