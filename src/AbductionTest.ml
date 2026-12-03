@@ -71,6 +71,19 @@ let tests = "Abduction" >::: [
     let validation = [fvs_sb sb, (sb, NumS.empty_state)] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
+  "an impossible interval needs no negative abduction" >:: (fun () ->
+    Terms.reset_state ();
+    Infer.reset_state ();
+    (* The two states admit child intervals [-1,1] and [5,7]. *)
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let _, _, (_, answer) =
+      abd q ~bvs:VarSet.empty ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard []
+        [p_formula ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
+                    "m = max(-1, 24 i + -19) ∧ j = min(4 i + 1, m) ∧ " ^
+                    "j ≤ l ∧ l ≤ j + 2 ∧ 2 ≤ l ∧ l ≤ 4"), dummy_loc] in
+    assert_equal ~printer:(pr_to_str pr_formula) [] answer);
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";
