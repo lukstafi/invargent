@@ -673,11 +673,12 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         let a = NumDefs.Lin (1, 1, k) and b = NumDefs.Lin (1, 1, j) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
         let integer = Smt.integer_atom a dummy_loc in
-        let premises = [eq left right; leq a b; integer; leq b a] in
+        let one_way = leq b (NumDefs.Cst (1, 1)) in
+        let premises = [eq left right; leq a b; integer; leq b a; one_way; leq a b] in
         let body = Checker.All ([k; w], Checker.Imp (premises, Checker.Conj [])) in
         let indices = Smt.formula
             [eq (TVar k) (TVar i); eq (TVar w) (TVar j);
-             A (Num_atom (NumDefs.Eq (a, b, dummy_loc))); integer] in
+             A (Num_atom (NumDefs.Eq (a, b, dummy_loc))); integer; one_way] in
         assert_equal ~printer:Fun.id
           (Smt.forall [k; w] ("(=> " ^ indices ^ " true)"))
           (Checker.smt_query body);

@@ -860,19 +860,27 @@ let index_equalities = function
     List.map2 (fun a b -> Eqty (a, b, loc)) args args'
   | atom -> [atom]
 
+module BoundPairs = Map.Make (struct
+    type t = NumDefs.term * NumDefs.term
+    let compare = compare
+  end)
+
 (* A guard with opposite bounds fixes an index. Exposing the equality lets
    quantifier elimination solve for the index before considering integrality. *)
-let rec opposite_bounds = function
-  | [] -> []
-  | (A (Num_atom (NumDefs.Leq (a, b, loc))) as bound) :: rest ->
-    let reverse = function
-      | A (Num_atom (NumDefs.Leq (c, d, _))) -> a = d && b = c
-      | _ -> false in
-    if List.exists reverse rest then
-      A (Num_atom (NumDefs.Eq (a, b, loc))) ::
-      opposite_bounds (List.filter (fun atom -> not (reverse atom)) rest)
-    else bound :: opposite_bounds rest
-  | atom :: rest -> atom :: opposite_bounds rest
+let opposite_bounds premises =
+  let bounds = ref (List.fold_left (fun bounds -> function
+      | A (Num_atom (NumDefs.Leq (a, b, _))) when a <> b ->
+        BoundPairs.add (a, b) false bounds
+      | _ -> bounds) BoundPairs.empty premises) in
+  List.filter_map (function
+      | A (Num_atom (NumDefs.Leq (a, b, loc))) as bound ->
+        (match BoundPairs.find_opt (b, a) !bounds with
+         | None -> Some bound
+         | Some true -> None
+         | Some false ->
+           bounds := BoundPairs.add (a, b) true (BoundPairs.add (b, a) true !bounds);
+           Some (A (Num_atom (NumDefs.Eq (a, b, loc)))))
+      | atom -> Some atom) premises
 
 let rec smt_of ?(premises=Smt.formula) = function
   | Atoms ls -> Smt.conj (List.map (fun l -> Smt.atom l.atom) ls)
