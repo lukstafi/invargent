@@ -1,6 +1,8 @@
 (* Compare the flags column with direct [test_case] and [run_example]
    applications in the [tests] binding of InvarGenTTest.ml. Fixture names
-   and compiler options must be literals. This includes calls under [todo].
+   and compiler options must be literals. Pass a fixture's compiler options
+   as arguments because the check cannot see settings changed around a call.
+   This includes calls under [todo].
    Signature comparators, callbacks, and OCaml output selection belong to
    the suite. Inline programs, calls in other bindings, and the table's
    notes and tiers are outside the comparison. *)
