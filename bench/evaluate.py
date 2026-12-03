@@ -149,7 +149,11 @@ CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.
 
 
 def undecided_or(status, out):
-    """The outcome of a check by InvarGenT."""
+    r"""The outcome of a check by InvarGenT.
+
+    >>> undecided_or(2, "Checker: [refuted] 2 obligations fail:\n    solver answered unknown")
+    'fails'
+    """
     if status == 0:
         return "passes"
     if status is None:
@@ -183,7 +187,20 @@ VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
 
 
 def without_comments_and_strings(source):
-    """Preserve layout and token boundaries while hiding text in literals and comments."""
+    r"""Preserve layout and token boundaries while hiding text in literals and comments.
+
+    >>> code = without_comments_and_strings('(* eif (* assert num *) *) efunction "(* ematch"')
+    >>> MARKER.findall(code)
+    ['efunction']
+    >>> code = without_comments_and_strings('assert (* eif *) type x = x')
+    >>> [hint.split() for hint in ASSERTION.findall(code)]
+    [['assert', 'type']]
+    >>> MARKER.findall(without_comments_and_strings('f\'"\' efunction" '))
+    []
+    >>> signature = 'external val primitive : ∃n. A n\nval f :\n   ∃n. A n\nval g : A'
+    >>> ['∃' in val for val in VALUE_SIGNATURE.findall(without_comments_and_strings(signature))]
+    [True, False]
+    """
     parts = []
     depth = end = offset = 0
     while True:
@@ -1363,7 +1380,7 @@ def main():
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
         + ["flags", "note", "detail"] + METRIC_COLUMNS
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore", lineterminator="\n")
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in results:
             w.writerow(r)

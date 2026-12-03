@@ -68,6 +68,8 @@ Two checks guard the export:
 - `spacer`, `spacer_int`, `eldarica`: Spacer on the Real clauses, Spacer and Eldarica on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
+Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
+
 The historical `results.csv` leaves the verdict and metric cells blank. The paper leaves their aggregates open until the rerun in #87.
 
 ## Limits
