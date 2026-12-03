@@ -1,8 +1,7 @@
 (** Export of the typing constraint as constrained Horn clauses.
 
     The export starts from the annotated program that [Infer.infer_prog]
-    returns and that the checker of [Checker] has accepted. It keeps the
-    type shapes of that answer and forgets its numeric constraints: every
+    returns. It keeps the type shapes and abstracts the numeric constraints: every
     inferred scheme, of a toplevel or nested [let rec] and of an existential
     type, has its numeric atoms replaced by an uninterpreted predicate over
     the index variables of its type. An index position that holds a term
@@ -10,9 +9,10 @@
     has to say what the term was. Positions holding the same variable keep
     sharing it: which indices are equal is part of the shape.
 
-    The checker's own generator then produces the constraint for the plain
-    typing rules, and its one-point elimination and splitting turn it into
-    obligations. An obligation whose conclusion is a predicate application
+    The checker's own generator then produces the typing constraint with
+    the derived datatype bounds as premises. Its one-point elimination
+    and splitting turn the constraint into obligations. An obligation
+    whose conclusion is a predicate application
     is a rule; one whose conclusion is a constraint is a query. An
     obligation that keeps an existential quantifier around a predicate
     application has an existential head, which ordinary CHC solvers do not
@@ -395,6 +395,23 @@ let rewrite_ex_constr e phi c_args loc =
     phi @ eqs,
     List.filter (fun t -> not (is_num_typ t)) c_args @ List.map (fun v -> TVar v) ws
 
+(* Package witnesses refer to a scheme variable or an earlier opening.
+   Abstraction can drop a scheme variable or change a package's parameters.
+   In those cases the clauses leave its parameters existential. The index
+   paths in constructor payloads survive generalization. *)
+let abstract_choices (vs, phi, ty) choices =
+  let scope = vars_of_list (Checker.closed_vars vs phi [ty]) in
+  let packages = List.filter (fun (p, (_, refs)) ->
+      match List.assq_opt p choices.opened with
+      | Some (Some i) when not (Hashtbl.mem ex_params i) ->
+        List.for_all (function
+            | _, WScope v -> VarSet.mem v scope
+            | _, WOpened _ -> true
+            | _, WScheme _ -> false) refs
+      | _ -> false) choices.packages in
+  (* Call witnesses can name variables in the old scheme's constraint. *)
+  {choices with packages; uses = []}
+
 (** The program with its inferred numeric constraints abstracted, and the
     roots. The schemes of the definitions at the [annotated] locations are
     given, not inferred, and stay as they are. *)
@@ -420,17 +437,6 @@ let abstract_program ?(annotated=[]) annot =
       | _ -> given, inferred) ([], []) annot in
   let given_ex = given_ex_types annot given_tys in
   plan_ex_params ~given_ex ~inferred_tys;
-  (* An existential type no scheme mentions is the package of a local
-     [let ... in]: its parameters are the enclosing definition's indices. *)
-  let in_schemes = List.map fst (List.fold_left ex_uses [] (given_tys @ inferred_tys)) in
-  Hashtbl.reset Checker.local_ex_params;
-  List.iter (function
-      | IValConstr (_, Extype i, _, _, _, _, c_args, _) when not (List.mem i in_schemes) ->
-        Hashtbl.replace Checker.local_ex_params i c_args
-      | _ -> ()) annot;
-  (* The abstracted schemes no longer have the variables the search's
-     witnesses name, so only the opening decisions carry over. *)
-  let plain_choices c = {no_choices with opened = c.opened} in
   let rec go acc roots = function
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
@@ -438,20 +444,20 @@ let abstract_program ?(annotated=[]) annot =
       let item', item_roots = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) when List.mem loc annotated ->
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                      List.map (abstract_expr x) tests, plain_choices elim, loc), []
+                      List.map (abstract_expr x) tests, abstract_choices sch elim, loc), []
         | ILetVal (docu, p, e, sch, schs, elim, loc) when List.mem loc annotated ->
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) (pat_name p) e, sch,
-                   schs, plain_choices elim, loc), []
+                   schs, abstract_choices sch elim, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                      List.map (abstract_expr x) tests, plain_choices elim, loc),
+                      List.map (abstract_expr x) tests, abstract_choices abs elim, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                   schs, plain_choices elim, loc),
+                   schs, abstract_choices abs elim, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
@@ -462,7 +468,7 @@ let abstract_program ?(annotated=[]) annot =
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
           ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) name e, abs,
-                   List.map (fun (x, _, a) -> x, a) published, plain_choices elim, loc),
+                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs elim, loc),
           List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, loc)
           when not (List.mem i given_ex) ->
@@ -505,14 +511,19 @@ let entry_formula r =
 
 (** The constraint items of the abstracted program, with the entries. *)
 let generate ?annotated annot =
+  (* Derive the same bounds as the checker before the constructor guards
+     become predicates. The integer reading keeps these premises. *)
+  let invariants =
+    let saved = !Smt.int_mode in
+    Smt.int_mode := false;
+    Fun.protect ~finally:(fun () -> Smt.int_mode := saved)
+      (fun () -> Checker.derive_invariants annot) in
   let annot', roots = abstract_program ?annotated annot in
   let saved = !Checker.inhabited_obligations in
   Checker.inhabited_obligations := false;
   let items = Fun.protect
-      ~finally:(fun () ->
-          Checker.inhabited_obligations := saved;
-          Hashtbl.reset Checker.local_ex_params)
-      (fun () -> Checker.generate annot') in
+      ~finally:(fun () -> Checker.inhabited_obligations := saved)
+      (fun () -> Checker.generate ~invariants annot') in
   let entries = match !entry with
     | Entry_none -> []
     | Entry_inferred | Entry_any ->

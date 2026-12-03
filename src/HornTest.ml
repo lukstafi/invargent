@@ -228,6 +228,35 @@ let tests = "Horn" >::: [
         assert_header text "; Existential heads: 0.";
         check_answer (annotated, annot));
 
+    "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
+        let file = Filename.temp_file "invargent" ".smt2" in
+        let saved = !Smt.log in
+        Out_channel.with_open_text file (fun ch ->
+            Smt.log := Some ch;
+            Fun.protect ~finally:(fun () -> Smt.log := saved) (fun () ->
+                let solver = Smt.start "z3 -in" ~rlimit:10_000
+                    ~timeout_ms:!Checker.timeout_ms in
+                Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                    Smt.declare solver
+                      "(define-fun p () Bool (forall ((x Real)) (exists ((y Real)) (> y x))))";
+                    Smt.push solver;
+                    Smt.assert_ solver "p";
+                    assert_equal Smt.Sat (Smt.check ~quantified:true ~default_first:true solver);
+                    Smt.pop solver)));
+        let text = InvarGenTTest.input_file file in
+        assert_bool text (not (contains text "(get-info :reason-unknown)")));
+
+    "nested local packages use the earlier opening's index" >:: (fun () ->
+        let source = CheckerTest.fixture_source "liquid_heapsort_heapify_simpler2" in
+        let annotated, annot, _, text = export source in
+        assert_header text "; Existential heads: 0.";
+        check_answer (annotated, annot));
+
+    "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
+        let source = CheckerTest.fixture_source "constructor_value_bounds" in
+        let annotated, annot, _, _ = export source in
+        check_answer (annotated, annot));
+
     "a local package takes the indices of the enclosing definition" >:: (fun () ->
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)

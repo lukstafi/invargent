@@ -405,7 +405,7 @@ let check ?(quantified=false) ?(default_first=false) s =
     | "timeout" -> Unknown "timeout"
     | "unknown" -> Unknown (reason_unknown s)
     | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
-  let tactic t = "(check-sat-using (try-for (then " ^ t ^ " smt) "
+  let tactic t = "(check-sat-using (try-for " ^ t ^ " "
                  ^ string_of_int s.timeout_ms ^ "))" in
   (* For quantified goals z3's default strategy often gives up, while its
      quantifier elimination decides linear arithmetic over datatypes. Of
@@ -424,13 +424,13 @@ let check ?(quantified=false) ?(default_first=false) s =
       match answer ~scale cmd with
       | Unknown _ -> portfolio rest
       | result -> result in
-  (* With quantified definitions (a Horn solver's model), the default
-     strategy often decides at once what quantifier elimination cannot:
-     there the obligations' quantifiers come from the model, not the goal. *)
+  (* Quantified model definitions can need the default tactic. Invoke it
+     explicitly so a pushed scope still uses the non-incremental strategy. *)
+  let qelim = [10, tactic "(then qsat smt)"; 100, tactic "(then qe smt)"] in
   if quantified && is_z3 s && default_first then
-    portfolio [10, "(check-sat)"; 10, tactic "qsat"; 100, tactic "qe"]
+    portfolio ((10, tactic "default") :: qelim)
   else if quantified && is_z3 s then
-    portfolio [10, tactic "qsat"; 100, tactic "qe"]
+    portfolio qelim
   else answer ~scale:10 "(check-sat)"
 
 let close s =
