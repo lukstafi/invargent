@@ -233,6 +233,12 @@ type choices = {
 
 val no_choices : choices
 
+(** Whether a scheme or constructor in an annotated program came from the
+    source or was produced by inference. *)
+type provenance =
+  | Written
+  | Inferred
+
 (** Represents both signature items and annotated structure items to
     be printed as OCaml source code. *)
 type annot_item =
@@ -240,15 +246,15 @@ type annot_item =
 | IPrimTyp of string option * cns_name * Defs.sort list * string * lc
 | IValConstr of
     string option * cns_name * Defs.var_name list * formula * typ list
-    * cns_name * typ list * lc
+    * cns_name * typ list * provenance * lc
 | IPrimVal of
     string option * string * typ_scheme * (string, string) Aux.choice * lc
 | ILetRecVal of
     string option * string * texpr * typ_scheme *
-      texpr list * choices * lc
+      texpr list * choices * provenance * lc
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
-      choices * lc
+      choices * provenance * lc
 
 val typ_size : typ -> int
 val atom_size : atom -> int

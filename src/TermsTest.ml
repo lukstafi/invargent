@@ -56,7 +56,7 @@ let tests = "Terms" >::: [
       A (Num_atom (Opti (Add [], Lin (-1, 1, i), loc)));
     ] in
     let item = IValConstr
-        (None, CNam "P", [i], phi, [], CNam "Pair", [TVar i; TVar i], loc) in
+        (None, CNam "P", [i], phi, [], CNam "Pair", [TVar i; TVar i], Written, loc) in
     assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
       "datacons P : ∀i, n[i = n ∧ min|max (0, -i)]. Pair (i, n)"
       (Format.asprintf "%a" pr_signature [item]));

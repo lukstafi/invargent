@@ -2789,7 +2789,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
              (VarSet.union (fvs_formula phi) (fvs_typ (TCons (tuple, ty))))
              (vars_of_list vs) in
          let extydef = IValConstr
-             (None, ety_n, VarSet.elements vs, phi, ty, ety_n, pvs, loc) in
+             (None, ety_n, VarSet.elements vs, phi, ty, ety_n, pvs, Inferred, loc) in
          more_items := extydec :: extydef :: !more_items)
       new_ex_types;
     !more_items in
@@ -2822,7 +2822,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
              constructor_samples := (c_n,x) :: !constructor_samples
            | _ -> ());
           [IValConstr (docu, name, VarSet.elements vs, phi,
-                       args, c_n, c_args, lc)]
+                       args, c_n, c_args, Written, lc)]
         | _, PrimVal (docu, x, tsch, ext_def, lc) ->
           gamma := (x, tsch) :: !gamma;
           [IPrimVal (docu, x, tsch, ext_def, lc)]
@@ -2955,15 +2955,16 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           let ex_items =
             update_new_ex_types q new_ex_types sb_res sb_chi in
           if report then report_value x typ_sch;
+          let prov = if defsig <> None then Written else Inferred in
           (match pat_loc with
            | Some lc ->
              ex_items @
                [ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                         {no_choices with opened = elim_extypes; packages}, loc)]
+                         {no_choices with opened = elim_extypes; packages}, prov, loc)]
            | None ->
              ex_items @
                [ILetRecVal (docu, x, e, typ_sch,
-                            tests, {no_choices with opened = elim_extypes; packages}, loc)])
+                            tests, {no_choices with opened = elim_extypes; packages}, prov, loc)])
         | new_ex_types, LetVal (docu, p, e, defsig, loc) ->
           let avs, sig_vs, sig_cn, t = match defsig with
             | None ->
@@ -3090,7 +3091,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                      try fst (VarMap.find v sb) with Not_found -> TVar v)
                   pvs in
               let extydef = IValConstr
-                  (None, ety_n, exvs, exphi, [res], ety_n, pts, loc) in
+                  (None, ety_n, exvs, exphi, [res], ety_n, pts, Inferred, loc) in
               more_items := extydef :: extydec :: !more_items;
               let ex_sch = exvs, exphi, [res], ety_n, pvs in
               Hashtbl.add sigma (ety_n) ex_sch;
@@ -3142,9 +3143,10 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                        TCons (tuple, tys) in
               p', App (Lam (None, [p, [], body], loc), e, loc),
               (VarSet.elements gvs, phi, ty) in
+          let prov = if defsig <> None then Written else Inferred in
           ex_items @ List.rev !more_items
           @ [ILetVal (docu, p, e, top_sch, typ_schs,
-                     {no_choices with opened = elim_extypes}, loc)]
+                     {no_choices with opened = elim_extypes}, prov, loc)]
   in
   (* A plain alias can reuse a checked greatest or folded cycle scheme, including
      through other aliases. Match the scheme itself to respect shadowing. *)
@@ -3188,7 +3190,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           | _ -> [] in
         gamma := (x,scheme)::env;
         report_value x scheme;
-        [ILetRecVal (docu,x,body,scheme,[],{no_choices with uses},loc)] in
+        let prov = if written <> None then Written else Inferred in
+        [ILetRecVal (docu,x,body,scheme,[],{no_choices with uses},prov,loc)] in
       (match direct_cycle x e,written with
        | None,_ -> infer_item None source
        | Some (name,params,guard,fields),Some scheme ->
@@ -3269,7 +3272,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            | _,Left error -> raise error in
          (match previous with
           | Left _ -> publish None
-          | Right [ILetRecVal (_,_,_,old,_,_,_)] -> publish (Some old)
+          | Right [ILetRecVal (_,_,_,old,_,_,_,_)] -> publish (Some old)
           | Right items -> report_value x (List.assoc x !gamma); items))
     | [], LetVal (docu,(PVar (x,_) as pat),Var (y,lc),written,loc) ->
       let env = !gamma in
@@ -3277,7 +3280,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
         gamma := (x,scheme)::env;
         report_value x scheme;
         let uses = match witness with None -> [] | Some w -> [(y,lc),w] in
-        [ILetVal (docu,pat,Var (y,lc),scheme,[x,scheme],{no_choices with uses},loc)] in
+        let prov = if written <> None then Written else Inferred in
+        [ILetVal (docu,pat,Var (y,lc),scheme,[x,scheme],{no_choices with uses},prov,loc)] in
       (match (try Some (List.assoc y env) with Not_found -> None),written with
        | Some old,Some s when covers_numeric_alias old s loc ->
          let witness = match s,old with
