@@ -2167,9 +2167,9 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
   let bare = function
     | Lin (1,1,v) when var_sort v=Num_sort -> v
     | _ -> raise Not_found in
-  let substitute loc pairs =
-    List.map (NumDefs.subst_atom (fun _ _ t -> t)
-                (varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs))) in
+  let substitution loc pairs =
+    varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs) in
+  let substitute loc pairs = NumS.subst_num_formula (substitution loc pairs) in
   let vs,admission,arrow = scheme in
   let scope = vars_of_list vs and found = ref [] in
   iter_unconditional_arms arrow body (fun params bound -> function
@@ -2235,10 +2235,8 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
                let output = num_index (return_type ty) and pre = numeric_admission phi in
                if not (VarSet.subset (VarSet.union (fvs_term output) (fvs_formula pre))
                          (vars_of_list formals)) then raise Not_found;
-               let sub = List.combine formals (List.map operand args) in
-               let output = NumDefs.subst_term (fun _ _ t -> t)
-                   (varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) sub)) output in
-               substitute loc sub pre,output
+               let sb = substitution loc (List.combine formals (List.map operand args)) in
+               NumS.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
              | _ -> raise Not_found in
            let required = required @ substitute loc [result,output] post in
            let admission = numeric_admission admission in
@@ -2257,7 +2255,8 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
 
 (* Tests can pick a fixed key for a concrete call when the opened value
    only reaches an unconstrained numeric observer. Each test is a chain of
-   those opens and observations, with no payload used as a call argument. *)
+   those opens and observations, with no payload used as a call argument.
+   The exporter supplies a test key only when the call admits zero. *)
 let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
   let open NumDefs in
   let zero = Cst (0,1) in

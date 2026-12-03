@@ -827,14 +827,11 @@ let rec split univ prems acc f =
 (** {2 Printing} *)
 
 let pr_premises ppf prems =
-  if List.exists (function PredVarU (id,_,_) -> id = Smt.conditional_key_pred | _ -> false) prems
-  then
-    let print ppf = function
-      | PredVarU (id,_,_) as atom when id = Smt.conditional_key_pred ->
-        Format.pp_print_string ppf (Smt.atom atom)
-      | atom -> pr_formula ppf [atom] in
-    Format.pp_print_list ~pp_sep:(fun ppf () -> Format.fprintf ppf " ∧@ ") print ppf prems
-  else pr_formula ppf prems
+  let print ppf = function
+    | PredVarU (id,_,_) as atom when id = Smt.conditional_key_pred ->
+      Format.pp_print_string ppf (Smt.atom atom)
+    | atom -> pr_atom ppf atom in
+  Aux.pr_sep_list " ∧" print ppf prems
 
 let rec pr_f ppf = function
   | Atoms ls ->
