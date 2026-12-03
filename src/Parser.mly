@@ -15,10 +15,10 @@ let pr i s = Printf.printf "%d-%s;%!" i s
 
 let get_loc () =
   try
-    {beg_pos = symbol_start_pos (); end_pos = symbol_end_pos ()}
+    make_loc (symbol_start_pos ()) (symbol_end_pos ())
   with Invalid_argument _ -> dummy_loc
 
-let rhs_loc i = {beg_pos = rhs_start_pos i; end_pos = rhs_end_pos i}
+let rhs_loc i = make_loc (rhs_start_pos i) (rhs_end_pos i)
 
 let unclosed opening_name opening_num closing_name closing_num =
   ignore (Format.flush_str_formatter ());
@@ -351,12 +351,12 @@ expr:
 	  (List.rev $2) $3 }
   | MATCH expr WITH opt_bar match_cases %prec below_WITH
       { App (Lam ((), List.rev $5,
-                  {beg_pos = rhs_start_pos 3; end_pos = rhs_end_pos 5}),
+                  make_loc (rhs_start_pos 3) (rhs_end_pos 5)),
              $2, get_loc ()) }
   | EMATCH expr WITH opt_bar match_cases %prec below_WITH
       { incr extype_id;
         App (ExLam (!extype_id, List.rev $5,
-                  {beg_pos = rhs_start_pos 3; end_pos = rhs_end_pos 5}),
+                  make_loc (rhs_start_pos 3) (rhs_end_pos 5)),
              $2, get_loc ()) }
   | MATCH expr error
       { unclosed "match" 1 "with" 3 }
@@ -364,25 +364,25 @@ expr:
       { unclosed "ematch" 1 "with" 3 }
   | IF expr_leqs_list THEN expr ELSE expr
       { expand_if_syntax_nums false $2 $4 $6
-            {beg_pos = rhs_start_pos 2; end_pos = rhs_end_pos 2}
-            {beg_pos = rhs_start_pos 4; end_pos = rhs_end_pos 4}
-            {beg_pos = rhs_start_pos 6; end_pos = rhs_end_pos 6}
+            (rhs_loc 2)
+            (rhs_loc 4)
+            (rhs_loc 6)
             (get_loc ()) }
   | EIF expr_leqs_list THEN expr ELSE expr
       { expand_if_syntax_nums true $2 $4 $6
-            {beg_pos = rhs_start_pos 2; end_pos = rhs_end_pos 2}
-            {beg_pos = rhs_start_pos 4; end_pos = rhs_end_pos 4}
-            {beg_pos = rhs_start_pos 6; end_pos = rhs_end_pos 6}
+            (rhs_loc 2)
+            (rhs_loc 4)
+            (rhs_loc 6)
             (get_loc ()) }
   | IF expr THEN expr ELSE expr
       { expand_if_syntax_bool false $2 $4 $6
-            {beg_pos = rhs_start_pos 4; end_pos = rhs_end_pos 4}
-            {beg_pos = rhs_start_pos 6; end_pos = rhs_end_pos 6}
+            (rhs_loc 4)
+            (rhs_loc 6)
             (get_loc ()) }
   | EIF expr THEN expr ELSE expr
       { expand_if_syntax_bool true $2 $4 $6
-            {beg_pos = rhs_start_pos 4; end_pos = rhs_end_pos 4}
-            {beg_pos = rhs_start_pos 6; end_pos = rhs_end_pos 6}
+            (rhs_loc 4)
+            (rhs_loc 6)
             (get_loc ()) }
   | ASSERT FALSE
       { AssertFalse (get_loc ()) }
@@ -396,8 +396,7 @@ expr:
       { NumAdd ($1, $3, get_loc ()) }
   | expr MINUS expr
       { NumAdd ($1,
-                NumCoef (-1, $3, {beg_pos = rhs_start_pos 2;
-                                  end_pos = rhs_end_pos 3}),
+                NumCoef (-1, $3, make_loc (rhs_start_pos 2) (rhs_end_pos 3)),
                 get_loc ()) }
   | expr error
       { syntax_error "error after expression " 2 }
@@ -427,8 +426,7 @@ expr:
 		| Cons (x, [], _), _ -> Cons (x, [ a ], loc)
 		| _ -> App(f, a, loc))
 	  | f::args -> List.fold_left (fun f a ->
-	      App (f, a, {beg_pos = symbol_start_pos ();
-			  end_pos = (expr_loc a).end_pos})) f args }
+	      App (f, a, make_loc (symbol_start_pos ()) (expr_loc a).end_pos)) f args }
 ;     
 simple_expr:
   | lident

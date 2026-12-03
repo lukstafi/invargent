@@ -24,11 +24,11 @@
     | c   -> c
 
   let curr_loc lexbuf =
-    {beg_pos = lexbuf.lex_curr_p; end_pos = lexbuf.lex_curr_p}
+    make_loc lexbuf.lex_curr_p lexbuf.lex_curr_p
 
   let integer lexbuf num =
     try INT (int_of_string num) with Failure _ ->
-      let loc = {beg_pos=lexeme_start_p lexbuf; end_pos=lexeme_end_p lexbuf} in
+      let loc = make_loc (lexeme_start_p lexbuf) (lexeme_end_p lexbuf) in
       raise (Report_toplevel ("Numeric literal exceeds the source coefficient range", Some loc))
 
   let char_for_decimal_code lexbuf i =

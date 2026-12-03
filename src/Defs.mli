@@ -23,10 +23,22 @@ val guess_from_postcond : bool ref
 val deadcode_flag : bool ref
 
 (** Source location for reporting parsing and inference problems. *)
-type loc = {beg_pos : Lexing.position; end_pos : Lexing.position}
+type span = Lexing.position * Lexing.position
+(** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
+type loc = {
+  beg_pos : Lexing.position;
+  end_pos : Lexing.position;
+  call_guards : (span * span option) list;
+  (** Each pair gives the call span and the guard's source span, if known. *)
+}
+val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
+(** [at_guard_use call guard] records where a guard was instantiated. *)
+val at_guard_use : loc -> loc -> loc
+val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option
+exception Internal_inference_error of string * loc * Printexc.raw_backtrace
 
 val min_pos : Lexing.position -> Lexing.position -> Lexing.position
 val max_pos : Lexing.position -> Lexing.position -> Lexing.position
@@ -105,6 +117,8 @@ val current_file_name : string ref
 val pr_loc_pos_only : Format.formatter -> loc -> unit
 val pr_loc_short : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
+val pr_error_loc : Format.formatter -> loc -> unit
+val pr_guard_notes : Format.formatter -> loc -> unit
 val pr_loc_emb : Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
 val pr_tyvar : Format.formatter -> var_name -> unit
