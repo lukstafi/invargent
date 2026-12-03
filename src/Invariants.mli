@@ -53,7 +53,8 @@ val hidden_extremum_msg : string
 val hidden_extremum_budget_msg : string
 
 (** Check hidden-index extrema in [residual] against the owning predicates'
-    invariants in [sol] and the positive branch obligations [brs], as at the
+    invariants in [sol] and already-instantiated positive branch clauses [brs]
+    (containing no predicate variables [PredVarU] or [PredVarB]), as at the
     end of {!solve}. Each owner entry [(chi, b, params)] binds predicate
     identifier [chi] to anchor variable [b] and its owned parameters [params].
     Returns [None] when no group was replaced, or [Some replaced] when a

@@ -660,6 +660,10 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
   | exception Proposed export -> export
 
 let check_hidden_extrema_clauses q_ops ~owners ~brs sol residual =
+  let has_pred phi = List.exists (function
+      | PredVarU _ | PredVarB _ -> true | _ -> false) phi in
+  if List.exists (fun (prem, concl) -> has_pred prem || has_pred concl) brs then
+    invalid_arg "Invariants.check_hidden_extrema_clauses: uninstantiated predicate variable";
   let q, _ = new_q q_ops in
   List.iter (fun (chi, b, params) ->
       q.add_bchi b chi ~posi:false ~chiK:false;

@@ -545,16 +545,20 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
                           "g", bad_fun, ok_true, dummy_loc),
                   dummy_loc) in
         assert_refutes "a nested local let rec reusing an enclosing witness" nested;
-        (* Positive control: when [n] is universally quantified by the local
-           [let rec], its type mentions no witness and Packet's invariant applies. *)
+        (* Positive control: even under an enclosing witness [k], a nested
+           [let rec] whose universally quantified type [Packet n] does not
+           mention [k] still receives Packet's invariant. *)
         let use_need =
           Lam (None,
                [PVar ("x", dummy_loc), [],
                 App (Var ("need", dummy_loc), Var ("x", dummy_loc), dummy_loc)],
                dummy_loc) in
         let quantified =
-          Letrec (None, (([n], [], Fun (packet n, bool_typ)), false),
-                  "ok", use_need, ok_true, dummy_loc) in
+          Letrec (None, (([], [], Fun (packet k, packet k)), false),
+                  "f", id_fun,
+                  Letrec (None, (([n], [], Fun (packet n, bool_typ)), false),
+                          "ok", use_need, ok_true, dummy_loc),
+                  dummy_loc) in
         match Checker.check_program (wrap quantified) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
