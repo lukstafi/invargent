@@ -682,7 +682,10 @@ let tests = "InvarGenT" >::: [
                 ~prefix:"File \"<inline source>\", lines 1-3, characters 29-33:" shown);
             List.iter (fun span ->
                 assert_bool shown (contains shown (span ^ ":\nNote: A guard is required at this call.")))
-              ["line 3, characters 11-21"; "line 3, characters 23-33"]));
+              ["line 3, characters 11-21"; "line 3, characters 23-33"];
+            let shown = reject positive "(positive 1, (assert num 1 <= 0; 0))" in
+            assert_bool shown (String.starts_with
+                ~prefix:"File \"<inline source>\", line 3, characters 24-44:" shown)));
       "a missing solver predicate names the binding being inferred" >:: (fun () ->
         Terms.reset_state ();
         Infer.reset_state ();

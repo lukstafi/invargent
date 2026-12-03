@@ -1127,6 +1127,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           "abd: fallback NumS.abd loc=%a@\nsuspect=%a@\n%!"
           pr_loc lc pr_formula cnj;
          *]*)
+        let lc =
+          if lc.call_guards = [] then lc else
+          (* An independent contradiction can explain the failed branch
+             even when it also contains a guarded call. *)
+          let ordinary = map_some (function
+              | A (Num_atom atom) when (NumDefs.atom_loc atom).call_guards = [] -> Some atom
+              | _ -> None) cnj in
+          try match NumS.satisfiable ~max_rows:1000 ordinary with
+            | Left (Contradiction (_, _, _, where)) when where <> dummy_loc -> where
+            | Left (Contradiction _) -> {lc with call_guards = []}
+            | _ -> lc
+          with NumS.Projection_limit -> lc in
         raise (NoAnswer (Num_sort, "numerical abduction failed",
                          None, lc)) in
   (* Different orders of the numeric premise cases can introduce a caller
