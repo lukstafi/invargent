@@ -353,7 +353,15 @@ let tests = "NumS" >::: [
     assert_equal None (project "i ≤ j ∧ j ≤ i + 1/2 ∧ min(j,1 + -j) ≤ 0");
     assert_domain "i ≤ 0"
       (project ~admission:(numeric_formula "i ≤ 1/4")
-         "i ≤ j ∧ j ≤ i + 1/2 ∧ min(j,1 + -j) ≤ 0"));
+         "i ≤ j ∧ j ≤ i + 1/2 ∧ min(j,1 + -j) ≤ 0");
+    assert_domain "i ≤ 0 ∧ 1 ≤ k"
+      (project ~admission:(numeric_formula "1 ≤ k") "j = k ∧ min(i,j) ≤ 0"));
+  "projection and cell equivalence use the same row budget" >:: (fun () ->
+    let vars = VarSet.singleton (VNam (Num_sort,"j")) in
+    let post = numeric_formula "i ≤ j ∧ j ≤ 5" in
+    ignore (project_exists ~max_rows:2 ~vars post);
+    assert_raises Projection_limit (fun () ->
+        ignore (project_single_cell ~max_rows:2 ~vars ~admission:[] post)));
   "project private admission witnesses onto shared coordinates" >:: (fun () ->
     let hidden = vars_of_list [VNam (Num_sort,"j"); VNam (Num_sort,"l")] in
     let check domain expected =

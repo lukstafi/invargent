@@ -273,7 +273,7 @@ val join_cycle_guards : params:Defs.var_name list -> fields:NumDefs.term list li
     admission => postcondition clauses. Use fresh private witnesses for each
     distinct opening. Cells licensing the same opening may share its postcondition. *)
 val conditional_satisfiable :
-  ?max_rows:int -> NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
+  NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
 (** Feasibility of [pre] and [forall keys. admission => exists witnesses. post]
     over the rationals. An optional [integer_result] designates a term of the
     free observation whose value must be integral. With [integer_inputs] the

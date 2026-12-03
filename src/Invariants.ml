@@ -383,7 +383,7 @@ type extremum_check =
    for one owner. Its hidden indices must all follow its keys, and the
    guard must preserve live branch premises. The caller replays inference
    with that guard before trusting the residual. *)
-let check_hidden_extrema q ~can_export ~brs rol sol residual =
+let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
   let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
   let owned b = Hashtbl.find q.b_vs b in
   let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -571,8 +571,19 @@ let check_hidden_extrema q ~can_export ~brs rol sol residual =
     | [b] ->
       (try
          let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
-         let interface = fvs_typ (subst_typ solved.cnj_typ (TVar b)) in
-         let admission = invariant_of [b] in
+         let shape = subst_typ solved.cnj_typ (TVar b) in
+         let interface = fvs_typ shape in
+         let written = match written with
+           | Some (id, ty, pre) when id = q.find_chi b ->
+             (* Align the two types before reading the written bounds in
+                the owner's coordinates. Branch-local facts play no part. *)
+             let pre = (solve ~use_quants:false q.op
+                          (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
+             let _, _, pre = NumS.separate_subst q.op ~keep:interface ~apply:true pre in
+             pre
+           | _ -> [] in
+         let base = invariant_of [b] in
+         let admission = base @ written in
          let admitted_keys = VarSet.union keys (NumDefs.fvs_formula admission) in
          if not (VarSet.subset admitted_keys (VarSet.inter interface (owned b))) ||
             not (VarSet.is_empty (VarSet.inter admitted_keys witnesses)) ||
@@ -580,8 +591,12 @@ let check_hidden_extrema q ~can_export ~brs rol sol residual =
                 VarSet.exists (fun u -> q.cmp_v w u = Left_of) admitted_keys) witnesses
          then raise Not_found;
          match NumS.project_single_cell ~max_rows:10000 ~vars:witnesses ~admission post with
-         | Some cell when witnessed ~extra_admission:cell witnesses post = Some true &&
-                          keeps_live_branches cell ->
+         | Some cell ->
+           let state = NumS.satisfiable_exn (base @ cell) in
+           let cell = cell @ List.filter (fun a -> not (NumS.implies_cnj state [a])) written in
+           if witnessed ~extra_admission:cell witnesses post <> Some true ||
+              not (keeps_live_branches cell)
+           then raise Not_found;
            let renaming = Hashtbl.find q.b_renaming b in
            let inverse = VarSet.fold (fun v inverse ->
                let formals = VarMap.filter (fun _ w -> v = w) renaming in
@@ -1234,7 +1249,7 @@ let call_input_samples q branches sites =
           (domains v conclusion)
       | _ -> []) branches
 
-let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
+let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
   (*[* List.iter
     (fun (prem,concl) ->
@@ -2388,7 +2403,7 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
          appear unreachable. *)
       let residual_state = satisfiable q empty_state ans_res in
       let can_export = check_only = [] && pass < !timeout_count in
-      match check_hidden_extrema q ~can_export ~brs rol sol ans_res with
+      match check_hidden_extrema q ~can_export ~written ~brs rol sol ans_res with
       | Covered replacement ->
         let residual_state = match replacement with
           | None -> residual_state
@@ -2526,9 +2541,9 @@ let solve_constraints check_only q_ops new_ex_types exty_res_chi brs =
     Trace.solve_end "failed-after-convergence" !last_pass;
     Printexc.raise_with_backtrace exn bt
 
-let solve ?(check_only=[]) ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
+let solve ?(check_only=[]) ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;
-  let run () = solve_constraints check_only q_ops new_ex_types exty_res_chi brs in
+  let run () = solve_constraints check_only written q_ops new_ex_types exty_res_chi brs in
   if not uses_pos_assertions || !same_with_assertions then run () else
   let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
   let restore () =

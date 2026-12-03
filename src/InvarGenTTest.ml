@@ -692,9 +692,9 @@ let tests = "InvarGenT" >::: [
         Terms.reset_state ();
         Infer.reset_state ();
         let remaining = ref 1 in
-        let solver ~uses_pos_assertions ~new_ex_types ~preserve cn =
+        let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
           let q, residual, predicates =
-            InvarGenT.solver ~uses_pos_assertions ~new_ex_types ~preserve cn in
+            InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
           (* Omit the answer for the second binding to exercise the lookup. *)
           if !remaining = 0 then q, residual, []
           else (decr remaining; q, residual, predicates) in
@@ -882,6 +882,11 @@ let tests = "InvarGenT" >::: [
         assert_rejects "witnesses exist for i ≤ -1 or i ≥ 1/2" Hidden_extremum
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
            "Num i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
+      "#93: the written domain can leave one cell of a projected union" >:: (fun () ->
+        assert_scheme "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Num n → Bool" "f"
+          ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
+           "Num i → Bool = \"fun _ -> true\"\n" ^
+           "let f : ∀n[n ≤ 21/4]. Num n → Bool = fun s -> need s"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           List.iter (fun integer_target ->
