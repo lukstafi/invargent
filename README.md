@@ -35,6 +35,8 @@ LIBRARY_PATH=$TC/lib:$TC/lib/lean LEAN_CC=/usr/bin/clang lake exe cache get
 
 Prose in the notes and the documentation follows the style guide in [AGENTS.md](AGENTS.md).
 
+`fleet-worker.sh wave prep` uses a wave-local `project.md` first. It otherwise reads the wave's `project_part`, normally [the project brief](.github/wave-brief.md), at the task's base and falls back to the remote-tracking default-branch tip if the file is absent.
+
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
 
 Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them.

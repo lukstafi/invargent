@@ -1,0 +1,90 @@
+## This project: InvarGenT
+
+InvarGenT infers GADT types with numeric invariants and existential postconditions: the
+maintainer's 2015 thesis tool, revived in November 2026 for an ICFP 2027 submission (deadline 25
+Feb, go/no-go about 20 Jan). The paper's claim is a *checked* search. By default, an independent
+checker (`src/Checker.ml`) regenerates typing obligations from the inferred program and sends
+them to z3 before the compiler writes the answer. The evaluation tables (`bench/`) and the
+programs the checker still refuses are what stand between the tool and that claim. Say what you
+verified by running and what you verified by reading.
+
+## Project conventions (read before editing)
+
+- `README.md` in the worktree: the build, the tests, the checker's options. `AGENTS.md`: the prose
+  style (Pinker's classic style), which governs every PR body, issue comment, doc and note you
+  write, and every comment in code.
+- `@@CHECKOUT@@` is the main checkout at `@@MAIN@@`. Other sessions read it; you never move it.
+- In `src/`, the front end spans `Lexer.mll`, `Parser.mly` and `Terms.ml`. Constraint
+  generation and the per-item driver are in `Infer.ml`. The main loop (`Invariants.ml`), abduction
+  (`Abduction.ml`) and disjunction elimination (`DisjElim.ml`) run the search with the numeric
+  sort (`NumS.ml`). The driver (`InvarGenT.ml`, called by `Main.ml`) invokes the checker
+  (`Checker.ml`, `Smt.ml`) and the Horn export (`Horn.ml`). The 2013-2015 core keeps state in
+  positional tuples and global references and holds disabled trace blocks in the
+  `(*[* ... *]*)` convention. Preserve that style outside the lines your change needs (#18 plans
+  the rewrite), and use an argument where one can replace a new global reference.
+- Fixture programs live in `examples/<name>.gadt`. Golden tests compare the inferred interface
+  to `<name>.gadti.target` and compare generated OCaml text to `<name>.ml.target` where the test
+  pins that text. See `src/InvarGenTTest.ml` and `src/CheckerTest.ml`. Add each new case next to
+  the cases it extends and expect to rebase.
+  `src/InvarGenTTest.ml` holds the checker's **expected-rejection list**. Each entry records the
+  issue for a fixture the checker has refuted. A fix that makes the checker accept one removes
+  its entry in the same PR.
+- A soundness fix is shown by the issue's reproduction: the program is now rejected for the
+  stated reason (assert the error, not just a failure), and a neighbouring program that must stay
+  accepted still is, with the generated OCaml running (`ocaml <file>.ml`). An inferred type that
+  changes in any `*.gadti.target` is named in the PR body with the reason it is still right.
+- This repository merges PRs with a merge commit, so every commit message reaches `@@MAIN@@`: no
+  closing keyword with an issue number in a commit message. There is no formatter gate; match the
+  surrounding code. The compiler's warnings are not fatal, but add none.
+
+## Project tests and traps
+
+- The toolchain is the box's opam switch `5.5.1` (already current in your shell: `which dune` is
+  `~/.opam/5.5.1/bin/dune`) with `ounit2`, and z3 5.4.1 at `/opt/homebrew/bin/z3`, the version CI
+  pins. Install nothing into the switch; a missing tool is a report to the coordinator.
+- `dune build` does not build `src/Tests.exe` (#94): build it with `dune build @all` or let
+  `dune test` build it. `dune build` takes seconds and needs no slot. It writes `_build/` in your
+  worktree, and two `dune` processes in one worktree block each other on its lock, so never start
+  a build while a batch of yours runs.
+- **Every test batch is slot-wrapped, `--cpu`, with two shards and CI's checker time limit.** The
+  box is shared with other workers and another wave, and the checker's verdicts on some fixtures
+  depend on z3's time limit (#39): under load a short limit turns a proof into `Undecided`. The
+  suite's default is one worker per processor. Use the slot wrapper and wait procedure in
+  *Running tests* with this batch command.
+
+      env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force
+
+  A targeted batch replaces `dune test --force` with `dune exec src/Tests.exe -- -only-test
+  <path> [-only-test <path>...]` (`dune exec src/Tests.exe -- -list-test` prints the paths; it
+  needs no slot). Test paths of the form `InvarGenT:7:InvarGenT:N` shift when a sibling adds a
+  case, so look a path up again after every rebase. Iterate on targeted batches. A slot refusal
+  leaves the suite unrun. Use the test batch's own exit status when recording a result.
+- **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
+  This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
+  rules for measurements, cross-box runs and batches expected to hold a slot past about
+  20 minutes still apply. The suite has about 580 cases.
+  The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
+  time under load. Run it once before you open the PR and once on the final head before you
+  merge. CI runs it on every PR push for OCaml 5.3.0 and 5.5.1 on Ubuntu.
+- The fixture suite treats `Undecided, passing (#39): <fixture>` as a pass, including for fixtures
+  listed as refuted. Fixtures marked quantifier-free must still pass the checker without any
+  quantified queries. If an untouched fixture fails because the checker timed out, rerun the case
+  alone under the slot before investigating and record the result in the PR.
+- **Timings taken while siblings run are not measurements.** The 11-30 wave's box reached a load
+  average of 67. A fixture's time goes in a `todo`, a table or an issue only when measured alone,
+  and then it names the Mac. If your task has no measurement reservation, report counts such as
+  passes, rows or candidates when your change affects cost.
+- To try a program by hand, write it under `@@SCR@@/` and run
+  `"@@WT@@/_build/install/default/bin/invargent" <file>.gadt` from that directory: the tool writes
+  `<file>.gadti` and `<file>.ml` beside its input, so never run it on a path inside the worktree
+  except through the test suite (CI fails a PR whose tests leave untracked files). `-no_check`
+  turns the checker off, `-check_log <file>` writes the solver session.
+- Both Macs have z3, Eldarica (`eld`) and Golem 0.9.0. Golem is in `~/.local/bin`. Lean 4.19
+  is on `mac-studio`. See the task part for the environment Mathlib needs there.
+  `macbook-pro` has no Lean. Regenerate tables on the box named in the task part.
+  Run `which golem eld` to check `PATH` before regenerating a solver table, then use
+  `bench/evaluate.py --solvers` to select the columns the task calls for. The script skips
+  solvers it cannot find. See `bench/README.md` for the pinned versions and setup.
+- The pre-sprint compiler some issues compare against is `3804807~1`; it predates Dune and OCaml
+  5. #21's last comment gives the recipe for building an old revision, should you need one. Build
+  it under `@@SCR@@/`, never in the worktree.
