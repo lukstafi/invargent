@@ -1,0 +1,15 @@
+## Notes on the November 30 run
+
+These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [the archived results](../results/floor_division.md).
+
+**Which type tests floor division.** The existential type does. Under the universal type the search chooses `k`. The checker's obligation at a call is `∃k. 2 k ≤ n ∧ n ≤ 2 k + 1` over the reals, and `k = n/2` satisfies it. A program accepted under the universal type has therefore not been shown to tolerate rounding.
+
+**bsearch.** `look` reads the array at `m = div2 (hi + lo)`, which needs `0 ≤ m`. From `0 ≤ lo ≤ hi` and the band, the rationals give `lo - 1/2 ≤ m`. Integer indices give `lo ≤ m`. With `lo = hi = 0`, the rational band admits `m = -1/2`, so it fails to justify the read under the original bounds. The search reaches the 180 s limit. With `look` annotated with its original type it reports "Answers do not converge". The test `if lo <= m`, which always succeeds at run time for these inputs, supplies the missing fact. The search accepts the original types with both the test and the annotation. Under the universal type a typing exists with `k = (hi + lo)/2`, which the search misses even with the annotation.
+
+**heapsort.** `buildheap` starts its loop at `div2 size - 1`, and `heapify` compares its indices with `size` before each access. No inferred type depends on the value of the half. An existential type is opened by `let`, so under the existential type the inline call is a type error ("Type mismatch"). Once the result is let-bound, the program is accepted with its original types.
+
+**fft.** The four expressions that call `div2` or `div4` inline need the same let-binding. After it the search reports "Answers do not converge". The grammar accepts a type scheme only on a toplevel definition, so the loops inside `fft` cannot be annotated, and the original type on `fft` itself does not help. With the last `loop1` moved to the top level, the message becomes "Quantifier violation (numeric inequality)", between an index and four times another. We found no accepted version. Under the universal type the program is accepted with its original type.
+
+**The other programs.** Seven of them declare `div2` and never call it. Under the universal type, `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with types that cover only small inputs: an array of size 1, an array of size at most 7/2, an upper index of at most 0. For `liquid_fft_full`, `liquid_fft_full_asserted` and `liquid_fft_tests` the search answers and the checker cannot decide the obligations of `div2`'s band in `ffttest`.
+
+**The primitive's code.** The variants keep the OCaml implementation, which rounds toward zero. Its result lies in the band on nonnegative integers and on negative multiples of the divisor. The LiquidHaskell ports use `div`, which rounds down. The checker trusts the declared types of external primitives, so this experiment checks inference under the declared bands.
