@@ -2982,7 +2982,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
 
 (* FIXME: eliminate optis from premise, but first try simplifying
    them with both premise and conclusion of a branch. *)
-let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
+let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xbvs
     ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v) ~upward_of
     ~nonparam_vars ~discard ?(iter_no=2) ?caller_checks brs =
   let brs0 = brs and discard0 = discard in
@@ -3352,9 +3352,13 @@ let rec abd_branches ?(discard_dead=true) ~split fixed_for q ~bvs ~xbvs
     if outer = None then retry_fuel := Some !abd_timeout_count;
     try
       Fun.protect ~finally:(fun () -> retry_fuel := outer) (fun () ->
-          abd_branches ~discard_dead:false ~split:(ref want_split) fixed_for
+          let inner_split = ref want_split in
+          let ans = abd_branches ~discard_dead:false ~kept_dead ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
-            ~discard:discard0 ~iter_no ?caller_checks brs0)
+            ~discard:discard0 ~iter_no ?caller_checks brs0 in
+          split := !inner_split;
+          kept_dead := true;
+          ans)
     with Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
        | Retry_exhausted ->
       abd_timeout_flag := timed_out; abd_fail_flag := failed; raise e
@@ -4793,7 +4797,8 @@ let satisfiable ?max_rows ?state cnj =
    Every provider keeps its conclusion, including the unconditional ones. *)
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     ~discard ?(iter_no=2) ?caller_checks brs =
-  let run_split split fixed_for = abd_branches ~split fixed_for q ~bvs ~xbvs
+  let run_split ~kept_dead split fixed_for =
+    abd_branches ~kept_dead ~split fixed_for q ~bvs ~xbvs
       ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
       ?caller_checks brs in
   (* Establishing witness equations first can leave no answer where the
@@ -4801,35 +4806,47 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      calls that way. Abduce from the original branches when the split
      ones fail, within the candidate budget of a retry. Keep the split
      attempt's failure and its hints when both fail. *)
-  let run fixed_for =
-    let split = ref true in
-    try run_split split fixed_for with Terms.Suspect _ as e when !split ->
+  let run retry_kind fixed_for =
+    let split = ref true and kept_dead = ref false in
+    match run_split ~kept_dead split fixed_for with
+    | ans ->
+      Trace.num_abd ~iter_no ~retry:retry_kind
+        ~split:(if !split then Trace.Split else Trace.Unsplit)
+        ~kept_dead:!kept_dead;
+      ans
+    | exception (Terms.Suspect _ as e) when !split ->
       let timed_out = !abd_timeout_flag and failed = !abd_fail_flag in
       let keep_split_failure () =
         abd_timeout_flag := timed_out; abd_fail_flag := failed in
-      let unsplit () = run_split (ref false) fixed_for in
-      try
-        if !retry_fuel <> None then unsplit () else (
-          retry_fuel := Some !abd_timeout_count;
-          Fun.protect ~finally:(fun () -> retry_fuel := None)
-            (fun () -> try unsplit () with Retry_exhausted -> raise e))
-      with
-      | Terms.Suspect _ | Terms.Contradiction _ ->
-        keep_split_failure (); raise e
-      | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
-      | exn -> keep_split_failure (); raise exn in
-  try run (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
+      let unsplit_kept_dead = ref false in
+      let unsplit () =
+        run_split ~kept_dead:unsplit_kept_dead (ref false) fixed_for in
+      let ans =
+        try
+          if !retry_fuel <> None then unsplit () else (
+            retry_fuel := Some !abd_timeout_count;
+            Fun.protect ~finally:(fun () -> retry_fuel := None)
+              (fun () -> try unsplit () with Retry_exhausted -> raise e))
+        with
+        | Terms.Suspect _ | Terms.Contradiction _ ->
+          keep_split_failure (); raise e
+        | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
+        | exn -> keep_split_failure (); raise exn in
+      Trace.num_abd ~iter_no ~retry:retry_kind
+        ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead;
+      ans in
+  try run Trace.Direct (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
        candidates; the ones that fail could check a million. When the
        budget runs out, the retry has failed and the original failure
        stands, with the hint that a larger budget might help. *)
-    let retry fixed_for =
+    let retry retry_kind fixed_for =
       let outer = !retry_fuel in
       if outer = None then
         retry_fuel := Some !abd_timeout_count;
       Fun.protect ~finally:(fun () -> retry_fuel := outer)
-        (fun () -> run fixed_for) in
+        (fun () -> run retry_kind fixed_for) in
     let exhausted = ref false in
     let attempt f = try Some (f ()) with
       | Terms.Contradiction _ | Terms.Suspect _ -> None
@@ -4849,7 +4866,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let global = match attempt (fun () -> constants used given) with
       | None -> give_up () | Some fixed -> fixed in
     let result = if VarMap.is_empty global then None else
-        attempt (fun () -> retry (fun _ -> global)) in
+        attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
     match result with Some answer -> answer | None ->
       let providers = map_some (function
           | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
@@ -4867,7 +4884,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             | _ -> None) guards in
       if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
-      match attempt (fun () -> retry fixed_for) with
+      match attempt (fun () -> retry Trace.Const_local fixed_for) with
       | Some answer -> answer | None -> give_up ()
 
 

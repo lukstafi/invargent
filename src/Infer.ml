@@ -2329,6 +2329,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           (LetRecVal (docu, x, e, defsig, _, loc) as it)
         | new_ex_types,
           (LetVal (docu, PVar (x, _), e, defsig, loc) as it) ->
+          Trace.item x;
           let tests = match it with
             | LetRecVal (_, _, _, _, tests, _) -> tests
             | LetVal _ -> []
@@ -2443,6 +2444,12 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                [ILetRecVal (docu, x, e, typ_sch,
                             tests, {no_choices with opened = elim_extypes; packages}, loc)])
         | new_ex_types, LetVal (docu, p, e, defsig, loc) ->
+          let rec pat_names = function
+            | PVar (x, _) -> [x]
+            | PAnd (p1, p2, _) -> pat_names p1 @ pat_names p2
+            | PCons (_, ps, _) -> concat_map pat_names ps
+            | Zero | One _ -> [] in
+          Trace.item (match pat_names p with [] -> "_" | xs -> String.concat "," xs);
           let avs, sig_vs, sig_cn, t = match defsig with
             | None ->
               let a = fresh_typ_var () in
