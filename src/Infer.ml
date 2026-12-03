@@ -2097,6 +2097,13 @@ let rec const_int = function
   | NumCoef (k, e, _) -> Option.map (fun c -> k * c) (const_int e)
   | _ -> None
 
+(* Expressions whose continuation constraint generation discards. *)
+let rec diverges = function
+  | AssertFalse _ | RuntimeFailure _ -> true
+  | Letin (_, _, a, b, _) -> diverges a || diverges b
+  | AssertLeq (_, _, b, _) | AssertEqty (_, _, b, _) -> diverges b
+  | _ -> false
+
 (* Structural recognisers for exact plain-order key refutations.
    Recognised forms (fail-closed — every other shape stays [Unavailable]):
    - Outer parameters through an unguarded first variable/wildcard arm or
@@ -2105,42 +2112,43 @@ let rec const_int = function
    - One recursive call binding [let x = f args in ...] with every
      numeric-bearing argument kept unchanged, followed by aliases and
      leading guarded [assert false] arms on point integer bands before any
-     live arm.
+     live arm, stopping at non-returning initializers.
    - Unconditional non-recursive base arms packing a constant integer or a
-     direct call to a known [gamma] function returning [Num] on outer
-     parameters or constants.
+     direct call to a known [gamma] function (not shadowed by any parameter
+     or constructor-pattern binding) returning [Num] on outer parameters or
+     constants.
    - Direct, unconditionally evaluated calls to [f] in [tests] with
      concrete integer, tuple, or nullary indexed-constructor arguments,
      stopping before continuations of [AssertFalse] / [RuntimeFailure]. *)
-let iter_unconditional_arms name written body visit =
+let iter_unconditional_arms written body visit =
   let arg_tys = arg_types written in
-  let rec walk params shadowed_name tys expr = match tys, expr with
-    | [], e -> visit (List.rev params) (if shadowed_name then [name] else []) e
+  let rec walk params outer_bound tys expr = match tys, expr with
+    | [], e -> visit (List.rev params) outer_bound e
     | ty :: rest_tys, (Lam (_, arms, _) | ExLam (_, arms, _)) ->
       let rec try_arms seen_tags = function
         | [] -> ()
         | (p, [], rhs) :: rest_arms ->
           let pnames = pat_vars [] p in
-          let shadowed_name' = shadowed_name || List.mem name pnames in
+          let outer_bound' = pnames @ outer_bound in
           let mask_params = List.map (fun (t, opt) ->
               match opt with
               | Some v when List.mem v pnames -> t, None
               | _ -> t, opt) params in
           (match p with
            | PVar (v, _) when seen_tags = [] ->
-             walk ((ty, Some v) :: mask_params) shadowed_name' rest_tys rhs
+             walk ((ty, Some v) :: mask_params) outer_bound' rest_tys rhs
            | One _ when seen_tags = [] ->
-             walk ((ty, None) :: mask_params) shadowed_name' rest_tys rhs
+             walk ((ty, None) :: mask_params) outer_bound' rest_tys rhs
            | PCons (tag, ps, _)
              when unindexed_constructor tag && not (List.mem tag seen_tags)
                   && List.for_all (function PVar _ | One _ -> true | _ -> false) ps ->
-             walk ((ty, None) :: mask_params) shadowed_name' rest_tys rhs;
+             walk ((ty, None) :: mask_params) outer_bound' rest_tys rhs;
              try_arms (tag :: seen_tags) rest_arms
            | _ -> ())
         | _ :: _ -> () in
       try_arms [] arms
     | _ -> () in
-  walk [] false arg_tys body
+  walk [] [] arg_tys body
 
 (* Necessary constraints projected onto [slot_vars] from unconditional
    non-recursive base arms that pack a constant or a direct [gamma] call. *)
@@ -2153,11 +2161,10 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
       when t' = tag && x = y -> Some rhs
     | Cons (t', [rhs], _) when t' = tag -> Some rhs
     | _ -> None in
-  let param_of_var params shadowed v =
-    if List.mem v shadowed then None else
-      List.find_map (fun (ty, opt) ->
-          match opt with Some p when p = v -> Some ty | _ -> None) params in
-  iter_unconditional_arms name written body (fun params shadowed e ->
+  let param_of_var params v =
+    List.find_map (fun (ty, opt) ->
+        match opt with Some p when p = v -> Some ty | _ -> None) params in
+  iter_unconditional_arms written body (fun params outer_bound e ->
       match pack_expr e with
       | None -> ()
       | Some rhs ->
@@ -2165,7 +2172,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
           | Some c -> Some (eq value (Cst (c, 1)) :: post)
           | None ->
             (match unwind_app rhs with
-             | Var (f, _), args when f <> name && not (List.mem f shadowed) ->
+             | Var (f, _), args when f <> name && not (List.mem f outer_bound) ->
                (match List.assoc_opt f gamma with
                 | None -> None
                 | Some sch ->
@@ -2177,7 +2184,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
                        let arg_eqs = concat_map (fun (f_ty, arg) ->
                            match arg with
                            | Var (v, _) ->
-                             (match param_of_var params shadowed v with
+                             (match param_of_var params v with
                               | Some p_ty ->
                                 List.map (fun (a, b) -> eq a b) (align f_ty p_ty)
                               | None -> if has_num_sort f_ty then raise Not_found else [])
@@ -2211,12 +2218,16 @@ let unconditional_call_guards name written body bands =
       Some (Between (Cst (l, 1), Cst (u, 1)))
     | _ -> None in
   let rec guarded_assert_bands aliases = function
+    | Letin (_, _, AssertFalse _, _, _) -> []
+    | Letin (_, _, (RuntimeFailure _ as rhs), _, _) -> guarded_assert_bands aliases rhs
     | Letin (_, PVar (a, _), Var (src, _), rest, _) when List.mem src aliases ->
       guarded_assert_bands (a :: aliases) rest
     | Letin (_, p, rhs, rest, _) ->
-      let shadowed = pat_vars [] p in
-      let remaining = List.filter (fun v -> not (List.mem v shadowed)) aliases in
-      guarded_assert_bands aliases rhs @ guarded_assert_bands remaining rest
+      let from_rhs = guarded_assert_bands aliases rhs in
+      if diverges rhs then from_rhs else
+        let shadowed = pat_vars [] p in
+        let remaining = List.filter (fun v -> not (List.mem v shadowed)) aliases in
+        from_rhs @ guarded_assert_bands remaining rest
     | App (Lam (_, arms, _), Var (scrut, _), _) when List.mem scrut aliases ->
       let rec walk acc = function
         | [] -> acc
@@ -2229,29 +2240,32 @@ let unconditional_call_guards name written body bands =
       walk [] arms
     | _ -> [] in
   let rec scan_body params shadowed = function
+    | Letin (_, _, AssertFalse _, _, _) | Letin (_, _, RuntimeFailure _, _, _) -> false
     | Letin (_, p, rhs, rest, _) ->
-      let found = match p with
-        | PVar (res, _) ->
-          (match unwind_app rhs with
-           | Var (fn, _), args when fn = name && not (List.mem name shadowed)
-               && List.length args = List.length params ->
-             let same_num = List.for_all2 (fun (ty, param_opt) arg ->
-                 if not (has_num_sort ty) then true else
-                   match param_opt, arg with
-                   | Some v, Var (a, _) -> v = a && not (List.mem v shadowed)
-                   | _ -> false) params args in
-             if same_num then
-               let covered = guarded_assert_bands [res] rest in
-               List.for_all (fun b -> List.mem b covered) bands
-             else false
-           | _ -> false)
-        | _ -> false in
-      found || scan_body params (pat_vars [] p @ shadowed) rest
+      if diverges rhs then false else
+        let found = match p with
+          | PVar (res, _) ->
+            (match unwind_app rhs with
+             | Var (fn, _), args when fn = name && not (List.mem name shadowed)
+                 && List.length args = List.length params ->
+               let same_num = List.for_all2 (fun (ty, param_opt) arg ->
+                   if not (has_num_sort ty) then true else
+                     match param_opt, arg with
+                     | Some v, Var (a, _) -> v = a && not (List.mem v shadowed)
+                     | _ -> false) params args in
+               if same_num then
+                 let covered = guarded_assert_bands [res] rest in
+                 List.for_all (fun b -> List.mem b covered) bands
+               else false
+             | _ -> false)
+          | _ -> false in
+        found || scan_body params (pat_vars [] p @ shadowed) rest
     | AssertLeq (_, _, rest, _) | AssertEqty (_, _, rest, _) ->
       scan_body params shadowed rest
     | _ -> false in
   let matched = ref false in
-  iter_unconditional_arms name written body (fun params shadowed e ->
+  iter_unconditional_arms written body (fun params outer_bound e ->
+      let shadowed = if List.mem name outer_bound then [name] else [] in
       if not !matched && scan_body params shadowed e then matched := true);
   !matched
 
@@ -2262,11 +2276,6 @@ let unconditional_call_guards name written body bands =
 let concrete_test_calls name written tests =
   let open NumDefs in
   let arg_tys = arg_types written in
-  let rec diverges = function
-    | AssertFalse _ | RuntimeFailure _ -> true
-    | Letin (_, _, a, b, _) -> diverges a || diverges b
-    | AssertLeq (_, _, b, _) | AssertEqty (_, _, b, _) -> diverges b
-    | _ -> false in
   let constructor_indices tag c ts =
     match Hashtbl.find_opt sigma c with
     | Some (vs, phi, [], c_n, pvs) when c_n = tag && List.length pvs = List.length ts ->
