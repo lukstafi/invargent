@@ -17,6 +17,15 @@ For every program in bench/programs.tsv:
 
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
 
+The CSV records a checker verdict on success with checking enabled or
+from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
+Other diagnostics supply no verdict. The source metrics count nonblank
+lines and the tokens efunction, ematch, eif, assert num and assert type
+outside nested comments and strings. The signature metrics read only
+top-level val blocks of the generated .gadti, with indented continuation
+lines, and recognise the printed ∃. These scans do not parse terms or
+types, or read a target signature for metrics.
+
 With --ablation, the script instead runs InvarGenT alone with each proposal
 strategy switched off in turn (-disable), and writes ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
@@ -136,14 +145,21 @@ def verdict(out, status):
     return "error"
 
 
+CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
+
+
 def undecided_or(status, out):
-    """The outcome of a check by InvarGenT."""
+    r"""The outcome of a check by InvarGenT.
+
+    >>> undecided_or(2, "Checker: [refuted] 2 obligations fail:\n    solver answered unknown")
+    'fails'
+    """
     if status == 0:
         return "passes"
     if status is None:
         return "timeout"
-    if any(w in out for w in ("could not decide", "ran out of its limit",
-                              "answered unknown")):
+    rejection = CHECKER_REJECTION.search(out)
+    if rejection and rejection.group(1) == "undecided":
         return "undecided"
     return "fails"
 
@@ -158,6 +174,58 @@ ANNOT = re.compile(r"^\s*let\s+(rec\s+)?[\w']+\s*:", re.M)
 def annotations(source):
     """Type annotations on definitions written in the source."""
     return len(ANNOT.findall(source))
+
+
+STRING = r'"(?:[^"\\]|\\(?:[\s\S]|\Z))*(?:"|\Z)'
+CODE_GAP = re.compile(r"\(\*|" + STRING)
+COMMENT_TOKEN = re.compile(
+    r"\(\*|\*\)|" + STRING + r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
+)
+MARKER = re.compile(r"(?<![\w'])(?:efunction|ematch|eif)(?![\w'])")
+ASSERTION = re.compile(r"(?<![\w'])assert\s+(?:num|type)(?![\w'])")
+VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
+
+
+def without_comments_and_strings(source):
+    r"""Preserve layout and token boundaries while hiding text in literals and comments.
+
+    >>> code = without_comments_and_strings('(* eif (* assert num *) *) efunction "(* ematch"')
+    >>> MARKER.findall(code)
+    ['efunction']
+    >>> code = without_comments_and_strings('assert (* eif *) type x = x')
+    >>> [hint.split() for hint in ASSERTION.findall(code)]
+    [['assert', 'type']]
+    >>> MARKER.findall(without_comments_and_strings('f\'"\' efunction" '))
+    []
+    >>> signature = 'external val primitive : ∃n. A n\nval f :\n   ∃n. A n\nval g : A'
+    >>> ['∃' in val for val in VALUE_SIGNATURE.findall(without_comments_and_strings(signature))]
+    [True, False]
+    """
+    parts = []
+    depth = end = offset = 0
+    while True:
+        tokens = COMMENT_TOKEN if depth else CODE_GAP
+        match = tokens.search(source, offset)
+        if match is None:
+            break
+        offset = match.end()
+        token = match.group()
+        if depth == 0:
+            parts.append(source[end:match.start()])
+            start = match.start()
+        if token.startswith('"') and depth == 0:
+            parts.append('"' + "\n" * token.count("\n"))
+            end = match.end()
+        elif token == "(*":
+            depth += 1
+        elif token == "*)" and depth:
+            depth -= 1
+            if depth == 0:
+                end = match.end()
+                parts.append(" " + "\n" * source.count("\n", start, end))
+    if depth == 0:
+        parts.append(source[end:])
+    return "".join(parts)
 
 
 HEADER = {
@@ -362,9 +430,13 @@ def evaluate(row, args, solvers):
     try:
         src = os.path.join(EXAMPLES, name + ".gadt")
         shutil.copy(src, work)
-        source = open(src).read()
-        res["annotations"] = annotations(source)
         gadt = name + ".gadt"
+        source = open(os.path.join(work, gadt)).read()
+        code = without_comments_and_strings(source)
+        res["annotations"] = annotations(source)
+        res["source_lines"] = sum(bool(line.strip()) for line in source.splitlines())
+        res["existential_markers"] = len(MARKER.findall(code))
+        res["assertion_hints"] = len(ASSERTION.findall(code))
         status, out, secs = run(
             [EXE, "-no_verif", "-no_ml", "-horn", name + ".smt2"] + flags + [gadt],
             args.infer_timeout, cwd=work)
@@ -372,20 +444,31 @@ def evaluate(row, args, solvers):
         if status is None:
             res["invargent"] = "timeout"
         elif status != 0:
+            rejection = CHECKER_REJECTION.search(out)
             checker = [l for l in out.splitlines() if l.startswith("Checker:")]
             res["invargent"] = "checker rejects" if checker else "rejects"
             res["detail"] = (checker or out.strip().splitlines()[-1:] or [""])[0][:160]
+            if rejection:
+                res["checker_verdict"] = rejection.group(1)
+                res["detail"] = rejection.group()[:160]
         else:
             res["invargent"] = "accepts"
+            if "-no_check" not in flags:
+                res["checker_verdict"] = "accepted"
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
+            signature = open(got).read() if os.path.exists(got) else None
+            if signature is not None:
+                vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
+                res["definitions"] = len(vals)
+                res["existential_signature"] = int(any("∃" in val for val in vals))
             # The examples #38 turned into rejections have no target, so
             # an acceptance of one is recorded rather than compared.
             if not os.path.exists(target):
                 res["expected_type"] = "no target"
             else:
-                res["expected_type"] = ("yes" if os.path.exists(got) and
-                                        normalize(open(got).read()) ==
+                res["expected_type"] = ("yes" if signature is not None and
+                                        normalize(signature) ==
                                         normalize(open(target).read()) else "no")
         horn = os.path.join(work, name + ".smt2")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
@@ -871,6 +954,8 @@ COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "annotations", "predicates", "rules", "queries", "existential",
            "quantified", "answer_solves", "answer_solves_int",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
+METRIC_COLUMNS = ["checker_verdict", "source_lines", "existential_markers",
+                  "assertion_hints", "definitions", "existential_signature"]
 
 
 def liquidhaskell_table():
@@ -1293,7 +1378,7 @@ def main():
         write_entry_any(results, solvers, tc, args)
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
-        + ["flags", "note", "detail"]
+        + ["flags", "note", "detail"] + METRIC_COLUMNS
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()

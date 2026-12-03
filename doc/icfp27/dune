@@ -11,9 +11,7 @@
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
-  %{project_root}/bench/liquidhaskell.tsv
-  (glob_files %{project_root}/examples/*.gadt)
-  (glob_files %{project_root}/examples/*.gadti.target))
+  %{project_root}/bench/liquidhaskell.tsv)
  (action
   (run python3 gen_numbers.py --root %{project_root} --out .)))
 

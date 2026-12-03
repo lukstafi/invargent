@@ -191,7 +191,12 @@ type state = {
   assumed : bool ref;
 }
 
-let reject msg loc = raise (Rejected {msg; loc; refuted = true})
+let rejection_message ~refuted detail =
+  Printf.sprintf "Checker: [%s] %s"
+    (if refuted then "refuted" else "undecided") detail
+
+let reject detail loc =
+  raise (Rejected {msg = rejection_message ~refuted:true detail; loc; refuted = true})
 
 (** {2 The search's witnesses}
 
@@ -202,7 +207,7 @@ let reject msg loc = raise (Rejected {msg; loc; refuted = true})
     implies [∃v. Q]. A wrong witness makes the conclusion fail. *)
 
 let malformed what loc =
-  reject ("Checker: the search's witness " ^ what ^ " is malformed") loc
+  reject ("the search's witness " ^ what ^ " is malformed") loc
 
 (* The variable at a path in a type: an argument index at each step. *)
 let rec var_at_path t path =
@@ -289,11 +294,11 @@ let constructor st k loc =
     let ws, sb = renaming (closed_vars vs phi (args @ c_args)) in
     ws, hvsubst_formula sb phi, List.map (hvsubst_typ sb) args, c_n,
     List.map (hvsubst_typ sb) c_args
-  with Not_found -> reject ("Checker: undefined constructor " ^ cns_str k) loc
+  with Not_found -> reject ("undefined constructor " ^ cns_str k) loc
 
 let check_arity k expected found loc =
   if expected <> found then
-    reject (Printf.sprintf "Checker: arity mismatch for %s (expected %d, found %d)"
+    reject (Printf.sprintf "arity mismatch for %s (expected %d, found %d)"
               (cns_str k) expected found) loc
 
 let rec single_assert_false = function
@@ -363,7 +368,7 @@ let rec gen st env e t : f =
   match e with
   | Var (x, loc) ->
     (match List.assoc_opt x env with
-     | None -> reject ("Checker: undefined variable " ^ x) loc
+     | None -> reject ("undefined variable " ^ x) loc
      | Some ((vs, phi, ty) as sch) ->
        let ws, sb = renaming vs in
        let phi = hvsubst_formula sb phi and ty = hvsubst_typ sb ty in
@@ -546,7 +551,7 @@ let bound_schemes st p sch schs loc =
       let bs, prem, penv = pat_binds st p uty in
       let xty' = hvsubst_typ xsb xty in
       let xt = try List.assoc x penv with Not_found ->
-        reject ("Checker: " ^ x ^ " is not bound by the pattern") loc in
+        reject (x ^ " is not bound by the pattern") loc in
       (* Whatever the pattern binds is the value's to choose, so it is
          universal: a hidden type cannot become the scheme's. *)
       let ctx = {st.ctx with item = "the type of " ^ x} in
@@ -1056,13 +1061,13 @@ let report failures =
   let refuted = List.exists (fun (_, _, r) -> r) failures in
   match failures with
   | [] -> ()
-  | [msg, loc, _] -> raise (Rejected {msg = "Checker: " ^ msg; loc; refuted})
+  | [detail, loc, _] -> raise (Rejected {msg = rejection_message ~refuted detail; loc; refuted})
   | ((_, loc, _) :: _) as all ->
-    let msg = Format.asprintf "Checker: %d obligations fail:@\n%a"
+    let detail = Format.asprintf "%d obligations fail:@\n%a"
         (List.length all)
         (Format.pp_print_list (fun ppf (msg, loc, _) ->
              Format.fprintf ppf "  %a: %s" pr_place loc msg)) all in
-    raise (Rejected {msg; loc; refuted})
+    raise (Rejected {msg = rejection_message ~refuted detail; loc; refuted})
 
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items

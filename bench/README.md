@@ -59,12 +59,19 @@ Two checks guard the export:
 ## Columns
 
 - `InvarGenT`: accepts, rejects, checker rejects (the checker of #16 refutes the answer or cannot decide it), or timeout.
+- `checker_verdict`: accepted, refuted or undecided. The cell is blank when the run produces no checker verdict.
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
 - `annotations`: type annotations on definitions in the source. The claim is none.
+- `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
+- `definitions`, `existential_signature`: the number of top-level `val` bindings and whether any of those signatures contains an existential type (1 or 0). The cells come from the run's `.gadti` and are blank if it produced none.
 - `predicates`, `existential heads`: from the header of the exported file.
 - `answer solves clauses`: the result of `-horn_check_answer`, on the Real clauses (and in the CSV, `answer_solves_int`, on the integer reading).
 - `spacer`, `spacer_int`, `eldarica`: Spacer on the Real clauses, Spacer and Eldarica on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
+
+Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
+
+The historical `results.csv` leaves the verdict and metric cells blank. The paper leaves their aggregates open until the rerun in #87.
 
 ## Limits
 
