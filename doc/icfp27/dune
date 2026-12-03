@@ -1,11 +1,13 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
 ; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
-; The rule declares no targets so `dune build @all` skips it; outputs are
-; copied back into the source tree via DUNE_SOURCEROOT.
+; The rule declares no targets so `dune build @all` skips it; `(universe)`
+; ensures reruns restore deleted outputs, and the copy resolves this directory
+; relative to `%{workspace_root}`.
 
 (rule
  (alias paper)
  (deps
+  (universe)
   (sandbox always)
   gen_numbers.py
   %{project_root}/bench/results/results.csv
@@ -20,4 +22,12 @@
   (progn
    (run python3 gen_numbers.py --root %{project_root} --out .)
    (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)
-   (run sh -c "cp -f numbers.tex tables.tex paper.pdf \"${DUNE_SOURCEROOT:?}/doc/icfp27/\""))))
+   (run
+    sh
+    -c
+    "ws=$(cd \"$1\" && pwd -P) && cur=$(pwd -P) && shift && case \"$cur\" in \"$ws\"/*) cp -f \"$@\" \"${DUNE_SOURCEROOT:?}/${cur#\"$ws\"/}/\" ;; *) echo 'cannot resolve source directory' >&2; exit 1 ;; esac"
+    _
+    %{workspace_root}
+    numbers.tex
+    tables.tex
+    paper.pdf))))

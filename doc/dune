@@ -1,19 +1,32 @@
 ; `dune build @pdf` rebuilds the PDFs with TeXmacs and copies them into doc/.
 ; Each rule declares no targets so `dune build @all` skips it even where
-; TeXmacs is installed; outputs are copied to the source tree via DUNE_SOURCEROOT.
+; TeXmacs is installed; `(universe)` ensures reruns restore deleted outputs,
+; and each copy resolves this directory relative to `%{workspace_root}`.
 
 (rule
  (alias pdf)
- (deps (sandbox always) invargent-article.tm invargent.tm biblio.bib)
+ (deps (universe) (sandbox always) invargent-article.tm invargent.tm biblio.bib)
  (action
   (progn
    (run texmacs -c invargent-article.tm invargent.pdf -q)
-   (run sh -c "cp -f invargent.pdf \"${DUNE_SOURCEROOT:?}/doc/invargent.pdf\""))))
+   (run
+    sh
+    -c
+    "ws=$(cd \"$1\" && pwd -P) && cur=$(pwd -P) && shift && case \"$cur\" in \"$ws\"/*) cp -f \"$@\" \"${DUNE_SOURCEROOT:?}/${cur#\"$ws\"/}/\" ;; *) echo 'cannot resolve source directory' >&2; exit 1 ;; esac"
+    _
+    %{workspace_root}
+    invargent.pdf))))
 
 (rule
  (alias pdf)
- (deps (sandbox always) invargent-manual-article.tm invargent-manual.tm)
+ (deps (universe) (sandbox always) invargent-manual-article.tm invargent-manual.tm)
  (action
   (progn
    (run texmacs -c invargent-manual-article.tm invargent-manual.pdf -q)
-   (run sh -c "cp -f invargent-manual.pdf \"${DUNE_SOURCEROOT:?}/doc/invargent-manual.pdf\""))))
+   (run
+    sh
+    -c
+    "ws=$(cd \"$1\" && pwd -P) && cur=$(pwd -P) && shift && case \"$cur\" in \"$ws\"/*) cp -f \"$@\" \"${DUNE_SOURCEROOT:?}/${cur#\"$ws\"/}/\" ;; *) echo 'cannot resolve source directory' >&2; exit 1 ;; esac"
+    _
+    %{workspace_root}
+    invargent-manual.pdf))))
