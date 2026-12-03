@@ -1,30 +1,23 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
 ; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
-; The generated files and the PDF are promoted into this directory.
+; The rule declares no targets so `dune build @all` skips it; outputs are
+; copied back into the source tree via DUNE_SOURCEROOT.
 
 (rule
  (alias paper)
- (mode promote)
- (targets numbers.tex tables.tex)
  (deps
+  (sandbox always)
   gen_numbers.py
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv
-  %{project_root}/bench/liquidhaskell.tsv)
- (action
-  (run python3 gen_numbers.py --root %{project_root} --out .)))
-
-(rule
- (alias paper)
- (mode promote)
- (targets paper.pdf)
- (deps
+  %{project_root}/bench/liquidhaskell.tsv
   paper.tex
   refs.bib
-  numbers.tex
-  tables.tex
   (glob_files sec-*.tex)
   appendix.tex)
  (action
-  (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)))
+  (progn
+   (run python3 gen_numbers.py --root %{project_root} --out .)
+   (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)
+   (run sh -c "cp -f numbers.tex tables.tex paper.pdf \"${DUNE_SOURCEROOT:?}/doc/icfp27/\""))))

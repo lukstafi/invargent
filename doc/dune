@@ -1,17 +1,19 @@
-; `dune build @pdf` rebuilds the PDFs with TeXmacs and promotes them into doc/.
+; `dune build @pdf` rebuilds the PDFs with TeXmacs and copies them into doc/.
+; Each rule declares no targets so `dune build @all` skips it even where
+; TeXmacs is installed; outputs are copied to the source tree via DUNE_SOURCEROOT.
 
 (rule
  (alias pdf)
- (mode promote)
- (targets invargent.pdf)
- (deps invargent-article.tm invargent.tm biblio.bib)
+ (deps (sandbox always) invargent-article.tm invargent.tm biblio.bib)
  (action
-  (run texmacs -c invargent-article.tm %{targets} -q)))
+  (progn
+   (run texmacs -c invargent-article.tm invargent.pdf -q)
+   (run sh -c "cp -f invargent.pdf \"${DUNE_SOURCEROOT:?}/doc/invargent.pdf\""))))
 
 (rule
  (alias pdf)
- (mode promote)
- (targets invargent-manual.pdf)
- (deps invargent-manual-article.tm invargent-manual.tm)
+ (deps (sandbox always) invargent-manual-article.tm invargent-manual.tm)
  (action
-  (run texmacs -c invargent-manual-article.tm %{targets} -q)))
+  (progn
+   (run texmacs -c invargent-manual-article.tm invargent-manual.pdf -q)
+   (run sh -c "cp -f invargent-manual.pdf \"${DUNE_SOURCEROOT:?}/doc/invargent-manual.pdf\""))))
