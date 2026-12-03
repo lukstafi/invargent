@@ -248,9 +248,12 @@ let tests = "Horn" >::: [
 
     "nested local packages use the earlier opening's index" >:: (fun () ->
         let source = CheckerTest.fixture_source "liquid_heapsort_heapify_simpler2" in
-        let annotated, annot, _, text = export source in
-        assert_header text "; Existential heads: 0.";
-        check_answer (annotated, annot));
+        let with_local = CheckerTest.replace_once source ~sub:"let left ="
+            ~by:"let rec identity x = x in\n  let left =" in
+        List.iter (fun source ->
+            let annotated, annot, _, text = export source in
+            assert_header text "; Existential heads: 0.";
+            check_answer (annotated, annot)) [source; with_local]);
 
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in

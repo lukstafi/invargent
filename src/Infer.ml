@@ -1545,28 +1545,17 @@ let infer_prog_mockup (prog : program) =
       live_packages extys @ extys_acc, VarSet.union pres pres_acc, cn_and cn cn_acc)
     cns ([], VarSet.empty, And [])
 
-let rec has_letrec : iexpr -> bool = function
-  | Letrec _ -> true
-  | Var _ | Num _ | String _ | AssertFalse _ -> false
-  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) -> has_letrec a || has_letrec b
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_letrec a
-  | Cons (_, args, _) -> List.exists has_letrec args
-  | Lam (_, cls, _) | ExLam (_, cls, _) ->
-    List.exists (fun (_, gs, e) ->
-        has_letrec e || List.exists (fun (a, b) -> has_letrec a || has_letrec b) gs) cls
-  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-    has_letrec a || has_letrec b || has_letrec c
-
-(* Each [let ... in] pattern of the expression, with the patterns of the
-   [let ... in]s whose bodies enclose it. *)
+(* Each opening outside the defining expression of a local [let rec],
+   with the patterns of the openings whose bodies enclose it. The local
+   scheme can introduce index names while checking that definition. *)
 let letin_scopes (e : iexpr) =
   let acc = ref [] in
   let rec walk outer = function
     | Letin (_, p, e1, e2, _) ->
       acc := (p, outer) :: !acc; walk outer e1; walk (p :: outer) e2
     | Var _ | Num _ | String _ | AssertFalse _ -> ()
-    | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _) ->
-      walk outer a; walk outer b
+    | NumAdd (a, b, _) | App (a, b, _) -> walk outer a; walk outer b
+    | Letrec (_, _, _, _, body, _) -> walk outer body
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk outer a
     | Cons (_, args, _) -> List.iter (walk outer) args
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
@@ -1594,10 +1583,8 @@ let rec path_to v = function
 
 (* The parameters of each package the definition opens, as the search
    solved them: over the definition's indices and the indices of the
-   packages opened before. A site with any other variable, or a definition
-   with local schemes, whose names could shadow, exports nothing. *)
+   packages opened before. A site with any other variable exports nothing. *)
 let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
-  if has_letrec e then [] else
   preserving_fresh_ids @@ fun () ->
   let solved t = hvsubst_typ nice_sb (subst_typ res_sb t) in
   (* The opened value's type is the package's predicate variable; its
@@ -1613,18 +1600,18 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
          else Some (hvsubst_typ renaming ty)
        | _ -> None)
     | t -> Some t in
+  let scope = vars_of_list vs and scopes = letin_scopes e in
   let selected = List.filter_map (function
-      | p, Some i ->
+      | p, Some i when List.mem_assq p scopes ->
         (match List.assq_opt p !package_openings with
          | Some (j, package, value) when i = j ->
            let value = match opened_type i value with Some t -> t | None -> value in
            Some (p, i, solved package, solved value)
          | _ -> None)
-      | _, None -> None) elim in
-  let scope = vars_of_list vs and scopes = letin_scopes e in
+      | _ -> None) elim in
   List.filter_map (fun (p, i, package, _) ->
       (* Only an opening whose body encloses this one is in scope here. *)
-      let enclosing = try List.assq p scopes with Not_found -> [] in
+      let enclosing = List.assq p scopes in
       match package with
       | TCons (Extype k, ts) when k = i ->
         (try

@@ -308,11 +308,12 @@ let in_path prog =
 (** When set, every command sent to a solver is copied here. *)
 let log : out_channel option ref = ref None
 
-let send s cmd =
+let send ?(record=true) s cmd =
   output_string s.oc cmd;
   output_char s.oc '\n';
   match !log with
-  | Some ch -> output_string ch cmd; output_char ch '\n'
+  | Some ch when record -> output_string ch cmd; output_char ch '\n'
+  | Some _ -> ()
   | None -> ()
 
 let rec read_line s =
@@ -351,6 +352,8 @@ let start command ~rlimit ~timeout_ms =
   let name = Filename.basename prog in
   let s = {name; rlimit; timeout_ms; ic; oc; closed = false} in
   try
+  (* Start each recorded session with fresh declarations and options. *)
+  Option.iter (fun ch -> output_string ch "(reset)\n") !log;
   configure s;
   send s "(echo \"ready\")";
   flush s.oc;
@@ -436,6 +439,6 @@ let check ?(quantified=false) ?(default_first=false) s =
 let close s =
   if not s.closed then (
     s.closed <- true;
-    (try send s "(exit)"; flush s.oc with Sys_error _ -> ());
+    (try send ~record:false s "(exit)"; flush s.oc with Sys_error _ -> ());
     ignore (try Unix.close_process (s.ic, s.oc)
             with Unix.Unix_error _ | Sys_error _ -> Unix.WEXITED 0))

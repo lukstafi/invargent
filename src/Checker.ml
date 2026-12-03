@@ -1132,7 +1132,7 @@ let check_retrying solver retry per_item =
           i + 1, List.rev_append failures acc) (0, []) first))))
   else report (List.concat_map fst first)
 
-let with_solver k =
+let with_solver ?(timeout = !timeout_ms) k =
   (* The solver starts even with nothing to send: a missing solver is an
      error for every program, not only for those with a hard obligation. *)
   if !log_file <> "" && !Smt.log = None then
@@ -1140,7 +1140,7 @@ let with_solver k =
   let solver_error msg =
     raise (Report_toplevel ("Checker: " ^ msg ^ "; turn the checker off with -no_check.", None)) in
   let solver =
-    try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:!timeout_ms with
+    try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
     | Not_found ->
       raise (Report_toplevel
                ("Checker: the SMT solver `" ^ !solver_command ^ "` is not \
@@ -1158,7 +1158,10 @@ let derive_invariants ?solver annot =
   | families ->
     match solver with
     | Some solver -> solve_invariants solver families
-    | None -> with_solver (fun solver -> solve_invariants solver families)
+    | None ->
+      (* Export and model validation must derive the same premises. These
+         quantifier-free queries use a resource limit independent of load. *)
+      with_solver ~timeout:0 (fun solver -> solve_invariants solver families)
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
