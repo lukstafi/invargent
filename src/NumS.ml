@@ -2243,7 +2243,9 @@ let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
     let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
   let reorder = List.map (norm_w ~cmp_v:order) in
   let below = diff ~cmp_v ([margin,!/1],!/0,loc) goal in
-  let _,bounds,_,_ = solve ~eqn:(reorder eqn) ~ineqn:(reorder (below::ineqn))
+  let _,bounds,_,_ =
+    solve ~charge:(search_row_charge "abd_simple.solve")
+      ~eqn:(reorder eqn) ~ineqn:(reorder (below::ineqn))
       ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
   try let _, upper = VarMap.find margin bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
@@ -2278,6 +2280,8 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
   let counter = ref 0 in
   let limit = !abd_candidates_count in
   let candidates = ref 0 in
+  (* A first search also spends budget before scoring or pruning candidates.
+     A retry shares its existing pool with other calls to simple abduction. *)
   let spend_first, spend_candidate =
     match !retry_fuel with
     | Some _ -> ignore, spend_retry_fuel
@@ -2884,14 +2888,16 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     let peq, bounds, _, pairs = split_flatten ~cmp_v prem in
     if pairs = [] then [] else
     try
-      let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
+      let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller")
+          ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
       let pairs = List.map (subst_2w ~cmp_v sb) pairs in
       [sb, bounds, pairs]
     with Terms.Contradiction _ -> []) checks in
   let branch state prem =
     let e, i, o, s = state in
     try
-      let e, i, o, s = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs:e ~ineqs:i ~optis:o ~suboptis:s ~cnj:prem
+      let e, i, o, s = solve ~charge:(search_row_charge "abd_branches.recover_caller")
+          ~eqs:e ~ineqs:i ~optis:o ~suboptis:s ~cnj:prem
           ~cmp_v ~cmp_w q.uni_v in
       let entails = search_implies ~cmp_v ~cmp_w q.uni_v e i o s in
       (* Disjunctions can hide a contradiction until their arms are split. *)
@@ -2922,7 +2928,8 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
   let translations = lazy (concat_map (fun (uses, prem) ->
       let peq, _, _, _ = split_flatten ~cmp_v prem in
       try
-        let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller") ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
+        let sb, _, _, _ = solve ~charge:(search_row_charge "abd_branches.recover_caller")
+            ~eqs ~eqn:peq ~cmp_v ~cmp_w q.uni_v in
         List.map (fun (_, rn) -> rn, sb) uses
       with Terms.Contradiction _ -> []) (Lazy.force calls)) in
   let drift_guards (a, b as pair) =
@@ -2966,7 +2973,8 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
       (* Reduce a disjunction to one arm only if the whole proposed guard
          entails it. This can expose a simple cap among several max bounds. *)
       let eqs, ineqs, opts, subs =
-        solve ~charge:(search_row_charge "abd_branches.recover_caller") ~ineqn:bounds ~suboptis:pairs ~cmp_v ~cmp_w q.uni_v in
+        solve ~charge:(search_row_charge "abd_branches.recover_caller")
+          ~ineqn:bounds ~suboptis:pairs ~cmp_v ~cmp_w q.uni_v in
       let forced w = search_implies ~cmp_v ~cmp_w q.uni_v eqs ineqs opts subs [] [w] [] [] in
       let linear, disj = List.fold_right (fun (a, b as p) (ws, ps) ->
           if forced a then a::ws, ps else if forced b then b::ws, ps
@@ -3070,7 +3078,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
          try
            let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_opti_eqn, _,
                d_extremum_bounds =
-             solve_aux ~charge:(search_row_charge "abd_branches.prepare") ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
+             solve_aux ~charge:(search_row_charge "abd_branches.prepare")
+               ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
                ~eqs:VarMap.empty ~ineqs:VarMap.empty
                ~eqs':VarMap.empty ~cnj:[] ~cnj':[]
                ~eqn:d_eqn ~ineqn:d_ineqn
@@ -3158,8 +3167,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                             (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2),
                           d2_ineqn) ->
                          if br == br2 then g_acc
-                         else if implies_case ~charge:(search_row_charge "implies") ~cmp_v ~cmp_w q.uni_v
-                             d_eqs d_ineqs
+                         else if implies_case ~charge:(search_row_charge "implies")
+                             ~cmp_v ~cmp_w q.uni_v d_eqs d_ineqs
                              d2_eqn d2_ineqn [] []
                          then (
                            (*[* Format.printf
@@ -3320,9 +3329,9 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
          try
-           let (eqs, ineqs, _, _ as prem) = solve ~charge:(search_row_charge "abd_branches.validation")
-             ~eqn:d_eqn ~ineqn:d_ineqn
-             ~cmp_v ~cmp_w q.uni_v in
+           let (eqs, ineqs, _, _ as prem) =
+             solve ~charge:(search_row_charge "abd_branches.validation")
+               ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
            let prem_n_concl = solve ~charge:(search_row_charge "abd_branches.validation")
                ~eqs ~ineqs
                ~eqn:c_eqn ~ineqn:c_ineqn ~optis:c_optis ~suboptis:c_suboptis

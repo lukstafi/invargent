@@ -854,6 +854,11 @@ let tests = "NumS" >::: [
       ["", "j<=0 ∧ -j<=2"; "-k<=2", "i+j+1<=2 ∧ 0<=-k ∧ j<=1"]
       (numeric_formula "k<=0 ∧ j<=0 ∧ -j<=2 ∧ i<=1"));
 
+  "row limit stops preparing answer validation" >:: (fun () ->
+    assert_abduction_row_limit ~check:"abd_branches.validation" ~limit:0 ~used:0
+      ["", "2<=2 i"; "i+j<=i+1", "j+k+1<=-k ∧ -i=-i"; "-k<=2 j", "2 k<=2 i"]
+      (numeric_formula "k+1<=0 ∧ 1<=i"));
+
   "row limit stops the strict abduction implication" >:: (fun () ->
     assert_abduction_row_limit ~check:"implies" ~limit:0 ~used:0 ["0<=i", "0<=i"] []);
 
