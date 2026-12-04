@@ -1306,6 +1306,82 @@ let pick = efunction
                  "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
                  "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
                  "let f = fun h -> let t = mk 0 in match h with BWrap x -> use x t"));
+      "#128: hidden witnesses between universal keys and across guarded sibling arms" >:: (fun () ->
+        let shape1_decls n_guard =
+          bounded_wrap n_guard ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+          "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
+          "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
+        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+          (shape1_decls "0 ≤ n ∧ n ≤ 2" ^
+           "let f = fun a h -> let t = mk 0 in match h with BWrap x -> use a x t");
+        let shape1_mka_decls mk_guard n_guard =
+          bounded_wrap n_guard ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀m,k[" ^ mk_guard ^ "]. Integer m → T k = \"fun _ -> MkT\"\n" ^
+          "external let use : ∀m,i,k,j[min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
+          "T k → Integer m → Integer i → Bool = \"fun _ _ _ -> true\"\n" in
+        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+          (shape1_mka_decls "m ≤ k" "0 ≤ n ∧ n ≤ 2" ^
+           "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
+        assert_scheme ~integer_target:true ~check:true "Outer → Bounded → Bool" "f"
+          ("datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
+           shape1_decls "0 ≤ n ∧ n ≤ 2" ^
+           "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t");
+        assert_rejects "witness lifted before OWrap cannot depend on m" Hidden_extremum
+          ("datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
+           shape1_decls "0 ≤ n ∧ n ≤ 2" ^
+           "let f = let t = mk 0 in function OWrap a -> function BWrap x -> use a x t");
+        assert_rejects "BWrap admitting n = -1 leaves m <= k <= m - 1 empty" Hidden_extremum
+          (shape1_decls "-1 ≤ n ∧ n ≤ 2" ^
+           "let f = fun a h -> let t = mk 0 in match h with BWrap x -> use a x t");
+        assert_rejects "BWrap with n <= 2 alone admits negative n" Hidden_extremum
+          (shape1_mka_decls "m ≤ k" "n ≤ 2" ^
+           "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
+        assert_rejects "mk requiring m + 1 <= k fails at n = 0" Hidden_extremum
+          (shape1_mka_decls "m + 1 ≤ k" "0 ≤ n ∧ n ≤ 2" ^
+           "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
+        (* Shape 2: sibling arms with distinct guards sharing an outer mk 0 witness. *)
+        let choice_decls b1 b2 =
+          "datatype Choice\n" ^
+          "datacons A : ∀n[" ^ b1 ^ "]. Integer n ⟶ Choice\n" ^
+          "datacons B : ∀n[" ^ b2 ^ "]. Integer n ⟶ Choice\n" in
+        let shape2_use =
+          "datatype Phantom : int\n" ^
+          "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+          "external let use : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" in
+        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+          (choice_decls "n ≤ 5" "n ≤ 5" ^ shape2_use ^
+           "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
+        assert_rejects "second sibling arm with n <= 6 exceeds k <= 5" Hidden_extremum
+          (choice_decls "n ≤ 5" "n ≤ 6" ^ shape2_use ^
+           "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
+        let incompat_decls =
+          choice_decls "0 ≤ n ∧ n ≤ 1" "0 ≤ n ∧ n ≤ 0" ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+          "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
+          "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" in
+        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+          (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B _ -> True");
+        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+          (incompat_decls ^ "let f = let t = mk 0 in function A _ -> True | B x -> le x t");
+        assert_rejects "incompatible sibling arms sharing outer mk 0 must be refused" Hidden_extremum
+          (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B x -> le x t");
+        (* Combined Shape 1 + Shape 2: ∀m. ∃k. (∀n1. A) ∧ (∀n2. B). *)
+        let comb_decls b2 =
+          choice_decls "0 ≤ n ∧ n ≤ 2" b2 ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+          "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
+          "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
+        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Choice → Bool" "f"
+          (comb_decls "0 ≤ n ∧ n ≤ 3" ^
+           "let f = fun a c -> let t = mk 0 in match c with A x -> use a x t | B x -> use a x t");
+        assert_rejects "negative n in second sibling arm refutes combined Shape 1 + Shape 2" Hidden_extremum
+          (comb_decls "-1 ≤ n ∧ n ≤ 3" ^
+           "let f = fun a c -> let t = mk 0 in match c with A x -> use a x t | B x -> use a x t"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in

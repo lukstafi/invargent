@@ -435,6 +435,82 @@ let tests = "NumS" >::: [
          ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "k≤l ∧ l≤k+1"]
          ~keys ~witnesses ~admissions:[frac_post]
          ~post:[] (numeric_formula "0≤n ∧ n≤1")));
+  "#128: quantified_clauses_valid handles alternating prefixes and guarded sibling clauses" >:: (fun () ->
+    let v name = VNam (Int_sort, name) in
+    let vs names = vars_of_list (List.map v names) in
+    let nf s = if s = "" then [] else numeric_formula s in
+    (* Shape 1: ∀m. ∃k. ∀n. ∃j. (0 <= n <= 2) => m <= k <= m + n. *)
+    let post1 = nf "min(j, m + -k)≤0 ∧ min(j, k + -m + -n)≤0 ∧ 1≤j" in
+    let prefix1 = [Forall (vs ["m"]); Exists (vs ["k"]); Forall (vs ["n"]); Exists (vs ["j"])] in
+    assert_bool "∀m ∃k ∀n ∃j holds with k = m"
+      (quantified_clauses_valid ~prefix:prefix1 [nf "0≤n ∧ n≤2", post1]);
+    assert_bool "n = -1 leaves no k in [m, m + n]"
+      (not (quantified_clauses_valid ~prefix:prefix1 [nf "-1≤n ∧ n≤2", post1]));
+    assert_bool "unbounded negative n fails"
+      (not (quantified_clauses_valid ~prefix:prefix1 [nf "n≤2", post1]));
+    let promoted1 = [Exists (vs ["k"]); Forall (vs ["m"; "n"]); Exists (vs ["j"])] in
+    assert_bool "no single k works for every m"
+      (not (quantified_clauses_valid ~prefix:promoted1 [nf "0≤n ∧ n≤2", post1]));
+    assert_bool "∀m ∃k ∀n. k = m + n is false"
+      (not (quantified_clauses_valid
+              ~prefix:[Forall (vs ["m"]); Exists (vs ["k"]); Forall (vs ["n"])]
+              [nf "0≤n ∧ n≤2", nf "k=m+n"]));
+    (* Closed/strict boundary preservation across nested alternations. *)
+    assert_bool "outer guard 0 <= m stays factored while k = m witnesses [0, 1]"
+      (quantified_clauses_valid
+         ~prefix:[Forall (vs ["m"]); Exists (vs ["k"]); Forall (vs ["n"])]
+         [nf "0≤m ∧ 0≤n ∧ n≤1", nf "k≤m ∧ m≤k+n"]);
+    assert_bool "strictly tighter bound m + 1 <= k + n fails at n = 0"
+      (not (quantified_clauses_valid
+              ~prefix:[Forall (vs ["m"]); Exists (vs ["k"]); Forall (vs ["n"])]
+              [nf "0≤m ∧ 0≤n ∧ n≤1", nf "k≤m ∧ m+1≤k+n"]));
+    (* Shape 2: shared outer witness k across guarded sibling arms. *)
+    let prefix2 = [Exists (vs ["k"]); Forall (vs ["n1"; "n2"])] in
+    let arm1 = nf "n1≤5", nf "k≤5 ∧ n1≤max(k, 3)" in
+    let arm2 = nf "n2≤5", nf "k≤5 ∧ n2≤max(k, 3)" in
+    assert_bool "k = 5 satisfies both guarded sibling arms"
+      (quantified_clauses_valid ~prefix:prefix2 [nf "", nf "k≤5"; arm1; arm2]);
+    assert_bool "n2 <= 6 refutes k <= 5 on the second arm"
+      (not (quantified_clauses_valid ~prefix:prefix2
+              [nf "", nf "k≤5"; arm1; nf "n2≤6", nf "k≤5 ∧ n2≤max(k, 3)"]));
+    let inc1 = nf "0≤n1 ∧ n1≤1", nf "n1≤k" in
+    let inc2 = nf "0≤n2 ∧ n2≤0", nf "k≤n2" in
+    assert_bool "each incompatible arm alone has a witness"
+      (quantified_clauses_valid ~prefix:[Exists (vs ["k"]); Forall (vs ["n1"])] [inc1] &&
+       quantified_clauses_valid ~prefix:[Exists (vs ["k"]); Forall (vs ["n2"])] [inc2]);
+    assert_bool "jointly k >= 1 and k <= 0 is empty"
+      (not (quantified_clauses_valid ~prefix:prefix2 [inc1; inc2]));
+    (* Combined Shape 1 + Shape 2: ∀m ∃k ∀n1,n2 ∃j1,j2. *)
+    let comb_prefix = [Forall (vs ["m"]); Exists (vs ["k"]);
+                       Forall (vs ["n1"; "n2"]); Exists (vs ["j1"; "j2"])] in
+    let c1 = nf "0≤n1 ∧ n1≤2", nf "min(j1, m + -k)≤0 ∧ min(j1, k + -m + -n1)≤0 ∧ 1≤j1" in
+    let c2 = nf "0≤n2 ∧ n2≤3", nf "min(j2, m + -k)≤0 ∧ min(j2, k + -m + -n2)≤0 ∧ 1≤j2" in
+    assert_bool "k = m satisfies both arms under ∀m ∃k ∀n1,n2"
+      (quantified_clauses_valid ~prefix:comb_prefix [c1; c2]);
+    assert_bool "negative n2 refutes combined Shape 1 + Shape 2"
+      (not (quantified_clauses_valid ~prefix:comb_prefix
+              [c1; nf "-1≤n2 ∧ n2≤3", snd c2]));
+    (* Shared late witness under disjoint vs overlapping outer guards. *)
+    let late_prefix = [Forall (vs ["m"]); Exists (vs ["k"])] in
+    assert_bool "disjoint outer guards let k vary per region"
+      (quantified_clauses_valid ~prefix:late_prefix
+         [nf "0≤m ∧ m≤4", nf "k=0"; nf "6≤m ∧ m≤10", nf "k=10"]);
+    assert_bool "overlapping outer guards fail at m = 5"
+      (not (quantified_clauses_valid ~prefix:late_prefix
+              [nf "0≤m ∧ m≤6", nf "k=0"; nf "4≤m ∧ m≤10", nf "k=10"]));
+    (* Budget and precondition checks. *)
+    assert_raises Projection_limit (fun () ->
+        ignore (quantified_clauses_valid ~max_rows:3 ~prefix:prefix1
+                  [nf "0≤n ∧ n≤2", post1]));
+    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: admission variable not bound by Forall")
+      (fun () ->
+        ignore (quantified_clauses_valid ~prefix:[Exists (vs ["k"])] [nf "k≤5", nf "k≤5"]));
+    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: post variable not bound in prefix")
+      (fun () ->
+        ignore (quantified_clauses_valid ~prefix:[Forall (vs ["m"])] [nf "0≤m", nf "k≤m"]));
+    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: overlapping quantifier blocks")
+      (fun () ->
+        ignore (quantified_clauses_valid ~prefix:[Forall (vs ["m"]); Exists (vs ["m"])] [])));
   "an extremum arm can settle the last private witness" >:: (fun () ->
     let hidden = VarSet.singleton (VNam (Int_sort, "m")) in
     let cells = project_exists ~vars:hidden

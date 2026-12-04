@@ -330,6 +330,7 @@ let satisfiable q (ty_st, num_st) cnj =
 let hidden_extremum_msg = Infer.hidden_extremum_msg
 
 let hidden_extremum_budget = 12
+let hidden_extremum_row_budget () = max 20000 !NumS.search_max_rows
 let hidden_extremum_budget_msg =
   "Too many min/max requirements on hidden indices to verify"
 
@@ -364,14 +365,16 @@ type extremum_check =
       to the residual that no branch requires, so group all positive
       conclusions with the residual's equations and check under the owning
       invariants.
-   3. The branch-premise obligation check (#76): a requirement on a
+   3. The branch-premise obligation check (#76, #128): a requirement on a
       pattern-bound or guarded index may hold only under its branch's
       premise (constructor guard, [when] guard, or opened postcondition).
-      When the relevant live branches form a premise chain, check each
-      branch under its premise (unified with the residual's type
-      equations, with strictly outer defining equalities eliminated)
-      against its active conclusions. When they have incomparable premises,
-      check the joint obligations under their common premise.
+      Each relevant live branch is prepared under its own premise (with
+      shared non-refined conclusion type equalities preserved across arms
+      and strictly outer defining equalities eliminated where scope allows).
+      When the prepared branches form a premise chain with no witness before
+      any public key, each branch is checked independently. Otherwise all
+      prepared branches are checked jointly under their own guards,
+      eliminating alternating quantifier blocks in [q.cmp_v] order.
 
    When layer 2 or 3 accepts a group, only conclusions whose whole premise
    the invariants imply replace it in the returned numeric residual, so a
@@ -434,28 +437,118 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
     | Some all, Some facts -> Some (all @ aliases, facts @ aliases)
     | _ -> None) in
+  (* Build quantifier blocks from outermost to innermost by grouping witnesses
+     by the set of public keys each precedes under [q.cmp_v]. If those sets
+     do not form a nested chain (e.g. a non-preorder test [cmp_v]), fall back
+     soundly to the promoted split. *)
+  let build_quant_prefix ~all_keys ~all_witnesses =
+    let univ_keys = VarSet.filter is_public all_keys in
+    let non_pub_keys = VarSet.diff all_keys univ_keys in
+    let inner, outer = VarSet.partition
+        (fun w -> not (VarSet.exists (fun u -> q.cmp_v w u = Left_of) univ_keys))
+        all_witnesses in
+    let promoted =
+      (if VarSet.is_empty outer then [] else [NumS.Exists outer]) @
+      (if VarSet.is_empty all_keys then [] else [NumS.Forall all_keys]) @
+      (if VarSet.is_empty inner then [] else [NumS.Exists inner]) in
+    if VarSet.is_empty all_witnesses || VarSet.is_empty univ_keys then
+      promoted, promoted, inner
+    else
+      let by_after =
+        VarSet.fold (fun w acc ->
+            let after = VarSet.filter (fun u -> q.cmp_v w u = Left_of) univ_keys in
+            let rec insert = function
+              | [] -> [after, VarSet.singleton w]
+              | (s, ws) :: rest when VarSet.equal s after -> (s, VarSet.add w ws) :: rest
+              | item :: rest -> item :: insert rest in
+            insert acc)
+          all_witnesses [] in
+      let groups = List.sort (fun (s1, _) (s2, _) ->
+          compare (VarSet.cardinal s2) (VarSet.cardinal s1)) by_after in
+      let rec is_nested = function
+        | [] | [_] -> true
+        | (s1, _) :: ((s2, _) :: _ as rest) ->
+          VarSet.subset s2 s1 && is_nested rest in
+      if not (is_nested groups) then promoted, promoted, inner
+      else
+        let push_forall vs acc =
+          if VarSet.is_empty vs then acc else NumS.Forall vs :: acc in
+        let push_exists vs acc =
+          if VarSet.is_empty vs then acc else NumS.Exists vs :: acc in
+        let rec build prev_keys acc = function
+          | [] -> List.rev (push_forall (VarSet.union prev_keys non_pub_keys) acc)
+          | [(s, ws)] when VarSet.is_empty s ->
+            let acc = push_forall (VarSet.union prev_keys non_pub_keys) acc in
+            List.rev (push_exists ws acc)
+          | (s, ws) :: rest ->
+            let slice = VarSet.diff prev_keys s in
+            let acc = push_forall slice acc in
+            let acc = push_exists ws acc in
+            build s acc rest in
+        build univ_keys [] groups, promoted, inner in
+  let has_alternation prefix =
+    let foralls = List.fold_left (fun n -> function
+        | NumS.Forall _ -> n + 1 | NumS.Exists _ -> n) 0 prefix in
+    foralls >= 2 in
+  let with_owner_admission (witnesses_i, extra_admission, post_i) =
+    let keys_i = VarSet.diff (NumDefs.fvs_formula post_i) witnesses_i in
+    let base_keys_i = VarSet.union keys_i (NumDefs.fvs_formula extra_admission) in
+    let admission_i = owner_invariant base_keys_i @ extra_admission in
+    witnesses_i, admission_i, post_i in
   (* [Some true] when witnesses exist at every admitted key, [None] when
      the group is past the budget. *)
-  let witnessed ?(extra_admission=[]) witnesses post =
-    let keys = VarSet.diff (NumDefs.fvs_formula post) witnesses in
-    let base_keys = VarSet.union keys (NumDefs.fvs_formula extra_admission) in
-    let admission = owner_invariant base_keys @ extra_admission in
-    let admitted = NumDefs.fvs_formula admission in
-    let all_keys = VarSet.union keys admitted in
-    if not (VarSet.is_empty (VarSet.inter admitted witnesses)) then Some false
+  let check_quantified_clauses clauses_list =
+    let all_witnesses = List.fold_left (fun acc (w, _, _) ->
+        VarSet.union acc w) VarSet.empty clauses_list in
+    let all_admitted = List.fold_left (fun acc (_, adm, _) ->
+        VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_list in
+    if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
     (* Projection splits every extremum into its two arms. *)
-    else if List.length (List.filter extremum post) > hidden_extremum_budget then None
-    else if post = [] then Some true
+    else if List.exists (fun (_, _, post_i) ->
+        List.length (List.filter extremum post_i) > hidden_extremum_budget) clauses_list
+    then None
     else
-      (* Hidden indices quantified before a universal key stay free so
-         [common_result_possible] picks one value before all keys. *)
-      let univ_keys = VarSet.filter is_public all_keys in
-      let inner = VarSet.filter
-          (fun w -> not (VarSet.exists (fun u -> q.cmp_v w u = Left_of) univ_keys))
-          witnesses in
-      try Some (NumS.common_result_possible ~keys:all_keys
-                  ~witnesses:inner ~admissions:[admission] ~post [])
-      with Not_found -> Some false in
+      let active = List.filter (fun (_, _, post_i) -> post_i <> []) clauses_list in
+      if active = [] then Some true
+      else
+        let post_vars = List.fold_left (fun acc (_, _, p) ->
+            VarSet.union acc (NumDefs.fvs_formula p)) VarSet.empty active in
+        let active_witnesses = VarSet.inter all_witnesses post_vars in
+        let all_keys = VarSet.diff
+            (List.fold_left (fun acc (_, adm, p) ->
+                 VarSet.union acc (VarSet.union (NumDefs.fvs_formula adm)
+                                     (NumDefs.fvs_formula p)))
+               VarSet.empty active)
+            active_witnesses in
+        let exact, promoted, inner =
+          build_quant_prefix ~all_keys ~all_witnesses:active_witnesses in
+        let run_qe prefix pairs =
+          try Some (NumS.quantified_clauses_valid
+                      ~max_rows:(hidden_extremum_row_budget ())
+                      ~prefix pairs)
+          with NumS.Projection_limit -> None
+             | Failure msg when msg = "int_of_big_int" -> None
+             | Not_found -> Some false in
+        match active with
+        | [_, admission, post] ->
+          (* Keep the lazy, unbounded single-clause check as the fast path so
+             existing acceptances keep their cost and verdict. *)
+          let fast =
+            try Some (NumS.common_result_possible ~keys:all_keys
+                        ~witnesses:inner ~admissions:[admission] ~post [])
+            with Not_found -> Some false in
+          if fast = Some true || not (has_alternation exact) then fast
+          else run_qe exact [admission, post]
+        | _ ->
+          let pairs = List.map (fun (_, adm, post) -> adm, post) active in
+          if has_alternation exact then
+            match run_qe promoted pairs with
+            | Some true -> Some true
+            | Some false -> run_qe exact pairs
+            | None -> None
+          else run_qe exact pairs in
+  let witnessed ?(extra_admission=[]) witnesses post =
+    check_quantified_clauses [with_owner_admission (witnesses, extra_admission, post)] in
   let outer_concls_of rows raw_prem =
     concat_map (fun (p, _, _, c) ->
         if subformula p raw_prem && not (subformula raw_prem p) then c else []) rows in
@@ -478,80 +571,149 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
         with Contradiction _ -> VarMap.empty in
   let prem_num_of rows raw_prem prem =
     numeric (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem) in
-  let check_at rows raw_prem prem prem_num required_b post_b =
-    let nsb = outer_eq_subst rows raw_prem prem in
-    let subst = if VarMap.is_empty nsb then fun f -> f
-      else List.map (NumDefs.nsubst_atom nsb) in
-    let prem_num = subst prem_num in
-    let post_b = subst post_b in
-    let required_b = VarSet.inter required_b (NumDefs.fvs_formula post_b) in
-    witnessed ~extra_admission:prem_num required_b post_b in
-  let check_branch_obligations witnesses required post_all =
+  let check_branch_obligations _witnesses required _post_all =
     let rows = Lazy.force clauses in
     let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
         match prem_num_of rows raw_prem prem with
         | None -> None
         | Some prem_num -> Some (raw_prem, prem, prem_num, concl)) rows in
-    let relevant = List.filter (fun (_, _, _, concl) ->
-        match numeric (ty_res @ concl) with
+    let relevant = List.filter (fun (_, prem, _, concl) ->
+        match numeric (ty_res @ ty_eqs prem @ concl) with
         | None -> true
         | Some c ->
           List.exists (fun a -> not (VarSet.is_empty (VarSet.inter required (hidden a)))) c)
         live_rows in
-    if relevant = [] then Some true
+    let relevant_live = List.filter (fun (_, _, prem_num, _) ->
+        let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
+        match NumS.satisfiable adm with Left _ -> false | Right _ -> true) relevant in
+    if relevant_live = [] then Some true
     else
-      let is_chain = List.for_all (fun (p1, _, _, _) ->
-          List.for_all (fun (p2, _, _, _) -> subformula p1 p2 || subformula p2 p1)
-            relevant) relevant in
-      (* Independent per-branch checks are sound on a chain only when no
-         shared witness is chosen before a branch's universal key; otherwise
-         different branches could pick incompatible values for that outer
-         witness. Fall back to the joint common-premise check in that case. *)
-      let has_outer_witness =
-        match relevant with
-        | [] | [_] -> false
-        | _ ->
-          let all_public = VarSet.filter is_public
-              (List.fold_left (fun acc (_, _, prem_num, _) ->
-                   VarSet.union acc (NumDefs.fvs_formula prem_num))
-                 (NumDefs.fvs_formula post_all) relevant) in
-          VarSet.exists (fun w ->
-              VarSet.exists (fun u -> q.cmp_v w u = Left_of) all_public) required in
-      if is_chain && not has_outer_witness then
-        let combine acc verdict = match acc, verdict with
-          | Some false, _ | _, Some false -> Some false
-          | None, _ | _, None -> None
-          | Some true, Some true -> Some true in
-        List.fold_left (fun acc (raw_prem, prem, prem_num, _) ->
-            if acc = Some false then acc else
+      (* Preserve shared type equalities across sibling conclusions (for
+         instance [a = Integer k1] in one arm and [a = Integer k2] in another)
+         while excluding type variables refined by branch-specific premises. *)
+      let ty_vars_of a =
+        VarSet.filter (fun v -> var_sort v = Type_sort) (fvs_atom a) in
+      let common_prem = match relevant_live with
+        | [] -> []
+        | (_, prem0, _, _) :: rest ->
+          List.filter (fun a ->
+              List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
+      let common_ty_prem = ty_eqs common_prem in
+      let branch_ty_seeds = List.fold_left (fun acc (_, prem, _, _) ->
+          List.fold_left (fun acc a ->
+              if List.exists (fun c -> subformula [a] [c]) common_ty_prem then acc
+              else VarSet.union acc (ty_vars_of a))
+            acc (ty_eqs prem))
+        VarSet.empty relevant_live in
+      let rec close_ty vs eqs =
+        let vs', rest = List.fold_left (fun (vs, rest) a ->
+            let avs = ty_vars_of a in
+            if VarSet.is_empty (VarSet.inter vs avs) then vs, a :: rest
+            else VarSet.union vs avs, rest) (vs, []) eqs in
+        if VarSet.cardinal vs' = VarSet.cardinal vs then vs
+        else close_ty vs' rest in
+      let common_concl_ty =
+        if List.length relevant_live <= 1 then []
+        else
+          ty_eqs (concat_map (fun (p, _, _, c) ->
+              if List.for_all (fun (rp, _, _, _) -> subformula p rp) relevant_live
+              then c else []) rows) in
+      let branch_refined_ty =
+        if VarSet.is_empty branch_ty_seeds then VarSet.empty
+        else close_ty branch_ty_seeds (ty_res @ common_ty_prem @ common_concl_ty) in
+      let joint_concl_ty =
+        if List.length relevant_live <= 1 then []
+        else
+          let all_concl = concat_map (fun (p, _, _, c) ->
+              if List.exists (fun (rp, _, _, _) -> subformula p rp) relevant_live
+              then c else []) rows in
+          List.filter (fun a ->
+              VarSet.is_empty (VarSet.inter branch_refined_ty (ty_vars_of a)))
+            (ty_eqs all_concl) in
+      let joint_ty_opt =
+        if joint_concl_ty = [] then Some ([], [])
+        else
+          try
+            let solved = solve ~use_quants:false q.op
+                (ty_res @ common_ty_prem @ joint_concl_ty) in
+            Some (to_formula solved.cnj_typ, solved.cnj_num)
+          with Contradiction _ -> None in
+      match joint_ty_opt with
+      | None -> Some false
+      | Some (joint_ty_eqs, joint_ty_num) ->
+        let raw_clauses = List.map (fun (raw_prem, prem, prem_num, _) ->
             let active_concl = concat_map (fun (p, _, _, c) ->
                 if subformula p raw_prem then c else []) rows in
-            let verdict = match numeric (ty_res @ ty_eqs prem @ active_concl) with
-              | None -> Some false
-              | Some concl_num ->
-                let required_b, post_b, _ = group witnesses [] (concl_num @ aliases) in
-                check_at rows raw_prem prem prem_num required_b post_b in
-            combine acc verdict)
-          (Some true) relevant
-      else
-        match relevant with
-        | [] -> assert false
-        | (raw0, prem0, _, _) :: rest ->
-          let common_raw = List.filter (fun a ->
-              List.for_all (fun (p, _, _, _) -> subformula [a] p) rest) raw0 in
-          let common_prem = List.filter (fun a ->
-              List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
-          match prem_num_of rows common_raw common_prem with
-          | None -> Some true
-          | Some prem_num ->
-            let joint_concl = concat_map (fun (p, _, _, c) ->
-                if List.exists (fun (rp, _, _, _) -> subformula p rp) relevant
-                then c else []) rows in
-            match numeric (ty_res @ ty_eqs common_prem @ joint_concl) with
-            | None -> Some false
+            match numeric (ty_res @ joint_ty_eqs @ ty_eqs prem @ active_concl) with
+            | None ->
+              let contra = [NumDefs.Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
+              raw_prem, prem_num, VarSet.empty, contra, VarMap.empty
             | Some concl_num ->
-              let required_c, post_c, _ = group witnesses [] (concl_num @ aliases) in
-              check_at rows common_raw common_prem prem_num required_c post_c in
+              let required_b, post_b, _ =
+                group required [] (concl_num @ aliases @ joint_ty_num) in
+              (* Restrict [outer_eq_subst] locally for quantified proofs so an
+                 outer witness is never erased into a later universal key. *)
+              let nsb =
+                VarMap.filter (fun v t ->
+                    not (VarSet.exists (fun u -> q.cmp_v v u = Left_of)
+                           (NumDefs.fvs_term t)))
+                  (outer_eq_subst rows raw_prem prem) in
+              raw_prem, prem_num, required_b, post_b, nsb)
+          relevant_live in
+        let witness_counts = List.fold_left (fun acc (_, _, req_b, _, _) ->
+            VarSet.fold (fun v m ->
+                let n = match VarMap.find_opt v m with Some n -> n | None -> 0 in
+                VarMap.add v (n + 1) m) req_b acc)
+          VarMap.empty raw_clauses in
+        let shared_witness v =
+          match VarMap.find_opt v witness_counts with Some n -> n >= 2 | None -> false in
+        let prepared = List.map (fun (raw_prem, prem_num, required_b, post_b, nsb) ->
+            let subst = if VarMap.is_empty nsb then fun f -> f
+              else List.map (NumDefs.nsubst_atom nsb) in
+            let prem_num = subst prem_num in
+            let kept_eqs = VarMap.fold (fun v t acc ->
+                if VarSet.mem v required_b && shared_witness v then
+                  NumDefs.Eq (Lin (1, 1, v), t, dummy_loc) :: acc
+                else acc) nsb [] in
+            let post_b = kept_eqs @ subst post_b in
+            let required_b = VarSet.inter required_b (NumDefs.fvs_formula post_b) in
+            raw_prem, with_owner_admission (required_b, prem_num, post_b))
+          raw_clauses in
+        let clauses_prepared = List.map snd prepared in
+        let all_witnesses = List.fold_left (fun acc (w, _, _) ->
+            VarSet.union acc w) VarSet.empty clauses_prepared in
+        let all_admitted = List.fold_left (fun acc (_, adm, _) ->
+            VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_prepared in
+        if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
+        else
+          let is_chain = List.for_all (fun (p1, _) ->
+              List.for_all (fun (p2, _) -> subformula p1 p2 || subformula p2 p1)
+                prepared) prepared in
+          (* Independent per-branch checks are sound on a chain only when no
+             shared witness precedes any public key of the prepared clauses. *)
+          let has_outer_witness =
+            match clauses_prepared with
+            | [] | [_] -> false
+            | _ ->
+              let all_public = VarSet.filter is_public
+                  (List.fold_left (fun acc (_, adm, post) ->
+                       VarSet.union acc (VarSet.union (NumDefs.fvs_formula adm)
+                                           (NumDefs.fvs_formula post)))
+                     VarSet.empty clauses_prepared) in
+              VarSet.exists (fun w ->
+                  VarSet.exists (fun u -> q.cmp_v w u = Left_of) all_public)
+                all_witnesses in
+          if is_chain && not has_outer_witness then
+            let combine acc verdict = match acc, verdict with
+              | Some false, _ | _, Some false -> Some false
+              | None, _ | _, None -> None
+              | Some true, Some true -> Some true in
+            List.fold_left (fun acc clause ->
+                if acc = Some false then acc
+                else combine acc (check_quantified_clauses [clause]))
+              (Some true) clauses_prepared
+          else
+            check_quantified_clauses clauses_prepared in
   let keeps_live_branches cell =
     let rows = Lazy.force clauses in
     List.for_all (fun (raw_prem, prem, _, _) ->
