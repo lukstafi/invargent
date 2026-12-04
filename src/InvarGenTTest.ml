@@ -1791,11 +1791,7 @@ let pick = efunction
         test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "moving_native_menu";
       "the argument and recursive result are jointly integral" >::
-        (fun () ->
-          (* The assert false form infers 7/4 ≤ n: over the rationals the
-             negative check narrows the domain that integrality kept. *)
-          todo "#69: the assert false form of this fixture loses its integer domain";
-          run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "joint_native_guard" ());
+        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "joint_native_guard";
       "one affine guard separates both live constructors" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "oblique_guard";
       "negative guards share their choices across the live branches" >::

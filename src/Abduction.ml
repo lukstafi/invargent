@@ -1146,7 +1146,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          separator search. *)
       let live_neg, dead_neg =
         List.partition
-          (fun (_, guard, _) -> is_right (NumS.satisfiable (ans_num @ guard)))
+          (fun (_, guard, _) -> is_right (NumS.satisfiable ~round_int:true (ans_num @ guard)))
           num_neg_cns in
       let live_origs = List.map (fun (orig, _, _) -> orig) live_neg in
       let live_raw =
@@ -1157,7 +1157,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       let live_proposal =
         if live_raw = [] then []
         else
-          let excludes = still_excludes ~sat:NumS.satisfiable live_origs (ans_num @ live_raw) in
+          let excludes = still_excludes ~sat:(NumS.satisfiable ~round_int:true)
+              live_origs (ans_num @ live_raw) in
           let step1 =
             trim_atoms (fun a others ->
                 not (all_input a) && excludes (ans_num @ others))

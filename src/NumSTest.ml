@@ -543,6 +543,52 @@ let tests = "NumS" >::: [
     ignore (project_exists ~max_rows:2 ~vars post);
     assert_raises Projection_limit (fun () ->
         ignore (project_single_cell ~max_rows:2 ~vars ~admission:[] post)));
+  "integer elimination projects equal floor quotients" >:: (fun () ->
+    let vars = VarSet.singleton (VNam (Int_sort, "n")) in
+    List.iter (fun d ->
+        let band = numeric_formula
+            (Printf.sprintf "%d k≤n ∧ n≤%d k+%d ∧ %d j≤n ∧ n≤%d j+%d"
+               d d (d - 1) d d (d - 1)) in
+        let goal = numeric_formula "k=j" in
+        let proves = function
+          | [cell] -> implies_cnj (satisfiable_exn cell) goal
+          | _ -> assert_failure "expected one nonempty projected cell" in
+        assert_bool "the rounded projection implies equality over the rationals"
+          (proves (project_exists ~round_int:true ~vars band));
+        assert_bool "the rational projection admits unequal quotients"
+          (not (proves (project_exists ~vars band)))) [2; 4]);
+  "integer elimination retains fractional mixed bounds" >:: (fun () ->
+    let vars = VarSet.singleton (VNam (Int_sort, "j")) in
+    let check premise point = match project_exists ~round_int:true ~vars (numeric_formula premise) with
+      | [cell] ->
+        assert_bool "the fractional boundary point survives elimination"
+          (is_right (satisfiable ~round_int:true (cell @ numeric_formula point)))
+      | _ -> assert_failure "expected one nonempty projected cell" in
+    check "7/4+x≤j ∧ j≤n" "n=2 ∧ x=1/4";
+    check "7/4≤j ∧ j≤x" "x=2";
+    check "7/4≤j+x ∧ j+x≤y" "y=7/4 ∧ x=3/4");
+  "integer elimination rounds weak and strict bounds in the right direction" >:: (fun () ->
+    let checked s = satisfiable ~round_int:true (numeric_formula s) in
+    assert_bool "there is no integer in [5/4, 7/4]" (not (is_right (checked "5/4≤n ∧ 4 n≤7")));
+    assert_bool "the lower bound rounds to minus one" (is_right (checked "-7/4≤n ∧ n=-1"));
+    assert_bool "the upper bound rounds to minus two" (not (is_right (checked "n≤-7/4 ∧ n=-1")));
+    let proves premise conclusion =
+      implies_cnj ~round_int:true (satisfiable_exn (numeric_formula premise))
+        (numeric_formula conclusion) in
+    assert_bool "the integer midpoint is at least the lower input"
+      (proves "2 m≤i+l ∧ i+l≤2 m+1 ∧ 0≤l ∧ l≤i" "l≤m");
+    assert_bool "a positive fractional value is still possible for x"
+      (not (proves "x≤1/2" "x≤0")));
+  "integer elimination rounds stored bounds after substitution" >:: (fun () ->
+    let first = numeric_formula "z≤n ∧ n≤z+1" in
+    let second = numeric_formula "z=2 k+1/2" in
+    let old = satisfiable_exn ~round_int:true first in
+    let incremental = satisfiable_exn ~round_int:true ~state:old second in
+    let batch = satisfiable_exn ~round_int:true (first @ second) in
+    let goal = numeric_formula "n=2 k+1" in
+    List.iter (fun state ->
+        assert_bool "the new equation pins both sides to the same integer"
+          (implies_cnj state goal)) [incremental; batch]);
   "project private admission witnesses onto shared coordinates" >:: (fun () ->
     let hidden = vars_of_list [VNam (Int_sort, "j"); VNam (Int_sort, "l")] in
     let check domain expected =

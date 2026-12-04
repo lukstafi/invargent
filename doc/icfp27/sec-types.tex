@@ -41,7 +41,8 @@ Constraints are interpreted in a fixed model $\mathcal{M}$.
 Types are finite trees.
 Integer variables range over $\mathbb{Z}$ and rational variables range over $\mathbb{Q}$.
 A numeric atom may compare terms that mention both sorts.
-The search uses rational elimination for implications and the checker enforces the sorts of the variables.
+The search can round a derived bound when every remaining variable is an integer.
+The checker enforces the sorts of the variables in every obligation.
 The literals and arithmetic in the expression language produce values of $\Integer(m)$.
 
 A constructor has a scheme whose result is its datatype applied to distinct variables $\bar{\alpha}$.
