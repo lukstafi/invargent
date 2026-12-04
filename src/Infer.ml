@@ -438,10 +438,11 @@ let constr_gen_pat p tau =
       Hashtbl.iter (fun k _ -> Format.printf "%s, " (cns_str k)) sigma;
       Format.printf "@\n%!";
       *]*)
-      let abvs, phi, argtys, c_n, c_args =
-        try freshen_cns_scheme (Hashtbl.find sigma k)
+      let scheme =
+        try Hashtbl.find sigma k
         with Not_found -> raise
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
+      let abvs, phi, argtys, c_n, c_args = freshen_cns_scheme scheme in
       if List.length args <> List.length argtys
       then raise
           (Report_toplevel
@@ -483,10 +484,11 @@ let rec envfrag_gen_pat count p t =
         count pr_vars (fst3 ef0); *]*)
       List.fold_left envfrag_x ef0 (List.map2 aux argtys ps)
     | PCons (k, ps, loc) ->
-      let vs, phi, args, c_n, c_args =
-        try freshen_cns_scheme (Hashtbl.find sigma k)
+      let scheme =
+        try Hashtbl.find sigma k
         with Not_found -> raise
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
+      let vs, phi, args, c_n, c_args = freshen_cns_scheme scheme in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -538,7 +540,10 @@ let rec refined_pattern = function
   | PCons (k, args, _) ->
     let constrains_index = match k with
       | Extype _ | CNam "Tuple" -> false
-      | CNam _ -> let _, phi, _, _, _ = Hashtbl.find sigma k in List.exists guard_atom phi in
+      | CNam _ ->
+        (match Hashtbl.find_opt sigma k with
+         | Some (_, phi, _, _, _) -> List.exists guard_atom phi
+         | None -> false) in
     constrains_index || List.exists refined_pattern args
   | PAnd (a, b, _) -> refined_pattern a || refined_pattern b
   | Zero | One _ | PVar _ -> false
@@ -1601,9 +1606,12 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
   let typ_sch ren_names nice_sb ns =
-    let _, ans =
-      try List.find (fun (k,_) -> List.mem k ns) chi_sb
-      with Not_found -> assert false in
+    (* A local [let rec] whose branches were all dead or pruned never entered
+       the solver's predicate map; its unconstrained answer is vacuous. *)
+    let ans =
+      match List.find_opt (fun (k,_) -> List.mem k ns) chi_sb with
+      | Some (_, ans) -> ans
+      | None -> [], [] in
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
     let nice_sb, (vs_nice, phi) = nice_ans ~fvs:ren_names ~sb:nice_sb ans in
@@ -2957,7 +2965,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
          let vs, phi, ty, ety_n, pvs =
            Hashtbl.find sigma (Extype ety_id) in
          let nice_sb, (vs, phi) =
-           nice_ans ~fvs:(fvs_typ (TCons (tuple,ty))) (vs, phi) in
+           nice_ans ~fvs:(add_vars pvs (fvs_typ (TCons (tuple,ty)))) (vs, phi) in
          let pvs = List.map
              (fun v -> try VarMap.find v nice_sb with Not_found -> v)
              pvs in
@@ -2975,7 +2983,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
              (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
              pvs in
          let vs = VarSet.inter
-             (VarSet.union (fvs_formula phi) (fvs_typ (TCons (tuple, ty))))
+             (VarSet.union (fvs_formula phi) (fvs_typ (TCons (tuple, ty @ pvs))))
              (vars_of_list vs) in
          let extydef = IValConstr
              (None, ety_n, VarSet.elements vs, phi, ty, ety_n, pvs, Inferred, loc) in
@@ -3701,11 +3709,11 @@ let normalize q cn =
          then prem, concl
          else
            (* 1 *)
-           let sb =
-             try (unify (guard_cnj @ prem @ concl)).cnj_typ
+           let dead, sb =
+             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
              with Contradiction _ as e ->
                if !nodeadcode then (deadcode_flag := true; raise e)
-               else VarMap.empty in
+               else true, VarMap.empty in
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_so=concl_so} =
              unify concl in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
@@ -3727,22 +3735,26 @@ let normalize q cn =
                | _ -> ())
              sb;
            (* 3 *)
-           List.iter
-             (function
-               | RetType (t, TVar a, _) ->
-                 let i =
-                   try Hashtbl.find v_exty a
-                   with Not_found -> assert false in
-                 (*[* Format.printf
-                   "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
-                   pr_ty t (var_str a) i; *]*)
-                 (match return_type t with
-                  | TVar v -> record_package v i
-                  | _ -> assert false);
-                 (match return_type (subst_typ sb t) with
-                  | TVar v -> record_package v i
-                  | _ -> assert false)
-               | _ -> ()) concl;
+           (* A contradictory branch under -allow_dead_code leaves [sb] empty;
+              skip publishing its packages into the shared [v_exty] table so an
+              unreachable arm cannot poison an enclosing live binding. *)
+           if not dead then
+             List.iter
+               (function
+                 | RetType (t, TVar a, _) ->
+                   let i =
+                     try Hashtbl.find v_exty a
+                     with Not_found -> assert false in
+                   (*[* Format.printf
+                     "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
+                     pr_ty t (var_str a) i; *]*)
+                   (match return_type t with
+                    | TVar v -> record_package v i
+                    | _ -> assert false);
+                   (match return_type (subst_typ sb t) with
+                    | TVar v -> record_package v i
+                    | _ -> assert false)
+                 | _ -> ()) concl;
            (* 4 *)
            List.iter
              (function
