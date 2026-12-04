@@ -511,6 +511,11 @@ let jca_copy_differences () =
 let need_min =
   "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n"
 
+let bounded_witness extremum domain =
+  "external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ " ^ extremum ^ "]. " ^
+  "Num i → Bool = \"fun _ -> true\"\n" ^
+  "let f : ∀n[" ^ domain ^ "]. Num n → Bool = fun s -> need s"
+
 let phantom_use ~mk ~use =
   "datatype Phantom : num\n" ^
   "external let mk : ∀k [" ^ mk ^ "]. Num 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
@@ -1028,17 +1033,19 @@ let pick = efunction
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
            "Num i → Bool = \"fun _ -> true\"\n" ^
            "let f : ∀n[n ≤ 21/4]. Num n → Bool = fun s -> need s\nlet good = f 5"));
-      "#93: the written domain has no witness in the residual left by abduction" >:: (fun () ->
-        let check extremum domain =
-          assert_rejects ~integer_target:true "the residual has no witness under the written bound"
-            Hidden_extremum
-            ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ " ^ extremum ^ "]. " ^
-             "Num i → Bool = \"fun _ -> true\"\n" ^
-             "let f : ∀n[" ^ domain ^ "]. Num n → Bool = fun s -> need s") in
-        (* Abduction adds a lower bound on the hidden witness in each case.
-           This removes the left arm before projection. *)
-        check "min(k,1 + -k) ≤ 0" "n ≤ 1/4";
-        check "min(k,-k) ≤ -1" "n ≤ 0");
+      "#131: a written upper bound keeps the witness arm through zero" >:: (fun () ->
+        assert_scheme ~integer_target:true ~check:true
+          "∀n[n ≤ 0 ∧ n ≤ (1/4)]. Num n → Bool" "f"
+          (bounded_witness "min(k,1 + -k) ≤ 0" "n ≤ 1/4" ^ "\nlet good = f 0"));
+      "#131: a written upper bound keeps the witness arm through minus one" >:: (fun () ->
+        let source = bounded_witness "min(k,-k) ≤ -1" "n ≤ 0" in
+        assert_scheme ~integer_target:true ~check:true
+          "∀n[n + 1 ≤ 0 ∧ n ≤ 0]. Num n → Bool" "f" (source ^ "\nlet good = f (-1)");
+        assert_rejects ~integer_target:true "zero is outside the projected domain"
+          Num_abduction (source ^ "\nlet outside = f 0"));
+      "#131: a written domain between the witness arms still has no witness" >:: (fun () ->
+        assert_rejects ~integer_target:true "neither arm has a witness under the written bounds"
+          Hidden_extremum (bounded_witness "min(k,1 + -k) ≤ 0" "1/8 ≤ n ∧ n ≤ 1/4"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           List.iter (fun integer_target ->

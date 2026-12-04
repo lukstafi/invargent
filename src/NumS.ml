@@ -1977,7 +1977,7 @@ let abd_cands ~spend_first ~spend_candidate
              implied_ineqn_correction uplevel_score
              bound_vs_local implied_by_prem_score implicit_eq_score
              score; *]*)
-           Some (score, (acc, w))
+           Some (score, (prem_abduced = None, acc, w))
          with
          | Terms.Contradiction _ (*[* as e *]*)->
            (*[* Format.printf
@@ -1991,7 +1991,7 @@ let abd_cands ~spend_first ~spend_candidate
            None)
       cands in
   (* TODO: optimize, do not score if there is a tautology *)
-  try [snd (List.find (fun (_, (_, w)) -> taut_w false w) cands)]
+  try [snd (List.find (fun (_, (_, _, w)) -> taut_w false w) cands)]
   with Not_found ->
     List.map snd
       (List.sort (fun (x, _) (y, _) -> compare y x) cands)
@@ -2697,11 +2697,11 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
             c0s=@ %a@\na=%a@\neqs_acc0=%a@\n\
             rev_sb=%a@\n%!"
            ddepth (List.length cands > 1)
-           pr_ineqn (List.map snd cands) pr_w_atom a
+           pr_ineqn (List.map (fun (_, _, row) -> row) cands) pr_w_atom a
            pr_w_subst eqs_acc0 pr_w_subst rev_sb; *]*)
          let hidden v = uni_v v && not (VarSet.mem v bvs) in
          (match cands with
-          | [_,left; _,right] when List.exists (fun (v,_) -> hidden v) vars
+          | [_,_,left; _,_,right] when List.exists (fun (v,_) -> hidden v) vars
               && not (equal_w ~cmp_v left right) && use_fit guard_choice ->
             (* Both rows independently discharge this goal. Replay their
                disjunction against the same scope and branch obligations. *)
@@ -2716,7 +2716,23 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
             if proves_goal left && proves_goal right then
               try_trans_a (Subopti_w (left,right))
           | _ -> ());
-         List.iter try_trans_ineq cands;
+         (* A bound derived from the premise can fix a private witness
+            before projection sees all its extremum arms. Try the source
+            relation first so the witness can still vary with the key. *)
+         let key_v v = uni_v v || VarSet.mem v bvs in
+         let shares_witness pair =
+           let vs = fvs_2w (subst_2w ~cmp_v eqs_acc0 pair) in
+           List.exists (fun (v, _) -> not (key_v v) && VarSet.mem v vs) vars in
+         let cands =
+           match cands with
+           | _ :: _ :: _
+             when List.exists (fun (v, _) -> key_v v) vars &&
+                  List.exists (fun (v, _) -> not (key_v v)) vars &&
+                  (List.exists shares_witness c0optis || List.exists shares_witness c0suboptis) ->
+             let source, derived = List.partition (fun (source, _, _) -> source) cands in
+             source @ derived
+           | _ -> cands in
+         List.iter (fun (_, acc, row) -> try_trans_ineq (acc, row)) cands;
          if List.exists (fun (v,_) -> hidden v) vars
             && use_fit joint_search then
            let upper = projected_goal_bounds ~cmp_v ~hidden ~eqn:d_eqn' ~ineqn:d_ineqn' w in
