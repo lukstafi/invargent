@@ -6,8 +6,6 @@
     @since Mar 2013
 *)
 
-let num_is = ref "int"
-let num_is_mod = ref false
 let drop_assert_false = ref true
 
 open Defs
@@ -139,22 +137,11 @@ let emitted_clauses clauses =
   if kept = [] then clauses else kept
 
 let postprocess elim_extypes e =
-  let named_arithmetic =
-    not !num_is_mod && !num_is <> "int" && !num_is <> "float" in
-  let binary name left right loc =
-    App (App (Var (name ^ !num_is, loc), left, loc), right, loc) in
   let rec aux = function
-    | (Num (_, loc) as n) when named_arithmetic ->
-      App (Var (!num_is ^ "_of_int", loc), n, loc)
     | (Var _ | Num _ | String _) as e -> e
-    | Cons (k, args, loc) ->
-      Cons (k, List.map aux args, loc)
-    | NumAdd (e1, e2, loc) ->
-      if named_arithmetic then binary "add_" (aux e1) (aux e2) loc
-      else NumAdd (aux e1, aux e2, loc)
-    | NumCoef (x, e, loc) ->
-      if named_arithmetic then binary "mult_" (aux (Num (x, loc))) (aux e) loc
-      else NumCoef (x, aux e, loc)
+    | Cons (k, args, loc) -> Cons (k, List.map aux args, loc)
+    | NumAdd (e1, e2, loc) -> NumAdd (aux e1, aux e2, loc)
+    | NumCoef (x, e, loc) -> NumCoef (x, aux e, loc)
     | App (e1, e2, loc) ->
       App (aux e1, aux e2, loc)
     | Lam (ann, cls, loc) ->
@@ -222,14 +209,6 @@ let ocaml_bools = [true, "true"; false, "false"]
 let pr_expr funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
-  let export_num =
-    if !num_is = "int" then None
-    else if !num_is = "float" then Some ("float_of_int", "", "+.", "*.", "")
-    else if !num_is_mod
-    then
-      let num_is = String.capitalize_ascii !num_is in
-      Some (num_is ^ ".of_int", num_is ^ ".(", "+", "*", ")")
-    else None in
   let export_runtime_failure = "failwith" in
   let pr_ann =
     if funtys || lettys
@@ -240,7 +219,7 @@ let pr_expr funtys lettys ppf =
     | Some (_, ret) when funtys || lettys ->
       VarSet.exists (function VId (Type_sort, _) -> true | _ -> false) (fvs_typ ret)
     | _ -> false in
-  pr_expr ~branch_result_type ?export_num ~export_if ~export_bool:ocaml_bools ~export_progseq
+  pr_expr ~branch_result_type ~export_if ~export_bool:ocaml_bools ~export_progseq
     ~export_runtime_failure pr_ann ppf
 
 let pr_rhs_docu ppf = function
@@ -485,5 +464,5 @@ let pr_ml ~funtys ~lettys ppf prog =
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
-  fprintf ppf "type num = %s@\n" !num_is;
+  fprintf ppf "type num = float@\ntype integer = int@\n";
   pr_struct_items ~funtys ~lettys constrs ppf init_types CNames.empty prog

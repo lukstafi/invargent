@@ -1092,7 +1092,8 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
      Other positions can still match when one part of the shape changes. *)
   let coefficient a b = Num.(num_of_int a // num_of_int b) in
   let pair old_v new_v (used, names as acc) =
-    if VarSet.mem old_v vs_old && VarSet.mem new_v vs_new &&
+    if var_sort old_v = var_sort new_v &&
+       VarSet.mem old_v vs_old && VarSet.mem new_v vs_new &&
        not (VarSet.mem old_v used || VarMap.mem new_v names)
     then VarSet.add old_v used, VarMap.add new_v old_v names
     else acc in
@@ -1100,9 +1101,9 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
     match old_ty, new_ty with
     | TVar v, TVar w when var_sort v = var_sort w -> pair v w acc
     | TVar v, Alien (Num_term (NumDefs.Lin (a,b,w)))
-      when var_sort v = Num_sort && a = b -> pair v w acc
+      when is_numeric_sort (var_sort v) && a = b -> pair v w acc
     | Alien (Num_term (NumDefs.Lin (a,b,v))), TVar w
-      when var_sort w = Num_sort && a = b -> pair v w acc
+      when is_numeric_sort (var_sort w) && a = b -> pair v w acc
     | Alien (Num_term (NumDefs.Lin (a,b,v))), Alien (Num_term (NumDefs.Lin (c,d,w)))
       when a <> 0 && c <> 0 && Num.(coefficient a b =/ coefficient c d) -> pair v w acc
     | TCons (f, xs), TCons (g, ys) when f = g && List.length xs = List.length ys ->
@@ -1272,12 +1273,12 @@ let check_recursive_guards q chi_rec branches chi_ids =
   preserving_fresh_ids @@ fun () ->
   let max_rows = 4096 in
   let rec template_of_typ slots = function
-    | TVar v when var_sort v = Num_sort ->
-      let s = fresh_num_var () in
+    | TVar v when is_numeric_sort (var_sort v) ->
+      let s = fresh_var (var_sort v) in
       slots := s :: !slots;
       TVar s
-    | Alien (Num_term _) ->
-      let s = fresh_num_var () in
+    | Alien (Num_term t) ->
+      let s = fresh_var (NumDefs.term_sort t) in
       slots := s :: !slots;
       TVar s
     | TVar v when var_sort v = Order_sort ->
@@ -2136,7 +2137,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                    (* Abduction answer variables do not have an
                       effect on checking the discard list anyway. *)
                    {empty_disc with at_typ=[],s_discard.cnj_typ}
-                 | Num_sort ->
+                 | Int_sort | Num_sort ->
                    {empty_disc with at_num=s_discard.cnj_num}
                  | Order_sort ->
                    {empty_disc with at_ord=s_discard.cnj_ord} in
@@ -2163,7 +2164,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                match sort with
                | Type_sort ->
                  {discard with at_typ=s_discard.at_typ::discard.at_typ}
-               | Num_sort ->
+               | Int_sort | Num_sort ->
                  {discard with at_num=s_discard.at_num::discard.at_num}
                | Order_sort ->
                  {discard with at_ord=s_discard.at_ord::discard.at_ord} in

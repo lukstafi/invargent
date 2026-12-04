@@ -38,7 +38,6 @@ let parse lexbuf =
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
 let check_annotated annot =
-  Checker.integer_target := !OCaml.num_is = "int";
   if !Checker.enabled then (
     Checker.check_program annot;
     if !Infer.time_toplevel then
@@ -63,13 +62,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
   let _, annot =
-    try Infer.infer_prog ~integer_target:(!OCaml.num_is = "int")
+    try Infer.infer_prog ~integer_target:true
           ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
-  (* The Horn export and its checks use the checker's generator too, with or
-     without -no_check. *)
-  Checker.integer_target := !OCaml.num_is = "int";
   check annot;
   if !Horn.output_file <> "" then Horn.export ~source:fname annot;
   if !Horn.model_file <> "" then Horn.check_model annot;
@@ -128,8 +124,6 @@ let main () =
   and do_sig = ref true
   and verif_ml = ref true
   and full_annot = ref false in
-  let num_is_mod s =
-    OCaml.num_is := s; OCaml.num_is_mod := true in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
   let cli = [
@@ -147,12 +141,6 @@ let main () =
     "Generate the exported OCaml file under the provided name";
     "-no_verif", Arg.Clear verif_ml,
     "Do not call `ocamlc -c` on the generated `.ml` file";
-    "-num_is", Arg.Set_string OCaml.num_is,
-    "The exported type for which `Num` is an alias (default `int`); \
-     apply `s_of_int` to numerals.";
-    "-num_is_mod", Arg.String num_is_mod,
-    "The exported type for which `Num` is an alias (default `int`); \
-     apply `S.of_int` to numerals.";
     "-full_annot", Arg.Set full_annot,
     "Annotate the `function` and `let..in` nodes in generated OCaml code";
     "-keep_assert_false", Arg.Clear OCaml.drop_assert_false,

@@ -62,31 +62,30 @@ let entry_name () = match !entry with
 
 (* [answer]: InvarGenT's own solution for the predicate, as the body of
    a [define-fun] over [params]. *)
-type pred = { id : int; name : string; arity : int; what : string;
+type pred = { id : int; name : string; what : string;
               params : var_name list; answer : string }
 
 let preds : pred list ref = ref []
 
 let reset () =
   preds := [];
-  Hashtbl.reset Smt.pred_names
+  Hashtbl.reset Smt.predicates
 
 let register base params answer what =
-  let arity = List.length params in
   let taken name = List.exists (fun p -> p.name = name) !preds in
   let rec unique i =
     let name = if i = 0 then base else base ^ "_" ^ string_of_int i in
     if taken name then unique (i + 1) else name in
   let name = unique 0 in
   let id = List.length !preds in
-  Hashtbl.replace Smt.pred_names id name;
-  preds := !preds @ [{id; name; arity; what; params; answer}];
+  Hashtbl.replace Smt.predicates id (name, List.map var_sort params);
+  preds := !preds @ [{id; name; what; params; answer}];
   id
 
 (** {2 Abstraction} *)
 
 let num_var_of = function
-  | TVar v when var_sort v = Num_sort -> Some v
+  | TVar v when is_numeric_sort (var_sort v) -> Some v
   | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
   | _ -> None
 
@@ -102,7 +101,7 @@ let generalize tbl t =
         (match List.assoc_opt t !tbl with
          | Some v -> TVar v
          | None ->
-           let v = Checker.fresh Num_sort in
+           let v = Checker.fresh (typ_sort t) in
            tbl := !tbl @ [t, v];
            TVar v)
       | TVar _ | Alien _ -> t
@@ -111,7 +110,7 @@ let generalize tbl t =
          the scheme (see [rewrite_ex]), or given. *)
       | TCons (Extype e, args) ->
         TCons (Extype e, List.map (fun t ->
-            if typ_sort t = Num_sort then t else go t) args)
+            if is_numeric_sort (typ_sort t) then t else go t) args)
       | TCons (c, args) -> TCons (c, List.map go args) in
   go t
 
@@ -119,7 +118,7 @@ let generalize tbl t =
 let num_vars_in_order tys =
   let seen = ref [] in
   let rec go = function
-    | TVar v when var_sort v = Num_sort ->
+    | TVar v when is_numeric_sort (var_sort v) ->
       if not (List.mem v !seen) then seen := v :: !seen
     | TVar _ | Alien _ -> ()
     | Fun (a, b) -> go a; go b
@@ -129,7 +128,7 @@ let num_vars_in_order tys =
 
 let numeric_atom = function
   | A (Num_atom _) -> true
-  | Eqty (t, _, _) -> typ_sort t = Num_sort
+  | Eqty (t, _, _) -> is_numeric_sort (typ_sort t)
   | _ -> false
 
 (* Types in the header. An existential type prints as its name and
@@ -171,7 +170,7 @@ let describe name ty args =
    parameters, as terms over the new variables. *)
 let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
-let is_num_typ t = typ_sort t = Num_sort
+let is_num_typ t = is_numeric_sort (typ_sort t)
 
 let leaf atom = {Checker.atom; ctx = {Checker.item = ""; arm = None}; what = ""}
 
@@ -271,7 +270,7 @@ let abstract_scheme ?(outer=[]) ~toplevel ~name ~kind (vs, phi, ty) =
       let enclosing = List.filter (fun v -> not (List.mem v pos)) outer in
       enclosing
       @ VarSet.elements (VarSet.filter (fun v ->
-          var_sort v = Num_sort && not (List.mem v vs) && not (List.mem v pos)
+          is_numeric_sort (var_sort v) && not (List.mem v vs) && not (List.mem v pos)
           && not (List.mem v enclosing))
           (VarSet.union (fvs_formula phi) (fvs_typ ty))) in
   let args = pos @ outer in
@@ -475,6 +474,9 @@ let abstract_program annot =
             let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
             let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
             IValConstr (docu, name, vs', phi', args', c_n, c_args', Inferred, loc), []
+        | ITypConstr (docu, (Extype i as name), _, loc) when Hashtbl.mem ex_params i ->
+          let sorts = List.map typ_sort (new_params (Hashtbl.find ex_params i)) in
+          ITypConstr (docu, name, sorts, loc), []
         | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
       go (item' :: acc) (List.rev_append item_roots roots) later in
   go [] [] annot
@@ -515,7 +517,7 @@ let generate annot =
     | Entry_none -> []
     | Entry_inferred | Entry_any ->
       List.map (fun r -> "the entry of " ^ r.root, entry_formula r) roots in
-  items @ entries, roots
+  items @ entries, roots, Checker.annotated_sorts annot'
 
 (** {2 Clauses} *)
 
@@ -560,15 +562,18 @@ let normalize_head atom =
   match atom with
   | PredVarU (id, TCons (c, args), loc) ->
     let used = ref VarSet.empty and eqs = ref [] in
-    let args = List.map (fun t ->
+    let sorts = match Hashtbl.find_opt Smt.predicates id with
+      | Some (_, sorts) -> sorts
+      | None -> List.map typ_sort args in
+    let args = List.map2 (fun sort t ->
         match num_var_of t with
-        | Some v when not (VarSet.mem v !used) ->
+        | Some v when var_sort v = sort && not (VarSet.mem v !used) ->
           used := VarSet.add v !used; TVar v
         | _ ->
-          let v = Checker.fresh (typ_sort t) in
+          let v = Checker.fresh sort in
           used := VarSet.add v !used;
           eqs := !eqs @ [Eqty (TVar v, t, loc)];
-          TVar v) args in
+          TVar v) sorts args in
     PredVarU (id, TCons (c, args), loc), !eqs
   | _ -> assert false
 
@@ -674,19 +679,12 @@ let rec decompose atom =
        | _ -> [atom])
   | _ -> [atom]
 
-(* A predicate application in a premise also takes distinct variables. In
-   integer mode, an integrality premise becomes an equation with a fresh
-   integer, or nothing when its term has integer coefficients. *)
-let normalize_body prems =
+(* A predicate application in a premise also takes distinct variables. *)
+let normalize_body =
   List.concat_map (fun a ->
       if Smt.is_pred_atom a then
         let a, eqs = normalize_head a in a :: eqs
-      else match a with
-        | PredVarU (id, Alien (Num_term t), loc)
-          when id = Smt.integer_pred && !Smt.int_mode ->
-          if Smt.integral t then [] else
-            [Eqty (TVar (Checker.fresh Num_sort), Alien (Num_term t), loc)]
-        | a -> [a]) prems
+      else [a])
 
 let rec clauses_of_obligation (ob : Checker.obligation) =
   let all = VarSet.union (vars_of_list ob.univ)
@@ -768,17 +766,20 @@ let pr_header ppf ~source ~roots cls =
     p "; Numbers: Int (-horn_int). Coefficients are scaled to integers. Where@\n\
        ; the export solved an equation such as 2 n = k for n, these clauses do@\n\
        ; not require the solution to be an integer.@\n"
-  else p "; Numbers: Real.@\n"
+  else p "; Numbers: Int and Real, according to index sorts.@\n"
 
 (** The clauses of a program, and its roots. *)
 let clauses annot =
-  let items, roots = generate annot in
+  let items, roots, lookup = generate annot in
   let obligations = Checker.obligations_of items in
-  List.concat_map clauses_of_obligation obligations, roots
+  let ctors = Checker.collect_constructors ~lookup obligations in
+  let clauses = Smt.with_types ctors (fun () ->
+      List.concat_map clauses_of_obligation obligations) in
+  clauses, roots, lookup
 
 let export ~source annot =
   with_mode @@ fun () ->
-  let cls, roots = clauses annot in
+  let cls, roots, lookup = clauses annot in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
       let ppf = Format.formatter_of_out_channel ch in
@@ -786,10 +787,10 @@ let export ~source annot =
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
         Format.fprintf ppf "%s@\n"
-          (Smt.declare_types (Checker.collect_constructors (List.map (fun c -> c.ob) cls)));
+          (Smt.declare_types (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
-            (String.concat " " (List.init pr.arity (fun _ -> Smt.smt_sort Num_sort)))) !preds;
+            (String.concat " " (List.map (fun v -> Smt.smt_sort (var_sort v)) pr.params))) !preds;
       List.iter (fun c -> Format.fprintf ppf "(assert %s)@\n" c.text) cls;
       Format.fprintf ppf "(check-sat)@\n%!");
   Format.printf "InvarGenT: Generated file %s (%d rules, %d queries, \
@@ -836,12 +837,14 @@ let read_file fname =
 let check_model ?(full=false) annot =
   with_mode @@ fun () ->
   let defs = definitions (read_file !model_file) in
-  let items =
-    if full then fst (generate annot) else
+  let items, lookup =
+    if full then
+      let items, _, lookup = generate annot in items, lookup
+    else
+      let cls, _, lookup = clauses annot in
       List.mapi (fun i c ->
           "clause " ^ string_of_int (i + 1),
-          Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal))
-        (fst (clauses annot)) in
+          Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal)) cls, lookup in
   (* A symbol may be written with or without the bars. *)
   let defined_name d =
     let rest = String.trim (String.sub d 11 (String.length d - 11)) in
@@ -869,7 +872,7 @@ let check_model ?(full=false) annot =
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := quantified;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~declarations:defs items);
+    (fun () -> Checker.check_items ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 
@@ -878,7 +881,7 @@ let check_model ?(full=false) annot =
     [Checker.Rejected] when a clause fails. *)
 let check_answer annot =
   with_mode @@ fun () ->
-  let cls, _ = clauses annot in
+  let cls, _, lookup = clauses annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "
       ^ Smt.binders pr.params ^ " Bool " ^ pr.answer ^ ")") !preds in
@@ -888,6 +891,6 @@ let check_answer annot =
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := true;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~declarations:defs items);
+    (fun () -> Checker.check_items ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The inferred answer solves the exported clauses \
                  (%d predicates)@\n%!" (List.length !preds)
