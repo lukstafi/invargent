@@ -1,4 +1,4 @@
-datatype Binary : num
+datatype Binary : int
 
 datacons Zero : Binary 0
 

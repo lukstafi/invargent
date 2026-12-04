@@ -23,20 +23,20 @@ let escape name =
     name;
   Buffer.contents b
 
-let sort_tag = function Type_sort -> "t" | Num_sort -> "n" | Order_sort -> "o"
+let sort_tag = function Type_sort -> "t" | Int_sort -> "i" | Num_sort -> "n" | Order_sort -> "o"
 
 let var_sym = function
   | VNam (s, n) -> "|" ^ sort_tag s ^ "_" ^ escape n ^ "|"
   | VId (s, i) -> "|" ^ sort_tag s ^ "#" ^ string_of_int i ^ "|"
 
 (** Integer mode: the numeric sort is [Int]. Every linear atom is scaled to
-    integer coefficients, and [is_int] of a term with integer coefficients
-    holds. The Horn export uses it for solvers whose rational arithmetic is
+    integer coefficients. The Horn export uses it for solvers whose rational arithmetic is
     missing or unreliable; the checker never sets it. *)
 let int_mode = ref false
 
 let smt_sort = function
   | Type_sort -> "Ty"
+  | Int_sort -> "Int"
   | Num_sort -> if !int_mode then "Int" else "Real"
   | Order_sort -> "Ord"
 
@@ -58,10 +58,14 @@ let rat j k =
   let mag = if digits k = "1" then num else "(/ " ^ num ^ " " ^ den ^ ")" in
   if negative then "(- " ^ mag ^ ")" else mag
 
+let numeric_var v =
+  if var_sort v = Int_sort && not !int_mode then "(to_real " ^ var_sym v ^ ")"
+  else var_sym v
+
 let rec num_term = function
   | NumDefs.Cst (j, k) -> rat j k
   | NumDefs.Lin (j, k, v) ->
-    if j = k then var_sym v else "(* " ^ rat j k ^ " " ^ var_sym v ^ ")"
+    if j = k then numeric_var v else "(* " ^ rat j k ^ " " ^ numeric_var v ^ ")"
   | NumDefs.Add [] -> rat 0 1
   | NumDefs.Add [t] -> num_term t
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
@@ -71,16 +75,6 @@ let rec ord_term = function
   | OrderDefs.Top -> "OTop"
   | OrderDefs.OVar v -> var_sym v
   | OrderDefs.Succ t -> "(osucc " ^ ord_term t ^ ")"
-
-let rec typ = function
-  | TVar v -> var_sym v
-  | Fun (a, b) -> "(Fun " ^ typ a ^ " " ^ typ b ^ ")"
-  | TCons (c, []) -> cns_sym c 0
-  | TCons (c, args) ->
-    "(" ^ cns_sym c (List.length args) ^ " "
-    ^ String.concat " " (List.map typ args) ^ ")"
-  | Alien (Num_term t) -> num_term t
-  | Alien (Order_term t) -> ord_term t
 
 exception Unprintable of atom
 
@@ -124,8 +118,11 @@ let rec scaled_term m = function
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map (scaled_term m) ts) ^ ")"
 
 (* Terms compared with each other: scaled together in integer mode. *)
+let integer_vars t =
+  VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_term t)
+
 let compared ts =
-  if !int_mode then let m = multiplier ts in List.map (scaled_term m) ts
+  if !int_mode || List.for_all integer_vars ts then let m = multiplier ts in List.map (scaled_term m) ts
   else List.map num_term ts
 
 let num_atom = function
@@ -140,12 +137,12 @@ let num_atom = function
   (* [Opti (a, b)] states max (a, b) = 0. Scaling each side by a positive
      factor keeps the sign. *)
   | NumDefs.Opti (a, b, _) ->
-    let a = List.hd (compared [a]) and b = List.hd (compared [b]) and z = rat 0 1 in
+    let a = List.hd (compared [a]) and b = List.hd (compared [b]) and z = "0" in
     "(and (<= " ^ a ^ " " ^ z ^ ") (<= " ^ b ^ " " ^ z ^ ") (or (= " ^ a
     ^ " " ^ z ^ ") (= " ^ b ^ " " ^ z ^ ")))"
   (* [Subopti (a, b)] states min (a, b) <= 0. *)
   | NumDefs.Subopti (a, b, _) ->
-    let z = rat 0 1 in
+    let z = "0" in
     "(or (<= " ^ List.hd (compared [a]) ^ " " ^ z ^ ") (<= "
     ^ List.hd (compared [b]) ^ " " ^ z ^ "))"
 
@@ -161,12 +158,6 @@ let ord_atom = function
   | OrderDefs.LeqMax (a, b, c, _) ->
     "(oleq " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
 
-(** The predicate variable with this id states that its numeric argument
-    is an integer. No inferred predicate variable has a negative id. *)
-let integer_pred = -1
-
-let integer_atom t loc = PredVarU (integer_pred, Alien (Num_term t), loc)
-
 (* The graph of a real-valued package witness. Its arguments are numeric
    types so the checker's ordinary formula substitution also reaches them. *)
 let conditional_key_pred = -2
@@ -179,11 +170,11 @@ let conditional_key_atom v a b yes no loc =
     predicate applied to the index variables it constrains. The atom is
     [PredVarU (id, TCons (tuple, args), loc)] with [id >= 0]; the arguments
     are a tuple so that substitution reaches them. *)
-let pred_names : (int, string) Hashtbl.t = Hashtbl.create 16
+let predicates : (int, string * sort list) Hashtbl.t = Hashtbl.create 16
 
 let pred_sym id =
-  match Hashtbl.find_opt pred_names id with
-  | Some name -> "|" ^ escape name ^ "|"
+  match Hashtbl.find_opt predicates id with
+  | Some (name, _) -> "|" ^ escape name ^ "|"
   | None -> "|P" ^ string_of_int id ^ "|"
 
 let pred_atom id args loc = PredVarU (id, TCons (tuple, args), loc)
@@ -196,31 +187,66 @@ let is_pred_atom = function
     [NotEx], [RetType]) have no first-order reading and raise
     [Unprintable]. *)
 let num_of_typ = function
-  | TVar v when var_sort v = Num_sort -> Some (NumDefs.Lin (1, 1, v))
+  | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
   | Alien (Num_term t) -> Some t
   | _ -> None
 
+let fields = ref (fun (_ : cns_name) (_ : int) -> None)
+
+let with_types ctors k =
+  let saved = !fields in
+  let table = Hashtbl.create 32 in
+  List.iter (fun (name, sorts) -> Hashtbl.replace table (name, List.length sorts) sorts) ctors;
+  fields := (fun name arity -> Hashtbl.find_opt table (name, arity));
+  Fun.protect ~finally:(fun () -> fields := saved) k
+
+let integer_term t =
+  let vars, cst as linear = NumDefs.affine t in
+  if not (NumDefs.integer_affine linear) then
+    raise (Report_toplevel ("Checker: a non-integer term occupies an integer field", None));
+  let parts = VarMap.fold (fun v c acc ->
+      let symbol = var_sym v in
+      (if Num.(c =/ num_of_int 1) then symbol else "(* " ^ int_lit c ^ " " ^ symbol ^ ")")
+      :: acc) vars (if Num.sign_num cst = 0 then [] else [int_lit cst]) in
+  match parts with
+  | [] -> "0"
+  | [t] -> t
+  | _ -> "(+ " ^ String.concat " " (List.rev parts) ^ ")"
+
+let rec typ t = at_sort (typ_sort t) t
+and at_sort expected t =
+  match num_of_typ t with
+  | Some n when expected = Int_sort -> integer_term n
+  | Some n -> num_term n
+  | None ->
+    match t with
+    | TVar v -> var_sym v
+    | Fun (a, b) -> "(Fun " ^ typ a ^ " " ^ typ b ^ ")"
+    | TCons (c, []) -> cns_sym c 0
+    | TCons (c, args) ->
+      let sorts = match !fields c (List.length args) with
+        | Some sorts -> sorts
+        | None -> List.map typ_sort args in
+      "(" ^ cns_sym c (List.length args) ^ " "
+      ^ String.concat " " (List.map2 at_sort sorts args) ^ ")"
+    | Alien (Order_term n) -> ord_term n
+    | Alien (Num_term _) -> assert false
+
 let atom = function
-  | PredVarU (id, Alien (Num_term t), _) when id = integer_pred && !int_mode ->
-    (* [t] is an integer when [m t = m z] for an integer [z]. *)
-    let m = multiplier [t] in
-    if integral t then "true" else
-      "(exists ((|z~int| Int)) (= (* " ^ int_lit m ^ " |z~int|) "
-      ^ scaled_term m t ^ "))"
-  | PredVarU (id, Alien (Num_term t), _) when id = integer_pred ->
-    "(is_int " ^ num_term t ^ ")"
   | PredVarU (id, TCons (c, [v; a; b; yes; no]), _)
     when id = conditional_key_pred && c = tuple && not !int_mode ->
-    "(= " ^ typ v ^ " (ite (< " ^ typ a ^ " " ^ typ b ^ ") "
-    ^ typ yes ^ " " ^ typ no ^ "))"
-  | Eqty (a, b, loc) when !int_mode && num_of_typ a <> None && num_of_typ b <> None ->
-    (match num_of_typ a, num_of_typ b with
-     | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
-     | _ -> assert false)
+    "(= " ^ typ v ^ " (ite (< " ^ at_sort Num_sort a ^ " " ^ at_sort Num_sort b ^ ") "
+    ^ at_sort (typ_sort v) yes ^ " " ^ at_sort (typ_sort v) no ^ "))"
   | PredVarU (id, TCons (c, []), _) when id >= 0 && c = tuple -> pred_sym id
   | PredVarU (id, TCons (c, args), _) when id >= 0 && c = tuple ->
-    "(" ^ pred_sym id ^ " " ^ String.concat " " (List.map typ args) ^ ")"
-  | Eqty (a, b, _) -> "(= " ^ typ a ^ " " ^ typ b ^ ")"
+    let sorts = match Hashtbl.find_opt predicates id with
+      | Some (_, sorts) -> sorts
+      | None -> List.map typ_sort args in
+    "(" ^ pred_sym id ^ " " ^ String.concat " " (List.map2 at_sort sorts args) ^ ")"
+  | Eqty (a, b, loc) ->
+    (match num_of_typ a, num_of_typ b with
+     | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
+     | _ -> "(= " ^ typ a ^ " " ^ typ b ^ ")")
   | CFalse _ -> "false"
   | A (Num_atom a) -> num_atom a
   | A (Order_atom a) -> ord_atom a

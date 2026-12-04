@@ -1,13 +1,13 @@
-datatype Array : type * num
+datatype Array : type * int
 external let array_make :
-  ∀n, a [0≤n]. Num n → a → Array (a, n) = "fun a b -> Array.make a b"
+  ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
 external let array_get :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a = "fun a b -> Array.get a b"
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
 external let array_set :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a → () =
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a → () =
   "fun a b c -> Array.set a b c"
 external let array_length :
-  ∀n, a [0≤n]. Array (a, n) → Num n = "fun a -> Array.length a"
+  ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
 datatype LinOrder
 datacons LE : LinOrder
@@ -21,7 +21,7 @@ external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
 
 
 external swap : ∀n, k, i, a [0 ≤ n ∧ 0 ≤ k ∧ k + 1 ≤ i ∧ n + 1 ≤ i].
-      Array (a, i) → Num k → Num n → ()
+      Array (a, i) → Integer k → Integer n → ()
 
 let rec insertSort arr start n =
   let rec outer i =

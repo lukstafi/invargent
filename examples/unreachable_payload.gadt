@@ -15,8 +15,8 @@ external let same : ∀a. a → a → Bool =
   "fun a b -> assert (a = b); true"
 
 datatype Seed
-datacons Pick : ∀i[i≤0]. Num i ⟶ Seed
-external let tick : ∀i. Num i → Num i =
+datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed
+external let tick : ∀i. Integer i → Integer i =
   "let calls = ref 0 in fun n -> if n = 73 then assert (!calls = 1) else incr calls; n"
 external let seed : Seed = "Pick 0"
 let rec f t = efunction

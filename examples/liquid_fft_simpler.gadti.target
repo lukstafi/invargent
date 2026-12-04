@@ -1,22 +1,22 @@
-datatype Array : type * num
+datatype Array : type * int
 
-external val array_make : ∀n, a[0 ≤ n]. Num n → a → Array (a, n)
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
 
 external val array_get :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
 
 external val array_set :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a → ()
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
 
-external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Num n
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
-external val n2i : ∀n. Num n → Int
+external val n2i : ∀n. Integer n → Int
 
-external val div2 : ∀n. Num (2 n) → Num n
+external val div2 : ∀n. Integer (2 n) → Integer n
 
-external val div4 : ∀n. Num (4 n) → Num n
+external val div4 : ∀n. Integer (4 n) → Integer n
 
-external val n2f : ∀n. Num n → Float
+external val n2f : ∀n. Integer n → Float
 
 external val equal : ∀a. a → a → Bool
 
@@ -56,11 +56,11 @@ external val pi : Float
 
 external val two_pi : Float
 
-datatype Bounded : num * num
+datatype Bounded : int * int
 
-datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Num i ⟶ Bounded (n, k)
+datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
 
-external ffor : ∀k, n. Num k → Num n → (Bounded (k, n) → ()) → ()
+external ffor : ∀k, n. Integer k → Integer n → (Bounded (k, n) → ()) → ()
 
 external val ref : ∀a. a → Ref a
 
@@ -69,4 +69,4 @@ external val asgn : ∀a. Ref a → a → ()
 external val deref : ∀a. Ref a → a
 
 val fft :
-   ∀n[1 ≤ n]. Array (Float, n + 1) → Array (Float, n + 1) → Num n
+   ∀n[1 ≤ n]. Array (Float, n + 1) → Array (Float, n + 1) → Integer n

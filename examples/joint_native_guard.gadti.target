@@ -4,14 +4,14 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-external val observe : ∀i. Num i → Bool
+external val observe : ∀i. Integer i → Bool
 
 external val seed :
    ∀i[0 ≤ i ∧ i ≤ 2].
-   Num i → ∃l[0 ≤ l ∧ 2 l + 2 i ≤ 5 ∧
-     min||max (l, -2 l + 5 + -2 i)].Num l
+   Integer i → ∃l[0 ≤ l ∧ 2 l + 2 i ≤ 5 ∧
+     min||max (l, -2 l + 5 + -2 i)].Integer l
 
 val run :
-   ∀i, k, n[k ≤ 1 ∧ 0 ≤ k ∧ n ≤ 2 ∧ 0 ≤ n].
-   (Num n, Num i) → Nat → ∃l[0 ≤ l ∧ 2 l + 2 n ≤ 5 ∧
-     min||max (l, -2 l + 5 + -2 n) ∧ l ≤ k + 3].Num l
+   ∀k, n, x[x ≤ 1 ∧ 0 ≤ x ∧ n ≤ 2 ∧ (7/4) ≤ n].
+   (Integer n, Integer k) → Nat → ∃l[0 ≤ l ∧ 2 l + 2 n ≤ 5 ∧
+     min||max (l, -2 l + 5 + -2 n) ∧ l ≤ x + 3].Integer l

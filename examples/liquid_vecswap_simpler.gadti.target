@@ -1,15 +1,15 @@
-datatype Array : type * num
+datatype Array : type * int
 
-external val array_make : ∀n, a[0 ≤ n]. Num n → a → Array (a, n)
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
 
 external val array_get :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
 
 external val array_set :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a → ()
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
 
-external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Num n
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
 val swap_interval :
    ∀i, j, k, n, a[i + k ≤ j ∧ i + n ≤ k ∧ 0 ≤ n ∧ 1 ≤ j].
-   Array (a, j) → Num n → Num k → Num i → ()
+   Array (a, j) → Integer n → Integer k → Integer i → ()

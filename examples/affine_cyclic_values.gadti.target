@@ -1,27 +1,26 @@
 datatype Scale : num
 
-datacons Grow : ∀n[n ≤ 0].Scale (2 n + 1) ⟶ Scale n
+datacons Grow : ∀z[z ≤ 0].Scale (2 z + 1) ⟶ Scale z
 
-val forever : ∀n[n + 1 ≤ 0]. Scale n
+val forever : ∀x[x + 1 ≤ 0]. Scale x
 
 datatype Sum : num * num
 
-datacons GrowSum : ∀i, j[i + j ≤ 0].Sum (2 i + 1, 2 j + 1) ⟶
-   Sum (i, j)
+datacons GrowSum : ∀x, y[x + y ≤ 0].Sum (2 x + 1, 2 y + 1) ⟶ Sum (x, y)
 
-val sum : ∀k, n[k + n + 2 ≤ 0]. Sum (n, k)
+val sum : ∀x, y[x + y + 2 ≤ 0]. Sum (x, y)
 
 datatype Axes : num * num
 
-datacons Split : ∀i, j[i ≤ 0].Axes (2 j + 1, i) * Axes (j, 2 i + 1) ⟶
-   Axes (i, j)
+datacons Split : ∀x, y[x ≤ 0].Axes (2 y + 1, x) * Axes (y, 2 x + 1) ⟶
+   Axes (x, y)
 
-val fork : ∀k, n[k + 1 ≤ 0 ∧ n + 1 ≤ 0]. Axes (n, k)
+val fork : ∀x, y[y + 1 ≤ 0 ∧ x + 1 ≤ 0]. Axes (x, y)
 
 datatype Orbit : num * num
 
-datacons Turn : ∀i,
-   j[i ≤ 1].Orbit ((3/5) i + (-4/5) j, (4/5) i + (3/5) j) ⟶ Orbit (i, j)
+datacons Turn : ∀x, y[x ≤ 1].Orbit ((3/5) x + (-4/5) y, (4/5) x + (3/5) y) ⟶
+   Orbit (x, y)
 
 val ring : Orbit (0, 0)
 
@@ -35,9 +34,9 @@ val centre : Orbit (0, 0)
 
 datatype Mirror : num
 
-datacons Reflect : ∀n[n ≤ 3].Mirror (-n) ⟶ Mirror n
+datacons Reflect : ∀z[z ≤ 3].Mirror (-z) ⟶ Mirror z
 
-val mirror : ∀n[n ≤ 3 ∧ 0 ≤ n + 3]. Mirror n
+val mirror : ∀x[x ≤ 3 ∧ 0 ≤ x + 3]. Mirror x
 
 val left : Mirror -3
 
@@ -45,9 +44,9 @@ val right : Mirror 3
 
 datatype Cross : num * num
 
-datacons Flip : ∀i, j[i + j ≤ 3].Cross (-i, -j) ⟶ Cross (i, j)
+datacons Flip : ∀x, y[x + y ≤ 3].Cross (-x, -y) ⟶ Cross (x, y)
 
-val cross : ∀k, n[k + n ≤ 3 ∧ 0 ≤ k + n + 3]. Cross (n, k)
+val cross : ∀x, y[x + y ≤ 3 ∧ 0 ≤ x + y + 3]. Cross (x, y)
 
 val high : Cross (2, 1)
 

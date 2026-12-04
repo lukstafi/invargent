@@ -10,17 +10,17 @@ datacons Left : ∀a.Choice a ⟶ Tag a
 
 datacons Right : ∀a. Tag a
 
-datatype Min01 : num * num
+datatype Min01 : int * int
 
 datacons M : ∀i, j[0 ≤ j ∧ min|max (-i, i + -1)]. Min01 (i, j)
 
-external val tie : ∀i, j. Min01 (i, j) → Num i → Num j → Min01 (i, j)
+external val tie : ∀i, j. Min01 (i, j) → Integer i → Integer j → Min01 (i, j)
 
-external val leq : ∀i, j[i ≤ j]. Num i → Num j → Bool
+external val leq : ∀i, j[i ≤ j]. Integer i → Integer j → Bool
 
-external val nonpos : ∀j[j ≤ 0]. Num j → Bool
+external val nonpos : ∀j[j ≤ 0]. Integer j → Bool
 
-val f : ∀k, n, a[k ≤ n ∧ n ≤ 0]. Tag a → Min01 (k, n) → Num k → Num n → Bool
+val f : ∀k, n, a[k ≤ n ∧ n ≤ 0]. Tag a → Min01 (k, n) → Integer k → Integer n → Bool
 
 val good_a : Bool
 

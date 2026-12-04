@@ -4,12 +4,12 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-datatype StepResult : num * num
+datatype StepResult : int * int
 
-datacons B : ∀k, m, n[m ≤ k ∧ k ≤ n + 1 ∧ k ≤ m + 19].Num k ⟶
+datacons B : ∀k, m, n[m ≤ k ∧ k ≤ n + 1 ∧ k ≤ m + 19].Integer k ⟶
    StepResult (m, n)
 
 external val step :
-   ∀m, n[m ≤ n ∧ n ≤ m + 20]. Num m → Num n → StepResult (m, n)
+   ∀m, n[m ≤ n ∧ n ≤ m + 20]. Integer m → Integer n → StepResult (m, n)
 
-val climb : ∀n. Num n → Nat → ∃k[k ≤ n + 20 ∧ n ≤ k].Num k
+val climb : ∀n. Integer n → Nat → ∃k[k ≤ n + 20 ∧ n ≤ k].Integer k

@@ -1,4 +1,4 @@
-datatype State : num
+datatype State : int
 
 datacons A : State 0
 
@@ -10,10 +10,10 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-external val obs : ∀i. Num i → Num i
+external val obs : ∀i. Integer i → Integer i
 
-external val small : ∀i[i ≤ 2]. Num i → Bool
+external val small : ∀i[i ≤ 2]. Integer i → Bool
 
 val run :
    ∀k, n[k ≤ n + 1 ∧ n ≤ k + 1].
-   State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Num j
+   State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Integer j

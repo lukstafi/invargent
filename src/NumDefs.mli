@@ -13,6 +13,13 @@ type term =
   | Lin of int * int * Defs.var_name  (** [Lin [i,j,n]] = $(i/j)*n$ *)
   | Add of term list
 
+val affine : term -> Num.num Defs.VarMap.t * Num.num
+val add_affine :
+  Num.num Defs.VarMap.t * Num.num -> Num.num Defs.VarMap.t * Num.num ->
+  Num.num Defs.VarMap.t * Num.num
+val integer_affine : Num.num Defs.VarMap.t * Num.num -> bool
+val term_sort : term -> Defs.sort
+
 val add : term -> term -> term
 val diff : term -> term -> term
 

@@ -166,12 +166,75 @@ def arithmetic(driver):
     print(f"{len(exact)} exact mixed checks and {len(general)} general checks ({extra} conservative)")
 
 
+def legacy_native_source(name):
+    source = (HERE / (name + ".gadt")).read_text().replace("Integer", "Num")
+    return re.sub(r"\bx\b", "k", source)
+
+
+def sorted_source_checks(compiler):
+    examples = HERE.parents[1] / "examples"
+    moving = (examples / "moving_native_menu.gadt").read_text()
+    paired = (examples / "joint_native_guard.gadt").read_text()
+    alias = paired.replace("let prior =", "let ceiling = hi in let prior =")
+    alias = alias.replace("r <= hi", "r <= ceiling")
+    scaled = moving.replace("x≤1", "2 x≤1")
+    scaled = scaled.replace("min(x+2 i + -3,x+3", "min(2 x+2 i + -3,2 x+3")
+    scaled = scaled.replace("l+x≤1", "l+2 x≤1")
+    with TemporaryDirectory() as temp:
+        def run(name, source, error=None, *, output=("0",)):
+            path = Path(temp) / (name + ".gadt")
+            path.write_text(source)
+            proc = subprocess.run([compiler, "-iterations_timeout", "4", "-num_abduction_timeout", "40",
+                                   "-no_verif", "-full_annot", "-overwrite_ml", "-check_timeout", "60000", path],
+                                  text=True, capture_output=True)
+            if error is not None:
+                assert proc.returncode and error in proc.stdout + proc.stderr, (name, proc)
+                return
+            assert proc.returncode == 0, (name, proc)
+            result = subprocess.run(["ocaml", path.with_suffix(".ml")], check=True,
+                                    text=True, capture_output=True)
+            assert tuple(result.stdout.splitlines()) == output, (name, result)
+
+        cases = [("moving", moving, ("0", "0")), ("paired", paired, ("0",)),
+                 ("tuple_alias", alias, ("0",)), ("scaled", scaled, ("0", "0"))]
+        for name, source, output in cases:
+            run(name, source, output=output)
+            run(name + "_real_code", source.replace("-> assert false |", "-> True |"), "Type mismatch")
+        run("scaled_integer_key", re.sub(r"\bx\b", "k", scaled), "refuted")
+
+        joint = paired.replace("∀i,j,x[", "∀i,x[").replace("(Integer i, Integer j) → Nat", "Integer i → Nat")
+        joint = joint.replace("fun (flag,hi) ->", "fun flag ->").replace("run (flag,hi)", "run flag")
+        joint = joint.replace("r <= hi", "r <= flag").replace("run (2,2)", "run 2")
+        affine = joint.replace("∀i[", "∀i,y[2 y=i ∧ ").replace("∀i,x[", "∀i,y,x[2 y=i ∧ ")
+        affine = affine.replace("i≤2", "y≤2").replace("2 i", "2 y").replace("run 2", "run 3")
+        affine = affine.replace('"fun _ -> 0"', '"fun x -> if x = 3 then 1 else 0"')
+        run("affine_argument_real_code", affine.replace("-> assert false |", "-> True |"), "Type mismatch")
+        numeric = """external let seed : ∀x[2 x = 3]. Integer 3 → ∃n[2 n + 2 x = 5]. Integer n = "fun _ -> 1"
+external let hit : ∀n. Integer n → Integer 0 = "fun v -> print_endline (string_of_int v); 0"
+external let observe : ∀n. Integer n → Bool = "fun v -> print_endline (string_of_int v); true"
+let result = let prior = seed 3 in (match prior with r when 1 <= r -> hit r | _ -> 0)
+let observed = observe result
+"""
+        run("affine_argument_numeric", numeric, output=("1", "0"))
+
+        floating = """external let half : Num (3/2) = "1.5"
+let f = if half <= 1 then True else False
+"""
+        run("float_guard", floating, "Type mismatch")
+
+
 def source_checks(compiler, before):
-    paired = (HERE/"joint_native_guard.gadt").read_text()
+    help = subprocess.run([compiler, "-help"], text=True, capture_output=True, check=True).stdout
+    sorted_indices = "-num_is" not in help
+    if sorted_indices:
+        sorted_source_checks(compiler)
+        if before is None:
+            return
+    paired = legacy_native_source("joint_native_guard")
     joint = paired.replace("∀i,j,k[", "∀i,k[").replace("(Num i, Num j) → Nat", "Num i → Nat")
     joint = joint.replace("fun (flag,hi) ->", "fun flag ->").replace("run (flag,hi)", "run flag")
     joint = joint.replace("r <= hi", "r <= flag").replace("run (2,2)", "run 2")
-    moving = (HERE/"moving_native_menu.gadt").read_text()
+    moving = legacy_native_source("moving_native_menu")
     with TemporaryDirectory() as temp:
         def run(exe, name, source, expected=None, opts=()):
             path = Path(temp)/(name+".gadt")
@@ -186,6 +249,12 @@ def source_checks(compiler, before):
             result = subprocess.run(["ocaml", path.with_suffix(".ml")], check=True, text=True, capture_output=True)
             assert result.stdout == expected, (name, result)
             return " ".join(path.with_suffix(".gadti").read_text().split())
+        if before:
+            run(before, "old_joint", joint)
+            run(before, "old_moving", moving)
+            run(before, "old_paired", paired)
+        if sorted_indices:
+            return
         signature = run(compiler, "moving", moving, "0\n0\n")
         actual = signature.split("val run : ")[1]
         assert re.fullmatch(r"∀(\w+), (\w+)\[\1 ≤ 2 ∧ 0 ≤ \1 ∧ \2 ≤ 1 ∧ 0 ≤ \2 ∧ "
@@ -200,10 +269,6 @@ def source_checks(compiler, before):
         scaled = moving.replace("k≤1", "2 k≤1").replace("min(k+2 i + -3,k+3", "min(2 k+2 i + -3,2 k+3")
         scaled = scaled.replace("l+k≤1", "l+2 k≤1")
         run(compiler, "scaled", scaled, "0\n0\n")
-        if before:
-            run(before, "old_joint", joint)
-            run(before, "old_moving", moving)
-            run(before, "old_paired", paired)
         # At integer input one this neighbouring seed returns one.
         live = joint.replace("≤5", "≤4").replace("5 + -2", "4 + -2").replace(
             '"fun _ -> 0"', '"fun x -> 2-x"').replace("run 2 (", "run 1 (")
@@ -241,7 +306,7 @@ def source_checks(compiler, before):
 def trace_checks(compiler):
     with TemporaryDirectory() as temp:
         path = Path(temp)/"moving.gadt"
-        path.write_bytes((HERE/"moving_native_menu.gadt").read_bytes())
+        path.write_text(legacy_native_source("moving_native_menu"))
         for jump in (1, 8):
             run = subprocess.run([compiler, "-iterations_timeout", "4", "-num_abduction_timeout", "40",
                                   "-convergence_step", str(jump), "-no_verif", "-full_annot", "-overwrite_ml", path],

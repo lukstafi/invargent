@@ -1,14 +1,14 @@
-datatype Array : type * num
+datatype Array : type * int
 
-external val array_make : ∀n, a[0 ≤ n]. Num n → a → Array (a, n)
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
 
 external val array_get :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
 
 external val array_set :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a → ()
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
 
-external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Num n
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
 datatype LinOrder
 
@@ -22,9 +22,9 @@ external val compare : ∀a. a → a → LinOrder
 
 external val equal : ∀a. a → a → Bool
 
-external val div2 : ∀n. Num (2 n) → Num n
+external val div2 : ∀n. Integer (2 n) → Integer n
 
 val look :
    ∀i, k, n, a[n + 1 ≤ i ∧ k ≤ n + 1 ∧ 0 ≤ k].
-   a → Array (a, i) → Num k → Num n → ∃k[k ≤ n ∧
-     0 ≤ k + 1].Num k
+   a → Array (a, i) → Integer k → Integer n → ∃k[k ≤ n ∧
+     0 ≤ k + 1].Integer k

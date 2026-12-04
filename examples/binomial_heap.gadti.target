@@ -13,13 +13,13 @@
 
     [merge] and [delete_min] are in [binomial_heap_merge.gadt]: the
     search gives no answer for [merge] (#29). *)
-datatype Tree : type * num
+datatype Tree : type * int
 
-datatype Forest : type * num
+datatype Forest : type * int
 
-datatype Heap : type * num * num
+datatype Heap : type * int * int
 
-datacons Node : ∀k, a[0 ≤ k].Num k * a * Forest (a, k) ⟶ Tree (a, k)
+datacons Node : ∀k, a[0 ≤ k].Integer k * a * Forest (a, k) ⟶ Tree (a, k)
 
 datacons TCons : ∀n, a[0 ≤ n].Tree (a, n) * Forest (a, n) ⟶
    Forest (a, n + 1)
@@ -33,7 +33,7 @@ datacons HNil : ∀k, a. Heap (a, k, k)
 
 external val leq : ∀a. a → a → Bool
 
-val rank : ∀n, a. Tree (a, n) → Num n
+val rank : ∀n, a. Tree (a, n) → Integer n
 
 val root : ∀n, a. Tree (a, n) → a
 

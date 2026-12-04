@@ -1,4 +1,4 @@
-datatype Axis : num * num
+datatype Axis : int * int
 
 datacons Origin : Axis (0, 0)
 
@@ -6,29 +6,29 @@ datacons East : Axis (1, 0)
 
 datacons North : Axis (0, 1)
 
-val value : ∀k, n. Axis (n, k) → Num (7 n + 11 k)
+val value : ∀k, n. Axis (n, k) → Integer (7 n + 11 k)
 
-datatype Bounds : num * num
+datatype Bounds : int * int
 
-datacons Bounded : ∀i, j, k, l[k ≤ i ∧ l ≤ j].Num k * Num l ⟶ Bounds (i, j)
+datacons Bounded : ∀i, j, k, l[k ≤ i ∧ l ≤ j].Integer k * Integer l ⟶ Bounds (i, j)
 
-external val within : ∀i, j[i ≤ j]. Num i → Num j → Bool
+external val within : ∀i, j[i ≤ j]. Integer i → Integer j → Bool
 
-val check : ∀i, k, n[i + k ≤ n]. Bounds (k, i) → Num n → Bool
+val check : ∀i, k, n[i + k ≤ n]. Bounds (k, i) → Integer n → Bool
 
-external val verify : ∀i. Num i → Num i → Bool
+external val verify : ∀i. Integer i → Integer i → Bool
 
 val axes : (Bool, Bool, Bool)
 
 val boundary : Bool
 
-datatype TwoBounds : num * num
+datatype TwoBounds : int * int
 
-datacons Two : ∀i, j, k, l[k ≤ i ∧ k ≤ j ∧ l ≤ j].Num k * Num l ⟶
+datacons Two : ∀i, j, k, l[k ≤ i ∧ k ≤ j ∧ l ≤ j].Integer k * Integer l ⟶
    TwoBounds (i, j)
 
 val check_two :
-   ∀i, k, n[min (2 i, k + i)≤n]. TwoBounds (k, i) → Num n → Bool
+   ∀i, k, n[min (2 i, k + i)≤n]. TwoBounds (k, i) → Integer n → Bool
 
 external val left : TwoBounds (0, 6)
 

@@ -4,9 +4,9 @@ datacons East : Gate (1, 0)
 
 datacons North : Gate (0, 1)
 
-datacons Bad : ∀i, j[i ≤ 0 ∧ j ≤ 0]. Gate (i, j)
+datacons Bad : ∀x, y[x ≤ 0 ∧ y ≤ 0]. Gate (x, y)
 
-val accept : ∀k, n[1 ≤ k + n]. Gate (n, k) → Bool
+val accept : ∀x, y[1 ≤ x + y]. Gate (x, y) → Bool
 
 val east : Bool
 
@@ -18,11 +18,11 @@ datacons A : Band (1, 0)
 
 datacons B : Band (0, 1)
 
-datacons Below : ∀i, j[i ≤ 0 ∧ j ≤ 0]. Band (i, j)
+datacons Below : ∀x, y[x ≤ 0 ∧ y ≤ 0]. Band (x, y)
 
-datacons Above : ∀i, j[1 ≤ i ∧ 1 ≤ j]. Band (i, j)
+datacons Above : ∀x, y[1 ≤ x ∧ 1 ≤ y]. Band (x, y)
 
-val inside : ∀n. Band (n, -n + 1) → Bool
+val inside : ∀x. Band (x, -x + 1) → Bool
 
 val a : Bool
 
@@ -32,13 +32,13 @@ datatype Track : num * num
 
 datacons Fixed : Track (3, 3)
 
-datacons Along : ∀n[n ≤ 0 ∧ 0 ≤ n + 1]. Track (n, 2 n)
+datacons Along : ∀x[x ≤ 0 ∧ 0 ≤ x + 1]. Track (x, 2 x)
 
 datacons First : Track (0, -1)
 
 datacons Second : Track (2, 2)
 
-val follow : ∀n. Track (n, (8/7) n + (-3/7)) → Bool
+val follow : ∀x. Track (x, (8/7) x + (-3/7)) → Bool
 
 val fixed : Bool
 
@@ -48,13 +48,13 @@ datatype Slit : num * num
 
 datacons Origin : Slit (0, 0)
 
-datacons Tip : ∀j[0 ≤ j ∧ j ≤ 2]. Slit (2, j)
+datacons Tip : ∀y[0 ≤ y ∧ y ≤ 2]. Slit (2, y)
 
 datacons Shut : Slit (1, 0)
 
-datacons Wall : ∀j[(1/1048576) ≤ j ∧ j ≤ 1]. Slit (1, j)
+datacons Wall : ∀y[(1/1048576) ≤ y ∧ y ≤ 1]. Slit (1, y)
 
-val pass : ∀k, n[k ≤ (1/2097152) ∧ n ≤ 4194304 k]. Slit (n, k) → Bool
+val pass : ∀x, y[y ≤ (1/2097152) ∧ x ≤ 4194304 y]. Slit (x, y) → Bool
 
 val origin : Bool
 

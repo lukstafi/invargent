@@ -2,13 +2,13 @@ datatype Term : type
 
 datatype Calc
 
-external val mult : ∀i, j. Num i → Num j → ∃k.Num k
+external val mult : ∀i, j. Integer i → Integer j → ∃k.Integer k
 
-external val is_zero : ∀i. Num i → Bool
+external val is_zero : ∀i. Integer i → Bool
 
-external val cond : ∀i, j. Bool → Num i → Num j → ∃k.Num k
+external val cond : ∀i, j. Bool → Integer i → Integer j → ∃k.Integer k
 
-datacons Lit : ∀k.Num k ⟶ Calc
+datacons Lit : ∀k.Integer k ⟶ Calc
 
 datacons Plus : Calc * Calc ⟶ Calc
 
@@ -28,6 +28,6 @@ datacons Snd : ∀a, b.Term ((a, b)) ⟶ Term b
 
 val snd : ∀a, b. (b, a) → a
 
-val calc : Calc → ∃n.Num n
+val calc : Calc → ∃n.Integer n
 
 val eval : ∀a. Term a → a

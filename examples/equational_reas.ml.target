@@ -1,4 +1,5 @@
-type num = int
+type num = float
+type integer = int
 type _ place =
   | LocA : a place
   | LocB : b place

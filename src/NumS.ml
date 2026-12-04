@@ -88,7 +88,7 @@ open Aux
 
 let num_of = function
   | Terms.Alien (Terms.Num_term t) -> t
-  | Terms.TVar v when var_sort v = Num_sort -> Lin (1, 1, v)
+  | Terms.TVar v when is_numeric_sort (var_sort v) -> Lin (1, 1, v)
   | _ -> assert false
 
 let sort_formula = List.map
@@ -4241,7 +4241,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     | _ -> [] in
   (* Even a single fresh result can satisfy an affine equation with an
      input that the suppliers present in different bases. *)
-  let result_indices = VarSet.filter (fun v -> var_sort v = Num_sort)
+  let result_indices = VarSet.filter (fun v -> is_numeric_sort (var_sort v))
       (VarSet.diff target_vs param_bvs) in
   let common_equations = match polytopes with
     | (first, _)::rest when VarSet.cardinal result_indices >= 2 ||
@@ -7512,6 +7512,13 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
   let rows = c_eqs @ eqs in
   let eqs, retained = List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
   let sb, eqs = expand_subst ~cmp_v ~keep ~bvs (varmap_of_assoc eqs) in
+  (* The rational pivot is useful for elimination, but it may erase an
+     integer variable whose equation constrains the published type. *)
+  let sb, held = VarMap.partition (fun v (t, _) ->
+      subsort (NumDefs.term_sort t) (var_sort v)) sb in
+  let retained = retained @ VarSet.fold (fun v rows ->
+      (v, VarMap.find v eqs) :: rows) (varmap_domain held) [] in
+  let eqs = VarMap.filter (fun v _ -> not (VarMap.mem v held)) eqs in
   let more = List.map (fun (v, (_, _, lc as w)) ->
       Eq (Lin (1, 1, v), expand_w w, lc)) retained in
   (*[* Format.printf

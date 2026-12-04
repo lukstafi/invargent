@@ -4,9 +4,9 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-external val observe : ∀i[0 ≤ i]. Num i → Bool
+external val observe : ∀i[0 ≤ i]. Integer i → Bool
 
 val run :
-   ∀k, n[k ≤ 2 ∧ (5/4) ≤ k ∧ n ≤ k ∧ 1 ≤ n].
-   Num k → Nat → ∃l[0 ≤ l ∧ l ≤ k ∧
-     min||max (-n + l + 1, -l + n + 1)].Num l
+   ∀n, x[x ≤ n ∧ 1 ≤ x ∧ n ≤ 2].
+   Integer n → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
+     min||max (-x + l + 1, -l + x + 1)].Integer l

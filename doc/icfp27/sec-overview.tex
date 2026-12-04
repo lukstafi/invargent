@@ -22,7 +22,7 @@ let dotprod v1 v2 =
 \end{code}
 
 \noindent
-A number has the singleton type $\Num(n)$, so the test \texttt{n <= i} adds $i + 1 \le n$ to what the \texttt{else} branch may assume.
+A number has the singleton type $\Integer(n)$, so the test \texttt{n <= i} adds $i + 1 \le n$ to what the \texttt{else} branch may assume.
 The loop's bound is the length of \texttt{v1}, so the first access is then safe.
 The second needs $i + 1$ to be at most the length of \texttt{v2}, and nothing in the program says so.
 Abduction asks what is missing, and answers with the weakest thing that suffices:
@@ -123,12 +123,12 @@ let bad = f 1
 
 \noindent
 The primitive requires its argument to be at most zero, in a roundabout way: some $k \ge 1$ must have $\min(k, i) \le 0$.
-Until the work reported here, the search answered $\texttt{f} : \forall n.\ \Num(n) \to \tc{Bool}$.
+Until the work reported here, the search answered $\texttt{f} : \forall n.\ \Integer(n) \to \tc{Bool}$.
 It had kept the atom $\min(k, n) \le 0$ aside as a residue to deal with later, and then dropped it.
 The generated OCaml program failed its assertion.
 
 The checker takes the program with the answer written in and applies the typing rules to it.
-The body of \texttt{f} under the scheme $\forall n.\ \Num(n) \to \tc{Bool}$ yields one obligation,
+The body of \texttt{f} under the scheme $\forall n.\ \Integer(n) \to \tc{Bool}$ yields one obligation,
 \[ \forall n.\ \exists k.\ \min(k, n) \le 0 \wedge 1 \le k , \]
 and the solver refutes it at $n = 1$.
 The tool now reports that the requirement of \texttt{need} does not follow in the definition of \texttt{f}, and writes no output.

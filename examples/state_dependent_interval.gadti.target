@@ -1,4 +1,4 @@
-datatype State : num
+datatype State : int
 
 datacons A : State 0
 
@@ -10,10 +10,10 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-external val accept : ∀i[i ≤ 5]. Num i → Bool
+external val accept : ∀i[i ≤ 5]. Integer i → Bool
 
-val base : ∀n. State n → Num (4 n + 1)
+val base : ∀n. State n → Integer (4 n + 1)
 
 val run :
    ∀k, n[0 ≤ n + 1 ∧ n ≤ 5 ∧ k ≤ 1 ∧ 4 k ≤ n + 1 ∧ 0 ≤ k ∧ n ≤ 4 k + 1 ∧
-   min||max (k, -k + 1)]. State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Num j
+   min||max (k, -k + 1)]. State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Integer j

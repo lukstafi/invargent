@@ -65,9 +65,23 @@ let with_scratch_copy file k =
     of its limit before it finds the counterexample. A listed fixture that
     the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
-  "moving_native_menu", "#38";
-  "joint_native_guard", "#38";
-  "lattice_guard", "#38";
+  (* An exact divisor needs an integral witness at every call. These
+     benchmarks pass arguments that can be odd. The floor variants test
+     a different contract, with bounds around the quotient. *)
+  "liquid_bsearch_simpler", "#147";
+  "liquid_bsearch", "#147";
+  "liquid_bsearch_harder", "#147";
+  "liquid_bsearch2_simpler", "#147";
+  "liquid_bsearch2", "#147";
+  "liquid_bsearch2_harder1", "#147";
+  "liquid_bsearch2_harder2", "#147";
+  "liquid_bsearch2_harder3", "#147";
+  "liquid_heapsort", "#147";
+  "liquid_fft_simpler", "#147";
+  "liquid_fft", "#147";
+  "liquid_fft_tests", "#147";
+  "liquid_fft_full", "#147";
+  "liquid_fft_full_asserted", "#147";
 ]
 
 (** Fixtures whose every obligation reaches the solver without a
@@ -462,7 +476,7 @@ let assert_scheme ?integer_target ?(check=false) expected name source =
     (signature_tokens expected = signature_tokens actual);
   if check then InvarGenT.check_annotated annot
 
-let pick_seed = "datatype Seed\ndatacons Pick : ∀i[i≤0]. Num i ⟶ Seed\n"
+let pick_seed = "datatype Seed\ndatacons Pick : ∀i[i≤0]. Integer i ⟶ Seed\n"
 
 (** The original program of a fixture in [real_code_originals]. *)
 let real_code_original name =
@@ -509,29 +523,29 @@ let jca_copy_differences () =
     value of that index meets the requirement. *)
 
 let need_min =
-  "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n"
+  "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n"
 
 let bounded_witness extremum domain =
-  "external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ " ^ extremum ^ "]. " ^
-  "Num i → Bool = \"fun _ -> true\"\n" ^
-  "let f : ∀n[" ^ domain ^ "]. Num n → Bool = fun s -> need s"
+  "external let need : ∀x,y[x ≤ y ∧ y ≤ x + 1/2 ∧ " ^ extremum ^ "]. " ^
+  "Num x → Bool = \"fun _ -> true\"\n" ^
+  "let f : ∀x[" ^ domain ^ "]. Num x → Bool = fun s -> need s"
 
 let phantom_use ~mk ~use =
-  "datatype Phantom : num\n" ^
-  "external let mk : ∀k [" ^ mk ^ "]. Num 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
-  "external let use : ∀i, k [" ^ use ^ "]. Num i → Phantom k → Bool = \"fun a _ -> true\"\n"
+  "datatype Phantom : int\n" ^
+  "external let mk : ∀k [" ^ mk ^ "]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+  "external let use : ∀i, k [" ^ use ^ "]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n"
 
-let hidden_wrap = "datatype Hidden\ndatacons Wrap : ∀n. Num n ⟶ Hidden\n"
+let hidden_wrap = "datatype Hidden\ndatacons Wrap : ∀n. Integer n ⟶ Hidden\n"
 
 let bounded_wrap guard =
-  "datatype Bounded\ndatacons BWrap : ∀n[" ^ guard ^ "]. Num n ⟶ Bounded\n"
+  "datatype Bounded\ndatacons BWrap : ∀n[" ^ guard ^ "]. Integer n ⟶ Bounded\n"
 
 let phantom_max5 = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)"
 
 let nat = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n"
 
 let written_result ~domain ~post ~result =
-  nat ^ "let run : ∀k[" ^ domain ^ "]. Nat → ∃l,m[" ^ post ^ "]. Num l =\n" ^
+  nat ^ "let run : ∀k[" ^ domain ^ "]. Nat → ∃l,m[" ^ post ^ "]. Integer l =\n" ^
   "  efunction\n  | Z -> " ^ result ^ "\n  | S d -> " ^ result ^ "\n"
 
 let with_iterations n k =
@@ -540,6 +554,25 @@ let with_iterations n k =
   Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
 
 let tests = "InvarGenT" >::: [
+      "all GADT example sources have well-sorted written indices" >:: (fun () ->
+        let dir = Filename.dirname (example_path "pointwise_head") in
+        let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
+            (* The quicksort file holds the untranslated OCaml input. *)
+            if file = "liquid_quicksort.gadt" || not (Filename.check_suffix file ".gadt") then None
+            else (
+              Terms.reset_state ();
+              let path = Filename.concat dir file in
+              match In_channel.with_open_text path (fun input ->
+                  let lexbuf = Lexing.from_channel input in
+                  Lexing.set_filename lexbuf path;
+                  ignore (InvarGenT.parse lexbuf)) with
+              | () -> None
+              | exception Defs.Report_toplevel (msg, loc) ->
+                let place = match loc with
+                  | None -> file
+                  | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
+                Some (place ^ " " ^ msg))) in
+        assert_equal ~printer:(String.concat "\n") [] errors);
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
@@ -602,8 +635,8 @@ let tests = "InvarGenT" >::: [
           "folded_cyclic_value";
       "a plain alias preserves the deep inferred cyclic scheme" >:: (fun () ->
         let source = "datatype Probe : num * num * num\n" ^
-          "datacons Spin : ∀i,j,k[i≤1+k]. Probe (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) ⟶ Probe (i,j,k)\n" ^
-          "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀n[1/4096≤n]. Probe (1,0,n) = alias" in
+          "datacons Spin : ∀x,y,z[x≤1+z]. Probe (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) ⟶ Probe (x,y,z)\n" ^
+          "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀w[1/4096≤w]. Probe (1,0,w) = alias" in
         ignore (infer_source source));
       "folded witnesses cover a point, a box and an unbounded ray through an alias" >::
         run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
@@ -637,55 +670,88 @@ let tests = "InvarGenT" >::: [
           (source ^ "\nlet wrong : Held (1/4,0,20) = held"));
       "a near-isometric recursive field admits the boundary caller" >:: (fun () ->
         let code = "datatype Probe : num * num * num\n" ^
-          "datacons Spin : ∀i,j,k[i≤1+k]. Probe (15/17 i + -8/17 j,8/17 i + 15/17 j,1025/1024 k) ⟶ Probe (i,j,k)\n" ^
+          "datacons Spin : ∀x,y,z[x≤1+z]. Probe (15/17 x + -8/17 y,8/17 x + 15/17 y,1025/1024 z) ⟶ Probe (x,y,z)\n" ^
           "let rec probe = Spin probe\nlet use : Probe (2,0,1) = probe" in
         ignore (infer_source code));
       "large index sums cannot wrap to a different singleton type" >:: (fun () ->
         let c = string_of_int max_int in
-        let source = "external let scale : ∀i. Num i → Num ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
+        let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
         assert_rejects "two maximal coefficients at one do not give minus two" Range
-          (source ^ "let wrong : Num (-2) = scale 1");
-        ignore (infer_source (source ^ "let at_origin : Num 0 = scale 0")));
+          (source ^ "let wrong : Integer (-2) = scale 1");
+        ignore (infer_source (source ^ "let at_origin : Integer 0 = scale 0")));
       "a constructor can retain an oversized sum in its written guard" >:: (fun () ->
         let c = string_of_int max_int in
-        let source = "datatype Input : num\ndatacons One : Input 1\ndatacons Origin : Input 0\n" ^
-          "datatype Output : num\ndatacons Scaled : ∀i. Input i ⟶ Output ("^c^" i + "^c^" i)\n" in
+        let source = "datatype Input : int\ndatacons One : Input 1\ndatacons Origin : Input 0\n" ^
+          "datatype Output : int\ndatacons Scaled : ∀i. Input i ⟶ Output ("^c^" i + "^c^" i)\n" in
         ignore (infer_source (source ^ "let at_origin : Output 0 = Scaled Origin"));
         assert_rejects "a constructor result with two maximal coefficients cannot wrap" Range
           (source ^ "let wrong : Output (-2) = Scaled One"));
       "signed literals and denominators are checked at the source" >:: (fun () ->
-        let literal n = "external let sample : Num ("^n^") = \"0\"" in
+        let literal n = "external let sample : Integer ("^n^") = \"0\"" in
         let lower = string_of_int min_int in
         List.iter (fun (n, reason) -> assert_rejects n reason (literal n))
           ["- "^lower, Range; String.sub lower 1 (String.length lower-1), Range;
            "1/0", Source "Zero denominator"];
         ignore (infer_source (literal lower));
-        ignore (infer_source ("external let sample : ∀i[i=min(0,"^lower^")]. Num i = \"0\"")));
+        ignore (infer_source ("external let sample : ∀i[i=min(0,"^lower^")]. Integer i = \"0\"")));
       "a negative denominator moves its sign to the numerator" >:: (fun () ->
         let program = InvarGenT.parse (Lexing.from_string
-            "external let f : ∀i. Num i → Num (i + 1/-2) = \"fun x -> x\"\n\
-             external let g : ∀i. Num i → Num (-3/-4 i) = \"fun x -> x\"") in
+            "external let f : ∀x. Num x → Num (x + 1/-2) = \"fun x -> x\"\n\
+             external let g : ∀x. Num x → Num (-3/-4 x) = \"fun x -> x\"") in
         let printed = Format.asprintf "%a" Terms.pr_program program in
-        assert_bool printed (contains printed "(-1/2)" && contains printed "(3/4) i");
+        assert_bool printed (contains printed "(-1/2)" && contains printed "(3/4) x");
         assert_bool printed (not (contains printed "/-")));
       "parse and file errors are reported, not raised as exceptions" >:: (fun () ->
         assert_rejects "a test as the first phrase" (Source "Syntax error") "test (1)";
         assert_rejects "a parenthesized negative denominator" (Source "Syntax error")
-          "external let sample : Num (1/(-2)) = \"0\"";
+          "external let sample : Integer (1/(-2)) = \"0\"";
         let dir = Filename.temp_dir "invargent_missing" "" in
         Fun.protect ~finally:(fun () -> Sys.rmdir dir) (fun () ->
             assert_rejected "a missing input file" (Source "No such file") (fun () ->
                 ignore (InvarGenT.process_file (Filename.concat dir "missing.gadt")))));
       "a refused type variable's error lists the letters of each sort" >:: (fun () ->
-        let source = "datatype T : type\ndatacons K : ∀x. T x" in
-        assert_rejects "a variable that starts with x"
-          (Source "type variable <x> starts with a letter reserved for a future sort. \
+        let source = "datatype T : type\ndatacons K : ∀u. T u" in
+        assert_rejects "a variable that starts with u"
+          (Source "type variable <u> starts with a letter reserved for a future sort. \
                    The first letter selects the sort: \
-                   a b c r s t for type; i j k l m n for num; o p q for order") source);
+                   a b c r s t for type; i j k l m n for int; w x y z for num; o p q for order") source);
+      "declared integer indices and the external numeric conversion" >:: (fun () ->
+        List.iter (fun (source, reason) ->
+            assert_rejects source (Source reason) source)
+          ["external let f : ∀x. Integer x = \"0\"", "Sort mismatch for Integer";
+           "external let f : Integer (1/2) = \"0\"", "Sort mismatch for Integer";
+           "datatype Box : int\ndatacons K : ∀x. Box x", "Sort mismatch for Box";
+           "external let f : Int 0 = \"0\"", "Type arity mismatch for Int"];
+        let source = {|
+external let to_num : ∀n[0≤n ∧ n≤1024]. Integer n → Num n = "float_of_int"
+external let needs_half : ∀x[2 x = 1]. Num x → Bool = "fun x -> x = 0.5"
+external let half : Num (1/2) = "0.5"
+external let output : ∀n. Num n → Int = "int_of_float"
+let good = output (to_num (2 + 3))
+let fractional = needs_half half
+|} in
+        let _, annot = infer_source source in
+        InvarGenT.check_annotated annot;
+        let path, chan = Filename.open_temp_file "invargent_conversion" ".ml" in
+        Fun.protect ~finally:(fun () -> close_out_noerr chan; Sys.remove path) (fun () ->
+            Format.fprintf (Format.formatter_of_out_channel chan)
+              "%a@\nlet () = assert (good = 5 && fractional)@\n%!"
+              (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
+            close_out chan;
+            assert_equal 0 (Sys.command ("ocaml -noinit " ^ Filename.quote path))));
+      "rational values cannot be guard operands" >::: (
+        let externals = {|
+external let half : Num (1/2) = "0.5"
+external let limit : Num 1 = "1."
+|} in
+        let reject body () = assert_rejects "a rational guard operand" Type_mismatch
+            (externals ^ "let bad = " ^ body) in
+        ["if" >:: reject "if half <= limit && limit <= limit then True else False";
+         "when" >:: reject "match True with True when half <= limit -> True | _ -> False"]);
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
-        let positive = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"" in
-        let negative = "external let negative : ∀i[i≤0]. Num i → Num i = \"fun x -> x\"" in
-        let exact = "external let exact : ∀i[Num i = Num 1]. Num i → Num i = \"fun x -> x\"" in
+        let positive = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"" in
+        let negative = "external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"" in
+        let exact = "external let exact : ∀i[Integer i = Integer 1]. Integer i → Integer i = \"fun x -> x\"" in
         let reject binding call =
           match infer_source (binding ^ "\n\nlet bad = " ^ call) with
           | _ -> assert_failure ("the invalid call was accepted: " ^ call)
@@ -704,7 +770,7 @@ let tests = "InvarGenT" >::: [
               [positive, "positive 0", "line 3, characters 10-20", "line 1, characters 29-34";
                positive, "(let ignored = 1 in positive) 0",
                "line 3, characters 10-41", "line 1, characters 29-34";
-               exact, "exact 0", "line 3, characters 10-17", "line 1, characters 26-39";
+               exact, "exact 0", "line 3, characters 10-17", "line 1, characters 26-47";
                positive, "(positive 1, positive 0)", "line 3, characters 23-33",
                "line 1, characters 29-34"];
             let shown = reject (positive ^ "\n" ^ negative)
@@ -783,7 +849,7 @@ let tests = "InvarGenT" >::: [
       "an equality client needs a shared result index" >:: (fun () ->
         let program step =
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-          "external let equal : ∀i. (Num i, Num i) → Bool = \"fun (x,y) -> x=y\"\n" ^
+          "external let equal : ∀i. (Integer i, Integer i) → Bool = \"fun (x,y) -> x=y\"\n" ^
           "let rec pair = efunction Z -> (0,0) | S t -> let (x,y) = pair t in " ^ step ^
           "\nlet seen = let xy = pair (S (S Z)) in equal xy" in
         ignore (infer_source (program "(y+1,x+1)"));
@@ -796,21 +862,21 @@ let tests = "InvarGenT" >::: [
               (program "(1,x+1)")));
       "a scaled index can become an independent witness" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-          "datatype Seed\ndatacons V : ∀i. Num i ⟶ Seed\n" ^
+          "datatype Seed\ndatacons V : ∀i. Integer i ⟶ Seed\n" ^
           "external let seed : Seed = \"V 1\"\n" ^
-          "external let band : ∀i,j[2 i≤j]. (Num i, Num j) → Bool = \"fun _ -> true\"\n" ^
+          "external let band : ∀i,j[2 i≤j]. (Integer i, Integer j) → Bool = \"fun _ -> true\"\n" ^
           "let rec pair = efunction Z -> let V z = seed in (z,2*z) " ^
           "| S t -> let (x,y) = pair t in (x,y+1)\n" in
         ignore (infer_source (code ^ "let seen = let xy = pair (S Z) in band xy")));
       "partial annotations can infer stronger guards" >:: (fun () ->
-        let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Num i → Num i = fun x -> positive x\n" in
+        let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
+          "let f : ∀i. Integer i → Integer i = fun x -> positive x\n" in
         ignore (infer_source (code ^ "let ok = f 1"));
         assert_rejects "the inferred guard must reach the caller" Num_abduction
           (code ^ "let bad = f 0"));
       "candidate exhaustion stops a first numeric abduction search" >:: (fun () ->
-        let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Num i → Num i = fun x -> positive x\nlet ok = f 1" in
+        let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
+          "let f : ∀i. Integer i → Integer i = fun x -> positive x\nlet ok = f 1" in
         ignore (infer_source code);
         let saved = !NumS.abd_candidates_count and exhausted = !NumS.abd_candidates_flag in
         NumS.abd_candidates_count := 0;
@@ -821,8 +887,8 @@ let tests = "InvarGenT" >::: [
             assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
             assert_bool "the step budget is separate" (not !NumS.abd_timeout_flag)));
       "a negative control fails on a typo and on the wrong reason" >:: (fun () ->
-        let code = "external let positive : ∀i[1≤i]. Num i → Num i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Num i → Num i = fun x -> positive x\n" in
+        let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
+          "let f : ∀i. Integer i → Integer i = fun x -> positive x\n" in
         let fails expected source =
           match assert_rejects "control" expected source with
           | () -> false
@@ -835,12 +901,12 @@ let tests = "InvarGenT" >::: [
           (code ^ "let bad = g 0"));
       "hidden constructor indices have a joint witness at the call" >:: (fun () ->
         let code = "datatype Gate : num * num\n" ^
-          "datacons Bad : ∀i,j[min|max(i,j)]. Gate (i,j)\n" in
-        let call guard = code ^ "external let require : ∀i,j[" ^ guard ^
-          "]. Gate (i,j) → Bool = \"fun _ -> true\"\nlet result = require Bad" in
-        ignore (infer_source (call "i≤-1 ∧ j≤0"));
-        assert_rejects "max(i,j)=0 excludes two strictly negative arguments" Num_contradiction
-          (call "i≤-1 ∧ j≤-1");
+          "datacons Bad : ∀x,y[min|max(x,y)]. Gate (x,y)\n" in
+        let call guard = code ^ "external let require : ∀x,y[" ^ guard ^
+          "]. Gate (x,y) → Bool = \"fun _ -> true\"\nlet result = require Bad" in
+        ignore (infer_source (call "x≤-1 ∧ y≤0"));
+        assert_rejects "max(x,y)=0 excludes two strictly negative arguments" Num_contradiction
+          (call "x≤-1 ∧ y≤-1");
         let f = code ^ "datacons Live : Gate ((-1/2),(-1/3))\n" ^
           "let accept = function Live -> True | Bad -> assert false\n" in
         ignore (infer_source (f ^ "let ok = accept Live"));
@@ -850,16 +916,16 @@ let tests = "InvarGenT" >::: [
         (* Both extrema force [n = i = j]. Splitting them gives cases with
            equivalent premises, each dead against the others' conclusions.
            Discarding them all must not leave [lt x a] unchecked. *)
-        let code guard = "datatype Pair : num * num\n" ^
+        let code guard = "datatype Pair : int * int\n" ^
           "datacons P : ∀i,j,n[n = max (i,j) ∧ n = min (i,j)]. " ^
-          "Num n * Num i ⟶ Pair (i,j)\n" ^
-          "external let lt : ∀i,j[" ^ guard ^ "]. Num i → Num j → Bool = " ^
+          "Integer n * Integer i ⟶ Pair (i,j)\n" ^
+          "external let lt : ∀i,j[" ^ guard ^ "]. Integer i → Integer j → Bool = " ^
           "\"fun _ _ -> true\"\n" ^
           "let rec f = function P (x, a) -> lt x a\n" in
         let _, annot = infer_source (code "i ≤ j") in
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed
-          (contains printed "∀i, n[i = n].Num i * Num i ⟶ Pair (i, n)");
+          (contains printed "∀i, n[i = n].Integer i * Integer i ⟶ Pair (i, n)");
         assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
           Num_contradiction (code "i + 1 ≤ j"));
       "a satisfiable split premise keeps its branch" >::
@@ -867,10 +933,10 @@ let tests = "InvarGenT" >::: [
       "#89: repeated affine result indices print an equality" >:: (fun () ->
         let _, annot = infer_source {|
 datatype Pair : num * num
-datacons P : ∀i,j,k[2 j = 3 i ∧ j = max (j,k) ∧ j = min (j,k)]. Pair (j,k)
+datacons P : ∀x,y,z[2 y = 3 x ∧ y = max (y,z) ∧ y = min (y,z)]. Pair (y,z)
 |} in
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
-        assert_bool printed (contains printed "∀i, n[(3/2) i = n]. Pair ((3/2) i, n)"));
+        assert_bool printed (contains printed "Pair ((3/2) x," && contains printed "(3/2) x ="));
       "#89: order packages print order variable names" >:: (fun () ->
         let _, annot = infer_source {|
 datatype Order : order
@@ -895,14 +961,14 @@ let pick = efunction
         assert_rejects ~integer_target:true "k = 1 is outside the inferred domain"
           Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
-        let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
+        let code = "let rec f : ∀i[1≤i]. Integer i → Integer 0 = fun x -> " in
         ignore (infer_source (code ^ "f (x+1)"));
         assert_rejects "a recursive call at zero is outside the declared domain" Num_abduction
           (code ^ "f 0");
         assert_rejects "decrement eventually leaves the declared domain" Num_contradiction
           (code ^ "f (x+ -1)"));
       "#78: recursive guard refutation" >:: (fun () ->
-        let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
+        let code = "let rec f : ∀i[1≤i]. Integer i → Integer 0 = fun x -> " in
         with_iterations 40 (fun () ->
           assert_rejects "raising the iteration budget still refutes the decrement" Num_contradiction
             (code ^ "f (x+ -1)"));
@@ -913,25 +979,25 @@ let pick = efunction
         ignore (infer_source
           (code ^ "match x with n when 2 <= n -> f (n + -1) | _ -> 0\nlet ok = f 3"));
         assert_rejects "increment leaves an upper bound" Num_contradiction
-          "let rec f : ∀i[i≤10]. Num i → Num 0 = fun x -> f (x + 1)";
+          "let rec f : ∀i[i≤10]. Integer i → Integer 0 = fun x -> f (x + 1)";
         assert_rejects "a two-step swap decreases the sum below its lower bound" Num_contradiction
-          "let rec f : ∀i,j[1≤i ∧ 1≤j]. Num i → Num j → Num 0 = fun x y -> f y (x + -1)";
+          "let rec f : ∀i,j[1≤i ∧ 1≤j]. Integer i → Integer j → Integer 0 = fun x y -> f y (x + -1)";
         ignore (infer_source
-          "let rec f : ∀i,j[1≤i ∧ -1≤j]. Num i → Num j → Num 0 = fun x y -> f (x + y) y");
+          "let rec f : ∀i,j[1≤i ∧ -1≤j]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y");
         assert_rejects "a strictly negative step leaves the lower bound" Num_contradiction
-          "let rec f : ∀i,j[1≤i ∧ j≤-1]. Num i → Num j → Num 0 = fun x y -> f (x + y) y";
+          "let rec f : ∀i,j[1≤i ∧ j≤-1]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y";
         ignore (infer_source
-          "let rec f : ∀i,k[1≤k ∧ k≤i]. Num i → Num 0 = fun x -> f (x + 1)");
+          "let rec f : ∀i,k[1≤k ∧ k≤i]. Integer i → Integer 0 = fun x -> f (x + 1)");
         assert_rejects "guard-only indices still refute the decrement" Num_contradiction
-          "let rec f : ∀i,k[1≤k ∧ k≤i]. Num i → Num 0 = fun x -> f (x + -1)";
+          "let rec f : ∀i,k[1≤k ∧ k≤i]. Integer i → Integer 0 = fun x -> f (x + -1)";
         assert_rejects "pattern-bound constructor index still refutes the decrement" Num_contradiction
-          ("datatype Box : num\ndatacons Wrap : ∀n. Num n ⟶ Box n\n" ^
-           "let rec f : ∀i[1≤i]. Box i → Num 0 = function Wrap x -> f (Wrap (x + -1))");
+          ("datatype Box : int\ndatacons Wrap : ∀n. Integer n ⟶ Box n\n" ^
+           "let rec f : ∀i[1≤i]. Box i → Integer 0 = function Wrap x -> f (Wrap (x + -1))");
         ignore (infer_source
-          ("external let pos : ∀i[1≤i]. Num i → Bool = \"fun _ -> true\"\n" ^
+          ("external let pos : ∀i[1≤i]. Integer i → Bool = \"fun _ -> true\"\n" ^
            "let rec f = fun x y -> let _ = pos y in f (x + -1) 1"));
         let helper_src =
-          "external let lower : ∀i[1≤i]. Num i → Num i = \"fun i -> i\"\n" ^
+          "external let lower : ∀i[1≤i]. Integer i → Integer i = \"fun i -> i\"\n" ^
           "let rec f = fun x -> f (lower x + -1)" in
         (match infer_source helper_src with
          | _ -> assert_failure "expected helper-guarded decrement to be rejected"
@@ -947,7 +1013,7 @@ let pick = efunction
                            Terms.pr_to_str Terms.pr_exception exn)));
       "written existential checks each returning branch" >:: (fun () ->
         let code = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-          "let f : Nat → ∃n[1≤n]. Num n = efunction Z -> 1 | S _ -> " in
+          "let f : Nat → ∃n[1≤n]. Integer n = efunction Z -> 1 | S _ -> " in
         ignore (infer_source (code ^ "2"));
         assert_rejects "zero does not inhabit the annotated package" Num_abduction
           (code ^ "0"));
@@ -957,8 +1023,8 @@ let pick = efunction
       "#93: a min requirement projects onto the parameter" >::
         run_example "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
-          (need_min ^ "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+          (need_min ^ "external let id : ∀i,j[i = j]. Integer i → Integer j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)\nlet good = f 0"));
       "#77: the written precondition admits the min requirement" >::
         run_example "written_precondition";
@@ -970,22 +1036,22 @@ let pick = efunction
           (source ^ "\nlet outside = f 1"));
       "#129: the written precondition admits the min requirement in let rec" >:: (fun () ->
         Strategy.without ["export_precondition"] (fun () ->
-            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
-              (need_min ^ "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+              (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Num n → Bool" "f"
-          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
+          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
-          (need_min ^ "let rec f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s\n" ^
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+          (need_min ^ "let rec f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: a recursive call proves the guard at its own instance" >:: (fun () ->
         let body arg = need_min ^
-          "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> if s <= -1 then f " ^
+          "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> if s <= -1 then f " ^
           arg ^ " else need s" in
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (body "(s + 1)" ^ "\nlet inside = f -2");
         let source = body "1" in
         let text (start, stop) =
@@ -1007,45 +1073,47 @@ let pick = efunction
               (Terms.pr_to_str Terms.pr_typscheme (List.assoc name schemes)))
           ["equal"; "ground"];
         assert_rejects "neither arm of the min requirement holds" Num_contradiction
-          ("let f : ∀n[0 ≤ n ∧ n ≤ 1 ∧ min(1 + n, 2 + -n) ≤ 1/2]. Num n → Bool = " ^
+          ("let f : ∀n[0 ≤ n ∧ n ≤ 1 ∧ min(1 + n, 2 + -n) ≤ 1/2]. Integer n → Bool = " ^
            "fun s -> True"));
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)\ntest (f 5)" in
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Integer n → Bool" "f"
           (phantom_use ~mk:"k ≤ 5" ~use:"i = max (k, 3)" ^ f);
-        assert_scheme ~integer_target:true ~check:true "∀n[5 ≤ n]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[5 ≤ n]. Integer n → Bool" "f"
           (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
       "#93: a projection can narrow an inferred guard under a written precondition" >:: (fun () ->
-        let body = "let f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s\nlet good = f 0" in
-        let linear = "external let need : ∀i[i ≤ 0]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
+        let body = "let f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\nlet good = f 0" in
+        let linear = "external let need : ∀i[i ≤ 0]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
         List.iter (fun need ->
             assert_scheme ~integer_target:true ~check:true
-              "∀n[n ≤ 0 ∧ n ≤ 1]. Num n → Bool" "f" (need ^ body))
+              "∀n[n ≤ 0 ∧ n ≤ 1]. Integer n → Bool" "f" (need ^ body))
           [need_min; linear]);
       "#93: a residual projecting to separated rays is refused" >:: (fun () ->
         assert_rejects "witnesses exist for i ≤ -1 or i ≥ 1/2" Hidden_extremum
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
-           "Num i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
+           "Integer i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
       "#93: an annotated binding exports the surviving cell of its residual" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Integer n → Bool" "f"
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
-           "Num i → Bool = \"fun _ -> true\"\n" ^
-           "let f : ∀n[n ≤ 21/4]. Num n → Bool = fun s -> need s\nlet good = f 5"));
+           "Integer i → Bool = \"fun _ -> true\"\n" ^
+           "let f : ∀n[n ≤ 21/4]. Integer n → Bool = fun s -> need s\nlet good = f 5"));
       "#131: a written upper bound keeps the witness arm through zero" >:: (fun () ->
         assert_scheme ~integer_target:true ~check:true
-          "∀n[n ≤ 0 ∧ n ≤ (1/4)]. Num n → Bool" "f"
-          (bounded_witness "min(k,1 + -k) ≤ 0" "n ≤ 1/4" ^ "\nlet good = f 0"));
+          "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
+          (bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" ^
+           "\nexternal let at_zero : Num 0 = \"0.\"\nlet good = f at_zero"));
       "#131: a written upper bound keeps the witness arm through minus one" >:: (fun () ->
-        let source = bounded_witness "min(k,-k) ≤ -1" "n ≤ 0" in
+        let source = bounded_witness "min(y,-y) ≤ -1" "x ≤ 0" in
         assert_scheme ~integer_target:true ~check:true
-          "∀n[n + 1 ≤ 0 ∧ n ≤ 0]. Num n → Bool" "f" (source ^ "\nlet good = f (-1)");
+          "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
+          (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
         assert_rejects ~integer_target:true "zero is outside the projected domain"
-          Num_abduction (source ^ "\nlet outside = f 0"));
+          Num_abduction (source ^ "\nexternal let at_zero : Num 0 = \"0.\"\nlet outside = f at_zero"));
       "#131: a written domain between the witness arms still has no witness" >:: (fun () ->
         assert_rejects ~integer_target:true "neither arm has a witness under the written bounds"
-          Hidden_extremum (bounded_witness "min(k,1 + -k) ≤ 0" "1/8 ≤ n ∧ n ≤ 1/4"));
+          Hidden_extremum (bounded_witness "min(y,1 + -y) ≤ 0" "1/8 ≤ x ∧ x ≤ 1/4"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           List.iter (fun integer_target ->
@@ -1061,8 +1129,8 @@ let pick = efunction
         with_iterations 4 (fun () ->
           (* The refused residual keeps the arm, which then fails to type. *)
           assert_rejects ~integer_target:true "the erased arm is reachable at k = 1" Type_mismatch
-            (nat ^ "external let observe : ∀i. Num i → Bool = \"fun v -> v = 0\"\n" ^
-             "let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =\n" ^
+            (nat ^ "external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n" ^
+             "let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Integer l =\n" ^
              "  efunction\n  | Z -> 1\n" ^
              "  | S d -> let prior = run d in\n" ^
              "           (match prior with r when 1 <= r -> True | _ -> 0)\n" ^
@@ -1070,15 +1138,15 @@ let pick = efunction
       "#7: a residual that forces the precondition cannot erase a sibling arm" >:: (fun () ->
         (* The refused residual keeps the arm, which then fails to type. *)
         assert_rejects ~integer_target:true "the erased arm is reachable at s = 1" Type_mismatch
-          ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = \"fun i -> i\"\n" ^
+          ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)"));
       "#7: min/max requirements that every admitted parameter meets" >:: (fun () ->
         let accepts source = ignore (infer_source source) in
         accepts (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^
-                 "let rec f : ∀n[n ≤ 3]. Num n → Bool = fun a -> use a (mk 0)\ntest (f 2)");
+                 "let rec f : ∀n[n ≤ 3]. Integer n → Bool = fun a -> use a (mk 0)\ntest (f 2)");
         accepts (phantom_use ~mk:"5 ≤ k" ~use:"i ≤ max (k, 3)" ^
                  "let rec f = fun a -> use a (mk 0)");
-        accepts ("external let cap : ∀i,k[k = max(i,3)]. Num i → Num k = \"fun i -> max i 3\"\n" ^
+        accepts ("external let cap : ∀i,k[k = max(i,3)]. Integer i → Integer k = \"fun i -> max i 3\"\n" ^
                  "let g = fun s -> cap s");
         accepts (need_min ^
                  "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)");
@@ -1092,18 +1160,18 @@ let pick = efunction
         let same expected actual =
           assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
             (signature_tokens expected = signature_tokens actual) in
-        same "∀n[n ≤ 5]. Num n → Bool"
+        same "∀n[n ≤ 5]. Integer n → Bool"
           (scheme_of "f" (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ k" ^ "let rec f = fun a -> use a (mk 0)"));
         with_iterations 4 (fun () ->
-          same "Nat → ∃l[l ≤ 2 + -1].Num l"
-            (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Num l =\n" ^
+          same "Nat → ∃l[l ≤ 2 + -1].Integer l"
+            (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Integer l =\n" ^
                               "  efunction\n  | Z -> 1\n  | S d -> 1"))));
       "#76: a min/max requirement on a pattern-bound index" >:: (fun () ->
         assert_rejects "Wrap opens an unbounded n, so need x fails at n = 1" Hidden_extremum
           (hidden_wrap ^ need_min ^ "let f = function Wrap x -> need x");
         assert_rejects "the same through an alias of the pattern index" Hidden_extremum
           (hidden_wrap ^ need_min ^
-           "external let id : ∀i,j[i = j]. Num i → Num j = \"fun i -> i\"\n" ^
+           "external let id : ∀i,j[i = j]. Integer i → Integer j = \"fun i -> i\"\n" ^
            "let f = function Wrap x -> need (id x)");
         assert_rejects "Wrap opens an unbounded n for i ≤ max(k, 3) with k ≤ 5" Hidden_extremum
           (hidden_wrap ^ phantom_max5 ^ "let f = function Wrap x -> use x (mk 0)");
@@ -1123,10 +1191,10 @@ let pick = efunction
            "let f = function Wrap x -> let t = mk 0 in\n" ^
            "  match x with m when m <= 6 -> use m t | _ -> False");
         assert_rejects "n ≤ m with unconstrained parameter m fails at m = n = 1" Hidden_extremum
-          ("datatype Box : num\ndatacons BWrap : ∀m, n[n ≤ m]. Num n ⟶ Box m\n" ^
+          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            need_min ^ "let f = function BWrap x -> need x");
         assert_rejects "an unconstrained opened external existential fails need" Hidden_extremum
-          ("external let mk : ∀k. Num k → ∃n. Num n = \"fun _ -> 1\"\n" ^
+          ("external let mk : ∀k. Integer k → ∃n. Integer n = \"fun _ -> 1\"\n" ^
            need_min ^ "let f = fun a -> let x = mk a in need x");
         assert_rejects "an inferred existential bounded by n ≤ 6 fails at n = 6" Hidden_extremum
           (nat ^ "let rec mk_nat = efunction Z -> 6 | S n -> let r = mk_nat n in r + (-1)\n" ^
@@ -1138,20 +1206,20 @@ let pick = efunction
            "let f = function Wrap x -> let y = need x in\n" ^
            "  (match x with m when 1 <= m -> assert false | _ -> y)");
         assert_rejects "one bad arm beside a bounded arm is still refused" Hidden_extremum
-          ("datatype Hidden\ndatacons Good : ∀n[n ≤ 0]. Num n ⟶ Hidden\n" ^
-           "datacons Bad : ∀n. Num n ⟶ Hidden\n" ^ need_min ^
+          ("datatype Hidden\ndatacons Good : ∀n[n ≤ 0]. Integer n ⟶ Hidden\n" ^
+           "datacons Bad : ∀n. Integer n ⟶ Hidden\n" ^ need_min ^
            "let f = function Good x -> need x | Bad x -> need x");
         assert_rejects "a witness chosen before Wrap cannot vary with n" Hidden_extremum
-          (hidden_wrap ^ "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
-           "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
-           "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+          (hidden_wrap ^ "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+           "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
         assert_rejects "one outer witness cannot satisfy incompatible nested branch bounds"
           Hidden_extremum
-          (bounded_wrap "0 ≤ n ∧ n ≤ 1" ^ "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
-           "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
-           "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
-           "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+          (bounded_wrap "0 ≤ n ∧ n ≤ 1" ^ "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+           "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
+           "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
            "external let both : Bool → Bool → Bool = \"fun _ _ -> true\"\n" ^
            "let f = let t = mk 0 in function BWrap x ->\n" ^
            "  both (ge x t) (match x with m when m <= 0 -> le m t | _ -> True)"));
@@ -1172,33 +1240,33 @@ let pick = efunction
                  "let f = function Wrap x -> let t = mk 0 in\n" ^
                  "  match x with m when m <= 5 -> use m t | _ -> False");
         assert_scheme "∀n[n ≤ 5]. Box n → Bool" "f"
-          ("datatype Box : num\ndatacons BWrap : ∀m, n[n ≤ m]. Num n ⟶ Box m\n" ^
+          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            phantom_max5 ^ "let f : ∀m[m ≤ 5]. Box m → Bool = function BWrap x -> use x (mk 0)");
         assert_scheme "∀n[n ≤ 5]. Box n → Flag → Bool" "f"
-          ("datatype Box : num\ndatacons BWrap : ∀m, n[n ≤ m]. Num n ⟶ Box m\n" ^
+          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            "datatype Flag\ndatacons Left : Flag\ndatacons Right : Flag\n" ^
            phantom_max5 ^
            "let f : ∀m[m ≤ 5]. Box m → Flag → Bool = fun b -> match b with BWrap x ->\n" ^
            "  let t = mk 0 in function Left -> use x t | Right -> use x t");
         assert_scheme "∀n. Box n → Bool" "f"
-          ("datatype Box : num\ndatacons BWrap : ∀m[m ≤ 5]. Num m ⟶ Box m\n" ^
+          ("datatype Box : int\ndatacons BWrap : ∀m[m ≤ 5]. Integer m ⟶ Box m\n" ^
            "datacons Other : ∀m. Box m\n" ^
            phantom_max5 ^ "let f = function BWrap x -> use x (mk 0) | Other -> False");
         accepts (nat ^ "let rec mk_nat = efunction Z -> 5 | S n -> let r = mk_nat n in r + (-1)\n" ^
                  phantom_max5 ^ "let f = fun a -> let x = mk_nat a in use x (mk 0)");
         accepts (hidden_wrap ^
-                 "external let need0 : ∀i,k[min(k, i) ≤ 0]. Num i → Bool = \"fun _ -> true\"\n" ^
+                 "external let need0 : ∀i,k[min(k, i) ≤ 0]. Integer i → Bool = \"fun _ -> true\"\n" ^
                  "let f = function Wrap x -> need0 x");
         accepts (hidden_wrap ^
-                 "external let cap : ∀i,k[k = max(i, 3)]. Num i → Num k = \"fun i -> max i 3\"\n" ^
+                 "external let cap : ∀i,k[k = max(i, 3)]. Integer i → Integer k = \"fun i -> max i 3\"\n" ^
                  "let f = function Wrap x -> let y = cap x in\n" ^
                  "  (match y with m when m <= 2 -> assert false | _ -> True)");
-        assert_scheme "∀n. Num n → Bool" "f"
+        assert_scheme "∀n. Integer n → Bool" "f"
           (need_min ^ "let f = fun s -> match s with x when x <= 0 -> need s | _ -> True");
         accepts (bounded_wrap "0 ≤ n ∧ n ≤ 2" ^
-                 "datatype T : num\ndatacons MkT : ∀k. T k\n" ^
-                 "external let mk : ∀k. Num 0 → T k = \"fun _ -> MkT\"\n" ^
-                 "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Num i → T k → Bool = \"fun _ _ -> true\"\n" ^
+                 "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+                 "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+                 "external let use : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
                  "let f = fun h -> let t = mk 0 in match h with BWrap x -> use x t"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
@@ -1210,8 +1278,8 @@ let pick = efunction
         (try
            assert_rejects "Other x with 6 <= x is reachable despite BWrap's m <= 5"
              Reachable_assert
-             ("datatype Box : num\ndatacons BWrap : ∀m[m ≤ 5]. Num m ⟶ Box m\n" ^
-              "datacons Other : ∀m. Num m ⟶ Box m\n" ^
+             ("datatype Box : int\ndatacons BWrap : ∀m[m ≤ 5]. Integer m ⟶ Box m\n" ^
+              "datacons Other : ∀m. Integer m ⟶ Box m\n" ^
               phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)" ^
               "let f = function BWrap x -> use x (mk 0) | Other x when 6 <= x -> assert false | Other _ -> False")
          with e -> restore (); raise e);
@@ -1242,20 +1310,10 @@ let pick = efunction
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
         let program = Parser.program Lexer.token (Lexing.from_string source) in
         let _, annot = Infer.infer_prog InvarGenT.solver (Infer.normalize_program program) in
-        let old_type = !OCaml.num_is and old_module = !OCaml.num_is_mod in
-        let export (ty, as_module, preamble, expected) =
-          OCaml.num_is := ty; OCaml.num_is_mod := as_module;
-          Format.asprintf "module Test_%s = struct@\n%s@\n%a@\nlet () = assert (result = %s)@\nend@\n"
-            ty preamble (OCaml.pr_ml ~funtys:false ~lettys:false) annot expected in
-        let cases =
-          ["int", false, "", "8"; "float", false, "", "8.";
-           "int64", false, "let int64_of_int = Int64.of_int\nlet add_int64 = Int64.add\nlet mult_int64 = Int64.mul", "8L";
-           "counter", true, "type counter = int64\nmodule Counter = struct let of_int = Int64.of_int let (+) = Int64.add let ( * ) = Int64.mul end", "8L"] in
-        let restore () = OCaml.num_is := old_type; OCaml.num_is_mod := old_module in
-        let scripts = try List.map export cases with exn -> restore (); raise exn in
-        restore ();
+        let script = Format.asprintf "%a@\nlet () = assert (result = 8)@\n"
+            (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
         let file, output = Filename.open_temp_file "invargent_arithmetic" ".ml" in
-        List.iter (output_string output) scripts;
+        output_string output script;
         close_out output;
         let status = Sys.command ("ocaml -noinit " ^ Filename.quote file) in
         Sys.remove file;
@@ -1357,7 +1415,7 @@ let pick = efunction
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "public_interval_bound";
       "a public package cannot promise a negative result at state zero" >:: (fun () ->
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
-        let client = "\nexternal let negative : ∀i[i≤0]. Num i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
+        let client = "\nexternal let negative : ∀i[i≤0]. Integer i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
         assert_rejects ~integer_target:true "the base result is one" Num_abduction (source ^ client));
       "four states choose a recursive interval across two forbidden bands" >::
@@ -1382,9 +1440,9 @@ let pick = efunction
            leaves one key for both. *)
         let body =
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-          "external let observe : ∀i[0≤i]. Num i → Bool = \"fun v -> v >= 0\"\n" ^
-          "let rec run : ∀k,n[1≤k ∧ k≤n]. Num n → Nat →\n" ^
-          "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Num l =\n" ^
+          "external let observe : ∀i[0≤i]. Integer i → Bool = \"fun v -> v >= 0\"\n" ^
+          "let rec run : ∀k,n[1≤k ∧ k≤n]. Integer n → Nat →\n" ^
+          "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Integer l =\n" ^
           "  fun size -> efunction\n  | Z -> 0\n" ^
           "  | S d -> let prior = run size d in\n" ^
           "           (match prior with r when 1 <= r && r <= 1 -> assert false\n" ^
@@ -1495,7 +1553,7 @@ let pick = efunction
         assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Unavailable_key
           source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
-        let source = "external let sample : Num 0 → ∃j[0≤j ∧ j≤6]. Num j = \"fun _ -> 3\"\n" ^
+        let source = "external let sample : Integer 0 → ∃j[0≤j ∧ j≤6]. Integer j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
         assert_rejects ~integer_target:true "three reaches the guard" Reachable_assert source);
       "a local match contract carries the observed index into the package" >::
@@ -1509,7 +1567,7 @@ let pick = efunction
           real_code_originals;
       (* The table of the maintainer's decision on #12. *)
       "an unreachable guarded assertion narrows the domain" >:: (fun () ->
-        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           "let f = fun x -> match x with m when 1 <= m -> assert false | _ -> True");
       "a reachable guarded assertion is rejected" >:: (fun () ->
         assert_rejects ~integer_target:true "f 1 reaches the assertion" Num_abduction
@@ -1525,16 +1583,16 @@ let pick = efunction
           "let f = fun x -> match x with m when 1 <= m -> 0 | _ -> True");
       "an unrelated let and declaration do not excuse an ill-typed arm" >:: (fun () ->
         assert_rejects ~integer_target:true "the arm returns a number" Type_mismatch
-          ("external let seal : ∀i. Num i → ∃j[j≤i]. Num j = \"fun n -> n\"\n" ^
+          ("external let seal : ∀i. Integer i → ∃j[j≤i]. Integer j = \"fun n -> n\"\n" ^
            "let f = fun x -> let y = x in (match y with m when 1 <= m -> 0 | _ -> True)"));
       "#6: a call requirement does not exclude an ill-typed arm" >:: (fun () ->
         assert_rejects ~integer_target:true "the arm returns a number" Type_mismatch
-          ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = \"fun i -> i\"\n" ^
+          ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)\n" ^
            "let bad = f 1"));
       "#6: a witnessed call requirement serves an assertion" >:: (fun () ->
-        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Num n → Bool" "f"
-          ("external let need : ∀i[i ≤ 0]. Num i → Num i = \"fun i -> i\"\n" ^
+        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+          ("external let need : ∀i[i ≤ 0]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> assert false | _ -> True)"));
       "#6: the widened band of state_dependent_interval is reachable" >:: (fun () ->
         todo "#69: numeric abduction under call-key proposals runs past the time limit";

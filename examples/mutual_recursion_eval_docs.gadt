@@ -4,13 +4,13 @@ datatype Term : type
 datatype (* this part ignored*) Calc
 
 (** Multiplication packs the result into existential type. *)
-external let mult : ∀i,j. Num i → Num j → ∃k. Num k = "( * )"
-external let is_zero : ∀i. Num i → Bool = "(=) 0"
+external let mult : ∀i,j. Integer i → Integer j → ∃k. Integer k = "( * )"
+external let is_zero : ∀i. Integer i → Bool = "(=) 0"
 (** Conditional is eager -- computes all its arguments. *)
-external let cond : ∀i,j. Bool → Num i → Num j → ∃k. Num k = "fun c a b -> if c then a else b"
+external let cond : ∀i,j. Bool → Integer i → Integer j → ∃k. Integer k = "fun c a b -> if c then a else b"
 
 (** Numerical constants. *)
-datacons Lit : ∀k. Num k ⟶ Calc
+datacons Lit : ∀k. Integer k ⟶ Calc
 (** Addition. Note that we do not convey any information about the result:
     [Calc] does not have a parameter. *)
 datacons Plus : Calc * Calc ⟶ Calc

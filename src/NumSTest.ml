@@ -76,7 +76,7 @@ let assert_retry_row_stop ~retry ~disabled ~check ~limit ~used branches =
 
 let tests = "NumS" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
-    let v = VNam (Num_sort,"i") and m = max_int in
+    let v = VNam (Int_sort, "i") and m = max_int in
     assert_equal (Lin (1,1,v)) (scale_term m 2 (Lin (2,m,v)));
     assert_equal (Lin (1,1,v)) (add (Lin (m-1,m,v)) (Lin (1,m,v)));
     assert_equal m (denom (Add [Cst (1,m);Cst (1,m)]));
@@ -85,7 +85,7 @@ let tests = "NumS" >::: [
     assert_bool "a sum too large for one literal stays positive"
       (implies_cnj at_one [Leq (Cst (1,1),oversized,dummy_loc)]));
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
-    let params = List.map (fun n -> VNam (Num_sort,n)) ["i";"j";"k"] in
+    let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with
         | [Eq (_,term,_)] -> term | _ -> assert false) terms in
     let fields = List.map field [["i";"-j";"65/64 k"];
@@ -101,7 +101,7 @@ let tests = "NumS" >::: [
        | Some (_ :: _) -> ()
        | _ -> assert_failure "planar fold should export its tight-opening definitions"));
   "quadratic fold exports its own witnesses and callers validate with settled signs (#44)" >:: (fun () ->
-    let v n = VNam (Num_sort, n) in
+    let v n = VNam (Int_sort, n) in
     let params = [v "i"; v "j"] in
     let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
         | [Eq (_, term, _)] -> term | _ -> assert false) terms in
@@ -151,13 +151,13 @@ let tests = "NumS" >::: [
         assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
           (!chain_lps <= 6));
   "fold recognition stays in rationals when an isolated bound exceeds max_int" >:: (fun () ->
-    let v n = VNam (Num_sort, n) and c = string_of_int max_int in
+    let v n = VNam (Int_sort, n) and c = string_of_int max_int in
     let domain = numeric_formula
         ("2 i≤1/" ^ c ^ " m ∧ -2 i≤1/" ^ c ^ " m ∧ j≤n ∧ -j≤n") in
     assert_bool "non-fold scheme with oversized isolated bound returns false"
       (not (is_folded_domain ~params:[v "i"; v "j"] domain dummy_loc)));
   "planar fold callers bound rational LPs on inferred_folded_cycle shapes (#44)" >:: (fun () ->
-    let v n = VNam (Num_sort, n) in
+    let v n = VNam (Int_sort, n) in
     let params = [v "i"; v "j"; v "k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
         | [Eq (_, term, _)] -> term | _ -> assert false) terms in
@@ -182,7 +182,7 @@ let tests = "NumS" >::: [
       check_lps "ray" "1≤n ∧ -n≤m ∧ m≤n" "i=m ∧ j=0 ∧ k=n" 12;
       check_lps "box" "-1≤m ∧ m≤1 ∧ -1≤n ∧ n≤1" "i=m ∧ j=n ∧ k=1" 220);
   "an alias can project a private bound outside the source coefficient range" >:: (fun () ->
-    let v n = VNam (Num_sort,n) in
+    let v n = VNam (Int_sort,n) in
     let hidden = vars_of_list [v "j";v "k";v "m";v "n"] in
     let opening = numeric_formula "j=65536 k ∧ k=65536 m ∧ m=65536 n ∧ n=65536 i ∧ l≤j" in
     let covers s = cycle_alias ~premise:(numeric_formula s) ~hidden opening dummy_loc in
@@ -196,7 +196,7 @@ let tests = "NumS" >::: [
     assert_bool "the substituted weak bound also holds" (entails "l≤65536 k");
     assert_bool "the boundary remains attainable" (not (entails "l≤j + -1")));
   "private linear witnesses can change at a recursive field" >:: (fun () ->
-    let i = VNam (Num_sort,"i") and j = VNam (Num_sort,"j") in
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
     let turn n = [Add [Lin (1,1,j);Cst (n,1)];Lin (1,1,i)] in
     let replay guard fields domain = replay_cycle ~params:[i;j] ~guard:(numeric_formula guard)
         ~fields (numeric_formula domain) dummy_loc in
@@ -207,7 +207,7 @@ let tests = "NumS" >::: [
     assert_bool "an empty opening cannot supply a recursive value"
       (not (replay "j≤i" [turn 1] (strip ^ " ∧ 2≤m"))));
   "alternative bounds on a key select the all-typings check" >:: (fun () ->
-    let split s = has_conditional_key_bound ~keys:[VNam (Num_sort,"k")] (numeric_formula s) in
+    let split s = has_conditional_key_bound ~keys:[VNam (Int_sort, "k")] (numeric_formula s) in
     assert_bool "the second ray reaches only the exposed corner"
       (split "i≤1 ∧ k≤1 ∧ min(i+k + -1,2 + -i + -k)≤0");
     assert_bool "two intervals with interior"
@@ -225,7 +225,7 @@ let tests = "NumS" >::: [
     assert_bool "different free directions can both be positive"
       (residual "min(3 i + j,-2 i)<=0"));
   "all typings allow new private witnesses at each tuple" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let possible pre domains post =
       common_result_possible ~keys:(vars_of_list [v "j";v "k"])
         ~witnesses:(VarSet.singleton (v "m"))
@@ -239,7 +239,7 @@ let tests = "NumS" >::: [
       (not (possible "0<=i ∧ i<=1" [interval;"i=0 ∧ k=2"] "k<=0"));
     assert_bool "empty admission imposes no package" (possible "i=0" [] "1<=0"));
   "a min/max residual needs a witness at every admitted parameter (#7)" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let witnessed domain post =
       common_result_possible ~keys:(VarSet.singleton (v "n"))
         ~witnesses:(VarSet.singleton (v "k"))
@@ -252,7 +252,7 @@ let tests = "NumS" >::: [
     assert_bool "the key two alone" (witnessed "n=2" post);
     assert_bool "a total maximum has a witness everywhere" (witnessed "0=0" "k=max(n,1) ∧ 1<=k"));
   "one key must exclude every band before the result is chosen (#38)" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let l = Lin (1,1,v "l") in
     (* The plain order: ∀inputs ∃k ∀l. post → l outside every band. *)
     let excluded ?(integral=false) ?(inputs=[]) pre domain post bands =
@@ -286,7 +286,7 @@ let tests = "NumS" >::: [
     assert_bool "a key for each guard excludes both"
       (excluded_after state offset interval ["l=0"; "l= -2"]));
   "a scalar return can require a strict split in its opening key (limit_result_keys)" >:: (fun () ->
-    let v n = VNam (Num_sort,n) in
+    let v n = VNam (Int_sort,n) in
     let key = v "k" and result = v "l" in
     let propose admission post bands required =
       conditional_key ~scope:(vars_of_list [v "i";key]) ~key ~result
@@ -307,7 +307,7 @@ let tests = "NumS" >::: [
      | _ -> assert_failure "no affine key");
     assert_equal None (propose "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let l = Lin (1,1,v "l") and i = Lin (1,1,v "i") in
     let excluded integral inputs pre post band =
       not (common_result_possible ~integer_inputs:inputs
@@ -326,7 +326,7 @@ let tests = "NumS" >::: [
     assert_bool "an integral flag and result leave only zero"
       (excluded true [i] flag joint "1<=l"));
   "only the observed payload must be integral" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let l = Lin (1,1,v "l") in
     let possible ?(result=l) pre domains post =
       common_result_possible ~integer_result:result ~keys:(VarSet.singleton (v "k"))
@@ -344,7 +344,7 @@ let tests = "NumS" >::: [
     assert_bool "each half-integral package witness remains legal"
       (possible "l=1" ["k=0";"k=1"] "2 m=k+l"));
   "integrality is joint across native values only" >:: (fun () ->
-    let v name = VNam (Num_sort,name) in
+    let v name = VNam (Int_sort,name) in
     let i = Lin (1,1,v "i") and l = Lin (1,1,v "l") in
     let possible ?integer_result inputs pre =
       common_result_possible ?integer_result ~integer_inputs:inputs
@@ -381,7 +381,7 @@ let tests = "NumS" >::: [
     check ["2 i= -1 ∧ 3 j= -1"] ["min|max(i,j)"];
     check ["3 i=1 ∧ 4 j=1"] ["min||max(i,j)"]);
   "native equations must have a simultaneous integral solution" >:: (fun () ->
-    let term name = Lin (1,1,VNam (Num_sort,name)) in
+    let term name = Lin (1,1,VNam (Int_sort,name)) in
     let possible pre =
       common_result_possible ~integer_result:(term "l") ~integer_inputs:[term "i";term "i1"]
         ~keys:VarSet.empty ~witnesses:VarSet.empty ~admissions:[[]] ~post:[] (numeric_formula pre) in
@@ -397,15 +397,15 @@ let tests = "NumS" >::: [
     assert_bool "each alternative has its own equality system" (not (possible (endpoints "3")));
     assert_bool "one attainable alternative suffices" (possible (endpoints "2")));
   "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
-    let keys = VarSet.singleton (VNam (Num_sort, "k"))
-    and witnesses = VarSet.singleton (VNam (Num_sort, "l")) in
+    let keys = VarSet.singleton (VNam (Int_sort, "k"))
+    and witnesses = VarSet.singleton (VNam (Int_sort, "l")) in
     let post = numeric_formula "k≤l ∧ l≤k+n" in
     let alternatives = [
       numeric_formula "0≤l ∧ l≤0" @ post;
       numeric_formula "0≤l+2 ∧ l+2≤0" @ post;
     ] in
     let verdict admissions pre =
-      common_result_check ~integer_inputs:[Lin (1, 1, VNam (Num_sort, "n"))]
+      common_result_check ~integer_inputs:[Lin (1, 1, VNam (Int_sort, "n"))]
         ~alternatives ~keys ~witnesses ~admissions:[numeric_formula admissions]
         ~post:[] (numeric_formula pre) in
     (* At state -1 and n = 1, k = -3/2 avoids both 0 and -2. *)
@@ -419,12 +419,12 @@ let tests = "NumS" >::: [
     (* A key available only at fractional n = 1/2 does not cover integer n in [0, 1]. *)
     let frac_post = numeric_formula "2 n=1 ∧ k≤l ∧ l≤k+1" in
     assert_equal (Uncovered { exact = true; none_covered = true })
-      (common_result_check ~integer_inputs:[Lin (1, 1, VNam (Num_sort, "n"))]
+      (common_result_check ~integer_inputs:[Lin (1, 1, VNam (Int_sort, "n"))]
          ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "k≤l ∧ l≤k+1"]
          ~keys ~witnesses ~admissions:[frac_post]
          ~post:[] (numeric_formula "0≤n ∧ n≤1")));
   "an extremum arm can settle the last private witness" >:: (fun () ->
-    let hidden = VarSet.singleton (VNam (Num_sort,"m")) in
+    let hidden = VarSet.singleton (VNam (Int_sort, "m")) in
     let cells = project_exists ~vars:hidden
         (numeric_formula "m=max(0,k) ∧ min(m+j,l)≤0 ∧ min(j + -m,-l)≤0") in
     assert_equal ~printer:string_of_int 2 (List.length cells);
@@ -434,7 +434,7 @@ let tests = "NumS" >::: [
         assert_bool "the projected witness is private"
           (VarSet.is_empty (VarSet.inter hidden (fvs_formula cell)))) cells);
   "a min/max projection can have one linear cell across two arms" >:: (fun () ->
-    let vars = VarSet.singleton (VNam (Num_sort,"j")) in
+    let vars = VarSet.singleton (VNam (Int_sort, "j")) in
     let project ?(admission=[]) phi =
       project_single_cell ~vars ~admission (numeric_formula phi) in
     let assert_domain expected = function
@@ -455,13 +455,13 @@ let tests = "NumS" >::: [
     assert_domain "i ≤ 0 ∧ 1 ≤ k"
       (project ~admission:(numeric_formula "1 ≤ k") "j = k ∧ min(i,j) ≤ 0"));
   "projection and cell equivalence use the same row budget" >:: (fun () ->
-    let vars = VarSet.singleton (VNam (Num_sort,"j")) in
+    let vars = VarSet.singleton (VNam (Int_sort, "j")) in
     let post = numeric_formula "i ≤ j ∧ j ≤ 5" in
     ignore (project_exists ~max_rows:2 ~vars post);
     assert_raises Projection_limit (fun () ->
         ignore (project_single_cell ~max_rows:2 ~vars ~admission:[] post)));
   "project private admission witnesses onto shared coordinates" >:: (fun () ->
-    let hidden = vars_of_list [VNam (Num_sort,"j"); VNam (Num_sort,"l")] in
+    let hidden = vars_of_list [VNam (Int_sort, "j"); VNam (Int_sort, "l")] in
     let check domain expected =
       let cells = project_exists ~vars:hidden (numeric_formula domain) in
       let want = numeric_formula expected and impossible = numeric_formula "1<=0" in
@@ -497,7 +497,7 @@ let tests = "NumS" >::: [
     assert_bool "each opening can choose its own private witness"
       (conditional_satisfiable [] [[],numeric_formula "i=0"; [],numeric_formula "j=1"]));
   "crossing guard bands preserve the best legal key in either order" >:: (fun () ->
-    let var s = VNam (Num_sort,s) in
+    let var s = VNam (Int_sort,s) in
     let i = var "i" and j = var "j" and k = var "k" and r = var "l" in
     let v x = Lin (1,1,x) and c n = Cst (n,1) in
     let inputs = vars_of_list [i;j] in
@@ -527,7 +527,7 @@ let tests = "NumS" >::: [
     assert_equal [] (guarded_interval_call ~inputs ~key:k ~result:r ~bands:[c 10,c 10]
       ~post (pre @ extra) dummy_loc));
   "symbolic interval keys attain the greatest and least admissible values" >:: (fun () ->
-    let var s = VNam (Num_sort,s) in
+    let var s = VNam (Int_sort,s) in
     let i = var "i" and j = var "j" and k = var "k" and r = var "l" in
     let inputs = vars_of_list [i;j] in
     let package = k,r,numeric_formula "k+2<=l ∧ l<=k+4" in
@@ -546,7 +546,7 @@ let tests = "NumS" >::: [
       [high,prev (min x y); low,next (x-20)])
       [3,6; 21,17; 25,14; 33,7; -1,100; 100,-7]);
   "integer envelopes and interpolation obey every sampled interval" >:: (fun () ->
-    let var s = VNam (Num_sort,s) in
+    let var s = VNam (Int_sort,s) in
     let key = var "k" and index = var "i" and result = var "j" in
     let package = key,result,numeric_formula "k<=j ∧ j<=k+20" in
     let pre = numeric_formula "k<=100 i+10 ∧ 100 i+10<=k+20" in
@@ -582,6 +582,19 @@ let tests = "NumS" >::: [
       assert_bool "the separated constraints accept every original solution"
         (implies_cnj (satisfiable_exn input) output)) [false; true])
       [VarSet.empty; fvs_formula (numeric_formula "n1=n3"); all]);
+  "an integer pivot with a fractional solution stays an equation" >:: (fun () ->
+    let input = numeric_formula "2 k = n ∧ k <= 3" in
+    let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") in
+    let keep = VarSet.singleton n in
+    List.iter (fun apply ->
+        let _, sb, residual = separate_subst q ~keep ~apply input in
+        assert_bool "the substitution does not bind k" (not (VarMap.mem k sb));
+        assert_bool "the residual still relates k to n"
+          (List.exists (function
+               | Eq (a, b, _) -> VarSet.equal (fvs_formula [Eq (a, b, dummy_loc)])
+                                   (vars_of_list [k; n])
+               | _ -> false) residual))
+      [false; true]);
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in
@@ -612,7 +625,7 @@ let tests = "NumS" >::: [
   "#89: printed index sums omit additive zero" >:: (fun () ->
     let open NumDefs in
     let zero = Cst (0, 1) in
-    let k = Lin (1, 1, VNam (Num_sort, "k")) in
+    let k = Lin (1, 1, VNam (Int_sort, "k")) in
     let check expected term =
       assert_equal ~printer:Fun.id expected (Format.asprintf "@[<hov>%a@]" pr_term term) in
     check "k" (Add [zero; Add [k; Cst (0, 2)]]);
@@ -996,7 +1009,7 @@ let tests = "NumS" >::: [
     let branches =
       [true, [], numeric_formula "i<=0 ∧ n<=j ∧ n<=k", numeric_formula "1<=n";
        false, [], numeric_formula "i<=0", numeric_formula "1<=i"] in
-    let public = vars_of_list (List.map (fun v -> VNam (Num_sort, v)) ["i"; "j"; "k"; "n"]) in
+    let public = vars_of_list (List.map (fun v -> VNam (Int_sort, v)) ["i"; "j"; "k"; "n"]) in
     let saved = !early_num_abduction in
     early_num_abduction := false;
     Fun.protect ~finally:(fun () -> early_num_abduction := saved) (fun () ->
@@ -1040,7 +1053,7 @@ let tests = "NumS" >::: [
           (numeric_formula "2<=j ∧ i+1<=0")));
 
   "row limit leaves a cyclic implication unproved" >:: (fun () ->
-    let i = VNam (Num_sort, "i") in
+    let i = VNam (Int_sort, "i") in
     let guard = numeric_formula "0<=i" in
     let run () = replay_cycle ~params:[i] ~guard ~fields:[] guard dummy_loc in
     let proved, lines = with_search_rows 0 (fun () -> Trace.capture run) in
@@ -1054,7 +1067,7 @@ let tests = "NumS" >::: [
        what the uncapped check returns. A check that completes under a cap
        completes under every larger one. *)
     let rand = Random.State.make [|43|] in
-    let var i = VNam (Num_sort, "n" ^ string_of_int i) in
+    let var i = VNam (Int_sort, "n" ^ string_of_int i) in
     let term () =
       Add (Cst (Random.State.int rand 9 - 4, 1) ::
            List.init (1 + Random.State.int rand 3) (fun _ ->

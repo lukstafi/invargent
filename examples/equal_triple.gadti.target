@@ -4,9 +4,9 @@ datacons A : Switch
 
 datacons B : Switch
 
-external val same : ∀n. (Num n, Num n, Num n) → Bool
+external val same : ∀n. (Integer n, Integer n, Integer n) → Bool
 
-val triple : Switch → ∃n[0 ≤ n ∧ n ≤ 1].(Num n, Num n, Num n)
+val triple : Switch → ∃n[0 ≤ n ∧ n ≤ 1].(Integer n, Integer n, Integer n)
 
 val at_a : Bool
 

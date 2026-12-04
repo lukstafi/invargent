@@ -1,10 +1,10 @@
-datatype Bounds : num * num
+datatype Bounds : int * int
 
-datacons Bounded : ∀i, j, k[k ≤ i ∧ k ≤ j].Num k ⟶ Bounds (i, j)
+datacons Bounded : ∀i, j, k[k ≤ i ∧ k ≤ j].Integer k ⟶ Bounds (i, j)
 
-external val within : ∀i, j[i ≤ j]. Num i → Num j → Bool
+external val within : ∀i, j[i ≤ j]. Integer i → Integer j → Bool
 
-val check : ∀i, k, n[min (i, k)≤n]. Bounds (k, i) → Num n → Bool
+val check : ∀i, k, n[min (i, k)≤n]. Bounds (k, i) → Integer n → Bool
 
 external val left : Bounds (0, 6)
 

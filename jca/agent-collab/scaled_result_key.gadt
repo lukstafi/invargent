@@ -2,9 +2,9 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-external let observe : ∀i. Num i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
-let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ 2 k≤n ∧ min(k,1 + -i)≤0].
-  Num i → Num n → Nat → ∃l[0≤l ∧ l≤i ∧ min(2 k+l + -n,n+2 + -2 k + -l)≤0]. Num l =
+external let observe : ∀i. Integer i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+let rec run : ∀i,n,x[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤x ∧ 2 x≤n ∧ min(x,1 + -i)≤0].
+  Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(2 x+l + -n,n+2 + -2 x + -l)≤0]. Integer l =
   fun flag width -> efunction
   | Z -> 0
   | S d -> let prior = run flag width d in

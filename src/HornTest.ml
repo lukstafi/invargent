@@ -57,12 +57,16 @@ let check_answer ?int annot =
 let assert_header text line =
   assert_bool (Printf.sprintf "the header has %S:\n%s" line text) (contains text line)
 
-let bsearch () = CheckerTest.fixture_source "liquid_bsearch"
+let bsearch () =
+  (* A lower-end probe keeps the recursive entry and array requirements
+     without an exact-halving call in the ordinary Horn tests. *)
+  CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
+    ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
         let _, _, text = export (bsearch ()) in
-        assert_header text "; pre_look: look : a → Array (a, i) → Num k → Num n → Answer a, over i, k, n";
+        assert_header text "; pre_look: look : a → Array (a, i) → Integer k → Integer n → Answer a, over i, k, n";
         assert_header text "; pre_bsearch: bsearch : a → Array (a, n) → Answer a, over n";
         assert_header text "; Entries (-horn_entry inferred): bsearch";
         assert_header text "; Existential heads: 0.";
@@ -70,7 +74,7 @@ let tests = "Horn" >::: [
         (* The non-recursive bsearch publishes the scheme it is checked
            with; that tautology is not a clause. *)
         assert_bool "no rule concludes what it assumes"
-          (not (contains text "(=> (|pre_bsearch| |n_n")));
+          (not (contains text "(=> (|pre_bsearch| |i_n")));
 
     "bsearch: Spacer's solution passes the checker" >:: (fun () ->
         let annot, file, _ = export (bsearch ()) in
@@ -81,13 +85,11 @@ let tests = "Horn" >::: [
         check_model ~full:true annot model);
 
     "the integer reading: integer coefficients, solved and checked" >:: (fun () ->
-        (* div2 (hi + lo) gives the index (n + k)/2; scaled, 2 m = n + k. *)
         let annot, file, text = export ~int:true (bsearch ()) in
         assert_header text "; Numbers: Int (-horn_int).";
         assert_header text "(declare-fun |pre_look| (Int Int Int) Bool)";
         assert_bool "no division" (not (contains text "(/ "));
         assert_bool "no is_int" (not (contains text "is_int"));
-        assert_header text "(= (* 2 |n_";
         check_answer ~int:true annot;
         let answer, model = spacer file in
         assert_equal ~printer:Fun.id "sat" answer;
@@ -102,8 +104,8 @@ let tests = "Horn" >::: [
 
     "an annotation belongs to its definition, not to its name" >:: (fun () ->
         (* Only the first f is annotated; the second is inferred. *)
-        let _, _, text = export "let f : Num 0 = 0\nlet f x = x + 1\n" in
-        assert_header text "; pre_f: f : Num n → Num %";
+        let _, _, text = export "let f : Integer 0 = 0\nlet f x = x + 1\n" in
+        assert_header text "; pre_f: f : Integer n → Integer %";
         assert_header text "; Entries (-horn_entry inferred): f");
 
     "a pattern binding's names are inferred, and get entries" >:: (fun () ->
@@ -111,7 +113,7 @@ let tests = "Horn" >::: [
            precondition, unsafe on every input. *)
         let source = "let f, g = (fun x -> assert num x <= 0; x), (fun x -> x)\n" in
         let annot, file, text = export source in
-        assert_header text "; pre_f: f : Num n → Num n, over n";
+        assert_header text "; pre_f: f : Integer n → Integer n, over n";
         assert_header text "; Entries (-horn_entry inferred): f";
         assert_header text "; Existential heads: 0.";
         check_answer annot;
@@ -141,18 +143,16 @@ let tests = "Horn" >::: [
             (fun () -> Smt.atom atom) in
         assert_equal ~printer:Fun.id "(<= (* 6000000000000000000 |n_x|) 1)" text);
 
-    "-no_check still exports integer guards" >:: (fun () ->
-        (* The target is the command line's, not the checker's to set. *)
+    "-no_check still exports integer indices" >:: (fun () ->
         let file = Filename.temp_file "invargent" ".gadt" in
         let ch = open_out file in
         output_string ch (bsearch ());
         close_out ch;
         let out = Filename.temp_file "invargent" ".smt2" in
-        Checker.integer_target := false;
         with_settings ~output:out (fun () ->
             ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
         let text = InvarGenTTest.input_file out in
-        assert_bool ("guard operands are integers:\n" ^ text) (contains text "(is_int "));
+        assert_bool ("indices are integers:\n" ^ text) (contains text "(Int Int Int) Bool"));
 
     "a model is read whatever its layout" >:: (fun () ->
         (* A newline after a predicate's name, and a define-fun-rec beside
@@ -171,20 +171,20 @@ let tests = "Horn" >::: [
         check_model annot model);
 
     "a written existential type stays given, nested ones too" >:: (fun () ->
-        let source = "external let make : ∃a.(a, ∃n[0≤n]. Num n) = \"fun () -> assert false\"\n\
+        let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in
         let _, _, text = export source in
         assert_bool ("no predicate replaces a written bound:\n" ^ text)
           (not (contains text "; post_"));
         (* The same inside a datatype constructor's field. *)
         let source = "datatype Box\n\
-                      datacons Pack : (∃n[0≤n]. Num n) ⟶ Box\n\
+                      datacons Pack : (∃n[0≤n]. Integer n) ⟶ Box\n\
                       let open_box = function Pack p -> p\n" in
         let _, _, text = export source in
         assert_bool ("no predicate replaces a constructor's written bound:\n" ^ text)
           (not (contains text "; post_"));
         (* And inside a signature's constraint formula. *)
-        let source = "external let make : ∀a[a = (∃n[0≤n]. Num n)]. a = \"fun () -> assert false\"\n\
+        let source = "external let make : ∀a[a = (∃n[0≤n]. Integer n)]. a = \"fun () -> assert false\"\n\
                       let use = make\n" in
         let _, _, text = export source in
         assert_bool ("no predicate replaces a formula's written bound:\n" ^ text)
@@ -192,8 +192,8 @@ let tests = "Horn" >::: [
 
     "provenance marks distinguish written and inferred items without locations" >:: (fun () ->
         let source = "datatype Box\n\
-                      datacons Pack : (∃n[0≤n]. Num n) ⟶ Box\n\
-                      let f : Num 0 = 0\n\
+                      datacons Pack : (∃n[0≤n]. Integer n) ⟶ Box\n\
+                      let f : Integer 0 = 0\n\
                       let f x = eif x <= 0 then 0 else x\n" in
         let annot = infer source in
         let item_provs = List.filter_map (function
@@ -215,8 +215,8 @@ let tests = "Horn" >::: [
         let file = Filename.temp_file "invargent" ".smt2" in
         with_settings ~output:file (fun () -> Horn.export ~source:"test" no_locs);
         let text = InvarGenTTest.input_file file in
-        assert_header text "; pre_f: f : Num n → Ex2 n, over n";
-        assert_header text "; post_2: Ex2 : Num";
+        assert_header text "; pre_f: f : Integer n → Ex2 n, over n";
+        assert_header text "; post_2: Ex2 : Integer";
         assert_bool ("written existential stays given:\n" ^ text)
           (not (contains text "; post_1:")));
 
@@ -225,16 +225,16 @@ let tests = "Horn" >::: [
            refer to the input index directly. *)
         let open Terms in
         let loc = Defs.dummy_loc in
-        let m = Defs.VNam (Defs.Num_sort, "m") in
-        let n = Defs.VNam (Defs.Num_sort, "n") in
-        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
         let m_plus_1 = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Cst (1, 1)]) in
-        let num_t t = TCons (numtype, [t]) in
+        let num_t t = TCons (integertype, [t]) in
         let sch = [m], [], Fun (num_t (TVar m), TCons (Extype 1, [m_plus_1])) in
         let payload = NumAdd (Var ("x", loc), Num (1, loc), loc) in
         let body = Lam (None, [PVar ("x", loc), [], Cons (Extype 1, [payload], loc)], loc) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
           IValConstr (None, Extype 1, [n; k],
                       [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
@@ -244,7 +244,7 @@ let tests = "Horn" >::: [
         with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
         let text = InvarGenTTest.input_file file in
         assert_header text "; Existential heads: 0.";
-        assert_header text "; pre_f: f : Num m → Ex1 m, over m";
+        assert_header text "; pre_f: f : Integer m → Ex1 m, over m";
         check_answer annot);
 
     "equal existential indices stay equal when a parameter is a sum" >:: (fun () ->
@@ -252,11 +252,11 @@ let tests = "Horn" >::: [
            pair of summands without changing that equality. *)
         let open Terms in
         let loc = Defs.dummy_loc in
-        let m = Defs.VNam (Defs.Num_sort, "m") in
-        let n = Defs.VNam (Defs.Num_sort, "n") in
-        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
         let sum = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Lin (1, 1, n)]) in
-        let num_v v = TCons (numtype, [TVar v]) in
+        let num_v v = TCons (integertype, [TVar v]) in
         let f_sch = [m; n], [], Fun (num_v m, Fun (num_v n, TCons (Extype 1, [sum]))) in
         let payload = NumAdd (Var ("x", loc), Var ("y", loc), loc) in
         let inner = Lam (None, [PVar ("y", loc), [], Cons (Extype 1, [payload], loc)], loc) in
@@ -265,7 +265,7 @@ let tests = "Horn" >::: [
         let assertion = AssertEqty (call 0 1, call 1 0, Cons (CNam "True", [], loc), loc) in
         let check_sch = [], [], TCons (booltype, []) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
           IValConstr (None, Extype 1, [k], [], [num_v k], Extype 1, [TVar k], Inferred, loc);
           ILetVal (None, PVar ("f", loc), body, f_sch, ["f", f_sch], no_choices, Inferred, loc);
           ILetVal (None, PVar ("check", loc), assertion, check_sch,
@@ -280,11 +280,11 @@ let tests = "Horn" >::: [
            rewrite. Leaving Ex1's parameter alone keeps both uses aligned. *)
         let open Terms in
         let loc = Defs.dummy_loc in
-        let m = Defs.VNam (Defs.Num_sort, "m") in
-        let n = Defs.VNam (Defs.Num_sort, "n") in
-        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
         let m_plus_1 = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Cst (1, 1)]) in
-        let num_t t = TCons (numtype, [t]) in
+        let num_t t = TCons (integertype, [t]) in
         let ex1 t = TCons (Extype 1, [t]) in
         let ex2 t = TCons (Extype 2, [t]) in
         let x_var = Var ("x", loc) in
@@ -294,12 +294,12 @@ let tests = "Horn" >::: [
         let f_body = Lam (None, [x_pat, [], Cons (Extype 1, [NumAdd (x_var, Num (1, loc), loc)], loc)], loc) in
         let g_body = Lam (None, [x_pat, [], Cons (Extype 2, [App (Var ("f", loc), x_var, loc)], loc)], loc) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
           IValConstr (None, Extype 1, [n; k],
                       [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
           ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc);
-          ITypConstr (None, Extype 2, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 2, [Defs.Int_sort], loc);
           IValConstr (None, Extype 2, [m], [], [ex1 m_plus_1], Extype 2, [TVar m], Inferred, loc);
           ILetVal (None, PVar ("g", loc), g_body, g_sch, ["g", g_sch], no_choices, Inferred, loc);
         ] in
@@ -310,8 +310,8 @@ let tests = "Horn" >::: [
         let model = Filename.temp_file "invargent" ".model" in
         let ch = open_out model in
         output_string ch
-          "sat\n(\n  (define-fun pre_look ((x!0 Real) (x!1 Real) (x!2 Real)) Bool true)\n\
-          \  (define-fun pre_bsearch ((x!0 Real)) Bool (<= 0.0 x!0))\n)\n";
+          "sat\n(\n  (define-fun pre_look ((x!0 Int) (x!1 Int) (x!2 Int)) Bool true)\n\
+          \  (define-fun pre_bsearch ((x!0 Int)) Bool (<= 0 x!0))\n)\n";
         close_out ch;
         match check_model annot model with
         | () -> assert_failure "the checker accepted pre_look = true"
@@ -332,9 +332,9 @@ let tests = "Horn" >::: [
 
     "nested predicates range over the indices of enclosing definitions" >:: (fun () ->
         let _, file, text = export (CheckerTest.fixture_source "liquid_isort_harder") in
-        assert_header text "; inv_insertSort_outer: insertSort_outer : Num n1 → (), over n1, i, k, n";
+        assert_header text "; inv_insertSort_outer: insertSort_outer : Integer n1 → (), over n1, i, k, n";
         assert_header text
-          "; inv_insertSort_outer_inner: insertSort_outer_inner : Num k1 → (), over k1, i, k, n, n1";
+          "; inv_insertSort_outer_inner: insertSort_outer_inner : Integer k1 → (), over k1, i, k, n, n1";
         let answer, _ = spacer file in
         assert_equal ~printer:Fun.id "sat" answer);
 
@@ -382,8 +382,8 @@ let tests = "Horn" >::: [
         check_answer annot);
 
     "a missing solver names the datatype bounds needed by the export" >:: (fun () ->
-        let annot = infer "datatype Packet : num\n\
-                           datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n\n" in
+        let annot = infer "datatype Packet : int\n\
+                           datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n\n" in
         let saved = !Checker.solver_command in
         Checker.solver_command := "invargent-no-such-solver -in";
         Fun.protect ~finally:(fun () -> Checker.solver_command := saved) (fun () ->
@@ -395,8 +395,11 @@ let tests = "Horn" >::: [
     "a local package takes the indices of the enclosing definition" >:: (fun () ->
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)
-        let annot, _, text = export (CheckerTest.fixture_source "liquid_heapsort") in
-        assert_header text "; post_2: Ex2 : Num j → Ex2 (n, k, i), over j, n, k, i";
+        let source = CheckerTest.fixture_source "liquid_heapsort" in
+        let source = CheckerTest.replace_once source ~sub:"loop (div2 size - 1)"
+            ~by:"loop (size - 1)" in
+        let annot, _, text = export source in
+        assert_header text "; post_2: Ex2 : Integer j → Ex2 (n, k, i), over j, n, k, i";
         assert_header text "; Existential heads: 0.";
         check_answer annot);
 
@@ -404,6 +407,6 @@ let tests = "Horn" >::: [
         (* keep PairLive chooses i and j with i + j = 0 and nothing else. *)
         let _, _, text = export (CheckerTest.fixture_source "coherent_negative_guards") in
         assert_header text "; Existential heads: 1.";
-        assert_bool "the head chooses the index"
-          (contains text "(exists ((|n_n"));
+        assert_bool "the head chooses a rational index"
+          (contains text "(exists ((|n_"));
   ]

@@ -529,7 +529,7 @@ let rec lambda_depth = function
    can overflow even when its inferred index is an affine term. *)
 let guard_operand env = function
   | Var (x, _) -> (try Some (List.assoc x env) with Not_found -> None)
-  | Num (n, _) -> Some (TCons (numtype, [num (NumDefs.Cst (n,1))]))
+  | Num (n, _) -> Some (TCons (integertype, [num (NumDefs.Cst (n,1))]))
   | _ -> None
 
 let guard_atom = function Eqty _ | Terms.A (Num_atom _) -> true | _ -> false
@@ -752,14 +752,14 @@ let index_bound args loc (left,right) =
 
 let constructor_value_bounds prog =
   let families = map_some (function
-      | _, TypConstr (_,(CNam _ as name),sorts,_) when List.mem Num_sort sorts ->
+      | _, TypConstr (_,(CNam _ as name),sorts,_) when List.exists is_numeric_sort sorts ->
         let rules = map_some (function
             | _, ValConstr (_,_,_,phi,fields,parent,params,loc) when parent=name ->
               Some ((sep_formulas phi).cnj_num, fields, List.map (fun v -> TVar v) params,loc)
             | _ -> None) prog in
         if rules=[] then None else
         let positions = None :: map_some (fun (i,s) ->
-            if s=Num_sort then Some (Some i) else None) (List.mapi (fun i s -> i,s) sorts) in
+            if is_numeric_sort s then Some (Some i) else None) (List.mapi (fun i s -> i,s) sorts) in
         let pool = concat_map (fun i -> map_some (fun j ->
             if i=j then None else Some (i,j)) positions) positions in
         Some (name,sorts,rules,pool)
@@ -852,29 +852,29 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~
       Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)),
       e
     | Num (i, loc) as e ->
-      A [Eqty (TCons (numtype, [num (NumDefs.Cst (i,1))]), t, loc)],
+      A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)],
       e
     | NumAdd (e1, e2, loc) ->
-      let a1 = fresh_var Num_sort in
-      let a2 = fresh_var Num_sort in
-      let t1 = TCons (numtype, [TVar a1]) in
-      let t2 = TCons (numtype, [TVar a2]) in
+      let a1 = fresh_var Int_sort in
+      let a2 = fresh_var Int_sort in
+      let t1 = TCons (integertype, [TVar a1]) in
+      let t2 = TCons (integertype, [TVar a2]) in
       (*[* Format.printf "constr_gen_expr: NumAdd=%a + %a@\n%!"
         pr_uexpr e1 pr_uexpr e2; *]*)
       let cn1, e1 = aux gamma t1 e1 in
       let cn2, e2 = aux gamma t2 e2 in
-      let rt = TCons (numtype, [Alien (Num_term NumDefs.(
+      let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Add [Lin (1,1,a1); Lin (1,1,a2)]))]) in
       Ex (vars_of_list [a1; a2],
           cn_and cn1 (cn_and cn2 (A [Eqty (t, rt, loc)]))),
       NumAdd (e1, e2, loc)
     | NumCoef (x, e, loc) ->
-      let a1 = fresh_var Num_sort in
-      let t1 = TCons (numtype, [TVar a1]) in
+      let a1 = fresh_var Int_sort in
+      let t1 = TCons (integertype, [TVar a1]) in
       (*[* Format.printf "constr_gen_expr: NumCoef=%d * %a@\n%!"
         x pr_uexpr e; *]*)
       let cn, e = aux gamma t1 e in
-      let rt = TCons (numtype, [Alien (Num_term NumDefs.(
+      let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Lin (x, 1, a1)))]) in
       Ex (VarSet.singleton a1,
           cn_and cn (A [Eqty (t, rt, loc)])),
@@ -964,12 +964,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~
       aux gamma t e1
     | AssertLeq (e1, e2, e3, loc) ->
       uses_pos_assertions := true;
-      let a1 = fresh_var Num_sort in
+      let a1 = fresh_var Int_sort in
       let t1 = TVar a1 in
-      let a2 = fresh_var Num_sort in
+      let a2 = fresh_var Int_sort in
       let t2 = TVar a2 in
-      let nt1 = TCons (numtype, [t1]) in
-      let nt2 = TCons (numtype, [t2]) in
+      let nt1 = TCons (integertype, [t1]) in
+      let nt2 = TCons (integertype, [t2]) in
       let cn1, e1 = aux gamma nt1 e1 in
       let cn2, e2 = aux gamma nt2 e2 in
       let cn3, e3 = aux gamma t e3 in
@@ -1083,7 +1083,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~
                     call's own instance stays unconstrained by it. *)
                  let witnesses,post,value = open_package k package loc in
                  (match value with
-                  | TCons (n,[r]) when n=numtype ->
+                  | TCons (n,[r]) when n=integertype ->
                     let vars,phi = outside_bands loc (NumS.num_of r) bands in
                     VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
                     Eqty (tb0,value,loc) :: premises @ post @ phi
@@ -1163,9 +1163,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~
       else [] in
     let (g_as, g_concl, g_cond), checked_guards = fold_map
         (fun (g_as, g_concl, g_cond) (e1,e2) ->
-           let a1 = fresh_var Num_sort and a2 = fresh_var Num_sort in
-           let cn1,e1 = aux_in pattern_scope gamma' (TCons (numtype, [TVar a1])) e1
-           and cn2,e2 = aux_in pattern_scope gamma' (TCons (numtype, [TVar a2])) e2 in
+           let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
+           let cn1,e1 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a1])) e1
+           and cn2,e2 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a2])) e2 in
            (add_vars [a1; a2] g_as,
             cn_and (cn_and cn1 cn2) g_concl,
             Terms.A (Num_atom (NumDefs.Leq
@@ -1285,7 +1285,7 @@ let observed_bands arrow body bands =
     let child = visit env [] in
     match expr with
     | Var (x,lc) -> (match guard_operand env expr with
-        | Some (TCons (n,[t])) when n=numtype -> Hashtbl.replace bindings (x,lc) (NumS.num_of t)
+        | Some (TCons (n,[t])) when n=integertype -> Hashtbl.replace bindings (x,lc) (NumS.num_of t)
         | _ -> ())
     | Lam (_,arms,_) | ExLam (_,arms,_) ->
       let input,tail = match args with a::rest -> a,rest | [] -> None,[] in
@@ -1310,7 +1310,7 @@ let observed_bands arrow body bands =
 let interval_call_key samples signature arrow body bands loc =
   let gate strategy generate () = if Strategy.on strategy then generate () else [] in
   let variable = function
-    | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when var_sort v = Num_sort -> Some v
+    | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> Some v
     | _ -> None in
   let numeric phi = (unify ~use_quants:false empty_q phi).cnj_num in
   match List.rev (collect_argtys arrow) with
@@ -1323,7 +1323,7 @@ let interval_call_key samples signature arrow body bands loc =
     let inputs = vars_of_list (List.map snd indices) in
     let literals = map_some (function Between (Literal l,Literal u) -> Some (l,u) | _ -> None) bands in
     let before = match actuals, scheme with
-      | [actual], (_,post,[TCons (n,[out])],_,[formal]) when n = numtype && literals <> [] ->
+      | [actual], (_,post,[TCons (n,[out])],_,[formal]) when n = integertype && literals <> [] ->
         (match variable actual, variable out with
          | Some key, Some result ->
            let package = formal,result,numeric post and pre = numeric signature in
@@ -1343,8 +1343,8 @@ let interval_call_key samples signature arrow body bands loc =
     let package = lazy (
       let _,post,returns,_,formals = freshen_cns_scheme scheme in
       match returns with
-      | [TCons (n,[out])] when n=numtype && List.length formals=List.length actuals &&
-          List.for_all (fun t -> typ_sort t=Num_sort) actuals ->
+      | [TCons (n,[out])] when n=integertype && List.length formals=List.length actuals &&
+          List.for_all (fun t -> is_numeric_sort (typ_sort t)) actuals ->
         (match variable out with
          | None -> None
          | Some result when not (List.mem result formals) ->
@@ -1362,8 +1362,8 @@ let interval_call_key samples signature arrow body bands loc =
     let singles = function _::_::_ as bs -> List.map (fun b -> [b]) bs | _ -> [] in
     let conditional = lazy (NumS.has_conditional_key_bound ~keys (numeric signature)) in
     let on_guard early () = match scheme with
-      | _,_,[TCons (n,[_])],_,_ when n=numtype &&
-          List.for_all (fun t -> typ_sort t=Num_sort) actuals ->
+      | _,_,[TCons (n,[_])],_,_ when n=integertype &&
+          List.for_all (fun t -> is_numeric_sort (typ_sort t)) actuals ->
         if early <> Lazy.force conditional then [] else
         (match unique_sorted (Lazy.force observed) with
          | [] -> [] | bs -> List.map (fun bands -> Exclude_bands bands) (bs :: singles bs))
@@ -1789,11 +1789,21 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   let answer = List.assoc chi_id predicates in
   let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
-  let sb_res,_ = separate_subst ~bvs:bound ~apply:true q residual in
+  let sb_res, residual = separate_subst ~bvs:bound ~apply:true q residual in
+  let written = subst_formula sb_res written in
+  let shape, _ = result_type bound sb_res in
+  let interface = VarSet.union (fvs_typ shape) (fvs_formula written) in
+  (* An affine equation that could not substitute for an integer index
+     still constrains the published interface when both sides are in it. *)
+  let integer_equations = List.filter (function
+      | (Terms.A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, v), t, _))) as atom) ->
+        var_sort v = Int_sort && NumDefs.term_sort t = Num_sort &&
+        VarSet.mem v (fvs_typ shape) && VarSet.subset (fvs_atom atom) interface
+      | _ -> false) residual in
+  let written = written @ formula_diff integer_equations written in
   (* The body used these atoms as premises. Solve them with the inferred
      constraints so the published type and its callers enforce both.
      Reserve only names that survive the residual substitution. *)
-  let written = subst_formula sb_res written in
   let nice_sb,(vs,phi) =
     if written = [] then nice_sb,(vs,phi)
     else nice_ans ~fvs:(fvs_formula written) answer in
@@ -1834,7 +1844,7 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
 
 let numeric_admission phi = List.map (function
     | Terms.A (Num_atom a) -> a
-    | Eqty (a,b,lc) when typ_sort a=Num_sort && typ_sort b=Num_sort ->
+    | Eqty (a,b,lc) when is_numeric_sort (typ_sort a) && is_numeric_sort (typ_sort b) ->
       NumDefs.Eq (NumS.num_of a,NumS.num_of b,lc)
     | _ -> raise Not_found) phi
 
@@ -1847,12 +1857,12 @@ let direct_cycle self = function
     let _,phi,fields,name,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
     let interface = vars_of_list params in
     if VarSet.cardinal interface<>List.length params || List.length fields<>List.length args ||
-       not (List.for_all (fun v -> var_sort v=Num_sort) params) then None else
+       not (List.for_all (fun v -> is_numeric_sort (var_sort v)) params) then None else
     (try
        let guard = numeric_admission phi in
        let fields = List.map (function
            | TCons (child,ts) when child=name && List.length ts=List.length params &&
-               List.for_all (fun t -> typ_sort t=Num_sort && VarSet.subset (fvs_typ t) interface) ts ->
+               List.for_all (fun t -> is_numeric_sort (typ_sort t) && VarSet.subset (fvs_typ t) interface) ts ->
              List.map NumS.num_of ts
            | _ -> raise Not_found) fields in
        if VarSet.subset (NumDefs.fvs_formula guard) interface
@@ -1866,7 +1876,7 @@ let written_cycle name params guard fields scheme loc =
   | TCons (head,args) when head=name && List.length args=List.length params ->
     (try
        let variables = List.map (function
-           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when var_sort v=Num_sort -> v
+           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> v
            | _ -> raise Not_found) args in
        if VarSet.cardinal (vars_of_list variables)<>List.length params then false else
        let rename = varmap_of_assoc (List.combine variables params) in
@@ -1888,7 +1898,7 @@ let cycle_callers self name params remaining =
     let _,phi,result = freshen_val_scheme scheme in
     match result with
     | TCons (head,ts) when head=name && List.length ts=List.length params &&
-        List.for_all (fun t -> typ_sort t=Num_sort) ts ->
+        List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
       (try Some (List.map2 (fun v t ->
            NumDefs.Eq (NumDefs.Lin (1,1,v),NumS.num_of t,lc)) params ts @ numeric_admission phi)
        with Not_found -> None)
@@ -1937,7 +1947,7 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
   preserving_fresh_ids @@ fun () ->
   match ty with
   | TCons (_,ts) when List.length ts=List.length args &&
-      List.for_all (fun t -> typ_sort t=Num_sort) (ts @ args) ->
+      List.for_all (fun t -> is_numeric_sort (typ_sort t)) (ts @ args) ->
     (try
        let fvs,ren = freshening vs in
        let phi' = hvsubst_formula ren phi and ts' = List.map (hvsubst_typ ren) ts in
@@ -1966,7 +1976,7 @@ let fold_witnesses (vs,phi,ty) ~params ~guard ~fields loc =
   | TCons (_,ts) when List.length ts=List.length params ->
     (try
        let sparams = List.map (function
-           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when var_sort v=Num_sort -> v
+           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> v
            | _ -> raise Not_found) ts in
        if VarSet.cardinal (vars_of_list sparams)<>List.length params then None else
        let ren = varmap_of_assoc (List.combine params sparams) in
@@ -2001,7 +2011,7 @@ let covers_numeric_alias actual written loc =
   let _,premise,expected = freshen_val_scheme written in
   match result,expected with
   | TCons (name,ts),TCons (head,us) when head=name && List.length ts=List.length us &&
-      List.for_all (fun t -> typ_sort t=Num_sort) (ts @ us) &&
+      List.for_all (fun t -> is_numeric_sort (typ_sort t)) (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
        let eqs = List.map2 (fun t u -> NumDefs.Eq (NumS.num_of t,NumS.num_of u,loc)) ts us in
@@ -2014,7 +2024,7 @@ let covers_cycle_callers name params demands scheme loc =
   let vs,phi,result = freshen_val_scheme scheme in
   match result with
   | TCons (head,ts) when head=name && List.length ts=List.length params &&
-      List.for_all (fun t -> typ_sort t=Num_sort) ts ->
+      List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
     (try
        let eqs = List.map2 (fun v t ->
            NumDefs.Eq (NumDefs.Lin (1,1,v),NumS.num_of t,loc)) params ts in
@@ -2029,7 +2039,7 @@ let covers_cycle (guard,ty) inferred loc =
   let vs,actual,result = freshen_val_scheme inferred in
   match ty,result with
   | TCons (name,params), TCons (other,terms) when name=other &&
-      List.length params=List.length terms && List.for_all (fun t -> typ_sort t=Num_sort) terms ->
+      List.length params=List.length terms && List.for_all (fun t -> is_numeric_sort (typ_sort t)) terms ->
     (try
        let equalities = List.map2 (fun p t -> NumDefs.Eq (NumS.num_of p,NumS.num_of t,loc))
            params terms in
@@ -2045,7 +2055,7 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
   let vs,phi,result = freshen_val_scheme earlier in
   match result with
   | TCons (head,args) when head=name && List.length args=List.length params &&
-      List.for_all (fun t -> typ_sort t=Num_sort) args ->
+      List.for_all (fun t -> is_numeric_sort (typ_sort t)) args ->
     (try
        let opened = List.map2 (fun p t ->
            NumDefs.Eq (NumDefs.Lin (1,1,p),NumS.num_of t,loc)) params args in
@@ -2106,7 +2116,7 @@ let project_call_signature bound signature arrow =
      | Failure msg when msg = "int_of_big_int" -> signature
 
 let rec has_num_sort = function
-  | t when typ_sort t = Num_sort -> true
+  | t when is_numeric_sort (typ_sort t) -> true
   | Fun (a, b) -> has_num_sort a || has_num_sort b
   | TCons (_, ts) -> List.exists has_num_sort ts
   | _ -> false
@@ -2119,7 +2129,7 @@ let unwind_app expr =
 
 let unindexed_constructor tag =
   match Hashtbl.find_opt sigma tag with
-  | Some (_, [], _, _, pvs) -> List.for_all (fun v -> var_sort v <> Num_sort) pvs
+  | Some (_, [], _, _, pvs) -> List.for_all (fun v -> not (is_numeric_sort (var_sort v))) pvs
   | _ -> false
 
 let rec const_int = function
@@ -2189,10 +2199,10 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
   preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let num_index = function
-    | TCons (n,[t]) when n=numtype -> NumS.num_of t
+    | TCons (n,[t]) when n=integertype -> NumS.num_of t
     | _ -> raise Not_found in
   let bare = function
-    | Lin (1,1,v) when var_sort v=Num_sort -> v
+    | Lin (1,1,v) when is_numeric_sort (var_sort v) -> v
     | _ -> raise Not_found in
   let substitution loc pairs =
     varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs) in
@@ -2294,7 +2304,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
     | App (Var (f,_),Var (x,_),_) when f<>name && not (List.mem f values) &&
                                        List.mem x values ->
       (match List.assoc_opt f gamma with
-       | Some ([i],[],Fun (TCons (n,[t]),TCons (b,[]))) when n=numtype && b=booltype ->
+       | Some ([i],[],Fun (TCons (n,[t]),TCons (b,[]))) when n=integertype && b=booltype ->
          (match NumS.num_of t with Lin (1,1,v) -> v=i | _ -> false)
        | _ -> false)
     | _ -> false in
@@ -2304,7 +2314,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
       (match unwind_app rhs with
        | Var (f,_),args when f=name && List.length args=List.length (arg_types arrow) ->
          let matches = List.concat (List.map2 (fun ty arg -> match ty,arg with
-             | TCons (n,[t]),Num (k,_) when n=numtype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
+             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
          (match NumS.satisfiable ~max_rows:2000 (Eq (key,zero,loc) :: matches @ admission) with
@@ -2316,7 +2326,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
     | value when observed values value -> []
     | _ -> raise Not_found in
   match return_type arrow with
-  | TCons (Extype i,[t]) when typ_sort t=Num_sort ->
+  | TCons (Extype i,[t]) when is_numeric_sort (typ_sort t) ->
     (try
        let admission = numeric_admission admission and key = NumS.num_of t in
        List.concat_map (fun e ->
@@ -2354,7 +2364,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
                   let _, f_phi, f_ty = freshen_val_scheme sch in
                   let f_args = arg_types f_ty in
                   match return_type f_ty with
-                  | TCons (n, [ret_t]) when n = numtype && List.length f_args = List.length args ->
+                  | TCons (n, [ret_t]) when n = integertype && List.length f_args = List.length args ->
                     (try
                        let arg_eqs = concat_map (fun (f_ty, arg) ->
                            match arg with
@@ -2365,7 +2375,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
                               | None -> if has_num_sort f_ty then raise Not_found else [])
                            | _ ->
                              match f_ty, const_int arg with
-                             | TCons (m, [t]), Some c when m = numtype ->
+                             | TCons (m, [t]), Some c when m = integertype ->
                                [eq (NumS.num_of t) (Cst (c, 1))]
                              | _ when not (has_num_sort f_ty) -> []
                              | _ -> raise Not_found)
@@ -2457,7 +2467,7 @@ let concrete_test_calls name written tests =
       let sb, rest = constructor_subst ~apply:true vs phi in
       if rest <> [] then None else
         let parts = List.map2 (fun t v ->
-            if typ_sort t <> Num_sort then Some [] else
+            if not (is_numeric_sort (typ_sort t)) then Some [] else
               match VarMap.find_opt v sb with
               | Some (Alien (Num_term (Cst (n, 1))), _) -> Some [Cst (n, 1)]
               | _ -> None) ts pvs in
@@ -2465,7 +2475,7 @@ let concrete_test_calls name written tests =
         else Some (concat_map (function Some xs -> xs | None -> []) parts)
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
-    | TCons (n, [t]), e when n = numtype && typ_sort t = Num_sort ->
+    | TCons (n, [t]), e when n = integertype && is_numeric_sort (typ_sort t) ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
       when n = tuple && m = tuple && List.length ts = List.length es ->
@@ -2509,7 +2519,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
-    | _ when typ_sort left=Num_sort && typ_sort right=Num_sort ->
+    | _ when is_numeric_sort (typ_sort left) && is_numeric_sort (typ_sort right) ->
       [NumS.num_of left,NumS.num_of right]
     | Fun (a,b),Fun (c,d) -> align a c @ align b d
     | TCons (a,xs),TCons (b,ys) when a=b && List.length xs=List.length ys ->
@@ -2546,7 +2556,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
     let open_package at =
       let vars,prem,env = envfrag_gen_pat 0 (PCons (tag,[PVar ("x",loc)],loc)) at in
       match env with
-      | [_,TCons (n,[t])] when n=numtype ->
+      | [_,TCons (n,[t])] when n=integertype ->
         vars,NumS.num_of t,(unify ~use_quants:false empty_q prem).cnj_num
       | _ -> raise Not_found in
     match policy with
@@ -2564,10 +2574,10 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
       let keys = vars_of_list output_slots in
       let same_inputs = List.map2 (fun slot (_,term) -> eq (v slot) term) input_slots inputs in
       (* A paired opening follows a fully applied call. Only an actual Num
-         argument, or a Num component of an actual tuple, supplies a native
+         argument, or an Integer component of an actual tuple, supplies a native
          value here. Numeric parameters inside an abstract type can be phantom. *)
       let rec native_values = function
-        | TCons (n,[t]) when n=numtype -> [NumS.num_of t]
+        | TCons (n,[t]) when n=integertype -> [NumS.num_of t]
         | TCons (n,ts) when n=tuple -> concat_map native_values ts
         | _ -> [] in
       let integer_inputs = if integer_target then concat_map native_values (arg_types written)

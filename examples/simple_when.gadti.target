@@ -1,7 +1,7 @@
-datatype Signed : num
+datatype Signed : int
 
-datacons Pos : ∀n[0 ≤ n].Num n ⟶ Signed n
+datacons Pos : ∀n[0 ≤ n].Integer n ⟶ Signed n
 
-datacons Neg : ∀n[n ≤ 0].Num n ⟶ Signed n
+datacons Neg : ∀n[n ≤ 0].Integer n ⟶ Signed n
 
-val foo : ∀n. Num (n + 7) → Signed n
+val foo : ∀n. Integer (n + 7) → Signed n

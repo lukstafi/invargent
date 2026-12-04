@@ -1,6 +1,6 @@
-datatype Signed : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Signed n
-datacons Neg : ∀n [n ≤ 0]. Num n ⟶ Signed n
+datatype Signed : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Signed n
+datacons Neg : ∀n [n ≤ 0]. Integer n ⟶ Signed n
 
 let foo = function
   | i when 7 <= i -> Pos (i + -7)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke and regression tests for bench/evaluate.py and bench/floor_division.py.
 
-Covers two fast benchmark programs (broader_guard and liquid_bsearch) in
+Covers two fast benchmark programs (broader_guard and liquid_bcopy) in
 default, --ablation, --recheck, --ablation-render, --entry any, and
 --entry-any-render modes using z3 (spacer and spacer_int), one fast DSolve
 program (liquid_bcopy) in floor_division.py, provenance headers and per-row
@@ -33,7 +33,7 @@ sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
 
-SMOKE_PROGRAMS = ["broader_guard", "liquid_bsearch"]
+SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
 
 def temp_parent():
@@ -143,8 +143,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             by_key = {(r["program"], r["strategy"]): r for r in rows}
             self.assertEqual(by_key[("broader_guard", "none")]["outcome"], "accepts")
             self.assertEqual(by_key[("broader_guard", "combined_guards")]["outcome"], "rejects")
-            self.assertEqual(by_key[("liquid_bsearch", "none")]["outcome"], "accepts")
-            self.assertEqual(by_key[("liquid_bsearch", "all")]["outcome"], "same")
+            self.assertEqual(by_key[("liquid_bcopy", "none")]["outcome"], "accepts")
+            self.assertEqual(by_key[("liquid_bcopy", "all")]["outcome"], "same")
             for r in rows:
                 self.assertEqual(
                     r["fixture_sha256"], evaluate.fixture_sha256(r["program"])
@@ -276,11 +276,11 @@ class EvaluateSmokeTest(unittest.TestCase):
             def change_hash(recs):
                 recs = mark_timeout(recs)
                 for r in recs:
-                    if r["program"] == "liquid_bsearch":
+                    if r["program"] == "liquid_bcopy":
                         r["fixture_sha256"] = "0" * 64
                 return recs
 
-            assert_refused("changed_hash", "fixture_sha256 mismatch for 'liquid_bsearch'",
+            assert_refused("changed_hash", "fixture_sha256 mismatch for 'liquid_bcopy'",
                            mutate_rows=change_hash)
 
             assert_refused(
@@ -423,13 +423,13 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(rows["broader_guard"]["any_expected"], "sat")
             self.assertEqual(rows["broader_guard"]["any_spacer"], "sat")
             self.assertEqual(rows["broader_guard"]["any_spacer_model"], "passes")
-            self.assertEqual(rows["liquid_bsearch"]["entries_differ"], "yes")
-            self.assertEqual(rows["liquid_bsearch"]["any_expected"], "unsat")
-            self.assertEqual(rows["liquid_bsearch"]["any_spacer"], "unsat")
-            self.assertEqual(rows["liquid_bsearch"]["any_spacer_int"], "unsat")
+            self.assertEqual(rows["liquid_bcopy"]["entries_differ"], "yes")
+            self.assertEqual(rows["liquid_bcopy"]["any_expected"], "unsat")
+            self.assertEqual(rows["liquid_bcopy"]["any_spacer"], "unsat")
+            self.assertEqual(rows["liquid_bcopy"]["any_spacer_int"], "unsat")
             self.assertEqual(
-                json.loads(rows["liquid_bsearch"]["any_answer_stops_at_json"]),
-                ["the entry of bsearch"],
+                json.loads(rows["liquid_bcopy"]["any_answer_stops_at_json"]),
+                ["the entry of bcopy"],
             )
             first_md = read_text(md_path)
             self.assertIn("Every definite verdict agrees with the prediction for its reading.", first_md)

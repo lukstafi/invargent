@@ -1,6 +1,6 @@
-datatype Binary : num
+datatype Binary : int
 
-datatype Carry : num
+datatype Carry : int
 
 datacons Zero : Binary 0
 

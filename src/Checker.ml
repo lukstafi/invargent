@@ -59,7 +59,6 @@ let rlimit = ref 1_000_000
 let verbose = ref false
 let log_file = ref ""
 (* Numbers are native integers: a guard compares integers. *)
-let integer_target = ref false
 (* Require that some instance of every definition's scheme satisfies its
    constraint. The Horn export turns this off: over an unknown predicate
    the requirement is an existential head. *)
@@ -111,8 +110,8 @@ let imp prem f =
   | _ -> Imp (prem, f)
 let leaves ctx what atoms = Atoms (List.map (fun atom -> {atom; ctx; what}) atoms)
 
-let num_typ term = TCons (numtype, [Alien (Num_term term)])
-let num_var v = TCons (numtype, [TVar v])
+let num_typ term = TCons (integertype, [Alien (Num_term term)])
+let num_var v = TCons (integertype, [TVar v])
 let lin v = NumDefs.Lin (1, 1, v)
 let bool_typ = TCons (booltype, [])
 
@@ -149,7 +148,7 @@ type invariants = (cns_name * bound list) list
 
 let num_term_of = function
   | Alien (Num_term t) -> Some t
-  | TVar v when var_sort v = Num_sort -> Some (lin v)
+  | TVar v when is_numeric_sort (var_sort v) -> Some (lin v)
   | _ -> None
 
 let bound_atom args loc (l, r) =
@@ -172,6 +171,7 @@ let value_facts (invs : invariants) loc t =
 
 type state = {
   constructors : (cns_name, constructor) Hashtbl.t;
+  lookup : cns_name -> sort list option;
   (* Annotation variable names in scope, mapped to checker variables. *)
   ren : var_name VarMap.t;
   (* The search's choices in this definition. *)
@@ -252,6 +252,10 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     | WAbs u -> Smt.integral u in
   match List.assoc_opt (x, loc) st.choices.uses with
   | Some (ws, _) when !Smt.int_mode && not (List.for_all integral ws) -> [], []
+  | Some (ws, _) when List.exists (fun {wvar; wdef} ->
+        var_sort wvar = Int_sort && match wdef with
+        | WEq t -> typ_sort t <> Int_sort
+        | WAbs t -> NumDefs.term_sort t <> Int_sort) ws -> [], []
   | None -> [], []
   | Some (ws, refs) ->
     let what = "for " ^ x in
@@ -273,12 +277,12 @@ let instance_witnesses st x loc (vs, _, ty) sb =
             let t = hvsubst_typ ph t in
             check (fvs_typ t);
             (match num_term_of t with
-             | Some n when var_sort v = Num_sort ->
+             | Some n when is_numeric_sort (var_sort v) ->
                A (Num_atom (NumDefs.Eq (lin v, n, loc)))
              | _ when var_sort v = typ_sort t -> Eqty (TVar v, t, loc)
              | _ -> malformed what loc)
           | WAbs u ->
-            if var_sort v <> Num_sort then malformed what loc;
+            if not (is_numeric_sort (var_sort v)) then malformed what loc;
             let u = NumDefs.hvsubst_term ph u in
             check (NumDefs.fvs_term u);
             let minus_v = NumDefs.Lin (-1, 1, v) in
@@ -385,13 +389,13 @@ let rec gen st env e t : f =
   | Num (i, loc) ->
     leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
   | NumAdd (e1, e2, loc) ->
-    let a1 = fresh Num_sort and a2 = fresh Num_sort in
+    let a1 = fresh Int_sort and a2 = fresh Int_sort in
     ex [a1; a2]
       (Conj [gen st env e1 (num_var a1); gen st env e2 (num_var a2);
              leaves st.ctx "type"
                [Eqty (t, num_typ (NumDefs.Add [lin a1; lin a2]), loc)]])
   | NumCoef (x, e, loc) ->
-    let a = fresh Num_sort in
+    let a = fresh Int_sort in
     ex [a] (Conj [gen st env e (num_var a);
                   leaves st.ctx "type"
                     [Eqty (t, num_typ (NumDefs.Lin (x, 1, a)), loc)]])
@@ -425,7 +429,7 @@ let rec gen st env e t : f =
   | Letin (_, _, AssertFalse _, _, loc) -> leaves st.ctx "assert false" [CFalse loc]
   | Letin (_, _, (RuntimeFailure _ as e1), _, _) -> gen st env e1 t
   | AssertLeq (e1, e2, e3, loc) ->
-    let a1 = fresh Num_sort and a2 = fresh Num_sort in
+    let a1 = fresh Int_sort and a2 = fresh Int_sort in
     ex [a1; a2]
       (Conj [leaves st.ctx "assertion"
                [A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc)))];
@@ -438,6 +442,7 @@ let rec gen st env e t : f =
              gen st env e1 (TVar a1); gen st env e2 (TVar a2);
              gen st env e3 t])
   | Letrec (_, ((vs, phi, ty), _), x, e1, e2, loc) ->
+    check_scheme_sorts st.lookup loc (vs, phi, ty);
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
     let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))
@@ -485,14 +490,16 @@ let rec gen st env e t : f =
          match witness with
          | WParams params ->
            List.iter (fun t -> in_scope (fvs_typ t)) params;
-           check (TCons (tag, List.map (hvsubst_typ ph) params))
+           let ty = TCons (tag, List.map (hvsubst_typ ph) params) in
+           (try check_type_sorts st.lookup loc ty with Report_toplevel _ -> malformed what loc);
+           check ty
          | WIfLt (a, b, yes, no) ->
-           (match Hashtbl.find_opt st.constructors tag with
-            | Some (_, _, _, _, [t]) when typ_sort t = Num_sort -> ()
-            | _ -> malformed what loc);
+           let sort = match Hashtbl.find_opt st.constructors tag with
+             | Some (_, _, _, _, [t]) when is_numeric_sort (typ_sort t) -> typ_sort t
+             | _ -> malformed what loc in
            let rec valid = function
              | NumDefs.Cst (_, d) -> d <> 0
-             | NumDefs.Lin (_, d, v) -> d <> 0 && var_sort v = Num_sort
+             | NumDefs.Lin (_, d, v) -> d <> 0 && is_numeric_sort (var_sort v)
              | NumDefs.Add ts -> List.for_all valid ts in
            let resolve term =
              if not (valid term) then malformed what loc;
@@ -500,11 +507,13 @@ let rec gen st env e t : f =
              NumDefs.hvsubst_term ph term in
            let a = resolve a and b = resolve b
            and yes = resolve yes and no = resolve no in
-           let key = fresh Num_sort in
-           (* The equation gives a key for every valuation in the outer
-              scope, before the package can introduce its payload. *)
-           all [key] (imp [Smt.conditional_key_atom (lin key) a b yes no loc]
-                        (check (TCons (tag, [TVar key])))))
+           if not (subsort (NumDefs.term_sort yes) sort && subsort (NumDefs.term_sort no) sort)
+           then infer ()
+           else
+             let key = fresh sort in
+             (* The definition supplies a key before the package introduces its payload. *)
+             all [key] (imp [Smt.conditional_key_atom (lin key) a b yes no loc]
+                          (check (TCons (tag, [TVar key])))))
     | _ -> infer ()
 
 (* With [receives], the clause takes the argument of a function whose type
@@ -531,13 +540,11 @@ and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e
     | Some key -> {st with opened_envs = (key, penv) :: st.opened_envs} in
   let env = List.map mono penv @ env in
   let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
-      let a1 = fresh Num_sort and a2 = fresh Num_sort in
+      let a1 = fresh Int_sort and a2 = fresh Int_sort in
       a1 :: a2 :: gvs,
       gen st env e1 (num_var a1) :: gen st env e2 (num_var a2) :: checks,
       let loc = expr_loc e1 in
-      let ints = if !integer_target then
-          [Smt.integer_atom (lin a1) loc; Smt.integer_atom (lin a2) loc] else [] in
-      A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: ints @ conds)
+      A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: conds)
       guards ([], [], []) in
   let body = gen {st with chain} env e t2 in
   Conj [fits; all bs (imp prem (ex gvs (Conj (checks @ [imp conds body]))))]
@@ -581,39 +588,38 @@ let bound_schemes st p sch schs loc =
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
 
-let gen_item ?(invariants=[]) ?(assumed=ref false) constructors env item =
+let gen_item ?(invariants=[]) ?(assumed=ref false) lookup constructors env item =
   let st ctx choices =
-    {constructors; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
+    {constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
   match item with
   | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
-    (* The export substitutes index equations into the result type. A match
-       needs the result type up to the equations: restore a variable for
-       every parameter that is not a distinct variable. *)
-    let _, params, eqs = List.fold_left (fun (seen, params, eqs) t ->
-        match t with
-        | TVar v when not (VarSet.mem v seen) ->
-          VarSet.add v seen, params @ [t], eqs
-        | t ->
-          let v = fresh (typ_sort t) in
-          seen, params @ [TVar v], Eqty (TVar v, t, loc) :: eqs)
-        (VarSet.empty, [], []) c_args in
+    check_scheme_sorts lookup loc (vs, phi, TCons (tuple, TCons (c_n, c_args) :: args));
+    let ps, eqs = constructor_parameters lookup fresh c_n c_args loc in
+    let params = List.map (fun v -> TVar v) ps in
     let vs = closed_vars vs phi (args @ c_args @ params) in
-    Hashtbl.replace constructors name (vs, List.rev eqs @ phi, args, c_n, params);
+    Hashtbl.replace constructors name (vs, eqs @ phi, args, c_n, params);
     env, []
-  | IPrimVal (_, x, sch, _, _) -> (x, close sch) :: env, []
+  | IPrimVal (_, x, sch, _, loc) ->
+    check_scheme_sorts lookup loc sch;
+    (x, close sch) :: env, []
   | ILetRecVal (_, x, e, sch, tests, choices, _, loc) ->
+    check_scheme_sorts lookup loc sch;
     let sch = close sch in
     let env = (x, sch) :: env in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     env, [x, definition st env x sch e tests loc]
   | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
+    check_scheme_sorts lookup loc sch;
+    List.iter (fun (_, s) -> check_scheme_sorts lookup loc s) schs;
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
     schs @ env, [x, Conj (f :: bound_schemes st p sch schs loc)]
   | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
+    check_scheme_sorts lookup loc sch;
+    List.iter (fun (_, s) -> check_scheme_sorts lookup loc s) schs;
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in
@@ -633,18 +639,9 @@ module Lin = struct
   (* A linear form: coefficients of variables, and a constant. *)
   type t = num VarMap.t * num
 
-  let zero : t = VarMap.empty, num_of_int 0
   let scale c ((m, k) : t) : t = VarMap.map (fun x -> c */ x) m, c */ k
-  let add ((m1, k1) : t) ((m2, k2) : t) : t =
-    VarMap.union (fun _ a b -> let s = a +/ b in
-                   if sign_num s = 0 then None else Some s) m1 m2,
-    k1 +/ k2
-  let q j k = num_of_int j // num_of_int k
-  let rec of_term = function
-    | NumDefs.Cst (j, k) -> VarMap.empty, q j k
-    | NumDefs.Lin (j, k, v) ->
-      if j = 0 then zero else VarMap.singleton v (q j k), num_of_int 0
-    | NumDefs.Add ts -> List.fold_left (fun acc t -> add acc (of_term t)) zero ts
+  let add = NumDefs.add_affine
+  let of_term = NumDefs.affine
 
   let to_int_pair x =
     let r = Ratio.normalize_ratio (ratio_of_num x) in
@@ -665,12 +662,14 @@ module Lin = struct
 
   (* Solve [form = 0] for a variable satisfying [ok]. *)
   let solve ok ((m, k) : t) =
-    match VarMap.fold (fun v c acc -> if acc = None && ok v then Some (v, c) else acc) m None with
-    | None -> None
-    | Some (v, c) ->
-      let rest = VarMap.remove v m, k in
-      (try Some (v, to_term (scale (num_of_int (-1) // c) rest))
-       with Failure _ -> None)
+    VarMap.bindings m |> List.find_map (fun (v, c) ->
+        if not (ok v) then None else
+        let rest = VarMap.remove v m, k in
+        let solution = scale (num_of_int (-1) // c) rest in
+        if var_sort v = Int_sort &&
+           not (NumDefs.integer_affine solution)
+        then None
+        else (try Some (v, to_term solution) with Failure _ -> None))
   let is_zero ((m, k) : t) = VarMap.is_empty m && sign_num k = 0
 end
 
@@ -932,13 +931,21 @@ let typs_of_atom = function
   | _ -> []
 
 (* The constructors of the type sort used in the obligations. *)
-let collect_constructors obligations =
+let collect_constructors ?(lookup = index_sorts []) obligations =
   let tbl = Hashtbl.create 32 in
   let rec typ = function
     | TVar _ | Alien _ -> ()
     | Fun (a, b) -> typ a; typ b
     | TCons (c, args) ->
-      Hashtbl.replace tbl (c, List.length args) (List.map typ_sort args);
+      let arity = List.length args in
+      let actual = List.map typ_sort args in
+      let sorts = match lookup c with
+        | Some declared when List.length declared = arity -> declared
+        | _ ->
+          (match Hashtbl.find_opt tbl (c, arity) with
+           | None -> actual
+           | Some old -> List.map2 (fun a b -> if subsort a b then b else a) actual old) in
+      Hashtbl.replace tbl (c, arity) sorts;
       List.iter typ args in
   let atom a = List.iter typ (typs_of_atom a) in
   let rec f = function
@@ -1033,9 +1040,9 @@ let invariant_candidates annot =
   List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
       | ITypConstr (_, (CNam _ as d), sorts, _)
-        when List.mem Num_sort sorts && d <> numtype ->
+        when List.exists is_numeric_sort sorts && d <> numtype && d <> integertype ->
         let positions = None :: List.filter_map (fun x -> x)
-            (List.mapi (fun i s -> if s = Num_sort then Some (Some i) else None) sorts) in
+            (List.mapi (fun i s -> if is_numeric_sort s then Some (Some i) else None) sorts) in
         let pool = List.concat_map (fun l -> List.filter_map (fun r ->
             if l = r then None else Some (l, r)) positions) positions in
         (match rules d with [] -> None | rules -> Some (d, pool, rules))
@@ -1245,11 +1252,18 @@ let check_all ?(budget = new_diag_budget !timeout_ms) solver obligations =
 
 (* The items of [annot] in order, each with whether it assumes an
    invariant. *)
+let annotated_sorts annot =
+  index_sorts (List.filter_map (function
+      | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+        Some (name, sorts)
+      | _ -> None) annot)
+
 let generate_items ?invariants annot =
+  let lookup = annotated_sorts annot in
   let constructors = builtin_constructors () in
   let _, items = List.fold_left (fun (env, acc) item ->
       let assumed = ref false in
-      let env, fs = gen_item ?invariants ~assumed constructors env item in
+      let env, fs = gen_item ?invariants ~assumed lookup constructors env item in
       env, acc @ List.map (fun (x, f) -> x, f, assumed) fs) (builtin_gamma, []) annot in
   List.map (fun (x, f, assumed) -> x, f, !assumed) items
 
@@ -1262,7 +1276,7 @@ let generate ?invariants annot =
    in the same order. Diagnosis is deferred until the failures to report
    are known in program order, so discarded or truncated failures spend
    none of [budget]. *)
-let check_retrying ~budget solver retry per_item =
+let check_retrying ~lookup ~budget solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
     | Some items -> items
@@ -1306,7 +1320,9 @@ let check_retrying ~budget solver retry per_item =
          constructors of these obligations and any deferred failures, in
          the same transcript. *)
       Smt.reset solver;
-      Smt.declare solver (Smt.declare_types (collect_constructors (all @ deferred)));
+      let ctors = collect_constructors ~lookup (all @ deferred) in
+      Smt.with_types ctors @@ fun () ->
+      Smt.declare solver (Smt.declare_types ctors);
       (* In program order, until the report is full. *)
       report (List.rev (snd (List.fold_left (fun (i, acc) (raw, again) ->
           let limit = max_reported - List.length acc in
@@ -1351,7 +1367,7 @@ let derive_invariants ?solver annot =
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
     Horn export passes the definitions of its predicates here. *)
-let check_items ?(declarations=[]) ?retry ?solver_hint items =
+let check_items ?(lookup = index_sorts []) ?(declarations=[]) ?retry ?solver_hint items =
   let start = Unix.gettimeofday () in
   Fun.protect
     ~finally:(fun () ->
@@ -1366,12 +1382,14 @@ let check_items ?(declarations=[]) ?retry ?solver_hint items =
       stats.obligations <- stats.obligations + List.length obligations;
       (* Even an empty check diagnoses a missing solver. *)
       with_solver ?hint:solver_hint (fun solver ->
-          Smt.declare solver (Smt.declare_types (collect_constructors obligations));
+          let ctors = collect_constructors ~lookup obligations in
+          Smt.with_types ctors @@ fun () ->
+          Smt.declare solver (Smt.declare_types ctors);
           List.iter (Smt.declare solver) declarations;
           let budget = new_diag_budget !timeout_ms in
           match retry with
           | None -> check_all ~budget solver obligations
-          | Some retry -> check_retrying ~budget solver retry per_item))
+          | Some retry -> check_retrying ~lookup ~budget solver retry per_item))
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
@@ -1381,4 +1399,4 @@ let check_program annot =
     if !verbose then List.iter (fun inv ->
         Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
     generate_items ~invariants annot in
-  check_items ~retry ~solver_hint:"Use -no_check to skip the program check." (generate annot)
+  check_items ~lookup:(annotated_sorts annot) ~retry ~solver_hint:"Use -no_check to skip the program check." (generate annot)

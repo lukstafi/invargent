@@ -1,3 +1,3 @@
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = "fun i -> assert (i <= 0); true"
 let f = fun s -> need s
 let good = f 0

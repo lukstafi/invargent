@@ -3,7 +3,7 @@ datatype Seed
 datacons Live : Seed
 
 datacons Pick : ∀i, j[i ≤ 0 ∧ j ≤ 0 ∧
-   min||max (-i + 1, -j + 1)].(Num i, Num j) ⟶ Seed
+   min||max (-i + 1, -j + 1)].(Integer i, Integer j) ⟶ Seed
 
 val safe : Seed → Bool
 

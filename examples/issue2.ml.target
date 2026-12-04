@@ -1,4 +1,5 @@
-type num = int
+type num = float
+type integer = int
 type _ list =
   | LNil : (*∀'a.*) ('a (* 0 *)) list
   | LCons : (*∀'n, 'a[0 ≤ n].*)'a * ('a (* n *)) list ->

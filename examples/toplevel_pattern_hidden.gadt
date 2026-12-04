@@ -5,11 +5,11 @@ datatype Hid
 datacons Hid : ∀a. a ⟶ Hid
 
 datatype Seed
-datacons V : ∀i, j[i ≤ j]. Num i * Num j ⟶ Seed
+datacons V : ∀i, j[i ≤ j]. Integer i * Integer j ⟶ Seed
 external let seed : Seed = "V (1, 2)"
 
-datatype Low : num
-datacons L : ∀i, j[i ≤ j]. Num j ⟶ Low i
+datatype Low : int
+datacons L : ∀i, j[i ≤ j]. Integer j ⟶ Low i
 external let low : ∀i[i ≤ 0]. Low i = "L 0"
 
 datatype Box : type

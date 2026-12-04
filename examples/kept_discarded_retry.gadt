@@ -11,12 +11,12 @@ datatype Tag : type
 datacons Left : ∀a. Choice a ⟶ Tag a
 datacons Right : ∀a. Tag a
 
-datatype Min01 : num * num
+datatype Min01 : int * int
 datacons M : ∀i, j[0 = min(i, 1 + -i) ∧ 0 ≤ j]. Min01 (i, j)
 
-external let tie : ∀i, j. Min01 (i, j) → Num i → Num j → Min01 (i, j) = "fun m _ _ -> m"
-external let leq : ∀i, j[i ≤ j]. Num i → Num j → Bool = "fun i j -> assert (i <= j); true"
-external let nonpos : ∀j[j ≤ 0]. Num j → Bool = "fun j -> assert (j <= 0); true"
+external let tie : ∀i, j. Min01 (i, j) → Integer i → Integer j → Min01 (i, j) = "fun m _ _ -> m"
+external let leq : ∀i, j[i ≤ j]. Integer i → Integer j → Bool = "fun i j -> assert (i <= j); true"
+external let nonpos : ∀j[j ≤ 0]. Integer j → Bool = "fun j -> assert (j <= 0); true"
 
 let f t m x y =
   match t with

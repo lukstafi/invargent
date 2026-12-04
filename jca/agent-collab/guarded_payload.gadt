@@ -15,7 +15,7 @@ external let same : ∀a. a → a → Bool =
   "fun a b -> assert (a = b); true"
 
 datatype Seed
-datacons Pick : ∀i. Num i ⟶ Seed
+datacons Pick : ∀i. Integer i ⟶ Seed
 external let seed : Seed = "Pick 1"
 
 let rec f t = efunction

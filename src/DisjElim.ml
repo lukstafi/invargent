@@ -41,7 +41,10 @@ let antiunif q ~bvs ts =
                (function Fun (_, tk2) -> tk2 | _ -> assert false) ts) in
       vs1 @ vs2, Fun (s1, s2), usb, gsb
     | t::_ as ts when typ_sort t <> Type_sort ->
-      let x = fresh_var (typ_sort t) in
+      let sort =
+        if typ_sort t = Int_sort && List.exists (fun u -> typ_sort u = Num_sort) ts
+        then Num_sort else typ_sort t in
+      let x = fresh_var sort in
       (*[* Format.printf "antiunif: num x=%s@ ts=@ %a@\n%!"
         (var_str x) (pr_sep_list " |" pr_ty) ts; *]*)
       [x], TVar x, usb, (ts, x)::gsb
@@ -257,7 +260,7 @@ let disjelim_typ q ~bvs ~target (* ~preserve *) brs =
                      (fun (_,(t,_)) -> typ_sort t = Type_sort)) eqs) in
       let num_eqs, eqs = List.split
         (List.map (List.partition
-                     (fun (_,(t,_)) -> typ_sort t = Num_sort)) eqs) in
+                     (fun (_,(t,_)) -> is_numeric_sort (typ_sort t))) eqs) in
       let ord_eqs, eqs = List.split
         (List.map (List.partition
                      (fun (_,(t,_)) -> typ_sort t = Order_sort)) eqs) in
@@ -292,7 +295,7 @@ let dissociate cnj_typ =
    equations. It introduces no equality with a variable from the old pass. *)
 let rec previous_indices old_ty new_ty indices =
   let bare_index = function
-    | TVar v when var_sort v = Num_sort -> Some v
+    | TVar v when is_numeric_sort (var_sort v) -> Some v
     | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
     | _ -> None in
   match old_ty, new_ty with
@@ -340,7 +343,7 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
   let keep = VarSet.diff param_bvs target_vs in
   let keep = match previous_type, target_rhs with
     | Some old_ty, [new_ty] ->
-      let locals = VarSet.filter (fun v -> var_sort v = Num_sort)
+      let locals = VarSet.filter (fun v -> is_numeric_sort (var_sort v))
           (VarSet.inter (vars_of_list vs) target_vs) in
       let bare = VarSet.inter locals (previous_indices old_ty new_ty VarSet.empty) in
       if VarSet.subset locals bare then keep else VarSet.union bare keep

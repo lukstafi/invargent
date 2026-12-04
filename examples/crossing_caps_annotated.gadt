@@ -2,16 +2,16 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-datatype StepResult : num * num * num * num
-datacons B : ∀i, j, m, n, k [j≤k ∧ k≤n+1 ∧ k≤m+19 ∧ k≤max(j,m+22+2 i)]. Num k ⟶ StepResult (i,j,m,n)
+datatype StepResult : int * int * int * int
+datacons B : ∀i, j, m, n, k [j≤k ∧ k≤n+1 ∧ k≤m+19 ∧ k≤max(j,m+22+2 i)]. Integer k ⟶ StepResult (i,j,m,n)
 datacons Floor : ∀i, j, m, n. StepResult (i,j,m,n)
-external let step : ∀i, j, m, n [j≤n ∧ n≤max(m+20,j)]. Num i → Num j → Num m → Num n → StepResult (i,j,m,n) =
+external let step : ∀i, j, m, n [j≤n ∧ n≤max(m+20,j)]. Integer i → Integer j → Integer m → Integer n → StepResult (i,j,m,n) =
   "fun f j m n -> assert (j <= n && n <= max (m+20) j); let k = min (min (n+1) (m+19)) (max j (m+22+2*f)) in if k <= j then Floor else B k"
 
 let rec climb :
   ∀i,k,j,m [i≤0 ∧ k≤max(1, -2 i+-2) ∧ -i≤max(0,k) ∧ -i≤max(0,-j+m+20)].
-  Num i → Num k → Num j → Num m → Nat →
-  ∃n[j≤n ∧ n≤max(j,-k+m+20)].Num n =
+  Integer i → Integer k → Integer j → Integer m → Nat →
+  ∃n[j≤n ∧ n≤max(j,-k+m+20)].Integer n =
   fun e d j m -> efunction
   | Z -> j
   | S t -> let r = climb e d (j+(-1 * e)) (m+d) t in

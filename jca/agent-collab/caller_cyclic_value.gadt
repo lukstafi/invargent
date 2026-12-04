@@ -1,18 +1,18 @@
 datatype Probe : num * num * num
-datacons Spin : ∀i,j,k[i≤1+k]. Probe (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) ⟶ Probe (i,j,k)
+datacons Spin : ∀x,y,z[x≤1+z]. Probe (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) ⟶ Probe (x,y,z)
 let rec probe = Spin probe
 let alias = probe
 let mild : Probe (1,0,1/2) = alias
-let family : ∀n[1/16≤n]. Probe (1,0,n) = alias
+let family : ∀w[1/16≤w]. Probe (1,0,w) = alias
 let reflected : Probe (-1,0,1/16) = probe
 let origin : Probe (0,0,0) = probe
 
 datatype Branch : num * num * num
-datacons Fork : ∀i,j,k[i≤1+k]. Branch (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) * Branch (3/5 i + 4/5 j,-4/5 i + 3/5 j,2 k) ⟶ Branch (i,j,k)
+datacons Fork : ∀x,y,z[x≤1+z]. Branch (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) * Branch (3/5 x + 4/5 y,-4/5 x + 3/5 y,2 z) ⟶ Branch (x,y,z)
 let rec both = Fork (both,both)
-let starts : ∀n[1/4≤n]. Branch (1,0,n) = both
+let starts : ∀w[1/4≤w]. Branch (1,0,w) = both
 
 datatype Paused : num * num * num
-datacons Pause : ∀i,j,k[i≤1+k]. Paused (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) * Paused (4/5 i + -2/5 j,2/5 i + 4/5 j,3/2 k) * Paused (i,j,k) ⟶ Paused (i,j,k)
+datacons Pause : ∀x,y,z[x≤1+z]. Paused (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) * Paused (4/5 x + -2/5 y,2/5 x + 4/5 y,3/2 z) * Paused (x,y,z) ⟶ Paused (x,y,z)
 let rec paused = Pause (paused,paused,paused)
-let later : ∀n[1/4≤n]. Paused (1,0,n) = paused
+let later : ∀w[1/4≤w]. Paused (1,0,w) = paused

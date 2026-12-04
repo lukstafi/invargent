@@ -1,16 +1,16 @@
-datatype Array : type * num
+datatype Array : type * int
 
-external val array_make : ∀n, a[0 ≤ n]. Num n → a → Array (a, n)
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
 
 external val array_get :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
 
 external val array_set :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a → ()
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
 
-external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Num n
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
-external val n2i : ∀n. Num n → Int
+external val n2i : ∀n. Integer n → Int
 
 external val equal : ∀a. a → a → Bool
 
@@ -30,7 +30,7 @@ external val plus : Int → Int → Int
 
 external val int0 : Int
 
-val initialize : ∀k, n[n ≤ k + 1]. Array (Int, k) → Num n → ()
+val initialize : ∀k, n[n ≤ k + 1]. Array (Int, k) → Integer n → ()
 
 val showpiece : Int → Int → ()
 
@@ -41,5 +41,5 @@ val showposts :
 val move :
    ∀i, j, k, m, n[m ≤ n + 1 ∧ m ≤ i ∧ j + m ≤ k ∧ 0 ≤ m ∧
    j + 1 ≤ k ∧ 0 ≤ j ∧ i ≤ k ∧ 1 ≤ i ∧ n ≤ k].
-   Num m → Array (Int, k) → Num j → Array (Int, k) → Num i →
-     Array (Int, k) → Num n → ()
+   Integer m → Array (Int, k) → Integer j → Array (Int, k) → Integer i →
+     Array (Int, k) → Integer n → ()
