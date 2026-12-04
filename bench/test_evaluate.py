@@ -315,6 +315,28 @@ class EvaluateSmokeTest(unittest.TestCase):
                 mutate_rows=mark_timeout,
             )
 
+            # Negative control: duplicate provenance column in ablation.csv.
+            dup_dir = os.path.join(out, "neg_dup_col")
+            os.makedirs(dup_dir)
+            dup_csv = os.path.join(dup_dir, "ablation.csv")
+            dup_md = os.path.join(dup_dir, "ablation.md")
+            hdr, fnames, orig_rows = evaluate.read_csv_with_header(csv_path)
+            with open(dup_csv, "w", newline="") as f:
+                for l in hdr:
+                    f.write("# " + l + "\n")
+                w = csv.writer(f)
+                w.writerow(["flags"] + fnames)
+                for r in mark_timeout([dict(x) for x in orig_rows]):
+                    w.writerow(["-iterations_timeout 99"] + [r[c] for c in fnames])
+            shutil.copy(md_path, dup_md)
+            csv_before = read_text(dup_csv)
+            md_before = read_text(dup_md)
+            res = run_evaluate(["--no-build", "--recheck", "--out", dup_dir])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("duplicate CSV columns: flags", res.stderr)
+            self.assertEqual(read_text(dup_csv), csv_before)
+            self.assertEqual(read_text(dup_md), md_before)
+
             # Negative control: legacy ablation.csv with no `#` header and no
             # flags/fixture_sha256 columns, even with a matching ablation.md.
             legacy_dir = os.path.join(out, "neg_legacy")
@@ -621,8 +643,10 @@ class EntryAnyControlsTest(unittest.TestCase):
             with open(os.path.join(bad_json, "entry_any.csv"), "w") as f:
                 f.write("# invargent: deadbeef\n")
                 f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
-                        "any_answer_stops_at,any_answer_stops_at_json,spacer,any_spacer\n")
-                f.write("p,sprint,yes,passes,fails,the entry of f,{not json,sat,unsat\n")
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "any_answer_stops_at_int,any_answer_stops_at_int_json,"
+                        "spacer,any_spacer\n")
+                f.write("p,sprint,yes,passes,fails,the entry of f,{not json,,,sat,unsat\n")
             res2 = run_evaluate(["--entry-any-render", "--out", bad_json])
             self.assertNotEqual(res2.returncode, 0)
             self.assertIn("invalid JSON", res2.stderr)
@@ -634,12 +658,68 @@ class EntryAnyControlsTest(unittest.TestCase):
             with open(os.path.join(missing_json, "entry_any.csv"), "w") as f:
                 f.write("# invargent: deadbeef\n")
                 f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
-                        "any_answer_stops_at,any_answer_stops_at_json,spacer,any_spacer\n")
-                f.write("p,sprint,yes,passes,fails,the entry of f,,sat,unsat\n")
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "any_answer_stops_at_int,any_answer_stops_at_int_json,"
+                        "spacer,any_spacer\n")
+                f.write("p,sprint,yes,passes,fails,the entry of f,,,,sat,unsat\n")
             res3 = run_evaluate(["--entry-any-render", "--out", missing_json])
             self.assertNotEqual(res3.returncode, 0)
             self.assertIn("without structured any_answer_stops_at_json", res3.stderr)
             self.assertFalse(os.path.exists(os.path.join(missing_json, "entry_any.md")))
+
+            # 4. Partial JSON schema (only one of the two *_json columns present).
+            partial_json = os.path.join(out, "partial_json")
+            os.makedirs(partial_json)
+            with open(os.path.join(partial_json, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "spacer,any_spacer\n")
+                f.write('p,sprint,yes,passes,fails,the entry of f,"[""the entry of f""]",sat,unsat\n')
+            res4 = run_evaluate(["--entry-any-render", "--out", partial_json])
+            self.assertNotEqual(res4.returncode, 0)
+            self.assertIn("only one structured diagnostic JSON column", res4.stderr)
+            self.assertFalse(os.path.exists(os.path.join(partial_json, "entry_any.md")))
+
+            # 5. Truncated CSV row leaves existing entry_any.md intact.
+            trunc = os.path.join(out, "trunc")
+            os.makedirs(trunc)
+            existing_md = os.path.join(trunc, "entry_any.md")
+            with open(existing_md, "w") as f:
+                f.write("existing report\n")
+            with open(os.path.join(trunc, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,spacer,any_spacer,any_spacer_time\n")
+                f.write("p,sprint,yes,passes,passes,,sat,sat\n")
+            res5 = run_evaluate(["--entry-any-render", "--out", trunc])
+            self.assertNotEqual(res5.returncode, 0)
+            self.assertIn("malformed CSV row", res5.stderr)
+            self.assertEqual(read_text(existing_md), "existing report\n")
+
+            # 6. Binary hash mismatch exits before calling strategies().
+            broader_hash = evaluate.fixture_sha256("broader_guard")
+            with mock.patch.object(evaluate, "invargent_rev", return_value="rev1"), \
+                 mock.patch.object(evaluate, "file_sha256", return_value="b" * 64), \
+                 mock.patch.object(evaluate, "strategies", side_effect=AssertionError("must not run")):
+                bin_dir = os.path.join(out, "bin_mismatch")
+                os.makedirs(bin_dir)
+                bin_csv = os.path.join(bin_dir, "ablation.csv")
+                with open(bin_csv, "w", newline="") as f:
+                    f.write("# invargent: rev1\n")
+                    f.write("# compiler_sha256: " + "a" * 64 + "\n")
+                    f.write("# strategies: combined_guards\n")
+                    f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
+                    f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
+                    w = csv.writer(f)
+                    w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
+                    w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
+                                "accepts", "0.01", "reached: ", "", broader_hash])
+                by_name = {"broader_guard": ["broader_guard", "sprint", "", ""]}
+                args = types.SimpleNamespace(no_build=False)
+                with self.assertRaises(SystemExit) as cm:
+                    evaluate.verify_ablation_inputs(bin_csv, by_name, args)
+                self.assertIn("compiler_sha256 mismatch", str(cm.exception))
 
     def test_unsat_verdict_without_prediction_is_reported(self):
         # Neither reading supplies a prediction because the default answer check

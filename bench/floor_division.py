@@ -99,15 +99,16 @@ def message(out):
 def run_one(name, flags, source, limit):
     work = tempfile.mkdtemp(prefix="invargent-floor-")
     try:
-        with open(os.path.join(work, name + ".gadt"), "w") as f:
-            f.write(source)
+        data = source.encode("utf-8")
+        with open(os.path.join(work, name + ".gadt"), "wb") as f:
+            f.write(data)
         status, out, secs = ev.run(
             [ev.EXE, "-no_verif", "-no_ml"] + flags + [name + ".gadt"],
             limit, cwd=work)
         res = {
             "time": "%.2f" % secs,
             "annotations": ev.annotations(source),
-            "fixture_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "fixture_sha256": hashlib.sha256(data).hexdigest(),
         }
         if status is None:
             res["outcome"] = "timeout"

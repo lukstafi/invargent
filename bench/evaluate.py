@@ -37,8 +37,10 @@ ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs.
 
 With --recheck, the script verifies ablation.csv before running any
-program or writing any file. It reads only the leading `#` header lines
-and CSV rows of ablation.csv (never trusting ablation.md for verification),
+program or writing any file. It requires the already-built compiler binary,
+reads only the leading `#` header lines and CSV rows of ablation.csv (never
+trusting ablation.md for verification), rejects duplicate or malformed CSV
+columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
 or differs from the live checkout: `invargent`, `compiler_sha256`,
 `strategies`, `ablation_flags`, `limit`, and every recorded program's
@@ -73,9 +75,10 @@ requires a non-empty provenance header and complete `<solver>`/`any_<solver>`
 column pairs for at least one known solver, preserves the recorded solver
 provenance verbatim, decodes per-reading diagnostic lists from
 `any_answer_stops_at_json` and `any_answer_stops_at_int_json` (failing
-closed on malformed JSON or non-empty text without matching JSON, and
-falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
-the `*_json` columns), and recomputes `any_expected` and `any_expected_int`
+closed on duplicate or malformed CSV columns/rows, partial `*_json` schemas,
+malformed JSON, or non-empty text without matching JSON, and falling back
+to bracket-aware `"; "` splitting only on legacy CSVs lacking both
+`*_json` columns), and recomputes `any_expected` and `any_expected_int`
 from those structured diagnostics. It does not re-verify solver models,
 consult programs.tsv, or rewrite entry_any.csv.
 """
@@ -530,10 +533,13 @@ def evaluate(row, args, solvers):
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
         src = os.path.join(EXAMPLES, name + ".gadt")
-        res["fixture_sha256"] = file_sha256(src)
-        shutil.copy(src, work)
+        with open(src, "rb") as f:
+            raw = f.read()
+        res["fixture_sha256"] = hashlib.sha256(raw).hexdigest()
         gadt = name + ".gadt"
-        source = open(os.path.join(work, gadt)).read()
+        with open(os.path.join(work, gadt), "wb") as f:
+            f.write(raw)
+        source = raw.decode("utf-8")
         code = without_comments_and_strings(source)
         res["annotations"] = annotations(source)
         res["source_lines"] = sum(bool(line.strip()) for line in source.splitlines())
@@ -621,7 +627,7 @@ def strategies():
     return [line.split()[0] for line in out.splitlines() if line.strip()]
 
 
-def infer_alone(row, args, disable):
+def infer_alone(row, args, disable, source_bytes=None):
     """One InvarGenT run on a program, with the strategies in `disable` off.
     Returns its verdict (accepts, rejects or timeout), the time, the
     normalized signature of an accepted program, the strategies the run
@@ -629,7 +635,12 @@ def infer_alone(row, args, disable):
     name, flags = row[0], row[2].split()
     work = tempfile.mkdtemp(prefix="invargent-ablation-")
     try:
-        shutil.copy(os.path.join(EXAMPLES, name + ".gadt"), work)
+        dst = os.path.join(work, name + ".gadt")
+        if source_bytes is not None:
+            with open(dst, "wb") as f:
+                f.write(source_bytes)
+        else:
+            shutil.copy(os.path.join(EXAMPLES, name + ".gadt"), dst)
         status, out, secs = run(
             [EXE] + ABLATION_FLAGS + (["-disable", ",".join(disable)] if disable else [])
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
@@ -680,12 +691,20 @@ def load_average():
 
 def ablation(rows, args, tc):
     names = strategies()
-    hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
+    # Snapshot every fixture once so baseline, strategy runs, retries, and the
+    # recorded fixture_sha256 all come from identical bytes.
+    sources = {}
+    hashes = {}
+    for row in rows:
+        with open(os.path.join(EXAMPLES, row[0] + ".gadt"), "rb") as f:
+            data = f.read()
+        sources[row[0]] = data
+        hashes[row[0]] = hashlib.sha256(data).hexdigest()
     load_start = load_average()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
 
     def run_all(jobs):
-        futures = {pool.submit(infer_alone, row, args, disable): key
+        futures = {pool.submit(infer_alone, row, args, disable, sources[row[0]]): key
                    for key, (row, disable) in jobs.items()}
         done = {}
         for fut in concurrent.futures.as_completed(futures):
@@ -722,7 +741,8 @@ def ablation(rows, args, tc):
     for (name, s), r in off.items():
         outcome = compare(base[name], r)
         if outcome != "same":
-            again = compare(base[name], infer_alone(by_name[name], args, [s]))
+            again = compare(
+                base[name], infer_alone(by_name[name], args, [s], sources[name]))
             if again != outcome:
                 outcome = "unstable (%s, then %s)" % (outcome, again)
         cells[(name, s)] = (outcome, r)
@@ -783,13 +803,26 @@ ABLATION_REQUIRED_META = (
 )
 
 
+def duplicate_columns(fieldnames):
+    seen, dups = set(), []
+    for name in fieldnames:
+        if name in seen and name not in dups:
+            dups.append(name)
+        seen.add(name)
+    return dups
+
+
 def verify_ablation_inputs(path, by_name, args):
-    """Verify every recorded input of ablation.csv before running or writing.
-    Returns (csv_header, records, names, hashes, infer_timeout) or exits."""
+    """Verify every recorded input of ablation.csv before building, running,
+    or writing anything. Returns (csv_header, records, names, sources, hashes,
+    infer_timeout) or exits."""
     if not os.path.exists(path):
         sys.exit("%s: file not found" % path)
     csv_header, fieldnames, records = read_csv_with_header(path)
     errors = []
+    dups = duplicate_columns(fieldnames)
+    if dups:
+        errors.append("duplicate CSV columns: %s" % ", ".join(dups))
     missing_cols = [c for c in ABLATION_REQUIRED_COLS if c not in fieldnames]
     if missing_cols:
         errors.append("missing CSV columns: %s" % ", ".join(missing_cols))
@@ -821,14 +854,15 @@ def verify_ablation_inputs(path, by_name, args):
             infer_timeout = int(m.group(1))
         else:
             errors.append("unrecognized limit header: %r" % meta["limit"])
+    sources = {}
     hashes = {}
-    if not missing_cols:
+    if not missing_cols and not dups:
         seen_flag_err = set()
         seen_hash_err = set()
         seen_missing_prog = set()
         for r in records:
-            if None in r:
-                errors.append("malformed CSV row with extra columns for %r" % (r.get("program") or "?"))
+            if None in r or any(v is None for v in r.values()):
+                errors.append("malformed CSV row for %r" % (r.get("program") or "?"))
                 continue
             prog = r["program"]
             if prog not in by_name:
@@ -843,7 +877,10 @@ def verify_ablation_inputs(path, by_name, args):
                         seen_hash_err.add(prog)
                         errors.append("fixture %r is missing from examples/" % prog)
                     continue
-                hashes[prog] = file_sha256(src)
+                with open(src, "rb") as f:
+                    data = f.read()
+                sources[prog] = data
+                hashes[prog] = hashlib.sha256(data).hexdigest()
             cur_flags = normalize_flags(by_name[prog][2])
             rec_flags = r.get("flags") or ""
             if rec_flags != cur_flags and (prog, rec_flags) not in seen_flag_err:
@@ -858,24 +895,22 @@ def verify_ablation_inputs(path, by_name, args):
     if errors:
         sys.exit("Cannot --recheck %s; re-run --ablation instead:\n- %s"
                  % (path, "\n- ".join(errors)))
-    if not args.no_build:
-        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
-                       stderr=subprocess.DEVNULL)
+    # Require the already-built binary and verify its hash before executing it.
     if not os.path.exists(EXE):
-        sys.exit("%s is missing; build it or omit --no-build" % EXE)
+        sys.exit("Cannot --recheck %s: %s is missing; build it first or re-run --ablation"
+                 % (path, EXE))
     cur_bin = file_sha256(EXE)
     if meta["compiler_sha256"] != cur_bin:
-        errors.append("compiler_sha256 mismatch: recorded %r, current %r"
-                      % (meta["compiler_sha256"], cur_bin))
+        sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
+                 "- compiler_sha256 mismatch: recorded %r, current %r"
+                 % (path, meta["compiler_sha256"], cur_bin))
     recorded_strats = [s.strip() for s in meta["strategies"].split(",") if s.strip()]
     names = strategies()
     if recorded_strats != names:
-        errors.append("strategy registry mismatch: recorded %r, current %r"
-                      % (recorded_strats, names))
-    if errors:
-        sys.exit("Cannot --recheck %s; re-run --ablation instead:\n- %s"
-                 % (path, "\n- ".join(errors)))
-    return csv_header, records, names, hashes, infer_timeout
+        sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
+                 "- strategy registry mismatch: recorded %r, current %r"
+                 % (path, recorded_strats, names))
+    return csv_header, records, names, sources, hashes, infer_timeout
 
 
 def recheck_timeouts(args):
@@ -883,7 +918,7 @@ def recheck_timeouts(args):
     outcomes. A cell that finishes the second time takes that verdict."""
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
-    prior_header, records, names, hashes, infer_timeout = verify_ablation_inputs(
+    prior_header, records, names, sources, hashes, infer_timeout = verify_ablation_inputs(
         path, by_name, args)
     args.infer_timeout = infer_timeout
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
@@ -898,7 +933,7 @@ def recheck_timeouts(args):
         row = by_name[name]
         # The default run again, for the signature the rechecked cells are
         # compared with.
-        base = infer_alone(row, args, [])
+        base = infer_alone(row, args, [], sources[name])
         for r in records:
             if r["program"] != name or not timed_out(r):
                 continue
@@ -910,7 +945,7 @@ def recheck_timeouts(args):
             if r["strategy"] == "none":
                 again, outcome = base, base["verdict"]
             else:
-                again = infer_alone(row, args, [r["strategy"]])
+                again = infer_alone(row, args, [r["strategy"]], sources[name])
                 outcome = compare(base, again)
             print("%-40s %-22s %s -> %s" % (name, r["strategy"], r["outcome"], outcome),
                   file=sys.stderr)
@@ -933,7 +968,7 @@ def recheck_timeouts(args):
             norm = normalize_flags(row[2])
             fhash = hashes[name]
             for s in (base["reached"] if base["reached"] is not None else names) + ["all"]:
-                again = infer_alone(row, args, [s])
+                again = infer_alone(row, args, [s], sources[name])
                 count += 1
                 at += 1
                 records.insert(at, {
@@ -1576,6 +1611,9 @@ def render_entry_any(out_dir):
     header, fieldnames, records = read_csv_with_header(path)
     if not header:
         sys.exit("%s has no provenance header; cannot render report" % path)
+    dups = duplicate_columns(fieldnames)
+    if dups:
+        sys.exit("%s has duplicate CSV columns: %s" % (path, ", ".join(dups)))
     partial = [s for s in SOLVERS if (s in fieldnames) != ("any_" + s in fieldnames)]
     if partial:
         sys.exit("%s has incomplete solver columns for %s"
@@ -1593,21 +1631,27 @@ def render_entry_any(out_dir):
         sys.exit("%s is missing required columns: %s" % (path, ", ".join(missing)))
     has_real_json = "any_answer_stops_at_json" in fieldnames
     has_int_json = "any_answer_stops_at_int_json" in fieldnames
+    if has_real_json != has_int_json:
+        sys.exit("%s has only one structured diagnostic JSON column; "
+                 "both any_answer_stops_at_json and any_answer_stops_at_int_json "
+                 "must be present (or neither, for a legacy CSV)" % path)
+    has_json = has_real_json and has_int_json
     try:
         for r in records:
-            if None in r:
-                raise ValueError("malformed CSV row with extra columns for %r"
+            if None in r or any(v is None for v in r.values()):
+                raise ValueError("malformed CSV row for %r"
                                  % (r.get("program") or "?"))
             r["any_answer_stops_at"] = decode_stops(
-                r, "any_answer_stops_at", has_real_json)
+                r, "any_answer_stops_at", has_json)
             r["any_answer_stops_at_int"] = decode_stops(
-                r, "any_answer_stops_at_int", has_int_json)
+                r, "any_answer_stops_at_int", has_json)
             r["any_expected"] = expected(r, "")
             r["any_expected_int"] = expected(r, "_int")
     except ValueError as e:
         sys.exit("Cannot render %s: %s" % (path, e))
+    md = entry_any_markdown(records, solvers, header)
     with open(os.path.join(out_dir, "entry_any.md"), "w") as f:
-        f.write(entry_any_markdown(records, solvers, header))
+        f.write(md)
     print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
 
 
