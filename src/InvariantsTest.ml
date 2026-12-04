@@ -302,6 +302,39 @@ let tests = "Invariants" >::: [
       let st = NumS.satisfiable_exn replaced in
       assert_bool "replacement should keep the linear restriction"
         (NumS.implies_cnj st (NumS.sort_formula (parse "k<=n2 ∧ n1<=0"))));
+  "#142: common-premise check unifies conclusions with ty_res and common_prem" >:: (fun () ->
+    let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+    let b = VNam (Type_sort, "b") in
+    let m = VNam (Int_sort, "m") in
+    let n1 = VNam (Int_sort, "n1") in
+    let n2 = VNam (Int_sort, "n2") in
+    let q = {empty_q with uni_v = (fun v -> v = n1 || v = n2)} in
+    let eq_a_n2 = parse "a = Integer n2" in
+    let run ~in_ty_res ~bound_n2 =
+      let prem_base =
+        (if bound_n2 then parse "n1<=m ∧ n2<=m" else parse "n1<=m") @
+        (if in_ty_res then [] else eq_a_n2) in
+      let brs = [
+        prem_base, parse "k<=5";
+        parse "c = Int" @ prem_base, parse "n1<=max(k, 3)";
+        parse "c = Bool" @ prem_base, parse "a = Integer n3 ∧ n3<=max(k, 3)";
+      ] in
+      let residual =
+        (if in_ty_res then eq_a_n2 else []) @ parse "n1<=max(k, 3) ∧ k<=5" in
+      Invariants.check_hidden_extrema_clauses q
+        ~owners:[1, b, [m]] ~brs [1, ([m], parse "m<=5")] residual in
+    (* Without [a = Integer n2] carried into the common-premise conclusion solve,
+       [n3] stays an unconstrained hidden variable and the unbounded [n2]
+       obligation would be accepted. *)
+    List.iter (fun in_ty_res ->
+        (match run ~in_ty_res ~bound_n2:false with
+         | _ -> assert_failure "expected unbounded n2 to be rejected via a = Integer n2"
+         | exception Contradiction (Num_sort, msg, _, _) ->
+           assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg msg);
+        match run ~in_ty_res ~bound_n2:true with
+        | Some _ -> ()
+        | None -> assert_failure "expected common-premise replacement when n2 <= m")
+      [false; true]);
   "simple eval" >::
     (fun () ->
       skip_if !debug "debug";

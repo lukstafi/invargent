@@ -542,6 +542,17 @@ let bounded_wrap guard =
 
 let phantom_max5 = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)"
 
+let two_sibling_box bound =
+  "datatype Box : int * type\n" ^
+  "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
+  "datacons BOther : ∀m, n. Box (m, Integer n)\n" ^
+  "datatype Flag : type\ndatacons Left : Flag Int\ndatacons Right : Flag Bool\n" ^
+  "external let id_int : ∀j. Integer j → Bool = \"fun _ -> true\"\n" ^
+  phantom_max5 ^
+  "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → Bool = fun b y fl -> match b with\n" ^
+  "  | BWrap -> let t = mk 0 in (match fl with Left -> use y t | Right -> use y t)\n" ^
+  "  | BOther -> id_int y"
+
 let nat = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n"
 
 let written_result ~domain ~post ~result =
@@ -1193,6 +1204,8 @@ let pick = efunction
         assert_rejects "n ≤ m with unconstrained parameter m fails at m = n = 1" Hidden_extremum
           ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            need_min ^ "let f = function BWrap x -> need x");
+        assert_rejects "two sibling arms under Box (m, Integer n) with m ≤ 6 fail at m = n = 6"
+          Hidden_extremum (two_sibling_box "m ≤ 6");
         assert_rejects "an unconstrained opened external existential fails need" Hidden_extremum
           ("external let mk : ∀k. Integer k → ∃n. Integer n = \"fun _ -> 1\"\n" ^
            need_min ^ "let f = fun a -> let x = mk a in need x");
@@ -1242,12 +1255,8 @@ let pick = efunction
         assert_scheme "∀n[n ≤ 5]. Box n → Bool" "f"
           ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            phantom_max5 ^ "let f : ∀m[m ≤ 5]. Box m → Bool = function BWrap x -> use x (mk 0)");
-        assert_scheme "∀n[n ≤ 5]. Box n → Flag → Bool" "f"
-          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
-           "datatype Flag\ndatacons Left : Flag\ndatacons Right : Flag\n" ^
-           phantom_max5 ^
-           "let f : ∀m[m ≤ 5]. Box m → Flag → Bool = fun b -> match b with BWrap x ->\n" ^
-           "  let t = mk 0 in function Left -> use x t | Right -> use x t");
+        assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" "f"
+          (two_sibling_box "m ≤ 5");
         assert_scheme "∀n. Box n → Bool" "f"
           ("datatype Box : int\ndatacons BWrap : ∀m[m ≤ 5]. Integer m ⟶ Box m\n" ^
            "datacons Other : ∀m. Box m\n" ^
