@@ -305,6 +305,36 @@ class EvaluateSmokeTest(unittest.TestCase):
             )
 
             assert_refused(
+                "changed_box",
+                "box mismatch",
+                mutate_header=lambda h: [
+                    "box: other-machine" if l.startswith("box: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
+            # Same box with a trailing `.local` suffix still passes --recheck.
+            local_dir = os.path.join(out, "pos_dot_local")
+            os.makedirs(local_dir)
+            local_box = evaluate.normalize_box(evaluate.current_box()) + ".local"
+            local_csv, _ = rewrite_csv(
+                local_dir,
+                mutate_header=lambda h: [
+                    "box: " + local_box if l.startswith("box: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+            recheck_local = run_evaluate(["--no-build", "--recheck", "--out", local_dir])
+            self.assertEqual(recheck_local.returncode, 0, recheck_local.stderr)
+            local_hdr, _, _ = evaluate.read_csv_with_header(local_csv)
+            self.assertTrue(any(
+                l.startswith("recheck (`--recheck`):") and "(box " in l
+                for l in local_hdr
+            ))
+
+            assert_refused(
                 "changed_ablation_flags",
                 "ablation_flags mismatch",
                 mutate_header=lambda h: [
@@ -697,17 +727,20 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertIn("malformed CSV row", res5.stderr)
             self.assertEqual(read_text(existing_md), "existing report\n")
 
-            # 6. Binary hash mismatch exits before calling strategies().
+    def test_recheck_checks_binary_before_strategies(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-recheck-bin-", dir=temp_parent()
+        ) as out:
             broader_hash = evaluate.fixture_sha256("broader_guard")
             with mock.patch.object(evaluate, "invargent_rev", return_value="rev1"), \
+                 mock.patch.object(evaluate, "current_box", return_value="test-box"), \
                  mock.patch.object(evaluate, "file_sha256", return_value="b" * 64), \
                  mock.patch.object(evaluate, "strategies", side_effect=AssertionError("must not run")):
-                bin_dir = os.path.join(out, "bin_mismatch")
-                os.makedirs(bin_dir)
-                bin_csv = os.path.join(bin_dir, "ablation.csv")
+                bin_csv = os.path.join(out, "ablation.csv")
                 with open(bin_csv, "w", newline="") as f:
                     f.write("# invargent: rev1\n")
                     f.write("# compiler_sha256: " + "a" * 64 + "\n")
+                    f.write("# box: test-box\n")
                     f.write("# strategies: combined_guards\n")
                     f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
                     f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
@@ -716,9 +749,8 @@ class EntryAnyControlsTest(unittest.TestCase):
                     w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
                                 "accepts", "0.01", "reached: ", "", broader_hash])
                 by_name = {"broader_guard": ["broader_guard", "sprint", "", ""]}
-                args = types.SimpleNamespace(no_build=False)
                 with self.assertRaises(SystemExit) as cm:
-                    evaluate.verify_ablation_inputs(bin_csv, by_name, args)
+                    evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
 
     def test_unsat_verdict_without_prediction_is_reported(self):

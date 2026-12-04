@@ -42,12 +42,13 @@ reads only the leading `#` header lines and CSV rows of ablation.csv (never
 trusting ablation.md for verification), rejects duplicate or malformed CSV
 columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
-or differs from the live checkout: `invargent`, `compiler_sha256`,
-`strategies`, `ablation_flags`, `limit`, and every recorded program's
-normalized `flags` in bench/programs.tsv and `fixture_sha256` in
-examples/. It does not require `date`, `ocaml`, `z3`, `box`, `machine`, or
-`load average` to match (ablation runs with `-no_check`). Legacy
-ablation.csv files without these provenance fields are refused.
+or differs from the live checkout: `invargent`, `compiler_sha256`, `box`
+(comparing names with any trailing `.local` stripped), `strategies`,
+`ablation_flags`, `limit`, and every recorded program's normalized `flags`
+in bench/programs.tsv and `fixture_sha256` in examples/. It does not
+require `date`, `ocaml`, `z3`, `machine`, or `load average` to match
+(ablation runs with `-no_check`). Legacy ablation.csv files without these
+provenance fields are refused.
 
 Only the Python standard library is needed.
 
@@ -135,8 +136,25 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+def read_fixture(name):
+    """Read raw bytes and SHA-256 hex digest of examples/<name>.gadt once."""
+    with open(os.path.join(EXAMPLES, name + ".gadt"), "rb") as f:
+        data = f.read()
+    return data, hashlib.sha256(data).hexdigest()
+
+
 def fixture_sha256(name):
-    return file_sha256(os.path.join(EXAMPLES, name + ".gadt"))
+    return read_fixture(name)[1]
+
+
+def current_box():
+    return platform.node() or "?"
+
+
+def normalize_box(name):
+    """Strip a trailing `.local` suffix that macOS mDNS can add or drop."""
+    name = name.strip()
+    return name[:-6] if name.endswith(".local") else name
 
 
 def normalize_flags(flags):
@@ -532,10 +550,8 @@ def evaluate(row, args, solvers):
     work = tempfile.mkdtemp(prefix="invargent-bench-")
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
-        src = os.path.join(EXAMPLES, name + ".gadt")
-        with open(src, "rb") as f:
-            raw = f.read()
-        res["fixture_sha256"] = hashlib.sha256(raw).hexdigest()
+        raw, fhash = read_fixture(name)
+        res["fixture_sha256"] = fhash
         gadt = name + ".gadt"
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw)
@@ -627,7 +643,7 @@ def strategies():
     return [line.split()[0] for line in out.splitlines() if line.strip()]
 
 
-def infer_alone(row, args, disable, source_bytes=None):
+def infer_alone(row, args, disable, source_bytes):
     """One InvarGenT run on a program, with the strategies in `disable` off.
     Returns its verdict (accepts, rejects or timeout), the time, the
     normalized signature of an accepted program, the strategies the run
@@ -635,12 +651,8 @@ def infer_alone(row, args, disable, source_bytes=None):
     name, flags = row[0], row[2].split()
     work = tempfile.mkdtemp(prefix="invargent-ablation-")
     try:
-        dst = os.path.join(work, name + ".gadt")
-        if source_bytes is not None:
-            with open(dst, "wb") as f:
-                f.write(source_bytes)
-        else:
-            shutil.copy(os.path.join(EXAMPLES, name + ".gadt"), dst)
+        with open(os.path.join(work, name + ".gadt"), "wb") as f:
+            f.write(source_bytes)
         status, out, secs = run(
             [EXE] + ABLATION_FLAGS + (["-disable", ",".join(disable)] if disable else [])
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
@@ -696,10 +708,9 @@ def ablation(rows, args, tc):
     sources = {}
     hashes = {}
     for row in rows:
-        with open(os.path.join(EXAMPLES, row[0] + ".gadt"), "rb") as f:
-            data = f.read()
+        data, digest = read_fixture(row[0])
         sources[row[0]] = data
-        hashes[row[0]] = hashlib.sha256(data).hexdigest()
+        hashes[row[0]] = digest
     load_start = load_average()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
 
@@ -799,7 +810,7 @@ ABLATION_REQUIRED_COLS = (
     "baseline", "baseline_time", "detail", "flags", "fixture_sha256",
 )
 ABLATION_REQUIRED_META = (
-    "invargent", "compiler_sha256", "strategies", "ablation_flags", "limit",
+    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags", "limit",
 )
 
 
@@ -812,7 +823,7 @@ def duplicate_columns(fieldnames):
     return dups
 
 
-def verify_ablation_inputs(path, by_name, args):
+def verify_ablation_inputs(path, by_name):
     """Verify every recorded input of ablation.csv before building, running,
     or writing anything. Returns (csv_header, records, names, sources, hashes,
     infer_timeout) or exits."""
@@ -843,6 +854,10 @@ def verify_ablation_inputs(path, by_name, args):
     if meta.get("invargent") and meta["invargent"] != cur_rev:
         errors.append("compiler revision mismatch: recorded %r, current %r"
                       % (meta["invargent"], cur_rev))
+    cur_box = current_box()
+    if meta.get("box") and normalize_box(meta["box"]) != normalize_box(cur_box):
+        errors.append("box mismatch: recorded %r, current %r"
+                      % (meta["box"], cur_box))
     cur_ablation_flags = " ".join(ABLATION_FLAGS)
     if meta.get("ablation_flags") and meta["ablation_flags"] != cur_ablation_flags:
         errors.append("ablation_flags mismatch: recorded %r, current %r"
@@ -877,10 +892,9 @@ def verify_ablation_inputs(path, by_name, args):
                         seen_hash_err.add(prog)
                         errors.append("fixture %r is missing from examples/" % prog)
                     continue
-                with open(src, "rb") as f:
-                    data = f.read()
+                data, digest = read_fixture(prog)
                 sources[prog] = data
-                hashes[prog] = hashlib.sha256(data).hexdigest()
+                hashes[prog] = digest
             cur_flags = normalize_flags(by_name[prog][2])
             rec_flags = r.get("flags") or ""
             if rec_flags != cur_flags and (prog, rec_flags) not in seen_flag_err:
@@ -919,7 +933,7 @@ def recheck_timeouts(args):
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
     prior_header, records, names, sources, hashes, infer_timeout = verify_ablation_inputs(
-        path, by_name, args)
+        path, by_name)
     args.infer_timeout = infer_timeout
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
                               for w in ("timeout", "killed"))
@@ -979,9 +993,9 @@ def recheck_timeouts(args):
                     "flags": norm, "fixture_sha256": fhash})
     header = prior_header + [
         "recheck (`--recheck`): %d cells that timed out were run again, one at a "
-        "time, on %s; load average %s at the start, %s at the end"
+        "time, on %s (box %s); load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
-           load_start, load_average())]
+           current_box(), load_start, load_average())]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "first_outcome", "flags", "fixture_sha256"]
     with open(path, "w", newline="") as f:
@@ -1195,7 +1209,7 @@ def toolchain(solvers=None):
         "compiler_sha256: " + (file_sha256(EXE) if os.path.exists(EXE) else "missing"),
         "ocaml: " + first_line(["ocamlfind", "ocamlopt", "-version"]),
         "z3: " + first_line(["z3", "--version"]),
-        "box: " + (platform.node() or "?"),
+        "box: " + current_box(),
         "machine: %s, %s, %d cores" % (platform.platform(), cpu, os.cpu_count() or 0),
     ]
     if solvers is not None:
