@@ -24,6 +24,7 @@ type cns_name =
 | Extype of int
 val tuple : cns_name
 val numtype : cns_name
+val integertype : cns_name
 val booltype : cns_name
 val stringtype : cns_name
 val builtin_progseq : string
@@ -494,7 +495,15 @@ val parser_last_num : int ref
 
 (** {2 Nice variables} *)
 
-val var_letters : Defs.sort -> string
+val index_sorts :
+  (cns_name * Defs.sort list) list -> cns_name -> Defs.sort list option
+val check_type_sorts : (cns_name -> Defs.sort list option) -> lc -> typ -> unit
+val check_scheme_sorts :
+  (cns_name -> Defs.sort list option) -> lc -> typ_scheme -> unit
+val constructor_parameters :
+  (cns_name -> Defs.sort list option) -> (Defs.sort -> Defs.var_name) ->
+  cns_name -> typ list -> lc -> Defs.var_name list * formula
+val check_source_sorts : struct_item list -> struct_item list
 val next_var : Defs.VarSet.t -> Defs.sort -> Defs.var_name
 (** The [fvs] argument only lists additional variable names to
     consider "occupied" besides variables in the answer provided. *)

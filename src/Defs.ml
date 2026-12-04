@@ -57,16 +57,29 @@ let interloc loc1 loc2 =
   not (loc1.end_pos.pos_cnum < loc2.beg_pos.pos_cnum ||
          loc1.beg_pos.pos_cnum > loc2.end_pos.pos_cnum)
 
-type sort = Num_sort | Type_sort | Order_sort
+type sort = Int_sort | Num_sort | Type_sort | Order_sort
 
 let sort_str = function
+  | Int_sort -> "int"
   | Num_sort -> "num"
   | Type_sort -> "type"
   | Order_sort -> "order"
 
 
-(** Type variables (and constants) remember their sort. Sort
-    inference is performed on user-supplied types and constraints. *)
+let is_numeric_sort = function Int_sort | Num_sort -> true | Type_sort | Order_sort -> false
+
+let subsort actual expected =
+  actual = expected || (actual = Int_sort && expected = Num_sort)
+
+let all_sorts = [Type_sort; Int_sort; Num_sort; Order_sort]
+
+let var_letters = function
+  | Type_sort -> "abcrst"
+  | Int_sort -> "nkijml"
+  | Num_sort -> "xyzw"
+  | Order_sort -> "opq"
+
+(** Type variables remember the sort selected by their first letter. *)
 type var_name =
 | VNam of sort * string
 | VId of sort * int
@@ -79,7 +92,7 @@ let var_str = function
   | VNam (_,v) -> v
   | VId _ as d when d = delta -> "δ"
   | VId _ as d when d = delta' -> "δ'"
-  | VId (s,i) -> Char.escaped (sort_str s).[0]^string_of_int i
+  | VId (s,i) -> Char.escaped (var_letters s).[0] ^ string_of_int i
 
 module VarSet =
     Set.Make (struct type t = var_name let compare = Stdlib.compare end)

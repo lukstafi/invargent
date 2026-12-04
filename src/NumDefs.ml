@@ -82,6 +82,33 @@ let source_fraction q =
 
 let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
+let add_affine (left, left_cst) (right, right_cst) =
+  VarMap.union (fun _ a b ->
+      let sum = Num.add_num a b in
+      if Num.sign_num sum = 0 then None else Some sum) left right,
+  Num.add_num left_cst right_cst
+
+let rec affine = function
+  | Cst (j, k) -> VarMap.empty, rational j k
+  | Lin (0, _, _) -> VarMap.empty, Num.num_of_int 0
+  | Lin (j, k, v) -> VarMap.singleton v (rational j k), Num.num_of_int 0
+  | Add terms ->
+    List.fold_left (fun acc t -> add_affine acc (affine t))
+      (VarMap.empty, Num.num_of_int 0) terms
+
+let integer_affine (vars, cst) =
+  Num.is_integer_num cst &&
+  VarMap.for_all (fun v c -> var_sort v = Int_sort && Num.is_integer_num c) vars
+
+let rec integer_summands = function
+  | Cst (_, 1) -> true
+  | Lin (_, 1, v) -> var_sort v = Int_sort
+  | Add terms -> List.for_all integer_summands terms
+  | _ -> false
+
+let term_sort t =
+  if integer_summands t || integer_affine (affine t) then Int_sort else Num_sort
+
 let add_fraction j k m n =
   if small_component j && small_component k && small_component m && small_component n
   then j*n + m*k, k*n

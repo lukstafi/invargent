@@ -53,7 +53,7 @@ let fraction j k =
 
 (* The first letter of a type variable selects its sort. Each sort is
    listed with its keyword in the source syntax. *)
-let variable_sorts = [Type_sort; Num_sort; Order_sort]
+let variable_sorts = all_sorts
 
 let name_sort loc v =
   match List.find_opt (fun sort -> String.contains (var_letters sort) v.[0])
@@ -117,7 +117,7 @@ let extract_datatyp allvs loc = function
       | Alien (Num_term (NumDefs.Lin (1,1,v) as t)) ->
         if not (VarSet.mem v used) then (VarSet.add v used, phi), v
         else
-          let v' = next_var (VarSet.union used allvs) Num_sort in
+          let v' = next_var (VarSet.union used allvs) (var_sort v) in
           (VarSet.add v' used,
            A (Num_atom NumDefs.(Eq (t, Lin (1,1,v'), loc)))::phi), v'
       | Alien (Order_term (OrderDefs.OVar v as t)) ->
@@ -169,8 +169,8 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
 %token UNDERSCORE EXCLAMATION LOGAND
 %token LET REC IN ALL EX
 %token <string> UIDENT
-%token <string> LIDENT_ABCRST LIDENT_IJKLMN LIDENT_DEFGH
-  LIDENT_OPQ LIDENT_UVWXYZ
+%token <string> LIDENT_ABCRST LIDENT_IJKLMN LIDENT_RESERVED
+  LIDENT_OPQ LIDENT_WXYZ
 %token <int> INT
 %token <string> STRING
 %token <string> DOCUCOMMENT
@@ -180,7 +180,7 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
 %token MIN MAX SUCC
 %token ZERO TOP
 %token FUNCTION EFUNCTION FUN MATCH EMATCH WITH WHEN IF EIF THEN ELSE
-%token NUM TYPE ORDER
+%token NUM INT_SORT TYPE ORDER
 %token LESSEQUAL
 %token ASSERT FALSE RUNTIME_FAILURE TEST
 %token DATACONS DATATYPE EXTERNAL LONGARROW DOUBLEARROW
@@ -219,6 +219,8 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
 sort:
   | NUM
       { Num_sort }
+  | INT_SORT
+      { Int_sort }
   | TYPE
       { Type_sort }
   | ORDER
@@ -268,15 +270,20 @@ order_atom:
 
 /* Numerical sort */
 
+num_var:
+  | LIDENT_IJKLMN { VNam (Int_sort, $1) }
+  | LIDENT_WXYZ   { VNam (Num_sort, $1) }
+;
+
 num_term:
   | num_coef
     { let j,k = $1 in NumDefs.Cst (j,k) }
-  | num_coef LIDENT_IJKLMN
-    { let j,k = $1 in NumDefs.Lin (j,k,VNam (Num_sort, $2)) }
-  | MINUS LIDENT_IJKLMN
-    { NumDefs.Lin ((-1),1,VNam (Num_sort, $2)) }
-  | LIDENT_IJKLMN
-    { NumDefs.Lin (1,1,VNam (Num_sort, $1)) }
+  | num_coef num_var
+    { let j,k = $1 in NumDefs.Lin (j,k,$2) }
+  | MINUS num_var
+    { NumDefs.Lin (-1,1,$2) }
+  | num_var
+    { NumDefs.Lin (1,1,$1) }
   | num_term PLUS num_term
     { NumDefs.add $1 $3 }
   | LPAREN num_term RPAREN
@@ -816,12 +823,12 @@ structure_item_list:
 
 program:
   | EOF              { [] }
-  | structure_item_list EOF { List.concat (List.rev $1) }
+  | structure_item_list EOF { check_source_sorts (List.concat (List.rev $1)) }
 ;
 
 lident:
   | LIDENT_ABCRST { $1 }
   | LIDENT_IJKLMN { $1 }
-  | LIDENT_DEFGH  { $1 }
+  | LIDENT_RESERVED  { $1 }
   | LIDENT_OPQ    { $1 }
-  | LIDENT_UVWXYZ { $1 }
+  | LIDENT_WXYZ { $1 }

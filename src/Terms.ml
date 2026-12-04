@@ -21,6 +21,7 @@ type cns_name =
 
 let tuple = CNam "Tuple"
 let numtype = CNam "Num"
+let integertype = CNam "Integer"
 let booltype = CNam "Bool"
 let stringtype = CNam "String"
 let builtin_progseq = "builtin_progseq"
@@ -33,7 +34,7 @@ let add_cnames l vs =
   List.fold_right CNames.add l vs
 
 let init_types = cnames_of_list
-    [tuple; numtype; CNam "Int"; CNam "Float"; CNam "Bytes"; CNam "Char";
+    [tuple; numtype; integertype; CNam "Int"; CNam "Float"; CNam "Bytes"; CNam "Char";
      booltype; stringtype; CNam "Array"]
 
 type lc = loc
@@ -375,7 +376,7 @@ exception Contradiction of sort * string * (typ * typ) option * loc
 
 let num_unbox ~t2 lc = function
   | Alien (Num_term t) -> t
-  | TVar v when var_sort v = Num_sort -> NumDefs.Lin (1,1,v)
+  | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1,1,v)
   | t ->
     raise (Contradiction (Num_sort, "sort mismatch",
                           Some (t2, t), lc))
@@ -389,7 +390,7 @@ let order_unbox ~t2 lc = function
 
 let num_v_unbox v2 lc = function
   | Alien (Num_term t) -> t
-  | TVar v when var_sort v = Num_sort -> NumDefs.Lin (1,1,v)
+  | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1,1,v)
   | t ->
     raise (Contradiction (Num_sort, "sort mismatch",
                           Some (TVar v2, t), lc))
@@ -703,7 +704,7 @@ let update_sep ?(typ_updated=false) ~more phi =
 let typ_sort = function
   | TCons _ | Fun _ -> Type_sort
   | TVar (VNam (s, _) | VId (s, _)) -> s
-  | Alien (Num_term _) -> Num_sort
+  | Alien (Num_term t) -> NumDefs.term_sort t
   | Alien (Order_term _) -> Order_sort
 
 let sep_formulas cnj =
@@ -713,7 +714,7 @@ let sep_formulas cnj =
       | (Eqty (TVar v, t, lc) | Eqty (t, TVar v, lc))
         when var_sort v = Type_sort ->
         VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Num_sort ->
+      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_so
@@ -732,7 +733,7 @@ let sep_unsolved cnj =
       function
       | Eqty (t1, t2, loc) when typ_sort t1 = Type_sort ->
         (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Num_sort ->
+      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_so
@@ -901,7 +902,8 @@ let alien_atom_sort = function
 let atom_sort = function
   | Eqty (t1, t2, lc) ->
     let s1 = typ_sort t1 and s2 = typ_sort t2 in
-    if s1 = s2 then s1
+    if is_numeric_sort s1 && is_numeric_sort s2 then Num_sort
+    else if s1 = s2 then s1
     else raise
         (Contradiction (s1, "Sort mismatch", Some (t1, t2), lc))
   | RetType _ -> Type_sort
@@ -1285,10 +1287,7 @@ let pr_atom = pr_atom_with pr_conjuncts
 let pr_formula = pr_formula_with pr_conjuncts
 let pr_ty = pr_ty_with pr_conjuncts
 
-let pr_sort ppf = function
-  | Num_sort -> fprintf ppf "num"
-  | Type_sort -> fprintf ppf "type"
-  | Order_sort -> fprintf ppf "order"
+let pr_sort ppf sort = fprintf ppf "%s" (sort_str sort)
 
 let pr_cns ppf name = fprintf ppf "%s" (cns_str name)
 
@@ -1354,11 +1353,6 @@ let pr_opt_tests pr_ann ppf = function
 
 let pr_opt_utests = pr_opt_tests (fun ppf _ -> fprintf ppf "")
 
-let var_letters = function
-  | Type_sort -> "abcrst"
-  | Num_sort -> "nkijml"
-  | Order_sort -> "opq"
-
 let next_var fvs sort =
   let letters = var_letters sort in
   let count = String.length letters in
@@ -1366,10 +1360,86 @@ let next_var fvs sort =
     let ch, n = i mod count, i / count in
     let v s = VNam (s, Char.escaped letters.[ch] ^
                          (if n>0 then string_of_int n else "")) in
-    if VarSet.mem (v Num_sort) fvs || VarSet.mem (v Type_sort) fvs
-       || VarSet.mem (v Order_sort) fvs
+    if List.exists (fun s -> VarSet.mem (v s) fvs) all_sorts
     then aux (i+1) else v sort in
   aux 0
+
+let builtin_index_sorts =
+  [numtype, [Num_sort]; integertype, [Int_sort]; CNam "Int", []]
+
+let index_sorts declarations =
+  let table = Hashtbl.create 32 in
+  List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) declarations;
+  List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) builtin_index_sorts;
+  Hashtbl.find_opt table
+
+let rec check_type_sorts lookup loc = function
+  | Fun (a, b) -> check_type_sorts lookup loc a; check_type_sorts lookup loc b
+  | TVar _ | Alien _ -> ()
+  | TCons (name, args) ->
+    (match lookup name with
+     | None -> ()
+     | Some sorts ->
+       if List.length sorts <> List.length args then
+         raise (Report_toplevel ("Type arity mismatch for " ^ cns_str name, Some loc));
+       List.iter2 (fun expected t ->
+           let actual = typ_sort t in
+           if not (subsort actual expected) then
+             raise (Report_toplevel
+                      (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
+                         (cns_str name) (sort_str expected) (sort_str actual), Some loc)))
+         sorts args);
+    List.iter (check_type_sorts lookup loc) args
+
+let check_scheme_sorts lookup loc (_, phi, t) =
+  check_type_sorts lookup loc t;
+  List.iter (function
+      | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
+        check_type_sorts lookup loc a; check_type_sorts lookup loc b
+      | PredVarU (_, t, _) | NotEx (t, _) -> check_type_sorts lookup loc t
+      | A _ | CFalse _ -> ()) phi
+
+let constructor_parameters lookup fresh name params loc =
+  let sorts = match lookup name with
+    | Some sorts when List.length sorts = List.length params -> sorts
+    | _ -> List.map typ_sort params in
+  let _, (args, eqs) = List.fold_left2 (fun (seen, (args, eqs)) expected t ->
+      match t with
+      | TVar v when var_sort v = expected && not (VarSet.mem v seen) ->
+        VarSet.add v seen, (v :: args, eqs)
+      | _ ->
+        let v = fresh expected in
+        VarSet.add v seen, (v :: args, Eqty (TVar v, t, loc) :: eqs))
+      (VarSet.empty, ([], [])) sorts params in
+  List.rev args, List.rev eqs
+
+let check_source_sorts items =
+  let lookup = index_sorts (List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+        Some (name, sorts)
+      | _ -> None) items) in
+  List.map (function
+      | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
+        let result = TCons (cn, List.map (fun v -> TVar v) ps) in
+        check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
+        let used = ref (VarSet.union (vars_of_list vs)
+                          (VarSet.union (fvs_formula phi) (fvs_typs (result :: args)))) in
+        let fresh sort =
+          let v = next_var !used sort in
+          used := VarSet.add v !used;
+          v in
+        let params, eqs =
+          constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
+        let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in
+        let phi = eqs @ phi in
+        Hashtbl.replace sigma name (vs, phi, args, cn, params);
+        ValConstr (doc, name, vs, phi, args, cn, params, loc)
+      | (PrimVal (_, _, sch, _, loc) as item)
+      | (LetVal (_, _, _, Some sch, loc) as item)
+      | (LetRecVal (_, _, _, Some sch, _, loc) as item) ->
+        check_scheme_sorts lookup loc sch;
+        item
+      | item -> item) items
 
 let pr_sig_item_with pr_conj ppf item =
   let pr_ty = pr_ty_with pr_conj in
@@ -1490,10 +1560,10 @@ let constructor_presentation = function
         (VarSet.union (fvs_formula phi') (fvs_typs (args @ c_args))) in
     let ((_, _, rev_vs, rev_eqs), c_args) = fold_map
         (fun (used, seen, vs, eqs) t ->
-           if typ_sort t <> Num_sort then (used, seen, vs, eqs), t else
+           if not (is_numeric_sort (typ_sort t)) then (used, seen, vs, eqs), t else
            let index = num_unbox ~t2:t lc t in
            if List.mem index seen then
-             let w = next_var used Num_sort in
+             let w = next_var used (typ_sort t) in
              (VarSet.add w used, seen, w :: vs, Eqty (t, TVar w, lc) :: eqs),
              TVar w
            else (used, index :: seen, vs, eqs), t)
@@ -1692,10 +1762,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
       | Alien (Num_term t1), Alien (Num_term t2) ->
         aux sb (NumDefs.Eq (t1, t2, loc)::num_cn) ord_cn cnj
       | (TVar v, Alien (Num_term t)
-        | Alien (Num_term t), TVar v) when var_sort v = Num_sort ->
+        | Alien (Num_term t), TVar v) when is_numeric_sort (var_sort v) ->
         aux sb NumDefs.(Eq (Lin (1,1,v), t, loc)::num_cn) ord_cn cnj
       | TVar v1, TVar v2
-        when var_sort v1 = Num_sort && var_sort v2 = Num_sort ->
+        when is_numeric_sort (var_sort v1) && is_numeric_sort (var_sort v2) ->
         aux sb NumDefs.(Eq (Lin (1,1,v1), Lin (1,1,v2), loc)::num_cn)
           ord_cn cnj
       | Alien (Order_term t1), Alien (Order_term t2) ->
@@ -1934,7 +2004,7 @@ let preserving_fresh_ids f =
 
 let parser_more_items = ref []
 let parser_unary_typs =
-  let t = Hashtbl.create 15 in Hashtbl.add t "Num" (); t
+  Hashtbl.create 15
 let parser_unary_vals = Hashtbl.create 31
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
@@ -1949,6 +2019,7 @@ let builtin_gamma = [
 
 let setup_builtins () =
   Hashtbl.add parser_unary_typs "Num" ();
+  Hashtbl.add parser_unary_typs "Integer" ();
   Hashtbl.add sigma (CNam "True") ([], [], [], booltype, []);
   Hashtbl.add sigma (CNam "False") ([], [], [], booltype, [])
 

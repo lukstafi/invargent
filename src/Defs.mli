@@ -51,11 +51,14 @@ val loc_tighter : loc -> loc -> loc
 (** The locations have nonempty intersection. *)
 val interloc : loc -> loc -> bool
 
-type sort = Num_sort | Type_sort | Order_sort
+type sort = Int_sort | Num_sort | Type_sort | Order_sort
 val sort_str : sort -> string
+val is_numeric_sort : sort -> bool
+val subsort : sort -> sort -> bool
+val all_sorts : sort list
+val var_letters : sort -> string
 
-(** Type variables (and constants) remember their sort. Sort
-    inference is performed on user-supplied types and constraints. *)
+(** Type variables remember the sort selected by their first letter. *)
 type var_name =
 | VNam of sort * string
 | VId of sort * int
