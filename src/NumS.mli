@@ -155,7 +155,11 @@ val abd_projection_limit_msg : string
     and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
     exhaustion. Optional [caller_checks] are the
     unsplit positive obligations used to validate a recovered input bound.
-    With [round_int], implication checks can use closed integer bounds. *)
+    With [round_int], implication checks can use closed integer bounds.
+    Inference enables it on a retry after an unresolved goal. Every branch
+    and guard proposal in that retry must consist of linear atoms over
+    integer variables. The gate preserves the search for rational keys
+    and package choices involving extrema. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
@@ -224,7 +228,8 @@ val pr_state : Format.formatter -> state -> unit
     [max_rows] never raises it. *)
 exception Projection_limit
 (** With [round_int], use integrality to tighten all-integer bounds.
-    A surviving state can still have no sorted witness. *)
+    Inference enables it here to refute original guard premises. A
+    surviving state can still have no sorted witness. *)
 val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :

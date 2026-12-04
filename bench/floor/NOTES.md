@@ -16,7 +16,7 @@ These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [t
 
 ## December 4 run with integer elimination
 
-The eleven whole DSolve programs ran at `2dd5442e1626` on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The programs `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss` have no division primitive and checked with zero source type annotations.
+The compiler and the floor driver both came from `2dd5442e1626`. The eleven whole DSolve programs ran on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The programs `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss` have no division primitive and checked with zero source type annotations.
 
 ```sh
 python3 bench/floor_division.py --jobs 2 --infer-timeout 75 --check-timeout 60000 \
@@ -32,3 +32,5 @@ python3 bench/floor_division.py --jobs 2 --infer-timeout 75 --check-timeout 6000
 | `fft` | Checker refuted exact quotients | The inline use failed to type. The let-bound versions failed to converge, and the hoisted version reached the compiler time limit. | Checked with zero type annotations. |
 
 The 25 runs include the generated floor variants and the hand-edited sources. Of these, 12 checked, 9 stopped in search, 3 were refuted by the checker, and 1 reached the compiler time limit. The declarations cover floor division on all integer indices. The benchmark driver retains the corpus's external OCaml implementations, as in the November run.
+
+The base revision `aa1f6983efea` ran the same 25 source variants with the same compiler and checker limits. Its driver received the checker timeout through a wrapper. One verdict differed. The base reported a numeric quantifier violation for the hoisted existential `fft` variant. The run with rounding reached the compiler time limit on that variant.
