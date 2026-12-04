@@ -80,8 +80,12 @@ def build_replay(scratch):
     if text.count(original) != 1:
         raise ValueError("the pinned source lacks the expected rejection handler")
     driver.write_bytes(text.replace(original, instrumented))
-    subprocess.run(["dune", "build", "src/Main.exe"], cwd=source, check=True)
-    return source / "_build" / "default" / "src" / "Main.exe"
+    build_dir = source / "_build"
+    subprocess.run(
+        ["dune", "build", "--root", source, "--build-dir", build_dir, "src/Main.exe"],
+        cwd=source, check=True,
+    )
+    return build_dir / "default" / "src" / "Main.exe"
 
 
 def replay(compiler, scratch, name, flags, fixture, headline):
@@ -121,11 +125,12 @@ def main():
     archived = dict(line.split(": ", 1) for line in archive_toolchain.decode().splitlines())
     if archived["invargent"] != REVISION:
         raise ValueError("archive and replay compiler revisions differ")
-    if (first_line(["ocamlc", "-version"]) != archived["ocaml"]
+    ocaml_version = first_line(["ocamlopt", "-version"])
+    if (ocaml_version != archived["ocaml"]
             or first_line(["z3", "--version"]) != archived["spacer"]):
         raise ValueError("replay requires the archived OCaml and Z3 versions")
     compiler = build_replay(scratch)
-    header = toolchain(compiler=compiler, revision=REVISION) + [
+    header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version) + [
         "limits: compiler 180 s, checker 10000 ms and 1000000 resources (archived defaults)",
         "archive: " + ARCHIVE + ":bench/results/results.csv",
         "archive_sha256: " + hashlib.sha256(recorded).hexdigest(),
