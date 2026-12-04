@@ -7,13 +7,13 @@ datacons Hid : ∀a.a ⟶ Hid
 
 datatype Seed
 
-datacons V : ∀i, j[i ≤ j].Num i * Num j ⟶ Seed
+datacons V : ∀i, j[i ≤ j].Integer i * Integer j ⟶ Seed
 
 external val seed : Seed
 
-datatype Low : num
+datatype Low : int
 
-datacons L : ∀i, j[i ≤ j].Num j ⟶ Low i
+datacons L : ∀i, j[i ≤ j].Integer j ⟶ Low i
 
 external val low : ∀i[i ≤ 0]. Low i
 
@@ -23,16 +23,16 @@ datacons Box : ∀a.a ⟶ Box a
 
 val y : ∃a.a
 
-val lo : ∃k, n[n ≤ k].Num n
+val lo : ∃k, n[n ≤ k].Integer n
 
-val hi : ∃k, n[n ≤ k].Num k
+val hi : ∃k, n[n ≤ k].Integer k
 
-val u : ∀n[n ≤ 0]. ∃k[n ≤ k].Num k
+val u : ∀n[n ≤ 0]. ∃k[n ≤ k].Integer k
 
 val w : ∃a.a
 
-val k : Num 7
+val k : Integer 7
 
-val v : Num 3
+val v : Integer 3
 
-val next : Num 10
+val next : Integer 10

@@ -28,9 +28,9 @@ let global_const_source =
   "datatype Nat\n\
    datacons Z : Nat\n\
    datacons S : Nat ⟶ Nat\n\
-   external let observe : ∀i. Num i → Bool = \"fun v -> v = 0\"\n\
+   external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n\
    let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0].\n\
-     Num i → Num n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Num l =\n\
+     Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =\n\
      fun flag width -> efunction\n\
      | Z -> 0\n\
      | S d -> 0\n\

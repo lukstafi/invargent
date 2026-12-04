@@ -49,7 +49,7 @@ let tests = "Terms" >::: [
       assert_equal Parser.LET (Lexer.token input));
 
   "#89: collapsed extrema can contain sums of zero" >:: (fun () ->
-    let i = VNam (Num_sort, "i") in
+    let i = VNam (Int_sort, "i") in
     let loc = dummy_loc in
     let phi = [
       A (Num_atom (Opti (Add [Cst (0, 1)], Add [], loc)));
@@ -138,7 +138,7 @@ let rec eval =
       extype_id := 0;
       let prog = Parser.program Lexer.token
 	(Lexing.from_string
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : all a. List(a, 0)
 datacons LCons : ∀n, a. a * List(a, n) ⟶ List(a, n+1)
 external filter : ∀n, a. List (a, n) → ∃k [k≤n]. List (a, k) = \"filter\"") in
@@ -146,7 +146,7 @@ external filter : ∀n, a. List (a, n) → ∃k [k≤n]. List (a, k) = \"filter\
       pr_program Format.str_formatter prog;
 
       assert_equal ~cmp:Aux.equal_modulo_layout ~printer:(fun x -> x)
-"datatype List : type * num
+"datatype List : type * int
 
 datacons LNil : ∀n, a[0 = n]. List (a, n)
 

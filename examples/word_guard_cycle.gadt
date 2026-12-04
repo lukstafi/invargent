@@ -1,10 +1,10 @@
 datatype Node : num * num * num * num
-datacons Step : ∀i,j,k,n[i+k≤1+n ∧ j + -1 k≤-1+n]. Node (3/5 i + -4/5 j,4/5 i + 3/5 j,k,2 n) ⟶ Node (i,j,k,n)
+datacons Step : ∀x,y,z,w[x+z≤1+w ∧ y + -1 z≤-1+w]. Node (3/5 x + -4/5 y,4/5 x + 3/5 y,z,2 w) ⟶ Node (x,y,z,w)
 let rec node = Step node
 let needed : Node (1,-1,1,1) = node
 
 datatype Shear : num * num * num
-datacons Advance : ∀i,j,k[i≤1+k ∧ j≤8 k]. Shear (i+j,j,2 k) ⟶ Shear (i,j,k)
+datacons Advance : ∀x,y,z[x≤1+z ∧ y≤8 z]. Shear (x+y,y,2 z) ⟶ Shear (x,y,z)
 let rec shear = Advance shear
 let edge : Shear (-9,6,1) = shear
-let face : ∀i,j[i≤1 ∧ j≤0]. Shear (i,j,0) = shear
+let face : ∀x,y[x≤1 ∧ y≤0]. Shear (x,y,0) = shear

@@ -1,10 +1,10 @@
 datatype Term : type
 datatype Calc
 
-external let is_zero : ∀i. Num i → Bool = "(=) 0"
-external let cond : ∀i,j. Bool → Num i → Num j → ∃k. Num k = "fun c a b -> if c then a else b"
+external let is_zero : ∀i. Integer i → Bool = "(=) 0"
+external let cond : ∀i,j. Bool → Integer i → Integer j → ∃k. Integer k = "fun c a b -> if c then a else b"
 
-datacons Lit : ∀k. Num k ⟶ Calc
+datacons Lit : ∀k. Integer k ⟶ Calc
 datacons Cond : Term Bool * Calc * Calc ⟶ Calc
 
 datacons IsZero : Calc ⟶ Term Bool

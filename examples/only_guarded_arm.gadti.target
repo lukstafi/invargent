@@ -1,6 +1,6 @@
 datatype Seed
 
-datacons Pick : ∀i[i ≤ 0].Num i ⟶ Seed
+datacons Pick : ∀i[i ≤ 0].Integer i ⟶ Seed
 
 val only : Seed → Bool
 

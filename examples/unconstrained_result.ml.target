@@ -1,4 +1,5 @@
-type num = int
+type num = float
+type integer = int
 let any : (bool -> 'a) = fun _ -> Obj.magic 0
 let v : type a . a = any true
 let k : type a . (a -> a) = (fun b -> let rec y : type b . b = any true in b)

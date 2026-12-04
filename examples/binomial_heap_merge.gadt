@@ -11,11 +11,11 @@
     by increasing rank, so [heap_of_forest] reverses, as Okasaki's
     [rev] does. *)
 
-datatype Tree : type * num
-datatype Forest : type * num
-datatype Heap : type * num * num
+datatype Tree : type * int
+datatype Forest : type * int
+datatype Heap : type * int * int
 
-datacons Node : ∀a, k [0≤k]. Num k * a * Forest (a, k) ⟶ Tree (a, k)
+datacons Node : ∀a, k [0≤k]. Integer k * a * Forest (a, k) ⟶ Tree (a, k)
 datacons TCons :
   ∀a, n [0≤n]. Tree (a, n) * Forest (a, n) ⟶ Forest (a, n+1)
 datacons TNil : ∀a. Forest (a, 0)

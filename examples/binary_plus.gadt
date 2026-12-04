@@ -1,5 +1,5 @@
-datatype Binary : num
-datatype Carry : num
+datatype Binary : int
+datatype Carry : int
 
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)

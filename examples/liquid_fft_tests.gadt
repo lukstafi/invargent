@@ -4,21 +4,21 @@
 ** Modified: R. Mayer to work with hist benchmark routines.
 ** Translated to InvarGenT: Lukasz Stafiniak, 30 Jan 2015
 *)
-datatype Array : type * num
+datatype Array : type * int
 external let array_make :
-  ∀n, a [0≤n]. Num n → a → Array (a, n) = "fun a b -> Array.make a b"
+  ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
 external let array_get :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a = "fun a b -> Array.get a b"
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
 external let array_set :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a → () =
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a → () =
   "fun a b c -> Array.set a b c"
 external let array_length :
-  ∀n, a [0≤n]. Array (a, n) → Num n = "fun a -> Array.length a"
+  ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
-external let n2i : ∀n. Num n → Int = "fun i -> i"
-external let div2 : ∀n. Num (2 n) → Num n = "fun i -> i / 2"
-external let div4 : ∀n. Num (4 n) → Num n = "fun i -> i / 4"
-external let n2f : ∀n. Num n → Float = "float_of_int"
+external let n2i : ∀n. Integer n → Int = "fun i -> i"
+external let div2 : ∀n. Integer (2 n) → Integer n = "fun i -> i / 2"
+external let div4 : ∀n. Integer (4 n) → Integer n = "fun i -> i / 4"
+external let n2f : ∀n. Integer n → Float = "float_of_int"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
 external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"
 external let less : ∀a. a → a → Bool = "fun x y -> x < y"
@@ -41,9 +41,9 @@ external let fl4 : Float = "4.0"
 external let pi : Float = "4.0 *. atan 1.0"
 external let two_pi : Float = "8.0 *. atan 1.0"
 
-datatype Bounded : num * num
-datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Num i ⟶ Bounded (n, k)
-external ffor : ∀k, n. Num k → Num n → (Bounded (k, n) → ()) → ()
+datatype Bounded : int * int
+datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
+external ffor : ∀k, n. Integer k → Integer n → (Bounded (k, n) → ()) → ()
 
 external let ref : ∀a. a → Ref a = "fun a -> ref a"
 external let asgn : ∀a. Ref a → a → () = "fun a b -> a := b"
@@ -51,7 +51,7 @@ external let deref : ∀a. Ref a → a = "(!)"
 
 external fft :
    ∀k, n[1 ≤ n ∧ n + 1 ≤ k].
-   Array (Float, n + 1) → Array (Float, k) → Num n
+   Array (Float, n + 1) → Array (Float, k) → Integer n
 
 let ffttest np =
   let enp = n2f np in

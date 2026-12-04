@@ -2,7 +2,7 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-external let check : ∀i,j. Num i → (Num j, Num (i+j)) → Bool =
+external let check : ∀i,j. Integer i → (Integer j, Integer (i+j)) → Bool =
   "fun p (r,t) -> assert (t = p+r); true"
 
 let rec f p = efunction

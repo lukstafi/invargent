@@ -1,16 +1,16 @@
-datatype Array : type * num
+datatype Array : type * int
 
-external val array_make : ∀n, a[0 ≤ n]. Num n → a → Array (a, n)
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
 
 external val array_get :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
 
 external val array_set :
-   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Num k → a → ()
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
 
-external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Num n
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
-external val n2i : ∀n. Num n → Int
+external val n2i : ∀n. Integer n → Int
 
 external val equal : ∀a. a → a → Bool
 
@@ -30,4 +30,4 @@ external val plus : Int → Int → Int
 
 external val int0 : Int
 
-val play : ∀n[1 ≤ n]. Num n → ()
+val play : ∀n[1 ≤ n]. Integer n → ()

@@ -1,10 +1,10 @@
-datatype State : num
+datatype State : int
 datacons A : State 0
 datacons B : State 1
 datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
-external let small : ∀i[i≤1]. Num i → Bool = "fun r -> assert (r <= 1); true"
+external let small : ∀i[i≤1]. Integer i → Bool = "fun r -> assert (r <= 1); true"
 let rec run state = efunction
   | Z -> (match state with A -> 0 | B -> 1)
   | S d -> (match state with A -> 0 | B -> let prior = run B d in

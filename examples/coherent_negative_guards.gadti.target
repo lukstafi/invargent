@@ -12,12 +12,12 @@ val half : Bool
 
 datatype PairGate : num * num
 
-datacons PairLive : ∀i. PairGate (i, -i)
+datacons PairLive : ∀x. PairGate (x, -x)
 
-datacons Low : ∀i, j[i ≤ 0 ∧ j ≤ 0]. PairGate (i, j)
+datacons Low : ∀x, y[x ≤ 0 ∧ y ≤ 0]. PairGate (x, y)
 
-datacons Edge : ∀i, j[i ≤ 0]. PairGate (i, j)
+datacons Edge : ∀x, y[x ≤ 0]. PairGate (x, y)
 
-val keep : ∀k, n[1 ≤ n]. PairGate (n, k) → Bool
+val keep : ∀x, y[1 ≤ x]. PairGate (x, y) → Bool
 
 val pair : Bool

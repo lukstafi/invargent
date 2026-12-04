@@ -1,13 +1,13 @@
 datatype Gate : num
-datacons Live : ∀i[2 i=1]. Gate i
+datacons Live : ∀x[2 x=1]. Gate x
 datacons Zero : Gate 0
 datacons Unit : Gate 1
 let accept = function Live -> True | Zero -> assert false | Unit -> assert false
 let half = accept Live
 
 datatype PairGate : num * num
-datacons PairLive : ∀i,j[i+j=0]. PairGate (i,j)
-datacons Low : ∀i,j[i≤0 ∧ j≤0]. PairGate (i,j)
-datacons Edge : ∀i,j[i≤0]. PairGate (i,j)
+datacons PairLive : ∀x,y[x+y=0]. PairGate (x,y)
+datacons Low : ∀x,y[x≤0 ∧ y≤0]. PairGate (x,y)
+datacons Edge : ∀x,y[x≤0]. PairGate (x,y)
 let keep = function PairLive -> True | Low -> assert false | Edge -> assert false
 let pair = keep PairLive

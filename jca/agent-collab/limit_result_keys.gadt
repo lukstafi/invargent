@@ -2,13 +2,13 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-external let observe : ∀i. Num i → Bool = "fun n -> print_int n; print_newline (); true"
+external let observe : ∀i. Integer i → Bool = "fun n -> print_int n; print_newline (); true"
 
-external let next : ∀i,j[0≤i ∧ i≤1]. Num i → Num j → Num (2 j + -i) =
+external let next : ∀i,j[0≤i ∧ i≤1]. Integer i → Integer j → Integer (2 j + -i) =
   "fun x r -> if r < min_int/2+1 || r > max_int/2 then failwith \"range\" else 2*r-x"
 
-let rec run : ∀i,k[0≤i ∧ i≤1 ∧ 0≤k ∧ k≤1 ∧ min(i+k + -1,2 + -i + -k)≤0].
-  Num i → Num (i+1) → Nat → ∃l[l≤1 ∧ min(k+l + -1,1 + -k)≤0]. Num l =
+let rec run : ∀i,x[0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0].
+  Integer i → Integer (i+1) → Nat → ∃l[l≤1 ∧ min(x+l + -1,1 + -x)≤0]. Integer l =
   fun x lo -> efunction
   | Z -> x
   | S d -> let prior = run x lo d in

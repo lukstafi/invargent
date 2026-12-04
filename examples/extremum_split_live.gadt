@@ -1,6 +1,6 @@
-datatype Pair : num * num
-datacons P : ∀i, j, n [n = min (i, j) ∧ i + 1 ≤ j]. Num n * Num j ⟶ Pair (i, j)
-external let lt : ∀i, j [i + 1 ≤ j]. Num i → Num j → Bool = "fun i j -> assert (i + 1 <= j); true"
+datatype Pair : int * int
+datacons P : ∀i, j, n [n = min (i, j) ∧ i + 1 ≤ j]. Integer n * Integer j ⟶ Pair (i, j)
+external let lt : ∀i, j [i + 1 ≤ j]. Integer i → Integer j → Bool = "fun i j -> assert (i + 1 <= j); true"
 
 let rec f = function P (x, a) -> lt x a
 test (f (P (3, 4)))

@@ -2,11 +2,11 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-datatype Cut : num
-datacons C : ∀i,j[j=min(8,i)]. Num j ⟶ Cut i
-external let sat : ∀i. Num i → Cut i = "fun x -> C (min 8 x)"
+datatype Cut : int
+datacons C : ∀i,j[j=min(8,i)]. Integer j ⟶ Cut i
+external let sat : ∀i. Integer i → Cut i = "fun x -> C (min 8 x)"
 
-external let bound : ∀i,j[j≤9]. (Num i, Num j) → Bool =
+external let bound : ∀i,j[j≤9]. (Integer i, Integer j) → Bool =
   "fun (_,y) -> assert (y <= 9); true"
 
 let rec pair = efunction

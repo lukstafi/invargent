@@ -4,6 +4,7 @@ replay_support.guard(__name__, __file__, revision="0da0cd6", compiler="positiona
 import argparse
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 
 
@@ -21,6 +22,12 @@ def main():
     pair = (HERE / "packed_payload.gadt").read_text()
     numeric = (HERE / "affine_tag.gadt").read_text()
     halves = (HERE / "rational_endpoints.gadt").read_text()
+    help_text = subprocess.run([exe, "-help"], text=True, capture_output=True, check=True).stdout
+    sorted_indices = "-num_is" not in help_text
+    legacy_halves = halves.replace("∀x[1/2≤x ∧ x≤3/2]. Num x", "∀i[1/2≤i ∧ i≤3/2]. Num i")
+    legacy_numeric = numeric.replace("Integer", "Num").replace(" : int", " : num")
+    if not sorted_indices:
+        numeric = legacy_numeric
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
 
@@ -64,20 +71,22 @@ def main():
         check("false_tag", numeric.replace("in check 7 pair", "in check 8 pair"),
               error="numerical abduction failed")
         float_mode = ("-num_is", "float")
-        check("rational_endpoints", halves, options=float_mode)
-        check("outside_interval", halves.replace('Num (3/2) = "1.5"', 'Num (5/2) = "2.5"'),
-              options=float_mode, error="Answers do not converge")
+        rational_source = halves if sorted_indices else legacy_halves
+        rational_options = () if sorted_indices else float_mode
+        check("rational_endpoints", rational_source, options=rational_options)
+        check("outside_interval", rational_source.replace('Num (3/2) = "1.5"', 'Num (5/2) = "2.5"'),
+              options=rational_options, error="Answers do not converge")
 
         if args.before_affine:
             old = args.before_affine.resolve(strict=True)
             for budget in (0, 4, 5, 80):
-                check(f"old_tag_{budget}", numeric, binary=old, budget=budget,
+                check(f"old_tag_{budget}", legacy_numeric, binary=old, budget=budget,
                       error="Answers do not converge" if budget < 5 else "numerical abduction failed")
             written = numeric.replace("let rec f p = efunction",
                                       "let rec f : ∀i. Num i → Nat → ∃j.(Num j,Num (i+j)) = "
                                       "fun p -> efunction")
             check("old_written_tag", written, binary=old)
-            check("old_fraction", halves, binary=old, options=float_mode,
+            check("old_fraction", legacy_halves, binary=old, options=float_mode,
                   error='Invalid_argument("compare: abstract value")')
 
 

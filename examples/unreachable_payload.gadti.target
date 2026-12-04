@@ -26,15 +26,15 @@ external val same : ∀a. a → a → Bool
 
 datatype Seed
 
-datacons Pick : ∀i[i ≤ 0].Num i ⟶ Seed
+datacons Pick : ∀i[i ≤ 0].Integer i ⟶ Seed
 
-external val tick : ∀i. Num i → Num i
+external val tick : ∀i. Integer i → Integer i
 
 external val seed : Seed
 
 val f : ∀a, b. Tag (a, b, b, b) → Nat → ∃.(a, a)
 
-val checked : Num 73
+val checked : Integer 73
 
 val later : ∀a. a → ∃.a
 

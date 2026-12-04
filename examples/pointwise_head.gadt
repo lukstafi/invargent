@@ -1,7 +1,7 @@
 datatype Z
 datatype S : type
 
-datatype List : type * num
+datatype List : type * int
 datacons LNil : ∀a. List(a, Z)
 datacons LCons : ∀a, b. a * List(a, b) ⟶ List(a, S b)
 

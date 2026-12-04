@@ -1,4 +1,4 @@
-datatype State : num
+datatype State : int
 
 datacons Neg : State -1
 
@@ -10,17 +10,17 @@ datacons Z : Nat
 
 datacons S : Nat ⟶ Nat
 
-external val dec : ∀m. Num m → Num (m + -1)
+external val dec : ∀m. Integer m → Integer (m + -1)
 
-external val inc : ∀m. Num m → Num (m + 1)
+external val inc : ∀m. Integer m → Integer (m + 1)
 
-val base : ∀k, n. State k → Num n → Num (n + k)
+val base : ∀k, n. State k → Integer n → Integer (n + k)
 
-external val negative : ∀i[i ≤ -1]. Num i → Bool
+external val negative : ∀i[i ≤ -1]. Integer i → Bool
 
-external val positive : ∀i[1 ≤ i]. Num i → Bool
+external val positive : ∀i[1 ≤ i]. Integer i → Bool
 
 val run :
    ∀i, j, k, n[0 ≤ k ∧ n ≤ i + 1 ∧ i ≤ k + n + 1 ∧ j ≤ 1 ∧ i + j ≤ k + n ∧
    0 ≤ j + 1 ∧ n ≤ i + j ∧ min||max (j + 1, -j + 1)].
-   State j → Num i → Num k → Nat → ∃l[n ≤ l ∧ l ≤ n + k].Num l
+   State j → Integer i → Integer k → Nat → ∃l[n ≤ l ∧ l ≤ n + k].Integer l

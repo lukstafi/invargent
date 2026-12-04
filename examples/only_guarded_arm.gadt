@@ -2,6 +2,6 @@
    real code, so it is typed as written and never erased: [only] returns
    Bool, and [only (Pick 0)] fails to match at run time. *)
 datatype Seed
-datacons Pick : ∀i[i≤0]. Num i ⟶ Seed
+datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed
 let only = function Pick n when 1 <= n -> True
 let at_zero = only (Pick 0)

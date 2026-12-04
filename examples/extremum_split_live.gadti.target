@@ -1,7 +1,7 @@
-datatype Pair : num * num
+datatype Pair : int * int
 
-datacons P : ∀i, j, n[i + 1 ≤ j ∧ n=min (i, j)].Num n * Num j ⟶ Pair (i, j)
+datacons P : ∀i, j, n[i + 1 ≤ j ∧ n=min (i, j)].Integer n * Integer j ⟶ Pair (i, j)
 
-external val lt : ∀i, j[i + 1 ≤ j]. Num i → Num j → Bool
+external val lt : ∀i, j[i + 1 ≤ j]. Integer i → Integer j → Bool
 
 val f : ∀k, n. Pair (n, k) → Bool

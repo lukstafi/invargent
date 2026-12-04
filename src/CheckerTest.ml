@@ -28,7 +28,6 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
         Infer.infer_prog ~integer_target:true
           ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
           (Infer.normalize_program program) in
-      (* The command line's entry point: it sets the integer target. *)
       try InvarGenT.check_annotated annot; None
       with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
@@ -135,20 +134,20 @@ let check_annotated source =
 (* A value bound before a match cannot take a type index the match
    introduces later: the index of [x] would depend on [n]. *)
 let quantifier_order = {|
-datatype T : num
+datatype T : int
 datatype Boxed
-datacons Box : ∀k. Num k ⟶ Boxed
+datacons Box : ∀k. Integer k ⟶ Boxed
 external tag : ∀k. T k = "tag"
-external use : ∀k. T k → Num k → Bool = "use"
+external use : ∀k. T k → Integer k → Bool = "use"
 let rec early : Boxed → Bool = let x = tag in function Box n -> use x n
 |}
 
 let quantifier_order_ok = {|
-datatype T : num
+datatype T : int
 datatype Boxed
-datacons Box : ∀k. Num k ⟶ Boxed
+datacons Box : ∀k. Integer k ⟶ Boxed
 external tag : ∀k. T k = "tag"
-external use : ∀k. T k → Num k → Bool = "use"
+external use : ∀k. T k → Integer k → Bool = "use"
 let rec late : Boxed → Bool = function Box n -> let x = tag in use x n
 |}
 
@@ -176,7 +175,7 @@ let refutes_annotated source requirement () =
 (* [LCons] requires [0 ≤ n + k - 1] at the recursive call: [l]'s index is
    nonnegative only by the invariant of List. *)
 let invariant_append = {|
-datatype List : type * num
+datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0 ≤ n]. a * List(a, n) ⟶ List(a, n+1)
 let rec append : ∀k, n, a. List (a, k) → List (a, n) → List (a, n + k) =
@@ -186,9 +185,9 @@ let rec append : ∀k, n, a. List (a, k) → List (a, n) → List (a, n + k) =
 
 (* Cargo's invariant follows in the second round, from Packet's. *)
 let invariant_cargo = {|
-datatype Packet : num
-datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
-datatype Cargo : num
+datatype Packet : int
+datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n
+datatype Cargo : int
 datacons Load : ∀n. Packet n ⟶ Cargo n
 external consume : ∀n[0≤n]. Cargo n → Bool = "fun _ -> true"
 let rec unpack : ∀n. Cargo n → Bool = fun x -> consume x
@@ -197,26 +196,26 @@ let rec unpack : ∀n. Cargo n → Bool = fun x -> consume x
 (* Successors of a tower would keep its index nonnegative only if their
    field had it already; the cyclic value has every index. *)
 let invariant_tower = {|
-datatype Tower : num
+datatype Tower : int
 datacons Floor : Tower 0
 datacons Step : ∀n. Tower n ⟶ Tower (n+1)
 let rec spiral : ∀n. Tower n = Step spiral
-external nonnegative : ∀n[0≤n]. Tower n → Num n → Bool = "fun _ _ -> true"
-let rec use : ∀n. Tower n → Num n → Bool = fun tower n -> nonnegative tower n
+external nonnegative : ∀n[0≤n]. Tower n → Integer n → Bool = "fun _ _ -> true"
+let rec use : ∀n. Tower n → Integer n → Bool = fun tower n -> nonnegative tower n
 |}
 
 (* Only externals make a datatype without constructors. *)
 let invariant_phantom = {|
-datatype Phantom : num
+datatype Phantom : int
 external need : ∀k[0≤k]. Phantom k → Bool = "fun _ -> true"
 let rec f : ∀k. Phantom k → Bool = fun p -> need p
 |}
 
 (* A function on cargo is not cargo. *)
 let invariant_domain = {|
-datatype Packet : num
-datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
-datatype Cargo : num
+datatype Packet : int
+datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n
+datatype Cargo : int
 datacons Load : ∀n. Packet n ⟶ Cargo n
 external need : ∀n[0≤n]. (Cargo n → Bool) → Bool = "fun _ -> true"
 let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
@@ -224,14 +223,14 @@ let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
 
 (* A literal is a number that no constructor builds. *)
 let invariant_literal = {|
-datatype Num : num
-datacons NZero : Num 0
-let rec bad : Num (-1) → Bool = fun _ -> assert false
+datatype Integer : int
+datacons NZero : Integer 0
+let rec bad : Integer (-1) → Bool = fun _ -> assert false
 |}
 
 (* A recursive value is not yet built inside its own definition. *)
 let invariant_knot = {|
-datatype D : num
+datatype D : int
 datacons K : ∀n[0≤n]. D n ⟶ D n
 let rec d : ∀n. D n = K d
 |}
@@ -240,30 +239,30 @@ let rec d : ∀n. D n = K d
 
 (* #6: a reachable arm erased to [assert false]. *)
 let erased_guard = {|
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = "fun i -> i"
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = "fun i -> i"
 let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)
 let bad = f 1
 |}
 
 (* #7: min/max requirements linking a parameter to an instance index. *)
 let dropped_extremum = {|
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = "fun i -> assert (i <= 0); true"
 let f = fun s -> need s
 let bad = f 1
 |}
 
 let dropped_pattern_extremum = {|
 datatype Hidden
-datacons Wrap : ∀n. Num n ⟶ Hidden
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+datacons Wrap : ∀n. Integer n ⟶ Hidden
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = "fun i -> assert (i <= 0); true"
 let f = function Wrap x -> need x
 let bad = f (Wrap 1)
 |}
 
 let dropped_max = {|
-datatype Phantom : num
-external let mk : ∀k [k ≤ 5]. Num 0 → Phantom k = "fun _ -> Obj.magic 0"
-external let use : ∀i, k [i ≤ max (k, 3)]. Num i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
+datatype Phantom : int
+external let mk : ∀k [k ≤ 5]. Integer 0 → Phantom k = "fun _ -> Obj.magic 0"
+external let use : ∀i, k [i ≤ max (k, 3)]. Integer i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
 let rec f = fun a -> use a (mk 0)
 test (f 100)
 |}
@@ -273,7 +272,7 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =
+let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Integer l =
   efunction
   | Z -> 1
   | S d -> 1
@@ -284,8 +283,8 @@ datatype Nat
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-external let observe : ∀i. Num i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
-let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Num l =
+external let observe : ∀i. Integer i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Integer l =
   efunction
   | Z -> 1
   | S d -> let prior = run d in
@@ -296,28 +295,28 @@ test (let q = run (S (S Z)) in observe q)
 (* Written schemes for the checker alone: each one drops the requirement
    that inference now refuses to drop. *)
 let erased_guard_written = {|
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Num i = "fun i -> i"
-let rec f : ∀n. Num n → Num 0 =
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = "fun i -> i"
+let rec f : ∀n. Integer n → Integer 0 =
   fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> assert false)
 |}
 
 let extremum_written = {|
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
-let rec f : ∀n. Num n → Bool = fun s -> need s
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = "fun i -> assert (i <= 0); true"
+let rec f : ∀n. Integer n → Bool = fun s -> need s
 |}
 
 let pattern_extremum_written = {|
 datatype Hidden
-datacons Wrap : ∀n. Num n ⟶ Hidden
-external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = "fun i -> assert (i <= 0); true"
+datacons Wrap : ∀n. Integer n ⟶ Hidden
+external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = "fun i -> assert (i <= 0); true"
 let rec f : Hidden → Bool = function Wrap x -> need x
 |}
 
 let max_written = {|
-datatype Phantom : num
-external let mk : ∀k [k ≤ 5]. Num 0 → Phantom k = "fun _ -> Obj.magic 0"
-external let use : ∀i, k [i ≤ max (k, 3)]. Num i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
-let rec f : ∀n. Num n → Bool = fun a -> use a (mk 0)
+datatype Phantom : int
+external let mk : ∀k [k ≤ 5]. Integer 0 → Phantom k = "fun _ -> Obj.magic 0"
+external let use : ∀i, k [i ≤ max (k, 3)]. Integer i → Phantom k → Bool = "fun a _ -> assert (a <= 5); true"
+let rec f : ∀n. Integer n → Bool = fun a -> use a (mk 0)
 |}
 
 (* A toplevel pattern that opens a hidden type must not export it. *)
@@ -350,13 +349,15 @@ let escaped_hidden_type () =
 
 (* A scheme with a hidden index [m], which must cover [|n|]. *)
 let hidden_index = {|
-datatype P : num
+datatype P : int
 datacons Mk : ∀n. P n
 let rec p : ∀n,m[n ≤ m ∧ -n ≤ m]. P n = Mk
 let rec q : ∀k. P k = p
 |}
 
-let num_v name = VNam (Num_sort, name)
+let num_v name =
+  let sort = if String.contains (var_letters Num_sort) name.[0] then Num_sort else Int_sort in
+  VNam (sort, name)
 
 (* Give the use of a variable that is the whole body of [name] the
    witnesses [ws] with placeholders [refs]. *)
@@ -403,6 +404,34 @@ let refuted_by_witness what items =
     assert_bool msg (contains msg "witness")
 
 let tests = "Checker" >::: [
+    "a native index outside a guard still ranges over integers" >:: (fun () ->
+        let source name = Printf.sprintf {|
+datatype Box : num
+external let need : ∀%s[%s <= 0]. Box %s → Bool = "fun _ -> true"
+let rec f : ∀%s[2 %s <= 1]. Box %s → Bool = fun x -> need x
+|} name name name name name name in
+        Checker.check_program (annotated (source "n"));
+        refutes (source "x") ["requirement of need"] ());
+    "a fractional equation cannot eliminate an integer existential" >:: (fun () ->
+        let goal var =
+          let v = NumDefs.Lin (2, 1, var) in
+          let e = NumDefs.Eq (v, NumDefs.Cst (1, 1), dummy_loc) in
+          let ctx = {Checker.item = "a fractional witness"; arm = None} in
+          ["witness", Checker.ex [var] (Checker.leaves ctx "the witness equation" [a_num e])] in
+        Checker.check_items (goal (VNam (Num_sort, "x")));
+        match Checker.check_items (goal (VNam (Int_sort, "n"))) with
+        | () -> assert_failure "the checker accepted a fractional integer witness"
+        | exception Checker.Rejected {refuted; msg; _} ->
+          assert_bool msg (refuted && contains msg "the witness equation"));
+    "an integral constructor result can inhabit a rational slot" >:: (fun () ->
+        let source = {|
+datatype Box : num
+datacons Whole : ∀n. Integer n ⟶ Box n
+datacons Half : Box (1/2)
+let rec f : ∀x. Box x → Bool = function Whole _ -> True | Half -> False
+|} in
+        Checker.check_program (annotated source);
+        assert_equal None (verdict source));
     "grouped rejection prints the verdict on its first line" >:: (fun () ->
         let undecided = "undecided obligation", dummy_loc, false in
         let refuted = "refuted obligation", dummy_loc, true in
@@ -508,14 +537,14 @@ let pick = efunction
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
-    "#37: a declared constructor of Num gives it no invariant" >::
+    "#37: a declared constructor of Integer gives it no invariant" >::
       refutes_annotated invariant_literal "assert false is reachable";
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
     "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
         let decls = annotated {|
-datatype Packet : num
-datacons Pack : ∀n[0≤n]. Num n ⟶ Packet n
+datatype Packet : int
+datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n
 external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
 |} in
         let packet v = TCons (CNam "Packet", [TVar v]) in
@@ -609,7 +638,7 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         | Some (_, msg), _ -> assert_bool msg (contains msg "malformed"));
     "an unsatisfiable scheme is refuted without a quantifier" >:: (fun () ->
         let items = annotated {|
-datatype P : num
+datatype P : int
 datacons Mk : ∀n. P n
 let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
 |} in
@@ -657,7 +686,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
               let packages = List.map (function
                   | p, (WParams params, refs) ->
                     p, (WParams (List.map (fun t ->
-                        if typ_sort t = Num_sort then num (NumDefs.Cst (1000, 1)) else t)
+                        if is_numeric_sort (typ_sort t) then num (NumDefs.Cst (1000, 1)) else t)
                         params), refs)
                   | entry -> entry) ch.packages in
               ILetRecVal (d, x, e, sch, tests, {ch with packages}, prov, lc)
@@ -675,13 +704,12 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         let right = package 1 [TVar i; TVar j] in
         let a = NumDefs.Lin (1, 1, k) and b = NumDefs.Lin (1, 1, j) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
-        let integer = Smt.integer_atom a dummy_loc in
         let one_way = leq b (NumDefs.Cst (1, 1)) in
-        let premises = [eq left right; leq a b; integer; leq b a; one_way; leq a b] in
+        let premises = [eq left right; leq a b; leq b a; one_way; leq a b] in
         let body = Checker.All ([k; w], Checker.Imp (premises, Checker.Conj [])) in
         let indices = Smt.formula
             [eq (TVar k) (TVar i); eq (TVar w) (TVar j);
-             A (Num_atom (NumDefs.Eq (a, b, dummy_loc))); integer; one_way] in
+             A (Num_atom (NumDefs.Eq (a, b, dummy_loc))); one_way] in
         assert_equal ~printer:Fun.id
           (Smt.forall [k; w] ("(=> " ^ indices ^ " true)"))
           (Checker.smt_query body);
@@ -722,7 +750,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
                           {ch with opened; packages = [p,make p]}, prov, lc)
             | item -> item) items in
         let open NumDefs in
-        let i = num_v "i" and k = num_v "k" in
+        let i = num_v "i" and k = num_v "x" in
         let one = Cst (1,1) and key = Lin (1,1,k) in
         let no = Add [Cst (1,2); Lin (-1,2,i)] in
         let yes = Add [no; Lin (1,2,k)] in
@@ -738,7 +766,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
           | Some (false,msg), _ -> assert_failure msg
           | None, _ -> assert_failure ("accepted a key that fails " ^ reason) in
         refutes "assert false" (run (WParams [num yes]));
-        refutes "requirement of Ex" (run (WParams [num no]));
+        refutes "requirement of Ex" (run (WParams [num (Cst (2,1))]));
         refutes "assert false" (run (WIfLt (one,key,no,yes)));
         let own = num_v "own" in
         refutes "witness for the package is malformed"
@@ -775,8 +803,8 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
               assert_bool msg (contains msg "-no_check")));
     "#82: a numeric failure behind a tuple pattern blames the numeric requirement" >:: (fun () ->
         let source = {|
-external let need : ∀n[0 ≤ n]. Num n → Bool = "fun _ -> true"
-let rec f : ∀n, m. (Num n, Num m) → Bool = fun (x, _) -> need x
+external let need : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, _) -> need x
 |} in
         match annotated_verdict source with
         | None -> assert_failure "the checker accepted the program"
@@ -787,8 +815,8 @@ let rec f : ∀n, m. (Num n, Num m) → Bool = fun (x, _) -> need x
             (not (contains msg "does not follow (type)")));
     "#82: a genuine type mismatch beside a numeric requirement still blames the type" >:: (fun () ->
         let source = {|
-external let need : ∀n[0 ≤ n]. Num n → Bool = "fun _ -> true"
-let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
+external let need : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let rec f : ∀n. (Bool, Integer n) → Bool = fun (x, _) -> need x
 |} in
         match annotated_verdict source with
         | None -> assert_failure "the checker accepted the program"
@@ -797,7 +825,7 @@ let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
           assert_bool msg (contains msg "does not follow (type)");
           assert_bool ("numeric requirement blamed for a type mismatch:\n" ^ msg)
             (not (contains msg "requirement of need")));
-    "#82: refuted fixtures blame numeric atoms and assert false, not type equations" >:: (fun () ->
+    "#84: native indices exclude the guarded arm and nearby inputs reach it" >:: (fun () ->
         (* Populate the package openings that inference records for the three
            [let] bindings named [seed_value], [prior], and [p] in
            [examples/joint_native_guard.gadt] and [examples/lattice_guard.gadt],
@@ -834,29 +862,24 @@ let rec f : ∀n. (Bool, Num n) → Bool = fun (x, _) -> need x
                 let opened = List.fold_left collect (collect [] e) tests in
                 ILetRecVal (d, x, e, sch, tests, {ch with opened}, prov, lc)
               | item -> item) items in
-        let old_int = !Checker.integer_target in
-        Checker.integer_target := true;
-        Fun.protect ~finally:(fun () -> Checker.integer_target := old_int) (fun () ->
-            List.iter (fun name ->
-                let items =
-                  with_fixture_openings (annotated ~normalize:true (fixture_source name)) in
-                match Checker.check_program items with
-                | () -> assert_failure ("the checker accepted " ^ name)
-                | exception Checker.Rejected {refuted = false; msg; _} ->
-                  assert_failure (name ^ " was undecided:\n" ^ msg)
-                | exception Checker.Rejected {refuted = true; msg; _} ->
-                  assert_bool (name ^ " blames requirement of run:\n" ^ msg)
-                    (contains msg "requirement of run");
-                  assert_bool (name ^ " blames assert false:\n" ^ msg)
-                    (contains msg "assert false is reachable");
-                  assert_bool (name ^ " must not blame type equations:\n" ^ msg)
-                    (not (contains msg "does not follow (type)")))
-              ["joint_native_guard"; "lattice_guard"]));
+        List.iter (fun (name, old_bound, new_bound) ->
+            let source = fixture_source name in
+            let check s =
+              Checker.check_program (with_fixture_openings (annotated ~normalize:true s)) in
+            check source;
+            let change s = replace_once s ~sub:old_bound ~by:new_bound in
+            let changed = change (change source) in
+            match check changed with
+            | () -> assert_failure (name ^ " accepted a reachable guard")
+            | exception Checker.Rejected {refuted; msg; _} ->
+              assert_bool msg (refuted && contains msg "assert false is reachable"))
+          ["joint_native_guard", "5 + -2 i + -2 l", "4 + -2 i + -2 l";
+           "lattice_guard", "11 + -5 i", "10 + -5 i"]);
     "#82: diagnosis stops once its program budget is spent" >:: (fun () ->
         let source = {|
-external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Num n → Num m → Bool = "fun _ _ -> true"
-let rec f : ∀n, m. (Num n, Num m) → Bool = fun (x, y) -> need x y
-let rec g : ∀n, m. (Num n, Num m) → Bool = fun (x, y) -> need x y
+external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
+let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
+let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 |} in
         let obs = Checker.obligations_of (Checker.generate (annotated source)) in
         let solver = Smt.start !Checker.solver_command

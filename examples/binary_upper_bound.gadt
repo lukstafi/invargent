@@ -1,4 +1,4 @@
-datatype Binary : num
+datatype Binary : int
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
 datacons POne : ∀n [0≤n]. Binary n ⟶ Binary(2 n + 1)

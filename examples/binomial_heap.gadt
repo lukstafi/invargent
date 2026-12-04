@@ -14,11 +14,11 @@
     [merge] and [delete_min] are in [binomial_heap_merge.gadt]: the
     search gives no answer for [merge] (#29). *)
 
-datatype Tree : type * num
-datatype Forest : type * num
-datatype Heap : type * num * num
+datatype Tree : type * int
+datatype Forest : type * int
+datatype Heap : type * int * int
 
-datacons Node : ∀a, k [0≤k]. Num k * a * Forest (a, k) ⟶ Tree (a, k)
+datacons Node : ∀a, k [0≤k]. Integer k * a * Forest (a, k) ⟶ Tree (a, k)
 datacons TCons :
   ∀a, n [0≤n]. Tree (a, n) * Forest (a, n) ⟶ Forest (a, n+1)
 datacons TNil : ∀a. Forest (a, 0)

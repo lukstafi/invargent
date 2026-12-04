@@ -1,4 +1,5 @@
-type num = int
+type num = float
+type integer = int
 (** type _ array = built-in *)
 type _ compact_array =
   | Array : (*∀'a.*)'a array -> 'a compact_array

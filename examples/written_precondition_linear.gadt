@@ -1,5 +1,5 @@
-external let need : ∀i[i ≤ 0]. Num i → Bool =
+external let need : ∀i[i ≤ 0]. Integer i → Bool =
   "fun i -> assert (i <= 0); true"
 
-let f : ∀n[n ≤ 0]. Num n → Bool = fun s -> need s
+let f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s
 let at_boundary = f 0

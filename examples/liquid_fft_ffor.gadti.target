@@ -1,7 +1,7 @@
-datatype Bounded : num * num
+datatype Bounded : int * int
 
-datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Num i ⟶ Bounded (n, k)
+datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
 
 val ffor :
    ∀i, j, k, n[k ≤ n ∧ j ≤ i].
-   Num n → Num j → (Bounded (k, i) → ()) → ()
+   Integer n → Integer j → (Bounded (k, i) → ()) → ()

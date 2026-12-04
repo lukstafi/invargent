@@ -5,15 +5,15 @@ datatype Term : type
 datatype Calc
 
 (** Multiplication packs the result into existential type. *)
-external val mult : ∀i, j. Num i → Num j → ∃k.Num k
+external val mult : ∀i, j. Integer i → Integer j → ∃k.Integer k
 
-external val is_zero : ∀i. Num i → Bool
+external val is_zero : ∀i. Integer i → Bool
 
 (** Conditional is eager -- computes all its arguments. *)
-external val cond : ∀i, j. Bool → Num i → Num j → ∃k.Num k
+external val cond : ∀i, j. Bool → Integer i → Integer j → ∃k.Integer k
 
 (** Numerical constants. *)
-datacons Lit : ∀k.Num k ⟶ Calc
+datacons Lit : ∀k.Integer k ⟶ Calc
 
 (** Addition. Note that we do not convey any information about the result:
     [Calc] does not have a parameter. *)
@@ -41,6 +41,6 @@ val snd : ∀a, b. (b, a) → a
 
 (** Exposing multiple mutually recursive definitions is tricky, it would
     be easier to only expose the external one. *)
-val calc : Calc → ∃n.Num n
+val calc : Calc → ∃n.Integer n
 
 val eval : ∀a. Term a → a

@@ -1,14 +1,14 @@
 datatype Seed
 
-datacons Pick : ∀i[i ≤ 0].Num i ⟶ Seed
+datacons Pick : ∀i[i ≤ 0].Integer i ⟶ Seed
 
 datatype Input
 
-datacons Low : ∀i[i ≤ 0].Num i ⟶ Input
+datacons Low : ∀i[i ≤ 0].Integer i ⟶ Input
 
 external val low : Input
 
-val pack : ∀n[n ≤ 0]. Num n → Seed
+val pack : ∀n[n ≤ 0]. Integer n → Seed
 
 val seed : Seed
 

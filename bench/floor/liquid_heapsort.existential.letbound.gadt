@@ -1,18 +1,18 @@
 (* floor: let-binding of the result of div2 *)
-datatype Array : type * num
+datatype Array : type * int
 external let array_make :
-  ∀n, a [0≤n]. Num n → a → Array (a, n) = "fun a b -> Array.make a b"
+  ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
 external let array_get :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a = "fun a b -> Array.get a b"
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
 external let array_set :
-  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Num k → a → () =
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a → () =
   "fun a b c -> Array.set a b c"
 external let array_length :
-  ∀n, a [0≤n]. Array (a, n) → Num n = "fun a -> Array.length a"
+  ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
-external let div2 : ∀n. Num n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Num k = "fun x -> x / 2"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k = "fun x -> x / 2"
 
-external let n2i : ∀n. Num n → Int = "fun i -> i"
+external let n2i : ∀n. Integer n → Int = "fun i -> i"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
 external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"
 external let less : ∀a. a → a → Bool = "fun x y -> x < y"

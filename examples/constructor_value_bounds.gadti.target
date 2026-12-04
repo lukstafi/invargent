@@ -1,4 +1,4 @@
-datatype List : type * num
+datatype List : type * int
 
 datacons LNil : ∀a. List (a, 0)
 
@@ -14,11 +14,11 @@ external val verify : List (Bool, 2) → Bool
 
 val checked : Bool
 
-datatype Packet : num
+datatype Packet : int
 
-datacons Pack : ∀n[0 ≤ n].Num n ⟶ Packet n
+datacons Pack : ∀n[0 ≤ n].Integer n ⟶ Packet n
 
-datatype Cargo : num
+datatype Cargo : int
 
 datacons Load : ∀n.Packet n ⟶ Cargo n
 
@@ -28,7 +28,7 @@ val unpack : ∀n. Cargo n → Bool
 
 val loaded : Bool
 
-datatype Tower : num
+datatype Tower : int
 
 datacons Floor : Tower 0
 
@@ -42,6 +42,6 @@ external val closes_cycle : ∀n. Tower n → Bool
 
 val cyclic : Bool
 
-external val nonnegative : ∀n[0 ≤ n]. Tower n → Num n → Bool
+external val nonnegative : ∀n[0 ≤ n]. Tower n → Integer n → Bool
 
-val use : ∀n[0 ≤ n]. Tower n → Num n → Bool
+val use : ∀n[0 ≤ n]. Tower n → Integer n → Bool

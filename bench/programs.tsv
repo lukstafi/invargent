@@ -61,30 +61,30 @@ interior_interval	sprint		assert false form (#74)
 interior_result_key	sprint		assert false form (#74)
 issue2	gadt	-full_annot -keep_assert_false	
 joint_affine_abduction	sprint		
-joint_native_guard	sprint		assert false form (#74). Todo in the test suite (#69). The checker refuted the earlier inferred type (#38)
+joint_native_guard	sprint		assert false form (#74). Todo in the test suite (#69). The written typing passes the checker with integer operands and a rational key (#84)
 kept_discarded_retry	sprint		
-lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Todo in the test suite (#69). The checker refuted the earlier inferred type (#38)
+lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Todo in the test suite (#69). The written typing passes the checker with integer operands and a rational key (#84)
 limit_result_keys	sprint	-num_abduction_timeout 40	assert false form (#74)
 liquid_bcopy	dsolve		
 liquid_bcopy_simpler	dsolve		
-liquid_bsearch	dsolve		
-liquid_bsearch2	dsolve		
-liquid_bsearch2_harder1	dsolve		
-liquid_bsearch2_harder2	dsolve		
-liquid_bsearch2_harder3	dsolve	-full_annot	
+liquid_bsearch	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder1	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder2	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder3	dsolve	-full_annot	Exact division can require a fractional index at an odd argument (#147).
 liquid_bsearch2_harder4	dsolve		todo in the test suite
-liquid_bsearch2_simpler	dsolve		
+liquid_bsearch2_simpler	dsolve		Exact division can require a fractional index at an odd argument (#147).
 liquid_bsearch2_simpler2	dsolve		
-liquid_bsearch_harder	dsolve		
-liquid_bsearch_simpler	dsolve		
+liquid_bsearch_harder	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch_simpler	dsolve		Exact division can require a fractional index at an odd argument (#147).
 liquid_dotprod	dsolve		
 liquid_dotprod_simpler	dsolve		
-liquid_fft	dsolve		
+liquid_fft	dsolve		Exact division can require a fractional index at an odd argument (#147).
 liquid_fft_ffor	dsolve		
-liquid_fft_full	dsolve		
-liquid_fft_full_asserted	dsolve	-same_with_assertions	
-liquid_fft_simpler	dsolve	-same_with_assertions	
-liquid_fft_tests	dsolve		
+liquid_fft_full	dsolve		Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_full_asserted	dsolve	-same_with_assertions	Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_simpler	dsolve	-same_with_assertions	Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_tests	dsolve		Exact division can require a fractional index at an odd argument (#147).
 liquid_gauss	dsolve		
 liquid_gauss2	dsolve	-prefer_bound_to_local	
 liquid_gauss_asserted	dsolve		
@@ -95,7 +95,7 @@ liquid_gauss_rowMax_2	dsolve
 liquid_gauss_rowSwap	dsolve		
 liquid_gauss_simpler	dsolve		
 liquid_gauss_simpler_asserted	dsolve		
-liquid_heapsort	dsolve		
+liquid_heapsort	dsolve		Exact division can require a fractional index at an odd argument (#147).
 liquid_heapsort_heapify	dsolve		
 liquid_heapsort_heapify_simpler	dsolve		
 liquid_heapsort_heapify_simpler2	dsolve		
@@ -145,7 +145,7 @@ moving_cap_interval	sprint
 moving_floor	sprint		
 moving_floor_calls	sprint		
 moving_interval_guard	sprint		assert false form (#74)
-moving_native_menu	sprint	-num_abduction_timeout 40	assert false form (#74). The checker refutes the inferred type (#38)
+moving_native_menu	sprint	-num_abduction_timeout 40	assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
 mutual_recursion_eval	gadt		
 mutual_recursion_eval_docs	gadt	-full_annot	
 mutual_simple_recursion_eval	gadt		

@@ -243,14 +243,14 @@ let tests = "Invariants" >::: [
         else if pos v < pos w then Left_of else Right_of in
       let q = {empty_q with cmp_v; uni_v=(fun v -> v <> i)} in
       let required = Invariants.forced_call_guard q [] in
-      assert_equal expected (required (parse "a=Num n2 ∧ n2=n1")) in
+      assert_equal expected (required (parse "a=Integer n2 ∧ n2=n1")) in
     check [a,0; i,1; j,2] false;
     check [i,0; a,1; j,1] true);
   "#80: hidden extremum fallback keeps type-guarded branch conclusions out of facts" >:: (fun () ->
     let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
     let b = VNam (Type_sort, "b") in
     let a = VNam (Type_sort, "a") in
-    let k = VNam (Num_sort, "k") in
+    let k = VNam (Int_sort, "k") in
     let marker = Eqty (TVar a, TCons (CNam "Marker", []), dummy_loc) in
     let residual = parse "n1=min(k,1) ∧ 1<=n1" in
     let brs = [
@@ -281,7 +281,7 @@ let tests = "Invariants" >::: [
   "#80: hidden extremum recheck rejects a linear restriction left after replacement" >:: (fun () ->
     let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
     let b = VNam (Type_sort, "b") in
-    let k = VNam (Num_sort, "k") in
+    let k = VNam (Int_sort, "k") in
     (* Replacing [n1 = min(k,1) ∧ 1 <= n1] with [n1 = n2 ∧ n1 <= 0] leaves
        the linear component [n1 = n2 ∧ n1 <= 0 ∧ k <= n2], which excludes
        the admitted key [k = 1]. *)
@@ -344,78 +344,78 @@ let rec eval = function
     (fun () ->
       skip_if !debug "debug";
       test_case "foo without when, positive"
-"datatype Positive : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Positive n
+"datatype Positive : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n
 
 let rec foo = function i -> Pos (i + -7)"
 
-        [1, "∃n. δ = (Num (n + 7) → Positive n) ∧ 0 ≤ n"]
+        [1, "∃n. δ = (Integer (n + 7) → Positive n) ∧ 0 ≤ n"]
     );
 
   "foo without when 2" >::
     (fun () ->
       skip_if !debug "debug";
       test_case "foo without when, non-negative and non-positive"
-"datatype Signed : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Signed n
-datacons Neg : ∀n [n ≤ 0]. Num n ⟶ Signed n
+"datatype Signed : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Signed n
+datacons Neg : ∀n [n ≤ 0]. Integer n ⟶ Signed n
 
 let rec foo = function
   | i -> Pos (i + -7)
   | i -> Neg (i + -7)"
 
-        [1, "∃. δ = (Num 7 → Signed 0)"]
+        [1, "∃. δ = (Integer 7 → Signed 0)"]
     );
 
   "foo with when 1" >::
     (fun () ->
       skip_if !debug "debug";
       test_case "foo with when"
-"datatype Signed : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Signed n
-datacons Neg : ∀n [n ≤ 0]. Num n ⟶ Signed n
+"datatype Signed : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Signed n
+datacons Neg : ∀n [n ≤ 0]. Integer n ⟶ Signed n
 
 let rec foo = function
   | i when 7 <= i -> Pos (i + -7)
   | i when i <= 7 -> Neg (i + -7)"
 
-        [1, "∃n. δ = (Num (n + 7) → Signed n)"]
+        [1, "∃n. δ = (Integer (n + 7) → Signed n)"]
     );
 
   "foo with when 2" >::
     (fun () ->
       skip_if !debug "debug";
       test_case "foo with when, unsafe positive"
-"datatype Positive : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Positive n
+"datatype Positive : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n
 
 let rec foo = function
   | i when 7 <= i -> Pos (i + -7)"
 
-        [1, "∃n. δ = (Num (n + 7) → Positive n)"]
+        [1, "∃n. δ = (Integer (n + 7) → Positive n)"]
     );
 
   "deadcode foo" >::
     (fun () ->
       skip_if !debug "debug";
       test_case ~nodeadcode:false "foo without when, positive"
-"datatype Positive : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Positive n
+"datatype Positive : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n
 
 let rec foo =
   function
   | Pos i when i <= -1 -> 7
   | Pos i -> i"
 
-        [1, "∃n. δ = (Positive n → Num n)"]
+        [1, "∃n. δ = (Positive n → Integer n)"]
     );
 
   "deadcode foo fail" >::
     (fun () ->
       skip_if !debug "debug";
       test_case_fail ~force_nodeadcode:true "foo without when, positive"
-"datatype Positive : num
-datacons Pos : ∀n [0 ≤ n]. Num n ⟶ Positive n
+"datatype Positive : int
+datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n
 
 let rec foo =
   function
@@ -435,7 +435,7 @@ n23
        skip_if !debug "debug";
        test_case "absolute value by coefficient"
          "let abs = efunction x -> eif 0 <= x then x else -1 * x"
-         [2, "∃n. δ = (Num n → ∃k[k=max (-n, n)].Num k)"]
+         [2, "∃n. δ = (Integer n → ∃k[k=max (-n, n)].Integer k)"]
     );
 
   "abs2" >::
@@ -443,7 +443,7 @@ n23
        skip_if !debug "debug";
        test_case "absolute value by subtraction"
          "let abs = efunction x -> eif 0 <= x then x else 0 - x"
-         [2, "∃n. δ = (Num n → ∃k[k=max (-n, n)].Num k)"]
+         [2, "∃n. δ = (Integer n → ∃k[k=max (-n, n)].Integer k)"]
     );
 
   "eval" >::
@@ -757,7 +757,7 @@ let rec foobar = efunction
        skip_if !debug "debug";
        test_case "list map simplest numeric"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List (n+1)
 
@@ -774,7 +774,7 @@ let rec map = fun f ->
        skip_if !debug "debug";
        test_case "list append simple numeric"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List (n+1)
 
@@ -791,10 +791,10 @@ let rec append =
        skip_if !debug "debug";
        test_case "list append simple numeric"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List (n+1)
-external length : ∀n. List n → Num n
+external length : ∀n. List n → Integer n
 
 let rec append =
   function
@@ -812,7 +812,7 @@ let rec append =
        skip_if !debug "debug";
        test_case "list interleave simple numeric"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List (n+1)
 
@@ -829,7 +829,7 @@ let rec interleave =
        skip_if !debug "debug";
        test_case "list interleave 3 args simple numeric"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List (n+1)
 
@@ -855,7 +855,7 @@ let rec interleave3 =
     (fun () ->
        skip_if !debug "debug";
        test_case "binary increment"
-"datatype Binary : num
+"datatype Binary : int
 
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
@@ -872,8 +872,8 @@ let rec increment =
     (fun () ->
        skip_if !debug "debug";
        test_case "binary plus"
-"datatype Binary : num
-datatype Carry : num
+"datatype Binary : int
+datatype Carry : int
 
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
@@ -916,8 +916,8 @@ let rec plus =
     (fun () ->
        skip_if !debug "debug";
        test_case "binary plus"
-"datatype Binary : num
-datatype Carry : num
+"datatype Binary : int
+datatype Carry : int
 
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
@@ -925,7 +925,7 @@ datacons POne : ∀n [0≤n]. Binary n ⟶ Binary(2 n + 1)
 datacons CZero : Carry 0
 datacons COne : Carry 1
 
-external num_of_binary : ∀n. Binary n → Num n
+external num_of_binary : ∀n. Binary n → Integer n
 
 let rec plus =
   function CZero ->
@@ -962,8 +962,8 @@ let rec plus =
     (fun () ->
        skip_if !debug "debug";
        test_case "binary plus test"
-"datatype Binary : num
-datatype Carry : num
+"datatype Binary : int
+datatype Carry : int
 
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
@@ -1010,7 +1010,7 @@ test (eq_Binary (plus CZero (POne Zero) (PZero (POne Zero)))
     (fun () ->
        skip_if !debug "debug";
        test_case "list flatten_pairs"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -1530,7 +1530,7 @@ let rec map =
        skip_if !debug "debug";
        test_case "list map not existential mono"
 "datatype Elem
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Elem * List n ⟶ List(n+1)
 
@@ -1548,7 +1548,7 @@ let rec map =
     (fun () ->
        skip_if !debug "debug";
        test_case "list map not existential poly"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -1564,7 +1564,7 @@ let rec map = fun f ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list map not existential instance"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 datatype Foo
@@ -1585,7 +1585,7 @@ let rec map =
        skip_if !debug "debug";
        test_case "monomorphic list filter"
 "datatype Bar
-datatype List : num
+datatype List : int
 datacons LNil : List 0
 datacons LCons : ∀n [0≤n]. Bar * List n ⟶ List(n+1)
 external f : Bar → Bool
@@ -1607,7 +1607,7 @@ let rec filter =
     (fun () ->
        skip_if !debug "debug";
        test_case "list filter: Bar"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -1630,7 +1630,7 @@ let rec filter =
     (fun () ->
        skip_if !debug "debug";
        test_case "polymorphic list filter"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -1652,7 +1652,7 @@ let rec filter = fun f ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list filter map"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -1678,7 +1678,7 @@ let rec filter = fun f g ->
           [Zero] from [efunction b -> b] to the cases as below, to
           convey the fact that the numerical parameter is non-negative. *)
        test_case "binary upper bound -- bitwise or"
-"datatype Binary : num
+"datatype Binary : int
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
 datacons POne : ∀n [0≤n]. Binary n ⟶ Binary(2 n + 1)
@@ -1712,7 +1712,7 @@ let rec ub = efunction
           [Zero] from [efunction b -> b] to the cases as below, to
           convey the fact that the numerical parameter is non-negative. *)
        test_case "binary upper bound -- bitwise or"
-"datatype Binary : num
+"datatype Binary : int
 datacons Zero : Binary 0
 datacons PZero : ∀n [0≤n]. Binary(n) ⟶ Binary(n+n)
 datacons POne : ∀n [0≤n]. Binary(n) ⟶ Binary(n+n+1)
@@ -1749,12 +1749,12 @@ let rec ub = efunction
        skip_if !debug "debug";
        test_case "nested recursion eval with literal numbers only"
 "datatype Term : type
-datatype Num : num
-datatype Calc : num
+datatype Integer : int
+datatype Calc : int
 
-external let is_zero : ∀i. Num i → Bool = \"(=) 0\"
+external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
 
-datacons Lit : ∀k. Num k ⟶ Calc k
+datacons Lit : ∀k. Integer k ⟶ Calc k
 
 datacons IsZero : ∀k. Calc k ⟶ Term Bool
 datacons If : ∀a. Term Bool * Term a * Term a ⟶ Term a
@@ -1768,7 +1768,7 @@ let rec eval =
   | If (b, t, e) -> match eval b with True -> eval t | False -> eval e"
 
         [1, "∃a. δ = (Term a → a)";
-        2, "∃n. δ = (Calc n → Num n)"]
+        2, "∃n. δ = (Calc n → Integer n)"]
     );
 
   "nested recursion eval" >::
@@ -1776,12 +1776,12 @@ let rec eval =
        skip_if !debug "debug";
        test_case "nested recursion eval with plus only"
 "datatype Term : type
-datatype Num : num
-datatype Calc : num
+datatype Integer : int
+datatype Calc : int
 
-external let is_zero : ∀i. Num i → Bool = \"(=) 0\"
+external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
 
-datacons Lit : ∀k. Num k ⟶ Calc k
+datacons Lit : ∀k. Integer k ⟶ Calc k
 datacons Plus : ∀i,j. Calc i * Calc j ⟶ Calc (i+j)
 
 datacons IsZero : ∀k. Calc k ⟶ Term Bool
@@ -1803,7 +1803,7 @@ let rec eval =
   | Snd p -> (match eval p with x, y -> y)"
 
         [1, "∃a. δ = (Term a → a)";
-        2, "∃n. δ = (Calc n → Num n)"]
+        2, "∃n. δ = (Calc n → Integer n)"]
     );
 
   "mutual recursion simple calc" >::
@@ -1811,13 +1811,13 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion simple universal eval and existential calc"
 "datatype Term : type
-datatype Num : num
+datatype Integer : int
 datatype Calc
 
-external let is_zero : ∀i. Num i → Bool = \"(=) 0\"
-external let cond : ∀i,j. Bool → Num i → Num j → ∃k. Num k = \"fun c a b -> if c then a else b\"
+external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
+external let cond : ∀i,j. Bool → Integer i → Integer j → ∃k. Integer k = \"fun c a b -> if c then a else b\"
 
-datacons Lit : ∀k. Num k ⟶ Calc
+datacons Lit : ∀k. Integer k ⟶ Calc
 datacons Cond : Term Bool * Calc * Calc ⟶ Calc
 
 datacons IsZero : Calc ⟶ Term Bool
@@ -1836,7 +1836,7 @@ let rec eval =
   | If (b, t, e) -> match eval b with True -> eval t | False -> eval e"
 
         [2, "∃a. δ = (Term a → a)";
-        3, "∃. δ = (Calc → ∃n.Num n)"]
+        3, "∃. δ = (Calc → ∃n.Integer n)"]
     );
 
   "mutual recursion medium calc" >::
@@ -1844,13 +1844,13 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Num : num
+datatype Integer : int
 datatype Calc
 
-external let is_zero : ∀i. Num i → Bool = \"(=) 0\"
-external let cond : ∀i,j. Bool → Num i → Num j → ∃k. Num k = \"fun c a b -> if c then a else b\"
+external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
+external let cond : ∀i,j. Bool → Integer i → Integer j → ∃k. Integer k = \"fun c a b -> if c then a else b\"
 
-datacons Lit : ∀k. Num k ⟶ Calc
+datacons Lit : ∀k. Integer k ⟶ Calc
 datacons Cond : Term Bool * Calc * Calc ⟶ Calc
 
 datacons IsZero : Calc ⟶ Term Bool
@@ -1871,7 +1871,7 @@ let rec eval =
   | Pair (x, y) -> eval x, eval y"
 
         [2, "∃a. δ = (Term a → a)";
-        3, "∃. δ = (Calc → ∃n.Num n)"]
+        3, "∃. δ = (Calc → ∃n.Integer n)"]
     );
 
   "mutual recursion calc" >::
@@ -1879,14 +1879,14 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Num : num
+datatype Integer : int
 datatype Calc
 
-external let mult : ∀i,j. Num i → Num j → ∃k. Num k = \"(*)\"
-external let is_zero : ∀i. Num i → Bool = \"(=) 0\"
-external let cond : ∀i,j. Bool → Num i → Num j → ∃k. Num k = \"fun c a b -> if c then a else b\"
+external let mult : ∀i,j. Integer i → Integer j → ∃k. Integer k = \"(*)\"
+external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
+external let cond : ∀i,j. Bool → Integer i → Integer j → ∃k. Integer k = \"fun c a b -> if c then a else b\"
 
-datacons Lit : ∀k. Num k ⟶ Calc
+datacons Lit : ∀k. Integer k ⟶ Calc
 datacons Plus : Calc * Calc ⟶ Calc
 datacons Mult : Calc * Calc ⟶ Calc
 datacons Cond : Term Bool * Calc * Calc ⟶ Calc
@@ -1921,7 +1921,7 @@ let rec eval =
   | Snd p -> (match eval p with x, y -> y)"
 
         [2, "∃a. δ = (Term a → a)";
-        3, "∃. δ = (Calc → ∃n.Num n)"]
+        3, "∃. δ = (Calc → ∃n.Integer n)"]
     );
 
   (* TODO: mutual recursion where the nested function has nontrivial
@@ -1984,8 +1984,8 @@ let rec foo =
     (fun () ->
        skip_if !debug "debug";
        test_nonrec_case "nonrec simple"
-"datatype Order : num * num
-external compare : ∀i, j. Num i → Num j → (Order (i, j), Int)
+"datatype Order : int * int
+external compare : ∀i, j. Integer i → Integer j → (Order (i, j), Int)
 let cmp7and8, res = compare 7 8
 "
         [1, "(Order (7, 8), Int)"];
@@ -2000,17 +2000,17 @@ let cmp7and8, res = compare 7 8
        (* Here [rank] is defined using [let rec], the correct [let]
           forms are tested from {!InvarGenTTest}. *)
        test_case "binomial heap--rank"
-"datatype Tree : type * num
-datatype Forest : type * num
+"datatype Tree : type * int
+datatype Forest : type * int
 
-datacons Node : ∀a, k [0≤k]. Num k * a * Forest (a, k) ⟶ Tree (a, k)
+datacons Node : ∀a, k [0≤k]. Integer k * a * Forest (a, k) ⟶ Tree (a, k)
 datacons TCons :
   ∀a, n [0≤n]. Tree (a, n) * Forest (a, n) ⟶ Forest (a, n+1)
 datacons TNil : ∀a. Forest (a, 0)
 
 let rec rank = function Node (r, _, _) -> r
 "
-        [1,"∃n, a. δ = (Tree (a, n) → Num n)"];
+        [1,"∃n, a. δ = (Tree (a, n) → Integer n)"];
     );
 
   "binomial heap--link" >::
@@ -2019,10 +2019,10 @@ let rec rank = function Node (r, _, _) -> r
        (* Here [link] is defined using [let rec], the correct [let]
           forms are tested from {!InvarGenTTest}. *)
        test_case "binomial heap--link"
-"datatype Tree : type * num
-datatype Forest : type * num
+"datatype Tree : type * int
+datatype Forest : type * int
 
-datacons Node : ∀a, k [0≤k]. Num k * a * Forest (a, k) ⟶ Tree (a, k)
+datacons Node : ∀a, k [0≤k]. Integer k * a * Forest (a, k) ⟶ Tree (a, k)
 datacons TCons :
   ∀a, n [0≤n]. Tree (a, n) * Forest (a, n) ⟶ Forest (a, n+1)
 datacons TNil : ∀a. Forest (a, 0)
@@ -2042,7 +2042,7 @@ let rec link = function
     (fun () ->
        skip_if !debug "debug";
        test_case "unary minimum expanded"
-"datatype Unary : num
+"datatype Unary : int
 datacons UNil : Unary 0
 datacons UCons : ∀n [0≤n]. Unary n ⟶ Unary (n+1)
 
@@ -2061,10 +2061,10 @@ let rec zip =
     (fun () ->
        skip_if !debug "debug";
        test_case "unary minimum asserted 1"
-"datatype Unary : num
+"datatype Unary : int
 datacons UNil : Unary 0
 datacons UCons : ∀n [0≤n]. Unary n ⟶ Unary (n+1)
-external num_of_unary : ∀n. Unary n → Num n
+external num_of_unary : ∀n. Unary n → Integer n
 
 let rec zip =
   efunction
@@ -2082,10 +2082,10 @@ let rec zip =
     (fun () ->
        skip_if !debug "debug";
        test_case ~guess_from_postcond:false "unary minimum asserted 2"
-"datatype Unary : num
+"datatype Unary : int
 datacons UNil : Unary 0
 datacons UCons : ∀n [0≤n]. Unary n ⟶ Unary (n+1)
-external num_of_unary : ∀n. Unary n → Num n
+external num_of_unary : ∀n. Unary n → Integer n
 
 let rec zip =
   efunction
@@ -2103,10 +2103,10 @@ let rec zip =
     (fun () ->
        skip_if !debug "debug";
        test_case "unary minimum asserted 3"
-"datatype Unary : num
+"datatype Unary : int
 datacons UNil : Unary 0
 datacons UCons : ∀n [0≤n]. Unary n ⟶ Unary (n+1)
-external num_of_unary : ∀n. Unary n → Num n
+external num_of_unary : ∀n. Unary n → Integer n
 
 let rec zip =
   efunction
@@ -2125,7 +2125,7 @@ let rec zip =
     (fun () ->
        skip_if !debug "debug";
        test_case "list zip prefix expanded"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2145,7 +2145,7 @@ let rec zip =
     (fun () ->
        skip_if !debug "debug";
        test_case "unary maximum"
-"datatype Unary : num
+"datatype Unary : int
 datacons UNil : Unary 0
 datacons UCons : ∀n [0≤n]. Unary n ⟶ Unary (n+1)
 
@@ -2167,7 +2167,7 @@ let rec map2 =
     (fun () ->
        skip_if !debug "debug";
        test_case "list map2 with postfix expanded"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2192,7 +2192,7 @@ let rec map2 = fun f ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list filter-zip prefix"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2216,7 +2216,7 @@ let rec filter_zip = fun f ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list filter-map2 with postfix"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2242,7 +2242,7 @@ let rec filter_map2 = fun p f ->
        skip_if !debug "debug";
        test_case "list filter-map2 with filter postfix mono"
 "datatype Bar
-datatype List : num
+datatype List : int
 datacons LNil : ∀a. List 0
 datacons LCons : ∀n [0≤n]. Bar * List n ⟶ List(n+1)
 external p : Bar → Bar → Bool
@@ -2343,7 +2343,7 @@ let rec filter_map2 = fun p q r f g h ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list filter-map2 with filter postfix"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2377,7 +2377,7 @@ let rec filter_map2 = fun p q r f g h ->
     (fun () ->
        skip_if !debug "debug";
        test_case "list map2 with filter postfix"
-"datatype List : type * num
+"datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n, a [0≤n]. a * List(a, n) ⟶ List(a, n+1)
 
@@ -2408,29 +2408,29 @@ let rec map2_filter = fun q r f g h ->
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--height"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
 let height = function
   | Empty -> 0
   | Node (_, _, _, k) -> k"
-        [1,"∃n, a. δ = (Avl (a, n) → Num n)"];
+        [1,"∃n, a. δ = (Avl (a, n) → Integer n)"];
     );
 
   "avl_tree--create" >::
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--create"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 
 let create = fun l x r ->
   ematch height l, height r with
@@ -2447,13 +2447,13 @@ let create = fun l x r ->
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--create2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 
 let create = fun l x r ->
   eif height l <= height r then Node (l, x, r, height r + 1)
@@ -2469,11 +2469,11 @@ let create = fun l x r ->
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--height"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
 let singleton = fun x -> Node (Empty, x, Empty, 1)"
         [1,"∃a. δ = (a → Avl (a, 1))"];
@@ -2483,11 +2483,11 @@ let singleton = fun x -> Node (Empty, x, Empty, 1)"
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--height"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
 let rec min_binding = function
   | Empty -> assert false
@@ -2500,13 +2500,13 @@ let rec min_binding = function
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotr-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2542,13 +2542,13 @@ let rotr = efunction (* hl = hr + 3 *)
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotr-simple2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2583,13 +2583,13 @@ let rotr = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotr-simple2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2625,13 +2625,13 @@ let rotr = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotr"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2665,13 +2665,13 @@ let rotr = fun l x r -> (* hl = hr + 3 *)
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotl-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2707,13 +2707,13 @@ let rotl = efunction (* hl + 3 = hr *)
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotl-simple2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2748,13 +2748,13 @@ let rotl = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--rotl"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2787,11 +2787,11 @@ let rotl = fun l x r -> (* hl + 3 = hr *)
     (fun () ->
        skip_if !debug "debug";
        test_case ~no_num_abduction:true "avl_tree--add-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -2800,7 +2800,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2838,11 +2838,11 @@ let rec add = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case ~no_num_abduction:true "avl_tree--add-simple2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -2851,7 +2851,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2889,11 +2889,11 @@ let rec add = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--add"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -2902,7 +2902,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2940,11 +2940,11 @@ let rec add = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--add2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -2953,7 +2953,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -2991,11 +2991,11 @@ let rec add = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--add-harder"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3004,7 +3004,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3041,11 +3041,11 @@ let rec add = fun x -> efunction
        skip_if !debug "debug";
        test_case ~no_num_abduction:true
          "avl_tree--remove_min_binding-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3054,7 +3054,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3087,11 +3087,11 @@ let rec remove_min_binding = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--remove_min_binding"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3100,7 +3100,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3133,11 +3133,11 @@ let rec remove_min_binding = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--remove_min_binding-harder"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3146,7 +3146,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3178,11 +3178,11 @@ let rec remove_min_binding = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case ~no_num_abduction:true "avl_tree--merge-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3191,7 +3191,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3232,11 +3232,11 @@ let merge = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--merge"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3245,7 +3245,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3286,11 +3286,11 @@ let merge = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--merge2"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3299,7 +3299,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3341,11 +3341,11 @@ let merge = efunction
        todo "too hard for current numerical abduction";
        skip_if !debug "debug";
        test_case "avl_tree--merge3"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3354,7 +3354,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3394,11 +3394,11 @@ let merge = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--merge4"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3407,7 +3407,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3446,11 +3446,11 @@ let merge = efunction
     (fun () ->
        skip_if !debug "debug";
        test_case ~no_num_abduction:true "avl_tree--remove-simple"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3459,7 +3459,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3506,11 +3506,11 @@ let rec remove = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--remove"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3519,7 +3519,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3566,11 +3566,11 @@ let rec remove = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--remove"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3579,7 +3579,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
@@ -3626,11 +3626,11 @@ let rec remove = fun x -> efunction
     (fun () ->
        skip_if !debug "debug";
        test_case "avl_tree--remove-harder"
-"datatype Avl : type * num
+"datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
 datacons Node :
   ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
-     Avl (a, m) * a * Avl (a, n) * Num (k+1) ⟶ Avl (a, k+1)
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
 datatype LinOrder
 datacons LT : LinOrder
 datacons EQ : LinOrder
@@ -3639,7 +3639,7 @@ external let compare : ∀a. a → a → LinOrder =
   \"fun x y -> let c=Stdlib.compare x y in
               if c<0 then LT else if c=0 then EQ else GT\"
 
-external height : ∀a,n. Avl (a, n) → Num n
+external height : ∀a,n. Avl (a, n) → Integer n
 external create :
   ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
       Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
