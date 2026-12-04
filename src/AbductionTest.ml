@@ -91,6 +91,106 @@ let tests = "Abduction" >::: [
         [true, [], [], keys] [keys @ guard, dummy_loc] in
     assert_equal ~printer:(pr_to_str pr_formula) [] answer);
 
+  "mixed impossible and live guards keep only the live bound" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let check bvs_names =
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let old_no_num_abduction = !no_num_abduction in
+      no_num_abduction := true;
+      Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
+      let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+      let keys = p_formula
+          ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
+           "m = max(-1, 24 i + -19) ∧ 0 ≤ n ∧ n ≤ 3") in
+      let impossible = p_formula "0 ≤ m ∧ m ≤ 4" in
+      let live = p_formula "2 ≤ n" in
+      let bvs = List.fold_left (fun s name -> VarSet.add (VNam (Num_sort, name)) s)
+          VarSet.empty bvs_names in
+      let _, _, (_, answer) =
+        abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+          [true, [], [], keys] [keys @ impossible, dummy_loc; keys @ live, dummy_loc] in
+      let ans_num = num_of answer in
+      let m_var = VNam (Num_sort, "m") in
+      assert_bool ("answer should not mention m: " ^ pr_to_str pr_formula answer)
+        (not (VarSet.mem m_var (NumDefs.fvs_formula ans_num)));
+      assert_bool "answer must exclude the live guard"
+        (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (keys @ live)))));
+      List.iter (fun state ->
+          assert_bool ("answer must admit " ^ state)
+            (Aux.is_right (NumS.satisfiable (ans_num @ num_of (keys @ p_formula state)))))
+        ["i = 0 ∧ n = 0"; "i = 1 ∧ n = 0"] in
+    check ["i"];
+    check ["i"; "n"]);
+
+  "an unneeded parameter bound from an impossible guard is trimmed after search" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
+    (* 1/3 <= i <= 2/3 contradicts i in {0, 1}, but survives linear simplify.
+       Negation elimination proposes a bound on parameter i; post-search
+       revalidation must restore both admitted states. *)
+    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
+    let i_var = VNam (Num_sort, "i") in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let check brs =
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let _, _, (_, answer) =
+        abd q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
+          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+          brs [domain @ impossible, dummy_loc] in
+      let ans_num = num_of answer in
+      let ans_state = NumS.satisfiable_exn ans_num in
+      List.iter (fun point ->
+          assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
+            (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
+        ["i = 0"; "i = 1"] in
+    (* Premise already supplies the domain, so no restriction on i is needed. *)
+    check [true, [], domain, p_formula "0 ≤ i"];
+    (* Positive obligation requires 0 <= i while the domain branch keeps both
+       states live; a hint i <= 0 merges with 0 <= i into i = 0 during search
+       and must be relaxed back to 0 <= i. *)
+    check [true, [], [], p_formula "0 ≤ i"; true, [], domain, []]);
+
+  "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let bvs = VarSet.add (VNam (Num_sort, "n")) (VarSet.singleton (VNam (Num_sort, "i"))) in
+    let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ 0 ≤ n" in
+    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
+    let live = p_formula "1 ≤ n" in
+    let _, _, (_, answer) =
+      abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+        [true, [], domain, p_formula "0 ≤ i ∧ 0 ≤ n"]
+        [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
+    let ans_num = num_of answer in
+    assert_bool "answer must exclude the live guard"
+      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (domain @ live)))));
+    List.iter (fun point ->
+        assert_bool ("answer must admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
+          (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula point)))))
+      ["i = 0 ∧ n = 0"; "i = 1 ∧ n = 0"]);
+
+  "a live negative atom made redundant by a positive obligation is trimmed" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let n_var = VNam (Num_sort, "n") in
+    let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6" in
+    let guard = p_formula "n ≤ 0 ∧ 0 ≤ m ∧ m ≤ 4" in
+    let _, _, (_, answer) =
+      abd q ~bvs:(VarSet.singleton n_var) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+        [true, [], [], pos] [guard, dummy_loc] in
+    let ans_num = num_of answer in
+    assert_bool "answer must exclude the guard"
+      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of guard))));
+    assert_bool ("answer must admit n = 2 and m = 0; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0")))));
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";

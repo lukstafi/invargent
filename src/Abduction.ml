@@ -1280,12 +1280,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   (* Revalidate atoms implicated by the negative search proposal against the
      positive obligations, recursive-call obligations of kept atoms, and
      original live guards. Unrelated atoms stay untouched. *)
-  let ans_num =
+  let nvs, ans_num =
     if not (!neg_before_abd && run_num_abd) || search_neg = [] || discard.at_num <> []
-    then ans_num
+    then nvs, ans_num
     else
       match NumS.satisfiable ans_num with
-      | Left _ -> ans_num
+      | Left _ -> nvs, ans_num
       | Right full_state ->
         let excludes = still_excludes live_origs ans_num in
         let br_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
@@ -1304,6 +1304,16 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
               let vs = NumDefs.fvs_atom atom in
               if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
               else Some (NumDefs.hvsubst_atom rn atom)) atoms in
+        let preserves_calls state cand =
+          List.for_all (fun (uses, prem, full_prem_state) ->
+              let obligations = concat_map (at_call cand) uses in
+              let holds =
+                List.filter (fun atom -> NumS.implies_cnj full_prem_state [atom])
+                  obligations in
+              if holds = [] then true
+              else
+                try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) holds
+                with Contradiction _ -> true) call_branch_states in
         let sufficient_cand cand =
           match NumS.satisfiable cand with
           | Left _ -> false
@@ -1312,15 +1322,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             List.for_all (fun (prem, concl) ->
                 try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) concl
                 with Contradiction _ -> true) br_checks &&
-            List.for_all (fun (uses, prem, full_prem_state) ->
-                let obligations = concat_map (at_call cand) uses in
-                let holds =
-                  List.filter (fun atom -> NumS.implies_cnj full_prem_state [atom])
-                    obligations in
-                if holds = [] then true
-                else
-                  try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) holds
-                  with Contradiction _ -> true) call_branch_states in
+            preserves_calls state cand in
         let stops_implying cur_state cand_state =
           List.exists (fun h ->
               NumS.implies_cnj cur_state [h] &&
@@ -1368,13 +1370,57 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         let trimmed =
           let step1 = pass (fun a -> not (all_input a)) [] ans_num in
           pass all_input [] step1 in
+        (* A strong hint from an impossible guard can swallow weaker positive
+           atoms during search (for instance turning 0 <= i <= 1 and
+           min(i, 1 - i) <= 0 into i = 1), so no subset of [trimmed] proves
+           the positive obligations. When [trimmed] still implies a dead hint,
+           re-abduce with [live_proposal] alone and adopt a strictly weaker
+           answer that introduces no new unexportable extremum. *)
+        let nvs, trimmed =
+          if dead_hints = [] then nvs, trimmed
+          else
+            match NumS.satisfiable trimmed with
+            | Left _ -> nvs, trimmed
+            | Right trimmed_state ->
+              if not (List.exists (fun h -> NumS.implies_cnj trimmed_state [h]) dead_hints)
+              then nvs, trimmed
+              else
+                let saved_timeout = !NumS.abd_timeout_flag
+                and saved_fail = !NumS.abd_fail_flag
+                and saved_candidates = !NumS.abd_candidates_flag in
+                let restore () =
+                  NumS.abd_timeout_flag := saved_timeout;
+                  NumS.abd_fail_flag := saved_fail;
+                  NumS.abd_candidates_flag := saved_candidates in
+                Fun.protect ~finally:restore (fun () ->
+                    try
+                      let nvs_wo, ans_wo =
+                        NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of
+                          ~nonparam_vars ~discard:discard.at_num ~iter_no
+                          ((true, [], [], live_proposal)::brs_num) in
+                      let introduces_hidden_extremum =
+                        List.exists (function
+                            | (NumDefs.Opti _ | NumDefs.Subopti _) as a ->
+                              not (all_input a) &&
+                              not (List.exists (NumDefs.eq_atom a) trimmed)
+                            | _ -> false) ans_wo in
+                      match NumS.satisfiable ans_wo with
+                      | Right st_wo
+                        when not introduces_hidden_extremum &&
+                             excludes ans_wo &&
+                             preserves_calls st_wo ans_wo &&
+                             NumS.implies_cnj trimmed_state ans_wo &&
+                             not (NumS.implies_cnj st_wo trimmed) ->
+                        nvs_wo, ans_wo
+                      | _ -> nvs, trimmed
+                    with Contradiction _ | Suspect _ | NoAnswer _ -> nvs, trimmed) in
         if Trace.enabled () then (
           let dropped = dropped_atoms ans_num trimmed in
           Trace.neg_num ~iter_no ~site:trace_site ~stage:"answer"
             ~live:live_count ~dead:dead_count
             ~kept:(pr_to_str NumDefs.pr_formula trimmed)
             ~dropped:(pr_to_str NumDefs.pr_formula dropped));
-        trimmed in
+        nvs, trimmed in
   let ans_typ = to_formula ans_typ in
   let final_num =
     if not !neg_before_abd then
