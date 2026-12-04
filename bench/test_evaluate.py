@@ -8,7 +8,8 @@ program (liquid_bcopy) in floor_division.py, provenance headers and per-row
 fixture hashes, fail-closed --recheck negative controls, and unit controls for
 --entry any and --entry-any-render edge cases (missing solver, unpredicted
 unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
-malformed inputs). Temporary outputs go to $RUNNER_TEMP when set.
+malformed inputs). Also covers the pinned pre-witness diagnostic reader.
+Temporary outputs go to $RUNNER_TEMP when set.
 
 Outside scope: the full benchmark manifest, Eldarica, and Golem.
 """
@@ -32,6 +33,7 @@ FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
+import pre_witness  # noqa: E402
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
@@ -71,6 +73,27 @@ def run_floor(cli_args, env=None):
         text=True,
         timeout=180,
     )
+
+
+class PreWitnessTest(unittest.TestCase):
+    def test_archived_checker_rejection_headlines(self):
+        cases = [
+            ("Checker: the solver could not decide whether these conclusions hold "
+             "[the solver ran out of its limit; see -check_rlimit]:", ("undecided", "")),
+            ("Checker: the solver could not decide whether these conclusions hold "
+             '[the solver answered unknown: (:reason-unknown "smt tactic failed', ("undecided", "")),
+            ("Checker: these conclusions cannot hold together with the others sharing "
+             "their choice of types:", ("refuted", "")),
+            ("Checker: the branch ending in assert false is reachable: its premises do "
+             "not contradict each other under the inferred types, in the arm at line 11, column 29",
+             ("refuted", "")),
+            ("Checker: the branch ending in assert false may be reachable: the solver could "
+             "not show that its premises contradict each other, in the arm at line 11", None),
+            ("Checker: 4 obligations fail:", None),
+        ]
+        for headline, expected in cases:
+            with self.subTest(headline=headline):
+                self.assertEqual(pre_witness.archived_verdict("checker rejects", headline), expected)
 
 
 class EvaluateSmokeTest(unittest.TestCase):

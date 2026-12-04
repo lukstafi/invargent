@@ -73,6 +73,22 @@ Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metri
 
 The historical `results.csv` leaves the verdict and metric cells blank. The paper leaves their aggregates open until the rerun in #87.
 
+## The pre-witness verdict baseline
+
+[`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. Pair the 221 rows with the #87 rerun by `program`. The two tables' `fixture_sha256` and `flags` fields show which pairs share the same fixture and options. Rows added since the archive have no baseline.
+
+The `invargent` and `detail` columns preserve the outcomes and diagnostics recorded in the archived CSV. A successful run passed the checker. For checker rejections, the archive gives a verdict when the first line explicitly says the solver could not decide, that conclusions cannot hold together, or that an `assert false` branch is reachable. A line that gives only the number of failing obligations can describe refutations, undecided obligations, or both. The issues that recorded similar rejections refer to separate runs.
+
+For those grouped rows, the replay builds the archived revision and prints the checker's existing `refuted` Boolean at the command-line exception handler. A matching headline confirms the number of failures. The recorded verdict comes from the replay's solver answers. The checker stops after reporting four failures, so a grouped verdict covers the failures it reports.
+
+The input comes from the archived revision, with the row's original flags and the benchmark's `-no_verif -no_ml -horn <program>.smt2` options. The header identifies the archive and the replay's compiler and toolchain. Each row hashes the fixture bytes. In all three undecided replays, the checker reported that the solver ran out of its limit. That message covers both resource and wall-clock limits. The replay records no per-program times.
+
+To reproduce the table, use a checkout with the archive commits available, OCaml 5.5.1, Dune, `num` and Z3 5.4.1. Pass a scratch directory to keep the replay build and diagnostics there. The script writes `pre_witness.csv` after reading the archive and attempting the grouped rows. A timed-out replay or a changed rejection headline leaves a reason in the row. A build failure, version mismatch, or matching rejection without the instrumentation tag stops generation.
+
+```bash
+python3 -B bench/pre_witness.py --out /path/to/scratch
+```
+
 ## Limits
 
 InvarGenT gets 180 s per program, the limit of the review drivers of #10. Each CHC solver gets 60 s. The machine and the versions are recorded in `results/toolchain.txt` and at the top of `results/results.md`.

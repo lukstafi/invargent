@@ -1196,7 +1196,11 @@ def render_ablation(out_dir, header):
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
-def toolchain(solvers=None):
+def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None):
+    compiler = EXE if compiler is None else compiler
+    revision = invargent_rev() if revision is None else revision
+    if ocaml_version is None:
+        ocaml_version = first_line(["ocamlfind", "ocamlopt", "-version"])
     cpu = "?"
     if sys.platform == "darwin":
         cpu = first_line(["sysctl", "-n", "machdep.cpu.brand_string"])
@@ -1205,9 +1209,9 @@ def toolchain(solvers=None):
         cpu = m.group(1) if m else "?"
     lines = [
         "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
-        "invargent: " + invargent_rev(),
-        "compiler_sha256: " + (file_sha256(EXE) if os.path.exists(EXE) else "missing"),
-        "ocaml: " + first_line(["ocamlfind", "ocamlopt", "-version"]),
+        "invargent: " + revision,
+        "compiler_sha256: " + (file_sha256(compiler) if os.path.exists(compiler) else "missing"),
+        "ocaml: " + ocaml_version,
         "z3: " + first_line(["z3", "--version"]),
         "box: " + current_box(),
         "machine: %s, %s, %d cores" % (platform.platform(), cpu, os.cpu_count() or 0),
