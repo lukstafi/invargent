@@ -879,41 +879,16 @@ let pick = efunction
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed (contains printed "Choice → ∃o.Order o"));
-      "#80: abd_branches retries with discarded cases kept when a deferred recursive branch discards a live case" >:: (fun () ->
-        let source = {|
-datatype Nat
-datacons Z : Nat
-datacons S : Nat ⟶ Nat
-external let pos : ∀n[1 ≤ n]. Num n → Bool = "fun n -> assert (1 <= n); true"
-
-let rec f = fun n x y ->
-  match n with
-  | Z -> (match x with m when m <= 0 -> pos y | _ -> True)
-  | S n' -> let _ = pos x in f n' x y
-test (f (S Z) 1 0)
-|} in
-        let run () =
-          let saved_early = !NumS.early_num_abduction in
-          NumS.early_num_abduction := false;
-          Fun.protect ~finally:(fun () -> NumS.early_num_abduction := saved_early)
-            (fun () -> infer_source ~integer_target:true source) in
-        let (sigs, annot), reached = Strategy.without [] (fun () ->
-            let res = run () in
-            res, List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
+      "#126: keep_discarded_retry recovers mutually discarded split extremum cases" >::
+        run_example "kept_discarded_retry";
+      "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
+        let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
+        let reached = Strategy.without [] (fun () ->
+            ignore (infer_source ~integer_target:true source);
+            List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
         assert_bool "keep_discarded_retry should be reached" reached;
-        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
-        let expected = "∀k, n[1 ≤ k]. Nat → Num k → Num n → Bool" in
-        assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
-          (signature_tokens expected = signature_tokens actual);
-        InvarGenT.check_annotated annot;
-        Strategy.without ["keep_discarded_retry"] (fun () ->
-            match run () with
-            | _ -> assert_failure "succeeded without keep_discarded_retry"
-            | exception Terms.Contradiction (Num_sort, msg, _, _) ->
-              assert_bool msg (contains msg "discarded as dead code")
-            | exception exn ->
-              assert_failure ("unexpected rejection without keep_discarded_retry: " ^
-                              Printexc.to_string exn)));
+        assert_rejects ~integer_target:true "k = 1 is outside the inferred domain"
+          Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Num i → Num 0 = fun x -> " in
         ignore (infer_source (code ^ "f (x+1)"));

@@ -3440,9 +3440,11 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
   | () -> [], elim_uni @ ans_to_num_formula ans
   | exception (Terms.Contradiction _ as e)
     when discard_dead && Strategy.on Strategy.keep_discarded_retry ->
-    (* Another answer may make the discarded cases dead. Search again with
-       them kept, within the candidate budget of a retry, and report this
-       failure if that search fails too. *)
+    (* Another answer may make the discarded cases dead: under default flags,
+       shared split cases can discard each other on pass 1 and the retry kills
+       them while a sibling split arm stays live. Search again with them kept,
+       within the candidate budget of a retry, and report this failure if that
+       search fails too. *)
     let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
     and failed = !abd_fail_flag in
     let outer = !retry_fuel in
