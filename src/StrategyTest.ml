@@ -40,6 +40,7 @@ let witnesses : (Strategy.t * string * change) list =
     recover_caller, "moving_floor_calls", r Not_converging;
     unsplit_retry, "moving_floor_rising_test", r Num_abduction;
     fixed_for_retry, "guarded_client_key", r Num_budget;
+    keep_discarded_retry, "kept_discarded_retry", Rejects_saying "discarded as dead code";
     cycle_affine, "affine_cyclic_values", r Not_converging;
     cycle_planar, "weighted_prefix_cycle", r Num_abduction;
     cycle_word, "word_guard_cycle", r Num_abduction;
@@ -51,11 +52,9 @@ let witnesses : (Strategy.t * string * change) list =
 
 (* The strategies with no witness fixture in examples/: the four round-1
    proposal strategies that bench/results/ablation.md found unneeded by any
-   program (the finding for #18), plus keep_discarded_retry, which is shown
-   live by the direct NumS.abd test below. *)
+   program (the finding for #18). *)
 let no_witness : Strategy.t list =
-  Strategy.[boundary_probes; sampled_calls; symbolic_calls; guarded_calls;
-            keep_discarded_retry]
+  Strategy.[boundary_probes; sampled_calls; symbolic_calls; guarded_calls]
 
 let tests = "Strategy" >::: [
     "the strategy names are unique" >:: (fun () ->
@@ -103,46 +102,4 @@ let tests = "Strategy" >::: [
               assert_failure (file ^ " is rejected without " ^ s.Strategy.name ^ ": "
                               ^ Printexc.to_string exn)))
       witnesses;
-    "keep_discarded_retry keeps a branch discarded against a deferred recursive branch" >:: (fun () ->
-        let open Defs in
-        let i = VNam (Num_sort, "i") and j = VNam (Num_sort, "j") in
-        let bvs = vars_of_list [i; j] in
-        let q = {cmp_v = (fun _ _ -> Same_params); uni_v = (fun _ -> false);
-                 same_as = (fun _ _ -> ()); upward_of = (fun _ _ -> false);
-                 b_renaming = (fun _ -> VarMap.empty)} in
-        let num s = NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)) in
-        (* At iter_no = 1 the recursive branch enters guard_brs before it is
-           deferred to unproc_brs, so its conclusion [1 <= i] discards the
-           non-recursive branch [i <= 0 => 1 <= j]. Checking the discarded
-           branch then fails, and keep_discarded_retry recovers [1 <= j]. *)
-        let brs = [
-          true, [], num "i≤0", num "1≤j";
-          false, [], num "i≤0", num "1≤i";
-        ] in
-        let run () =
-          let saved_early = !NumS.early_num_abduction in
-          NumS.early_num_abduction := false;
-          Fun.protect ~finally:(fun () -> NumS.early_num_abduction := saved_early)
-            (fun () ->
-               NumS.abd q ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> false)
-                 ~nonparam_vars:VarSet.empty ~discard:[] ~iter_no:1 brs) in
-        let (_, ans), reached = Strategy.without [] (fun () ->
-            let res = run () in
-            res, List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
-        assert_bool "keep_discarded_retry should be marked reached" reached;
-        assert_bool "the retry should infer 1 <= j"
-          (NumS.implies_cnj (NumS.satisfiable_exn ans) (num "1≤j"));
-        let disabled_err, reached_off =
-          Strategy.without ["keep_discarded_retry"] (fun () ->
-              let res = try ignore (run ()); None with exn -> Some exn in
-              res, List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
-        assert_bool "keep_discarded_retry should be marked reached when disabled" reached_off;
-        match disabled_err with
-        | None ->
-          assert_failure "NumS.abd succeeded without keep_discarded_retry"
-        | Some (Terms.Contradiction (Num_sort, msg, _, _)) ->
-          assert_bool msg (InvarGenTTest.contains msg "discarded as dead code")
-        | Some exn ->
-          assert_failure ("unexpected rejection without keep_discarded_retry: " ^
-                          Printexc.to_string exn));
   ]

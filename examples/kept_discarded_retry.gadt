@@ -1,0 +1,33 @@
+(* Two term-distinct branches share the split of M into i = 0 and i = 1.
+   Against Right (j <= 0), each i = 1 case discards the other as dead code,
+   while both i = 0 cases already satisfy i <= j from 0 <= j.
+   Checking the discarded i = 1 case then fails under j <= 0, and
+   keep_discarded_retry recovers i <= j /\ j <= 0 with the i = 0 sibling live. *)
+datatype Choice : type
+datacons CA : Choice Bool
+datacons CB : Choice (Bool → Bool)
+
+datatype Tag : type
+datacons Left : ∀a. Choice a ⟶ Tag a
+datacons Right : ∀a. Tag a
+
+datatype Min01 : num * num
+datacons M : ∀i, j[0 = min(i, 1 + -i) ∧ 0 ≤ j]. Min01 (i, j)
+
+external let tie : ∀i, j. Min01 (i, j) → Num i → Num j → Min01 (i, j) = "fun m _ _ -> m"
+external let leq : ∀i, j[i ≤ j]. Num i → Num j → Bool = "fun i j -> assert (i <= j); true"
+external let nonpos : ∀j[j ≤ 0]. Num j → Bool = "fun j -> assert (j <= 0); true"
+
+let f t m x y =
+  match t with
+  | Right -> nonpos y
+  | Left ab ->
+    match tie m x y with
+    | M ->
+      match ab with
+      | CA -> leq x y
+      | CB -> leq x y
+
+let good_a = f (Left CA) M 0 0
+let good_b = f (Left CB) M 0 0
+let good_r = f Right M 0 0
