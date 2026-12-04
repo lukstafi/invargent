@@ -108,4 +108,32 @@ let tests = "Trace" >::: [
         let _, lines = Trace.capture (fun () -> infer_fixture "word_guard_cycle") in
         assert_has_line ~msg:"expected item node" ((=) "TRACE item node") lines;
         assert_has_line ~msg:"expected item shear" ((=) "TRACE item shear") lines);
+
+    "negative abduction trace reports selected proposals and drop outcomes" >:: (fun () ->
+        let _, lines = Trace.capture (fun () -> infer_fixture "state_dependent_interval") in
+        assert_has_line ~msg:"expected dropped local proposal on pass 2"
+          (fun l -> starts_with "TRACE neg_num pass=2 " l &&
+                    InvarGenTTest.contains l "stage=search " &&
+                    InvarGenTTest.contains l "live=0 dead=1 " &&
+                    InvarGenTTest.contains l "kept=[] " &&
+                    InvarGenTTest.contains l "dropped=[1 ≤ " &&
+                    has_time l) lines;
+        let source =
+          "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^
+          "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)\n" in
+        let _, lines = Trace.capture (fun () ->
+            InvarGenTTest.infer_source ~integer_target:true source) in
+        assert_has_line ~msg:"expected search-stage hint line"
+          (fun l -> starts_with "TRACE neg_num pass=1 " l &&
+                    InvarGenTTest.contains l "stage=search " &&
+                    InvarGenTTest.contains l "live=0 dead=1 " &&
+                    InvarGenTTest.contains l "dropped=[] " &&
+                    has_time l) lines;
+        assert_has_line ~msg:"expected answer-stage revalidation line keeping parameter bound"
+          (fun l -> starts_with "TRACE neg_num pass=1 " l &&
+                    InvarGenTTest.contains l "stage=answer " &&
+                    InvarGenTTest.contains l "live=0 dead=1 " &&
+                    InvarGenTTest.contains l "≤ 0" &&
+                    InvarGenTTest.contains l "dropped=[] " &&
+                    has_time l) lines);
   ]

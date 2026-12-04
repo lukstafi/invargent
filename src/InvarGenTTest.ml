@@ -1622,6 +1622,53 @@ let pick = efunction
         assert_scheme ~integer_target:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           ("external let need : ∀i[i ≤ 0]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> assert false | _ -> True)"));
+      "#108: mixed impossible and live guards keep the live bound" >:: (fun () ->
+        let body =
+          need_min ^
+          "let f = fun s x -> let y = need s in\n" ^
+          "  (match s with a when 1 <= a -> assert false\n" ^
+          "   | _ -> (match x with m when 1 <= m -> assert false | _ -> y))\n" in
+        let _, annot = infer_source ~integer_target:true (body ^ "let ok = f 0 0") in
+        InvarGenT.check_annotated annot;
+        let ml = Filename.temp_file "invargent_mixed_guards_" ".ml" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
+            let ch = open_out ml in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                let ppf = Format.formatter_of_out_channel ch in
+                OCaml.pr_ml ~funtys:false ~lettys:false ppf annot;
+                Format.pp_print_flush ppf ());
+            assert_equal ~printer:string_of_int 0
+              (Sys.command ("ocaml -noinit " ^ Filename.quote ml)));
+        assert_rejects ~integer_target:true "x = 1 reaches the live guard" Num_abduction
+          (body ^ "let bad = f 0 1");
+        assert_rejects ~integer_target:true "s = 1 violates need" Num_abduction
+          (body ^ "let bad = f 1 0"));
+      "#108: an impossible interval guard alongside a live guard admits both states" >:: (fun () ->
+        let body =
+          "datatype State : int\ndatacons A : State 0\ndatacons B : State 1\n" ^
+          "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
+          "external let accept : ∀i[i≤5]. Integer i → Bool = \"fun n -> assert (n <= 5); true\"\n" ^
+          "let base : ∀i. State i → Integer (4 i + 1) = function A -> 1 | B -> 5\n" ^
+          "let rec run : ∀i,k,n[0≤i ∧ i≤1 ∧ min(i,1 + -i)≤0 ∧ k≤4 i+1 ∧ 4 i+1≤k+2].\n" ^
+          "  State i → Integer n → Nat → ∃j[k≤j ∧ j≤k+2]. Integer j = fun s x -> efunction\n" ^
+          "  | Z -> (match x with u when 1 <= u -> assert false | _ -> base s)\n" ^
+          "  | S d -> let prior = run s x d in\n" ^
+          "           (match prior with r when 2 <= r && r <= 4 -> assert false | _ -> base s)\n" ^
+          "test (let a = (let p = run A 0 (S Z) in accept p) in " ^
+          "let p = run B 0 (S (S Z)) in accept p)\n" in
+        let _, annot = infer_source ~integer_target:true body in
+        InvarGenT.check_annotated annot;
+        let ml = Filename.temp_file "invargent_mixed_interval_" ".ml" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
+            let ch = open_out ml in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                let ppf = Format.formatter_of_out_channel ch in
+                OCaml.pr_ml ~funtys:false ~lettys:false ppf annot;
+                Format.pp_print_flush ppf ());
+            assert_equal ~printer:string_of_int 0
+              (Sys.command ("ocaml -noinit " ^ Filename.quote ml)));
+        assert_rejects ~integer_target:true "x = 1 reaches the live guard" Num_abduction
+          (body ^ "let bad = let p = run A 1 (S Z) in accept p"));
       "#6: the widened band of state_dependent_interval is reachable" >:: (fun () ->
         todo "#69: numeric abduction under call-key proposals runs past the time limit";
         assert_rejects ~integer_target:true "state B returns five" Num_abduction

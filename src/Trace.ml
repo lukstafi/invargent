@@ -100,3 +100,21 @@ let num_limit check used limit =
   if enabled () then
     emit (Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d t=%.3fs"
             check used limit (elapsed ()))
+
+let one_line s =
+  let buf = Buffer.create (String.length s) in
+  let in_space = ref false in
+  String.iter (fun c ->
+      match c with
+      | ' ' | '\t' | '\n' | '\r' ->
+        if Buffer.length buf > 0 then in_space := true
+      | c ->
+        if !in_space then (Buffer.add_char buf ' '; in_space := false);
+        Buffer.add_char buf c) s;
+  Buffer.contents buf
+
+let neg_num ~iter_no ~site ~stage ~live ~dead ~kept ~dropped =
+  if enabled () then
+    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
+    emit (Printf.sprintf "TRACE neg_num pass=%d%s stage=%s live=%d dead=%d kept=[%s] dropped=[%s] t=%.3fs"
+            iter_no site_str stage live dead (one_line kept) (one_line dropped) (elapsed ()))
