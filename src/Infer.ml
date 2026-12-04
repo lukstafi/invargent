@@ -2112,15 +2112,16 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
         | Failure msg when msg = "int_of_big_int" -> None)
   | _ -> None
 
+let index_variable = function
+  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
+  | _ -> None
+
 (* A first-order input with constructor heads and bare index variables
    determines a ground substitution for every hole it exposes. Align those
    holes bijectively before comparing the two complete public contracts. *)
 let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
-  let variable = function
-    | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) -> Some v
-    | _ -> None in
   let rec align (forward,backward as maps) a b =
-    match variable a, variable b, a, b with
+    match index_variable a, index_variable b, a, b with
     | Some v, Some w, _, _ when var_sort v = var_sort w ->
       if (VarMap.mem w forward && VarMap.find w forward <> v) ||
          (VarMap.mem v backward && VarMap.find v backward <> w) then raise Not_found;
@@ -2159,9 +2160,6 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
   preserving_fresh_ids @@ fun () ->
   let gvs, guard, ty = freshen_val_scheme inferred in
   let gvs_set = vars_of_list gvs in
-  let variable = function
-    | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
-    | _ -> None in
   let rec match_typ (num_sb, typ_sb, eqs as acc) a b =
     match a, b with
     | Fun (a1, b1), Fun (a2, b2) ->
@@ -2170,7 +2168,7 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
       when c1 = c2 && List.length args1 = List.length args2 ->
       List.fold_left2 match_typ acc args1 args2
     | _ when is_numeric_sort (typ_sort a) && is_numeric_sort (typ_sort b) ->
-      (match variable a with
+      (match index_variable a with
        | Some v when VarSet.mem v gvs_set && not (VarMap.mem v num_sb) &&
                      subsort (typ_sort b) (var_sort v) ->
          VarMap.add v (NumS.num_of b) num_sb, typ_sb, eqs
@@ -3220,7 +3218,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             let _,guard,ty as best_scheme = if best==original then old_scheme else scheme best in
             if guard=[] then best else
             let covered = match defsig with
-              | Some written_scheme when sig_cn <> [] ->
+              | Some ((_, _ :: _, _) as written_scheme) ->
                 covers_written_domain written_scheme best_scheme loc
               | _ -> false in
             if covered then best else

@@ -1115,7 +1115,7 @@ let pick = efunction
         assert_rejects "neither arm of the min requirement holds" Num_contradiction
           ("let f : ∀n[0 ≤ n ∧ n ≤ 1 ∧ min(1 + n, 2 + -n) ≤ 1/2]. Integer n → Bool = " ^
            "fun s -> True"));
-      "#130: skip value-pattern trials when the written guard covers the domain" >:: (fun () ->
+      "#130: skip value-pattern trials when the written guard covers the domain" >::: (
         let packet =
           "datatype Packet : int\n" ^
           "datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n" ^
@@ -1126,40 +1126,45 @@ let pick = efunction
           "external let ruse : ∀x[x ≤ 5]. RPacket x → Bool = \"fun _ -> true\"\n" in
         let count_solves lines =
           List.length (List.filter (fun line -> contains line "TRACE solve converged") lines) in
-        let check_skipped label prefix expected def =
-          let (schemes, annot), lines =
-            Strategy.without [] (fun () ->
-                let res = Trace.capture (fun () ->
-                    infer_source ~integer_target:true (prefix ^ def)) in
-                assert_bool (label ^ ": value_patterns should not be consulted")
-                  (not (List.memq Strategy.value_patterns (Strategy.reached ())));
-                res) in
-          InvarGenT.check_annotated annot;
-          assert_equal ~msg:(label ^ ": expected one solve without a value-pattern retry")
-            ~printer:string_of_int 1 (count_solves lines);
-          assert_equal ~msg:label ~printer:(fun s -> s) expected
-            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)) in
-        check_skipped "nonrecursive covered" packet "∀n[n ≤ 5]. Packet n → Bool"
-          "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
-        check_skipped "recursive covered" packet "∀n[n ≤ 5]. Packet n → Bool"
-          "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
-        check_skipped "repeated written index covered" packet
-          "∀n[n ≤ 5]. Packet n → Packet n → Bool"
-          "let f : ∀n[n ≤ 5]. Packet n → Packet n → Bool = fun p _ -> use p";
-        check_skipped "rational guard-only written index covered" rpacket
-          "∀x, y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool"
-          "let f : ∀x,y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool = fun p -> ruse p";
-        let schemes, annot =
-          Strategy.without [] (fun () ->
-              let res = infer_source ~integer_target:true
-                  (rpacket ^
-                   "let f : ∀x,y[x ≤ 5 ∧ y = min(0, x)]. RPacket x → Bool = fun p -> ruse p") in
-              assert_bool "extremum on a guard-only variable fails closed to the retry"
-                (List.memq Strategy.value_patterns (Strategy.reached ()));
-              res) in
-        InvarGenT.check_annotated annot;
-        assert_equal ~printer:(fun s -> s) "∀x, y[x ≤ 5 ∧ y=min (0, x)]. RPacket x → Bool"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
+        let skipped_case label prefix expected def =
+          label >:: (fun () ->
+            let ((schemes, annot), lines), reached =
+              Strategy.without [] (fun () ->
+                  let res = Trace.capture (fun () ->
+                      infer_source ~integer_target:true (prefix ^ def)) in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_equal ~msg:(label ^ ": expected one solve without a value-pattern retry")
+              ~printer:string_of_int 1 (count_solves lines);
+            assert_bool (label ^ ": value_patterns should not be consulted") (not reached);
+            InvarGenT.check_annotated annot;
+            assert_equal ~msg:label ~printer:(fun s -> s) expected
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes))) in
+        [
+          skipped_case "nonrecursive covered" packet "∀n[n ≤ 5]. Packet n → Bool"
+            "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
+          skipped_case "recursive covered" packet "∀n[n ≤ 5]. Packet n → Bool"
+            "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
+          skipped_case "repeated written index covered" packet
+            "∀n[n ≤ 5]. Packet n → Packet n → Bool"
+            "let f : ∀n[n ≤ 5]. Packet n → Packet n → Bool = fun p _ -> use p";
+          skipped_case "rational guard-only written index covered" rpacket
+            "∀x, y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool"
+            "let f : ∀x,y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool = fun p -> ruse p";
+          "extremum on a guard-only variable fails closed" >:: (fun () ->
+            let ((schemes, annot), lines), reached =
+              Strategy.without [] (fun () ->
+                  let res = Trace.capture (fun () ->
+                      infer_source ~integer_target:true
+                        (rpacket ^
+                         "let f : ∀x,y[x ≤ 5 ∧ y = min(0, x)]. RPacket x → Bool = fun p -> ruse p")) in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_bool "extremum on a guard-only variable fails closed to the retry" reached;
+            assert_equal ~msg:"expected fail-closed retry" ~printer:string_of_int 2
+              (count_solves lines);
+            InvarGenT.check_annotated annot;
+            assert_equal ~printer:(fun s -> s) "∀x, y[x ≤ 5 ∧ y=min (0, x)]. RPacket x → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
+        ]);
       "#130: keep value-pattern trials when inference narrows the written domain" >:: (fun () ->
         let packet =
           "datatype Packet : int\n" ^
