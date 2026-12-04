@@ -2617,6 +2617,10 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
       let value = v result in
       let zero = Cst (0,1) in
       let impossible = [Leq (Cst (1,1),zero,loc)] in
+      (* A sorted sample establishes that the input has an admission.
+         A sampling miss leaves the refutation undecided. *)
+      let admitted_input pre =
+        Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc) in
       (* A test witnesses a constructor arm only with a value whose entire
          constructor tree has a closed, index-free typing. *)
       let rec constructor_value ty expr = match ty,expr with
@@ -2638,9 +2642,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
           let at_input = function Cst _ as t -> t | t -> List.assoc t observed in
           let alternatives = List.map (fun band -> inside value (map_band at_input band) @ post) bands in
           let pre = test_premises csts in
-          (* A rational overapproximation of admitted keys is safe for a
-             cover, provided the concrete input actually has an admission. *)
-          Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc) &&
+          admitted_input pre &&
           let admitted = concat_map (fun cell ->
               let facts = pre @ cell in
               let hidden = VarSet.diff (fvs_formula facts) keys in
@@ -2807,6 +2809,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
   let solve_item ?(propose_call=(fun _ -> [])) ?(refutes=(fun () -> false))
       ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
     let initial_packages = !all_ex_types in
+    let refutation = lazy (refutes ()) in
     let exception Key_refuted in
     let search ?(call_constraints=Restrict_calls []) bounds =
       let run (e, tests) =
@@ -2843,7 +2846,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
         let seen = ref false in
         try search (Observe_comparisons seen) with
         | (NoAnswer _ | Contradiction _) as original ->
-          if refutes () then raise Key_refuted;
+          if Lazy.force refutation then raise Key_refuted;
           if not !seen then raise original;
           let keep_original = NumS.keep_abd_failure original in
           let ambiguous = ref false and bands = ref [] in

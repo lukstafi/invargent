@@ -1497,7 +1497,7 @@ let pick = efunction
         assert_rejects ~integer_target:true
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "result_dependent_key" ^ ".gadt")));
-      "a test of Z cannot witness an impossible constructor arm" >:: (fun () ->
+      "a test of Z cannot witness the guarded S arm" >:: (fun () ->
         let source = input_file (example_path "result_dependent_key" ^ ".gadt")
           |> replace_all ~sub:"datatype Nat"
                ~by:"datatype Mark : int\ndatacons Present : Mark 1\n\ndatatype Nat"
