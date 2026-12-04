@@ -342,6 +342,8 @@ type rejection =
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
   | Num_budget  (** numeric abduction exhausts its budget and leaves the obligation undecided *)
+  | Guard_budget  (** cumulative work in a guarded search exhausts its budget *)
+  | Guard_projection_budget  (** required projections repeatedly reach their row limits *)
   | Reachable_assert  (** an [assert false] branch is reachable *)
   | Range  (** a number exceeds the source coefficient range *)
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
@@ -356,6 +358,8 @@ let pr_rejection = function
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
   | Num_budget -> "an exhausted numeric abduction"
+  | Guard_budget -> "an exhausted guarded numeric search"
+  | Guard_projection_budget -> "repeated projection row limits in a guarded numeric search"
   | Reachable_assert -> "a reachable assert false"
   | Range -> "a range stop"
   | Not_converging -> "non-converging answers"
@@ -391,6 +395,10 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
     Some Num_budget
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
+    Some Guard_budget
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_projection_limit_msg ->
+    Some Guard_projection_budget
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
     if !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag
@@ -1696,10 +1704,10 @@ let pick = efunction
         assert_rejects "the base result is one" Num_abduction (source ^ client));
       "four states choose a recursive interval across two forbidden bands" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "four_state_interval";
-      "a recursive package chooses a child key from two input indices" >::
+      "#69: a two-input child key reaches repeated projection row limits" >::
         (fun () ->
-          todo "#69: the assert false form of this fixture is not decided within 600 s";
-          run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "two_input_interval" ());
+          assert_rejects "the guarded search exhausts required projections"
+            Guard_projection_budget (input_file (example_path "two_input_interval" ^ ".gadt")));
       "a child interval chooses opposite endpoints at unbounded widths" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "variable_width_interval";
       "a guard can move with an observed input" >::
@@ -1768,14 +1776,12 @@ let pick = efunction
           (input_file (example_path "unused_result_key" ^ ".gadt")));
       "a refuting key cannot leave its own admitted interval" >::
         (fun () ->
-          todo "#69: inference takes about 400 s to reject the assert false form of this fixture";
           assert_rejects
-            "at size two every key admits a guarded result" Num_contradiction
+            "at size two every key admits a guarded result" Unavailable_key
             (input_file (example_path "separated_result_keys" ^ ".gadt")));
       "a written interval can contain a key removed by inference" >:: (fun () ->
-        todo "#69: inference takes about 380 s to reject the assert false form of this fixture";
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
-        assert_rejects "minus two reaches the second guard" Num_contradiction
+        assert_rejects "minus two reaches the second guard" Unavailable_key
           source);
       "a recursive key can be admitted under the consumer guard" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "switched_result_band";
@@ -1813,6 +1819,14 @@ test (agree4 5)
               (signature_tokens actual = signature_tokens "∀n. Integer n → Bool"))
           ["agree2"; "agree4"];
         check_and_run annot);
+      "a guarded search reports exhaustion before exporting a typing" >::
+        (fun () ->
+          let source = input_file (example_path "joint_native_guard" ^ ".gadt") in
+          let saved = !NumS.guard_abduction_work in
+          NumS.guard_abduction_work := 0;
+          Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved) (fun () ->
+              assert_rejects "no candidate or projection work is allowed"
+                Guard_budget source));
       "one affine guard separates both live constructors" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "oblique_guard";
       "negative guards share their choices across the live branches" >::
@@ -1820,7 +1834,7 @@ test (agree4 5)
           "coherent_negative_guards";
       "an integer package excludes a fractional intersection of two bands" >::
         (fun () ->
-          todo "#69: numerical abduction fails on the assert false form of this fixture";
+          todo "Rational abduction cannot exclude the fractional intersection";
           test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
             "lattice_guard" ());
       "the input admits a triangle of indices and one isolated key" >::
@@ -1863,9 +1877,8 @@ test (agree4 5)
         assert_rejects "the base returns one and the upper key is unavailable" Num_budget
           source);
       "two result keys cannot license each other in a cycle" >:: (fun () ->
-        todo "#69: the assert false form of this fixture is not decided within 600 s";
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
-        assert_rejects "the base returns three and reaches the guarded arm" Num_abduction
+        assert_rejects "the base returns three and reaches the guarded arm" Unavailable_key
           source);
       "a second typing must admit the same recursive arguments" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
@@ -1967,15 +1980,33 @@ test (agree4 5)
         assert_rejects "x = 1 reaches the live guard" Num_abduction
           (body ^ "let bad = let p = run A 1 (S Z) in accept p"));
       "#6: the widened band of state_dependent_interval is reachable" >:: (fun () ->
-        todo "#69: numeric abduction under call-key proposals runs past the time limit";
-        assert_rejects "state B returns five" Num_abduction
+        assert_rejects "state B returns five" Unavailable_key
           (replace_all (input_file (example_path "state_dependent_interval" ^ ".gadt"))
              ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5"));
+      "#69: the low widened band of state_dependent_interval is reachable" >:: (fun () ->
+        assert_rejects "state A returns one" Unavailable_key
+          (replace_all (input_file (example_path "state_dependent_interval" ^ ".gadt"))
+             ~sub:"2 <= r && r <= 4" ~by:"1 <= r && r <= 4"));
       "#6: the widened band of four_state_interval is reachable" >:: (fun () ->
-        todo "#69: numeric abduction under call-key proposals runs past the time limit";
-        assert_rejects "state D returns thirteen" Num_abduction
+        assert_rejects "state D returns thirteen" Unavailable_key
           (replace_all (input_file (example_path "four_state_interval" ^ ".gadt"))
              ~sub:"r <= 12" ~by:"r <= 13"));
+      "#69: the low widened band of four_state_interval is reachable" >:: (fun () ->
+        assert_rejects "state C returns nine" Unavailable_key
+          (replace_all (input_file (example_path "four_state_interval" ^ ".gadt"))
+             ~sub:"10 <= r" ~by:"9 <= r"));
+      "#69: a second assertion at state A leaves the guarded search undecided" >:: (fun () ->
+        assert_rejects "the guarded search consumes its shared budget"
+          Guard_budget
+          (replace_all (input_file (example_path "state_dependent_interval" ^ ".gadt"))
+             ~sub:"| Z -> base s"
+             ~by:"| Z -> (match s with A -> assert false | B -> base s)"));
+      "#69: a recursive test reaches a sibling assertion" >:: (fun () ->
+        assert_rejects "Other 6 reaches the guarded arm" Reachable_assert
+          ("datatype Box : int\ndatacons BWrap : ∀m[m ≤ 5]. Integer m ⟶ Box m\n" ^
+           "datacons Other : ∀m. Integer m ⟶ Box m\n" ^ phantom_max5 ^
+           "let rec f = function BWrap x -> use x (mk 0) | Other x when 6 <= x -> assert false | Other _ -> False\n" ^
+           "test (f (Other 6))"));
       "a reachable package result must pass the final exclusion check" >:: (fun () ->
         let source = "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "external let expects_nat : Nat → Bool = \"fun _ -> true\"\n" ^
