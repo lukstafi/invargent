@@ -1378,15 +1378,16 @@ let choices ~cmp_v ~intro_cho_ineq optis suboptis =
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
-let rec exists_linear_case ?charge ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
+let rec exists_linear_case ?charge ?(charge_branch=ignore) ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
   | [] -> accepts eqs ineqs
   | arms :: rest ->
     List.exists (fun arm ->
+        charge_branch 1;
         let eqn, ineqn, _, _ = split_formula arm in
         try
           let eqs, ineqs, _, _ =
             solve ?charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
-          exists_linear_case ?charge ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
+          exists_linear_case ?charge ~charge_branch ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
         with Terms.Contradiction _ -> false) arms
 
 let implies ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
@@ -4883,11 +4884,11 @@ let state_cmp_w (xs,_,_) (ys,_,_) = match xs, ys with
   | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
   | (x,_)::_, (y,_)::_ -> state_cmp_v x y
 
-let state_has_case ?charge accepts (eqs, bounds, optis, suboptis) =
-  exists_linear_case ?charge ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
+let state_has_case ?charge ?charge_branch accepts (eqs, bounds, optis, suboptis) =
+  exists_linear_case ?charge ?charge_branch ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
-let satisfiable_case_charged ~charge ?state accepts cnj =
+let satisfiable_case_charged ~charge ?charge_branch ?state accepts cnj =
   let eqs, ineqs, optis, suboptis = match state with
     | None -> None, None, None, None
     | Some (eqs, ineqs, optis, suboptis) ->
@@ -4896,7 +4897,7 @@ let satisfiable_case_charged ~charge ?state accepts cnj =
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let eqs, ineqs, optis, suboptis =
     solve ~charge ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
-  if not (state_has_case ~charge accepts (eqs,ineqs,optis,suboptis)) then (
+  if not (state_has_case ~charge ?charge_branch accepts (eqs,ineqs,optis,suboptis)) then (
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
@@ -5273,7 +5274,7 @@ let implies_cnj ?max_rows state cnj =
    The solver has paired every lower bound with every upper bound. Its
    remaining bounds for a pivot mention only later variables, so a valuation
    of the retained rows extends in reverse pivot order over the rationals. *)
-let project_exists_charged ~charge ~vars phi =
+let project_exists_charged ~charge ?(charge_cases=false) ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
@@ -5308,6 +5309,7 @@ let project_exists_charged ~charge ~vars phi =
           List.fold_left (fun cells arm -> match cells with
               | []::_ -> cells
               | _ ->
+                if charge_cases then charge 1;
                 try
                   let eqs,bounds,_,_ =
                     solve ~charge ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
@@ -5322,8 +5324,8 @@ let project_exists_charged ~charge ~vars phi =
     | _ -> List.map (fun cell -> shared @ cell) (unique_sorted cells)
   with Terms.Contradiction _ -> []
 
-let project_exists ?max_rows ~vars phi =
-  project_exists_charged ~charge:(row_charge max_rows) ~vars phi
+let project_exists ?max_rows ?charge_cases ~vars phi =
+  project_exists_charged ~charge:(row_charge max_rows) ?charge_cases ~vars phi
 
 let cycle_rows phi =
   let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v phi in
@@ -6681,8 +6683,8 @@ let conditional_satisfiable_charged ~charge pre openings =
           List.exists (branch true) (violations atom)) admits in
   match satisfiable pre with Left _ -> false | Right state -> possible state false openings
 
-let conditional_satisfiable pre openings =
-  conditional_satisfiable_charged ~charge:ignore pre openings
+let conditional_satisfiable ?max_rows pre openings =
+  conditional_satisfiable_charged ~charge:(row_charge max_rows) pre openings
 
 let project_single_cell ?max_rows ~vars ~admission phi =
   let charge = row_charge max_rows in
@@ -7111,6 +7113,68 @@ let coordinate_interval eqs bounds values v =
 let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
+
+let constant_witness ~max_rows ~integer value phi loc =
+  let charge = row_charge (Some max_rows) in
+  let coordinate = Terms.fresh_var (if integer then Int_sort else Num_sort) in
+  let facts = Eq (Lin (1,1,coordinate),value,loc) :: phi in
+  let variables = VarSet.elements (fvs_formula facts) in
+  let found = ref None in
+  let sample eqs bounds =
+    charge 1;
+    let rec assign values = function
+    | [] ->
+      found := Some (expand_cst (VarMap.find coordinate values));
+      true
+    | x::rest ->
+      let lo,hi = coordinate_interval eqs bounds values x in
+      let choose n =
+        charge 1;
+        assign (VarMap.add x n values) rest in
+      if var_sort x <> Int_sort then choose (nearest_in_interval (lo,hi) (!/0)) else
+      let lo,hi = Option.map ceiling_num lo,Option.map floor_num hi in
+      match lo,hi with
+      | Some l,Some h when l >/ h -> false
+      | _ ->
+        let nearest = nearest_in_interval (lo,hi) (!/0) in
+        let rec retry offset =
+          let above = nearest +/ offset and below = nearest -/ offset in
+          let fits_above = Option.fold ~none:true ~some:(fun h -> above <=/ h) hi
+          and fits_below = Option.fold ~none:true ~some:(fun l -> l <=/ below) lo in
+          (fits_above && choose above) || (fits_below && choose below) ||
+          ((fits_above || fits_below) && retry (offset +/ !/1)) in
+        choose nearest || retry (!/1) in
+    assign VarMap.empty variables in
+  (try ignore (satisfiable_case_charged ~charge ~charge_branch:charge sample facts)
+   with Terms.Contradiction _ -> ());
+  !found
+
+let bounded_integer_points ~max_rows ~max_points value formulas loc =
+  let charge = row_charge (Some max_rows) in
+  let coordinate = Terms.fresh_num_var () in
+  let link = Eq (Lin (1,1,coordinate),value,loc) in
+  let points = ref [] in
+  let rec add hi n =
+    if n <=/ hi then (
+      if not (List.exists ((=/) n) !points) then (
+        if List.length !points >= max_points then raise Projection_limit;
+        points := n :: !points);
+      add hi (n +/ !/1)) in
+  let collect eqs bounds =
+    charge 1;
+    (match coordinate_interval eqs bounds VarMap.empty coordinate with
+     | Some lo,Some hi -> add (floor_num hi) (ceiling_num lo)
+     | _ -> raise Projection_limit);
+    (* Keep visiting the linear cases to cover every interval. *)
+    false in
+  List.iter (fun phi ->
+      let facts = link :: phi in
+      let hidden = VarSet.remove coordinate (fvs_formula facts) in
+      List.iter (fun cell ->
+          try ignore (satisfiable_case_charged ~charge ~charge_branch:charge collect cell)
+          with Terms.Contradiction _ -> ())
+        (project_exists_charged ~charge ~charge_cases:true ~vars:hidden facts)) formulas;
+  List.map expand_cst !points
 
 (* The largest number of rows one check of [separating_guard] may derive.
    In the test suite no check there derives more than 14. Before the

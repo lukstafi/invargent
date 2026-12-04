@@ -323,6 +323,16 @@ let infer_source ?(integer_target=false) source =
   Infer.infer_prog ~integer_target ~check_excluded:InvarGenT.solve_checked
     InvarGenT.solver (Infer.normalize_program program)
 
+let check_and_run annot =
+  InvarGenT.check_annotated annot;
+  let ml, ch = Filename.open_temp_file "invargent_inline_" ".ml" in
+  Fun.protect ~finally:(fun () -> close_out_noerr ch; Sys.remove ml) (fun () ->
+      Format.fprintf (Format.formatter_of_out_channel ch) "%a@.%!"
+        (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
+      close_out ch;
+      assert_equal ~printer:string_of_int 0
+        (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
+
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
     instead of passing as the expected rejection. *)
@@ -1480,38 +1490,37 @@ let pick = efunction
           (body ^ "test (let p = run 3 (S (S Z)) in observe p)");
         let _, annot = infer_source ~integer_target:true
             (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
-        InvarGenT.check_annotated annot;
-        let ml = Filename.temp_file "invargent_two_bands_" ".ml" in
-        Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
-            let ch = open_out ml in
-            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                let ppf = Format.formatter_of_out_channel ch in
-                OCaml.pr_ml ~funtys:false ~lettys:false ppf annot;
-                Format.pp_print_flush ppf ());
-            assert_equal ~printer:string_of_int 0
-              (Sys.command ("ocaml -noinit " ^ Filename.quote ml))));
+        check_and_run annot);
       "one fractional key excludes both possible positive results" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "the first search exhausts its budget" Num_budget
-          (input_file (example_path "result_dependent_key" ^ ".gadt"));
-        assert_bool "the hint names the abduction failure limit" !NumS.abd_fail_flag);
+          "at size three every key admits a result between 1 and 3" Unavailable_key
+          (input_file (example_path "result_dependent_key" ^ ".gadt")));
+      "a test of Z cannot witness the guarded S arm" >:: (fun () ->
+        let source = input_file (example_path "result_dependent_key" ^ ".gadt")
+          |> replace_all ~sub:"datatype Nat"
+               ~by:"datatype Mark : int\ndatacons Present : Mark 1\n\ndatatype Nat"
+          |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : Mark 0 * Nat ⟶ Nat"
+          |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
+          |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
+        assert_rejects ~integer_target:true "only S would reach the guard, and Mark 0 is empty"
+          Num_budget source);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size three every key admits a result between 1 and 3" Num_budget
+          "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "reflected_result_key" ^ ".gadt")));
       "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "a base result of two reaches the guarded arm" Num_budget
+        assert_rejects ~integer_target:true "at size three every key admits a guarded result" Unavailable_key
           source);
       "one result typing cannot license the next" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size six no single key keeps every result out of the guard" Num_budget
+          "at size nine no single key keeps every result out of the guard" Unavailable_key
           (input_file (example_path "staged_result_keys" ^ ".gadt")));
       "no single key avoids both guards of the recursive result" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size three every key admits a guarded result" Num_abduction
+          "at size four every key admits a guarded result" Unavailable_key
           (input_file (example_path "unused_result_key" ^ ".gadt")));
       "a refuting key cannot leave its own admitted interval" >::
         (fun () ->
@@ -1556,11 +1565,32 @@ let pick = efunction
       "the input admits a triangle of indices and one isolated key" >::
         test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "limit_result_keys";
+      "concrete tests choose an admitted key when zero is excluded" >:: (fun () ->
+        let source = input_file (example_path "limit_result_keys" ^ ".gadt") in
+        (* Translate the phantom key by one, keeping the runtime arguments. *)
+        let source = source
+          |> replace_all ~sub:"0≤x ∧ x≤1" ~by:"1≤x ∧ x≤2"
+          |> replace_all ~sub:"i+x + -1,2 + -i + -x" ~by:"i+x + -2,3 + -i + -x"
+          |> replace_all ~sub:"x+l + -1,1 + -x" ~by:"x+l + -2,2 + -x" in
+        let timeout = !NumS.abd_timeout_count in
+        let _, annot = Fun.protect
+            ~finally:(fun () -> NumS.abd_timeout_count := timeout) (fun () ->
+                NumS.abd_timeout_count := 40;
+                infer_source ~integer_target:true source) in
+        let fixed = List.concat_map (function
+            | Terms.ILetRecVal (_, "run", _, _, _, choices, _, _) ->
+              List.filter_map (function
+                  | Terms.PVar ((("p" | "q") as name),_), (Terms.WParams [_],[]) -> Some name
+                  | _ -> None) choices.packages
+            | _ -> []) annot in
+        assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
+        check_and_run annot);
       "an odd width requires a fractional phantom index" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "scaled_result_key";
       "all typings keep the actual recursive argument fixed" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
-        assert_rejects ~integer_target:true "flag one returns one and enters the guard" Num_budget source);
+        assert_rejects ~integer_target:true "flag one fixes the result at one, inside the guard"
+          Unavailable_key source);
       "opposite keys cover the same guard in different states" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "opposite_result_bands";
       "a forced client key exposes the interior guard certificate" >::
