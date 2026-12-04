@@ -889,6 +889,27 @@ type discarded =
   (TermAbd.answer list, NumDefs.formula list,
    OrderDefs.formula list, unit) sep_sorts
 
+let rec trim_atoms unneeded kept = function
+  | [] -> List.rev kept
+  | a::rest ->
+    if unneeded a (List.rev_append kept rest) then trim_atoms unneeded kept rest
+    else trim_atoms unneeded (a::kept) rest
+
+let dropped_atoms raw kept =
+  let remove_one x xs =
+    let rec aux acc = function
+      | [] -> None
+      | y::ys when NumDefs.eq_atom x y -> Some (List.rev_append acc ys)
+      | y::ys -> aux (y::acc) ys in
+    aux [] xs in
+  let rec aux remaining acc = function
+    | [] -> List.rev acc
+    | a::rest ->
+      match remove_one a remaining with
+      | Some remaining' -> aux remaining' acc rest
+      | None -> aux remaining (a::acc) rest in
+  aux kept [] raw
+
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[]) ~discard brs neg_brs =
   let dissociate = iter_no <= 0 in
@@ -1063,8 +1084,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              Some (cnj, loc)
            with Contradiction _ -> None)
         neg_brs in
-  let neg_num ans_num =
-    if neg_cns_post = [] then []
+  let mentions_input a =
+    VarSet.exists (fun v -> VarSet.mem v bvs || q.uni_v v) (NumDefs.fvs_atom a) in
+  let all_input a =
+    let vs = NumDefs.fvs_atom a in
+    not (VarSet.is_empty vs) &&
+    VarSet.for_all (fun v -> VarSet.mem v bvs || q.uni_v v) vs in
+  let still_excludes guards full =
+    let unsat atoms guard = not (is_right (NumS.satisfiable (atoms @ guard))) in
+    let excluded = List.filter (unsat full) guards in
+    fun atoms -> List.for_all (unsat atoms) excluded in
+  let neg_num ~allow_hints ans_num =
+    if neg_cns_post = [] then [], [], [], 0, 0
     else
       (* Branches to verify disjuncts from negative
          constraints. Coalesce facts from subsumed branches. *)
@@ -1087,26 +1118,63 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              let cnj = c.cnj_num in
              let elimvs =
                VarSet.diff (NumDefs.fvs_formula cnj) bvs in
-             try Some (snd (NumS.simplify q elimvs cnj), lc)
+             try Some (cnj, snd (NumS.simplify q elimvs cnj), lc)
              with Contradiction _ -> None)
           neg_cns_post in
-      let proposal = NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
+      (* Partition into satisfiable guards and guards that already contradict
+         themselves under min/max splitting. Isolating live guards keeps an
+         impossible guard from injecting local restrictions or skewing the
+         separator search. *)
+      let live_neg, dead_neg =
+        List.partition
+          (fun (_, guard, _) -> is_right (NumS.satisfiable (ans_num @ guard)))
           num_neg_cns in
-      let variables = NumDefs.fvs_formula proposal in
-      (* A restriction on a parameter can guide positive abduction.
-         A ground proposal cannot narrow the local indices. *)
-      if not (VarSet.is_empty variables) &&
-         not (VarSet.exists (fun v -> VarSet.mem v bvs || q.uni_v v) variables) &&
-         List.for_all (fun (guard, _) ->
-             not (is_right (NumS.satisfiable guard))) num_neg_cns
-      then []
-      else proposal in
-  let neg_num_res =
-    if !neg_before_abd then neg_num []
-    else [] in
+      let live_origs = List.map (fun (orig, _, _) -> orig) live_neg in
+      let live_raw =
+        if live_neg = [] then []
+        else
+          NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
+            (List.map (fun (_, guard, lc) -> guard, lc) live_neg) in
+      let live_proposal =
+        if live_raw = [] then []
+        else
+          let excludes = still_excludes live_origs (ans_num @ live_raw) in
+          let step1 =
+            trim_atoms (fun a others ->
+                not (all_input a) && excludes (ans_num @ others))
+              [] live_raw in
+          trim_atoms (fun a others ->
+              all_input a && excludes (ans_num @ others))
+            [] step1 in
+      (* Impossible guards need no exclusion, but a bound mentioning a
+         parameter or universal can still guide positive abduction. Keep only
+         such input bounds for search, then revalidate them after abduction. *)
+      let dead_raw =
+        if dead_neg = [] || (not allow_hints && not (Trace.enabled ())) then []
+        else
+          NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
+            (List.map (fun (_, guard, lc) -> guard, lc) dead_neg) in
+      let dead_hints =
+        if allow_hints then List.filter mentions_input dead_raw
+        else [] in
+      let live_count = List.length live_neg
+      and dead_count = List.length dead_neg in
+      if Trace.enabled () && num_neg_cns <> [] then (
+        let kept = live_proposal @ dead_hints in
+        let dropped = dropped_atoms (live_raw @ dead_raw) kept in
+        Trace.neg_num ~iter_no ~site:trace_site ~stage:"search"
+          ~live:live_count ~dead:dead_count
+          ~kept:(pr_to_str NumDefs.pr_formula kept)
+          ~dropped:(pr_to_str NumDefs.pr_formula dropped));
+      live_proposal, dead_hints, live_origs, live_count, dead_count in
+  let run_num_abd = not dissociate && not !no_num_abduction in
+  let live_proposal, dead_hints, live_origs, live_count, dead_count =
+    if !neg_before_abd then neg_num ~allow_hints:run_num_abd []
+    else [], [], [], 0, 0 in
+  let search_neg = live_proposal @ dead_hints in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
   let nvs, ans_num =
-    if dissociate || !no_num_abduction then [], []
+    if not run_num_abd then [], []
     else
       try
         (* [tvs] includes alien variables! *)
@@ -1117,7 +1185,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?caller_checks
           ~discard:discard.at_num ~iter_no ?trace_site
           (* [true] means non-recursive *)
-          ((true, [], [], neg_num_res)::brs_num)
+          ((true, [], [], search_neg)::brs_num)
       with
       | Contradiction _ as e ->
         (*[* Format.printf "abd: num dead code@\n%!"; *]*)
@@ -1204,17 +1272,115 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           not (VarSet.subset vs scope) ||
           let local = List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope) atoms in
           NumS.implies_cnj (NumS.satisfiable_exn local) [a]) xbvs in
-    let rec trim kept = function
-      | [] -> List.rev kept
-      | (NumDefs.Eq _ as a)::rest -> trim (a::kept) rest
-      | a::rest ->
-          let others = List.rev_append kept rest in
-          if interface_redundant a others && sufficient others then trim kept rest
-          else trim (a::kept) rest in
-    trim [] ans_num in
+    trim_atoms (fun a others ->
+        match a with
+        | NumDefs.Eq _ -> false
+        | _ -> interface_redundant a others && sufficient others)
+      [] ans_num in
+  (* Revalidate atoms implicated by the negative search proposal against the
+     positive obligations, recursive-call obligations of kept atoms, and
+     original live guards. Unrelated atoms stay untouched. *)
+  let ans_num =
+    if not (!neg_before_abd && run_num_abd) || search_neg = [] || discard.at_num <> []
+    then ans_num
+    else
+      match NumS.satisfiable ans_num with
+      | Left _ -> ans_num
+      | Right full_state ->
+        let excludes = still_excludes live_origs ans_num in
+        let br_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
+        let call_branch_states =
+          if not (recover_caller && Strategy.on Strategy.recover_caller) then []
+          else
+            map_some (fun (_, uses, prem, _) ->
+                if uses = [] then None
+                else
+                  try Some (uses, prem, NumS.satisfiable_exn ~state:full_state prem)
+                  with Contradiction _ -> None)
+              verif_brs_num in
+        let at_call atoms (i, rn) =
+          let vars = try List.assoc i xbvs with Not_found -> VarSet.empty in
+          map_some (fun atom ->
+              let vs = NumDefs.fvs_atom atom in
+              if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
+              else Some (NumDefs.hvsubst_atom rn atom)) atoms in
+        let sufficient_cand cand =
+          match NumS.satisfiable cand with
+          | Left _ -> false
+          | Right state ->
+            excludes cand &&
+            List.for_all (fun (prem, concl) ->
+                try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) concl
+                with Contradiction _ -> true) br_checks &&
+            List.for_all (fun (uses, prem, full_prem_state) ->
+                let obligations = concat_map (at_call cand) uses in
+                let holds =
+                  List.filter (fun atom -> NumS.implies_cnj full_prem_state [atom])
+                    obligations in
+                if holds = [] then true
+                else
+                  try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) holds
+                  with Contradiction _ -> true) call_branch_states in
+        let stops_implying cur_state cand_state =
+          List.exists (fun h ->
+              NumS.implies_cnj cur_state [h] &&
+              not (NumS.implies_cnj cand_state [h]))
+            search_neg in
+        (* Capture atoms whose individual removal from the initial answer stops
+           implying a proposal atom, so two atoms jointly implying one proposal
+           can both be tested. *)
+        let init_implicated =
+          let rec collect acc prev = function
+            | [] -> acc
+            | a::rest ->
+              let others = List.rev_append prev rest in
+              let acc =
+                match NumS.satisfiable others with
+                | Right st when stops_implying full_state st -> a :: acc
+                | _ -> acc in
+              collect acc (a::prev) rest in
+          collect [] [] ans_num in
+        let relaxations = function
+          | NumDefs.Eq (t1, t2, lc) ->
+            [[]; [NumDefs.Leq (t1, t2, lc)]; [NumDefs.Leq (t2, t1, lc)]]
+          | _ -> [[]] in
+        let rec pass pred kept = function
+          | [] -> List.rev kept
+          | a::rest ->
+            if not (pred a) then pass pred (a::kept) rest
+            else
+              let cur = List.rev_append kept (a::rest) in
+              let cur_state = NumS.satisfiable cur in
+              let was_init = List.memq a init_implicated in
+              let rec try_relax = function
+                | [] -> pass pred (a::kept) rest
+                | repl::more ->
+                  let cand = List.rev_append kept (repl @ rest) in
+                  let implicated =
+                    match cur_state, NumS.satisfiable cand with
+                    | Right cs, Right cands ->
+                      stops_implying cs cands || (repl = [] && was_init)
+                    | _ -> false in
+                  if implicated && sufficient_cand cand then
+                    pass pred (List.rev_append repl kept) rest
+                  else try_relax more in
+              try_relax (relaxations a) in
+        let trimmed =
+          let step1 = pass (fun a -> not (all_input a)) [] ans_num in
+          pass all_input [] step1 in
+        if Trace.enabled () then (
+          let dropped = dropped_atoms ans_num trimmed in
+          Trace.neg_num ~iter_no ~site:trace_site ~stage:"answer"
+            ~live:live_count ~dead:dead_count
+            ~kept:(pr_to_str NumDefs.pr_formula trimmed)
+            ~dropped:(pr_to_str NumDefs.pr_formula dropped));
+        trimmed in
   let ans_typ = to_formula ans_typ in
-  let neg_num_res =
-    if not !neg_before_abd then neg_num ans_num
-    else neg_num_res in
+  let final_num =
+    if not !neg_before_abd then
+      let live_post, _, _, _, _ = neg_num ~allow_hints:false ans_num in
+      live_post @ ans_num
+    else if run_num_abd then ans_num
+    else live_proposal @ ans_num in
   cand_bvs, alien_eqs,
-  (nvs @ tvs, ans_typ @ NumS.formula_of_sort (neg_num_res @ ans_num))
+  (nvs @ tvs, ans_typ @ NumS.formula_of_sort final_num)
