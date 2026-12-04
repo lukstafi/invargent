@@ -739,6 +739,15 @@ let fractional = needs_half half
               (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
             close_out chan;
             assert_equal 0 (Sys.command ("ocaml -noinit " ^ Filename.quote path))));
+      "rational values cannot be guard operands" >::: (
+        let externals = {|
+external let half : Num (1/2) = "0.5"
+external let limit : Num 1 = "1."
+|} in
+        let reject body () = assert_rejects "a rational guard operand" Type_mismatch
+            (externals ^ "let bad = " ^ body) in
+        ["if" >:: reject "if half <= limit && limit <= limit then True else False";
+         "when" >:: reject "match True with True when half <= limit -> True | _ -> False"]);
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
         let positive = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"" in
         let negative = "external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"" in
