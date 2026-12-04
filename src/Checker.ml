@@ -1108,7 +1108,8 @@ let failure_reason = function
   | Smt.Unsat -> assert false
 
 (* Wall-clock time in milliseconds shared by the diagnosis queries of one
-   program check. [None] disables the timer. [Some 0.] is a spent budget. *)
+   program check. [None] disables the timer. A timed budget is spent when
+   less than one millisecond remains. *)
 type diag_budget = { mutable remaining_ms : float option }
 
 let new_diag_budget timeout_ms =
@@ -1118,13 +1119,12 @@ let new_diag_budget timeout_ms =
 let diag_exhausted budget =
   match budget.remaining_ms with Some ms -> ms < 1. | None -> false
 
-(* Run a diagnosis sub-query within [budget]. Both building the filtered
-   goal and solving it share one wall-clock deadline and are charged to
-   [budget]. Returns [None] without calling [make_goal] or the solver when
-   less than one millisecond remains. *)
+(* The solver's resource limit bounds each diagnosis sub-query. With a
+   timer, building the filtered goal and solving it share a deadline and
+   both spend [budget]. A spent budget skips both steps. *)
 let diag_query budget solver ob make_goal =
-  if diag_exhausted budget then None else
   match budget.remaining_ms with
+  | Some ms when ms < 1. -> None
   | None -> Some (query solver ob (make_goal ()))
   | Some remaining_ms ->
     let start = Unix.gettimeofday () in
