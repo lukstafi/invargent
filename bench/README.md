@@ -141,6 +141,6 @@ The examples declare halving as exact, `div2 : ∀n. Integer (2 n) → Integer n
 python3 bench/floor_division.py
 ```
 
-The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy.
+The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. Use `--check-timeout MS` to select the checker limit per obligation.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The experiment notes](floor/NOTES.md) record the original run at `72d7d32` and the run with integer elimination.

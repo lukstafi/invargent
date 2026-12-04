@@ -16,12 +16,19 @@ These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [t
 
 ## December 4 run with integer elimination
 
-The eleven whole DSolve programs ran at `54c02d2111c3` on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The floor driver used two jobs, a 75-second cap per compiler run, and `-check_timeout 60000`. The eight programs without a division primitive checked with zero source type annotations: `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss`.
+The eleven whole DSolve programs ran at `2dd5442e1626` on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The programs `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss` have no division primitive and checked with zero source type annotations.
+
+```sh
+python3 bench/floor_division.py --jobs 2 --infer-timeout 75 --check-timeout 60000 \
+  --out /tmp/invargent-floor liquid_dotprod liquid_bcopy liquid_bsearch \
+  liquid_queen liquid_isort liquid_tower liquid_matmult liquid_heapsort \
+  liquid_fft liquid_simplex liquid_gauss
+```
 
 | Program | Original exact contract | Existential floor contract | Universal floor contract |
 | --- | --- | --- | --- |
 | `bsearch` | Checker refuted an exact quotient | Numeric abduction failed. The version with both the annotation and the run-time test checked. | Search failed to converge, including with the annotation. |
 | `heapsort` | Checker refuted an exact quotient | The inline use failed to type. Let-binding the quotient checked with zero type annotations. | Checked with zero type annotations. |
-| `fft` | Checker refuted exact quotients | The inline use failed to type. The let-bound versions failed to converge, and the hoisted version failed with a numeric quantifier violation. | Checked with zero type annotations. |
+| `fft` | Checker refuted exact quotients | The inline use failed to type. The let-bound versions failed to converge, and the hoisted version reached the compiler time limit. | Checked with zero type annotations. |
 
-The 25 runs include the generated floor variants and the hand-edited sources. Of these, 12 checked, 10 stopped in search, and 3 were refuted by the checker. The declarations cover floor division on all integer indices. The benchmark driver retains the corpus's external OCaml implementations, as in the November run.
+The 25 runs include the generated floor variants and the hand-edited sources. Of these, 12 checked, 9 stopped in search, 3 were refuted by the checker, and 1 reached the compiler time limit. The declarations cover floor division on all integer indices. The benchmark driver retains the corpus's external OCaml implementations, as in the November run.
