@@ -1398,7 +1398,8 @@ test (f (S Z) 1 0)
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
         assert_rejects ~integer_target:true
           "the first search exhausts its budget" Num_budget
-          (input_file (example_path "result_dependent_key" ^ ".gadt")));
+          (input_file (example_path "result_dependent_key" ^ ".gadt"));
+        assert_bool "the hint names the abduction failure limit" !NumS.abd_fail_flag);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects ~integer_target:true
           "at size three every key admits a result between 1 and 3" Num_abduction
