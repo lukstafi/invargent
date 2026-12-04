@@ -1188,29 +1188,30 @@ let pr_exty = ref (fun pr_conj ppf (i, rty) -> failwith "not implemented")
 let pr_conjuncts pr_atom = pr_sep_list " ∧" pr_atom
 
 let pr_unique_conjuncts () =
-  let keys = Hashtbl.create 16 in
-  let key pr_atom atom =
-    match Hashtbl.find_opt keys atom with
-    | Some text -> text
-    | None ->
-      let buf = Buffer.create 64 in
-      let ppf = formatter_of_buffer buf in
-      pp_set_geometry ppf ~margin:(pp_infinity - 1) ~max_indent:(pp_infinity - 2);
-      fprintf ppf "%a%!" pr_atom atom;
-      let text = Buffer.contents buf in
-      Hashtbl.add keys atom text;
-      text in
+  (* A guard can be visited again while comparing or printing an enclosing
+     atom. Reuse the filtered list so nested renderings need no lasting keys. *)
+  let filtered = Hashtbl.create 16 in
   fun pr_atom ppf atoms ->
     let atoms = match atoms with
       | [] | [_] -> atoms
       | _ ->
-        (* Substitution and numeric presentation can give distinct atoms
-           the same spelling. Compare before the surrounding type wraps. *)
-        let seen = Hashtbl.create (List.length atoms) in
-        List.filter (fun atom ->
-            let text = key pr_atom atom in
-            if Hashtbl.mem seen text then false
-            else (Hashtbl.add seen text (); true)) atoms in
+        match Hashtbl.find_opt filtered atoms with
+        | Some unique -> unique
+        | None ->
+          (* Substitution and numeric presentation can give distinct atoms
+             the same spelling. Compare before the surrounding type wraps. *)
+          let seen = Hashtbl.create (List.length atoms) in
+          let unique = List.filter (fun atom ->
+              let buf = Buffer.create 64 in
+              let ppf = formatter_of_buffer buf in
+              pp_set_geometry ppf
+                ~margin:(pp_infinity - 1) ~max_indent:(pp_infinity - 2);
+              fprintf ppf "%a%!" pr_atom atom;
+              let text = Buffer.contents buf in
+              if Hashtbl.mem seen text then false
+              else (Hashtbl.add seen text (); true)) atoms in
+          Hashtbl.add filtered atoms unique;
+          unique in
     pr_conjuncts pr_atom ppf atoms
 
 let pr_alien_atom ppf = function
