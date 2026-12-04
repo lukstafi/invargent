@@ -16,6 +16,11 @@ For every program in bench/programs.tsv:
    an independent solver process.
 
 Outputs go to bench/results/: results.csv, results.md and toolchain.txt.
+Every result CSV records run provenance in leading `# key: value` lines
+(`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`,
+solver versions where applicable, and run limits or ablation flags) and
+per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
+bytes).
 
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
@@ -30,6 +35,17 @@ With --ablation, the script instead runs InvarGenT alone with each proposal
 strategy switched off in turn (-disable), and writes ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs.
+
+With --recheck, the script verifies ablation.csv before running any
+program or writing any file. It reads only the leading `#` header lines
+and CSV rows of ablation.csv (never trusting ablation.md for verification),
+and fails closed if any required provenance field is missing, duplicated,
+or differs from the live checkout: `invargent`, `compiler_sha256`,
+`strategies`, `ablation_flags`, `limit`, and every recorded program's
+normalized `flags` in bench/programs.tsv and `fixture_sha256` in
+examples/. It does not require `date`, `ocaml`, `z3`, `box`, `machine`, or
+`load average` to match (ablation runs with `-no_check`). Legacy
+ablation.csv files without these provenance fields are refused.
 
 Only the Python standard library is needed.
 
@@ -49,11 +65,27 @@ counts and final check-sat are present. A completed run without a usable
 The comparison uses the solver's verdict line and checks models through
 `-horn_model`. It does not infer predictions from source annotations, parse
 arbitrary SMT-LIB, or validate an unsat certificate.
+
+With --entry-any-render, the script rebuilds entry_any.md from the
+entry_any.csv in --out without invoking InvarGenT or any CHC solver. It
+reads only the leading `#` provenance header and CSV rows of entry_any.csv,
+requires a non-empty provenance header and complete `<solver>`/`any_<solver>`
+column pairs for at least one known solver, preserves the recorded solver
+provenance verbatim, decodes per-reading diagnostic lists from
+`any_answer_stops_at_json` and `any_answer_stops_at_int_json` (failing
+closed on malformed JSON or non-empty text without matching JSON, and
+falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
+the `*_json` columns), and recomputes `any_expected` and `any_expected_int`
+from those structured diagnostics. It does not re-verify solver models,
+consult programs.tsv, or rewrite entry_any.csv.
 """
 import argparse
 import concurrent.futures
 import csv
 import datetime
+import hashlib
+import itertools
+import json
 import os
 import platform
 import re
@@ -89,6 +121,75 @@ def first_line(cmd):
         return text.splitlines()[0] if text else "?"
     except (OSError, subprocess.TimeoutExpired):
         return "not installed"
+
+
+def file_sha256(path):
+    """SHA-256 hex digest of a file's raw bytes."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fixture_sha256(name):
+    return file_sha256(os.path.join(EXAMPLES, name + ".gadt"))
+
+
+def normalize_flags(flags):
+    return " ".join(flags.split())
+
+
+def load_programs():
+    """Read bench/programs.tsv into a list of [program, tier, flags, note]."""
+    rows = []
+    with open(os.path.join(ROOT, "bench", "programs.tsv"), encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#") and line.strip():
+                rows.append((line.rstrip("\n").split("\t") + ["", "", "", ""])[:4])
+    return rows
+
+
+def read_csv_with_header(path):
+    """Read leading `#` metadata lines, CSV fieldnames, and DictReader rows."""
+    header = []
+    with open(path, encoding="utf-8", newline="") as f:
+        lines = iter(f)
+        first_csv = None
+        for line in lines:
+            if line.startswith("# "):
+                header.append(line[2:].rstrip("\r\n"))
+            elif line.startswith("#"):
+                header.append(line[1:].rstrip("\r\n"))
+            else:
+                first_csv = line
+                break
+        if first_csv is None:
+            return header, [], []
+        reader = csv.DictReader(itertools.chain([first_csv], lines))
+        return header, list(reader.fieldnames or []), list(reader)
+
+
+PROVENANCE_META_KEYS = frozenset({
+    "date", "invargent", "compiler_sha256", "ocaml", "z3", "box", "machine",
+    "strategies", "ablation_flags", "limit", "limits",
+})
+
+
+def parse_header_meta(header):
+    """Extract known `key: value` provenance entries; reject duplicates."""
+    meta = {}
+    for line in header:
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        key = key.strip()
+        if key not in PROVENANCE_META_KEYS:
+            continue
+        if key in meta:
+            raise ValueError("duplicate provenance header key %r" % key)
+        meta[key] = val.strip()
+    return meta
 
 
 # CHC solvers: how to run one on a file with a time limit. Each prints
@@ -429,6 +530,7 @@ def evaluate(row, args, solvers):
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
         src = os.path.join(EXAMPLES, name + ".gadt")
+        res["fixture_sha256"] = file_sha256(src)
         shutil.copy(src, work)
         gadt = name + ".gadt"
         source = open(os.path.join(work, gadt)).read()
@@ -578,6 +680,7 @@ def load_average():
 
 def ablation(rows, args, tc):
     names = strategies()
+    hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
     load_start = load_average()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
 
@@ -625,28 +728,16 @@ def ablation(rows, args, tc):
         cells[(name, s)] = (outcome, r)
     tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
                % (load_start, load_average(), os.cpu_count() or 0)]
-    write_ablation(rows, names, base, cells, args, tc)
+    write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
 
 
-def write_ablation(rows, names, base, cells, args, tc):
+def write_ablation(rows, names, base, cells, args, tc, hashes=None):
     os.makedirs(args.out, exist_ok=True)
-    with open(os.path.join(args.out, "ablation.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["program", "tier", "strategy", "outcome", "time",
-                    "baseline", "baseline_time", "detail"])
-        for row in rows:
-            b = base[row[0]]
-            w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
-                        b["verdict"], "%.2f" % b["time"],
-                        "reached: " + ("unknown" if b["reached"] is None
-                                       else ",".join(b["reached"]))])
-            for s in names + ["all"]:
-                if (row[0], s) in cells:
-                    outcome, r = cells[(row[0], s)]
-                    w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
-                                b["verdict"], "%.2f" % b["time"], r["detail"]])
+    if hashes is None:
+        hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
     header = tc + [
         "strategies: " + ", ".join(names),
+        "ablation_flags: " + " ".join(ABLATION_FLAGS),
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
         "infers, and the checker's verdicts depend on the machine's load.",
@@ -658,31 +749,145 @@ def write_ablation(rows, names, base, cells, args, tc):
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
         "run times out has no verdict to compare with, and is not ablated."]
+    with open(os.path.join(args.out, "ablation.csv"), "w", newline="") as f:
+        for l in header:
+            f.write("# " + l + "\n")
+        w = csv.writer(f)
+        w.writerow(["program", "tier", "strategy", "outcome", "time",
+                    "baseline", "baseline_time", "detail", "flags",
+                    "fixture_sha256"])
+        for row in rows:
+            b = base[row[0]]
+            flags = normalize_flags(row[2])
+            fhash = hashes[row[0]]
+            w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
+                        b["verdict"], "%.2f" % b["time"],
+                        "reached: " + ("unknown" if b["reached"] is None
+                                       else ",".join(b["reached"])),
+                        flags, fhash])
+            for s in names + ["all"]:
+                if (row[0], s) in cells:
+                    outcome, r = cells[(row[0], s)]
+                    w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
+                                b["verdict"], "%.2f" % b["time"], r["detail"],
+                                flags, fhash])
     render_ablation(args.out, header)
+
+
+ABLATION_REQUIRED_COLS = (
+    "program", "tier", "strategy", "outcome", "time",
+    "baseline", "baseline_time", "detail", "flags", "fixture_sha256",
+)
+ABLATION_REQUIRED_META = (
+    "invargent", "compiler_sha256", "strategies", "ablation_flags", "limit",
+)
+
+
+def verify_ablation_inputs(path, by_name, args):
+    """Verify every recorded input of ablation.csv before running or writing.
+    Returns (csv_header, records, names, hashes, infer_timeout) or exits."""
+    if not os.path.exists(path):
+        sys.exit("%s: file not found" % path)
+    csv_header, fieldnames, records = read_csv_with_header(path)
+    errors = []
+    missing_cols = [c for c in ABLATION_REQUIRED_COLS if c not in fieldnames]
+    if missing_cols:
+        errors.append("missing CSV columns: %s" % ", ".join(missing_cols))
+    if not records:
+        errors.append("no rows recorded")
+    meta = {}
+    if not csv_header:
+        errors.append("missing `#` provenance header")
+    else:
+        try:
+            meta = parse_header_meta(csv_header)
+        except ValueError as e:
+            errors.append(str(e))
+        missing_meta = [k for k in ABLATION_REQUIRED_META if not meta.get(k)]
+        if missing_meta:
+            errors.append("missing provenance header keys: %s" % ", ".join(missing_meta))
+    cur_rev = invargent_rev()
+    if meta.get("invargent") and meta["invargent"] != cur_rev:
+        errors.append("compiler revision mismatch: recorded %r, current %r"
+                      % (meta["invargent"], cur_rev))
+    cur_ablation_flags = " ".join(ABLATION_FLAGS)
+    if meta.get("ablation_flags") and meta["ablation_flags"] != cur_ablation_flags:
+        errors.append("ablation_flags mismatch: recorded %r, current %r"
+                      % (meta["ablation_flags"], cur_ablation_flags))
+    infer_timeout = None
+    if meta.get("limit"):
+        m = re.match(r"^InvarGenT (\d+) s\b", meta["limit"])
+        if m:
+            infer_timeout = int(m.group(1))
+        else:
+            errors.append("unrecognized limit header: %r" % meta["limit"])
+    hashes = {}
+    if not missing_cols:
+        seen_flag_err = set()
+        seen_hash_err = set()
+        seen_missing_prog = set()
+        for r in records:
+            if None in r:
+                errors.append("malformed CSV row with extra columns for %r" % (r.get("program") or "?"))
+                continue
+            prog = r["program"]
+            if prog not in by_name:
+                if prog not in seen_missing_prog:
+                    seen_missing_prog.add(prog)
+                    errors.append("program %r is no longer in bench/programs.tsv" % prog)
+                continue
+            src = os.path.join(EXAMPLES, prog + ".gadt")
+            if prog not in hashes:
+                if not os.path.exists(src):
+                    if prog not in seen_hash_err:
+                        seen_hash_err.add(prog)
+                        errors.append("fixture %r is missing from examples/" % prog)
+                    continue
+                hashes[prog] = file_sha256(src)
+            cur_flags = normalize_flags(by_name[prog][2])
+            rec_flags = r.get("flags") or ""
+            if rec_flags != cur_flags and (prog, rec_flags) not in seen_flag_err:
+                seen_flag_err.add((prog, rec_flags))
+                errors.append("flags mismatch for %r: recorded %r, current %r"
+                              % (prog, rec_flags, cur_flags))
+            rec_hash = r.get("fixture_sha256") or ""
+            if rec_hash != hashes[prog] and (prog, rec_hash) not in seen_hash_err:
+                seen_hash_err.add((prog, rec_hash))
+                errors.append("fixture_sha256 mismatch for %r: recorded %r, current %r"
+                              % (prog, rec_hash, hashes[prog]))
+    if errors:
+        sys.exit("Cannot --recheck %s; re-run --ablation instead:\n- %s"
+                 % (path, "\n- ".join(errors)))
+    if not args.no_build:
+        subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
+                       stderr=subprocess.DEVNULL)
+    if not os.path.exists(EXE):
+        sys.exit("%s is missing; build it or omit --no-build" % EXE)
+    cur_bin = file_sha256(EXE)
+    if meta["compiler_sha256"] != cur_bin:
+        errors.append("compiler_sha256 mismatch: recorded %r, current %r"
+                      % (meta["compiler_sha256"], cur_bin))
+    recorded_strats = [s.strip() for s in meta["strategies"].split(",") if s.strip()]
+    names = strategies()
+    if recorded_strats != names:
+        errors.append("strategy registry mismatch: recorded %r, current %r"
+                      % (recorded_strats, names))
+    if errors:
+        sys.exit("Cannot --recheck %s; re-run --ablation instead:\n- %s"
+                 % (path, "\n- ".join(errors)))
+    return csv_header, records, names, hashes, infer_timeout
 
 
 def recheck_timeouts(args):
     """Run every timed-out cell of ablation.csv again, alone, and record both
     outcomes. A cell that finishes the second time takes that verdict."""
     path = os.path.join(args.out, "ablation.csv")
-    records = list(csv.DictReader(open(path)))
-    by_name = {}
-    for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
-        if not line.startswith("#") and line.strip():
-            fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
-            by_name[fields[0]] = fields
+    by_name = {fields[0]: fields for fields in load_programs()}
+    prior_header, records, names, hashes, infer_timeout = verify_ablation_inputs(
+        path, by_name, args)
+    args.infer_timeout = infer_timeout
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
                               for w in ("timeout", "killed"))
-    # Rerun with the limit of the run that wrote the table.
-    prior_header = ablation_header(args.out)
-    recorded = recorded_strategies(prior_header)
-    names = strategies()
-    if recorded != names:
-        sys.exit("ablation.csv was written with a different strategy registry; "
-                 "re-run --ablation instead of --recheck")
-    m = re.search(r"limit: InvarGenT (\d+) s", "\n".join(prior_header))
-    if m:
-        args.infer_timeout = int(m.group(1))
     programs = []
     for r in records:
         if timed_out(r) and r["program"] not in programs:
@@ -725,6 +930,8 @@ def recheck_timeouts(args):
         # strategy cells yet: run the strategies it reached, and all of them.
         if not any(r["program"] == name and r["strategy"] != "none" for r in records):
             at = max(i for i, r in enumerate(records) if r["program"] == name)
+            norm = normalize_flags(row[2])
+            fhash = hashes[name]
             for s in (base["reached"] if base["reached"] is not None else names) + ["all"]:
                 again = infer_alone(row, args, [s])
                 count += 1
@@ -733,24 +940,32 @@ def recheck_timeouts(args):
                     "program": name, "tier": row[1], "strategy": s,
                     "outcome": compare(base, again), "time": "%.2f" % again["time"],
                     "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
-                    "detail": again["detail"], "first_outcome": "not run"})
-    fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
-              "baseline_time", "detail", "first_outcome"]
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-        w.writeheader()
-        for r in records:
-            w.writerow(r)
-    header = ablation_header(args.out) + [
+                    "detail": again["detail"], "first_outcome": "not run",
+                    "flags": norm, "fixture_sha256": fhash})
+    header = prior_header + [
         "recheck (`--recheck`): %d cells that timed out were run again, one at a "
         "time, on %s; load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
            load_start, load_average())]
+    fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
+              "baseline_time", "detail", "first_outcome", "flags", "fixture_sha256"]
+    with open(path, "w", newline="") as f:
+        for l in header:
+            f.write("# " + l + "\n")
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for r in records:
+            w.writerow(r)
     render_ablation(args.out, header)
 
 
 def ablation_header(out):
-    """The header lines of an ablation.md written before, for --ablation-render."""
+    """The header lines of ablation.csv (or legacy ablation.md) for --ablation-render."""
+    csv_path = os.path.join(out, "ablation.csv")
+    if os.path.exists(csv_path):
+        header, _, _ = read_csv_with_header(csv_path)
+        if header:
+            return header
     lines = []
     for line in open(os.path.join(out, "ablation.md")):
         if line.startswith("- "):
@@ -796,7 +1011,8 @@ def render_ablation(out_dir, header):
     doc = dict(l.split(None, 1) for l in listing if l.strip())
     names = []
     progs, tier, base, cells = [], {}, {}, {}
-    for r in csv.DictReader(open(os.path.join(out_dir, "ablation.csv"))):
+    _, _, csv_rows = read_csv_with_header(os.path.join(out_dir, "ablation.csv"))
+    for r in csv_rows:
         if r["strategy"] == "none":
             progs.append(r["program"])
             tier[r["program"]] = r["tier"]
@@ -931,7 +1147,7 @@ def render_ablation(out_dir, header):
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
-def toolchain(solvers):
+def toolchain(solvers=None):
     cpu = "?"
     if sys.platform == "darwin":
         cpu = first_line(["sysctl", "-n", "machdep.cpu.brand_string"])
@@ -941,12 +1157,16 @@ def toolchain(solvers):
     lines = [
         "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
         "invargent: " + invargent_rev(),
+        "compiler_sha256: " + (file_sha256(EXE) if os.path.exists(EXE) else "missing"),
         "ocaml: " + first_line(["ocamlfind", "ocamlopt", "-version"]),
+        "z3: " + first_line(["z3", "--version"]),
+        "box: " + (platform.node() or "?"),
         "machine: %s, %s, %d cores" % (platform.platform(), cpu, os.cpu_count() or 0),
     ]
-    for s in SOLVERS:
-        lines.append("%s: %s" % (s, first_line(SOLVERS[s]["version"])
-                                 if s in solvers else "not installed"))
+    if solvers is not None:
+        for s in SOLVERS:
+            lines.append("%s: %s" % (s, first_line(SOLVERS[s]["version"])
+                                     if s in solvers else "not installed"))
     return lines
 
 
@@ -1119,7 +1339,11 @@ def disagreements(rs, solvers):
     return found
 
 
-def entry_any_markdown(rs, solvers, tc, args):
+def entry_any_markdown(rs, solvers, tc, args=None):
+    header = list(tc)
+    if args is not None and not any(l.startswith("limits: ") for l in header):
+        header.append("limits: InvarGenT %d s per program, each CHC solver %d s"
+                      % (args.infer_timeout, args.chc_timeout))
     ints = [s for s in solvers if SOLVERS[s]["int"]]
     unsat_some = [r for r in rs if any(r.get("any_" + s) == "unsat" for s in solvers)]
     unsat_all = [r for r in unsat_some if all(r.get("any_" + s) == "unsat" for s in solvers)]
@@ -1133,9 +1357,8 @@ def entry_any_markdown(rs, solvers, tc, args):
                          for s in solvers)
     out = ["# The CHC problems without the root preconditions", ""]
     out += ["Generated by `bench/evaluate.py --entry any`. Toolchain and machine:", ""]
-    out += ["- " + l for l in tc]
-    out += ["- limits: InvarGenT %d s per program, each CHC solver %d s"
-            % (args.infer_timeout, args.chc_timeout), ""]
+    out += ["- " + l for l in header]
+    out += [""]
     out += ["By default the export starts each root, a definition that no later "
             "definition uses, from the precondition InvarGenT inferred for it "
             "(`-horn_entry inferred`). With `-horn_entry any` the root starts from "
@@ -1249,33 +1472,143 @@ def entry_any_markdown(rs, solvers, tc, args):
     return "\n".join(out) + "\n"
 
 
+def split_legacy_stops(text):
+    """Split a legacy semicolon-joined diagnostic string outside [...] brackets.
+
+    >>> split_legacy_stops("the definition of node [limit; see -check_rlimit]; the definition of ray")
+    ['the definition of node [limit; see -check_rlimit]', 'the definition of ray']
+    >>> split_legacy_stops("")
+    []
+    """
+    if not text:
+        return []
+    items, buf, depth = [], [], 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "[":
+            depth += 1
+            buf.append(ch)
+            i += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+            buf.append(ch)
+            i += 1
+        elif depth == 0 and text.startswith("; ", i):
+            items.append("".join(buf))
+            buf = []
+            i += 2
+        else:
+            buf.append(ch)
+            i += 1
+    if buf:
+        items.append("".join(buf))
+    return items
+
+
+def decode_stops(row, field, has_json_col):
+    """Decode per-reading diagnostic items from an entry_any.csv row."""
+    raw_text = row.get(field) or ""
+    if has_json_col:
+        raw_json = row.get(field + "_json") or ""
+        if not raw_json:
+            if raw_text:
+                raise ValueError("%s: %s is set without structured %s_json"
+                                 % (row.get("program", "?"), field, field))
+            return []
+        try:
+            items = json.loads(raw_json)
+        except json.JSONDecodeError as e:
+            raise ValueError("%s: invalid JSON in %s_json: %s"
+                             % (row.get("program", "?"), field, e))
+        if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+            raise ValueError("%s: %s_json must be a JSON list of strings"
+                             % (row.get("program", "?"), field))
+        if raw_text and raw_text != "; ".join(items):
+            raise ValueError("%s: %s disagrees with %s_json"
+                             % (row.get("program", "?"), field, field))
+        return items
+    return split_legacy_stops(raw_text)
+
+
 def write_entry_any(results, solvers, tc, args):
     """The comparison of the two entry modes: entry_any.csv and entry_any.md."""
     rs = [r for r in results if "any_export" in r]
     cols = ["program", "tier", "predicates", "rules", "queries", "roots",
             "root_preconditions", "entries_differ", "any_export", "answer_solves",
             "answer_solves_int", "any_answer_solves", "any_answer_stops_at",
-            "any_expected", "any_answer_solves_int", "any_answer_stops_at_int",
+            "any_answer_stops_at_json", "any_expected", "any_answer_solves_int",
+            "any_answer_stops_at_int", "any_answer_stops_at_int_json",
             "any_expected_int"]
     for s in solvers:
         cols += [s, s + "_time", s + "_model"]
         cols += ["any_" + s + c for c in ("", "_time", "_model")]
-    cols += ["any_export_note", "flags"]
+    cols += ["any_export_note", "flags", "fixture_sha256"]
+    header = list(tc)
+    if args is not None and not any(l.startswith("limits: ") for l in header):
+        header.append("limits: InvarGenT %d s per program, each CHC solver %d s"
+                      % (args.infer_timeout, args.chc_timeout))
     with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
-        for l in tc:
+        for l in header:
             f.write("# " + l + "\n")
-        f.write("# limits: InvarGenT %d s per program, each CHC solver %d s\n"
-                % (args.infer_timeout, args.chc_timeout))
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in rs:
             row = dict(r)
             for field in ("any_answer_stops_at", "any_answer_stops_at_int"):
-                row[field] = "; ".join(r.get(field, []))
+                items = r.get(field, [])
+                if isinstance(items, str):
+                    items = [items] if items else []
+                row[field] = "; ".join(items)
+                row[field + "_json"] = json.dumps(items) if items else ""
             w.writerow(row)
     with open(os.path.join(args.out, "entry_any.md"), "w") as f:
-        f.write(entry_any_markdown(rs, solvers, tc, args))
+        f.write(entry_any_markdown(rs, solvers, header))
     print("Wrote %s/entry_any.{csv,md}" % args.out, file=sys.stderr)
+
+
+def render_entry_any(out_dir):
+    """Rebuild entry_any.md from entry_any.csv, preserving its recorded solver
+    provenance and recomputing predictions from the structured diagnostics."""
+    path = os.path.join(out_dir, "entry_any.csv")
+    if not os.path.exists(path):
+        sys.exit("%s: file not found" % path)
+    header, fieldnames, records = read_csv_with_header(path)
+    if not header:
+        sys.exit("%s has no provenance header; cannot render report" % path)
+    partial = [s for s in SOLVERS if (s in fieldnames) != ("any_" + s in fieldnames)]
+    if partial:
+        sys.exit("%s has incomplete solver columns for %s"
+                 % (path, ", ".join(partial)))
+    solvers = [s for s in SOLVERS if s in fieldnames and "any_" + s in fieldnames]
+    if not solvers:
+        sys.exit("%s has no recognized solver columns" % path)
+    required = ["program", "tier", "entries_differ", "answer_solves",
+                "any_answer_solves", "any_answer_stops_at"]
+    if any(SOLVERS[s]["int"] for s in solvers):
+        required += ["answer_solves_int", "any_answer_solves_int",
+                     "any_answer_stops_at_int"]
+    missing = [c for c in required if c not in fieldnames]
+    if missing:
+        sys.exit("%s is missing required columns: %s" % (path, ", ".join(missing)))
+    has_real_json = "any_answer_stops_at_json" in fieldnames
+    has_int_json = "any_answer_stops_at_int_json" in fieldnames
+    try:
+        for r in records:
+            if None in r:
+                raise ValueError("malformed CSV row with extra columns for %r"
+                                 % (r.get("program") or "?"))
+            r["any_answer_stops_at"] = decode_stops(
+                r, "any_answer_stops_at", has_real_json)
+            r["any_answer_stops_at_int"] = decode_stops(
+                r, "any_answer_stops_at_int", has_int_json)
+            r["any_expected"] = expected(r, "")
+            r["any_expected_int"] = expected(r, "_int")
+    except ValueError as e:
+        sys.exit("Cannot render %s: %s" % (path, e))
+    with open(os.path.join(out_dir, "entry_any.md"), "w") as f:
+        f.write(entry_any_markdown(records, solvers, header))
+    print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
 
 
 def main():
@@ -1312,10 +1645,20 @@ def main():
     ap.add_argument("--ablation-render", action="store_true",
                     help="rewrite ablation.md from the ablation.csv in --out, "
                     "keeping the header of the run that wrote it")
+    ap.add_argument("--entry-any-render", action="store_true",
+                    help="rewrite entry_any.md from the entry_any.csv in --out, "
+                    "keeping the recorded solver provenance and recomputing "
+                    "predictions from the structured diagnostics")
     args = ap.parse_args()
-    if args.entry == "any" and (args.ablation or args.ablation_full
-                                or args.recheck or args.ablation_render):
+    ablation_mode = (args.ablation or args.ablation_full
+                     or args.recheck or args.ablation_render)
+    if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")
+    if args.entry_any_render and ablation_mode:
+        ap.error("--entry-any-render cannot be combined with an ablation mode")
+    if args.entry_any_render:
+        render_entry_any(args.out)
+        return
     if args.recheck:
         recheck_timeouts(args)
         return
@@ -1335,18 +1678,15 @@ def main():
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
     rows = []
-    for line in open(os.path.join(ROOT, "bench", "programs.tsv")):
-        if line.startswith("#") or not line.strip():
-            continue
-        fields = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
+    for fields in load_programs():
         if args.programs and fields[0] not in args.programs:
             continue
         if args.tier and fields[1] not in args.tier:
             continue
         rows.append(fields)
     if args.ablation:
-        # The solvers' versions do not matter here.
-        tc = toolchain([])[:4]
+        # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
+        tc = toolchain()
         print("\n".join(tc), file=sys.stderr)
         ablation(rows, args, tc)
         return
@@ -1378,8 +1718,12 @@ def main():
         write_entry_any(results, solvers, tc, args)
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
-        + ["flags", "note", "detail"] + METRIC_COLUMNS
+        + ["flags", "fixture_sha256", "note", "detail"] + METRIC_COLUMNS
+    limits_line = "limits: InvarGenT %d s per program, each CHC solver %d s" % (
+        args.infer_timeout, args.chc_timeout)
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
+        for l in tc + [limits_line]:
+            f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in results:
@@ -1387,7 +1731,7 @@ def main():
     with open(os.path.join(args.out, "results.md"), "w") as f:
         f.write(markdown(results, solvers, tc, args))
     with open(os.path.join(args.out, "toolchain.txt"), "w") as f:
-        f.write("\n".join(tc) + "\n")
+        f.write("\n".join(tc + [limits_line]) + "\n")
     print("Wrote %s/results.{csv,md}" % args.out, file=sys.stderr)
 
 

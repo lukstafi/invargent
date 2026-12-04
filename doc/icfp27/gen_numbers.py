@@ -13,6 +13,7 @@ measurements stays open until the table is rerun.
 """
 import argparse
 import csv
+import itertools
 import os
 import re
 import statistics
@@ -63,7 +64,10 @@ def main():
     def path(*parts):
         return os.path.join(root, *parts)
 
-    rows = list(csv.DictReader(open(path("bench", "results", "results.csv"), encoding="utf-8")))
+    with open(path("bench", "results", "results.csv"), encoding="utf-8", newline="") as f:
+        lines = iter(f)
+        first = next((line for line in lines if not line.startswith("#")), None)
+        rows = list(csv.DictReader(itertools.chain([first], lines))) if first is not None else []
     by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
