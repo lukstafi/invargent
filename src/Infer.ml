@@ -1490,9 +1490,14 @@ let can_erase_guarded_bodies prog =
     | App (a,b,_) | Letrec (_,_,_,a,b,_) | Letin (_,_,a,b,_) -> exact a && exact b
     | Cons (_,args,_) -> List.for_all exact args
     | Lam (_,arms,_) | ExLam (_,arms,_) -> List.for_all (fun (_,guards,body) ->
-        exact body && List.for_all (fun (a,b) -> exact a && exact b) guards) arms
+        exact body && List.for_all exact_guard guards) arms
     | RuntimeFailure (e,_) -> exact e
-    | AssertLeq (a,b,e,_) | AssertEqty (a,b,e,_) -> exact a && exact b && exact e in
+    | AssertLeq (a,b,e,_) | AssertEqty (a,b,e,_) -> exact a && exact b && exact e
+  and exact_guard = function
+    (* The parser marks the implicit else complement with a generated
+       literal. OCaml emits that branch as an else without the addition. *)
+    | NumAdd (rhs, Num (1,lc), _), lhs when lc = dummy_loc -> exact lhs && exact rhs
+    | a,b -> exact a && exact b in
   List.for_all (function
     | _, LetRecVal (_,_,body,_,tests,_) -> exact body && List.for_all exact tests
     | _, LetVal (_,_,body,_,_) -> exact body
@@ -2725,13 +2730,15 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
       try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
       with NumS.Projection_limit -> false in
     (* Both proofs need a constructor tree with closed, index-free types. *)
-    let closed_constructor c =
-      match Hashtbl.find_opt sigma c with
-      | Some ([],[],fields,parent,[]) -> Some (fields,parent)
+    let closed_constructor = function
+      | [],[],fields,parent,[] -> Some (fields,parent)
       | _ -> None in
+    let closed_fields c = Option.bind (Hashtbl.find_opt sigma c) closed_constructor in
     let rec constructor_value ty expr = match ty,expr with
+      | TCons (tag,fields), Cons (c,args,_) when tag = tuple && c = tuple ->
+        List.length fields = List.length args && List.for_all2 constructor_value fields args
       | TCons (tag,[]), Cons (c,args,_) ->
-        (match closed_constructor c with
+        (match closed_fields c with
          | Some (fields,parent) when parent = tag && List.length fields = List.length args ->
            List.for_all2 constructor_value fields args
          | _ -> false)
@@ -2740,20 +2747,24 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
       match List.nth_opt args position with
       | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
       | _ -> false in
-    let rec inhabited visited = function
-      | TCons (tag,[]) when not (CNames.mem tag visited) ->
-        let visited = CNames.add tag visited in
-        Hashtbl.fold (fun c (_,_,_,parent,_) found ->
-            found || parent = tag &&
-            match closed_constructor c with
-            | Some (fields,_) -> List.for_all (inhabited visited) fields
-            | None -> false) sigma false
+    let rec inhabited known = function
+      | TCons (tag,fields) when tag = tuple -> List.for_all (inhabited known) fields
+      | TCons (tag,[]) -> CNames.mem tag known
       | _ -> false in
-    (* The written-domain proof can use an inhabited constructor path even
-       when no test supplies that constructor. *)
-    let inhabits_arm (_,ty,c) = match ty,closed_constructor c with
+    (* Start with the empty set so a cycle of constructors needs a finite
+       base value before it counts as inhabited. *)
+    let inhabited_types = lazy (
+      let rec close known =
+        let next = Hashtbl.fold (fun _ scheme types ->
+            match closed_constructor scheme with
+            | Some (fields,parent) when List.for_all (inhabited known) fields ->
+              CNames.add parent types
+            | _ -> types) sigma known in
+        if CNames.equal known next then known else close next in
+      close CNames.empty) in
+    let inhabits_arm (_,ty,c) = match ty,closed_fields c with
       | TCons (tag,[]),Some (fields,parent) when tag = parent ->
-        List.for_all (inhabited CNames.empty) fields
+        List.for_all (inhabited (Lazy.force inhabited_types)) fields
       | _ -> false in
     let calls = lazy (concrete_test_calls name written tests) in
     let witnesses_arm constructors (csts,args) =

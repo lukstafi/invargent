@@ -141,7 +141,8 @@ let extract_datatyp allvs loc = function
 let expand_if_syntax_nums is_ex ineqs e1 e2 cond_lc case1_lc case2_lc lc =
   let cases =
     match ineqs with
-    (* Numeric guard operands have type Integer. *)
+    (* Numeric guards have Integer operands. The generated literal marks
+       the implicit else complement for the overflow scan. *)
     | [lhs, rhs] ->
       [One case1_lc, ineqs, e1;
        One case2_lc, [NumAdd (rhs, Num (1, dummy_loc), case2_lc), lhs], e2]

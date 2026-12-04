@@ -1752,6 +1752,12 @@ let pick = efunction
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
         assert_rejects "at size three every key admits a guarded result" Unavailable_key
           source);
+      "numeric conditionals preserve an unrelated guarded key refusal" >:: (fun () ->
+        let source = input_file (example_path "missing_result_key" ^ ".gadt") in
+        List.iter (fun keyword ->
+            assert_rejects (keyword ^ " leaves the guarded opening reachable") Unavailable_key
+              (source ^ "\nlet unrelated = " ^ keyword ^ " 0 <= 0 then True else False"))
+          ["if"; "eif"]);
       "one result typing cannot license the next" >:: (fun () ->
         assert_rejects
           "at size nine no single key keeps every result out of the guard" Unavailable_key
@@ -1848,6 +1854,12 @@ let pick = efunction
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
         assert_rejects "the negative state reaches its guarded arm" Unavailable_key
           source);
+      "a tuple field can inhabit the guarded constructor arm" >:: (fun () ->
+        let source = input_file (example_path "unavailable_interval_key" ^ ".gadt")
+          |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : (Nat, ()) * Nat ⟶ Nat"
+          |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"
+          |> replace_all ~sub:"(S Z)" ~by:"(S ((Z, ()), Z))" in
+        assert_rejects "the tuple leaves the guard reachable" Unavailable_key source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
         let source = "external let sample : Integer 0 → ∃j[0≤j ∧ j≤6]. Integer j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
