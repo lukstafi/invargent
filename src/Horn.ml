@@ -163,14 +163,17 @@ let describe name ty args =
     parameter can be a term: [State i → ∃j[4 i + 1≤j]. Num j]. Generalizing
     such a term to a fresh variable would leave it undetermined at every
     call, an existential head. Instead, a parameter list that is not made of
-    distinct variables becomes the variables it mentions, and the
-    constructor of the existential type takes the terms in. *)
+    distinct variables can become the variables it mentions, and the
+    constructor of the existential type takes the terms in. The terms
+    must determine those variables so equal package types stay equal. *)
 
 (* For each existential type with a rewritten parameter list: the old
    parameters, as terms over the new variables. *)
 let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
 let is_num_typ t = typ_sort t = Num_sort
+
+let leaf atom = {Checker.atom; ctx = {Checker.item = ""; arm = None}; what = ""}
 
 let rec ex_uses acc = function
   | TVar _ | Alien _ -> acc
@@ -205,11 +208,19 @@ let new_params args =
                     (VarSet.elements (NumDefs.fvs_term nt)))
          | t -> t) (List.filter is_num_typ args)))
 
+(* If two instances have equal parameters, their variables must agree. *)
+let params_determine_vars nums =
+  let vars = fvs_typs nums in
+  let _, copies = Checker.renaming (VarSet.elements vars) in
+  let equal_params = List.map (fun t ->
+      leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
+  let undetermined, _, _ = Checker.one_point vars equal_params in
+  VarSet.is_empty undetermined
+
 (* Decide which existential types get new parameters: those produced by
    inference, used in exactly one inferred scheme and in no unrewritten
-   type, with numeric parameters that are not distinct variables. Written
-   existential types stay as they are, and so do those used in several
-   places. *)
+   type, with numeric parameters that determine their variables and are
+   not themselves distinct variables. *)
 let plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys =
   Hashtbl.reset ex_params;
   let fixed = List.map fst (List.fold_left ex_uses [] fixed_tys) in
@@ -222,7 +233,8 @@ let plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys =
           let nums = List.filter is_num_typ args in
           let vars = List.filter_map num_var_of nums in
           let distinct = List.length (List.sort_uniq compare vars) = List.length vars in
-          if List.length vars <> List.length nums || not distinct then
+          if (List.length vars <> List.length nums || not distinct)
+             && params_determine_vars nums then
             Hashtbl.replace ex_params e args
         | _ -> ()) ids
 
@@ -402,8 +414,9 @@ let abstract_program annot =
           (match prov with
            | Written -> inferred_ex, ty :: fixed, nested @ inferred
            | Inferred -> inferred_ex, fixed, ty :: nested @ inferred)
-        | ILetVal (_, _, e, (_, _, ty), schs, _, prov, _) ->
+        | ILetVal (_, p, e, ((_, _, ty) as sch), schs, _, prov, _) ->
           let nested = expr_schemes [] e in
+          let schs = nonidentity_bound_schemes p sch schs in
           let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
           (match prov with
            | Written -> inferred_ex, tys @ fixed, nested @ inferred
@@ -514,8 +527,6 @@ type kind =
 
 type clause = { kind : kind; vars : var_name list; text : string;
                 ob : Checker.obligation }
-
-let leaf atom = {Checker.atom; ctx = {Checker.item = ""; arm = None}; what = ""}
 
 (* An equation that no substitution satisfies: the premise is false. *)
 let clash = function

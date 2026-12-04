@@ -256,6 +256,11 @@ type annot_item =
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
       choices * provenance * lc
 
+val nonidentity_bound_schemes :
+  pat -> typ_scheme -> (string * typ_scheme) list -> (string * typ_scheme) list
+(** A variable pattern that publishes the definition's own scheme is its
+    identity instance. Return the published schemes excluding that instance. *)
+
 val typ_size : typ -> int
 val atom_size : atom -> int
 val fvs_typ : typ -> Defs.VarSet.t

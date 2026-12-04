@@ -865,6 +865,11 @@ type annot_item =
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
       choices * provenance * loc
 
+let nonidentity_bound_schemes p sch schs =
+  match p with
+  | PVar (y, _) -> List.filter (fun (x, s) -> x <> y || s <> sch) schs
+  | _ -> schs
+
 let rec enc_funtype res = function
   | [] -> res
   | arg::args -> Fun (arg, enc_funtype res args)

@@ -564,11 +564,7 @@ let definition st env x ((vs, phi, ty) as sch) e tests loc =
 (* The schemes a toplevel pattern publishes for its variables: each must be
    an instance of the definition's scheme [sch] through the pattern. *)
 let bound_schemes st p sch schs loc =
-  (* A variable that publishes the definition's own scheme is its
-     identity instance. *)
-  let schs = match p with
-    | PVar (y, _) -> List.filter (fun (x, s) -> x <> y || s <> sch) schs
-    | _ -> schs in
+  let schs = nonidentity_bound_schemes p sch schs in
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
       let us, uphi, uty = instantiate sch in
