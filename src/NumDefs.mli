@@ -30,6 +30,9 @@ type atom =
   | Subopti of term * term * Defs.loc
 type formula = atom list
 
+(** The complement of a weak inequality between integer terms. *)
+val int_complement : atom -> atom option
+
 val fvs_term : term -> Defs.VarSet.t
 val has_var_term : Defs.var_name -> term -> bool
 val fvs_atom : atom -> Defs.VarSet.t

@@ -60,14 +60,12 @@ val infer_prog_mockup :
 
 (** Exported only for testing purposes. *)
 val uses_pos_assertions : bool ref
-(** With [integer_target=true] the annotations may rely on native integer
-    comparisons to show a guarded [assert false] unreachable. Use those
-    annotations only with the integer backend. The default preserves target
-    independence. An arm of real code is never erased: it must type-check.
-    [check_excluded locs] may defer negative goals at those locations until
-    its final check. Both solvers must establish all negative clauses. *)
+(** Integer comparisons may show a guarded [assert false] unreachable.
+    Arms with other bodies must type-check. [check_excluded locs] may defer
+    negative goals at those locations until its final check. Both solvers
+    must establish all negative clauses. *)
 val infer_prog :
-  ?integer_target:bool -> ?check_excluded:(Defs.loc list -> solver) -> solver ->
+  ?check_excluded:(Defs.loc list -> solver) -> solver ->
   program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
 

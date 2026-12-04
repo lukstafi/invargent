@@ -15,7 +15,7 @@ let infer source =
   Infer.reset_state ();
   let program = Parser.program Lexer.token (Lexing.from_string source) in
   let _, annot =
-    Infer.infer_prog ~integer_target:true
+    Infer.infer_prog
       ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
       (Infer.normalize_program program) in
   annot

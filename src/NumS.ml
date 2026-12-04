@@ -17,7 +17,6 @@ let abd_fail_timeout_count = ref 20
 let aggressive_discard = ref (* false *)true
 let disjelim_rotations = ref 3
 let abductive_disjelim = ref false(* true *)
-let int_pruning = ref false(* true *)
 let strong_int_pruning = ref false
 let passing_ineq_trs = ref false
 let subopti_of_cst = ref `No_sides
@@ -3604,8 +3603,7 @@ let project ~cmp_v ~cmp_w ineqs ineqn =
 
 exception Not_satisfiable
 
-let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs)
-    ~strict:(vars,cst,lc as ineq) ineqn =
+let test_bound ~cmp_v ~cmp_w (ineqs : ineqs) ~open_bound ineq ineqn =
   (*[* Format.printf
     "NumS.strict-sat: test strict=%a@\nineqs=@ %a@\nineqn=@ %a@\n%!"
      pr_ineq ineq pr_ineqs ineqs pr_ineqn ineqn; *]*)  
@@ -3661,19 +3659,26 @@ let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs)
       proj strict ineqs ineqn in
   let res =
     try
-      if not (!int_pruning || !strong_int_pruning)
-      then ignore (proj true (proj false ineqs ineqn) [ineq])
-      (* TODO: consider pruning by margin of 1/rotations instead of 1. *)
-      else ignore (proj !strong_int_pruning (proj false ineqs ineqn)
-                     [vars, cst +/ !/1, lc]);
+      ignore (proj open_bound (proj false ineqs ineqn) [ineq]);
       true
     with Not_satisfiable -> false in
   (*[* Format.printf
     "NumS.strict-sat: result %b@\n%!" res; *]*)
   res
 
+let strict_sat ~cmp_v ~cmp_w ineqs ~strict ineqn =
+  test_bound ~cmp_v ~cmp_w ineqs ~open_bound:true strict ineqn
+
+let sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:((vars,_,_) as row) ineqn =
+  if List.for_all (fun (v,_) -> var_sort v = Int_sort) vars then
+    (* Clear denominators before taking the unit step on the integer row. *)
+    let vars,cst,loc = norm_by_lcd row in
+    test_bound ~cmp_v ~cmp_w ineqs ~open_bound:!strong_int_pruning
+      (vars,cst +/ !/1,loc) ineqn
+  else strict_sat ~cmp_v ~cmp_w ineqs ~strict:row ineqn
+
 (* Checks redundancy with respect to all past and remaining inequalities. *)
-let keep_nonredund ~cmp_v ~cmp_w ineqs l =
+let keep_nonredund ~cmp_v ~cmp_w ~check ineqs l =
   (*[* Format.printf
     "NumS.keep_nonredund: ineqs=@ %a@\nl=@ %a@\n%!"
      pr_ineqs ineqs pr_ineqn l; *]*)    
@@ -3683,7 +3688,7 @@ let keep_nonredund ~cmp_v ~cmp_w ineqs l =
       (*[* Format.printf
         "NumS.keep_nonredund: a=@ %a@\nacc=@ %a@\ndrop=@ %a@\n%!"
         pr_ineq a pr_ineqn acc pr_ineqn drop; *]*)    
-      if strict_sat ~cmp_v ~cmp_w ineqs ~strict:(mult !/(-1) a) l
+      if check ineqs ~strict:(mult !/(-1) a) l
       then loop (project ~cmp_v ~cmp_w ineqs [a]) (a::acc) drop l
       else loop ineqs acc (a::drop) l in
   (*[* let (_, ineq_res, _ as res) = *]*) loop ineqs [] [] l (*[* in
@@ -3727,7 +3732,7 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
       let o_case = diff ~cmp_v dsj1 dsj2 in
       let o_ineqn = o_case::o_ineqn in
       let res =
-        strict_sat ~cmp_v ~cmp_w ineqs ~strict:(mult !/(-1) dsj1) o_ineqn in
+        sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:(mult !/(-1) dsj1) o_ineqn in
       (*[* Format.printf
         "NumS.keep_nonredund-subopti: a=%a@ keep=%b@ strict=%a@ \
          +ineqn=%a@\n%!"
@@ -3735,7 +3740,7 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
       if not res
       then
         loop cho acc implicit (w1::w2::drop) suboptis
-      else if not (strict_sat ~cmp_v ~cmp_w ineqs
+      else if not (sorted_strict_sat ~cmp_v ~cmp_w ineqs
                      ~strict:(mult !/(-1) o_case) o_ineqn)
       then (* dsj1 <= dsj2, so: *)
         let s =
@@ -3914,7 +3919,7 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
          let o_ineqn = ineqn_of_eqineq_w cho in
          let ineqs = project ~cmp_v ~cmp_w ineqs o_ineqn in
          let _, more_ineqn, dropped =
-           keep_nonredund ~cmp_v ~cmp_w ineqs cands in
+           keep_nonredund ~cmp_v ~cmp_w ~check:(sorted_strict_sat ~cmp_v ~cmp_w) ineqs cands in
          more_ineqn @ ineqn, dropped)
       ([], more_ineqn @ ineqn) opti_subopti in
   (* For now, optis and suboptis are filtered only in
@@ -4225,7 +4230,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
          let ineqs = unsolve ineqs in
          let faces =
            ineqs @ eq_sides @ List.map (mult !/(-1)) eq_sides in
-         let _, res, _ = keep_nonredund ~cmp_v ~cmp_w VarMap.empty faces in
+         let _, res, _ = keep_nonredund ~cmp_v ~cmp_w ~check:(strict_sat ~cmp_v ~cmp_w) VarMap.empty faces in
          (*[* Format.printf
            "ptop-ineqs=%a@\nptop-faces=%a@\nptop-res=%a@\n%!"
            pr_ineqn ineqs pr_ineqn faces pr_ineqn res; *]*)
@@ -6730,10 +6735,8 @@ let project_single_cell ?max_rows ~vars ~admission phi =
    slack. For a fixed observation, feasibility persists as the slack tends
    to zero. Project all rational coordinates except the payload and slack.
    In a row a*r + b*d + c <= 0, the endpoint a*r+c=0 survives iff b<=0. *)
-let integer_observation_possible ~slack value state =
-  let result = Terms.fresh_num_var () in
-  let facts = Eq (Lin (1,1,result), value, dummy_loc) :: formula_of_state state in
-  let hidden = VarSet.remove slack (VarSet.remove result (fvs_formula facts)) in
+let integer_observation_possible ~slack ~result vars facts =
+  let hidden = VarSet.remove slack (VarSet.remove result vars) in
   let tighten bounds (vs,c,lc) =
     let strict = try List.assoc slack vs >/ !/0 with Not_found -> false in
     let row = List.remove_assoc slack vs,c,lc in
@@ -6786,16 +6789,13 @@ let integer_equalities_possible eqs =
       try List.assoc v terms with Not_found -> zero) rows in
   spans 0 (List.map column (VarSet.elements vars)) target
 
-(* Project onto actual native values before rounding. In a primitive row
+(* Project onto integer coordinates before rounding. In a primitive row
    u+c <= 0, u is an integer linear form. At positive infinitesimal slack
    a positive slack coefficient makes the inequality strict. Rounding each
    such side gives a rational relaxation of the joint integer problem. *)
-let integer_tuple_possible ~slack values state =
-  let named = List.map (fun term -> Terms.fresh_num_var (),term) values in
-  let facts = List.map (fun (v,t) -> Eq (Lin (1,1,v),t,dummy_loc)) named
-      @ formula_of_state state in
-  let visible = VarSet.add slack (vars_of_list (List.map fst named)) in
-  let hidden = VarSet.diff (fvs_formula facts) visible in
+let integer_tuple_possible ~slack ~coordinates vars facts =
+  let visible = VarSet.add slack coordinates in
+  let hidden = VarSet.diff vars visible in
   let rounded (vs,c,lc) =
     let strict = try List.assoc slack vs >/ !/0 with Not_found -> false in
     let vs,c,_ = norm_by_gcd (norm_by_lcd (List.remove_assoc slack vs,c,lc)) in
@@ -6815,6 +6815,34 @@ let integer_tuple_possible ~slack values state =
       with Terms.Contradiction _ -> false)
     (project_exists ~vars:hidden facts)
 
+let int_coordinates = VarSet.filter (fun v -> var_sort v = Int_sort)
+
+let sorted_point_possible ~slack state =
+  let facts = formula_of_state state in
+  let vars = fvs_formula facts in
+  let coordinates = int_coordinates vars in
+  match VarSet.elements coordinates with
+  | [] -> true
+  | [result] -> integer_observation_possible ~slack ~result vars facts
+  | _ -> integer_tuple_possible ~slack ~coordinates vars facts
+
+let project_posts _ ~witnesses posts =
+  concat_map (project_exists ~vars:witnesses) posts
+
+let project_sorted_posts ~pre ~admissions slack ~witnesses posts =
+  let integers,others = VarSet.partition (fun v -> var_sort v = Int_sort) witnesses in
+  if VarSet.is_empty integers then project_posts slack ~witnesses posts else
+  let admissions = if admissions = [] then [[]] else admissions in
+  let integral cell = List.exists (fun admission ->
+      match satisfiable (cell @ admission @ pre) with
+      | Left _ -> false
+      | Right state -> sorted_point_possible ~slack state) admissions in
+  concat_map (fun post ->
+      let cells = project_exists ~vars:others post in
+      if VarSet.is_empty (VarSet.inter integers (fvs_formula post)) then cells else
+      (* A surviving cell still overapproximates the witnesses at each key. *)
+      concat_map (project_exists ~vars:integers) (List.filter integral cells)) posts
+
 type common_result =
   | Covered
   | Uncovered of { exact : bool; none_covered : bool }
@@ -6823,8 +6851,7 @@ type common_result =
    First project the private package witnesses. A refuting tuple is admitted
    and violates every cell of that projection. Eliminate its coordinates,
    then look for an observation outside every projected refutation. *)
-let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) ?integer_witness
-    ~keys ~witnesses ~admissions ~post pre =
+let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts pre =
   let d = Terms.fresh_num_var () in
   let gap = Lin (1,1,d) and zero = Cst (0,1) in
   let nonpositive = [Leq (gap,zero,dummy_loc)] in
@@ -6846,26 +6873,7 @@ let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) 
   match satisfiable pre with
   | Left _ -> Covered
   | Right initial ->
-    let posts = if alternatives = [] then [post] else alternatives in
-    let cells = match integer_witness with
-      | None -> concat_map (project_exists ~vars:witnesses) posts
-      | Some value ->
-        (* Keep the witness as a coordinate, and drop a cell only when no
-           admitted key and no premise leave it an integral point jointly
-           with the native inputs. The key stays rational, so it is
-           projected before the rounding. Dropping fewer cells refuses
-           more, so the filter errs only toward refusal. *)
-        let x = Terms.fresh_num_var () in
-        let named = Lin (1,1,x) in
-        let integral cell = List.exists (fun admission ->
-            match satisfiable (cell @ admission @ pre) with
-            | Left _ -> false
-            | Right state ->
-              integer_tuple_possible ~slack:(Terms.fresh_num_var ()) (named :: integer_inputs) state)
-            (if admissions = [] then [[]] else admissions) in
-        concat_map (project_exists ~vars:(VarSet.singleton x))
-          (List.filter integral (concat_map (fun post ->
-               project_exists ~vars:witnesses (Eq (named,value,dummy_loc) :: post)) posts)) in
+    let cells = project d ~witnesses posts in
     let failed_posts = List.map (complements positive) cells in
     let rec refutations state facts = function
       | [] -> lazy (LazCons (project_exists ~vars:keys facts,laznil))
@@ -6883,16 +6891,11 @@ let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) 
             | None -> false | Some next -> uncovered accepts next rest) (escape cell) in
     (* Stop as soon as one refutation covers the whole guard. Otherwise
        retain the cells for the final joint coverage test. *)
-    let native = match integer_result with
-      | None -> integer_inputs | Some value -> value :: integer_inputs in
     let exact = ref true in
-    let realized state = match native with
-      | [] -> true
-      | value :: rest ->
-        (try integer_observation_possible ~slack:d value state &&
-             (rest = [] || integer_tuple_possible ~slack:d native state)
-         with Failure msg when msg = "int_of_big_int" ->
-           exact := false; true) in
+    let realized state =
+      try realized ~slack:d state
+      with Failure msg when msg = "int_of_big_int" ->
+        exact := false; true in
     let rec collect seen = function
       | lazy LazNil ->
         let seen = unique_sorted seen in
@@ -6910,10 +6913,14 @@ let common_result_check ?integer_result ?(integer_inputs=[]) ?(alternatives=[]) 
         else Covered in
     collect [] (refutations initial [] (admissions :: failed_posts))
 
-let common_result_possible ?integer_result ?integer_inputs ?alternatives ?integer_witness
-    ~keys ~witnesses ~admissions ~post pre =
-  match common_result_check ?integer_result ?integer_inputs ?alternatives ?integer_witness
-      ~keys ~witnesses ~admissions ~post pre with
+let common_result_check ?(alternatives=[]) ~keys ~witnesses ~admissions ~post pre =
+  let posts = if alternatives = [] then [post] else alternatives in
+  check_common_result ~project:(project_sorted_posts ~pre ~admissions)
+    ~realized:sorted_point_possible ~keys ~witnesses ~admissions ~posts pre
+
+let common_result_possible ~keys ~witnesses ~admissions ~post pre =
+  match check_common_result ~project:project_posts ~realized:(fun ~slack:_ _ -> true)
+      ~keys ~witnesses ~admissions ~posts:[post] pre with
   | Covered -> false
   | Uncovered _ -> true
 

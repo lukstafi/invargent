@@ -62,7 +62,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
   let _, annot =
-    try Infer.infer_prog ~integer_target:true
+    try Infer.infer_prog
           ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
@@ -225,15 +225,9 @@ let main () =
     "-iterations_timeout", Arg.Set_int Invariants.timeout_count,
     (Printf.sprintf "Last main algorithm iteration, counting from zero (default %d)"
        !Invariants.timeout_count);
-    "-if_else_no_when", Arg.Clear Terms.parse_if_as_integer,
-    "Do not add <when> clause to the <else> branch of an <if> expression \
-     with a single inequality as condition.";
-    "-weaker_pruning", Arg.Clear NumS.int_pruning,
-    "Do not assume integers as the numerical domain when pruning \
-     redundant atoms.";
     "-stronger_pruning", Arg.Set NumS.strong_int_pruning,
-    "Prune atoms that force a numerical variable to a single value \
-     under certain conditions; exclusive with -weaker_pruning.";
+    "Allow weaker answers by pruning integer inequalities whose violations \
+     cannot exceed a unit margin.";
     "-richer_answers", Arg.Set Abduction.richer_answers,
     "Keep some equations in term abduction answers even if redundant.";
     "-prefer_guess", Arg.Set Abduction.prefer_guess,

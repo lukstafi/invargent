@@ -4,9 +4,9 @@
     higher), NO WARRANTY of correctness etc. *)
 open OUnit
 
-let infer_fixture ?(integer_target=true) file =
+let infer_fixture file =
   let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
-  InvarGenTTest.infer_source ~integer_target source
+  InvarGenTTest.infer_source source
 
 let starts_with prefix s =
   let n = String.length prefix in
@@ -87,7 +87,7 @@ let tests = "Trace" >::: [
 
     "global constant retry attempt is recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () ->
-            InvarGenTTest.infer_source ~integer_target:true global_const_source) in
+            InvarGenTTest.infer_source global_const_source) in
         assert_has_line ~msg:"expected attempt=const-retry-global/..."
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "attempt=const-retry-global/" && has_time l) lines);
@@ -122,7 +122,7 @@ let tests = "Trace" >::: [
           "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^
           "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)\n" in
         let _, lines = Trace.capture (fun () ->
-            InvarGenTTest.infer_source ~integer_target:true source) in
+            InvarGenTTest.infer_source source) in
         assert_has_line ~msg:"expected search-stage hint line"
           (fun l -> starts_with "TRACE neg_num pass=1 " l &&
                     InvarGenTTest.contains l "stage=search " &&

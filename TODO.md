@@ -11,6 +11,5 @@ Place for TODOs/FIXMEs, especially if not expressed in other places. See README.
 * FIXME: ater fallback, there is arity mismatch for parameters when computing verif_brs.
 * TODO: fix problems with allowing min/max atoms with a constant as one of min/max arguments.
 * FIXME: parsing of subtraction in types and expressions, e.g. "n - 1".
-* #147 stage 2 should derive guard complements and witness integrality from the sorts. Keep the rational intermediate variables used by relaxation.
-  The concrete-call check from #135 pins the `Integer` guard payload before projecting private witnesses. Its `Unavailable_key` regressions exercise non-point bands.
+* #147 stage 2 uses declared sorts for guard complements and key admission. The refusal proof pins an integer payload before projecting private witnesses. Key projection is rational, and the checker validates the chosen key.
 * #147 stage 3 should check floor bounds against the sorted corpus. The exact division fixtures expose calls that need a fractional quotient. Rounding belongs in the search, and the checker already enforces integer existence.
