@@ -1545,6 +1545,8 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
            | PredVarU (i, TVar b, lc_p) when not (Hashtbl.mem q.b_renaming b) ->
              let lc_c = formula_loc concl in
              Hashtbl.add negchi_locs b (loc_union lc_p lc_c);
+             (* Mark defined unary predicates consistently with [brs], distinguishing
+                them from existential [chiK] anchors in [nonrecursive_branch]. *)
              Hashtbl.replace chi_rec i ();
              q.add_bchi b i ~posi:false ~chiK:false
            | PredVarB (i, TVar b, TVar _, lc_p)

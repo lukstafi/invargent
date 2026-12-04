@@ -849,62 +849,73 @@ external let limit : Num 1 = "1."
               assert_bool shown (String.starts_with ~prefix shown);
               if Printexc.raw_backtrace_length (Printexc.get_callstack 1) > 0 then
                 assert_bool shown (String.length (String.trim shown) > String.length prefix)));
-      "audited inference lookups handle dead and unpopulated predicates" >:: (fun () ->
-        let check_accepted source =
-          let gamma, annot = infer_source source in
-          Checker.check_program annot;
-          gamma, annot in
-        let check_ml annot =
-          let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
-          assert_bool "rendered OCaml is empty" (String.length (String.trim rendered) > 0) in
-        (* Infer.refined_pattern: undefined constructor in a discarded continuation. *)
+      "lookup audit: Infer.refined_pattern skips undefined constructor in discarded continuation" >:: (fun () ->
         assert_rejects "undefined constructor in discarded continuation" Type_abduction
-          "let f = function x ->\n  let _ = assert false in\n  ((function Unknown -> 0) x) + 1";
-        (* Infer.freshen_cns_scheme / Invariants allvs: unpopulated package opened later. *)
-        let gamma, annot = check_accepted
+          "let f = function x ->\n  let _ = assert false in\n  ((function Unknown -> 0) x) + 1");
+      "lookup audit: Infer.freshen_cns_scheme keeps package parameters in allvs" >:: (fun () ->
+        let gamma, annot = infer_source
             "let f = function x ->\n  let _ = runtime_failure \"boom\" in\n  \
              (efunction | True -> 0 | False -> 1) x\nlet g = let y = 1 in y" in
-        check_ml annot;
+        Checker.check_program annot;
+        let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+        assert_bool "rendered OCaml is empty" (String.length (String.trim rendered) > 0);
         assert_equal ~printer:(fun s -> s) "Integer 1"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
-        (* Invariants sol2/sol1 bs=[] and allvs: efunction whose arms all diverge. *)
-        let gamma, annot = check_accepted
-            "let f = efunction | x -> runtime_failure \"boom\"\nlet g = let y = 1 in y" in
-        check_ml annot;
-        assert_equal ~printer:(fun s -> s) "Integer 1"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
-        let _, _ = check_accepted "let f = runtime_failure \"boom\"" in
-        let gamma, _ = check_accepted
-            "let f = function x -> let rec g = runtime_failure \"boom\" in 0" in
-        assert_bool "f inferred" (List.mem_assoc "f" gamma);
-        (* Infer.annotate_expr typ_sch: local let rec whose branches were all dead or pruned. *)
-        let tag_num = "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n" in
-        let gamma, _ = check_accepted
-            (tag_num ^ "let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0") in
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma)));
+      "lookup audit: Infer.annotate_expr handles missing local letrec predicate" >:: (fun () ->
+        let gamma, annot = infer_source
+            "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+             let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0" in
+        Checker.check_program annot;
         assert_equal ~printer:(fun s -> s) "Integer 0"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
-        (* Invariants.matchup_vars b_renaming: negative-only predicate variable. *)
-        assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
-        let gamma, _ = check_accepted
-            (tag_num ^ "let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0") in
-        assert_equal ~printer:(fun s -> s) "Integer 0"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
-        (* Invariants chiK_anchor: efunction paired with assert false. *)
-        assert_rejects "efunction paired with assert false" Reachable_assert
-          "let f = (efunction | x -> 0, assert false)";
-        (* Infer.normalize simplify_brs v_exty: efunction in type-contradictory dead branch. *)
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)));
+      "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;
         Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
             assert_rejects "dead efunction under -allow_dead_code"
               (Source "No valid disjunct")
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-               let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0";
-            assert_rejects "dead branch package does not poison enclosing let"
-              Type_abduction
-              "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-               let packaged = efunction | True -> 0 | False -> 1\n\
-               let f = let y = match A with | _ -> True | B -> packaged True in y"));
+               let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0"));
+      "lookup audit: Infer.normalize keeps dead-branch packages out of live let bindings" >:: (fun () ->
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            (* Disable [name_consumed_matches] so a retry cannot hide [v_exty] poisoning
+               on the first normalization pass. *)
+            Strategy.without ["name_consumed_matches"] (fun () ->
+                let gamma, annot = infer_source
+                    "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+                     datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
+                     let packaged = efunction | True -> 0 | False -> 1\n\
+                     let f = let y = match Both (A, A) with\n  | _ -> True\n  | Both (A, B) -> packaged True in y" in
+                Checker.check_program annot;
+                assert_equal ~printer:(fun s -> s) "Bool"
+                  (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)))));
+      "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
+        assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
+        let gamma, annot = infer_source
+            "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+             let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0" in
+        Checker.check_program annot;
+        assert_equal ~printer:(fun s -> s) "Integer 0"
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)));
+      "lookup audit: Invariants.solve registers chiK_anchor from negative branch" >:: (fun () ->
+        assert_rejects "efunction paired with assert false" Reachable_assert
+          "let f = (efunction | x -> 0, assert false)");
+      "lookup audit: Invariants.solve keeps predicates without a negative branch" >:: (fun () ->
+        let gamma, annot = infer_source
+            "let f = efunction | x -> runtime_failure \"boom\"\nlet g = let y = 1 in y" in
+        Checker.check_program annot;
+        let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+        assert_bool "rendered OCaml is empty" (String.length (String.trim rendered) > 0);
+        assert_equal ~printer:(fun s -> s) "Integer 1"
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+        let _, annot = infer_source "let f = runtime_failure \"boom\"" in
+        Checker.check_program annot;
+        let gamma, annot = infer_source
+            "let f = function x -> let rec g = runtime_failure \"boom\" in 0" in
+        Checker.check_program annot;
+        assert_bool "f inferred" (List.mem_assoc "f" gamma));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
