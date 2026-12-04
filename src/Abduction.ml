@@ -1090,11 +1090,30 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     let vs = NumDefs.fvs_atom a in
     not (VarSet.is_empty vs) &&
     VarSet.for_all (fun v -> VarSet.mem v bvs || q.uni_v v) vs in
-  let still_excludes guards full =
-    let unsat atoms guard = not (is_right (NumS.satisfiable (atoms @ guard))) in
+  let still_excludes ~sat guards full =
+    let unsat atoms guard = not (is_right (sat (atoms @ guard))) in
     let excluded = List.filter (unsat full) guards in
     fun atoms -> List.for_all (unsat atoms) excluded in
-  let neg_num ~allow_hints ans_num =
+  let at_call atoms (i, rn) =
+    let vars = try List.assoc i xbvs with Not_found -> VarSet.empty in
+    map_some (fun atom ->
+        let vs = NumDefs.fvs_atom atom in
+        if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
+        else Some (NumDefs.hvsubst_atom rn atom)) atoms in
+  let satisfies_checks ~extend ~impl state checks =
+    List.for_all (fun (prem, concl) ->
+        try impl (extend state prem) concl
+        with Contradiction _ -> true) checks in
+  (* A private call witness can imply a public input bound even when
+     some public inputs admit no such witness. Split exports the owner's
+     constraints. Check redundancy there before dropping an owned atom. *)
+  let interface_redundant ~sat_local ~impl a atoms =
+    let vs = NumDefs.fvs_atom a in
+    List.for_all (fun (_, scope) ->
+        not (VarSet.subset vs scope) ||
+        let local = List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
+        impl (sat_local local) [a]) xbvs in
+  let neg_num ~stage ~allow_hints ans_num =
     if neg_cns_post = [] then [], [], [], 0, 0
     else
       (* Branches to verify disjuncts from negative
@@ -1138,7 +1157,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       let live_proposal =
         if live_raw = [] then []
         else
-          let excludes = still_excludes live_origs (ans_num @ live_raw) in
+          let excludes = still_excludes ~sat:NumS.satisfiable live_origs (ans_num @ live_raw) in
           let step1 =
             trim_atoms (fun a others ->
                 not (all_input a) && excludes (ans_num @ others))
@@ -1151,7 +1170,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          such input bounds compatible with [live_proposal] for search, then
          revalidate them after abduction. *)
       let dead_raw =
-        if dead_neg = [] || (not allow_hints && not (Trace.enabled ())) then []
+        if dead_neg = [] || not allow_hints then []
         else
           NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
             (List.map (fun (_, guard, lc) -> guard, lc) dead_neg) in
@@ -1174,14 +1193,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       if Trace.enabled () && num_neg_cns <> [] then (
         let kept = live_proposal @ dead_hints in
         let dropped = dropped_atoms (live_raw @ dead_raw) kept in
-        Trace.neg_num ~iter_no ~site:trace_site ~stage:"search"
+        Trace.neg_num ~iter_no ~site:trace_site ~stage
           ~live:live_count ~dead:dead_count
           ~kept:(pr_to_str NumDefs.pr_formula kept)
           ~dropped:(pr_to_str NumDefs.pr_formula dropped));
       live_proposal, dead_hints, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
   let live_proposal, dead_hints, live_origs, live_count, dead_count =
-    if !neg_before_abd then neg_num ~allow_hints:run_num_abd []
+    if !neg_before_abd then neg_num ~stage:"search" ~allow_hints:run_num_abd []
     else [], [], [], 0, 0 in
   let search_neg = live_proposal @ dead_hints in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
@@ -1270,13 +1289,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       else
         let full = lazy (NumS.satisfiable_exn ans_num) in
         List.map (fun (_, uses, prem, concl) ->
-            let at_call (i, rn) =
-              let vars = try List.assoc i xbvs with Not_found -> VarSet.empty in
-              map_some (fun atom ->
-                  let vs = NumDefs.fvs_atom atom in
-                  if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
-                  else Some (NumDefs.hvsubst_atom rn atom)) ans_num in
-            let obligations = concat_map at_call uses in
+            let obligations = concat_map (at_call ans_num) uses in
             let holds =
               if obligations = [] then [] else
               try
@@ -1284,30 +1297,21 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                 List.filter (fun atom -> NumS.implies_cnj state [atom]) obligations
               with Contradiction _ -> [] in
             prem, concl @ holds) verif_brs_num in
-    let sufficient atoms =
-      let state = NumS.satisfiable_exn atoms in
-      List.for_all (fun (prem, concl) ->
-        try NumS.implies_cnj (NumS.satisfiable_exn ~state prem) concl
-        with Contradiction _ -> true) checks in
-    (* A private call witness can imply a public input bound even when
-       some public inputs admit no such witness. Split exports the owner's
-       constraints. Check redundancy there before dropping an owned atom. *)
-    let interface_redundant a atoms =
-      let vs = NumDefs.fvs_atom a in
-      List.for_all (fun (_, scope) ->
-          not (VarSet.subset vs scope) ||
-          let local = List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope) atoms in
-          NumS.implies_cnj (NumS.satisfiable_exn local) [a]) xbvs in
+    let sat_local cnj = NumS.satisfiable_exn cnj
+    and extend state prem = NumS.satisfiable_exn ~state prem
+    and impl state cnj = NumS.implies_cnj state cnj in
+    let sufficient atoms = satisfies_checks ~extend ~impl (sat_local atoms) checks in
     trim_atoms (fun a others ->
         match a with
         | NumDefs.Eq _ -> false
-        | _ -> interface_redundant a others && sufficient others)
+        | _ -> interface_redundant ~sat_local ~impl a others && sufficient others)
       [] ans_num in
   (* Revalidate atoms implicated by the negative search proposal against the
-     positive obligations, recursive-call obligations of kept atoms, and
-     original live guards. Unrelated atoms stay untouched. Bound optional
-     weakening by [-num_search_rows] and a check budget so cleanup stays fast
-     and falls back to the last validated answer on limit exhaustion. *)
+     positive obligations, recursive-call obligations of kept atoms, owner
+     scopes exported by Split, and original live guards. Unrelated atoms stay
+     untouched. Bound optional weakening by [-num_search_rows] and a check
+     budget so cleanup stays fast and falls back to the last validated answer
+     on limit exhaustion. *)
   let used_search_neg = live_proposal @ used_dead_hints in
   let nvs, ans_num =
     if not (!neg_before_abd && run_num_abd) || used_search_neg = [] || discard.at_num <> []
@@ -1322,35 +1326,35 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       let sat ?state cnj = spend (); NumS.satisfiable ~max_rows ?state cnj in
       let sat_exn ?state cnj = spend (); NumS.satisfiable_exn ~max_rows ?state cnj in
       let impl state cnj = spend (); NumS.implies_cnj ~max_rows state cnj in
-      let still_excludes_bounded guards full =
-        let unsat atoms guard = not (is_right (sat (atoms @ guard))) in
-        let excluded = List.filter (unsat full) guards in
-        fun atoms -> List.for_all (unsat atoms) excluded in
+      let trace_answer final =
+        if Trace.enabled () then
+          let dropped = dropped_atoms ans_num final in
+          Trace.neg_num ~iter_no ~site:trace_site ~stage:"answer"
+            ~live:live_count ~dead:dead_count
+            ~kept:(pr_to_str NumDefs.pr_formula final)
+            ~dropped:(pr_to_str NumDefs.pr_formula dropped) in
       try
         match sat ans_num with
-        | Left _ -> nvs, ans_num
+        | Left _ ->
+          trace_answer ans_num;
+          nvs, ans_num
         | Right full_state ->
-          let excludes = still_excludes_bounded live_origs ans_num in
+          let excludes = still_excludes ~sat live_origs ans_num in
           let br_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
-          let call_branch_states =
-            if not (recover_caller && Strategy.on Strategy.recover_caller) then []
-            else
-              map_some (fun (_, uses, prem, _) ->
-                  if uses = [] then None
-                  else
-                    let full_prem_state =
-                      match sat ~state:full_state prem with
-                      | Right st -> Some st
-                      | Left _ -> None in
-                    Some (uses, prem, full_prem_state))
-                verif_brs_num in
-          let at_call atoms (i, rn) =
-            let vars = try List.assoc i xbvs with Not_found -> VarSet.empty in
-            map_some (fun atom ->
-                let vs = NumDefs.fvs_atom atom in
-                if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
-                else Some (NumDefs.hvsubst_atom rn atom)) atoms in
-          let preserves_calls state cand =
+          let call_branches =
+            map_some (fun (_, uses, prem, _) ->
+                if uses = [] then None else Some (uses, prem))
+              verif_brs_num in
+          let call_states_for base_state =
+            List.map (fun (uses, prem) ->
+                let prem_state =
+                  match sat ~state:base_state prem with
+                  | Right st -> Some st
+                  | Left _ -> None in
+                uses, prem, prem_state)
+              call_branches in
+          let call_branch_states = call_states_for full_state in
+          let preserves_calls_for branch_states state cand =
             List.for_all (fun (uses, prem, full_prem_state_opt) ->
                 let obligations = concat_map (at_call cand) uses in
                 let holds =
@@ -1358,23 +1362,72 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                   | Some full_prem_state ->
                     List.filter (fun atom -> impl full_prem_state [atom]) obligations
                   | None ->
-                    (* Branch was unreachable under [full_state]; if weakening
+                    (* Branch was unreachable under the full state; if weakening
                        reopens it, every retained call obligation of [cand]
                        must hold there. *)
                     obligations in
                 if holds = [] then true
                 else
                   try impl (sat_exn ~state prem) holds
-                  with Contradiction _ -> true) call_branch_states in
-          let sufficient_cand cand =
+                  with Contradiction _ -> true) branch_states in
+          let preserves_calls state cand =
+            preserves_calls_for call_branch_states state cand in
+          (* Split exports only the atoms inside each owner's [xbvs] scope.
+             Precompute what each owner's exported conjunction already proved
+             on its own so a private witness in [cand] cannot mask a dropped
+             public bound. *)
+          let scope_checks =
+            map_some (fun (_, scope) ->
+                let in_scope atoms =
+                  List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
+                let full_local = in_scope ans_num in
+                match sat full_local with
+                | Left _ -> None
+                | Right full_local_state ->
+                  let local_excludes = still_excludes ~sat live_origs full_local in
+                  let local_brs =
+                    List.map (fun (prem, concl) ->
+                        let held_opt =
+                          match sat ~state:full_local_state prem with
+                          | Right st ->
+                            Some (List.filter (fun c -> impl st [c]) concl)
+                          | Left _ -> None in
+                        prem, held_opt, concl) br_checks in
+                  let local_calls = call_states_for full_local_state in
+                  Some (in_scope, local_excludes, local_brs, local_calls))
+              xbvs in
+          let sat_local cnj = sat_exn cnj
+          and extend state prem = sat_exn ~state prem in
+          let preserves_scopes removed state cand =
+            (* If a private witness still implies a removed owned atom globally,
+               require that each owner's scope still implies it too. *)
+            List.for_all (fun x ->
+                not (impl state [x]) || interface_redundant ~sat_local ~impl x cand)
+              removed &&
+            List.for_all (fun (in_scope, local_excludes, local_brs, local_calls) ->
+                let cand_local = in_scope cand in
+                match sat cand_local with
+                | Left _ -> false
+                | Right local_state ->
+                  local_excludes cand_local &&
+                  List.for_all (fun (prem, held_opt, full_concl) ->
+                      let needed = match held_opt with
+                        | Some held -> held
+                        | None -> full_concl in
+                      if needed = [] then true
+                      else
+                        try impl (sat_exn ~state:local_state prem) needed
+                        with Contradiction _ -> true) local_brs &&
+                  preserves_calls_for local_calls local_state cand)
+              scope_checks in
+          let sufficient_cand removed cand =
             match sat cand with
             | Left _ -> false
             | Right state ->
               excludes cand &&
-              List.for_all (fun (prem, concl) ->
-                  try impl (sat_exn ~state prem) concl
-                  with Contradiction _ -> true) br_checks &&
-              preserves_calls state cand in
+              satisfies_checks ~extend ~impl state br_checks &&
+              preserves_calls state cand &&
+              preserves_scopes removed state cand in
           let stops_implying cur_state cand_state =
             List.exists (fun h ->
                 impl cur_state [h] && not (impl cand_state [h]))
@@ -1395,9 +1448,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             try collect [] [] ans_num
             with NumS.Projection_limit | Reval_budget -> [] in
           let relaxations = function
-            | NumDefs.Eq (t1, t2, lc) ->
-              [[]; [NumDefs.Leq (t1, t2, lc)]; [NumDefs.Leq (t2, t1, lc)]]
-            | _ -> [[]] in
+            | NumDefs.Eq (t1, t2, lc) as a ->
+              [([], [a]);
+               ([NumDefs.Leq (t1, t2, lc)], [NumDefs.Leq (t2, t1, lc)]);
+               ([NumDefs.Leq (t2, t1, lc)], [NumDefs.Leq (t1, t2, lc)])]
+            | a -> [([], [a])] in
           let rec pass pred kept = function
             | [] -> List.rev kept
             | a::rest ->
@@ -1409,14 +1464,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                   let was_init = List.memq a init_implicated in
                   let rec try_relax = function
                     | [] -> pass pred (a::kept) rest
-                    | repl::more ->
+                    | (repl, removed)::more ->
                       let cand = List.rev_append kept (repl @ rest) in
                       let implicated =
                         match cur_state, sat cand with
                         | Right cs, Right cands ->
                           stops_implying cs cands || (repl = [] && was_init)
                         | _ -> false in
-                      if implicated && sufficient_cand cand then
+                      if implicated && sufficient_cand removed cand then
                         pass pred (List.rev_append repl kept) rest
                       else try_relax more in
                   try_relax (relaxations a)
@@ -1430,8 +1485,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              subset of [trimmed] proves the positive obligations. When [trimmed]
              still implies a dead hint or a local live-proposal atom, re-abduce
              without those atoms and adopt a strictly weaker answer that still
-             excludes all live guards and introduces no new unexportable
-             extremum. *)
+             excludes all live guards, preserves owner-scope obligations, and
+             introduces no new unexportable extremum. *)
           let try_reabduce (nvs_cur, ans_cur) dropped_pool reduced_neg =
             if dropped_pool = [] then nvs_cur, ans_cur
             else
@@ -1469,6 +1524,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                             when not introduces_hidden_extremum &&
                                  excludes ans_wo &&
                                  preserves_calls st_wo ans_wo &&
+                                 preserves_scopes ans_cur st_wo ans_wo &&
                                  impl cur_state ans_wo &&
                                  not (impl st_wo ans_cur) ->
                             adopted := true;
@@ -1480,18 +1536,15 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           let nvs, trimmed = try_reabduce (nvs, trimmed) used_dead_hints live_proposal in
           let live_input, live_local = List.partition all_input live_proposal in
           let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
-          if Trace.enabled () then (
-            let dropped = dropped_atoms ans_num trimmed in
-            Trace.neg_num ~iter_no ~site:trace_site ~stage:"answer"
-              ~live:live_count ~dead:dead_count
-              ~kept:(pr_to_str NumDefs.pr_formula trimmed)
-              ~dropped:(pr_to_str NumDefs.pr_formula dropped));
+          trace_answer trimmed;
           nvs, trimmed
-      with NumS.Projection_limit | Reval_budget -> nvs, ans_num in
+      with NumS.Projection_limit | Reval_budget ->
+        trace_answer ans_num;
+        nvs, ans_num in
   let ans_typ = to_formula ans_typ in
   let final_num =
     if not !neg_before_abd then
-      let live_post, _, _, _, _ = neg_num ~allow_hints:false ans_num in
+      let live_post, _, _, _, _ = neg_num ~stage:"post" ~allow_hints:false ans_num in
       live_post @ ans_num
     else if run_num_abd then ans_num
     else live_proposal @ ans_num in

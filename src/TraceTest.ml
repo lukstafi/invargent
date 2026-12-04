@@ -129,9 +129,11 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l "live=0 dead=1 " &&
                     InvarGenTTest.contains l "dropped=[] " &&
                     has_time l) lines;
-        assert_has_line ~msg:"expected answer-stage revalidation line"
+        assert_has_line ~msg:"expected answer-stage revalidation line keeping parameter bound"
           (fun l -> starts_with "TRACE neg_num pass=1 " l &&
                     InvarGenTTest.contains l "stage=answer " &&
                     InvarGenTTest.contains l "live=0 dead=1 " &&
+                    InvarGenTTest.contains l "≤ 0" &&
+                    InvarGenTTest.contains l "dropped=[] " &&
                     has_time l) lines);
   ]

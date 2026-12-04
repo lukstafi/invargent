@@ -91,7 +91,10 @@ let tests = "Abduction" >::: [
         [true, [], [], keys] [keys @ guard, dummy_loc] in
     assert_equal ~printer:(pr_to_str pr_formula) [] answer);
 
-  "mixed impossible and live guards keep only the live bound" >:: (fun () ->
+  "mixed impossible and live guards keep only the live bound at neg_num" >:: (fun () ->
+    (* With [no_num_abduction = true], this test isolates the partition and
+       per-atom pruning stage in [neg_num]; full search and post-search
+       revalidation are covered by the tests below. *)
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let check bvs_names =
       Terms.reset_state ();
@@ -132,11 +135,11 @@ let tests = "Abduction" >::: [
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let i_var = VNam (Int_sort, "i") in
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
-    let check brs =
+    let check xbvs brs =
       Terms.reset_state ();
       Infer.reset_state ();
       let _, _, (_, answer) =
-        abd q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
+        abd q ~bvs:(VarSet.singleton i_var) ~xbvs
           ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
           brs [domain @ impossible, dummy_loc] in
       let ans_num = num_of answer in
@@ -145,12 +148,50 @@ let tests = "Abduction" >::: [
           assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
             (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
         ["i = 0"; "i = 1"] in
-    (* Premise already supplies the domain, so no restriction on i is needed. *)
-    check [true, [], domain, p_formula "0 ≤ i"];
+    let owned_i = [1, VarSet.singleton i_var] in
+    (* Premise already supplies the domain, so no restriction on i is needed,
+       both with empty xbvs and with i owned by a Split scope. *)
+    check [] [true, [], domain, p_formula "0 ≤ i"];
+    check owned_i [true, [], domain, p_formula "0 ≤ i"];
     (* Positive obligation requires 0 <= i while the domain branch keeps both
        states live; a hint i <= 0 merges with 0 <= i into i = 0 during search
        and must be relaxed back to 0 <= i. *)
-    check [true, [], [], p_formula "0 ≤ i"; true, [], domain, []]);
+    check owned_i [true, [], [], p_formula "0 ≤ i"; true, [], domain, []]);
+
+  "revalidation keeps an owned bound when only a private witness implies it" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let i_var = VNam (Int_sort, "i") and m_var = VNam (Int_sort, "m") in
+    let scope_i = VarSet.singleton i_var and scope_m = VarSet.singleton m_var in
+    let domain = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
+    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 5" in
+    (* With [xbvs = [1, {i}]], [i <= m ∧ m <= 1] implies [i <= 1] globally from
+       outside [{i}], while the dead hint [i <= 0] swallows [i <= 1] inside
+       [{i}]. Dropping [i <= 0] without checking [{i}] leaves [{i}] empty even
+       though the full conjunction still satisfies the branch via [m].
+       Revalidation must keep [i <= 1] implied inside [{i}]'s own scope. *)
+    let q_nested =
+      {q with
+       cmp_v = (fun a b ->
+           if a = i_var && b = m_var then Left_of
+           else if a = m_var && b = i_var then Right_of
+           else Same_quant);
+       upward_of = (fun _ _ -> true)} in
+    let _, _, (_, answer) =
+      abd q_nested ~bvs:(VarSet.union scope_i scope_m) ~xbvs:[1, scope_i]
+        ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
+        [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1";
+         true, [], p_formula "i = -2 ∧ m = -2", p_formula "i ≤ m";
+         true, [], domain, []]
+        [domain @ impossible, dummy_loc] in
+    let ans_num = num_of answer in
+    let owned_atoms = List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
+    assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
+      (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
+    assert_bool ("answer must admit i = 1, m = 1; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1")))));
 
   "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
