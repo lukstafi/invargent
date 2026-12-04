@@ -1027,22 +1027,22 @@ let pick = efunction
           (source ^ "\nlet outside = f 1"));
       "#129: the written precondition admits the min requirement in let rec" >:: (fun () ->
         Strategy.without ["export_precondition"] (fun () ->
-            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
-              (need_min ^ "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+              (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Num n → Bool" "f"
-          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
+          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
-          (need_min ^ "let rec f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s\n" ^
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+          (need_min ^ "let rec f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: a recursive call proves the guard at its own instance" >:: (fun () ->
         let body arg = need_min ^
-          "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> if s <= -1 then f " ^
+          "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> if s <= -1 then f " ^
           arg ^ " else need s" in
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (body "(s + 1)" ^ "\nlet inside = f -2");
         let source = body "1" in
         let text (start, stop) =

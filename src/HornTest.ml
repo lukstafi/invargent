@@ -225,16 +225,16 @@ let tests = "Horn" >::: [
            refer to the input index directly. *)
         let open Terms in
         let loc = Defs.dummy_loc in
-        let m = Defs.VNam (Defs.Num_sort, "m") in
-        let n = Defs.VNam (Defs.Num_sort, "n") in
-        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
         let m_plus_1 = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Cst (1, 1)]) in
-        let num_t t = TCons (numtype, [t]) in
+        let num_t t = TCons (integertype, [t]) in
         let sch = [m], [], Fun (num_t (TVar m), TCons (Extype 1, [m_plus_1])) in
         let payload = NumAdd (Var ("x", loc), Num (1, loc), loc) in
         let body = Lam (None, [PVar ("x", loc), [], Cons (Extype 1, [payload], loc)], loc) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
           IValConstr (None, Extype 1, [n; k],
                       [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
@@ -244,7 +244,7 @@ let tests = "Horn" >::: [
         with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
         let text = InvarGenTTest.input_file file in
         assert_header text "; Existential heads: 0.";
-        assert_header text "; pre_f: f : Num m → Ex1 m, over m";
+        assert_header text "; pre_f: f : Integer m → Ex1 m, over m";
         check_answer annot);
 
     "equal existential indices stay equal when a parameter is a sum" >:: (fun () ->
@@ -252,11 +252,11 @@ let tests = "Horn" >::: [
            pair of summands without changing that equality. *)
         let open Terms in
         let loc = Defs.dummy_loc in
-        let m = Defs.VNam (Defs.Num_sort, "m") in
-        let n = Defs.VNam (Defs.Num_sort, "n") in
-        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
         let sum = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Lin (1, 1, n)]) in
-        let num_v v = TCons (numtype, [TVar v]) in
+        let num_v v = TCons (integertype, [TVar v]) in
         let f_sch = [m; n], [], Fun (num_v m, Fun (num_v n, TCons (Extype 1, [sum]))) in
         let payload = NumAdd (Var ("x", loc), Var ("y", loc), loc) in
         let inner = Lam (None, [PVar ("y", loc), [], Cons (Extype 1, [payload], loc)], loc) in
@@ -265,7 +265,7 @@ let tests = "Horn" >::: [
         let assertion = AssertEqty (call 0 1, call 1 0, Cons (CNam "True", [], loc), loc) in
         let check_sch = [], [], TCons (booltype, []) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
           IValConstr (None, Extype 1, [k], [], [num_v k], Extype 1, [TVar k], Inferred, loc);
           ILetVal (None, PVar ("f", loc), body, f_sch, ["f", f_sch], no_choices, Inferred, loc);
           ILetVal (None, PVar ("check", loc), assertion, check_sch,
