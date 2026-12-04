@@ -2147,6 +2147,63 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
     | _ -> false
   with Not_found | Contradiction _ -> false
 
+(* True when every instance admitted by the written scheme is already an
+   instance of the inferred scheme, so a value-pattern retry cannot broaden
+   the published guard. Fails closed on non-numeric constraints, type
+   mismatches, integer existential projection, or projection limits. *)
+let covers_written_domain (_, written_guard, written_ty) inferred loc =
+  preserving_fresh_ids @@ fun () ->
+  let gvs, guard, ty = freshen_val_scheme inferred in
+  let gvs_set = vars_of_list gvs in
+  let variable = function
+    | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
+    | _ -> None in
+  let rec match_typ (num_sb, typ_sb, eqs as acc) a b =
+    match a, b with
+    | Fun (a1, b1), Fun (a2, b2) ->
+      match_typ (match_typ acc a1 a2) b1 b2
+    | TCons (c1, args1), TCons (c2, args2)
+      when c1 = c2 && List.length args1 = List.length args2 ->
+      List.fold_left2 match_typ acc args1 args2
+    | _ when is_numeric_sort (typ_sort a) && is_numeric_sort (typ_sort b) ->
+      (match variable a with
+       | Some v when VarSet.mem v gvs_set && not (VarMap.mem v num_sb) &&
+                     subsort (typ_sort b) (var_sort v) ->
+         VarMap.add v (NumS.num_of b) num_sb, typ_sb, eqs
+       | _ ->
+         num_sb, typ_sb, NumDefs.Eq (NumS.num_of a, NumS.num_of b, loc) :: eqs)
+    | _ when typ_sort a = typ_sort b ->
+      (match a with
+       | TVar v when VarSet.mem v gvs_set ->
+         (match VarMap.find_opt v typ_sb with
+          | Some prev when prev = b -> acc
+          | Some _ -> raise Not_found
+          | None -> num_sb, VarMap.add v b typ_sb, eqs)
+       | _ when a = b -> acc
+       | _ -> raise Not_found)
+    | _ -> raise Not_found in
+  try
+    let num_sb, _, eqs = match_typ (VarMap.empty, VarMap.empty, []) ty written_ty in
+    let written_num = numeric_admission written_guard
+    and guard_num = numeric_admission guard in
+    let max_rows = 4096 in
+    match NumS.satisfiable ~max_rows written_num with
+    | Left _ -> false
+    | Right state ->
+      let goal = List.map (NumDefs.nsubst_atom num_sb) (eqs @ guard_num) in
+      let rem = VarSet.inter (NumDefs.fvs_formula goal)
+          (VarSet.filter (fun v ->
+               is_numeric_sort (var_sort v) && not (VarMap.mem v num_sb)) gvs_set) in
+      if VarSet.is_empty rem then
+        NumS.implies_cnj ~max_rows state goal
+      else if VarSet.exists (fun v -> var_sort v = Int_sort) rem then
+        false
+      else
+        List.exists (NumS.implies_cnj ~max_rows state)
+          (NumS.project_exists ~max_rows ~vars:rem goal)
+  with Not_found | Contradiction _ | NumS.Projection_limit -> false
+     | Failure msg when msg = "int_of_big_int" -> false
+
 (* A recursive occurrence instantiates the quantified variables of the written
    scheme. When their projection fits in a scheme predicate, give that domain
    directly to the abducer. Replay still checks the original signature. *)
@@ -3148,6 +3205,11 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                 (fun () -> NumS.with_combined_guards (fun () -> search ())) else original in
             let _,guard,ty as best_scheme = if best==original then old_scheme else scheme best in
             if guard=[] then best else
+            let covered = match defsig with
+              | Some written_scheme when sig_cn <> [] ->
+                covers_written_domain written_scheme best_scheme loc
+              | _ -> false in
+            if covered then best else
             let patterns = hints (fvs_formula guard) ty in
             if patterns=[] then best else
             let trial () = search ~value_patterns:patterns () in
