@@ -119,7 +119,7 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l "dropped=[1 ≤ " &&
                     has_time l) lines;
         let source =
-          "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^
+          "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^
           "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)\n" in
         let _, lines = Trace.capture (fun () ->
             InvarGenTTest.infer_source ~integer_target:true source) in

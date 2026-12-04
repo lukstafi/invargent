@@ -105,13 +105,13 @@ let tests = "Abduction" >::: [
            "m = max(-1, 24 i + -19) ∧ 0 ≤ n ∧ n ≤ 3") in
       let impossible = p_formula "0 ≤ m ∧ m ≤ 4" in
       let live = p_formula "2 ≤ n" in
-      let bvs = List.fold_left (fun s name -> VarSet.add (VNam (Num_sort, name)) s)
+      let bvs = List.fold_left (fun s name -> VarSet.add (VNam (Int_sort, name)) s)
           VarSet.empty bvs_names in
       let _, _, (_, answer) =
         abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
           [true, [], [], keys] [keys @ impossible, dummy_loc; keys @ live, dummy_loc] in
       let ans_num = num_of answer in
-      let m_var = VNam (Num_sort, "m") in
+      let m_var = VNam (Int_sort, "m") in
       assert_bool ("answer should not mention m: " ^ pr_to_str pr_formula answer)
         (not (VarSet.mem m_var (NumDefs.fvs_formula ans_num)));
       assert_bool "answer must exclude the live guard"
@@ -130,7 +130,7 @@ let tests = "Abduction" >::: [
        Negation elimination proposes a bound on parameter i; post-search
        revalidation must restore both admitted states. *)
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
-    let i_var = VNam (Num_sort, "i") in
+    let i_var = VNam (Int_sort, "i") in
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
     let check brs =
       Terms.reset_state ();
@@ -157,7 +157,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
-    let bvs = VarSet.add (VNam (Num_sort, "n")) (VarSet.singleton (VNam (Num_sort, "i"))) in
+    let bvs = VarSet.add (VNam (Int_sort, "n")) (VarSet.singleton (VNam (Int_sort, "i"))) in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ 0 ≤ n" in
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let live = p_formula "1 ≤ n" in
@@ -178,7 +178,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
-    let n_var = VNam (Num_sort, "n") in
+    let n_var = VNam (Int_sort, "n") in
     let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6 ∧ l = 0" in
     (* Negating m + l <= 4 has a larger formula size than negating n <= 0, so
        negation_elim proposes m + l >= 5 even though 2 <= n from the positive
@@ -199,7 +199,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
-    let i_var = VNam (Num_sort, "i") in
+    let i_var = VNam (Int_sort, "i") in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
     (* The impossible guard can propose 1 <= i while the live guard requires
        i <= 0 (or vice versa); their conjunction is inconsistent, yet the live

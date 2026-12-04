@@ -1617,12 +1617,12 @@ let pick = efunction
           (body ^ "let bad = f 1 0"));
       "#108: an impossible interval guard alongside a live guard admits both states" >:: (fun () ->
         let body =
-          "datatype State : num\ndatacons A : State 0\ndatacons B : State 1\n" ^
+          "datatype State : int\ndatacons A : State 0\ndatacons B : State 1\n" ^
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
-          "external let accept : ∀i[i≤5]. Num i → Bool = \"fun n -> assert (n <= 5); true\"\n" ^
-          "let base : ∀i. State i → Num (4 i + 1) = function A -> 1 | B -> 5\n" ^
+          "external let accept : ∀i[i≤5]. Integer i → Bool = \"fun n -> assert (n <= 5); true\"\n" ^
+          "let base : ∀i. State i → Integer (4 i + 1) = function A -> 1 | B -> 5\n" ^
           "let rec run : ∀i,k,n[0≤i ∧ i≤1 ∧ min(i,1 + -i)≤0 ∧ k≤4 i+1 ∧ 4 i+1≤k+2].\n" ^
-          "  State i → Num n → Nat → ∃j[k≤j ∧ j≤k+2]. Num j = fun s x -> efunction\n" ^
+          "  State i → Integer n → Nat → ∃j[k≤j ∧ j≤k+2]. Integer j = fun s x -> efunction\n" ^
           "  | Z -> (match x with u when 1 <= u -> assert false | _ -> base s)\n" ^
           "  | S d -> let prior = run s x d in\n" ^
           "           (match prior with r when 2 <= r && r <= 4 -> assert false | _ -> base s)\n" ^
