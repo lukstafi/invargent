@@ -13,3 +13,15 @@ These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [t
 **The other programs.** Seven of them declare `div2` and never call it. Under the universal type, `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with types that cover only small inputs: an array of size 1, an array of size at most 7/2, an upper index of at most 0. For `liquid_fft_full`, `liquid_fft_full_asserted` and `liquid_fft_tests` the search answers and the checker cannot decide the obligations of `div2`'s band in `ffttest`.
 
 **The primitive's code.** The variants keep the OCaml implementation, which rounds toward zero. Its result lies in the band on nonnegative integers and on negative multiples of the divisor. The LiquidHaskell ports use `div`, which rounds down. The checker trusts the declared types of external primitives, so this experiment checks inference under the declared bands.
+
+## December 4 run with integer elimination
+
+The eleven whole DSolve programs ran at `54c02d2111c3` on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The floor driver used two jobs, a 75-second cap per compiler run, and `-check_timeout 60000`. The eight programs without a division primitive checked with zero source type annotations: `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss`.
+
+| Program | Original exact contract | Existential floor contract | Universal floor contract |
+| --- | --- | --- | --- |
+| `bsearch` | Checker refuted an exact quotient | Numeric abduction failed. The version with both the annotation and the run-time test checked. | Search failed to converge, including with the annotation. |
+| `heapsort` | Checker refuted an exact quotient | The inline use failed to type. Let-binding the quotient checked with zero type annotations. | Checked with zero type annotations. |
+| `fft` | Checker refuted exact quotients | The inline use failed to type. The let-bound versions failed to converge, and the hoisted version failed with a numeric quantifier violation. | Checked with zero type annotations. |
+
+The 25 runs include the generated floor variants and the hand-edited sources. Of these, 12 checked, 10 stopped in search, and 3 were refuted by the checker. The declarations cover floor division on all integer indices. The benchmark driver retains the corpus's external OCaml implementations, as in the November run.
