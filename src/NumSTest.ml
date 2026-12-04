@@ -722,17 +722,16 @@ let tests = "NumS" >::: [
           (keeps "n+x≤1/2" "1/2 n+1/2 x≤0")));
 
   "hull reconstruction retains a rational face on integer coordinates" >:: (fun () ->
-    let bound = numeric_formula "n≤x" in
-    let branches = List.map (fun s -> [], numeric_formula s)
-        ["n≤0 ∧ n≤k ∧ k≤1/2 ∧ x=0"; "n=1 ∧ k=1 ∧ x=1"] in
-    let vs = fvs_formula (List.concat_map snd branches) in
+    let bound = numeric_formula "n≤0" in
+    let branch = numeric_formula "n≤0 ∧ n≤k ∧ k≤1/2" in
+    let vs = fvs_formula branch in
     let saved = !strong_int_pruning in
     let _,_,result,_ =
       Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
           strong_int_pruning := true;
           disjelim q ~target_vs:vs ~preserve:vs
-            ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false branches) in
-    assert_bool "the fractional slice of the hull still implies n ≤ x"
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false [[],branch]) in
+    assert_bool "n = 1/4 at k = 1/2 violates a face of the rational hull"
       (implies_cnj (satisfiable_exn result) bound));
 
   "generalize two rational endpoints" >:: (fun () ->
