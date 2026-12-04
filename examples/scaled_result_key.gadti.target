@@ -7,6 +7,6 @@ datacons S : Nat ⟶ Nat
 external val observe : ∀i. Integer i → Bool
 
 val run :
-   ∀i, x, n[n ≤ 1 ∧ 2 x ≤ i ∧ 2 ≤ i ∧ 0 ≤ x ∧ 0 ≤ n ∧ min||max (x, -n + 1)].
-   Integer n → Integer i → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
-     min||max (-i + 2 x + l, -l + -2 x + i + 2)].Integer l
+   ∀k, n, x[n ≤ 1 ∧ 2 x ≤ k ∧ 0 ≤ x ∧ 2 ≤ k ∧ 0 ≤ n ∧ min||max (x, -n + 1)].
+   Integer n → Integer k → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
+     min||max (-k + 2 x + l, -l + -2 x + k + 2)].Integer l

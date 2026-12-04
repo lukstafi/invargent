@@ -218,9 +218,11 @@ let f = if half <= 1 then True else False
 
 def source_checks(compiler, before):
     help = subprocess.run([compiler, "-help"], text=True, capture_output=True, check=True).stdout
-    if "-num_is" not in help:
+    sorted_indices = "-num_is" not in help
+    if sorted_indices:
         sorted_source_checks(compiler)
-        return
+        if before is None:
+            return
     def legacy(name):
         source = (HERE / (name + ".gadt")).read_text().replace("Integer", "Num")
         return re.sub(r"\bx\b", "k", source)
@@ -243,6 +245,12 @@ def source_checks(compiler, before):
             result = subprocess.run(["ocaml", path.with_suffix(".ml")], check=True, text=True, capture_output=True)
             assert result.stdout == expected, (name, result)
             return " ".join(path.with_suffix(".gadti").read_text().split())
+        if before:
+            run(before, "old_joint", joint)
+            run(before, "old_moving", moving)
+            run(before, "old_paired", paired)
+        if sorted_indices:
+            return
         signature = run(compiler, "moving", moving, "0\n0\n")
         actual = signature.split("val run : ")[1]
         assert re.fullmatch(r"∀(\w+), (\w+)\[\1 ≤ 2 ∧ 0 ≤ \1 ∧ \2 ≤ 1 ∧ 0 ≤ \2 ∧ "
@@ -257,10 +265,6 @@ def source_checks(compiler, before):
         scaled = moving.replace("k≤1", "2 k≤1").replace("min(k+2 i + -3,k+3", "min(2 k+2 i + -3,2 k+3")
         scaled = scaled.replace("l+k≤1", "l+2 k≤1")
         run(compiler, "scaled", scaled, "0\n0\n")
-        if before:
-            run(before, "old_joint", joint)
-            run(before, "old_moving", moving)
-            run(before, "old_paired", paired)
         # At integer input one this neighbouring seed returns one.
         live = joint.replace("≤5", "≤4").replace("5 + -2", "4 + -2").replace(
             '"fun _ -> 0"', '"fun x -> 2-x"').replace("run 2 (", "run 1 (")

@@ -432,6 +432,15 @@ let rec f : ∀x. Box x → Bool = function Whole _ -> True | Half -> False
 |} in
         Checker.check_program (annotated source);
         assert_equal None (verdict source));
+    "branch order preserves a fractional alternative" >:: (fun () ->
+        let source = {|
+datatype Coordinate : num
+datacons Whole : Coordinate 0
+datacons Half : Coordinate (1/2)
+let rising = efunction True -> Whole | False -> Half
+let falling = efunction True -> Half | False -> Whole
+|} in
+        assert_equal None (verdict source));
     "grouped rejection prints the verdict on its first line" >:: (fun () ->
         let undecided = "undecided obligation", dummy_loc, false in
         let refuted = "refuted obligation", dummy_loc, true in
