@@ -1834,7 +1834,7 @@ test (agree4 5)
           "coherent_negative_guards";
       "an integer package excludes a fractional intersection of two bands" >::
         (fun () ->
-          todo "Rational abduction cannot exclude the fractional intersection";
+          todo "The fractional intersection needs a joint integer feasibility proof (follow-up to #170)";
           test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
             "lattice_guard" ());
       "the input admits a triangle of indices and one isolated key" >::
