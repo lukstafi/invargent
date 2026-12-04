@@ -2333,6 +2333,10 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
       pr_ineqn d_ineqn' pr_ineqs d_ineqs0 pr_eqn d_implicits;
     *]*)
     let d_ineqs = complete_ineqs ~cmp_v d_ineqs0 in
+    (* A weak extremum bound or a bound substituted by [eqs_i] can be a
+       constant tautology; drop it before candidate generation so [cands_cst]
+       does not use it to tighten unrelated affine goals. *)
+    let d_ineqn' = List.filter (not % taut_w false) d_ineqn' in
     let d_eqn' = d_implicits @ d_eqn' in
     (* 1a *)
     let zero = [], !/0, dummy_loc in
@@ -3135,14 +3139,13 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                     (*[* Format.printf
                       "NumS.abd-split: case@\nd_eqs=%a@\nd_ineqs=%a@\n%!"
                       pr_w_subst d_eqs pr_ineqs d_ineqs; *]*)
+                    (* Carry weak opti bounds and collapsed subopti bounds from
+                       [solve_aux] so guard pruning, abduction and validation
+                       all read the same case premise. *)
                     let eqn = d_opti_eqn @ o_eqn @ d_eqn
-                    and ineqn = o_ineqn @ d_ineqn in
-                    let br = (nonrecursive_branch, chi_pos, d_suboptis,
-                              d_eqs, d_ineqs, (eqn, ineqn), concl) in
-                    (* Guard implication also needs the weak opti bounds
-                       and the subopti arms that became linear bounds.
-                       The raw case rows drive candidate generation. *)
-                    Some (br, d_extremum_bounds @ ineqn)
+                    and ineqn = d_extremum_bounds @ o_ineqn @ d_ineqn in
+                    Some (nonrecursive_branch, chi_pos, d_suboptis,
+                          d_eqs, d_ineqs, (eqn, ineqn), concl)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
@@ -3176,9 +3179,9 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
       (fun obrs ->
          let contr_exc = ref None in
          let res = map_some
-             (fun (((nonrecursive_branch, chi_pos, prem_suboptis,
+             (fun ((nonrecursive_branch, chi_pos, prem_suboptis,
                     d_eqs, d_ineqs, (d_eqn, d_ineqn),
-                    (c_eqn, c_ineqn, c_optis, c_suboptis)) as br), _) ->
+                    (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
                let br =
                  try
                    (* Some equations from case splitting can lead to
@@ -3187,9 +3190,8 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
                    let (g_eqn, g_ineqn, g_optis, g_suboptis) =
                      List.fold_left
                        (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
-                         (((_, _, _, _, _, (d2_eqn, _),
-                            (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2),
-                          d2_ineqn) ->
+                         ((_, _, _, _, _, (d2_eqn, d2_ineqn),
+                           (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
                          if br == br2 then g_acc
                          else if implies_case ~charge:(search_row_charge "abd_branches.guard_implies")
                              ~cmp_v ~cmp_w q.uni_v d_eqs d_ineqs

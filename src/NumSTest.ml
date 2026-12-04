@@ -665,6 +665,81 @@ let tests = "NumS" >::: [
         check "1<=i" "min(1,i)<=0" "i<=0";
         check "i<=-1" "0=max(i,-1)" "0<=i"));
 
+  "normalized extremum bounds reach numeric abduction" >:: (fun () ->
+    let check_empty premise_str conclusion_str =
+      let premise = numeric_formula premise_str
+      and goal = numeric_formula conclusion_str in
+      let _, answer = abd q ~bvs:(fvs_formula (premise @ goal)) ~xbvs:[]
+          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+          [true, [], premise, goal] in
+      assert_equal ~msg:(premise_str ^ " ==> " ^ conclusion_str)
+        ~printer:(fun f -> Format.asprintf "%a" pr_formula f)
+        [] answer in
+    check_empty "min(1,i)<=0" "i<=0";
+    check_empty "0=max(0,i)" "i<=0";
+    check_empty "n1=n2 ∧ n1=max(n2,i)" "i<=n1";
+    check_empty "min(i+1,i)<=0" "i<=0";
+    check_empty "n1=1 ∧ min(n1,i)<=0" "i<=0";
+    (* A stronger conclusion than the normalized bound still requires a precondition. *)
+    let prem = numeric_formula "min(1,i)<=0" and goal = numeric_formula "i+1<=0" in
+    let _, answer = abd q ~bvs:(fvs_formula (prem @ goal)) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], prem, goal] in
+    assert_bool "stronger goal needs a non-empty precondition" (answer <> []);
+    assert_bool "precondition together with premise entails stronger goal"
+      (implies_cnj (satisfiable_exn (prem @ answer)) goal));
+
+  "normalized extremum tautologies do not over-strengthen affine goals" >:: (fun () ->
+    (* Constant tautologies from collapsed exact extrema — directly or after
+       applying an accumulated branch equality — must not enter candidate
+       generation and over-strengthen an unrelated affine goal. *)
+    let prem_taut = numeric_formula "0=max(i,-1) ∧ k<=j"
+    and goal_taut = numeric_formula "j<=2" in
+    let _, ans_taut = abd q ~bvs:(fvs_formula (prem_taut @ goal_taut)) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], prem_taut, goal_taut] in
+    assert_bool "unrelated j<=2 is not strengthened to j<=0"
+      (implies_cnj (satisfiable_exn goal_taut) ans_taut &&
+       implies_cnj (satisfiable_exn ans_taut) goal_taut);
+    let b_eq = true, [], [], numeric_formula "i=-1"
+    and b_zero = true, [], numeric_formula "0=max(0,i) ∧ k<=j", goal_taut in
+    let bvs_eq = vars_of_map (fun (_, _, p, c) -> fvs_formula (p @ c)) [b_eq; b_zero] in
+    let _, ans_eq = abd q ~bvs:bvs_eq ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+        [b_eq; b_zero] in
+    let expected_eq = numeric_formula "i=-1 ∧ j<=2" in
+    assert_bool "accumulated i=-1 does not turn 0=max(0,i) into j<=0"
+      (implies_cnj (satisfiable_exn expected_eq) ans_eq &&
+       implies_cnj (satisfiable_exn ans_eq) expected_eq));
+
+  "normalized extremum bounds reach validation under nodeadcode" >:: (fun () ->
+    (* Validation sees normalized extremum bounds and rejects a candidate that kills a branch. *)
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    nodeadcode := true;
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        let local_k = VNam (Num_sort, "k") in
+        let qk = {q with uni_v = (fun v -> v = local_k)} in
+        let bvs = vars_of_list [VNam (Num_sort, "i"); VNam (Num_sort, "j")] in
+        let run req =
+          let b1 = true, [], numeric_formula "min(1,i)<=0", numeric_formula "i<=j" in
+          let b2 = true, [], numeric_formula "0<=k", numeric_formula req in
+          abd qk ~bvs ~xbvs:[] ~upward_of:qk.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[] [b1; b2] in
+        deadcode_flag := false;
+        let rejected =
+          try ignore (run "1<=i"); false
+          with Terms.Suspect _ -> !deadcode_flag in
+        assert_bool "1<=i kills the min(1,i)<=0 branch under nodeadcode" rejected;
+        let _, answer = run "0<=i" in
+        assert_bool "0<=i keeps the min(1,i)<=0 branch live and satisfies its goal"
+          (implies_cnj (satisfiable_exn (numeric_formula "min(1,i)<=0" @ answer))
+             (numeric_formula "i<=j"));
+        assert_bool "0<=i satisfies the second branch"
+          (implies_cnj (satisfiable_exn (numeric_formula "0<=k" @ answer))
+             (numeric_formula "0<=i"))));
+
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
       let guard = numeric_formula premise and goal = numeric_formula conclusion in
