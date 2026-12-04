@@ -3603,7 +3603,7 @@ let project ~cmp_v ~cmp_w ineqs ineqn =
 
 exception Not_satisfiable
 
-let test_bound ~cmp_v ~cmp_w (ineqs : ineqs) ~open_bound ineq ineqn =
+let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
   (*[* Format.printf
     "NumS.strict-sat: test strict=%a@\nineqs=@ %a@\nineqn=@ %a@\n%!"
      pr_ineq ineq pr_ineqs ineqs pr_ineqn ineqn; *]*)  
@@ -3659,23 +3659,22 @@ let test_bound ~cmp_v ~cmp_w (ineqs : ineqs) ~open_bound ineq ineqn =
       proj strict ineqs ineqn in
   let res =
     try
-      ignore (proj open_bound (proj false ineqs ineqn) [ineq]);
+      ignore (proj true (proj false ineqs ineqn) [ineq]);
       true
     with Not_satisfiable -> false in
   (*[* Format.printf
     "NumS.strict-sat: result %b@\n%!" res; *]*)
   res
 
-let strict_sat ~cmp_v ~cmp_w ineqs ~strict ineqn =
-  test_bound ~cmp_v ~cmp_w ineqs ~open_bound:true strict ineqn
-
 let sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:((vars,_,_) as row) ineqn =
-  if List.for_all (fun (v,_) -> var_sort v = Int_sort) vars then
-    (* Clear denominators before taking the unit step on the integer row. *)
-    let vars,cst,loc = norm_by_lcd row in
-    test_bound ~cmp_v ~cmp_w ineqs ~open_bound:!strong_int_pruning
-      (vars,cst +/ !/1,loc) ineqn
-  else strict_sat ~cmp_v ~cmp_w ineqs ~strict:row ineqn
+  (* The rational search can still use bounds that integer pruning would
+     discard. Only the explicit weakening heuristic takes a unit step. *)
+  let row =
+    if !strong_int_pruning && List.for_all (fun (v,_) -> var_sort v = Int_sort) vars then
+      let vars,cst,loc = norm_by_lcd row in
+      vars,cst +/ !/1,loc
+    else row in
+  strict_sat ~cmp_v ~cmp_w ineqs ~strict:row ineqn
 
 (* Checks redundancy with respect to all past and remaining inequalities. *)
 let keep_nonredund ~cmp_v ~cmp_w ~check ineqs l =

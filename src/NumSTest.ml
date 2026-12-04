@@ -709,20 +709,29 @@ let tests = "NumS" >::: [
     let keeps guard cmp =
       prune_redundant q ~guard:(numeric_formula guard) ~initstep:false
         (numeric_formula cmp) <> [] in
-    assert_bool "an integer row can use a unit complement after clearing denominators"
-      (not (keeps "n≤1/2" "1/2 n≤0"));
-    assert_bool "an adjacent integer is still a counterexample"
-      (keeps "n≤1" "1/2 n≤0");
-    assert_bool "a mixed row admits a strict fractional counterexample"
-      (keeps "n+x≤1/2" "1/2 n+1/2 x≤0"));
+    assert_bool "default pruning preserves bounds used by rational elimination"
+      (keeps "n≤1/2" "1/2 n≤0");
+    let saved = !strong_int_pruning in
+    Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+        strong_int_pruning := true;
+        assert_bool "the weakening heuristic can discard an adjacent integer bound"
+          (not (keeps "n≤1" "1/2 n≤0"));
+        assert_bool "a two-unit violation survives after clearing denominators"
+          (keeps "n≤2" "1/2 n≤0");
+        assert_bool "a mixed row admits a strict fractional counterexample"
+          (keeps "n+x≤1/2" "1/2 n+1/2 x≤0")));
 
   "hull reconstruction retains a rational face on integer coordinates" >:: (fun () ->
     let bound = numeric_formula "n≤x" in
     let branches = List.map (fun s -> [], numeric_formula s)
         ["n≤0 ∧ n≤k ∧ k≤1/2 ∧ x=0"; "n=1 ∧ k=1 ∧ x=1"] in
     let vs = fvs_formula (List.concat_map snd branches) in
-    let _,_,result,_ = disjelim q ~target_vs:vs ~preserve:vs
-        ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false branches in
+    let saved = !strong_int_pruning in
+    let _,_,result,_ =
+      Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+          strong_int_pruning := true;
+          disjelim q ~target_vs:vs ~preserve:vs
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false branches) in
     assert_bool "the fractional slice of the hull still implies n ≤ x"
       (implies_cnj (satisfiable_exn result) bound));
 

@@ -2476,7 +2476,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
 (* Necessary constraints projected onto [slot_vars] from unconditional
    non-recursive base arms that pack a constant or a direct [gamma] call. *)
 let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
-    ~value ~post ~slot_vars =
+    ~inhabits_arm ~value ~post ~slot_vars =
   let open NumDefs in
   let acc = ref [] in
   let pack_expr = function
@@ -2487,7 +2487,8 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
   let param_of_var params v =
     List.find_map (fun (ty, opt) ->
         match opt with Some p when p = v -> Some ty | _ -> None) params in
-  iter_unconditional_arms written body (fun params outer_bound _ e ->
+  iter_unconditional_arms written body (fun params outer_bound constructors e ->
+      if List.for_all inhabits_arm constructors then
       match pack_expr e with
       | None -> ()
       | Some rhs ->
@@ -2723,18 +2724,36 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
     let admitted_input pre =
       try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
       with NumS.Projection_limit -> false in
-    (* A test witnesses a constructor arm only with a value whose entire
-       constructor tree has a closed, index-free typing. *)
+    (* Both proofs need a constructor tree with closed, index-free types. *)
+    let closed_constructor c =
+      match Hashtbl.find_opt sigma c with
+      | Some ([],[],fields,parent,[]) -> Some (fields,parent)
+      | _ -> None in
     let rec constructor_value ty expr = match ty,expr with
       | TCons (tag,[]), Cons (c,args,_) ->
-        (match Hashtbl.find_opt sigma c with
-         | Some ([],[],fields,parent,[]) when parent = tag && List.length fields = List.length args ->
+        (match closed_constructor c with
+         | Some (fields,parent) when parent = tag && List.length fields = List.length args ->
            List.for_all2 constructor_value fields args
          | _ -> false)
       | _ -> false in
     let matches_arm args (position,ty,tag) =
       match List.nth_opt args position with
       | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
+      | _ -> false in
+    let rec inhabited visited = function
+      | TCons (tag,[]) when not (CNames.mem tag visited) ->
+        let visited = CNames.add tag visited in
+        Hashtbl.fold (fun c (_,_,_,parent,_) found ->
+            found || parent = tag &&
+            match closed_constructor c with
+            | Some (fields,_) -> List.for_all (inhabited visited) fields
+            | None -> false) sigma false
+      | _ -> false in
+    (* The written-domain proof can use an inhabited constructor path even
+       when no test supplies that constructor. *)
+    let inhabits_arm (_,ty,c) = match ty,closed_constructor c with
+      | TCons (tag,[]),Some (fields,parent) when tag = parent ->
+        List.for_all (inhabited CNames.empty) fields
       | _ -> false in
     let calls = lazy (concrete_test_calls name written tests) in
     let witnesses_arm constructors (csts,args) =
@@ -2815,11 +2834,9 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
         (* A tentative typing cannot serve as a premise for a refusal. *)
         let slot_vars = vars_of_list slots in
         let domain_refuted constructors =
-          if constructors <> [] &&
-             not (List.exists (witnesses_arm constructors) (Lazy.force calls))
-          then false else
+          if not (List.for_all inhabits_arm constructors) then false else
           let base_cells = base_return_cells ~gamma ~name ~written ~body ~tag
-              ~align ~eq ~same_inputs ~value ~post ~slot_vars in
+              ~align ~eq ~same_inputs ~inhabits_arm ~value ~post ~slot_vars in
           let necessary_cells = List.fold_left (fun cur base ->
               concat_map (fun a -> List.map (fun b -> a @ b) base) cur)
               written_cells base_cells in
