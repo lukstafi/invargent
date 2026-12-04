@@ -3709,17 +3709,13 @@ let normalize q cn =
          then prem, concl
          else
            (* 1 *)
-           let sb =
-             try Some (unify (guard_cnj @ prem @ concl)).cnj_typ
+           let dead, sb =
+             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
              with Contradiction _ as e ->
                if !nodeadcode then (deadcode_flag := true; raise e)
-               else None in
+               else true, VarMap.empty in
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_so=concl_so} =
              unify concl in
-           (* Under -allow_dead_code a contradictory premise leaves the
-              enclosing unifier empty, while [concl_typ] still maps any
-              existential return variable introduced in [concl]. *)
-           let sb = match sb with Some sb -> sb | None -> concl_typ in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
            let concl_so = List.filter
@@ -3739,22 +3735,26 @@ let normalize q cn =
                | _ -> ())
              sb;
            (* 3 *)
-           List.iter
-             (function
-               | RetType (t, TVar a, _) ->
-                 let i =
-                   try Hashtbl.find v_exty a
-                   with Not_found -> assert false in
-                 (*[* Format.printf
-                   "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
-                   pr_ty t (var_str a) i; *]*)
-                 (match return_type t with
-                  | TVar v -> record_package v i
-                  | _ -> assert false);
-                 (match return_type (subst_typ sb t) with
-                  | TVar v -> record_package v i
-                  | _ -> assert false)
-               | _ -> ()) concl;
+           (* A contradictory branch under -allow_dead_code leaves [sb] empty;
+              skip publishing its packages into the shared [v_exty] table so an
+              unreachable arm cannot poison an enclosing live binding. *)
+           if not dead then
+             List.iter
+               (function
+                 | RetType (t, TVar a, _) ->
+                   let i =
+                     try Hashtbl.find v_exty a
+                     with Not_found -> assert false in
+                   (*[* Format.printf
+                     "dsj-chi-exty: [3] t=%a a=%s i=%d@\n%!"
+                     pr_ty t (var_str a) i; *]*)
+                   (match return_type t with
+                    | TVar v -> record_package v i
+                    | _ -> assert false);
+                   (match return_type (subst_typ sb t) with
+                    | TVar v -> record_package v i
+                    | _ -> assert false)
+                 | _ -> ()) concl;
            (* 4 *)
            List.iter
              (function

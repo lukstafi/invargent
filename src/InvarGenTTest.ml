@@ -899,7 +899,12 @@ external let limit : Num 1 = "1."
             assert_rejects "dead efunction under -allow_dead_code"
               (Source "No valid disjunct")
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-               let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0"));
+               let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0";
+            assert_rejects "dead branch package does not poison enclosing let"
+              Type_abduction
+              "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+               let packaged = efunction | True -> 0 | False -> 1\n\
+               let f = let y = match A with | _ -> True | B -> packaged True in y"));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
