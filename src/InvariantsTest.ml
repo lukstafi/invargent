@@ -335,6 +335,162 @@ let tests = "Invariants" >::: [
         | Some _ -> ()
         | None -> assert_failure "expected common-premise replacement when n2 <= m")
       [false; true]);
+  "#128: hidden extrema accept ∀m. ∃k. ∀n and guarded sibling arms with a shared witness" >:: (fun () ->
+    let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+    let assert_refused msg f =
+      match f () with
+      | _ -> assert_failure msg
+      | exception Contradiction (Num_sort, err, _, _) ->
+        assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg err in
+    let b = VNam (Type_sort, "b") in
+    let m = VNam (Int_sort, "m") in
+    let k = VNam (Int_sort, "k") in
+    let n = VNam (Int_sort, "n") in
+    let j = VNam (Int_sort, "j") in
+    let n1 = VNam (Int_sort, "n1") in
+    let n2 = VNam (Int_sort, "n2") in
+    let j1 = VNam (Int_sort, "j1") in
+    let j2 = VNam (Int_sort, "j2") in
+    let order_q ranks uni_list =
+      let rank v = match List.assoc_opt v ranks with Some r -> r | None -> 100 in
+      let cmp_v v1 v2 =
+        let r1 = rank v1 and r2 = rank v2 in
+        if r1 < r2 then Left_of else if r1 > r2 then Right_of else Same_quant in
+      {empty_q with cmp_v; uni_v = (fun v -> List.mem v uni_list)} in
+    (* Shape 1: ∀m. ∃k. ∀n. ∃j with m <= k <= m + n for 0 <= n <= 2. *)
+    let run_shape1 q ~lower ~n_guard =
+      let brs = [
+        [], parse lower;
+        parse n_guard, parse "min(j, k + -m + -n)<=0 ∧ 1<=j";
+      ] in
+      let residual = parse (lower ^ " ∧ min(j, k + -m + -n)<=0 ∧ 1<=j") in
+      Invariants.check_hidden_extrema_clauses q
+        ~owners:[1, b, [m]] ~brs [1, ([m], [])] residual in
+    let q_m_k_n = order_q [m, 0; k, 1; n, 2; j, 3] [m; n] in
+    (match run_shape1 q_m_k_n ~lower:"m<=k" ~n_guard:"0<=n ∧ n<=2" with
+     | Some _ -> ()
+     | None -> assert_failure "expected ∀m. ∃k. ∀n to succeed with k = m");
+    (* Partial-order cmp_v (only k Left_of n specified) still derives ∀m ∃k ∀n. *)
+    let partial_q =
+      let cmp_v v1 v2 =
+        if v1 = k && v2 = n then Left_of
+        else if v1 = n && v2 = k then Right_of
+        else Same_quant in
+      {empty_q with cmp_v; uni_v = (fun v -> v = m || v = n)} in
+    (match run_shape1 partial_q ~lower:"m<=k" ~n_guard:"0<=n ∧ n<=2" with
+     | Some _ -> ()
+     | None -> assert_failure "expected partial-order cmp_v to succeed with k = m");
+    assert_refused "m + 1 <= k fails at n = 0"
+      (fun () -> run_shape1 q_m_k_n ~lower:"m+1<=k" ~n_guard:"0<=n ∧ n<=2");
+    assert_refused "n <= 2 alone admits negative n"
+      (fun () -> run_shape1 q_m_k_n ~lower:"m<=k" ~n_guard:"n<=2");
+    let q_k_m_n = order_q [k, 0; m, 1; n, 2; j, 3] [m; n] in
+    assert_refused "k Left_of m requires one constant k for every m"
+      (fun () -> run_shape1 q_k_m_n ~lower:"m<=k" ~n_guard:"0<=n ∧ n<=2");
+    (* Shape 2: guarded sibling arms sharing outer witness k. *)
+    let q_k_n12 = order_q [k, 0; n1, 1; n2, 1; j1, 2; j2, 2] [n1; n2] in
+    let run_shape2 bound2 =
+      let brs = [
+        [], parse "k<=5";
+        parse "n1<=5", parse "n1<=max(k, 3)";
+        parse bound2, parse "n2<=max(k, 3)";
+      ] in
+      let residual = parse "n1<=max(k, 3) ∧ k<=5" in
+      Invariants.check_hidden_extrema_clauses q_k_n12
+        ~owners:[1, b, []] ~brs [1, ([], [])] residual in
+    (match run_shape2 "n2<=5" with
+     | Some _ -> ()
+     | None -> assert_failure "expected k = 5 to satisfy both guarded sibling arms");
+    assert_refused "n2 <= 6 refutes k <= 5" (fun () -> run_shape2 "n2<=6");
+    (* Incompatible sibling arms on shared outer k: each arm alone succeeds. *)
+    let arm_ge = parse "0<=n1 ∧ n1<=1", parse "min(j1, n1 + -k)<=0 ∧ 1<=j1" in
+    let arm_le = parse "0<=n2 ∧ n2<=0", parse "min(j2, k + -n2)<=0 ∧ 1<=j2" in
+    let res_ge = parse "min(j1, n1 + -k)<=0 ∧ 1<=j1" in
+    let res_le = parse "min(j2, k + -n2)<=0 ∧ 1<=j2" in
+    (match Invariants.check_hidden_extrema_clauses q_k_n12
+             ~owners:[1, b, []] ~brs:[arm_ge] [1, ([], [])] res_ge with
+     | Some _ -> ()
+     | None -> assert_failure "ge arm alone should pass");
+    (match Invariants.check_hidden_extrema_clauses q_k_n12
+             ~owners:[1, b, []] ~brs:[arm_le] [1, ([], [])] res_le with
+     | Some _ -> ()
+     | None -> assert_failure "le arm alone should pass");
+    assert_refused "incompatible sibling arms sharing outer k must fail"
+      (fun () ->
+        Invariants.check_hidden_extrema_clauses q_k_n12
+          ~owners:[1, b, []] ~brs:[arm_ge; arm_le] [1, ([], [])] res_ge);
+    (* Indirect sibling bound: Arm 1 links residual witness k to l, Arm 2 constrains l alone. *)
+    let l = VNam (Int_sort, "l") in
+    let q_kl_n12 = order_q [k, 0; l, 0; n1, 1; n2, 1] [n1; n2] in
+    let brs_indirect = [
+      [], parse "k<=5";
+      parse "n1<=5", parse "k=l ∧ n1<=max(k, 3)";
+      parse "n2<=5", parse "l<=0";
+    ] in
+    assert_refused "indirect sibling bound l <= 0 via k = l must be retained and refuse"
+      (fun () ->
+        Invariants.check_hidden_extrema_clauses q_kl_n12
+          ~owners:[1, b, []] ~brs:brs_indirect [1, ([], [])]
+          (parse "n1<=max(k, 3) ∧ k<=5"));
+    (* Split-conclusion type equality: a = Integer k1 in Arm 1 and a = Integer k2 in Arm 2
+       outside ty_res and common_prem still couple k1 = k2. *)
+    let a = VNam (Type_sort, "a") in
+    let k1 = VNam (Int_sort, "k1") in
+    let k2 = VNam (Int_sort, "k2") in
+    let q_split = order_q [a, 0; k1, 0; k2, 0; n1, 1; n2, 1; j1, 2; j2, 2] [n1; n2] in
+    let run_split_ty arm2_concl =
+      let brs = [
+        parse "c = Int ∧ 0<=n1 ∧ n1<=1",
+        parse "a = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+        parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
+        parse ("a = Integer k2 ∧ " ^ arm2_concl);
+      ] in
+      Invariants.check_hidden_extrema_clauses q_split
+        ~owners:[1, b, []] ~brs [1, ([], [])]
+        (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+    assert_refused "split-conclusion a = Integer k1 / a = Integer k2 couples k1 = k2"
+      (fun () -> run_split_ty "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
+    (match run_split_ty "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+     | Some _ -> ()
+     | None -> assert_failure "compatible split-conclusion k1 = k2 = 1 should pass");
+    (* Premise-only type equality on an unrelated empty-conclusion arm must not
+       pull that arm into relevant obligations or trigger admission overlap. *)
+    let brs_prem_only = [
+      [], parse "k<=5";
+      parse "n1<=5", parse "n1<=max(k, 3)";
+      parse "a = Integer n2", [];
+    ] in
+    (match Invariants.check_hidden_extrema_clauses q_k_n12
+             ~owners:[1, b, []] ~brs:brs_prem_only [1, ([], [])]
+             (parse "a = Integer k ∧ n1<=max(k, 3) ∧ k<=5") with
+     | Some _ -> ()
+     | None -> assert_failure "premise-only unrelated arm must not refuse");
+    (* A nested branch's type conclusion must stay under its own guard and not
+       leak into the wider enclosing branch. *)
+    let q_mn_k = order_q [m, 0; n, 0; k, 1] [m; n] in
+    let run_nested_ty n_val =
+      let brs = [
+        parse "m<=5", parse "m<=max(k, 3) ∧ k<=5";
+        parse ("m<=5 ∧ n=" ^ n_val), parse "a = Integer n";
+      ] in
+      Invariants.check_hidden_extrema_clauses q_mn_k
+        ~owners:[1, b, [m]] ~brs [1, ([m], [])]
+        (parse "a = Integer k ∧ m<=max(k, 3) ∧ k<=5") in
+    (match run_nested_ty "5" with
+     | Some _ -> ()
+     | None -> assert_failure "nested a = Integer n under n = 5 must not leak to m <= 5");
+    assert_refused "nested a = Integer n under n = 6 conflicts with k <= 5"
+      (fun () -> run_nested_ty "6");
+    (* Cross-arm admission/witness overlap must stay conservatively refused. *)
+    assert_refused "witness k mentioned in sibling premise must be refused"
+      (fun () ->
+        Invariants.check_hidden_extrema_clauses q_k_n12
+          ~owners:[1, b, []]
+          ~brs:[
+            parse "n1<=5", parse "n1<=max(k, 3)";
+            parse "k<=5", parse "k<=5";
+          ]
+          [1, ([], [])] (parse "n1<=max(k, 3)")));
   "simple eval" >::
     (fun () ->
       skip_if !debug "debug";

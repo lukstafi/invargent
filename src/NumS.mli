@@ -340,6 +340,20 @@ val common_result_possible :
   ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
+
+type quant_block =
+  | Forall of Defs.VarSet.t
+  | Exists of Defs.VarSet.t
+
+(** Validity of [prefix . /\_{i} (admission_i => post_i)] over the rationals.
+    [prefix] lists disjoint quantifier blocks from outermost to innermost.
+    Every variable in any [admission_i] must be bound by a [Forall] block, and
+    every variable in any [post_i] must be bound in [prefix]; otherwise raises
+    [Invalid_argument]. Raises [Projection_limit] when the shared [max_rows]
+    budget is exhausted. *)
+val quantified_clauses_valid :
+  ?max_rows:int -> prefix:quant_block list ->
+  (NumDefs.formula * NumDefs.formula) list -> bool
 (** Incremental check whether |= Q.A. Raises [Contradiction]. *)
 val holds :
   Defs.quant_ops -> Defs.VarSet.t ->

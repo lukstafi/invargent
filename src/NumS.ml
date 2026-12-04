@@ -6917,6 +6917,312 @@ let common_result_possible ?integer_result ?integer_inputs ?alternatives ?intege
   | Covered -> false
   | Uncovered _ -> true
 
+type quant_block =
+  | Forall of Defs.VarSet.t
+  | Exists of Defs.VarSet.t
+
+(* A rational polyhedron with explicit strict inequalities [(a, b, loc)]
+   standing for [a < b]. Keeping strict rows separate from [Leq] lets
+   complementation flip [<] and [<=] across arbitrary quantifier alternations
+   without reusing a slack variable across levels. *)
+type linear_cell = {
+  closed : formula;
+  strict : (term * term * Defs.loc) list;
+}
+
+let empty_cell = { closed = []; strict = [] }
+
+let is_tautology_region = function
+  | [{ closed = []; strict = [] }] -> true
+  | _ -> false
+
+let fvs_cell { closed; strict } =
+  List.fold_left (fun acc (a, b, _) ->
+      VarSet.union acc (VarSet.union (fvs_term a) (fvs_term b)))
+    (fvs_formula closed) strict
+
+let fvs_region r =
+  List.fold_left (fun acc c -> VarSet.union acc (fvs_cell c)) VarSet.empty r
+
+let encode_cell d { closed; strict } =
+  if strict = [] then closed else
+  let gap = Lin (1, 1, d) in
+  closed @ List.map (fun (a, b, lc) -> Leq (Add [a; gap], b, lc)) strict
+
+(* After projecting with slack [d > 0] entering only as [+1 * d] in [Leq]
+   rows, every projected [Leq] row keeps [coeff(d) >= 0] and no [Eq] or
+   extremum mentions [d]. A positive [d] coefficient means strict [< 0]. *)
+let decode_cell d phi =
+  let zero = Cst (0, 1) in
+  let rec aux closed strict = function
+    | [] -> Some { closed = List.rev closed; strict = List.rev strict }
+    | (Leq (_, _, _) as atom) :: rest ->
+      (match flatten ~cmp_v:compare atom with
+       | Leq_w (vs, c, lc) ->
+         let slope = match List.assoc_opt d vs with Some s -> s | None -> !/0 in
+         assert (slope >=/ !/0);
+         let vs = List.remove_assoc d vs in
+         if slope =/ !/0 then
+           if vs = [] then
+             if c >/ !/0 then None else aux closed strict rest
+           else aux (atom :: closed) strict rest
+         else if vs = [] then
+           if c >=/ !/0 then None else aux closed strict rest
+         else
+           aux closed ((expand_w (vs, c, lc), zero, lc) :: strict) rest
+       | _ -> assert false)
+    | atom :: rest ->
+      assert (not (VarSet.mem d (fvs_atom atom)));
+      aux (atom :: closed) strict rest in
+  aux [] [] phi
+
+let cell_satisfiable_charged ~charge cell =
+  charge 1;
+  if cell.strict = [] then
+    match satisfiable_charged ~charge cell.closed with
+    | Left _ -> false | Right _ -> true
+  else
+    let d = Terms.fresh_num_var () in
+    let zero = Cst (0, 1) in
+    match satisfiable_charged ~charge (encode_cell d cell) with
+    | Left _ -> false
+    | Right st -> not (implies_cnj_charged ~charge st [Leq (Lin (1, 1, d), zero, dummy_loc)])
+
+let cell_violations { closed; strict } =
+  let closed_viols = concat_map (fun atom ->
+      List.map (fun es -> [], es)
+        (atom_violations (fun lc a b -> (b, a, lc)) atom)) closed in
+  let strict_viols = List.map (fun (a, b, lc) -> [Leq (b, a, lc)], []) strict in
+  closed_viols @ strict_viols
+
+let region_project_exists_charged ~charge ~vars region =
+  if VarSet.is_empty vars then region else
+  let project_cell cell =
+    charge 1;
+    if VarSet.is_empty (VarSet.inter vars (fvs_cell cell)) then
+      if cell_satisfiable_charged ~charge cell then [cell] else []
+    else if cell.strict = [] then
+      map_some (fun phi ->
+          let c = { closed = phi; strict = [] } in
+          if cell_satisfiable_charged ~charge c then Some c else None)
+        (project_exists_charged ~charge ~charge_cases:true ~vars cell.closed)
+    else
+      let d = Terms.fresh_num_var () in
+      map_some (fun phi ->
+          match decode_cell d phi with
+          | None -> None
+          | Some c ->
+            if cell_satisfiable_charged ~charge c then Some c else None)
+        (project_exists_charged ~charge ~charge_cases:true ~vars (encode_cell d cell)) in
+  unique_sorted (concat_map project_cell region)
+
+let complement_region_charged ~charge ~context region =
+  let zero = Cst (0, 1) in
+  let from_ctx ctx =
+    charge 1;
+    let d = Terms.fresh_num_var () in
+    let gap = Lin (1, 1, d) in
+    let nonpositive = [Leq (gap, zero, dummy_loc)] in
+    let extend state facts =
+      charge 1;
+      match satisfiable_charged ~charge ~state facts with
+      | Right next when not (implies_cnj_charged ~charge next nonpositive) -> Some next
+      | _ -> None in
+    match extend empty_state (encode_cell d ctx) with
+    | None -> []
+    | Some st0 ->
+      let rec go state acc_closed acc_strict = function
+        | [] ->
+          charge 1;
+          [{ closed = acc_closed; strict = acc_strict }]
+        | cell :: rest ->
+          (match extend state (encode_cell d cell) with
+           | None -> go state acc_closed acc_strict rest
+           | Some _ ->
+             concat_map (fun (ec, es) ->
+                 let facts = ec @ List.map (fun (a, b, lc) -> Leq (Add [a; gap], b, lc)) es in
+                 match extend state facts with
+                 | None -> []
+                 | Some next -> go next (ec @ acc_closed) (es @ acc_strict) rest)
+               (cell_violations cell)) in
+      go st0 ctx.closed ctx.strict region in
+  unique_sorted (concat_map from_ctx context)
+
+let region_project_forall_charged ~charge ~vars ~admission region =
+  if is_tautology_region region then region
+  else if admission = [] && VarSet.is_empty (VarSet.inter vars (fvs_region region)) then region
+  else
+    let bad = complement_region_charged ~charge
+        ~context:[{ closed = admission; strict = [] }] region in
+    let bad_outer = region_project_exists_charged ~charge ~vars bad in
+    complement_region_charged ~charge ~context:[empty_cell] bad_outer
+
+let dedup_atoms atoms =
+  let is_refl = function Eq (t1, t2, _) -> t1 = t2 | _ -> false in
+  let rec aux acc = function
+    | [] -> List.rev acc
+    | a :: rest ->
+      if is_refl a || List.exists (eq_atom a) acc then aux acc rest
+      else aux (a :: acc) rest in
+  aux [] atoms
+
+let dedup_strict strict =
+  let rec aux acc = function
+    | [] -> List.rev acc
+    | (a, b, _ as s) :: rest ->
+      if List.exists (fun (a', b', _) -> a = a' && b = b') acc then aux acc rest
+      else aux (s :: acc) rest in
+  aux [] strict
+
+let region_intersect_charged ~charge ?(context=[]) r1 r2 =
+  if r1 = [] || r2 = [] then [] else
+  let zero = Cst (0, 1) in
+  let d = Terms.fresh_num_var () in
+  let gap = Lin (1, 1, d) in
+  let nonpositive = [Leq (gap, zero, dummy_loc)] in
+  let base_st =
+    if context = [] then Some empty_state
+    else match satisfiable_charged ~charge context with
+      | Left _ -> None | Right st -> Some st in
+  match base_st with
+  | None -> []
+  | Some base_st ->
+    let extend state facts =
+      charge 1;
+      match satisfiable_charged ~charge ~state facts with
+      | Right next when not (implies_cnj_charged ~charge next nonpositive) -> Some next
+      | _ -> None in
+    concat_map (fun c1 ->
+        charge 1;
+        match extend base_st (encode_cell d c1) with
+        | None -> []
+        | Some st1 ->
+          map_some (fun c2 ->
+              match extend st1 (encode_cell d c2) with
+              | None -> None
+              | Some _ ->
+                Some { closed = dedup_atoms (c1.closed @ c2.closed);
+                       strict = dedup_strict (c1.strict @ c2.strict) }) r2) r1
+    |> unique_sorted
+
+let quantified_clauses_valid ?max_rows ~prefix clauses =
+  let all_forall, all_bound = List.fold_left (fun (fvs, all) block ->
+      let vs = match block with Forall vs | Exists vs -> vs in
+      if not (VarSet.is_empty (VarSet.inter all vs)) then
+        invalid_arg "NumS.quantified_clauses_valid: overlapping quantifier blocks";
+      let fvs = match block with Forall _ -> VarSet.union fvs vs | Exists _ -> fvs in
+      fvs, VarSet.union all vs) (VarSet.empty, VarSet.empty) prefix in
+  List.iter (fun (adm, post) ->
+      if not (VarSet.subset (fvs_formula adm) all_forall) then
+        invalid_arg "NumS.quantified_clauses_valid: admission variable not bound by Forall";
+      if not (VarSet.subset (fvs_formula post) all_bound) then
+        invalid_arg "NumS.quantified_clauses_valid: post variable not bound in prefix")
+    clauses;
+  let charge = row_charge max_rows in
+  let exception Refuted in
+  let init_clause (adm, post) =
+    charge 1;
+    let adm = dedup_atoms adm in
+    let post = dedup_atoms post in
+    let adm_live = adm = [] ||
+      (match satisfiable_charged ~charge adm with Right _ -> true | Left _ -> false) in
+    if not adm_live then None
+    else
+      (* Satisfiable constant admission atoms are tautologies; drop them so
+         every remaining atom belongs to a [Forall] block. *)
+      let adm = List.filter (fun a -> not (VarSet.is_empty (fvs_atom a))) adm in
+      let region =
+        if post = [] then [empty_cell]
+        else match satisfiable_charged ~charge post with
+          | Left _ -> []
+          | Right _ -> [{ closed = post; strict = [] }] in
+      if is_tautology_region region then None
+      else if adm = [] && region = [] then raise Refuted
+      else Some (adm, region) in
+  let same_adm a1 a2 = subformula a1 a2 && subformula a2 a1 in
+  let group_by_adm comp =
+    let rec insert (adm, region) = function
+      | [] -> [adm, [region]]
+      | (a, rs) :: rest when same_adm a adm -> (a, region :: rs) :: rest
+      | item :: rest -> item :: insert (adm, region) rest in
+    List.fold_left (fun acc item -> insert item acc) [] comp in
+  let intersect_all ~context = function
+    | [] -> assert false
+    | first :: others ->
+      List.fold_left (region_intersect_charged ~charge ~context) first others in
+  let rec group_components = function
+    | [] -> []
+    | (ex0, c0) :: rest ->
+      let rec grow exs comp pending =
+        let joined, remaining = List.partition (fun (ex, _) ->
+            not (VarSet.is_empty (VarSet.inter exs ex))) pending in
+        if joined = [] then comp, remaining
+        else
+          let exs = List.fold_left (fun acc (ex, _) -> VarSet.union acc ex) exs joined in
+          grow exs (List.rev_append (List.map snd joined) comp) remaining in
+      let comp, remaining = grow ex0 [c0] rest in
+      comp :: group_components remaining in
+  let elim_block conjuncts = function
+    | Forall vars ->
+      map_some (fun (adm, region) ->
+          let adm_here, adm_outer = List.partition (fun a ->
+              not (VarSet.is_empty (VarSet.inter vars (fvs_atom a)))) adm in
+          let region = region_project_forall_charged ~charge ~vars ~admission:adm_here region in
+          if is_tautology_region region then None
+          else if adm_outer = [] && region = [] then raise Refuted
+          else Some (adm_outer, region))
+        conjuncts
+    | Exists vars ->
+      let untouched, active = List.fold_left (fun (untouched, active) (adm, region) ->
+          let ex = VarSet.inter vars (fvs_region region) in
+          if VarSet.is_empty ex then (adm, region) :: untouched, active
+          else untouched, (ex, (adm, region)) :: active) ([], []) conjuncts in
+      let solved = map_some (function
+          | [] -> None
+          | [(adm, region)] ->
+            let ex = VarSet.inter vars (fvs_region region) in
+            let region = region_project_exists_charged ~charge ~vars:ex region in
+            if is_tautology_region region then None
+            else if adm = [] && region = [] then raise Refuted
+            else Some (adm, region)
+          | comp ->
+            (* Merge conjuncts sharing the exact same admission before
+               expanding any remaining per-conjunct admission atoms. *)
+            let grouped = List.map (fun (adm, rs) ->
+                adm, intersect_all ~context:adm rs) (group_by_adm comp) in
+            match grouped with
+            | [] -> None
+            | [(adm, merged)] ->
+              let ex = VarSet.inter vars (fvs_region merged) in
+              let region = region_project_exists_charged ~charge ~vars:ex merged in
+              if is_tautology_region region then None
+              else if adm = [] && region = [] then raise Refuted
+              else Some (adm, region)
+            | (adm0, _) :: rest as grouped ->
+              let adm_common = List.filter (fun a ->
+                  List.for_all (fun (adm, _) -> List.exists (eq_atom a) adm) rest) adm0 in
+              let materialized = List.map (fun (adm, region) ->
+                  let adm_extra = List.filter (fun a ->
+                      not (List.exists (eq_atom a) adm_common)) adm in
+                  if adm_extra = [] then region
+                  else
+                    let neg_extra = complement_region_charged ~charge
+                        ~context:[empty_cell] [{ closed = adm_extra; strict = [] }] in
+                    unique_sorted (neg_extra @ region)) grouped in
+              let merged = intersect_all ~context:adm_common materialized in
+              let ex = VarSet.inter vars (fvs_region merged) in
+              let region = region_project_exists_charged ~charge ~vars:ex merged in
+              if is_tautology_region region then None
+              else if adm_common = [] && region = [] then raise Refuted
+              else Some (adm_common, region))
+          (group_components active) in
+      List.rev_append untouched solved in
+  try
+    let conjuncts = map_some init_clause clauses in
+    let final = List.fold_left elim_block conjuncts (List.rev prefix) in
+    List.for_all (fun (_, region) -> region <> []) final
+  with Refuted -> false
+
 (* A disjunct may leave a key free. Two opposite rays can also isolate
    an endpoint: the linear admission forces one arm's term nonnegative,
    so that arm can hold only at equality. Wider separated intervals can
