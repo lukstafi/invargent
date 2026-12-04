@@ -194,6 +194,34 @@ let tests = "Abduction" >::: [
     assert_bool ("answer must admit n = 2, m = 0, l = 0; got " ^ pr_to_str pr_formula answer)
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0 ∧ l = 0")))));
 
+  "a conflicting dead-guard hint does not block a solvable live guard" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let i_var = VNam (Num_sort, "i") in
+    let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
+    (* The impossible guard can propose 1 <= i while the live guard requires
+       i <= 0 (or vice versa); their conjunction is inconsistent, yet the live
+       guard alone is solvable. *)
+    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
+    let live_high = p_formula "1 ≤ i" in
+    let live_low = p_formula "i ≤ 0" in
+    List.iter (fun (live, kept_point) ->
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let _, _, (_, answer) =
+          abd q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+            [true, [], domain, p_formula "0 ≤ i"]
+            [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
+        let ans_num = num_of answer in
+        assert_bool "answer must exclude the live guard"
+          (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (domain @ live)))));
+        assert_bool ("answer must admit " ^ kept_point)
+          (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula kept_point)))))
+      [live_high, "i = 0"; live_low, "i = 1"]);
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";
