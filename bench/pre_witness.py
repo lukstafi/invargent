@@ -131,7 +131,8 @@ def main():
         raise ValueError("replay requires the archived OCaml and Z3 versions")
     compiler = build_replay(scratch)
     header = toolchain(compiler=compiler, revision=REVISION, ocaml_version=ocaml_version) + [
-        "limits: compiler 180 s, checker 10000 ms and 1000000 resources (archived defaults)",
+        f"limits: compiler {INFER_TIMEOUT} s, "
+        "checker 10000 ms and 1000000 resources (archived defaults)",
         "archive: " + ARCHIVE + ":bench/results/results.csv",
         "archive_sha256: " + hashlib.sha256(recorded).hexdigest(),
         "archive_date: " + archived["date"],
