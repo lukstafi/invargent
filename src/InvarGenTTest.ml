@@ -988,6 +988,35 @@ test (f (S Z) 1 0)
         let source = input_file (example_path "written_precondition" ^ ".gadt") in
         assert_rejects "one is outside the declared domain" Num_abduction
           (source ^ "\nlet outside = f 1"));
+      "#129: the written precondition admits the min requirement in let rec" >:: (fun () ->
+        Strategy.without ["export_precondition"] (fun () ->
+            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
+              (need_min ^ "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+               "let at_boundary = f 0")));
+      "#129: preserve indices that occur only in the written guard" >:: (fun () ->
+        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Num n → Bool" "f"
+          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Num n → Bool = fun s -> need s\n" ^
+           "let at_boundary = f 0"));
+      "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
+          (need_min ^ "let rec f : ∀n[n ≤ 1]. Num n → Bool = fun s -> need s\n" ^
+           "let at_boundary = f 0"));
+      "#129: a recursive call proves the guard at its own instance" >:: (fun () ->
+        let body arg = need_min ^
+          "let rec f : ∀n[n ≤ 0]. Num n → Bool = fun s -> if s <= -1 then f " ^
+          arg ^ " else need s" in
+        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Num n → Bool" "f"
+          (body "(s + 1)" ^ "\nlet inside = f -2");
+        let source = body "1" in
+        let text (start, stop) =
+          String.sub source start.Lexing.pos_cnum (stop.Lexing.pos_cnum - start.Lexing.pos_cnum) in
+        match infer_source ~integer_target:true source with
+        | _ -> assert_failure "the recursive call must prove 1 ≤ 0"
+        | exception (Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, loc) as exn) ->
+          assert_bool (Terms.pr_to_str Terms.pr_exception exn)
+            (List.exists (function
+                 | call, Some guard -> text call = "f 1" && text guard = "n ≤ 0"
+                 | _, None -> false) loc.Defs.call_guards));
       "#77: solve the written constraints before publishing the type" >:: (fun () ->
         let schemes, annot = infer_source
             ("let equal : ∀a[a = Bool]. a = True\n" ^

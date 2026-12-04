@@ -327,8 +327,7 @@ let satisfiable q (ty_st, num_st) cnj =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   ty_st, NumS.satisfiable_exn ~state:num_st cnj_num
 
-let hidden_extremum_msg =
-  "A min/max requirement constrains an index beyond its precondition or branch premise"
+let hidden_extremum_msg = Infer.hidden_extremum_msg
 
 let hidden_extremum_budget = 12
 let hidden_extremum_budget_msg =
