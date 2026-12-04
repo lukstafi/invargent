@@ -41,7 +41,10 @@ verified by running and what you verified by reading.
 
 - The toolchain is the box's opam switch `5.5.1` (already current in your shell: `which dune` is
   `~/.opam/5.5.1/bin/dune`) with `ounit2`, and z3 5.4.1 at `/opt/homebrew/bin/z3`, the version CI
-  pins. Install nothing into the switch; a missing tool is a report to the coordinator.
+  pins. Rerun `moving_interval_guard` and `moving_native_menu` before changing the pin or the
+  default `-check_rlimit`. Both use z3's resource limit alone. See `must_decide` and
+  `expected_rejections` in `src/InvarGenTTest.ml` for the required verdicts.
+  Install nothing into the switch; a missing tool is a report to the coordinator.
 - `dune build` compiles both `_build/install/default/bin/invargent` and the test executables
   (`src/Tests.exe`, `src/CheckProgramFlags.exe`). It takes seconds and needs no slot. It writes
   `_build/` in your worktree, and two `dune` processes in one worktree block each other on its

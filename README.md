@@ -67,6 +67,16 @@ The search falls back on proposal strategies and internal retries when its first
 
 The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains the substring — combine it with `-list-test` to preview the matches. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` across rebases. `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
 
+CI pins z3 5.4.1 because resource counts depend on the solver version. Before changing the pin or the default `-check_rlimit`, run these two tests with the proposed settings.
+
+```sh
+dune exec src/Tests.exe -- \
+  -only-name 'a guard can move with an observed input' \
+  -only-name 'a native argument keeps a separating key available after doubling'
+```
+
+`moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture tests](src/InvarGenTTest.ml) for the required verdicts.
+
 To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
 
 `-trace` prints each search pass (its number and elapsed CPU time) and each answering numeric abduction call (its site, `main` or `postcond`, and attempt: `split`, `unsplit`, `unsplit-fallback`, or a constant retry) to stderr, flushing each line as it runs so a stopped run still shows where it was.
