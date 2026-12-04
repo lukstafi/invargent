@@ -100,21 +100,16 @@ let quantifier_free = [
     verdict. *)
 let must_decide = ["moving_interval_guard"; "moving_native_menu"]
 
-(* Use the executable at the head of the checker command. Its --version
-   output is displayed verbatim apart from surrounding whitespace. *)
+(* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
+   mode. Display the single version reply as a label. *)
 let solver_version () =
-  let unavailable = "solver version unavailable" in
-  let words = String.split_on_char ' ' !Checker.solver_command in
-  match List.find_opt ((<>) "") words with
-  | None -> unavailable
-  | Some prog ->
-    try
-      let ch = Unix.open_process_args_in prog [|prog; "--version"|] in
-      let output = try String.trim (In_channel.input_all ch) with Sys_error _ -> "" in
-      match Unix.close_process_in ch with
-      | Unix.WEXITED 0 when output <> "" -> output
-      | _ -> unavailable
-    with Unix.Unix_error _ | Sys_error _ -> unavailable
+  try
+    Checker.with_solver (fun solver ->
+        Smt.send ~record:false solver "(get-info :version)";
+        flush solver.Smt.oc;
+        Printf.sprintf "%s %s" solver.Smt.name (Smt.read_line solver))
+  with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
+    "solver version unavailable"
 
 (* The checker for a fixture: a counterexample fails the test unless the
    fixture is listed, and a listed fixture must not be accepted. *)
