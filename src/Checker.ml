@@ -1107,26 +1107,33 @@ let failure_reason = function
     else " [the solver answered unknown: " ^ reason ^ "]"
   | Smt.Unsat -> assert false
 
-(* Wall-clock time budget in milliseconds shared by all diagnosis queries
-   of one program check. *)
-type diag_budget = { mutable remaining_ms : float }
+(* Wall-clock time in milliseconds shared by the diagnosis queries of one
+   program check. [None] disables the timer. [Some 0.] is a spent budget. *)
+type diag_budget = { mutable remaining_ms : float option }
 
 let new_diag_budget timeout_ms =
-  { remaining_ms = float_of_int (max 0 timeout_ms) }
+  { remaining_ms =
+      if timeout_ms = 0 then None else Some (float_of_int (max 0 timeout_ms)) }
+
+let diag_exhausted budget =
+  match budget.remaining_ms with Some ms -> ms < 1. | None -> false
 
 (* Run a diagnosis sub-query within [budget]. Both building the filtered
    goal and solving it share one wall-clock deadline and are charged to
    [budget]. Returns [None] without calling [make_goal] or the solver when
    less than one millisecond remains. *)
 let diag_query budget solver ob make_goal =
-  if int_of_float budget.remaining_ms <= 0 then None else
-  let start = Unix.gettimeofday () in
-  let deadline = start +. budget.remaining_ms /. 1000. in
-  let goal = make_goal () in
-  let answer = query ~deadline solver ob goal in
-  let elapsed_ms = max 0. ((Unix.gettimeofday () -. start) *. 1000.) in
-  budget.remaining_ms <- max 0. (budget.remaining_ms -. elapsed_ms);
-  Some answer
+  if diag_exhausted budget then None else
+  match budget.remaining_ms with
+  | None -> Some (query solver ob (make_goal ()))
+  | Some remaining_ms ->
+    let start = Unix.gettimeofday () in
+    let deadline = start +. remaining_ms /. 1000. in
+    let goal = make_goal () in
+    let answer = query ~deadline solver ob goal in
+    let elapsed_ms = max 0. ((Unix.gettimeofday () -. start) *. 1000.) in
+    budget.remaining_ms <- Some (max 0. (remaining_ms -. elapsed_ms));
+    Some answer
 
 (* The description of a failing obligation whose initial check returned
    [answer], with a location. All follow-up queries draw from [budget]. *)
@@ -1184,7 +1191,7 @@ let diagnose_failure ~budget solver ob answer =
                       keep_where (fun x -> x != l) goal) with
               | None -> `Exhausted
               | Some Smt.Unsat -> find_blamed (l :: acc) rest
-              | Some (Smt.Unknown _) when int_of_float budget.remaining_ms <= 0 ->
+              | Some (Smt.Unknown _) when diag_exhausted budget ->
                 `Exhausted
               | Some (Smt.Sat | Smt.Unknown _) -> find_blamed acc rest in
           match find_blamed [] candidates with
@@ -1210,7 +1217,7 @@ let diagnose_failure ~budget solver ob answer =
       | None -> fallback ~exhausted:true ls
       | Some Smt.Unsat -> diagnose_scope ob.goal is_type_eq others
       | Some Smt.Sat -> diagnose_scope (Lazy.force type_goal) (fun _ -> false) type_eqs
-      | Some (Smt.Unknown _) when int_of_float budget.remaining_ms <= 0 ->
+      | Some (Smt.Unknown _) when diag_exhausted budget ->
         fallback ~exhausted:true ls
       | Some (Smt.Unknown _) -> diagnose_scope ob.goal (fun _ -> false) ls
 
