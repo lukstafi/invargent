@@ -383,6 +383,35 @@ let norm_by_lcd (vars, cst, _ as w) =
       (denom cst) vars in
   mult (num_of_big_int norm) w
 
+let integer_row (vars, _, _) =
+  vars <> [] && List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
+
+let round_integer_row ~strict w =
+  let vars, cst, loc = norm_by_gcd (norm_by_lcd w) in
+  vars, (if strict then floor_num cst +/ !/1 else ceiling_num cst), loc
+
+let round_closed_row ((vars, cst, _) as row) =
+  if integer_row row &&
+     not (is_integer_num cst &&
+          List.for_all (fun (_, k) -> is_integer_num k) vars &&
+          List.exists (fun (_, k) -> k =/ !/1 || k =/ !/(-1)) vars)
+  then round_integer_row ~strict:false row
+  else row
+
+(* An affine bound omits the pivot, which also has to be integral. *)
+let round_bound ~is_lhs v (vars, cst, loc) =
+  if var_sort v <> Int_sort ||
+     not (List.for_all (fun (v, _) -> var_sort v = Int_sort) vars) ||
+     (is_integer_num cst && List.for_all (fun (_, k) -> is_integer_num k) vars)
+  then vars, cst, loc
+  else
+    let sign = if is_lhs then !/1 else !/(-1) in
+    let vars, cst, loc =
+      mult sign ((v, !/(-1)) :: vars, cst, loc) in
+    match round_closed_row (vars, cst, loc) with
+    | (_, k) :: vars, cst, loc -> mult (!/(-1) // k) (vars, cst, loc)
+    | _ -> assert false
+
 let zero_p (vars, cst, _) = vars = [] && cst =/ !/0
 let taut_w iseq (vars, cst, _) =
   vars = [] && ((iseq && cst =/ !/0) || (not iseq && cst <=/ !/0))
@@ -969,9 +998,10 @@ let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
 type quant_viol_response =
     Store_viol of VarSet.t | Fail_viol of VarSet.t | Ignore_viol
 
-let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
+let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
+  let round_int = round_int && not strict in
   let storeable, use_quants, bvs = match use_quants with
     | Ignore_viol -> false, false, VarSet.empty
     | Store_viol bvs -> true, true, bvs
@@ -979,7 +1009,14 @@ let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
   let eqs =
     if VarMap.is_empty eqs' then eqs
     else varmap_merge (subst_eqs ~cmp_v ~sb:eqs' eqs) eqs' in
+  (* A substitution can round both sides of an old pivot inward. Pair
+     the updated sides, including bounds from a rational premise state. *)
+  let ineqs, ineqn =
+    if round_int then VarMap.empty, unsolve ineqs @ ineqn
+    else ineqs, ineqn in
   let eqs_implicits = ref [] in
+  let round_rows rows =
+    if round_int then List.map round_closed_row rows else rows in
   let subst_side_ineq ~is_lhs v sb ohs w =
     let vars, cst, lc as w' = subst_w ~cmp_v sb w in
     if affine_mem ~is_lhs:(not is_lhs) w' ohs
@@ -1133,9 +1170,14 @@ let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
         | [], cst, loc ->
           fail_row "Failed numeric inequality" ([v,!/(-1)],cst,loc)
         | _ -> true)
-        more_ineqn in
+        (round_rows more_ineqn) in
       let ineqn =
         merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+      let trans_affine ~is_lhs rows =
+        let bounds = trans_affine ~is_lhs rows in
+        if round_int then
+          affine_map ~is_lhs (round_bound ~is_lhs v) bounds
+        else bounds in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
@@ -1205,7 +1247,7 @@ let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
   (*[* Format.printf "NumS.solve: solving ineqs...@\nineqn=%a@\n%!"
     pr_ineqn ineqn; *]*)
   let ineqs, implicits = proj ineqs (more_implicits @ !eqs_implicits)
-      (keep_one_nonredund ~index:affine_empty (more_ineqn @ ineqn)) in
+      (keep_one_nonredund ~index:affine_empty (round_rows (more_ineqn @ ineqn))) in
   (*[* Format.printf "NumS.solve: done@\nineqs=@ %a@\n%!"
     pr_ineqs ineqs; *]*)
   
@@ -1214,7 +1256,7 @@ let solve_aux ~use_quants ?(strict=false) ?(charge=ignore)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
-let solve_get_eqn ~use_quants ?strict ?(charge=ignore)
+let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?(eqs=VarMap.empty) ?(ineqs=VarMap.empty) ?(eqs'=VarMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
@@ -1242,7 +1284,7 @@ let solve_get_eqn ~use_quants ?strict ?(charge=ignore)
       all_ineqn := ineqn0 @ !all_ineqn;
       all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
       loop
-        (solve_aux ~use_quants ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
+        (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':VarMap.empty
            ~ineqn:[] ~cnj:[] ~cnj':[] ~cmp_v ~cmp_w uni_v)) in
@@ -1252,17 +1294,17 @@ let solve_get_eqn ~use_quants ?strict ?(charge=ignore)
   then (varmap_merge eqs eqs', ineqs, [], []), [], [], [], []
   else
     let (eqs,ineqs,optis,suboptis as res) =
-      loop (solve_aux ~use_quants ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
+      loop (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
               ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
     (*[* Format.printf "NumS.main-solve: done@\n%a@\n@\n%!"
       pr_state res; *]*)
     res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
 
-let solve ?strict ?charge
+let solve ?round_int ?strict ?charge
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
   let res, _, _, implicits, _ =
-    solve_get_eqn ~use_quants:Ignore_viol ?strict ?charge
+    solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
   (*[* if implicits <> []
@@ -1288,13 +1330,23 @@ exception Result of w_subst * ineqs * optis * suboptis * t_validation
 let debug_dep = ref 0
 let no_pass_msg = "Could not solve numeric SCA (algorithm step 5b)"
 
-let implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
+let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
     c_optis c_suboptis =
   (*[* Format.printf "implies_case: prem=@ %a@\nconcl=@ %a@\n%!"
     pr_ans (eqs, ineqs) pr_eqnineqn (c_eqn, c_ineqn); *]*)
   let impossible_strict ws =
     try
-      ignore (solve ~strict:true ?charge ~eqs ~ineqs ~ineqn:ws ~cmp_v ~cmp_w uni_v);
+      (* Keep the integer unit margin before a pivot divides the row. *)
+      let closed, strict = if round_int then List.partition integer_row ws
+        else [], ws in
+      let eqs, ineqs =
+        if closed = [] then eqs, ineqs else
+          let ineqn = List.map (round_integer_row ~strict:true) closed in
+          let eqs, ineqs, _, _ =
+            solve ~round_int ?charge ~eqs ~ineqs ~ineqn ~cmp_v ~cmp_w uni_v in
+          eqs, ineqs in
+      if strict <> [] then
+        ignore (solve ~strict:true ?charge ~eqs ~ineqs ~ineqn:strict ~cmp_v ~cmp_w uni_v);
       false
     with Terms.Contradiction _ -> true in
   let opposite = mult !/(-1) in
@@ -1314,7 +1366,10 @@ let implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn
   let zero w =
     match subst_w ~cmp_v eqs w with
     | [], cst, _ -> cst =/ !/0
-    | w -> zero_p (subst_w ~cmp_v (Lazy.force implicit_eqs) w) in
+    | w ->
+      let w = subst_w ~cmp_v (Lazy.force implicit_eqs) w in
+      zero_p w || (round_int && integer_row w &&
+                   nonpositive w && nonpositive (opposite w)) in
   List.for_all zero c_eqn
   && List.for_all nonpositive c_ineqn
   && List.for_all
@@ -1377,7 +1432,7 @@ let choices ~cmp_v ~intro_cho_ineq optis suboptis =
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
-let rec exists_linear_case ?charge ?(charge_branch=ignore) ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
+let rec exists_linear_case ?round_int ?charge ?(charge_branch=ignore) ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
   | [] -> accepts eqs ineqs
   | arms :: rest ->
     List.exists (fun arm ->
@@ -1385,21 +1440,21 @@ let rec exists_linear_case ?charge ?(charge_branch=ignore) ~cmp_v ~cmp_w uni_v a
         let eqn, ineqn, _, _ = split_formula arm in
         try
           let eqs, ineqs, _, _ =
-            solve ?charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
-          exists_linear_case ?charge ~charge_branch ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
+            solve ?round_int ?charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
+          exists_linear_case ?round_int ?charge ~charge_branch ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
         with Terms.Contradiction _ -> false) arms
 
-let implies ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
+let implies ?round_int ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
     c_optis c_suboptis =
   let proves eqs ineqs =
-    implies_case ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn c_optis c_suboptis in
+    implies_case ?round_int ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn c_ineqn c_optis c_suboptis in
   proves eqs ineqs ||
   ((optis <> [] || suboptis <> []) &&
-   not (exists_linear_case ?charge ~cmp_v ~cmp_w uni_v (fun e i -> not (proves e i))
+   not (exists_linear_case ?round_int ?charge ~cmp_v ~cmp_w uni_v (fun e i -> not (proves e i))
           eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:true optis suboptis)))
 
-let search_implies check ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis ce ci co cs =
-  implies ~charge:(search_row_charge check) ~cmp_v ~cmp_w uni_v
+let search_implies ?round_int check ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis ce ci co cs =
+  implies ?round_int ~charge:(search_row_charge check) ~cmp_v ~cmp_w uni_v
     eqs ineqs optis suboptis ce ci co cs
 
 let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
@@ -2291,7 +2346,7 @@ let joint_sample_rotations ~spend_first ~cmp_v samples premises goals =
 
 (* We currently do not measure satisfiability of negative constraints. *)
 (* TODO: guess equalities between parameters. *)
-let abd_simple ~samples ~qcmp_v ~cmp_w
+let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     ~orig_ren ~b_of_v ~upward_of cmp_v uni_v
     ~bvs ~xbvs ~nonparam_vars ~discard ~validation ~validate
     ~neg_validate:_
@@ -2369,7 +2424,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
     *]*)
 
     if not
-        (search_implies "abd_simple.initial_implies" ~cmp_v ~cmp_w uni_v
+        (search_implies ~round_int "abd_simple.initial_implies" ~cmp_v ~cmp_w uni_v
            b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis)
     then (
       (*[* Format.printf
@@ -2475,7 +2530,7 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
           discard in
 
       if taut a
-      || search_implies "abd_simple.loop_implies" ~cmp_v ~cmp_w uni_v
+      || search_implies ~round_int "abd_simple.loop_implies" ~cmp_v ~cmp_w uni_v
            b_eqs b_ineqs b_optis b_suboptis c_eqn c_ineqn c_optis c_suboptis
       then (
         (* 6 *)
@@ -2850,6 +2905,7 @@ let make_cmp q v1 v2 =
 module NumAbd = struct
   type accu = w_subst * ineqs * optis * suboptis
   type args = {
+    round_int : bool;
     cmp_v : (var_name -> var_name -> int);
     cmp_w : (w -> w -> int);
     qcmp_v : (var_name -> var_name -> var_scope);
@@ -2873,10 +2929,10 @@ module NumAbd = struct
   let abd_fail_flag = abd_fail_flag
 
   let abd_simple
-      {samples; qcmp_v; cmp_w; cmp_v; uni_v; bvs; xbvs; nonparam_vars;
+      {round_int; samples; qcmp_v; cmp_w; cmp_v; uni_v; bvs; xbvs; nonparam_vars;
        b_of_v; orig_ren; upward_of}
       ~discard ~validation ~validate ~neg_validate acc br =
-    abd_simple ~samples ~qcmp_v ~cmp_w cmp_v ~orig_ren ~b_of_v ~upward_of
+    abd_simple ~round_int ~samples ~qcmp_v ~cmp_w cmp_v ~orig_ren ~b_of_v ~upward_of
       uni_v ~bvs ~xbvs ~nonparam_vars
       ~discard ~validation ~validate ~neg_validate 0 acc br
 
@@ -3083,7 +3139,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
 
 (* FIXME: eliminate optis from premise, but first try simplifying
    them with both premise and conclusion of a branch. *)
-let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xbvs
+let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for q ~bvs ~xbvs
     ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v) ~upward_of
     ~nonparam_vars ~discard ?(iter_no=2) ?caller_checks brs =
   let brs0 = brs and discard0 = discard in
@@ -3356,7 +3412,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
              let u_eqn, u_ineqn, u_optis, u_suboptis =
                subst_chi chi_sb chi_pos in
              let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
-             if not (search_implies "abd_branches.discarded_implies" ~cmp_v ~cmp_w q.uni_v
+             if not (search_implies ~round_int "abd_branches.discarded_implies" ~cmp_v ~cmp_w q.uni_v
                        eqs ineqs optis suboptis
                        c_eqn c_ineqn (u_optis @ c_optis)
                        (u_suboptis @ c_suboptis))
@@ -3445,7 +3501,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
            (List.map (expand_atom true) concl_eqs))
       unproc_brs in
   let ans = JCA.abd
-      {samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
+      {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
        upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars}
       ~discard validation ~validate ~neg_validate
       (VarMap.empty, VarMap.empty, [], []) brs in
@@ -3470,7 +3526,7 @@ let rec abd_branches ?(discard_dead=true) ~kept_dead ~split fixed_for q ~bvs ~xb
     try
       Fun.protect ~finally:(fun () -> retry_fuel := outer) (fun () ->
           let inner_split = ref want_split in
-          let ans = abd_branches ~discard_dead:false ~kept_dead ~split:inner_split fixed_for
+          let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
             ~discard:discard0 ~iter_no ?caller_checks brs0 in
           split := !inner_split;
@@ -4888,11 +4944,11 @@ let state_cmp_w (xs,_,_) (ys,_,_) = match xs, ys with
   | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
   | (x,_)::_, (y,_)::_ -> state_cmp_v x y
 
-let state_has_case ?charge ?charge_branch accepts (eqs, bounds, optis, suboptis) =
-  exists_linear_case ?charge ?charge_branch ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
+let state_has_case ?round_int ?charge ?charge_branch accepts (eqs, bounds, optis, suboptis) =
+  exists_linear_case ?round_int ?charge ?charge_branch ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
-let satisfiable_case_charged ~charge ?charge_branch ?state accepts cnj =
+let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cnj =
   let eqs, ineqs, optis, suboptis = match state with
     | None -> None, None, None, None
     | Some (eqs, ineqs, optis, suboptis) ->
@@ -4900,27 +4956,27 @@ let satisfiable_case_charged ~charge ?charge_branch ?state accepts cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let eqs, ineqs, optis, suboptis =
-    solve ~charge ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
-  if not (state_has_case ~charge ?charge_branch accepts (eqs,ineqs,optis,suboptis)) then (
+    solve ~charge ?round_int ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
+  if not (state_has_case ~charge ?round_int ?charge_branch accepts (eqs,ineqs,optis,suboptis)) then (
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
-let satisfiable_case_exn ?max_rows ?state accepts cnj =
-  satisfiable_case_charged ~charge:(row_charge max_rows) ?state accepts cnj
+let satisfiable_case_exn ?max_rows ?round_int ?state accepts cnj =
+  satisfiable_case_charged ~charge:(row_charge max_rows) ?round_int ?state accepts cnj
 
-let satisfiable_exn ?max_rows ?state cnj =
-  satisfiable_case_exn ?max_rows ?state (fun _ _ -> true) cnj
+let satisfiable_exn ?max_rows ?round_int ?state cnj =
+  satisfiable_case_exn ?max_rows ?round_int ?state (fun _ _ -> true) cnj
 
 (* [Projection_limit] passes through: running out of rows is not a
    contradiction. *)
-let satisfiable_charged ~charge ?state cnj =
-  try Right (satisfiable_case_charged ~charge ?state (fun _ _ -> true) cnj)
+let satisfiable_charged ~charge ?round_int ?state cnj =
+  try Right (satisfiable_case_charged ~charge ?round_int ?state (fun _ _ -> true) cnj)
   with Terms.Contradiction _ as e -> Left e
 
-let satisfiable ?max_rows ?state cnj =
-  satisfiable_charged ~charge:(row_charge max_rows) ?state cnj
+let satisfiable ?max_rows ?round_int ?state cnj =
+  satisfiable_charged ~charge:(row_charge max_rows) ?round_int ?state cnj
 
 let abd_projection_limit_msg = "numerical abduction exhausted its projection row limit"
 
@@ -4928,9 +4984,9 @@ let abd_projection_limit_msg = "numerical abduction exhausted its projection row
    Requiring fewer premise atoms orders the proofs of all imported facts.
    Every provider keeps its conclusion, including the unconditional ones. *)
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
-    ~discard ?(iter_no=2) ?trace_site ?caller_checks brs =
+    ~discard ?(iter_no=2) ?trace_site ?caller_checks ?(round_int=false) brs =
   let run_split ~kept_dead split fixed_for =
-    abd_branches ~kept_dead ~split fixed_for q ~bvs ~xbvs
+    abd_branches ~round_int ~kept_dead ~split fixed_for q ~bvs ~xbvs
       ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
       ?caller_checks brs in
   (* Establishing witness equations first can leave no answer where the
@@ -5264,21 +5320,22 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
         | Failure msg when msg = "int_of_big_int" -> None) [!/1; !/(-1)]
   with Not_found -> []
 
-let implies_cnj_charged ~charge (eqs, ineqs, optis, suboptis) cnj =
+let implies_cnj_charged ~charge ?round_int (eqs, ineqs, optis, suboptis) cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~cmp_v cnj in
-  implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
+  implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
     c_eqn c_ineqn c_optis c_suboptis
 
-let implies_cnj ?max_rows state cnj =
-  implies_cnj_charged ~charge:(row_charge max_rows) state cnj
+let implies_cnj ?max_rows ?round_int state cnj =
+  implies_cnj_charged ~charge:(row_charge max_rows) ?round_int state cnj
 
 (* Solve each hidden-dependent linear case with private variables first.
    The solver has paired every lower bound with every upper bound. Its
    remaining bounds for a pivot mention only later variables, so a valuation
-   of the retained rows extends in reverse pivot order over the rationals. *)
-let project_exists_charged ~charge ?(charge_cases=false) ~vars phi =
+   of the retained rows extends in reverse pivot order over the rationals.
+   With rounding, the rows still contain the integer projection. *)
+let project_exists_charged ~charge ?round_int ?(charge_cases=false) ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
@@ -5292,7 +5349,7 @@ let project_exists_charged ~charge ?(charge_cases=false) ~vars phi =
   let unrestricted _ = false in
   try
     let eqs,bounds,optis,suboptis =
-      solve ~charge ~cnj:dependent ~cmp_v ~cmp_w unrestricted in
+      solve ~charge ?round_int ~cnj:dependent ~cmp_v ~cmp_w unrestricted in
     (* An equation can move a whole extremum onto public coordinates. Keep
        that atom intact so the projected domain still fits a single scheme. *)
     let common_o,branch_o = List.partition independent optis
@@ -5316,7 +5373,7 @@ let project_exists_charged ~charge ?(charge_cases=false) ~vars phi =
                 if charge_cases then charge 1;
                 try
                   let eqs,bounds,_,_ =
-                    solve ~charge ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
+                    solve ~charge ?round_int ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
                   visit eqs bounds public cells rest
                 with Terms.Contradiction _ -> cells) cells
             (extremum_arms ~cmp_v ~intro_cho_ineq:false ~exact pair) in
@@ -5328,8 +5385,8 @@ let project_exists_charged ~charge ?(charge_cases=false) ~vars phi =
     | _ -> List.map (fun cell -> shared @ cell) (unique_sorted cells)
   with Terms.Contradiction _ -> []
 
-let project_exists ?max_rows ?charge_cases ~vars phi =
-  project_exists_charged ~charge:(row_charge max_rows) ?charge_cases ~vars phi
+let project_exists ?max_rows ?round_int ?charge_cases ~vars phi =
+  project_exists_charged ~charge:(row_charge max_rows) ?round_int ?charge_cases ~vars phi
 
 let cycle_rows phi =
   let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v phi in
@@ -6797,9 +6854,7 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
   let hidden = VarSet.diff vars visible in
   let rounded (vs,c,lc) =
     let strict = try List.assoc slack vs >/ !/0 with Not_found -> false in
-    let vs,c,_ = norm_by_gcd (norm_by_lcd (List.remove_assoc slack vs,c,lc)) in
-    let c = if strict then floor_num c +/ !/1 else ceiling_num c in
-    expand_w (vs,c,lc) in
+    expand_w (round_integer_row ~strict (List.remove_assoc slack vs,c,lc)) in
   let leq w = Leq (rounded w,Cst (0,1),dummy_loc) in
   let neg w = mult !/(-1) w in
   let sides = function

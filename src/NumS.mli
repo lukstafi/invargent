@@ -154,7 +154,12 @@ val abd_projection_limit_msg : string
     variables. Raise [Contradiction] if constraints are contradictory
     and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
     exhaustion. Optional [caller_checks] are the
-    unsplit positive obligations used to validate a recovered input bound. *)
+    unsplit positive obligations used to validate a recovered input bound.
+    With [round_int], implication checks can use closed integer bounds.
+    Inference enables it on a retry after an unresolved goal. Every branch
+    and guard proposal in that retry must consist of linear atoms over
+    integer variables. The gate preserves the search for rational keys
+    and package choices involving extrema. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
@@ -167,6 +172,7 @@ val abd :
   ?iter_no:int ->
   ?trace_site:string ->
   ?caller_checks:(NumDefs.formula * NumDefs.formula) list ->
+  ?round_int:bool ->
   (bool * (int * Terms.hvsubst) list *
      NumDefs.formula * NumDefs.formula) list ->
   Defs.var_name list * NumDefs.formula
@@ -221,17 +227,23 @@ val pr_state : Format.formatter -> state -> unit
     not a verdict: the formula may be satisfiable or not. A check without
     [max_rows] never raises it. *)
 exception Projection_limit
+(** With [round_int], use integrality to tighten all-integer bounds.
+    Inference enables it here to refute original guard premises. A
+    surviving state can still have no sorted witness. *)
 val satisfiable :
-  ?max_rows:int -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
-val satisfiable_exn : ?max_rows:int -> ?state:state -> NumDefs.formula -> state
+  ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
+val satisfiable_exn :
+  ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
-val implies_cnj : ?max_rows:int -> state -> NumDefs.formula -> bool
+val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
 (** Existential projection over rational indices. The result is a disjunction
     of conjunctions. Atoms independent of [vars] retain their original form.
+    With [round_int], the result can be tighter and still contains the
+    projection over sorted valuations.
     With [charge_cases], extremum branches count against [max_rows]. *)
 val project_exists :
-  ?max_rows:int -> ?charge_cases:bool ->
+  ?max_rows:int -> ?round_int:bool -> ?charge_cases:bool ->
   vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
 (** Sample a constant from a solution that respects the variables' sorts.
     With [integer], the term must also take an integer value. *)

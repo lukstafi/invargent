@@ -325,6 +325,8 @@ def main():
                     help="programs run in parallel (default 4)")
     ap.add_argument("--infer-timeout", type=int, default=180,
                     help="seconds for one InvarGenT run (default 180)")
+    ap.add_argument("--check-timeout", type=int,
+                    help="milliseconds per checker obligation (default: compiler setting)")
     ap.add_argument("--out", default=os.path.join(ev.ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
@@ -345,12 +347,14 @@ def main():
             jobs.append((name, key, pool.submit(
                 run_one, name, flags, text, args.infer_timeout)))
         rows = []
+        check_flags = [] if args.check_timeout is None else [
+            "-check_timeout", str(args.check_timeout)]
         for line in open(os.path.join(ev.ROOT, "bench", "programs.tsv")):
             if line.startswith("#") or not line.strip():
                 continue
             name, tier, flags = (line.rstrip("\n").split("\t") + [""] * 3)[:3]
             if tier == "dsolve" and (not args.programs or name in args.programs):
-                rows.append((name, flags.split()))
+                rows.append((name, flags.split() + check_flags))
         # The whole programs first, then the tier's other programs.
         rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
         for name, flags in rows:

@@ -13,3 +13,24 @@ These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [t
 **The other programs.** Seven of them declare `div2` and never call it. Under the universal type, `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with types that cover only small inputs: an array of size 1, an array of size at most 7/2, an upper index of at most 0. For `liquid_fft_full`, `liquid_fft_full_asserted` and `liquid_fft_tests` the search answers and the checker cannot decide the obligations of `div2`'s band in `ffttest`.
 
 **The primitive's code.** The variants keep the OCaml implementation, which rounds toward zero. Its result lies in the band on nonnegative integers and on negative multiples of the divisor. The LiquidHaskell ports use `div`, which rounds down. The checker trusts the declared types of external primitives, so this experiment checks inference under the declared bands.
+
+## December 4 run with integer elimination
+
+The compiler and the floor driver both came from `2dd5442e1626`. The eleven whole DSolve programs ran on mac-studio with OCaml 5.5.1 and Z3 5.4.1. The programs `dotprod`, `bcopy`, `queen`, `isort`, `tower`, `matmult`, `simplex`, and `gauss` have no division primitive and checked with zero source type annotations.
+
+```sh
+python3 bench/floor_division.py --jobs 2 --infer-timeout 75 --check-timeout 60000 \
+  --out /tmp/invargent-floor liquid_dotprod liquid_bcopy liquid_bsearch \
+  liquid_queen liquid_isort liquid_tower liquid_matmult liquid_heapsort \
+  liquid_fft liquid_simplex liquid_gauss
+```
+
+| Program | Original exact contract | Existential floor contract | Universal floor contract |
+| --- | --- | --- | --- |
+| `bsearch` | Checker refuted an exact quotient | Numeric abduction failed. The version with both the annotation and the run-time test checked. | Search failed to converge, including with the annotation. |
+| `heapsort` | Checker refuted an exact quotient | The inline use failed to type. Let-binding the quotient checked with zero type annotations. | Checked with zero type annotations. |
+| `fft` | Checker refuted exact quotients | The inline use failed to type. The let-bound versions failed to converge, and the hoisted version reached the compiler time limit. | Checked with zero type annotations. |
+
+The 25 runs include the generated floor variants and the hand-edited sources. Of these, 12 checked, 9 stopped in search, 3 were refuted by the checker, and 1 reached the compiler time limit. The declarations cover floor division on all integer indices. The benchmark driver retains the corpus's external OCaml implementations, as in the November run.
+
+The base revision `aa1f6983efea` ran the same 25 source variants with the same compiler and checker limits. Its driver received the checker timeout through a wrapper. One verdict differed. The base reported a numeric quantifier violation for the hoisted existential `fft` variant. The run with rounding reached the compiler time limit on that variant.
