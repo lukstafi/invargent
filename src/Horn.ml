@@ -377,17 +377,44 @@ let rewrite_ex_constr e phi c_args loc =
     phi @ eqs,
     List.filter (fun t -> not (is_num_typ t)) c_args @ List.map (fun v -> TVar v) ws
 
+(* The annotation variable names in [Checker]'s [st.ren] at each [Letin]
+   pattern, mirroring [Checker.gen] for local [let rec] schemes. *)
+let letin_ren_scopes exprs =
+  let acc = ref [] in
+  let rec walk ren = function
+    | Letin (_, p, e1, e2, _) ->
+      acc := (p, ren) :: !acc; walk ren e1; walk ren e2
+    | Letrec (_, ((vs, phi, ty), _), _, e1, e2, _) ->
+      let vs_set = vars_of_list vs in
+      let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) vs_set in
+      let ren_e2 = VarSet.union ren free in
+      let ren_e1 = VarSet.union ren_e2 vs_set in
+      walk ren_e1 e1; walk ren_e2 e2
+    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | NumAdd (a, b, _) | App (a, b, _) -> walk ren a; walk ren b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk ren a
+    | Cons (_, args, _) -> List.iter (walk ren) args
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, gs, e) ->
+          walk ren e; List.iter (fun (a, b) -> walk ren a; walk ren b) gs) cls
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      walk ren a; walk ren b; walk ren c in
+  List.iter (fun (ren, e) -> walk ren e) exprs;
+  !acc
+
 (* Package witnesses refer to a scheme variable or an earlier opening.
    Abstraction can drop a scheme variable or change a package's parameters.
    In those cases the clauses leave its parameters existential. The index
    paths in constructor payloads survive generalization. *)
-let abstract_choices (vs, phi, ty) choices =
+let abstract_choices (vs, phi, ty) e ?(tests=[]) choices =
   let scope = vars_of_list (Checker.closed_vars vs phi [ty]) in
+  let scopes = letin_ren_scopes
+      ((scope, e) :: List.map (fun t -> VarSet.empty, t) tests) in
   let packages = List.filter (fun (p, (witness, refs)) ->
-      match witness, List.assq_opt p choices.opened with
-      | WParams _, Some (Some i) when not (Hashtbl.mem ex_params i) ->
+      match witness, List.assq_opt p choices.opened, List.assq_opt p scopes with
+      | WParams _, Some (Some i), Some p_scope when not (Hashtbl.mem ex_params i) ->
         List.for_all (function
-            | _, WScope v -> VarSet.mem v scope
+            | _, WScope v -> VarSet.mem v p_scope
             | _, WOpened _ -> true
             | _, WScheme _ -> false) refs
       | _ -> false) choices.packages in
@@ -429,21 +456,23 @@ let abstract_program annot =
       let used x = used_later x later in
       let item', item_roots = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, Written, loc) ->
-          ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices sch) x e, sch,
-                      List.map (abstract_expr x) tests, abstract_choices sch elim, Written, loc), []
+          let e = abstract_expr ~outer:(scheme_indices sch) x e
+          and tests = List.map (abstract_expr x) tests in
+          ILetRecVal (docu, x, e, sch, tests, abstract_choices sch e ~tests elim, Written, loc), []
         | ILetVal (docu, p, e, sch, schs, elim, Written, loc) ->
-          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices sch) (pat_name p) e, sch,
-                   schs, abstract_choices sch elim, Written, loc), []
+          let e = abstract_expr ~outer:(scheme_indices sch) (pat_name p) e in
+          ILetVal (docu, p, e, sch, schs, abstract_choices sch e elim, Written, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
-          ILetRecVal (docu, x, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                      List.map (abstract_expr x) tests, abstract_choices abs elim, Inferred, loc),
+          let e = abstract_expr ~outer:(scheme_indices abs) x e
+          and tests = List.map (abstract_expr x) tests in
+          ILetRecVal (docu, x, e, abs, tests, abstract_choices abs e ~tests elim, Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
-          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) x e, abs,
-                   schs, abstract_choices abs elim, Inferred, loc),
+          let e = abstract_expr ~outer:(scheme_indices abs) x e in
+          ILetVal (docu, p, e, abs, schs, abstract_choices abs e elim, Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, Inferred, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
@@ -453,8 +482,9 @@ let abstract_program annot =
           let abs = abstract_scheme ~toplevel:true ~name ~kind:"pre" sch in
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
-          ILetVal (docu, p, abstract_expr ~outer:(scheme_indices abs) name e, abs,
-                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs elim,
+          let e = abstract_expr ~outer:(scheme_indices abs) name e in
+          ILetVal (docu, p, e, abs,
+                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs e elim,
                    Inferred, loc),
           List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, Inferred, loc) ->

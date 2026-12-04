@@ -376,6 +376,86 @@ let tests = "Horn" >::: [
             assert_header text "; Existential heads: 0.";
             check_answer annot) [source; with_local]);
 
+    "packages opened inside a local let rec body export without existential heads" >:: (fun () ->
+        let nested = {|
+let f n =
+  let a = eif 0 <= n then 0 else n in
+  let rec outer i =
+    let rec inner j =
+      if 0 <= j then
+        let b = eif i <= j then i else j in
+        let c = eif b <= a then b else a in
+        inner (c - 1)
+      else () in
+    if 0 <= i then (inner n; outer (i - 1)) else () in
+  outer n
+|} in
+        let pattern_top = {|
+let () =
+  let rec loop i =
+    if 0 <= i then
+      let j = eif i <= 10 then i else 10 in
+      loop (j - 1)
+    else () in
+  loop 5
+|} in
+        List.iter (fun source ->
+            let annot, file, text = export source in
+            assert_header text "; Existential heads: 0.";
+            check_answer annot;
+            assert_equal ~printer:Fun.id "sat" (fst (spacer file)))
+          [nested; pattern_top]);
+
+    "Horn drops a local package witness whose local scheme variable is abstracted away" >:: (fun () ->
+        (* [h] appears only in [loop]'s numeric constraint, so [abstract_scheme]
+           drops it. [abstract_choices] must drop a witness referencing [h] so
+           the checker does not reject it as malformed, while keeping a witness
+           referencing [k], which survives abstraction. *)
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
+        let h = Defs.VNam (Defs.Int_sort, "h") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let u = Defs.VNam (Defs.Int_sort, "u") in
+        let num_v v = TCons (integertype, [TVar v]) in
+        let ex1 = Extype 1 in
+        let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
+        let lin v = NumDefs.Lin (1, 1, v) in
+        let p = PVar ("y", loc) in
+        let run witness_var expect_ex_heads =
+          let local_sch =
+            [k; h],
+            [leq (NumDefs.Cst (0, 1)) (lin h); leq (lin h) (lin k)],
+            Fun (num_v k, TCons (tuple, [])) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letin (None, p, Cons (ex1, [Var ("x", loc)], loc),
+                         Cons (tuple, [], loc), loc)],
+                 loc) in
+          let f_body =
+            Letrec (None, (local_sch, false), "loop", loop_body,
+                    App (Var ("loop", loc), Num (0, loc), loc), loc) in
+          let f_sch = [], [], TCons (tuple, []) in
+          let choices = {
+            opened = [p, Some 1];
+            packages = [p, (WParams [TVar u], [u, WScope witness_var])];
+            uses = [];
+          } in
+          let annot = [
+            ITypConstr (None, ex1, [Defs.Int_sort], loc);
+            IValConstr (None, ex1, [m; k], [leq (lin k) (lin m)],
+                        [num_v k], ex1, [TVar m], Inferred, loc);
+            ILetRecVal (None, "f", f_body, f_sch, [], choices, Inferred, loc);
+          ] in
+          let file = Filename.temp_file "invargent" ".smt2" in
+          with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
+          let text = InvarGenTTest.input_file file in
+          assert_header text (Printf.sprintf "; Existential heads: %d." expect_ex_heads);
+          check_answer annot in
+        run h 1;
+        run k 0);
+
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
         let annot, _, _ = export source in

@@ -379,6 +379,20 @@ let counted items =
 let abs_witness = [{wvar = num_v "m"; wdef = WAbs (NumDefs.Lin (1, 1, num_v "u"))}]
 let abs_refs = [num_v "u", WScheme (num_v "n")]
 
+(* Inference as [verdict] runs it, on inline source, returning the annotated
+   program. *)
+let infer_source ?(num_abduction_timeout = !NumS.abd_timeout_count) source =
+  let saved = !NumS.abd_timeout_count in
+  NumS.abd_timeout_count := num_abduction_timeout;
+  Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved) @@ fun () ->
+  Terms.reset_state ();
+  Infer.reset_state ();
+  Defs.current_file_name := "<inline source>";
+  let program = Parser.program Lexer.token (Lexing.from_string source) in
+  snd (Infer.infer_prog ~integer_target:true
+         ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
+         (Infer.normalize_program program))
+
 (* Inference as [verdict] runs it, on a fixture, returning the annotated
    program. *)
 let infer_example ?(num_abduction_timeout = !NumS.abd_timeout_count) name =
@@ -703,6 +717,52 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
         assert_bool "no package parameters were exported" !changed;
         match counted items with
         | None, _ -> assert_failure "the checker accepted wrong package parameters"
+        | Some (refuted, msg), _ -> assert_bool msg refuted);
+    "packages opened inside a local let rec body check quantifier-free" >:: (fun () ->
+        let nested_source = {|
+let f n =
+  let rec loop i =
+    if 0 <= i then
+      let j = eif i <= n then i else n in
+      let k = eif j <= n then j else n in
+      loop (k - 1)
+    else () in
+  loop n
+|} in
+        let elim_source = {|
+let f n =
+  let rec loop x y =
+    assert type x = y;
+    if 0 <= x then
+      let j = eif x <= n then x else n in
+      loop (j - 1) (j - 1)
+    else () in
+  loop n n
+|} in
+        let nested_items = infer_source nested_source in
+        (match counted nested_items with
+         | None, quantified -> assert_equal ~printer:string_of_int 0 quantified
+         | Some (_, msg), _ -> assert_failure msg);
+        let elim_items = infer_source elim_source in
+        (match counted elim_items with
+         | None, quantified -> assert_equal ~printer:string_of_int 0 quantified
+         | Some (_, msg), _ -> assert_failure msg);
+        (* Corrupting an exported witness inside the local [let rec] is refuted. *)
+        let changed = ref false in
+        let broken = List.map (function
+            | ILetVal (d, p, e, sch, schs, ch, prov, lc) when ch.packages <> [] ->
+              changed := true;
+              let packages = List.map (function
+                  | pat, (WParams params, refs) ->
+                    pat, (WParams (List.map (fun t ->
+                        if is_numeric_sort (typ_sort t) then num (NumDefs.Cst (1000, 1)) else t)
+                        params), refs)
+                  | entry -> entry) ch.packages in
+              ILetVal (d, p, e, sch, schs, {ch with packages}, prov, lc)
+            | item -> item) nested_items in
+        assert_bool "no package witnesses were exported inside local let rec" !changed;
+        match counted broken with
+        | None, _ -> assert_failure "the checker accepted wrong local package parameters"
         | Some (refuted, msg), _ -> assert_bool msg refuted);
     "quantified premise encoding exposes package index equalities and opposite guard bounds" >:: (fun () ->
         let k = num_v "k" and w = num_v "w" in

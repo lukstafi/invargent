@@ -1575,26 +1575,177 @@ let infer_prog_mockup (prog : program) =
       live_packages extys @ extys_acc, VarSet.union pres pres_acc, cn_and cn cn_acc)
     cns ([], VarSet.empty, And [])
 
-(* Each opening outside the defining expression of a local [let rec],
-   with the patterns of the openings whose bodies enclose it. The local
-   scheme can introduce index names while checking that definition. *)
-let letin_scopes (e : iexpr) =
-  let acc = ref [] in
-  let rec walk outer = function
-    | Letin (_, p, e1, e2, _) ->
-      acc := (p, outer) :: !acc; walk outer e1; walk (p :: outer) e2
-    | Var _ | Num _ | String _ | AssertFalse _ -> ()
-    | NumAdd (a, b, _) | App (a, b, _) -> walk outer a; walk outer b
-    | Letrec (_, _, _, _, body, _) -> walk outer body
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk outer a
-    | Cons (_, args, _) -> List.iter (walk outer) args
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.iter (fun (_, gs, e) ->
-          walk outer e; List.iter (fun (a, b) -> walk outer a; walk outer b) gs) cls
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-      walk outer a; walk outer b; walk outer c in
-  walk [] e;
-  !acc
+(* An answer that leaves [delta] unsolved means the definition can have any
+   result type, as [let v = any True] does for [any : ∀a. Bool → a]. The
+   result is then a fresh variable, named apart from [used], and returned
+   as the second component so that the caller can quantify it. *)
+let result_type used sb =
+  match VarMap.find_opt delta sb with
+  | Some (res, _) -> res, []
+  | None -> let a = next_var used Type_sort in TVar a, [a]
+
+(* Per-opening scope recorded while annotating an expression: the naming
+   substitutions, the annotation names currently in the checker's [st.ren]
+   (split between bound scheme variables and free local-scheme variables),
+   and the enclosing [Letin] patterns whose bodies contain this opening. *)
+type witness_scope = {
+  nice_sb : hvsubst;
+  elim_sb : subst;
+  bound_names : VarSet.t;
+  free_names : VarSet.t;
+  ren_names : VarSet.t;
+  enclosing : pat list;
+}
+
+let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
+  : texpr * (pat * witness_scope) list =
+  let scopes = ref [] in
+  let typ_sch ren_names nice_sb ns =
+    let _, ans =
+      try List.find (fun (k,_) -> List.mem k ns) chi_sb
+      with Not_found -> assert false in
+    (*[* Format.printf
+      "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
+    let nice_sb, (vs_nice, phi) = nice_ans ~fvs:ren_names ~sb:nice_sb ans in
+    (*[* Format.printf
+      "annotate_expr-typ_sch: phi=@ %a@\n%!" pr_formula phi; *]*)
+    let sb, phi =
+      separate_subst ~bvs:(vars_of_list vs_nice) ~apply:true q phi in
+    (*[* Format.printf
+      "annotate_expr-typ_sch: sb=@ %a@\n%!" pr_subst sb; *]*)
+    (* A fresh result variable is quantified here, and must not shadow a
+       name of the enclosing definition, which [nice_sb] and [ren_names]
+       give out. *)
+    let res, fresh =
+      result_type
+        (add_vars (vs_nice @ varmap_codom nice_sb)
+           (VarSet.union ren_names (fvs_formula phi))) sb in
+    let vs = VarSet.inter
+        (VarSet.union (fvs_formula phi) (fvs_typ res))
+        (vars_of_list (fresh @ vs_nice)) in
+    vs_nice, sb, vs, nice_sb, (VarSet.elements vs, phi, res) in
+  let rec aux ws : iexpr -> (VarSet.t * texpr) = function
+    | (Var _ | Num _ | String _) as e -> VarSet.empty, e
+    | Cons (n, args, lc) ->
+      let evs, args = List.split (List.map (aux ws) args) in
+      List.fold_left VarSet.union VarSet.empty evs,
+      Cons (n, args, lc)
+    | NumAdd (e1, e2, lc) ->
+      let evs1, e1 = aux ws e1
+      and evs2, e2 = aux ws e2 in
+      VarSet.union evs1 evs2,
+      NumAdd (e1, e2, lc)
+    | NumCoef (x, e, lc) ->
+      let evs, e = aux ws e in
+      evs, NumCoef (x, e, lc)
+    | App (e1, e2, lc) ->
+      let evs1, e1 = aux ws e1
+      and evs2, e2 = aux ws e2 in
+      VarSet.union evs1 evs2,
+      App (e1, e2, lc)
+    | Lam (ann, cls, lc) ->
+      let evs, cls = List.split (List.map (aux_cl ws) cls) in
+      let evs = List.fold_left VarSet.union VarSet.empty evs in
+      let ann =
+        if match cls with
+          | [p,_,e] -> !annotating_letin && not (single_assert_false e)
+          | _ -> !annotating_fun
+        then
+          let a1, a2 = match ann with
+            | [pair] -> pair
+            | _ -> List.find
+                (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann in
+          (* An unconstrained representative (e.g. the argument of a packed
+             identity function) is absent from the solved substitution. *)
+          let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
+          Some (ann_type a1, ann_type a2)
+        else None in
+      evs, Lam (ann, cls, lc)
+    | ExLam (k, cls, lc) ->
+      let evs, cls = List.split (List.map (aux_cl ws) cls) in
+      List.fold_left VarSet.union VarSet.empty evs,
+      ExLam (k, cls, lc)
+    | Letrec (docu, ns, x, e1, e2, lc) ->
+      let vs_nice, local_sb, vs, nice_sb, ((_, phi, res) as tysch) =
+        typ_sch ws.ren_names ws.nice_sb ns in
+      (* Mirror [Checker.gen] for a local [let rec]: free variables not
+         already in scope enter [st.ren] for both [e1] and [e2], while the
+         generalized variables [vs] enter [st.ren] only for [e1]. *)
+      let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ res)) vs in
+      let outer = VarSet.filter (fun v -> not (VarSet.mem v ws.ren_names)) free in
+      let eliminated =
+        VarMap.filter (fun v _ ->
+            v <> delta && List.mem v vs_nice && not (VarSet.mem v vs))
+          local_sb
+        |> VarMap.map (fun (t, lc) -> subst_typ ws.elim_sb t, lc) in
+      let elim_sb_e1 =
+        VarMap.union (fun _ a _ -> Some a) eliminated
+          (VarMap.filter (fun v _ -> not (VarSet.mem v vs)) ws.elim_sb) in
+      let ren_e2 = VarSet.union ws.ren_names outer in
+      let ws_e1 = {
+        ws with
+        nice_sb;
+        elim_sb = elim_sb_e1;
+        bound_names = VarSet.union ws.bound_names vs;
+        free_names = VarSet.diff (VarSet.union ws.free_names outer) vs;
+        ren_names = VarSet.union ren_e2 vs;
+      } in
+      let ws_e2 = {
+        ws with
+        nice_sb;
+        free_names = VarSet.union ws.free_names outer;
+        ren_names = ren_e2;
+      } in
+      let evs1, e1 = aux ws_e1 e1
+      and evs2, e2 = aux ws_e2 e2 in
+      let evs = VarSet.union evs1 evs2 in
+      VarSet.diff evs vs,
+      Letrec (docu, (tysch, not (VarSet.is_empty evs)), x, e1, e2, lc)
+    | Letin (docu, p, e1, e2, lc) ->
+      scopes := (p, ws) :: !scopes;
+      let evs1, e1 = aux ws e1
+      and evs2, e2 = aux {ws with enclosing = p :: ws.enclosing} e2 in
+      VarSet.union evs1 evs2,
+      Letin (docu, p, e1, e2, lc)
+    | AssertFalse lc -> VarSet.empty, AssertFalse lc
+    | RuntimeFailure (e, lc) ->
+      let evs, e = aux ws e in
+      evs, RuntimeFailure (e, lc)
+    | AssertLeq (e1, e2, e3, lc) ->
+      let evs1, e1 = aux ws e1
+      and evs2, e2 = aux ws e2
+      and evs3, e3 = aux ws e3 in
+      VarSet.union evs1 (VarSet.union evs2 evs3),
+      AssertLeq (e1, e2, e3, lc)
+    | AssertEqty (e1, e2, e3, lc) ->
+      let evs1, e1 = aux ws e1
+      and evs2, e2 = aux ws e2
+      and evs3, e3 = aux ws e3 in
+      VarSet.union evs1 (VarSet.union evs2 evs3),
+      AssertEqty (e1, e2, e3, lc)
+  and aux_cl ws (p, guards, e) =
+    let evs, e = aux ws e in
+    let evs, guards = fold_map
+        (fun evs (e1,e2) ->
+           let evs1, e1 = aux ws e1
+           and evs2, e2 = aux ws e2 in
+           VarSet.union evs (VarSet.union evs1 evs2),
+           (e1, e2))
+        evs guards in
+    evs, (p, guards, e) in
+  let ws0 = {
+    nice_sb;
+    elim_sb = VarMap.empty;
+    bound_names = top_names;
+    free_names = VarSet.empty;
+    ren_names = top_names;
+    enclosing = [];
+  } in
+  let _, e = aux ws0 e in
+  e, !scopes
+
+let annotate_expr q res_sb chi_sb nice_sb e : texpr =
+  fst (annotate_expr_with_scopes q res_sb chi_sb nice_sb VarSet.empty e)
 
 (* The path to a variable in a type, by argument indices. *)
 let rec path_to v = function
@@ -1612,11 +1763,10 @@ let rec path_to v = function
   | _ -> None
 
 (* The parameters of each package the definition opens, as the search
-   solved them: over the definition's indices and the indices of the
-   packages opened before. A site with any other variable exports nothing. *)
-let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
+   solved them: over the enclosing definitions' indices and the indices of
+   the packages opened before. A site with any other variable exports nothing. *)
+let package_witnesses q res_sb scopes elim =
   preserving_fresh_ids @@ fun () ->
-  let solved t = hvsubst_typ nice_sb (subst_typ res_sb t) in
   (* The opened value's type is the package's predicate variable; its
      solution gives the type, over the copies of the solution's variables
      made for this opening. *)
@@ -1630,19 +1780,17 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
          else Some (hvsubst_typ renaming ty)
        | _ -> None)
     | t -> Some t in
-  let scope = vars_of_list vs and scopes = letin_scopes e in
   let selected = List.filter_map (function
-      | p, Some i when List.mem_assq p scopes ->
-        (match List.assq_opt p !package_openings with
-         | Some (j, package, value) when i = j ->
+      | p, Some i ->
+        (match List.assq_opt p scopes, List.assq_opt p !package_openings with
+         | Some ws, Some (j, package, value) when i = j ->
            let value = match opened_type i value with Some t -> t | None -> value in
-           Some (p, i, solved package, solved value)
+           Some (p, i, subst_typ res_sb package, subst_typ res_sb value, ws)
          | _ -> None)
       | _ -> None) elim in
-  List.filter_map (fun (p, i, package, _) ->
-      (* Only an opening whose body encloses this one is in scope here. *)
-      let enclosing = List.assq p scopes in
-      match package with
+  List.filter_map (fun (p, i, raw_package, _, ws) ->
+      let solve t = subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb t) in
+      match solve raw_package with
       | TCons (Extype k, ts) when k = i ->
         (try
            let refs = ref [] and ph = ref VarMap.empty in
@@ -1651,131 +1799,21 @@ let package_witnesses q res_sb nice_sb (vs, _, _) (e : iexpr) elim =
                let w = freshen_var v in
                ph := VarMap.add v w !ph;
                let r =
-                 if VarSet.mem v scope then WScope v
-                 else match List.find_map (fun (q, _, _, value) ->
+                 if VarSet.mem v ws.bound_names then WScope v
+                 else match List.find_map (fun (q, _, _, raw_value, _) ->
                      match q with
-                     | PVar (x, _) when List.memq q enclosing ->
-                       Option.map (fun path -> WOpened (q, x, path)) (path_to v value)
+                     | PVar (x, _) when List.memq q ws.enclosing ->
+                       Option.map (fun path -> WOpened (q, x, path))
+                         (path_to v (solve raw_value))
                      | _ -> None) selected with
                  | Some r -> r
+                 | None when VarSet.mem v ws.free_names -> WScope v
                  | None -> raise Not_found in
                refs := (w, r) :: !refs) in
            List.iter (fun t -> VarSet.iter placeholder (fvs_typ t)) ts;
            Some (p, (WParams (List.map (hvsubst_typ !ph) ts), !refs))
          with Not_found -> None)
       | _ -> None) selected
-
-(* An answer that leaves [delta] unsolved means the definition can have any
-   result type, as [let v = any True] does for [any : ∀a. Bool → a]. The
-   result is then a fresh variable, named apart from [used], and returned
-   as the second component so that the caller can quantify it. *)
-let result_type used sb =
-  match VarMap.find_opt delta sb with
-  | Some (res, _) -> res, []
-  | None -> let a = next_var used Type_sort in TVar a, [a]
-
-let annotate_expr q res_sb chi_sb nice_sb e : texpr =
-  let typ_sch nice_sb ns =
-    let _, ans =
-      try List.find (fun (k,_) -> List.mem k ns) chi_sb
-      with Not_found -> assert false in
-    (*[* Format.printf
-      "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
-    let nice_sb, (vs, phi) = nice_ans ~sb:nice_sb ans in
-    (*[* Format.printf
-      "annotate_expr-typ_sch: phi=@ %a@\n%!" pr_formula phi; *]*)
-    let sb, phi =
-      separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi in
-    (*[* Format.printf
-      "annotate_expr-typ_sch: sb=@ %a@\n%!" pr_subst sb; *]*)
-    (* A fresh result variable is quantified here, and must not shadow a
-       name of the enclosing definition, which [nice_sb] gives out. *)
-    let res, fresh =
-      result_type (add_vars (vs @ varmap_codom nice_sb) (fvs_formula phi)) sb in
-    let vs = VarSet.inter
-        (VarSet.union (fvs_formula phi) (fvs_typ res))
-        (vars_of_list (fresh @ vs)) in
-    vs, nice_sb, (VarSet.elements vs, phi, res) in
-  let rec aux nice_sb : iexpr -> (VarSet.t * texpr) = function
-    | (Var _ | Num _ | String _) as e -> VarSet.empty, e
-    | Cons (n, args, lc) ->
-      let evs, args = List.split (List.map (aux nice_sb) args) in
-      List.fold_left VarSet.union VarSet.empty evs,
-      Cons (n, args, lc)
-    | NumAdd (e1, e2, lc) ->
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2 in
-      VarSet.union evs1 evs2,
-      NumAdd (e1, e2, lc)
-    | NumCoef (x, e, lc) ->
-      let evs, e = aux nice_sb e in
-      evs, NumCoef (x, e, lc)
-    | App (e1, e2, lc) ->
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2 in
-      VarSet.union evs1 evs2,
-      App (e1, e2, lc)
-    | Lam (ann, cls, lc) ->
-      let evs, cls = List.split (List.map (aux_cl nice_sb) cls) in
-      let evs = List.fold_left VarSet.union VarSet.empty evs in
-      let ann =
-        if match cls with
-          | [p,_,e] -> !annotating_letin && not (single_assert_false e)
-          | _ -> !annotating_fun
-        then
-          let a1, a2 = match ann with
-            | [pair] -> pair
-            | _ -> List.find
-                (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann in
-          (* An unconstrained representative (e.g. the argument of a packed
-             identity function) is absent from the solved substitution. *)
-          let ann_type a = hvsubst_typ nice_sb (subst_typ res_sb (TVar a)) in
-          Some (ann_type a1, ann_type a2)
-        else None in
-      evs, Lam (ann, cls, lc)
-    | ExLam (k, cls, lc) ->
-      let evs, cls = List.split (List.map (aux_cl nice_sb) cls) in
-      List.fold_left VarSet.union VarSet.empty evs,
-      ExLam (k, cls, lc)
-    | Letrec (docu, ns, x, e1, e2, lc) ->
-      let vs, nice_sb, tysch = typ_sch nice_sb ns in
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2 in
-      let evs = VarSet.union evs1 evs2 in
-      VarSet.diff evs vs,
-      Letrec (docu, (tysch, not (VarSet.is_empty evs)), x, e1, e2, lc)
-    | Letin (docu, p, e1, e2, lc) ->
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2 in
-      VarSet.union evs1 evs2,
-      Letin (docu, p, e1, e2, lc)
-    | AssertFalse lc -> VarSet.empty, AssertFalse lc
-    | RuntimeFailure (e, lc) ->
-      let evs, e = aux nice_sb e in
-      evs, RuntimeFailure (e, lc)
-    | AssertLeq (e1, e2, e3, lc) ->
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2
-      and evs3, e3 = aux nice_sb e3 in
-      VarSet.union evs1 (VarSet.union evs2 evs3),
-      AssertLeq (e1, e2, e3, lc)
-    | AssertEqty (e1, e2, e3, lc) ->
-      let evs1, e1 = aux nice_sb e1
-      and evs2, e2 = aux nice_sb e2
-      and evs3, e3 = aux nice_sb e3 in
-      VarSet.union evs1 (VarSet.union evs2 evs3),
-      AssertEqty (e1, e2, e3, lc)
-  and aux_cl nice_sb (p, guards, e) =
-    let evs, e = aux nice_sb e in
-    let evs, guards = fold_map
-        (fun evs (e1,e2) ->
-           let evs1, e1 = aux nice_sb e1
-           and evs2, e2 = aux nice_sb e2 in
-           VarSet.union evs (VarSet.union evs1 evs2),
-           (e1, e2))
-        evs guards in
-    evs, (p, guards, e) in
-  snd (aux nice_sb e)
     
 let prepare_scheme phi res =
   let rvs = fvs_typ res in
@@ -2998,14 +3036,15 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             improve best best_scheme (if best==original then trial
                 else fun () -> NumS.with_combined_guards trial) in
           let elim_extypes = concat_map (!) elim_cells in
-          let nice_sb,sb_res,sb,typ_sch = answer chi_id (q,phi_res,sb_chi) in
-          let packages = package_witnesses q sb nice_sb typ_sch e elim_extypes in
+          let nice_sb,sb_res,sb,((vs,phi,ty) as typ_sch) = answer chi_id (q,phi_res,sb_chi) in
+          let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
           let paired_packages = conditional_package_witness ~gamma:!gamma ~name:x ~scheme:typ_sch
               ~body:e ~opened:elim_extypes !paired_openings in
           let test_packages = if paired_packages=[] then [] else
               fixed_test_packages ~gamma:!gamma ~name:x typ_sch elim_extypes tests in
+          let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
+          let packages = package_witnesses q sb scopes elim_extypes in
           let packages = paired_packages @ packages @ test_packages in
-          let e = annotate_expr q sb sb_chi nice_sb e in
           let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
           gamma := (x, typ_sch) :: !gamma;
           let ex_items =
@@ -3057,6 +3096,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
           (*[* Format.printf
             "Infer: [8] nice_sb=%a@\n%!" pr_hvsubst nice_sb; *]*)
+          let sb_raw = sb in
           let sb = hvsubst_sb nice_sb sb in
           let res = hvsubst_typ nice_sb res in
           (*[* Format.printf
@@ -3064,7 +3104,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             pr_ty res pr_vars (vars_of_list gvs)
             pr_formula phi pr_subst sb pr_formula exphi; *]*)
           let top_sch = gvs, phi, res in
-          let e = annotate_expr q sb sb_chi nice_sb e in
+          let top_names = add_vars gvs (VarSet.union (fvs_formula phi) (fvs_typ res)) in
+          let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
           let exphi = subst_formula sb exphi in
           (*[* Format.printf
             "Infer: [9] exphi=%a@\n%!"
@@ -3199,10 +3240,13 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                        TCons (tuple, tys) in
               p', App (Lam (None, [p, [], body], loc), e, loc),
               (VarSet.elements gvs, phi, ty) in
+          let packages =
+            if packed_vars = [] then package_witnesses q sb_raw scopes elim_extypes
+            else [] in
           let prov = if defsig <> None then Written else Inferred in
           ex_items @ List.rev !more_items
           @ [ILetVal (docu, p, e, top_sch, typ_schs,
-                     {no_choices with opened = elim_extypes}, prov, loc)]
+                     {no_choices with opened = elim_extypes; packages}, prov, loc)]
   in
   (* A plain alias can reuse a checked greatest or folded cycle scheme, including
      through other aliases. Match the scheme itself to respect shadowing. *)
