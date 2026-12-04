@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Smoke and regression tests for bench/evaluate.py.
+"""Smoke and regression tests for bench/evaluate.py and bench/floor_division.py.
 
 Covers two fast benchmark programs (broader_guard and liquid_bsearch) in
-default, --ablation, and --entry any modes using z3 (spacer and spacer_int),
-plus unit controls for --entry any edge cases from #72: a missing solver, an
-unsat verdict without a prediction, and a checker diagnostic containing a
-semicolon. Temporary outputs go to $RUNNER_TEMP when set.
+default, --ablation, --recheck, --ablation-render, --entry any, and
+--entry-any-render modes using z3 (spacer and spacer_int), one fast DSolve
+program (liquid_bcopy) in floor_division.py, provenance headers and per-row
+fixture hashes, fail-closed --recheck negative controls, and unit controls for
+--entry any and --entry-any-render edge cases (missing solver, unpredicted
+unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
+malformed inputs). Temporary outputs go to $RUNNER_TEMP when set.
 
-Outside scope: the full benchmark manifest, Eldarica, Golem, and --recheck.
+Outside scope: the full benchmark manifest, Eldarica, and Golem.
 """
 import csv
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +28,7 @@ sys.dont_write_bytecode = True
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH_DIR)
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
+FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
@@ -41,14 +47,24 @@ def read_text(path):
 
 
 def read_csv_rows(path):
-    with open(path, newline="") as f:
-        lines = [line for line in f if not line.startswith("#")]
-    return list(csv.DictReader(lines))
+    _, _, rows = evaluate.read_csv_with_header(path)
+    return rows
 
 
 def run_evaluate(cli_args, env=None):
     return subprocess.run(
         [sys.executable, "-B", EVALUATE_PY] + cli_args,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def run_floor(cli_args, env=None):
+    return subprocess.run(
+        [sys.executable, "-B", FLOOR_PY] + cli_args,
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -77,13 +93,30 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for name in ("results.csv", "results.md", "toolchain.txt"):
                 self.assertTrue(os.path.exists(os.path.join(out, name)), name)
-            rows = {r["program"]: r for r in read_csv_rows(os.path.join(out, "results.csv"))}
+            header, _, csv_rows = evaluate.read_csv_with_header(
+                os.path.join(out, "results.csv")
+            )
+            meta = evaluate.parse_header_meta(header)
+            for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
+                self.assertTrue(meta.get(key), f"missing {key} in results.csv header")
+            self.assertEqual(meta["invargent"], evaluate.invargent_rev())
+            self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
+            rows = {r["program"]: r for r in csv_rows}
             self.assertEqual(set(rows), set(SMOKE_PROGRAMS))
             for prog in SMOKE_PROGRAMS:
                 self.assertEqual(rows[prog]["invargent"], "accepts", prog)
                 self.assertEqual(rows[prog]["spacer"], "sat", prog)
                 self.assertEqual(rows[prog]["spacer_model"], "passes", prog)
+                self.assertEqual(
+                    rows[prog]["fixture_sha256"],
+                    evaluate.fixture_sha256(prog),
+                    prog,
+                )
             md = read_text(os.path.join(out, "results.md"))
+            tc = read_text(os.path.join(out, "toolchain.txt"))
+            for key in ("invargent:", "compiler_sha256:", "z3:", "box:", "limits:"):
+                self.assertIn(key, md)
+                self.assertIn(key, tc)
             for prog in SMOKE_PROGRAMS:
                 self.assertIn(prog, md)
 
@@ -100,17 +133,265 @@ class EvaluateSmokeTest(unittest.TestCase):
             md_path = os.path.join(out, "ablation.md")
             self.assertTrue(os.path.exists(csv_path))
             self.assertTrue(os.path.exists(md_path))
-            rows = read_csv_rows(csv_path)
+            header, _, rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(header)
+            for key in (
+                "invargent", "compiler_sha256", "z3", "box", "machine",
+                "strategies", "ablation_flags", "limit",
+            ):
+                self.assertTrue(meta.get(key), f"missing {key} in ablation.csv header")
             by_key = {(r["program"], r["strategy"]): r for r in rows}
             self.assertEqual(by_key[("broader_guard", "none")]["outcome"], "accepts")
             self.assertEqual(by_key[("broader_guard", "combined_guards")]["outcome"], "rejects")
             self.assertEqual(by_key[("liquid_bsearch", "none")]["outcome"], "accepts")
             self.assertEqual(by_key[("liquid_bsearch", "all")]["outcome"], "same")
+            for r in rows:
+                self.assertEqual(
+                    r["fixture_sha256"], evaluate.fixture_sha256(r["program"])
+                )
             first_md = read_text(md_path)
             self.assertIn("broader_guard", first_md)
+            os.unlink(md_path)
             render = run_evaluate(["--no-build", "--ablation-render", "--out", out])
             self.assertEqual(render.returncode, 0, render.stderr)
             self.assertEqual(read_text(md_path), first_md)
+
+    def test_ablation_recheck_positive_and_negative_controls(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-recheck-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--ablation", "--jobs", "2",
+                "--out", out,
+            ] + SMOKE_PROGRAMS)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            csv_path = os.path.join(out, "ablation.csv")
+            md_path = os.path.join(out, "ablation.md")
+
+            def rewrite_csv(target_dir, mutate_header=None, mutate_rows=None):
+                hdr, fnames, recs = evaluate.read_csv_with_header(csv_path)
+                hdr = list(hdr)
+                recs = [dict(r) for r in recs]
+                if mutate_header:
+                    hdr = mutate_header(hdr)
+                if mutate_rows:
+                    recs = mutate_rows(recs)
+                out_csv = os.path.join(target_dir, "ablation.csv")
+                with open(out_csv, "w", newline="") as f:
+                    for l in hdr:
+                        f.write("# " + l + "\n")
+                    w = csv.DictWriter(f, fieldnames=fnames, extrasaction="ignore")
+                    w.writeheader()
+                    for r in recs:
+                        w.writerow(r)
+                shutil.copy(md_path, os.path.join(target_dir, "ablation.md"))
+                return out_csv, os.path.join(target_dir, "ablation.md")
+
+            def mark_timeout(recs):
+                for r in recs:
+                    if r["program"] == "broader_guard" and r["strategy"] == "combined_guards":
+                        r["outcome"] = "timeout"
+                return recs
+
+            # Positive control: valid provenance, one timed-out strategy cell.
+            pos_dir = os.path.join(out, "pos")
+            os.makedirs(pos_dir)
+            pos_csv, pos_md = rewrite_csv(pos_dir, mutate_rows=mark_timeout)
+            recheck = run_evaluate(["--no-build", "--recheck", "--out", pos_dir])
+            self.assertEqual(recheck.returncode, 0, recheck.stderr)
+            pos_hdr, _, pos_rows = evaluate.read_csv_with_header(pos_csv)
+            by_key = {(r["program"], r["strategy"]): r for r in pos_rows}
+            cell = by_key[("broader_guard", "combined_guards")]
+            self.assertEqual(cell["first_outcome"], "timeout")
+            self.assertEqual(cell["outcome"], "rejects")
+            self.assertEqual(
+                cell["fixture_sha256"], evaluate.fixture_sha256("broader_guard")
+            )
+            self.assertTrue(any(l.startswith("recheck (`--recheck`):") for l in pos_hdr))
+            md_after = read_text(pos_md)
+            render = run_evaluate(["--no-build", "--ablation-render", "--out", pos_dir])
+            self.assertEqual(render.returncode, 0, render.stderr)
+            self.assertEqual(read_text(pos_md), md_after)
+
+            # Positive control: timed-out default recovers and inserts strategy rows
+            # with flags and fixture_sha256 so a second --recheck also passes.
+            rec_dir = os.path.join(out, "recover")
+            os.makedirs(rec_dir)
+
+            def drop_to_timeout_default(recs):
+                kept = []
+                for r in recs:
+                    if r["program"] == "broader_guard":
+                        if r["strategy"] == "none":
+                            r["outcome"] = "timeout"
+                            r["baseline"] = "timeout"
+                            r["detail"] = "reached: unknown"
+                            kept.append(r)
+                    else:
+                        kept.append(r)
+                return kept
+
+            rec_csv, _ = rewrite_csv(rec_dir, mutate_rows=drop_to_timeout_default)
+            recheck_rec = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
+            self.assertEqual(recheck_rec.returncode, 0, recheck_rec.stderr)
+            _, _, rec_rows = evaluate.read_csv_with_header(rec_csv)
+            inserted = [
+                r for r in rec_rows
+                if r["program"] == "broader_guard" and r["strategy"] != "none"
+            ]
+            self.assertTrue(inserted)
+            for r in inserted:
+                self.assertEqual(r["first_outcome"], "not run")
+                self.assertEqual(
+                    r["fixture_sha256"], evaluate.fixture_sha256("broader_guard")
+                )
+            recheck_again = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
+            self.assertEqual(recheck_again.returncode, 0, recheck_again.stderr)
+
+            # Negative controls: each must fail closed BEFORE any write.
+            def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None):
+                neg_dir = os.path.join(out, "neg_" + label)
+                os.makedirs(neg_dir)
+                neg_csv, neg_md = rewrite_csv(
+                    neg_dir, mutate_header=mutate_header, mutate_rows=mutate_rows
+                )
+                csv_before = read_text(neg_csv)
+                md_before = read_text(neg_md)
+                res = run_evaluate(["--no-build", "--recheck", "--out", neg_dir])
+                self.assertNotEqual(res.returncode, 0, f"{label} should have failed")
+                self.assertIn(expected_msg, res.stderr, label)
+                self.assertEqual(read_text(neg_csv), csv_before, f"{label} modified csv")
+                self.assertEqual(read_text(neg_md), md_before, f"{label} modified md")
+
+            def change_flag(recs):
+                recs = mark_timeout(recs)
+                for r in recs:
+                    if r["program"] == "broader_guard":
+                        r["flags"] = "-iterations_timeout 99"
+                return recs
+
+            assert_refused("changed_flag", "flags mismatch for 'broader_guard'",
+                           mutate_rows=change_flag)
+
+            def change_hash(recs):
+                recs = mark_timeout(recs)
+                for r in recs:
+                    if r["program"] == "liquid_bsearch":
+                        r["fixture_sha256"] = "0" * 64
+                return recs
+
+            assert_refused("changed_hash", "fixture_sha256 mismatch for 'liquid_bsearch'",
+                           mutate_rows=change_hash)
+
+            assert_refused(
+                "changed_rev",
+                "compiler revision mismatch",
+                mutate_header=lambda h: [
+                    "invargent: " + "0" * 40 if l.startswith("invargent: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
+            assert_refused(
+                "changed_bin",
+                "compiler_sha256 mismatch",
+                mutate_header=lambda h: [
+                    "compiler_sha256: " + "f" * 64
+                    if l.startswith("compiler_sha256: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
+            assert_refused(
+                "changed_box",
+                "box mismatch",
+                mutate_header=lambda h: [
+                    "box: other-machine" if l.startswith("box: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
+            # Same box with a trailing `.local` suffix still passes --recheck.
+            local_dir = os.path.join(out, "pos_dot_local")
+            os.makedirs(local_dir)
+            local_box = evaluate.normalize_box(evaluate.current_box()) + ".local"
+            local_csv, _ = rewrite_csv(
+                local_dir,
+                mutate_header=lambda h: [
+                    "box: " + local_box if l.startswith("box: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+            recheck_local = run_evaluate(["--no-build", "--recheck", "--out", local_dir])
+            self.assertEqual(recheck_local.returncode, 0, recheck_local.stderr)
+            local_hdr, _, _ = evaluate.read_csv_with_header(local_csv)
+            self.assertTrue(any(
+                l.startswith("recheck (`--recheck`):") and "(box " in l
+                for l in local_hdr
+            ))
+
+            assert_refused(
+                "changed_ablation_flags",
+                "ablation_flags mismatch",
+                mutate_header=lambda h: [
+                    "ablation_flags: -no_check"
+                    if l.startswith("ablation_flags: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
+            # Negative control: duplicate provenance column in ablation.csv.
+            dup_dir = os.path.join(out, "neg_dup_col")
+            os.makedirs(dup_dir)
+            dup_csv = os.path.join(dup_dir, "ablation.csv")
+            dup_md = os.path.join(dup_dir, "ablation.md")
+            hdr, fnames, orig_rows = evaluate.read_csv_with_header(csv_path)
+            with open(dup_csv, "w", newline="") as f:
+                for l in hdr:
+                    f.write("# " + l + "\n")
+                w = csv.writer(f)
+                w.writerow(["flags"] + fnames)
+                for r in mark_timeout([dict(x) for x in orig_rows]):
+                    w.writerow(["-iterations_timeout 99"] + [r[c] for c in fnames])
+            shutil.copy(md_path, dup_md)
+            csv_before = read_text(dup_csv)
+            md_before = read_text(dup_md)
+            res = run_evaluate(["--no-build", "--recheck", "--out", dup_dir])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("duplicate CSV columns: flags", res.stderr)
+            self.assertEqual(read_text(dup_csv), csv_before)
+            self.assertEqual(read_text(dup_md), md_before)
+
+            # Negative control: legacy ablation.csv with no `#` header and no
+            # flags/fixture_sha256 columns, even with a matching ablation.md.
+            legacy_dir = os.path.join(out, "neg_legacy")
+            os.makedirs(legacy_dir)
+            _, _, orig_rows = evaluate.read_csv_with_header(csv_path)
+            legacy_fields = [
+                "program", "tier", "strategy", "outcome", "time",
+                "baseline", "baseline_time", "detail",
+            ]
+            legacy_csv = os.path.join(legacy_dir, "ablation.csv")
+            with open(legacy_csv, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=legacy_fields, extrasaction="ignore")
+                w.writeheader()
+                for r in mark_timeout([dict(x) for x in orig_rows]):
+                    w.writerow(r)
+            legacy_md = os.path.join(legacy_dir, "ablation.md")
+            shutil.copy(md_path, legacy_md)
+            csv_before = read_text(legacy_csv)
+            md_before = read_text(legacy_md)
+            res = run_evaluate(["--no-build", "--recheck", "--out", legacy_dir])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing CSV columns: flags, fixture_sha256", res.stderr)
+            self.assertIn("missing `#` provenance header", res.stderr)
+            self.assertEqual(read_text(legacy_csv), csv_before)
+            self.assertEqual(read_text(legacy_md), md_before)
 
     def test_entry_any_smoke(self):
         with tempfile.TemporaryDirectory(
@@ -126,8 +407,19 @@ class EvaluateSmokeTest(unittest.TestCase):
             md_path = os.path.join(out, "entry_any.md")
             self.assertTrue(os.path.exists(csv_path))
             self.assertTrue(os.path.exists(md_path))
-            rows = {r["program"]: r for r in read_csv_rows(csv_path)}
+            header, fieldnames, csv_rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(header)
+            for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
+                self.assertTrue(meta.get(key), f"missing {key} in entry_any.csv header")
+            self.assertIn("any_answer_stops_at_json", fieldnames)
+            self.assertIn("any_answer_stops_at_int_json", fieldnames)
+            self.assertIn("fixture_sha256", fieldnames)
+            rows = {r["program"]: r for r in csv_rows}
             self.assertEqual(set(rows), set(SMOKE_PROGRAMS))
+            for prog in SMOKE_PROGRAMS:
+                self.assertEqual(
+                    rows[prog]["fixture_sha256"], evaluate.fixture_sha256(prog)
+                )
             self.assertEqual(rows["broader_guard"]["any_expected"], "sat")
             self.assertEqual(rows["broader_guard"]["any_spacer"], "sat")
             self.assertEqual(rows["broader_guard"]["any_spacer_model"], "passes")
@@ -135,8 +427,77 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(rows["liquid_bsearch"]["any_expected"], "unsat")
             self.assertEqual(rows["liquid_bsearch"]["any_spacer"], "unsat")
             self.assertEqual(rows["liquid_bsearch"]["any_spacer_int"], "unsat")
+            self.assertEqual(
+                json.loads(rows["liquid_bsearch"]["any_answer_stops_at_json"]),
+                ["the entry of bsearch"],
+            )
+            first_md = read_text(md_path)
+            self.assertIn("Every definite verdict agrees with the prediction for its reading.", first_md)
+
+            # Re-render from CSV with empty PATH so neither InvarGenT nor any
+            # CHC solver can be invoked.
+            os.unlink(md_path)
+            env = dict(os.environ, PATH=out)
+            render = run_evaluate(["--entry-any-render", "--out", out], env=env)
+            self.assertEqual(render.returncode, 0, render.stderr)
+            self.assertEqual(read_text(md_path), first_md)
+
+    def test_floor_division_provenance_smoke(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-floor-", dir=temp_parent()
+        ) as out:
+            proc = run_floor(["--no-build", "--out", out, "liquid_bcopy"])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            csv_path = os.path.join(out, "floor_division.csv")
+            md_path = os.path.join(out, "floor_division.md")
+            header, _, rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(header)
+            for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limit"):
+                self.assertTrue(meta.get(key), f"missing {key} in floor_division.csv")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["program"], "liquid_bcopy")
+            self.assertEqual(
+                rows[0]["fixture_sha256"], evaluate.fixture_sha256("liquid_bcopy")
+            )
             md = read_text(md_path)
-            self.assertIn("Every definite verdict agrees with the prediction for its reading.", md)
+            self.assertEqual(md.count("- z3: "), 1)
+            self.assertIn("- box: ", md)
+            self.assertIn("- compiler_sha256: ", md)
+
+    def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
+        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-gen-numbers-", dir=temp_parent()
+        ) as tmp:
+            fake_root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(fake_root, "bench", "results"))
+            for rel in (
+                os.path.join("bench", "dsolve.tsv"),
+                os.path.join("bench", "liquidhaskell.tsv"),
+                os.path.join("bench", "results", "toolchain.txt"),
+            ):
+                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
+            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src, \
+                 open(os.path.join(fake_root, "bench", "results", "results.csv"), "wb") as dst:
+                dst.write(
+                    b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
+                    b"# z3: Z3 version 5.4.1 - 64 bit\n"
+                    b"# box: test-box\n"
+                )
+                dst.write(src.read())
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(out_dir)
+            proc = subprocess.run(
+                [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for fn in ("numbers.tex", "tables.tex"):
+                self.assertEqual(
+                    read_text(os.path.join(out_dir, fn)),
+                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
+                    fn,
+                )
 
 
 class EntryAnyControlsTest(unittest.TestCase):
@@ -175,6 +536,222 @@ class EntryAnyControlsTest(unittest.TestCase):
         proc = run_evaluate(["--no-build", "--entry", "any", "--ablation"])
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--entry any cannot be combined with an ablation mode", proc.stderr)
+        proc2 = run_evaluate(["--entry-any-render", "--ablation"])
+        self.assertNotEqual(proc2.returncode, 0)
+        self.assertIn("--entry-any-render cannot be combined with an ablation mode", proc2.stderr)
+
+    def test_entry_any_render_recomputes_per_reading_and_preserves_provenance(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-render-entry-", dir=temp_parent()
+        ) as out:
+            # Record historical solver provenance and deliberately stale
+            # any_expected / any_expected_int values alongside structured JSON
+            # diagnostics containing an unbracketed "; " inside one item.
+            csv_path = os.path.join(out, "entry_any.csv")
+            cols = [
+                "program", "tier", "predicates", "rules", "queries", "roots",
+                "root_preconditions", "entries_differ", "any_export",
+                "answer_solves", "answer_solves_int",
+                "any_answer_solves", "any_answer_stops_at",
+                "any_answer_stops_at_json", "any_expected",
+                "any_answer_solves_int", "any_answer_stops_at_int",
+                "any_answer_stops_at_int_json", "any_expected_int",
+                "spacer", "spacer_time", "spacer_model",
+                "any_spacer", "any_spacer_time", "any_spacer_model",
+                "spacer_int", "spacer_int_time", "spacer_int_model",
+                "any_spacer_int", "any_spacer_int_time", "any_spacer_int_model",
+                "any_export_note", "flags", "fixture_sha256",
+            ]
+            prov = [
+                "date: 2026-11-30T23:44:41",
+                "invargent: 0123456789abcdef0123456789abcdef01234567",
+                "compiler_sha256: " + "a" * 64,
+                "ocaml: 5.3.0",
+                "z3: Z3 version 4.12.0 - 64 bit",
+                "box: archived-box",
+                "machine: Linux, Test CPU, 8 cores",
+                "spacer: Z3 version 4.12.0 - 64 bit",
+                "spacer_int: Z3 version 4.12.0 - 64 bit",
+                "eldarica: not installed",
+                "golem: not installed",
+                "limits: InvarGenT 90 s per program, each CHC solver 30 s",
+            ]
+            real_stops = ["the entry of f; solver detail"]
+            int_stops = ["the entry of f; solver detail", "the definition of g"]
+            with open(csv_path, "w", newline="") as f:
+                for l in prov:
+                    f.write("# " + l + "\n")
+                w = csv.DictWriter(f, fieldnames=cols)
+                w.writeheader()
+                w.writerow({
+                    "program": "semi_split",
+                    "tier": "sprint",
+                    "predicates": "1",
+                    "rules": "2",
+                    "queries": "1",
+                    "roots": "f",
+                    "root_preconditions": "f: 0 <= n",
+                    "entries_differ": "yes",
+                    "any_export": "ok",
+                    "answer_solves": "passes",
+                    "answer_solves_int": "passes",
+                    "any_answer_solves": "fails",
+                    "any_answer_stops_at": "; ".join(real_stops),
+                    "any_answer_stops_at_json": json.dumps(real_stops),
+                    # Deliberately blank: must be recomputed as "unsat".
+                    "any_expected": "",
+                    "any_answer_solves_int": "fails",
+                    "any_answer_stops_at_int": "; ".join(int_stops),
+                    "any_answer_stops_at_int_json": json.dumps(int_stops),
+                    # Deliberately stale "unsat": must be recomputed as "".
+                    "any_expected_int": "unsat",
+                    "spacer": "sat",
+                    "spacer_time": "0.01",
+                    "spacer_model": "passes",
+                    "any_spacer": "unsat",
+                    "any_spacer_time": "0.01",
+                    "any_spacer_model": "",
+                    "spacer_int": "sat",
+                    "spacer_int_time": "0.01",
+                    "spacer_int_model": "passes",
+                    "any_spacer_int": "unsat",
+                    "any_spacer_int_time": "0.01",
+                    "any_spacer_int_model": "",
+                    "any_export_note": "",
+                    "flags": "",
+                    "fixture_sha256": "b" * 64,
+                })
+            env = dict(os.environ, PATH=out)
+            proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            md = read_text(os.path.join(out, "entry_any.md"))
+            for expected_line in prov:
+                self.assertIn("- " + expected_line, md)
+            # Real reading recomputed "unsat" (agrees with any_spacer=unsat).
+            self.assertNotIn("| semi_split | spacer |", md)
+            # Integer reading recomputed "" because of "the definition of g".
+            self.assertIn(
+                "| semi_split | spacer_int | no prediction | unsat | "
+                "InvarGenT's answer check fails at the entry of f; solver detail; "
+                "the definition of g |",
+                md,
+            )
+
+    def test_entry_any_render_legacy_archived_csv(self):
+        archived = os.path.join(BENCH_DIR, "results", "entry_any.csv")
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-render-legacy-", dir=temp_parent()
+        ) as out:
+            shutil.copy(archived, os.path.join(out, "entry_any.csv"))
+            env = dict(os.environ, PATH=out)
+            proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            md = read_text(os.path.join(out, "entry_any.md"))
+            self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
+            self.assertIn("**Of the 114 problems, 70 received an unsat verdict", md)
+            self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
+            self.assertIn("| inferred_folded_cycle | eldarica | no prediction | sat |", md)
+
+    def test_entry_any_render_fails_closed_on_malformed_csv(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-render-bad-", dir=temp_parent()
+        ) as out:
+            # 1. Missing provenance header.
+            no_hdr = os.path.join(out, "no_hdr")
+            os.makedirs(no_hdr)
+            with open(os.path.join(no_hdr, "entry_any.csv"), "w") as f:
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,spacer,any_spacer\n")
+            res = run_evaluate(["--entry-any-render", "--out", no_hdr])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("no provenance header", res.stderr)
+            self.assertFalse(os.path.exists(os.path.join(no_hdr, "entry_any.md")))
+
+            # 2. Malformed JSON in structured diagnostic column.
+            bad_json = os.path.join(out, "bad_json")
+            os.makedirs(bad_json)
+            with open(os.path.join(bad_json, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "any_answer_stops_at_int,any_answer_stops_at_int_json,"
+                        "spacer,any_spacer\n")
+                f.write("p,sprint,yes,passes,fails,the entry of f,{not json,,,sat,unsat\n")
+            res2 = run_evaluate(["--entry-any-render", "--out", bad_json])
+            self.assertNotEqual(res2.returncode, 0)
+            self.assertIn("invalid JSON", res2.stderr)
+            self.assertFalse(os.path.exists(os.path.join(bad_json, "entry_any.md")))
+
+            # 3. Non-empty text column with empty JSON column.
+            missing_json = os.path.join(out, "missing_json")
+            os.makedirs(missing_json)
+            with open(os.path.join(missing_json, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "any_answer_stops_at_int,any_answer_stops_at_int_json,"
+                        "spacer,any_spacer\n")
+                f.write("p,sprint,yes,passes,fails,the entry of f,,,,sat,unsat\n")
+            res3 = run_evaluate(["--entry-any-render", "--out", missing_json])
+            self.assertNotEqual(res3.returncode, 0)
+            self.assertIn("without structured any_answer_stops_at_json", res3.stderr)
+            self.assertFalse(os.path.exists(os.path.join(missing_json, "entry_any.md")))
+
+            # 4. Partial JSON schema (only one of the two *_json columns present).
+            partial_json = os.path.join(out, "partial_json")
+            os.makedirs(partial_json)
+            with open(os.path.join(partial_json, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,any_answer_stops_at_json,"
+                        "spacer,any_spacer\n")
+                f.write('p,sprint,yes,passes,fails,the entry of f,"[""the entry of f""]",sat,unsat\n')
+            res4 = run_evaluate(["--entry-any-render", "--out", partial_json])
+            self.assertNotEqual(res4.returncode, 0)
+            self.assertIn("only one structured diagnostic JSON column", res4.stderr)
+            self.assertFalse(os.path.exists(os.path.join(partial_json, "entry_any.md")))
+
+            # 5. Truncated CSV row leaves existing entry_any.md intact.
+            trunc = os.path.join(out, "trunc")
+            os.makedirs(trunc)
+            existing_md = os.path.join(trunc, "entry_any.md")
+            with open(existing_md, "w") as f:
+                f.write("existing report\n")
+            with open(os.path.join(trunc, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,spacer,any_spacer,any_spacer_time\n")
+                f.write("p,sprint,yes,passes,passes,,sat,sat\n")
+            res5 = run_evaluate(["--entry-any-render", "--out", trunc])
+            self.assertNotEqual(res5.returncode, 0)
+            self.assertIn("malformed CSV row", res5.stderr)
+            self.assertEqual(read_text(existing_md), "existing report\n")
+
+    def test_recheck_checks_binary_before_strategies(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-recheck-bin-", dir=temp_parent()
+        ) as out:
+            broader_hash = evaluate.fixture_sha256("broader_guard")
+            with mock.patch.object(evaluate, "invargent_rev", return_value="rev1"), \
+                 mock.patch.object(evaluate, "current_box", return_value="test-box"), \
+                 mock.patch.object(evaluate, "file_sha256", return_value="b" * 64), \
+                 mock.patch.object(evaluate, "strategies", side_effect=AssertionError("must not run")):
+                bin_csv = os.path.join(out, "ablation.csv")
+                with open(bin_csv, "w", newline="") as f:
+                    f.write("# invargent: rev1\n")
+                    f.write("# compiler_sha256: " + "a" * 64 + "\n")
+                    f.write("# box: test-box\n")
+                    f.write("# strategies: combined_guards\n")
+                    f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
+                    f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
+                    w = csv.writer(f)
+                    w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
+                    w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
+                                "accepts", "0.01", "reached: ", "", broader_hash])
+                by_name = {"broader_guard": ["broader_guard", "sprint", "", ""]}
+                with self.assertRaises(SystemExit) as cm:
+                    evaluate.verify_ablation_inputs(bin_csv, by_name)
+                self.assertIn("compiler_sha256 mismatch", str(cm.exception))
 
     def test_unsat_verdict_without_prediction_is_reported(self):
         # Neither reading supplies a prediction because the default answer check
