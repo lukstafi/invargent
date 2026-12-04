@@ -377,44 +377,87 @@ let rewrite_ex_constr e phi c_args loc =
     phi @ eqs,
     List.filter (fun t -> not (is_num_typ t)) c_args @ List.map (fun v -> TVar v) ws
 
-(* The annotation variable names in [Checker]'s [st.ren] at each [Letin]
-   pattern, mirroring [Checker.gen] for local [let rec] schemes. *)
-let letin_ren_scopes exprs =
+(* For each [Letin] pattern, map every variable in [Checker]'s [st.ren] to
+   the binding site that introduced it, walking the original and abstracted
+   expressions in lockstep. Keeping a [WScope] witness only when both maps
+   agree on the binding site drops witnesses whose binder abstraction removed
+   or re-bound to an enclosing scope. *)
+let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
+  let next_id = ref 0 in
+  let fresh_id () = incr next_id; !next_id in
+  let bind id vars env =
+    VarSet.fold (fun v env -> VarMap.add v id env) vars env in
   let acc = ref [] in
-  let rec walk ren = function
-    | Letin (_, p, e1, e2, _) ->
-      acc := (p, ren) :: !acc; walk ren e1; walk ren e2
-    | Letrec (_, ((vs, phi, ty), _), _, e1, e2, _) ->
-      let vs_set = vars_of_list vs in
-      let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) vs_set in
-      let ren_e2 = VarSet.union ren free in
-      let ren_e1 = VarSet.union ren_e2 vs_set in
-      walk ren_e1 e1; walk ren_e2 e2
-    | Var _ | Num _ | String _ | AssertFalse _ -> ()
-    | NumAdd (a, b, _) | App (a, b, _) -> walk ren a; walk ren b
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk ren a
-    | Cons (_, args, _) -> List.iter (walk ren) args
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.iter (fun (_, gs, e) ->
-          walk ren e; List.iter (fun (a, b) -> walk ren a; walk ren b) gs) cls
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-      walk ren a; walk ren b; walk ren c in
-  List.iter (fun (ren, e) -> walk ren e) exprs;
+  let rec walk orig_ren abs_ren e_orig e_abs =
+    match e_orig, e_abs with
+    | Letin (_, p, e1, e2, _), Letin (_, _, a1, a2, _) ->
+      acc := (p, (orig_ren, abs_ren)) :: !acc;
+      walk orig_ren abs_ren e1 a1;
+      walk orig_ren abs_ren e2 a2
+    | Letrec (_, ((ovs, ophi, oty), _), _, oe1, oe2, _),
+      Letrec (_, ((avs, aphi, aty), _), _, ae1, ae2, _) ->
+      let ovs_set = vars_of_list ovs and avs_set = vars_of_list avs in
+      let ofree = VarSet.diff (VarSet.union (fvs_formula ophi) (fvs_typ oty)) ovs_set in
+      let afree = VarSet.diff (VarSet.union (fvs_formula aphi) (fvs_typ aty)) avs_set in
+      let oouter = VarSet.filter (fun v -> not (VarMap.mem v orig_ren)) ofree in
+      let aouter = VarSet.filter (fun v -> not (VarMap.mem v abs_ren)) afree in
+      let outer_id = fresh_id () and own_id = fresh_id () in
+      let orig_e2 = bind outer_id oouter orig_ren in
+      let abs_e2 = bind outer_id aouter abs_ren in
+      let orig_e1 = bind own_id ovs_set orig_e2 in
+      let abs_e1 = bind own_id avs_set abs_e2 in
+      walk orig_e1 abs_e1 oe1 ae1;
+      walk orig_e2 abs_e2 oe2 ae2
+    | (Var _ | Num _ | String _ | AssertFalse _), _ -> ()
+    | NumAdd (a, b, _), NumAdd (a', b', _)
+    | App (a, b, _), App (a', b', _) ->
+      walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b'
+    | NumCoef (_, a, _), NumCoef (_, a', _)
+    | RuntimeFailure (a, _), RuntimeFailure (a', _) ->
+      walk orig_ren abs_ren a a'
+    | Cons (_, args, _), Cons (_, args', _) ->
+      List.iter2 (walk orig_ren abs_ren) args args'
+    | Lam (_, cls, _), Lam (_, cls', _)
+    | ExLam (_, cls, _), ExLam (_, cls', _) ->
+      List.iter2 (fun (_, gs, e) (_, gs', e') ->
+          walk orig_ren abs_ren e e';
+          List.iter2 (fun (a, b) (a', b') ->
+              walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b') gs gs')
+        cls cls'
+    | AssertLeq (a, b, c, _), AssertLeq (a', b', c', _)
+    | AssertEqty (a, b, c, _), AssertEqty (a', b', c', _) ->
+      walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b'; walk orig_ren abs_ren c c'
+    | _ -> assert false in
+  let top_id = fresh_id () in
+  let orig_top = bind top_id orig_scope VarMap.empty in
+  let abs_top = bind top_id abs_scope VarMap.empty in
+  List.iter2 (fun (oe, is_top) ae ->
+      let o_ren, a_ren =
+        if is_top then orig_top, abs_top else VarMap.empty, VarMap.empty in
+      walk o_ren a_ren oe ae) orig_exprs abs_exprs;
   !acc
 
 (* Package witnesses refer to a scheme variable or an earlier opening.
-   Abstraction can drop a scheme variable or change a package's parameters.
-   In those cases the clauses leave its parameters existential. The index
-   paths in constructor payloads survive generalization. *)
-let abstract_choices (vs, phi, ty) e ?(tests=[]) choices =
-  let scope = vars_of_list (Checker.closed_vars vs phi [ty]) in
-  let scopes = letin_ren_scopes
-      ((scope, e) :: List.map (fun t -> VarSet.empty, t) tests) in
+   Abstraction can drop a scheme variable, change which binder a name
+   resolves to, or change a package's parameters. In those cases the clauses
+   leave its parameters existential. The index paths in constructor payloads
+   survive generalization. *)
+let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
+    ?(orig_tests=[]) ?(abs_tests=[]) choices =
+  let orig_scope = vars_of_list (Checker.closed_vars ovs ophi [oty]) in
+  let abs_scope = vars_of_list (Checker.closed_vars avs aphi [aty]) in
+  let scopes = letin_binding_scopes orig_scope abs_scope
+      ((orig_e, true) :: List.map (fun t -> t, false) orig_tests)
+      (abs_e :: abs_tests) in
   let packages = List.filter (fun (p, (witness, refs)) ->
       match witness, List.assq_opt p choices.opened, List.assq_opt p scopes with
-      | WParams _, Some (Some i), Some p_scope when not (Hashtbl.mem ex_params i) ->
+      | WParams _, Some (Some i), Some (orig_ren, abs_ren)
+        when not (Hashtbl.mem ex_params i) ->
         List.for_all (function
-            | _, WScope v -> VarSet.mem v p_scope
+            | _, WScope v ->
+              (match VarMap.find_opt v orig_ren, VarMap.find_opt v abs_ren with
+               | Some id1, Some id2 -> id1 = id2
+               | _ -> false)
             | _, WOpened _ -> true
             | _, WScheme _ -> false) refs
       | _ -> false) choices.packages in
@@ -456,23 +499,27 @@ let abstract_program annot =
       let used x = used_later x later in
       let item', item_roots = match item with
         | ILetRecVal (docu, x, e, sch, tests, elim, Written, loc) ->
-          let e = abstract_expr ~outer:(scheme_indices sch) x e
-          and tests = List.map (abstract_expr x) tests in
-          ILetRecVal (docu, x, e, sch, tests, abstract_choices sch e ~tests elim, Written, loc), []
+          let e' = abstract_expr ~outer:(scheme_indices sch) x e
+          and tests' = List.map (abstract_expr x) tests in
+          ILetRecVal (docu, x, e', sch, tests',
+                      abstract_choices sch sch e e' ~orig_tests:tests ~abs_tests:tests' elim,
+                      Written, loc), []
         | ILetVal (docu, p, e, sch, schs, elim, Written, loc) ->
-          let e = abstract_expr ~outer:(scheme_indices sch) (pat_name p) e in
-          ILetVal (docu, p, e, sch, schs, abstract_choices sch e elim, Written, loc), []
+          let e' = abstract_expr ~outer:(scheme_indices sch) (pat_name p) e in
+          ILetVal (docu, p, e', sch, schs, abstract_choices sch sch e e' elim, Written, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
-          let e = abstract_expr ~outer:(scheme_indices abs) x e
-          and tests = List.map (abstract_expr x) tests in
-          ILetRecVal (docu, x, e, abs, tests, abstract_choices abs e ~tests elim, Inferred, loc),
+          let e' = abstract_expr ~outer:(scheme_indices abs) x e
+          and tests' = List.map (abstract_expr x) tests in
+          ILetRecVal (docu, x, e', abs, tests',
+                      abstract_choices sch abs e e' ~orig_tests:tests ~abs_tests:tests' elim,
+                      Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
-          let e = abstract_expr ~outer:(scheme_indices abs) x e in
-          ILetVal (docu, p, e, abs, schs, abstract_choices abs e elim, Inferred, loc),
+          let e' = abstract_expr ~outer:(scheme_indices abs) x e in
+          ILetVal (docu, p, e', abs, schs, abstract_choices sch abs e e' elim, Inferred, loc),
           Option.to_list (root_of used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, Inferred, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
@@ -482,9 +529,10 @@ let abstract_program annot =
           let abs = abstract_scheme ~toplevel:true ~name ~kind:"pre" sch in
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
-          let e = abstract_expr ~outer:(scheme_indices abs) name e in
-          ILetVal (docu, p, e, abs,
-                   List.map (fun (x, _, a) -> x, a) published, abstract_choices abs e elim,
+          let e' = abstract_expr ~outer:(scheme_indices abs) name e in
+          ILetVal (docu, p, e', abs,
+                   List.map (fun (x, _, a) -> x, a) published,
+                   abstract_choices sch abs e e' elim,
                    Inferred, loc),
           List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, Inferred, loc) ->

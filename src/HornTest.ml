@@ -422,10 +422,10 @@ let () =
         let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
         let lin v = NumDefs.Lin (1, 1, v) in
         let p = PVar ("y", loc) in
-        let run witness_var expect_ex_heads =
+        let run ~shadow_outer witness_var expect_ex_heads =
           let local_sch =
             [k; h],
-            [leq (NumDefs.Cst (0, 1)) (lin h); leq (lin h) (lin k)],
+            [leq (NumDefs.Add [lin h; NumDefs.Cst (1, 1)]) (lin k)],
             Fun (num_v k, TCons (tuple, [])) in
           let loop_body =
             Lam (None,
@@ -436,7 +436,16 @@ let () =
           let f_body =
             Letrec (None, (local_sch, false), "loop", loop_body,
                     App (Var ("loop", loc), Num (0, loc), loc), loc) in
-          let f_sch = [], [], TCons (tuple, []) in
+          (* With [shadow_outer], the written toplevel scheme keeps [h] in
+             [st.ren] without passing it in [scheme_indices], while [loop]
+             shadows [h] in its own constraint. When abstraction drops
+             [loop]'s [h], [abstract_choices] must drop [WScope h] rather
+             than letting it resolve to the outer [h] (where [h <= k]
+             does not hold). *)
+          let f_sch, prov =
+            if shadow_outer then
+              ([h], [leq (NumDefs.Cst (1, 1)) (lin h)], TCons (tuple, [])), Written
+            else ([], [], TCons (tuple, [])), Inferred in
           let choices = {
             opened = [p, Some 1];
             packages = [p, (WParams [TVar u], [u, WScope witness_var])];
@@ -444,17 +453,18 @@ let () =
           } in
           let annot = [
             ITypConstr (None, ex1, [Defs.Int_sort], loc);
-            IValConstr (None, ex1, [m; k], [leq (lin k) (lin m)],
+            IValConstr (None, ex1, [m; k], [leq (lin m) (lin k)],
                         [num_v k], ex1, [TVar m], Inferred, loc);
-            ILetRecVal (None, "f", f_body, f_sch, [], choices, Inferred, loc);
+            ILetRecVal (None, "f", f_body, f_sch, [], choices, prov, loc);
           ] in
           let file = Filename.temp_file "invargent" ".smt2" in
           with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
           let text = InvarGenTTest.input_file file in
           assert_header text (Printf.sprintf "; Existential heads: %d." expect_ex_heads);
           check_answer annot in
-        run h 1;
-        run k 0);
+        run ~shadow_outer:false h 1;
+        run ~shadow_outer:true h 1;
+        run ~shadow_outer:false k 0);
 
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
