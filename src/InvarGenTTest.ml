@@ -1148,7 +1148,18 @@ let pick = efunction
           "let f : ∀n[n ≤ 5]. Packet n → Packet n → Bool = fun p _ -> use p";
         check_skipped "rational guard-only written index covered" rpacket
           "∀x, y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool"
-          "let f : ∀x,y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool = fun p -> ruse p");
+          "let f : ∀x,y[x ≤ y ∧ y ≤ 5]. RPacket x → Bool = fun p -> ruse p";
+        let schemes, annot =
+          Strategy.without [] (fun () ->
+              let res = infer_source ~integer_target:true
+                  (rpacket ^
+                   "let f : ∀x,y[x ≤ 5 ∧ y = min(0, x)]. RPacket x → Bool = fun p -> ruse p") in
+              assert_bool "extremum on a guard-only variable fails closed to the retry"
+                (List.memq Strategy.value_patterns (Strategy.reached ()));
+              res) in
+        InvarGenT.check_annotated annot;
+        assert_equal ~printer:(fun s -> s) "∀x, y[x ≤ 5 ∧ y=min (0, x)]. RPacket x → Bool"
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
       "#130: keep value-pattern trials when inference narrows the written domain" >:: (fun () ->
         let packet =
           "datatype Packet : int\n" ^

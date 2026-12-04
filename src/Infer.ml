@@ -2149,8 +2149,12 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
 
 (* True when every instance admitted by the written scheme is already an
    instance of the inferred scheme, so a value-pattern retry cannot broaden
-   the published guard. Fails closed on non-numeric constraints, type
-   mismatches, integer existential projection, or projection limits. *)
+   the published guard. Handles numeric guards whose inferred variables are
+   determined by the type (up to a cap on written extremum atoms) and
+   single-cell linear projection for rational existential variables. Fails
+   closed on non-numeric constraints, type mismatches, integer existential
+   variables, extremum constraints mentioning existential variables, excess
+   written extrema, or projection limits. *)
 let covers_written_domain (_, written_guard, written_ty) inferred loc =
   preserving_fresh_ids @@ fun () ->
   let gvs, guard, ty = freshen_val_scheme inferred in
@@ -2182,25 +2186,35 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
        | _ when a = b -> acc
        | _ -> raise Not_found)
     | _ -> raise Not_found in
+  let is_extremum = function
+    | NumDefs.Opti _ | NumDefs.Subopti _ -> true
+    | NumDefs.Eq _ | NumDefs.Leq _ -> false in
   try
     let num_sb, _, eqs = match_typ (VarMap.empty, VarMap.empty, []) ty written_ty in
     let written_num = numeric_admission written_guard
     and guard_num = numeric_admission guard in
-    let max_rows = 4096 in
+    let max_rows = 4096 and max_extrema = 6 in
+    if List.length (List.filter is_extremum written_num) > max_extrema then false else
+    let goal = List.map (NumDefs.nsubst_atom num_sb) (eqs @ guard_num) in
+    let rem = VarSet.inter (NumDefs.fvs_formula goal)
+        (VarSet.filter (fun v ->
+             is_numeric_sort (var_sort v) && not (VarMap.mem v num_sb)) gvs_set) in
+    let mentions_rem_extremum = List.exists (fun atom ->
+        is_extremum atom &&
+        not (VarSet.is_empty (VarSet.inter rem (NumDefs.fvs_atom atom)))) goal in
+    if not (VarSet.is_empty rem) &&
+       (VarSet.exists (fun v -> var_sort v = Int_sort) rem || mentions_rem_extremum) then
+      false
+    else
     match NumS.satisfiable ~max_rows written_num with
     | Left _ -> false
     | Right state ->
-      let goal = List.map (NumDefs.nsubst_atom num_sb) (eqs @ guard_num) in
-      let rem = VarSet.inter (NumDefs.fvs_formula goal)
-          (VarSet.filter (fun v ->
-               is_numeric_sort (var_sort v) && not (VarMap.mem v num_sb)) gvs_set) in
       if VarSet.is_empty rem then
         NumS.implies_cnj ~max_rows state goal
-      else if VarSet.exists (fun v -> var_sort v = Int_sort) rem then
-        false
       else
-        List.exists (NumS.implies_cnj ~max_rows state)
-          (NumS.project_exists ~max_rows ~vars:rem goal)
+        match NumS.project_exists ~max_rows ~vars:rem goal with
+        | [projected] -> NumS.implies_cnj ~max_rows state projected
+        | _ -> false
   with Not_found | Contradiction _ | NumS.Projection_limit -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
