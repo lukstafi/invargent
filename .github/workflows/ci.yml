@@ -31,9 +31,9 @@ jobs:
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
-      # The checker of inferred types sends its obligations to z3. Its
-      # resource limits mean the same only within one z3 version, and the
-      # expected rejections were measured with this one.
+      # Resource counts depend on the z3 version. Rerun moving_interval_guard
+      # (accepted) and moving_native_menu (refuted) when changing the pin or
+      # the default -check_rlimit. Both tests use the resource limit alone.
       - name: Install z3
         run: |
           curl -fsSL -o z3.zip https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-glibc-2.39.zip

@@ -27,7 +27,8 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# z3: the checker's solver and Spacer. CI uses 5.4.1.
+# z3 runs the checker and Spacer. CI uses 5.4.1 for the resource-limited
+# moving_interval_guard and moving_native_menu checker tests.
 if command -v z3 >/dev/null; then
   say "z3: $(z3 --version)"
 else

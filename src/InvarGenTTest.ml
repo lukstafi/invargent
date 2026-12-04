@@ -100,6 +100,22 @@ let quantifier_free = [
     verdict. *)
 let must_decide = ["moving_interval_guard"; "moving_native_menu"]
 
+(* Use the executable at the head of the checker command. Its --version
+   output is displayed verbatim apart from surrounding whitespace. *)
+let solver_version () =
+  let unavailable = "solver version unavailable" in
+  let words = String.split_on_char ' ' !Checker.solver_command in
+  match List.find_opt ((<>) "") words with
+  | None -> unavailable
+  | Some prog ->
+    try
+      let ch = Unix.open_process_args_in prog [|prog; "--version"|] in
+      let output = try String.trim (In_channel.input_all ch) with Sys_error _ -> "" in
+      match Unix.close_process_in ch with
+      | Unix.WEXITED 0 when output <> "" -> output
+      | _ -> unavailable
+    with Unix.Unix_error _ | Sys_error _ -> unavailable
+
 (* The checker for a fixture: a counterexample fails the test unless the
    fixture is listed, and a listed fixture must not be accepted. *)
 let checker_for file =
@@ -114,6 +130,12 @@ let checker_for file =
         (Checker.stats.Checker.quantified - before))
   else
   fun annot ->
+    let rlimit = !Checker.rlimit in
+    let explain msg =
+      if decide then
+        Printf.sprintf "%s\n%s ran with %s, -check_rlimit %d and -check_timeout 0"
+          msg name (solver_version ()) rlimit
+      else msg in
     let check () =
       if decide then (
         let timeout = !Checker.timeout_ms in
@@ -124,13 +146,14 @@ let checker_for file =
     match check (), listed with
     | (), None -> ()
     | (), Some issue ->
-      assert_failure (Printf.sprintf
-                        "the checker now accepts %s: remove it from the \
-                         expected rejections (%s)" name issue)
+      assert_failure (explain (Printf.sprintf
+                                 "the checker now accepts %s: remove it from the \
+                                  expected rejections (%s)" name issue))
+    | exception Checker.Rejected {msg; loc; refuted}
+        when decide && (not refuted || listed = None) ->
+      raise (Checker.Rejected {msg = explain msg; loc; refuted})
     | exception (Checker.Rejected {refuted = true; _} as exn) ->
       if listed = None then raise exn
-    | exception (Checker.Rejected {refuted = false; _} as exn) when decide ->
-      raise exn
     | exception Checker.Rejected {refuted = false; msg; _} ->
       let listing = match listed with
         | Some issue -> Printf.sprintf ", listed as refuted (%s)" issue
