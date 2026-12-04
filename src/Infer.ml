@@ -1374,7 +1374,10 @@ let interval_call_key samples signature arrow body bands loc =
     [gate Strategy.exclude_bands (on_guard false)]
   | _ -> []
 
-let gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
+let hidden_extremum_msg =
+  "A min/max requirement constrains an index beyond its precondition or branch premise"
+
+let gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -1382,15 +1385,17 @@ let gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies 
     | _ -> TVar (fresh_typ_var ()) in
   let signature_shape =
     if anchor = tb then [] else [Eqty (anchor, tb, expr_loc e)] in
-  let signature = signature_shape @ sig_cn in
   let a = fresh_typ_var () in
   let chi_id = incr fresh_chi_id; !fresh_chi_id in
   let chi_b = PredVarU (chi_id, anchor, expr_loc e) in
   let chi_a = PredVarU (chi_id, TVar a, expr_loc e) in
   let bvs = VarSet.union (fvs_typ tb) (fvs_formula sig_cn) in
   let anchor_vars = fvs_typ anchor in
+  let call_signature = Option.value call_signature ~default:sig_cn in
   let def_typ =
-    VarSet.elements (VarSet.union bvs anchor_vars), chi_b :: signature, tb in
+    let vs = VarSet.union (fvs_typ tb) (fvs_formula call_signature) in
+    VarSet.elements (VarSet.union vs anchor_vars),
+    chi_b :: (signature_shape @ call_signature), tb in
   let gamma =
     if nonrecursive_branch then gamma else (x, def_typ)::gamma in
   let arities = Hashtbl.create 2 in
@@ -1414,31 +1419,40 @@ let gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies 
         let arrow = hvsubst_typ sb tb and opened = hvsubst_typ copy tb in
         let same = List.map2 (fun a b -> Eqty (a,b,lc)) (arg_types opened) (arg_types arrow) in
         let admitted = List.filter (function Terms.A (Num_atom _) -> true | _ -> false)
-            (hvsubst_formula copy sig_cn) in
+            (hvsubst_formula copy call_signature) in
         Outside_bands (tag,List.map (map_band (NumDefs.hvsubst_term sb)) bands,
                        (return_type opened,vars_of_list fresh,same @ admitted)) in
       gamma,Some (def_typ,def_typ,other) in
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ?paired_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
-    (* Type equalities determine the shape exported to OCaml. The body
-       may assume the written precondition at the indices of that shape. *)
-    let body = if nonrecursive_branch && sig_cn <> [] then
+    let definition = if assume_precondition && sig_cn <> [] then
+        (* Type equalities determine the shape exported to OCaml. *)
         let type_eqs, precondition = List.partition (function
             | Eqty (t, _, _) -> typ_sort t = Type_sort
             | _ -> false) sig_cn in
-        Ex (bvs, cn_and (A (signature_shape @ type_eqs)) (impl precondition expr_cn))
-      else if signature = [] then expr_cn
-      else cn_and (Ex (bvs, A signature)) expr_cn in
-    All (anchor_vars, Impl ([chi_b], body)) in
+        let body facts =
+          Impl ([chi_b], cn_and (A (signature_shape @ facts)) (impl precondition expr_cn)) in
+        (* The definition and the premise it assumes share a witness for the
+           full guard, including indices projected away at recursive calls. *)
+        let clauses = if nonrecursive_branch then body type_eqs
+          else if separate_precondition then
+            cn_and (Impl ([chi_b], A (signature_shape @ sig_cn))) (body type_eqs)
+          else body sig_cn in
+        Ex (bvs, clauses)
+      else
+        let body = if signature_shape = [] && sig_cn = [] then expr_cn
+          else cn_and (Ex (bvs, A (signature_shape @ sig_cn))) expr_cn in
+        Impl ([chi_b], body) in
+    All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
     constr_gen_tests ~erase_bodies ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
 
-let constr_gen_letrec ?paired_openings ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
-  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
+let constr_gen_letrec ?paired_openings ?call_signature ?(assume_precondition=true) ?(separate_precondition=false) ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
 let constr_gen_let ~erase_bodies gamma p e ta =
   let pcns = constr_gen_pat p ta in
@@ -1771,7 +1785,7 @@ let prepare_scheme phi res =
   let vs = fvs_formula phi in
   VarSet.union vs rvs, phi
 
-let recursive_answer ?(written=[]) bvs loc chi_id (q,residual,predicates) =
+let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id (q,residual,predicates) =
   let answer = List.assoc chi_id predicates in
   let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
@@ -1785,14 +1799,27 @@ let recursive_answer ?(written=[]) bvs loc chi_id (q,residual,predicates) =
     else nice_ans ~fvs:(fvs_formula written) answer in
   let bound = vars_of_list (vs @ bvs) in
   let written = hvsubst_formula nice_sb written in
-  let phi = phi @ formula_diff written phi in
+  let extra = formula_diff written phi in
+  let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) in
+  let extra =
+    if not drop_implied_written || extra = [] then extra else
+    (* Recursive inference already constrains the predicate by the written
+       domain. Keep any bounds the answer did not retain. *)
+    try
+      let max_rows = 4096 in
+      let state = NumS.satisfiable_exn ~max_rows (numeric phi) in
+      List.filter (function
+          | Terms.A (Num_atom a) -> not (NumS.implies_cnj ~max_rows state [a])
+          | _ -> true) extra
+    with Contradiction _ | NumS.Projection_limit -> extra
+       | Failure msg when msg = "int_of_big_int" -> extra in
+  let phi = phi @ extra in
   let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
   let phi =
     if written = [] then phi else (
       (* A satisfiable inferred guard can become empty when restricted
          by the written guard. Check their conjunction, including extrema. *)
-      let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
-      ignore (NumS.satisfiable_exn numeric);
+      ignore (NumS.satisfiable_exn (numeric phi));
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
           | Terms.A (Num_atom a) -> not (VarSet.is_empty (NumDefs.fvs_atom a))
@@ -2846,7 +2873,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
           let pat_loc = match it with
             | LetVal (_, PVar (_, lc), _, _, _) -> Some lc
             | _ -> None in
-          let written = if pat_loc = None then [] else sig_cn in
+          let written = sig_cn in
+          let answer = recursive_answer ~written ~drop_implied_written:(pat_loc=None) bvs loc in
           let (chi_id, e, tests, elim_cells, paired_openings), new_ex_types, (q, phi_res, sb_chi) =
             let call_signature = lazy (project_call_signature bvs sig_cn t) in
             let propose_call bands = match pat_loc, defsig with
@@ -2856,23 +2884,38 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               | Restrict_calls _ -> Admitted
               | Exclude_bands _ ->
                 (try
-                   let _,_,_,scheme = recursive_answer bvs loc id solution in
+                   let _,_,_,scheme = answer id solution in
                    check_key_admission ~integer_target ~gamma:!gamma ~name:x ~body:e ~tests policy bvs sig_cn t scheme loc
                  with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
             let search ?(value_patterns=[]) ?(contract=(sig_cn,t)) () =
               let sig_cn,t = contract in
-              solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
-                let retry_signature = match call_constraints with
-                  | Exclude_bands _ -> Lazy.force call_signature | Restrict_calls _ -> sig_cn in
-                let paired_openings = ref [] in
-                let chi_id, _, cn, e, tests, elim_cells, preserve =
-                  constr_gen_letrec ~paired_openings ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
-                    !gamma x e retry_signature t tests in
-                let preserve = add_vars preserve
-                    (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
-                let written = if pat_loc <> None && retry_signature <> []
-                  then Some (chi_id, t, retry_signature) else None in
-                cn, preserve, written, (chi_id, e, tests, elim_cells, paired_openings)) in
+              (* A proposed cyclic domain must be proved by the definition.
+                 Only a source annotation supplies a premise here. *)
+              let assume_precondition = defsig <> None in
+              let run separate_precondition =
+                solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
+                  let call_signature = match call_constraints with
+                    | Exclude_bands _ -> Some (Lazy.force call_signature) | Restrict_calls _ -> None in
+                  let paired_openings = ref [] in
+                  let chi_id, _, cn, e, tests, elim_cells, preserve =
+                    constr_gen_letrec ~paired_openings ?call_signature
+                      ~assume_precondition ~separate_precondition
+                      ~value_patterns ~call_constraints
+                      ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
+                      !gamma x e sig_cn t tests in
+                  let preserve = add_vars preserve
+                      (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
+                  let written = if written <> [] then Some (chi_id, t, written) else None in
+                  cn, preserve, written, (chi_id, e, tests, elim_cells, paired_openings)) in
+              let saved = !all_ex_types in
+              try run false with
+              | Contradiction (Num_sort, msg, _, _)
+                when pat_loc = None && written <> [] && msg = hidden_extremum_msg ->
+                (* Normalization removes a premise already present as an
+                   enclosing conclusion. Give each requirement its own clause
+                   so the hidden-index check can see the written premise. *)
+                all_ex_types := saved;
+                run true in
             if new_ex_types<>[] || signature_target defsig<>None then search () else
             if lambda_depth e=0 then (
               match contract with
@@ -2918,7 +2961,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                         NumS.abd_fail_flag := failed_flag || !NumS.abd_fail_flag);
                      raise failed) in
             let scheme ((id,_,_,_,_),_,solution) =
-              let _,_,_,sch = recursive_answer ~written bvs loc id solution in sch in
+              let _,_,_,sch = answer id solution in sch in
             let improve current old_scheme trial =
               let saved = !all_ex_types in
               let keep () = all_ex_types := saved; current in
@@ -2945,7 +2988,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             improve best best_scheme (if best==original then trial
                 else fun () -> NumS.with_combined_guards trial) in
           let elim_extypes = concat_map (!) elim_cells in
-          let nice_sb,sb_res,sb,typ_sch = recursive_answer ~written bvs loc chi_id (q,phi_res,sb_chi) in
+          let nice_sb,sb_res,sb,typ_sch = answer chi_id (q,phi_res,sb_chi) in
           let packages = package_witnesses q sb nice_sb typ_sch e elim_extypes in
           let paired_packages = conditional_package_witness ~gamma:!gamma ~name:x ~scheme:typ_sch
               ~body:e ~opened:elim_extypes !paired_openings in

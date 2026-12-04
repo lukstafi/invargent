@@ -11,6 +11,7 @@ val annotating_letin : bool ref
 val inform_toplevel : bool ref
 val time_toplevel : bool ref
 val unavailable_key_msg : string
+val hidden_extremum_msg : string
 
 (** Each disjunct stores a trigger to be called when other disjuncts
     are eliminated during normalization-simplification. *)
