@@ -1427,6 +1427,7 @@ let gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_p
     constr_gen_expr_with_arities ?paired ?paired_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
     let definition = if assume_precondition && sig_cn <> [] then
+        (* Type equalities determine the shape exported to OCaml. *)
         let type_eqs, precondition = List.partition (function
             | Eqty (t, _, _) -> typ_sort t = Type_sort
             | _ -> false) sig_cn in
@@ -2885,6 +2886,9 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                  with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
             let search ?(value_patterns=[]) ?(contract=(sig_cn,t)) () =
               let sig_cn,t = contract in
+              (* A proposed cyclic domain must be proved by the definition.
+                 Only a source annotation supplies a premise here. *)
+              let assume_precondition = defsig <> None in
               let run separate_precondition =
                 solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
                   let call_signature = match call_constraints with
@@ -2892,7 +2896,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                   let paired_openings = ref [] in
                   let chi_id, _, cn, e, tests, elim_cells, preserve =
                     constr_gen_letrec ~paired_openings ?call_signature
-                      ~assume_precondition:(defsig<>None) ~separate_precondition
+                      ~assume_precondition ~separate_precondition
                       ~value_patterns ~call_constraints
                       ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
                       !gamma x e sig_cn t tests in
