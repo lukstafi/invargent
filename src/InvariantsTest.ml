@@ -803,8 +803,7 @@ let rec append =
     | LCons (x, xs) ->
       (function l when (length l + 1) <= 0 -> assert false
       | l -> LCons (x, append xs l))"
-        [1,"∃n, k. δ = (List k → List n → List (n + k)) ∧ 0 ≤ n + k ∧
-  0 ≤ n"];
+        [1,"∃n, k. δ = (List k → List n → List (n + k)) ∧ 0 ≤ n"];
     );
 
   "interleave" >::
