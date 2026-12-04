@@ -75,7 +75,7 @@ dune exec src/Tests.exe -- \
   -only-name 'a native argument keeps a separating key available after doubling'
 ```
 
-`moving_interval_guard` must be accepted and `moving_native_menu` must be refuted under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided.
+`moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture tests](src/InvarGenTTest.ml) for the required verdicts.
 
 To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` samples its OCaml call stack, and at exit it prints to stderr how often each function was on the stack and on top of it. The value is the number of functions to list, 40 if it is not a number. For example, `INVARGENT_PROFILE=60 invargent prog.gadt`.
 

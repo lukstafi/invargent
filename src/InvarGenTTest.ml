@@ -101,7 +101,8 @@ let quantifier_free = [
 let must_decide = ["moving_interval_guard"; "moving_native_menu"]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
-   mode. Display the single version reply as a label. *)
+   mode. Display the single version reply as a label. When checker logging
+   is enabled, the log includes the version session's setup. *)
 let solver_version () =
   try
     Checker.with_solver (fun solver ->
@@ -128,7 +129,7 @@ let checker_for file =
     let rlimit = !Checker.rlimit in
     let explain msg =
       if decide then
-        Printf.sprintf "%s\n%s ran with %s, -check_rlimit %d and -check_timeout 0"
+        Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
           msg name (solver_version ()) rlimit
       else msg in
     let check () =

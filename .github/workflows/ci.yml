@@ -31,9 +31,10 @@ jobs:
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
 
-      # Resource counts depend on the z3 version. Rerun moving_interval_guard
-      # (accepted) and moving_native_menu (refuted) when changing the pin or
-      # the default -check_rlimit. Both tests use the resource limit alone.
+      # Resource counts depend on the z3 version. When changing the pin or
+      # default -check_rlimit, rerun moving_interval_guard and moving_native_menu.
+      # Both use the resource limit alone. See must_decide and expected_rejections
+      # in src/InvarGenTTest.ml for the required verdicts.
       - name: Install z3
         run: |
           curl -fsSL -o z3.zip https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-x64-glibc-2.39.zip
