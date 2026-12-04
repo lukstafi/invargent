@@ -379,36 +379,27 @@ let counted items =
 let abs_witness = [{wvar = num_v "m"; wdef = WAbs (NumDefs.Lin (1, 1, num_v "u"))}]
 let abs_refs = [num_v "u", WScheme (num_v "n")]
 
-(* Inference as [verdict] runs it, on inline source, returning the annotated
-   program. *)
-let infer_source ?(num_abduction_timeout = !NumS.abd_timeout_count) source =
+(* Inference as [verdict] runs it, returning the annotated program. *)
+let infer_text ?(num_abduction_timeout = !NumS.abd_timeout_count) ~file source =
   let saved = !NumS.abd_timeout_count in
   NumS.abd_timeout_count := num_abduction_timeout;
   Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved) @@ fun () ->
   Terms.reset_state ();
   Infer.reset_state ();
-  Defs.current_file_name := "<inline source>";
+  Defs.current_file_name := file;
   let program = Parser.program Lexer.token (Lexing.from_string source) in
   snd (Infer.infer_prog ~integer_target:true
          ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
          (Infer.normalize_program program))
 
-(* Inference as [verdict] runs it, on a fixture, returning the annotated
-   program. *)
-let infer_example ?(num_abduction_timeout = !NumS.abd_timeout_count) name =
-  let saved = !NumS.abd_timeout_count in
-  NumS.abd_timeout_count := num_abduction_timeout;
-  Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved) @@ fun () ->
+let infer_source ?num_abduction_timeout source =
+  infer_text ?num_abduction_timeout ~file:"<inline source>" source
+
+let infer_example ?num_abduction_timeout name =
   let path = "./examples/" ^ name ^ ".gadt" in
   let path = if Sys.file_exists path then path else "../examples/" ^ name ^ ".gadt" in
-  Terms.reset_state ();
-  Infer.reset_state ();
   let source = In_channel.with_open_bin path In_channel.input_all in
-  Defs.current_file_name := path;
-  let program = Parser.program Lexer.token (Lexing.from_string source) in
-  snd (Infer.infer_prog ~integer_target:true
-         ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-         (Infer.normalize_program program))
+  infer_text ?num_abduction_timeout ~file:path source
 
 let refuted_by_witness what items =
   match counted items with

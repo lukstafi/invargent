@@ -1748,25 +1748,25 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
   fst (annotate_expr_with_scopes q res_sb chi_sb nice_sb VarSet.empty e)
 
 (* The path to [v] in [solved], restricted to steps that [Checker.var_at_path]
-   can traverse in the constructor's declared payload [declared]. *)
-let rec path_to v declared solved =
-  match declared, solved with
+   can take through the opened pattern's type [opened]. *)
+let rec path_to v opened solved =
+  match opened, solved with
   | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))),
     (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))) when w = v -> Some []
-  | TCons (c1, d_args), TCons (c2, s_args)
-    when c1 = c2 && List.compare_lengths d_args s_args = 0 ->
+  | TCons (c1, o_args), TCons (c2, s_args)
+    when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
       | [], [] -> None
-      | d :: ds, s :: ss ->
-        (match path_to v d s with
+      | o :: os, s :: ss ->
+        (match path_to v o s with
          | Some path -> Some (i :: path)
-         | None -> find (i + 1) (ds, ss))
+         | None -> find (i + 1) (os, ss))
       | _ -> None in
-    find 0 (d_args, s_args)
-  | Fun (da, dr), Fun (sa, sr) ->
-    (match path_to v da sa with
+    find 0 (o_args, s_args)
+  | Fun (oa, or_), Fun (sa, sr) ->
+    (match path_to v oa sa with
      | Some path -> Some (0 :: path)
-     | None -> Option.map (fun path -> 1 :: path) (path_to v dr sr))
+     | None -> Option.map (fun path -> 1 :: path) (path_to v or_ sr))
   | _ -> None
 
 (* The parameters of each package the definition opens, as the search
@@ -1791,13 +1791,13 @@ let package_witnesses q res_sb scopes elim =
       | p, Some i ->
         (match List.assq_opt p scopes, List.assq_opt p !package_openings with
          | Some ws, Some (j, package, value) when i = j ->
-           let declared = match opened_type i value with Some t -> t | None -> value in
-           Some (p, i, subst_typ res_sb package, declared, subst_typ res_sb declared, ws)
+           let opened = match opened_type i value with Some t -> t | None -> value in
+           Some (p, i, subst_typ res_sb package, opened, subst_typ res_sb opened, ws)
          | _ -> None)
       | _ -> None) elim in
-  List.filter_map (fun (p, i, raw_package, _, _, ws) ->
+  List.filter_map (fun (p, i, package_sb, _, _, ws) ->
       let solve t = subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb t) in
-      match solve raw_package with
+      match solve package_sb with
       | TCons (Extype k, ts) when k = i ->
         (try
            let refs = ref [] and ph = ref VarMap.empty in
@@ -1807,11 +1807,11 @@ let package_witnesses q res_sb scopes elim =
                ph := VarMap.add v w !ph;
                let r =
                  if VarSet.mem v ws.bound_names then WScope v
-                 else match List.find_map (fun (q, _, _, declared, raw_value, _) ->
+                 else match List.find_map (fun (q, _, _, opened, value_sb, _) ->
                      match q with
                      | PVar (x, _) when List.memq q ws.enclosing ->
                        Option.map (fun path -> WOpened (q, x, path))
-                         (path_to v declared (solve raw_value))
+                         (path_to v opened (solve value_sb))
                      | _ -> None) selected with
                  | Some r -> r
                  | None when VarSet.mem v ws.free_names -> WScope v
