@@ -1008,4 +1008,187 @@ let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
               let logged = InvarGenTTest.input_file log_path in
               assert_bool ("solver was invoked:\n" ^ logged)
                 (not (contains logged "check-sat"))));
+    "#136: deep dyadic substitution overflow hoists defining equations without quantifiers" >:: (fun () ->
+        let ok_source = {|
+datatype D : num
+datacons Step : ∀x[0 ≤ x]. D (1099511627777/1099511627776 x) ⟶ D x
+let rec loop : ∀x[1 ≤ x ∧ 1 ≤ 1099511627777/1099511627776 x]. D x = Step loop
+let rec use : D 1 = loop
+|} in
+        let ok_verdict, ok_q = counted (annotated ok_source) in
+        assert_equal ~printer:string_of_int 0 ok_q;
+        (match ok_verdict with
+         | None -> ()
+         | Some (_, msg) -> assert_failure ("expected accepted:\n" ^ msg));
+        (match verdict ok_source with
+         | None -> ()
+         | Some (_, msg) -> assert_failure ("expected inferred+checked accepted:\n" ^ msg));
+        let witnessed_source = {|
+datatype D : num
+datacons Step : ∀x[0 ≤ x]. D (1099511627777/1099511627776 x) ⟶ D x
+let rec loop : ∀x, y[1 ≤ x ∧ 1 ≤ y ∧ y ≤ 1099511627777/1099511627776 x]. D x = Step loop
+let use : D 1 = loop
+|} in
+        (match verdict witnessed_source with
+         | None -> ()
+         | Some (_, msg) -> assert_failure ("expected witnessed accepted:\n" ^ msg));
+        let bad_source = {|
+datatype D : num
+datacons Step : ∀x[0 ≤ x]. D (1099511627777/1099511627776 x) ⟶ D x
+let rec loop : ∀x[0 ≤ x ∧ 1099511627777/1099511627776 x ≤ 1]. D x = Step loop
+|} in
+        let bad_verdict, bad_q = counted (annotated bad_source) in
+        assert_equal ~printer:string_of_int 0 bad_q;
+        match bad_verdict with
+        | Some (true, msg) ->
+          assert_bool ("expected requirement of loop in:\n" ^ msg)
+            (contains msg "requirement of loop")
+        | Some (false, msg) -> assert_failure ("expected refuted, got undecided:\n" ^ msg)
+        | None -> assert_failure "expected refuted, got accepted");
+    "#136: chained dyadic equations in one_point stay sound without int overflow" >:: (fun () ->
+        let chain =
+          "0 ≤ x0 ∧ 0 ≤ y0"
+          ^ " ∧ x1 = 3/5 x0 + 4/5 y0"
+          ^ " ∧ x2 = 15/17 x1 + 8/17 y1 ∧ 0 ≤ y1"
+          ^ " ∧ x3 = 63/65 x2 + 16/65 y2 ∧ 0 ≤ y2"
+          ^ " ∧ x4 = 255/257 x3 + 32/257 y3 ∧ 0 ≤ y3"
+          ^ " ∧ x5 = 1023/1025 x4 + 64/1025 y4 ∧ 0 ≤ y4"
+          ^ " ∧ x6 = 4095/4097 x5 + 128/4097 y5 ∧ 0 ≤ y5"
+          ^ " ∧ x7 = 16383/16385 x6 + 256/16385 y6 ∧ 0 ≤ y6"
+          ^ " ∧ x8 = 65535/65537 x7 + 512/65537 y7 ∧ 0 ≤ y7"
+          ^ " ∧ x9 = 262143/262145 x8 + 1024/262145 y8 ∧ 0 ≤ y8"
+          ^ " ∧ x10 = 1048575/1048577 x9 + 2048/1048577 y9 ∧ 0 ≤ y9"
+          ^ " ∧ x11 = 4194303/4194305 x10 + 4096/4194305 y10 ∧ 0 ≤ y10"
+          ^ " ∧ x12 = 16777215/16777217 x11 + 8192/16777217 y11 ∧ 0 ≤ y11"
+          ^ " ∧ x13 = 67108863/67108865 x12 + 16384/67108865 y12 ∧ 0 ≤ y12"
+          ^ " ∧ x14 = 268435455/268435457 x13 + 32768/268435457 y13 ∧ 0 ≤ y13" in
+        let header =
+          "datatype T : num\ndatacons Mk : ∀x. T x\n"
+          ^ "let rec ok : ∀x, x0, y0, x1, y1, x2, y2, x3, y3, x4, y4, x5, y5, x6, y6, x7, y7, x8, y8, x9, y9, x10, y10, x11, y11, x12, y12, x13, y13, x14[" in
+        let ok_source = header ^ chain ^ " ∧ x = x14]. T x = Mk\n" in
+        let ok_verdict, ok_q = counted (annotated ok_source) in
+        assert_equal ~printer:string_of_int 0 ok_q;
+        (match ok_verdict with
+         | None -> ()
+         | Some (_, msg) -> assert_failure ("expected accepted:\n" ^ msg));
+        let unsat_source = header ^ chain ^ " ∧ x14 ≤ -1 ∧ x = x14]. T x = Mk\n" in
+        let bad_verdict, bad_q = counted (annotated unsat_source) in
+        assert_equal ~printer:string_of_int 0 bad_q;
+        match bad_verdict with
+        | Some (true, msg) ->
+          assert_bool ("expected satisfiability failure in:\n" ^ msg)
+            (contains msg "satisfiability of the type of ok")
+        | Some (false, msg) -> assert_failure ("expected refuted, got undecided:\n" ^ msg)
+        | None -> assert_failure "expected refuted, got accepted");
+    "#136: integer mode and int sort do not hoist non-integral equations under Ex" >:: (fun () ->
+        let v = num_v "y" and x = num_v "x" in
+        let vi = VNam (Int_sort, "i") and xi = VNam (Int_sort, "j") in
+        let big = 1099511627777 and den = 1099511627776 in
+        let ctx = {Checker.item = "test"; arm = None} in
+        let leaf atom = {Checker.atom; ctx; what = "test"} in
+        let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (2, 1, v),
+                                          NumDefs.Lin (big, den, x), dummy_loc))) in
+        let bound = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, v),
+                                              NumDefs.Cst (0, 1), dummy_loc))) in
+        let formula = Checker.Ex ([v], Checker.Atoms [leaf eq; leaf bound]) in
+        let int_eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (2, 1, vi),
+                                              NumDefs.Lin (1, 1, xi), dummy_loc))) in
+        let int_bound = A (Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, vi),
+                                                  NumDefs.Cst (0, 1), dummy_loc))) in
+        let int_formula = Checker.Ex ([vi], Checker.Atoms [leaf int_eq; leaf int_bound]) in
+        let mixed_eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, vi),
+                                                NumDefs.Lin (1, 1, x), dummy_loc))) in
+        let mixed_formula = Checker.Ex ([vi], Checker.Atoms [leaf mixed_eq; leaf int_bound]) in
+        let saved = !Smt.int_mode in
+        Fun.protect ~finally:(fun () -> Smt.int_mode := saved) (fun () ->
+            Smt.int_mode := false;
+            (match Checker.simplify formula with
+             | Checker.All ([w], Checker.Imp (_, _)) when w = v -> ()
+             | other ->
+               assert_failure ("expected real-mode hoist to All, got: "
+                               ^ Format.asprintf "%a" Checker.pr_f other));
+            (match Checker.simplify int_formula with
+             | Checker.Ex ([w], _) when w = vi -> ()
+             | other ->
+               assert_failure ("Int_sort variable must not hoist half-integer equation, got: "
+                               ^ Format.asprintf "%a" Checker.pr_f other));
+            (match Checker.simplify mixed_formula with
+             | Checker.Ex ([w], _) when w = vi -> ()
+             | other ->
+               assert_failure ("Int_sort variable must not hoist rational equation, got: "
+                               ^ Format.asprintf "%a" Checker.pr_f other));
+            Smt.int_mode := true;
+            match Checker.simplify formula with
+            | Checker.Ex ([w], _) when w = v -> ()
+            | other ->
+              assert_failure ("integer mode must keep Ex for non-integral equation, got: "
+                              ^ Format.asprintf "%a" Checker.pr_f other)));
+    "#136: Horn premise elimination preserves overflowing numeric equations" >:: (fun () ->
+        let k = num_v "x" and m = num_v "y" in
+        let big = 1099511627777 and den = 1099511627776 in
+        let ctx = {Checker.item = "test"; arm = None} in
+        let leaf atom = {Checker.atom; ctx; what = "test"} in
+        let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
+                                          NumDefs.Lin (big, den, m), dummy_loc))) in
+        let goal = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
+                                             NumDefs.Cst (1, 1), dummy_loc))) in
+        let f = Checker.All ([k], Checker.Imp ([eq], Checker.Atoms [leaf goal])) in
+        (match Horn.eliminate_premises f with
+         | Checker.All ([w], Checker.Imp (prem, Checker.Atoms _))
+           when w = k && prem <> [] -> ()
+         | other ->
+           assert_failure ("expected Horn.eliminate_premises to preserve overflowing premise, got: "
+                           ^ Format.asprintf "%a" Checker.pr_f other));
+        let source = {|
+datatype D : num
+datacons Step : ∀x[0 ≤ x]. D (1099511627777/1099511627776 x) ⟶ D x
+let rec loop : ∀x[1 ≤ x ∧ 1 ≤ 1099511627777/1099511627776 x]. D x = Step loop
+let rec use : D 1 = loop
+|} in
+        let clauses, _, _ = Horn.clauses (annotated source) in
+        assert_bool "expected Horn clauses" (clauses <> []);
+        (* A hoisted defining equation that overflows when [Horn.clauses_of_obligation]
+           solves it for another variable must be preserved in the premises rather
+           than crashing in [Checker.subst_f]. *)
+        let x = num_v "x" and y = num_v "y" and z = num_v "z" in
+        let a = 1099511627776 in
+        let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, a, y),
+                                          NumDefs.Add [NumDefs.Lin (1, 1, x);
+                                                       NumDefs.Lin (a, 1, z)],
+                                          dummy_loc))) in
+        let leq = A (Num_atom (NumDefs.Leq (NumDefs.Lin (a, 1, x),
+                                            NumDefs.Lin (1, 1, y),
+                                            dummy_loc))) in
+        let hoisted = Checker.simplify (Checker.Ex ([y], Checker.Atoms [leaf eq; leaf leq])) in
+        let obs = Checker.split [x; z] [] [] hoisted in
+        let hclauses = List.concat_map Horn.clauses_of_obligation obs in
+        assert_bool "expected clauses from hoisted overflowing obligation" (hclauses <> []));
+    "#136: review 61 n=12 written program gets a checker verdict instead of crashing" >:: (fun () ->
+        let source = {|
+datatype Probe : num * num * num
+datacons Spin : ∀x,y,z[x≤1+z]. Probe (16777215/16777217 x + -8192/16777217 y,8192/16777217 x + 16777215/16777217 y,1099511627777/1099511627776 z) ⟶ Probe (x,y,z)
+let rec probe : ∀x,y,z,x0,y0,x1,y1,x2,y2,x3,y3,x4,y4,x5,y5,x6,y6,x7,y7,x8,y8,x9,y9,x10,y10,x11,y11,x12,y12,x13,y13,x14,y14,x15,y15,x16,y16,x17,y17,x18,y18,x19,y19,x20,y20[16777215/16777217 x + -8192/16777217 y≤x0 ∧ -16777215/16777217 x + 8192/16777217 y≤x0 ∧ 8192/16777217 x + 16777215/16777217 y≤y0 ∧ -8192/16777217 x + -16777215/16777217 y≤y0 ∧ 1≤z ∧ x≤1+z ∧ x1=3/5 x0 + 4/5 y0 ∧ 3/5 y0 + -4/5 x0≤y1 ∧ 4/5 x0 + -3/5 y0≤y1 ∧ x2=15/17 x1 + 8/17 y1 ∧ 15/17 y1 + -8/17 x1≤y2 ∧ 8/17 x1 + -15/17 y1≤y2 ∧ x3=63/65 x2 + 16/65 y2 ∧ 63/65 y2 + -16/65 x2≤y3 ∧ 16/65 x2 + -63/65 y2≤y3 ∧ x4=255/257 x3 + 32/257 y3 ∧ 255/257 y3 + -32/257 x3≤y4 ∧ 32/257 x3 + -255/257 y3≤y4 ∧ x5=1023/1025 x4 + 64/1025 y4 ∧ 1023/1025 y4 + -64/1025 x4≤y5 ∧ 64/1025 x4 + -1023/1025 y4≤y5 ∧ x6=4095/4097 x5 + 128/4097 y5 ∧ 4095/4097 y5 + -128/4097 x5≤y6 ∧ 128/4097 x5 + -4095/4097 y5≤y6 ∧ x7=16383/16385 x6 + 256/16385 y6 ∧ 16383/16385 y6 + -256/16385 x6≤y7 ∧ 256/16385 x6 + -16383/16385 y6≤y7 ∧ x8=65535/65537 x7 + 512/65537 y7 ∧ 65535/65537 y7 + -512/65537 x7≤y8 ∧ 512/65537 x7 + -65535/65537 y7≤y8 ∧ x9=262143/262145 x8 + 1024/262145 y8 ∧ 262143/262145 y8 + -1024/262145 x8≤y9 ∧ 1024/262145 x8 + -262143/262145 y8≤y9 ∧ x10=1048575/1048577 x9 + 2048/1048577 y9 ∧ 1048575/1048577 y9 + -2048/1048577 x9≤y10 ∧ 2048/1048577 x9 + -1048575/1048577 y9≤y10 ∧ x11=4194303/4194305 x10 + 4096/4194305 y10 ∧ 4194303/4194305 y10 + -4096/4194305 x10≤y11 ∧ 4096/4194305 x10 + -4194303/4194305 y10≤y11 ∧ x12=16777215/16777217 x11 + 8192/16777217 y11 ∧ 16777215/16777217 y11 + -8192/16777217 x11≤y12 ∧ 8192/16777217 x11 + -16777215/16777217 y11≤y12 ∧ x13=67108863/67108865 x12 + 16384/67108865 y12 ∧ 67108863/67108865 y12 + -16384/67108865 x12≤y13 ∧ 16384/67108865 x12 + -67108863/67108865 y12≤y13 ∧ x14=268435455/268435457 x13 + 32768/268435457 y13 ∧ 268435455/268435457 y13 + -32768/268435457 x13≤y14 ∧ 32768/268435457 x13 + -268435455/268435457 y13≤y14 ∧ x15=1073741823/1073741825 x14 + 65536/1073741825 y14 ∧ 1073741823/1073741825 y14 + -65536/1073741825 x14≤y15 ∧ 65536/1073741825 x14 + -1073741823/1073741825 y14≤y15 ∧ x16=4294967295/4294967297 x15 + 131072/4294967297 y15 ∧ 4294967295/4294967297 y15 + -131072/4294967297 x15≤y16 ∧ 131072/4294967297 x15 + -4294967295/4294967297 y15≤y16 ∧ x17=17179869183/17179869185 x16 + 262144/17179869185 y16 ∧ 17179869183/17179869185 y16 + -262144/17179869185 x16≤y17 ∧ 262144/17179869185 x16 + -17179869183/17179869185 y16≤y17 ∧ x18=68719476735/68719476737 x17 + 524288/68719476737 y17 ∧ 68719476735/68719476737 y17 + -524288/68719476737 x17≤y18 ∧ 524288/68719476737 x17 + -68719476735/68719476737 y17≤y18 ∧ x19=274877906943/274877906945 x18 + 1048576/274877906945 y18 ∧ 274877906943/274877906945 y18 + -1048576/274877906945 x18≤y19 ∧ 1048576/274877906945 x18 + -274877906943/274877906945 y18≤y19 ∧ x20=1099511627775/1099511627777 x19 + 2097152/1099511627777 y19 ∧ 1099511627775/1099511627777 y19 + -2097152/1099511627777 x19≤y20 ∧ 2097152/1099511627777 x19 + -1099511627775/1099511627777 y19≤y20 ∧ y20≤2097152/1099511627775 x20 ∧ x20 + 1/1048576 y20≤1+1099511627777/1099511627776 z]. Probe (x,y,z) = Spin probe
+let use : Probe (2,0,1) = probe
+|} in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = Parser.program Lexer.token (Lexing.from_string source) in
+        let _, annot =
+          Infer.infer_prog ~integer_target:false
+            ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
+            (Infer.normalize_program program) in
+        let old_rlimit = !Checker.rlimit in
+        Checker.rlimit := 10_000;
+        let res, q =
+          Fun.protect ~finally:(fun () -> Checker.rlimit := old_rlimit)
+            (fun () -> counted annot) in
+        assert_equal ~printer:string_of_int 0 q;
+        match res with
+        | Some (false, msg) ->
+          assert_bool ("expected undecided verdict:\n" ^ msg)
+            (contains msg "[undecided]")
+        | None ->
+          assert_failure "expected [undecided] under rlimit=10_000, got accepted"
+        | Some (true, msg) ->
+          assert_failure ("expected [undecided], got refuted:\n" ^ msg));
   ]

@@ -690,60 +690,233 @@ let rec flatten (vs, ls, rest) = function
   | Atoms l -> vs, ls @ l, rest
   | f -> vs, ls, rest @ [f]
 
-let bind v t sb =
-  let one = VarMap.singleton v (t, dummy_loc) in
-  VarMap.add v (t, dummy_loc) (VarMap.map (fun (u, l) -> subst_typ one u, l) sb)
+let is_int_overflow = function
+  | Failure msg when msg = "int_of_big_int" -> true
+  | _ -> false
 
-(* Unify the equations among [ls], binding only variables in [flex]. The
-   result keeps every other atom, with the substitution applied. *)
-let one_point flex ls =
-  let flex = ref flex in
-  let sb = ref VarMap.empty in
+(* Variables in [sb] whose numeric substitution overflows an OCaml int when
+   applied to a linear coefficient in the target. *)
+let overflowing_in_num_term sb acc t =
+  let rec go acc = function
+    | NumDefs.Cst _ -> acc
+    | NumDefs.Lin (j, k, v) ->
+      if VarSet.mem v acc then acc else
+      (match VarMap.find_opt v sb with
+       | Some (rhs, _) ->
+         (match num_term_of rhs with
+          | Some n ->
+            (try ignore (NumDefs.scale_term j k n); acc
+             with e when is_int_overflow e -> VarSet.add v acc)
+          | None -> acc)
+       | None -> acc)
+    | NumDefs.Add ts -> List.fold_left go acc ts in
+  go acc t
+
+let rec overflowing_in_typ sb acc = function
+  | TVar _ -> acc
+  | Fun (a, b) -> overflowing_in_typ sb (overflowing_in_typ sb acc a) b
+  | TCons (_, args) -> List.fold_left (overflowing_in_typ sb) acc args
+  | Alien (Num_term t) -> overflowing_in_num_term sb acc t
+  | Alien (Order_term _) -> acc
+
+let overflowing_in_atom sb acc = function
+  | Eqty (t1, t2, _) | PredVarB (_, t1, t2, _) | RetType (t1, t2, _) ->
+    overflowing_in_typ sb (overflowing_in_typ sb acc t1) t2
+  | PredVarU (_, t, _) | NotEx (t, _) -> overflowing_in_typ sb acc t
+  | CFalse _ -> acc
+  | A (Num_atom (NumDefs.Eq (a, b, _) | NumDefs.Leq (a, b, _)
+                 | NumDefs.Opti (a, b, _) | NumDefs.Subopti (a, b, _))) ->
+    overflowing_in_num_term sb (overflowing_in_num_term sb acc a) b
+  | A (Order_atom _) -> acc
+
+let rec overflowing_in_f sb acc = function
+  | Atoms ls ->
+    List.fold_left (fun acc l -> overflowing_in_atom sb acc l.atom) acc ls
+  | Conj fs -> List.fold_left (overflowing_in_f sb) acc fs
+  | Imp (p, f) ->
+    overflowing_in_f sb (List.fold_left (overflowing_in_atom sb) acc p) f
+  | All (_, f) | Ex (_, f) -> overflowing_in_f sb acc f
+
+let eq_atom_of v rhs loc =
+  match num_term_of rhs with
+  | Some n when is_numeric_sort (var_sort v) ->
+    A (Num_atom (NumDefs.Eq (lin v, n, loc)))
+  | _ -> Eqty (TVar v, rhs, loc)
+
+(* Remove the overflowing bindings [bad] from [sb], returning the pruned
+   substitution and each backed-out binding's defining equation. *)
+let prune_bindings sb bad =
+  VarSet.fold (fun v (sb_ok, restored) ->
+      match VarMap.find_opt v sb with
+      | None -> sb_ok, restored
+      | Some (rhs, loc) ->
+        VarMap.remove v sb_ok, (v, eq_atom_of v rhs loc) :: restored)
+    bad (sb, [])
+
+(* Apply [apply (get_sb ()) x]; if numeric scaling overflows an OCaml int,
+   find the offending bindings with [overflowing], prune them via [on_prune],
+   and retry with the pruned substitution. *)
+let with_pruning ~get_sb ~overflowing ~on_prune apply x =
+  try apply (get_sb ()) x
+  with e when is_int_overflow e ->
+    let sb = get_sb () in
+    let bad = overflowing sb VarSet.empty x in
+    assert (not (VarSet.is_empty bad));
+    on_prune bad;
+    apply (get_sb ()) x
+
+type elim_state = {
+  mutable flex : VarSet.t;
+  mutable sb : subst;
+  mutable origins : (ctx * string) VarMap.t;
+  mutable blocked : VarSet.t;
+}
+
+let back_out_state st bad =
+  let sb, restored = prune_bindings st.sb bad in
+  st.sb <- sb;
+  List.map (fun (v, atom) ->
+      let ctx, what = VarMap.find v st.origins in
+      st.origins <- VarMap.remove v st.origins;
+      st.flex <- VarSet.add v st.flex;
+      st.blocked <- VarSet.add v st.blocked;
+      {atom; ctx; what})
+    restored
+
+let subst_f_pruning sb f =
+  let sb_ref = ref sb and bad_ref = ref VarSet.empty and eqs_ref = ref [] in
+  let f' = with_pruning ~get_sb:(fun () -> !sb_ref)
+      ~overflowing:overflowing_in_f
+      ~on_prune:(fun bad ->
+          let sb_ok, restored = prune_bindings !sb_ref bad in
+          sb_ref := sb_ok;
+          bad_ref := bad;
+          eqs_ref := List.map snd restored)
+      subst_f f in
+  f', !bad_ref, !eqs_ref
+
+let bind_opt v t loc sb =
+  let one = VarMap.singleton v (t, loc) in
+  try
+    Some (VarMap.add v (t, loc)
+            (VarMap.map (fun (u, l) -> subst_typ one u, l) sb))
+  with e when is_int_overflow e -> None
+
+(* Unify the equations among [ls], binding only variables in [flex] that are
+   not in [blocked]. A binding whose substitution would overflow an OCaml int
+   is backed out into its defining equation and added to [blocked], keeping
+   the returned substitution idempotent and free of overflow on the remaining
+   leaves. *)
+let one_point_with ~blocked flex ls =
+  let st = {flex; sb = VarMap.empty; origins = VarMap.empty; blocked} in
   let residual = ref [] in
-  let eliminate v t =
-    sb := bind v t !sb;
-    flex := VarSet.remove v !flex in
-  let numeric a b =
+  let subst_typ_safe = with_pruning ~get_sb:(fun () -> st.sb)
+      ~overflowing:overflowing_in_typ
+      ~on_prune:(fun bad -> residual := back_out_state st bad @ !residual)
+      subst_typ in
+  let eliminate leaf v t =
+    match bind_opt v t (atom_loc leaf.atom) st.sb with
+    | None ->
+      st.blocked <- VarSet.add v st.blocked;
+      false
+    | Some sb' ->
+      st.sb <- sb';
+      st.origins <- VarMap.add v (leaf.ctx, leaf.what) st.origins;
+      st.flex <- VarSet.remove v st.flex;
+      true in
+  let numeric leaf a b =
     (* Solve with the bindings so far applied: a solution must not mention
        a variable that is already eliminated. *)
-    let a = subst_typ !sb a and b = subst_typ !sb b in
+    let a = subst_typ_safe a and b = subst_typ_safe b in
     match num_term_of a, num_term_of b with
     | Some a, Some b ->
       let form = Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
       if Lin.is_zero form then true
-      else (match Lin.solve (fun v -> VarSet.mem v !flex) form with
-          | Some (v, t) -> eliminate v t; true
-          | None -> false)
+      else
+        let ok v = VarSet.mem v st.flex && not (VarSet.mem v st.blocked) in
+        (match Lin.solve ok form with
+         | Some (v, t) -> eliminate leaf v t
+         | None -> false)
     | _ -> false in
   let rec eq leaf t1 t2 =
-    let t1 = subst_typ !sb t1 and t2 = subst_typ !sb t2 in
+    let t1 = subst_typ_safe t1 and t2 = subst_typ_safe t2 in
     if t1 = t2 then () else
     (* Two cases, not an or-pattern: a guard sees only the first match. *)
     let bindable v t =
-      var_sort v = Type_sort && VarSet.mem v !flex
+      var_sort v = Type_sort && VarSet.mem v st.flex
+      && not (VarSet.mem v st.blocked)
       && not (VarSet.mem v (fvs_typ t)) in
     match t1, t2 with
-    | TVar v, t when bindable v t -> eliminate v t
-    | t, TVar v when bindable v t -> eliminate v t
+    | TVar v, t when bindable v t ->
+      if not (eliminate leaf v t) then
+        residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual
+    | t, TVar v when bindable v t ->
+      if not (eliminate leaf v t) then
+        residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual
     | TCons (f, a1), TCons (g, a2) when f = g && List.length a1 = List.length a2 ->
       List.iter2 (eq leaf) a1 a2
     | Fun (a1, r1), Fun (a2, r2) -> eq leaf a1 a2; eq leaf r1 r2
     | _ ->
-      if not (numeric t1 t2) then
+      if not (numeric leaf t1 t2) then
         residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual in
   let others = List.filter (fun leaf ->
       match leaf.atom with
       | Eqty (t1, t2, _) -> eq leaf t1 t2; false
       | A (Num_atom (NumDefs.Eq (a, b, _))) ->
-        not (numeric (Alien (Num_term a)) (Alien (Num_term b)))
+        not (numeric leaf (Alien (Num_term a)) (Alien (Num_term b)))
       | _ -> true) ls in
-  !flex, !sb, List.rev_map (subst_leaf !sb) !residual @ List.map (subst_leaf !sb) others
+  let post_restored = ref [] in
+  let subst_leaf_post = with_pruning ~get_sb:(fun () -> st.sb)
+      ~overflowing:(fun sb acc l -> overflowing_in_atom sb acc l.atom)
+      ~on_prune:(fun bad -> post_restored := back_out_state st bad @ !post_restored)
+      subst_leaf in
+  let leaves = List.rev_map subst_leaf_post !residual @ List.map subst_leaf_post others in
+  st.flex, st.sb, !post_restored @ leaves, st.origins, st.blocked
+
+let one_point flex ls =
+  let flex, sb, leaves, _, _ = one_point_with ~blocked:VarSet.empty flex ls in
+  flex, sb, leaves
 
 let rec fvs_f = function
   | Atoms ls -> List.fold_left (fun acc l -> VarSet.union acc (fvs_atom l.atom)) VarSet.empty ls
   | Conj fs -> List.fold_left (fun acc f -> VarSet.union acc (fvs_f f)) VarSet.empty fs
   | Imp (p, f) -> VarSet.union (fvs_formula p) (fvs_f f)
   | All (vs, f) | Ex (vs, f) -> VarSet.diff (fvs_f f) (vars_of_list vs)
+
+(* A defining equation for a single variable of [flex] whose solution exists
+   for every valuation of the remaining variables. *)
+let hoistable_var flex leaf =
+  let numeric_def a b =
+    match num_term_of a, num_term_of b with
+    | Some a, Some b ->
+      let m, k =
+        Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
+      let in_flex = VarMap.fold (fun v c acc ->
+          if VarSet.mem v flex then (v, c) :: acc else acc) m [] in
+      (match in_flex with
+       | [v, c] ->
+         let solution =
+           Lin.scale Num.(num_of_int (-1) // c) (VarMap.remove v m, k) in
+         if var_sort v = Int_sort then
+           if NumDefs.integer_affine solution then Some v else None
+         else if not !Smt.int_mode then Some v
+         else
+           let rest_m, rest_k = solution in
+           if Num.is_integer_num rest_k
+              && VarMap.for_all (fun _ x -> Num.is_integer_num x) rest_m
+           then Some v else None
+       | _ -> None)
+    | _ -> None in
+  let type_def v t =
+    var_sort v = Type_sort && typ_sort t = Type_sort && VarSet.mem v flex
+    && VarSet.is_empty (VarSet.inter flex (fvs_typ t)) in
+  match leaf.atom with
+  | A (Num_atom (NumDefs.Eq (a, b, _))) ->
+    numeric_def (Alien (Num_term a)) (Alien (Num_term b))
+  | Eqty (TVar v, t, _) when type_def v t -> Some v
+  | Eqty (t, TVar v, _) when type_def v t -> Some v
+  | Eqty (a, b, _) -> numeric_def a b
+  | _ -> None
 
 let rec simplify f =
   match f with
@@ -759,15 +932,57 @@ let rec simplify f =
   | Ex _ ->
     let vs, ls, rest = flatten ([], [], []) f in
     (* Repeat while a binding enables another elimination. *)
-    let rec eliminate flex sb ls =
-      let flex', sb', ls' = one_point flex ls in
-      let sb = VarMap.union (fun _ b _ -> Some b) sb'
-          (VarMap.map (fun (t, l) -> subst_typ sb' t, l) sb) in
-      if VarSet.cardinal flex' < VarSet.cardinal flex then eliminate flex' sb ls'
-      else flex', sb, ls' in
-    let flex, sb, ls = eliminate (vars_of_list vs) VarMap.empty ls in
-    let body = simplify (Conj (Atoms ls :: List.map (subst_f sb) rest)) in
-    miniscope (List.filter (fun v -> VarSet.mem v flex) vs) body
+    let rec eliminate flex sb origins blocked ls =
+      let flex', sb', ls', origins', blocked' = one_point_with ~blocked flex ls in
+      let st = {flex = flex'; sb = sb'; origins = origins'; blocked = blocked'} in
+      let restored = ref [] in
+      let subst_prev = with_pruning ~get_sb:(fun () -> st.sb)
+          ~overflowing:overflowing_in_typ
+          ~on_prune:(fun bad -> restored := back_out_state st bad @ !restored)
+          subst_typ in
+      let sb = VarMap.map (fun (t, l) -> subst_prev t, l) sb in
+      let sb = VarMap.union (fun _ b _ -> Some b) st.sb sb in
+      let origins = VarMap.union (fun _ b _ -> Some b) st.origins origins in
+      let ls' = !restored @ ls' in
+      if VarSet.cardinal st.flex < VarSet.cardinal flex
+      then eliminate st.flex sb origins st.blocked ls'
+      else st.flex, sb, origins, ls' in
+    let flex, sb, origins, ls =
+      eliminate (vars_of_list vs) VarMap.empty VarMap.empty VarSet.empty ls in
+    let st = {flex; sb; origins; blocked = VarSet.empty} in
+    let restored = ref [] in
+    let rest = with_pruning ~get_sb:(fun () -> st.sb)
+        ~overflowing:(fun sb acc fs -> List.fold_left (overflowing_in_f sb) acc fs)
+        ~on_prune:(fun bad -> restored := back_out_state st bad @ !restored)
+        (fun sb fs -> List.map (subst_f sb) fs) rest in
+    let flex = st.flex and ls = !restored @ ls in
+    (* When a defining equation stayed uneliminated (e.g. its substitution
+       overflowed an OCaml int), hoist [∃v. eq ∧ F] to [∀v. eq ⟹ F] rather
+       than leaving an existential over inner quantifiers. Keep the
+       existential when hoisting would leave a residual existential
+       conjunction with no inner quantifiers, so [query] keeps its SAT fast
+       path. *)
+    let rec hoist flex hvs heqs ls =
+      let rec pick rev = function
+        | [] -> None
+        | leaf :: tail ->
+          (match hoistable_var flex leaf with
+           | Some v -> Some (v, leaf.atom, List.rev_append rev tail)
+           | None -> pick (leaf :: rev) tail) in
+      match pick [] ls with
+      | None -> flex, List.rev hvs, List.rev heqs, ls
+      | Some (v, eq, ls') ->
+        hoist (VarSet.remove v flex) (v :: hvs) (eq :: heqs) ls' in
+    let flex', hvs, heqs, ls' = hoist flex [] [] ls in
+    let flex, hvs, heqs, ls =
+      if hvs <> [] && (VarSet.is_empty flex' || rest <> [])
+      then flex', hvs, heqs, ls'
+      else flex, [], [], ls in
+    let body = simplify (Conj (Atoms ls :: rest)) in
+    let body = miniscope (List.filter (fun v -> VarSet.mem v flex) vs) body in
+    match body with
+    | Conj [] | Atoms [] -> Conj []
+    | _ -> all hvs (imp heqs body)
 
 (* Give each group of existentials only the conjuncts that mention it:
    [(∃x. A) ∧ B] when [x] is not free in [B]. *)
