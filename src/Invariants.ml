@@ -1481,7 +1481,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
              Hashtbl.replace tpar_vs a ()
            | _ -> ()) concl;
     ) brs;
-  let neg_brs, brs = List.partition
+  let raw_neg_brs, brs = List.partition
       (fun (_,concl) -> List.exists
           (function CFalse _ -> true | _ -> false) concl) brs in
   (* Variables not in quantifier will behave like rightmost. *)
@@ -1492,7 +1492,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
              (List.filter (fun (prem2, _) -> list_diff prem2 prem = [])
                 brs) in
          more @ prem, concl)
-      neg_brs in
+      raw_neg_brs in
   (*[* Format.printf "solve: pos_brs=@ %a@\n%!" Infer.pr_rbrs brs; *]*)
   (*[* Format.printf "solve: neg_brs=@ %a@\n%!" Infer.pr_rbrs neg_brs; *]*)
   let neg_cns = List.map
@@ -1535,6 +1535,25 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
            | PredVarB _ -> assert false
            | _ -> ()) concl;
     ) brs;
+  (* Negative branches can hold the sole occurrence of a predicate variable
+     or an existential anchor; register those so [sb_formula_pred] and
+     [lift_ex_types] find them without altering live-branch registrations. *)
+  List.iter
+    (fun (prem, concl) ->
+       List.iter
+         (function
+           | PredVarU (i, TVar b, lc_p) when not (Hashtbl.mem q.b_renaming b) ->
+             let lc_c = formula_loc concl in
+             Hashtbl.add negchi_locs b (loc_union lc_p lc_c);
+             Hashtbl.replace chi_rec i ();
+             q.add_bchi b i ~posi:false ~chiK:false
+           | PredVarB (i, TVar b, TVar _, lc_p)
+             when q.is_chiK i && not (Hashtbl.mem q.b_renaming b) ->
+             let lc_c = formula_loc concl in
+             Hashtbl.add negchi_locs b (loc_union lc_p lc_c);
+             q.add_bchi b i ~posi:false ~chiK:true
+           | _ -> ()) prem)
+    raw_neg_brs;
   List.iter
     (fun (_, concl) ->
        List.iter
@@ -1546,6 +1565,15 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
            | PredVarU _ -> assert false
            | _ -> ()) concl;
     ) brs;
+  List.iter
+    (fun (_, concl) ->
+       List.iter
+         (function
+           | PredVarU (i, TVar a, _)
+             when q.is_chiK i && not (Hashtbl.mem q.chiK_anchor i) ->
+             Hashtbl.add q.chiK_anchor i a
+           | _ -> ()) concl)
+    raw_neg_brs;
   let exty_of_chi = Hashtbl.create 4 in
   List.iter
     (fun (ety, _) ->
@@ -1935,9 +1963,9 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                  with Not_found -> VarMap.empty in
                let phi = subst_formula recover_escaping
                    (esb_formula old_phi) in
-               let b =
-                 try List.find (not % q.positive_b) (q.find_b i)
-                 with Not_found -> assert false in
+               match List.find_opt (not % q.positive_b) (q.find_b i) with
+               | None -> i, (vs, phi)
+               | Some b ->
                let fvs = VarSet.elements
                    (VarSet.diff (fvs_formula phi)
                       (vars_of_list (delta::delta'::vs))) in
@@ -2373,7 +2401,9 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                  answers. FIXME: verify formally. *)
              let ans = subst_formula ans_sb ans in
              let bs = List.filter (not % q.positive_b) (q.find_b i) in
-             let b = match bs with [b] -> b | _ -> assert false in
+             match bs with
+             | [] -> VarMap.empty, (i, (vs, ans))
+             | [b] ->
              let dvs, dans = List.assoc b ans_sol in
              let _, g_ans = List.assoc b ans_sol' in
              (*[* Format.printf
@@ -2392,7 +2422,8 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                "solve-loop-10: vs=%a@ ans=%a@ chi%d(.)=@ %a@\n%!"
                pr_vars (vars_of_list vs) pr_formula ans i
                pr_ans (vs', ans'); *]*)
-             sb, (i, (vs', ans')))
+             sb, (i, (vs', ans'))
+             | _ -> assert false)
           sol1 in
       let new_sbs, sol2 = List.split sol2 in
       (* FIXME: is it possible to have non-disjoint domains of [new_sbs]? *)
@@ -2705,7 +2736,9 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                  (fun a -> VarSet.elements (fvs_typ a)) args
              | t -> VarSet.elements (fvs_typ t)
            with Not_found -> [delta'] in
-         let allvs = VarSet.union (fvs_formula rphi) (fvs_typ rty) in
+         (* Keep every package parameter quantified so [freshen_cns_scheme]
+            finds it in [vs] even when the package had no solved branches. *)
+         let allvs = add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
          (*[* Format.printf
            "solve-ex_types: ex_i=%d@ t1=%a@ t2=%a@ ty=%a@ chi_vs=%a@ rty=%a@ allvs=%a@ pvs=%a@ rphi=%a@ @\nphi=%a@\n%!"
            ex_i pr_ty t1 pr_ty t2 pr_ty ty
