@@ -215,6 +215,18 @@ let tests = "NumS" >::: [
     assert_bool "one key-free arm after cancellation" (split "min(k + -k + i,2 k)≤0");
     assert_bool "two upper rays" (not (split "min(k,2/3 k + -i)≤0"));
     assert_bool "only other coordinates change direction" (not (split "min(k+i,k + -i)≤0")));
+  "a fixed key can retry an earlier integer choice" >:: (fun () ->
+    let i = Lin (1,1,VNam (Int_sort,"i")) in
+    let admission = numeric_formula "1≤i ∧ i≤2 ∧ i=2 j" in
+    assert_equal (Some (Cst (2,1)))
+      (constant_witness ~max_rows:100 ~integer:true i admission dummy_loc));
+  "a point cover counts hidden extremum branches before projection" >:: (fun () ->
+    let zero = Cst (0,1) in
+    let var prefix i = Lin (1,1,VNam (Num_sort,prefix ^ string_of_int i)) in
+    let formula = List.init 6 (fun i -> Subopti (var "x" i,var "y" i,dummy_loc)) in
+    let points max_rows = bounded_integer_points ~max_rows ~max_points:2 zero [formula] dummy_loc in
+    assert_equal [zero] (points 100);
+    assert_raises Projection_limit (fun () -> ignore (points 4)));
   "opposing affine arms can cover the whole line after substitution" >:: (fun () ->
     let residual phi = List.exists (function Subopti _ -> true | _ -> false)
         (formula_of_state (satisfiable_exn (numeric_formula phi))) in

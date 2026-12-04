@@ -1497,6 +1497,15 @@ let pick = efunction
         assert_rejects ~integer_target:true
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "result_dependent_key" ^ ".gadt")));
+      "a test of Z cannot witness an impossible constructor arm" >:: (fun () ->
+        let source = input_file (example_path "result_dependent_key" ^ ".gadt")
+          |> replace_all ~sub:"datatype Nat"
+               ~by:"datatype Mark : int\ndatacons Present : Mark 1\n\ndatatype Nat"
+          |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : Mark 0 * Nat ⟶ Nat"
+          |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
+          |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
+        assert_rejects ~integer_target:true "only S would reach the guard, and Mark 0 is empty"
+          Num_budget source);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects ~integer_target:true
           "at size three every key admits a result between 1 and 3" Unavailable_key

@@ -2163,8 +2163,8 @@ let rec diverges = function
      stopping before continuations of [AssertFalse] / [RuntimeFailure]. *)
 let iter_unconditional_arms written body visit =
   let arg_tys = arg_types written in
-  let rec walk params outer_bound tys expr = match tys, expr with
-    | [], e -> visit (List.rev params) outer_bound e
+  let rec walk params outer_bound constructors tys expr = match tys, expr with
+    | [], e -> visit (List.rev params) outer_bound constructors e
     | ty :: rest_tys, (Lam (_, arms, _) | ExLam (_, arms, _)) ->
       let rec try_arms seen_tags = function
         | [] -> ()
@@ -2177,19 +2177,20 @@ let iter_unconditional_arms written body visit =
               | _ -> t, opt) params in
           (match p with
            | PVar (v, _) when seen_tags = [] ->
-             walk ((ty, Some v) :: mask_params) outer_bound' rest_tys rhs
+             walk ((ty, Some v) :: mask_params) outer_bound' constructors rest_tys rhs
            | One _ when seen_tags = [] ->
-             walk ((ty, None) :: mask_params) outer_bound' rest_tys rhs
+             walk ((ty, None) :: mask_params) outer_bound' constructors rest_tys rhs
            | PCons (tag, ps, _)
              when unindexed_constructor tag && not (List.mem tag seen_tags)
                   && List.for_all (function PVar _ | One _ -> true | _ -> false) ps ->
-             walk ((ty, None) :: mask_params) outer_bound' rest_tys rhs;
+             let matched = List.length params,ty,tag in
+             walk ((ty, None) :: mask_params) outer_bound' (matched :: constructors) rest_tys rhs;
              try_arms (tag :: seen_tags) rest_arms
            | _ -> ())
         | _ :: _ -> () in
       try_arms [] arms
     | _ -> () in
-  walk [] [] arg_tys body
+  walk [] [] [] arg_tys body
 
 (* Conditional keys are proposed for a direct paired opening in an
    unconditional arm, with unchanged numeric arguments. The package has one
@@ -2210,7 +2211,7 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
   let substitute loc pairs = NumS.subst_num_formula (substitution loc pairs) in
   let vs,admission,arrow = scheme in
   let scope = vars_of_list vs and found = ref [] in
-  iter_unconditional_arms arrow body (fun params bound -> function
+  iter_unconditional_arms arrow body (fun params bound _ -> function
       | Letin (_, (PVar (prior,_) as p), rhs, continuation, loc)
         when List.mem_assq p paired && not (List.mem name bound) ->
         (try
@@ -2319,11 +2320,14 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
          let facts = matches @ admission in
+         let sample facts = NumS.constant_witness ~max_rows:2000 ~integer key facts loc in
          let selected =
-           match NumS.satisfiable ~max_rows:2000 (Eq (key,zero,loc) :: facts) with
-           | Right _ -> zero
-           | Left _ ->
-             (match NumS.constant_witness ~max_rows:2000 ~integer key facts loc with
+           let preferred = try sample (Eq (key,zero,loc) :: facts)
+             with NumS.Projection_limit -> None in
+           match preferred with
+           | Some c -> c
+           | None ->
+             (match sample facts with
               | Some c -> c
               | None -> raise Not_found) in
          (p,(WParams [num selected],[])) :: scan i integer key admission (v::values) rest
@@ -2357,7 +2361,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
   let param_of_var params v =
     List.find_map (fun (ty, opt) ->
         match opt with Some p when p = v -> Some ty | _ -> None) params in
-  iter_unconditional_arms written body (fun params outer_bound e ->
+  iter_unconditional_arms written body (fun params outer_bound _ e ->
       match pack_expr e with
       | None -> ()
       | Some rhs ->
@@ -2464,9 +2468,9 @@ let unconditional_call_bands ?(direct=false) name written body =
       scan_body params shadowed rest
     | _ -> [] in
   let found = ref [] in
-  iter_unconditional_arms written body (fun params outer_bound e ->
+  iter_unconditional_arms written body (fun params outer_bound constructors e ->
       let shadowed = if List.mem name outer_bound then [name] else [] in
-      found := scan_body params shadowed e @ !found);
+      found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
   !found
 
 (* Collects concrete integer argument tuples from direct, unconditionally
@@ -2516,7 +2520,7 @@ let concrete_test_calls name written tests =
       let head, args = unwind_app expr in
       let acc = match head with
         | Var (fn, _) when fn = name ->
-          (match extract_call args with Some csts -> csts :: acc | None -> acc)
+          (match extract_call args with Some csts -> (csts,args) :: acc | None -> acc)
         | Lam _ | ExLam _ -> acc
         | _ -> collect acc head in
       List.fold_left collect acc args
@@ -2562,7 +2566,8 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
       let matches = List.fold_left2 (fun phi term slot ->
           let term = hvsubst_term aliases term in
           if term=v slot then phi else eq term (v slot) :: phi) [] terms slots in
-      NumS.project_exists ?max_rows ~vars:(VarSet.diff bound (varmap_domain aliases))
+      NumS.project_exists ?max_rows ~charge_cases:(Option.is_some max_rows)
+        ~vars:(VarSet.diff bound (varmap_domain aliases))
         (matches @ List.map (hvsubst_atom aliases) phi) in
     let inferred_terms,written_terms = List.split positions in
     let tag = match package with
@@ -2588,7 +2593,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
     | None ->
       let calls = concrete_test_calls name written tests in
       let band_sets = unconditional_call_bands ~direct:true name written body
-          |> List.filter (fun bands -> not (List.for_all point_integer_band bands)) in
+          |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
       if calls = [] || band_sets = [] || not (Strategy.on Strategy.exclude_bands) then Unavailable else
       (* The written package fixes the guard operand's integer sort.
          Point alternatives pin that operand before projecting private
@@ -2612,8 +2617,22 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
       let value = v result in
       let zero = Cst (0,1) in
       let impossible = [Leq (Cst (1,1),zero,loc)] in
-      let refutes bands csts =
+      (* A test witnesses a constructor arm only with a value whose entire
+         constructor tree has a closed, index-free typing. *)
+      let rec constructor_value ty expr = match ty,expr with
+        | TCons (tag,[]), Cons (c,args,_) ->
+          (match Hashtbl.find_opt sigma c with
+           | Some ([],[],fields,parent,[]) when parent = tag && List.length fields = List.length args ->
+             List.for_all2 constructor_value fields args
+           | _ -> false)
+        | _ -> false in
+      let matches_arm args (position,ty,tag) =
+        match List.nth_opt args position with
+        | Some (Cons (c,_,_) as arg) when c = tag -> constructor_value ty arg
+        | _ -> false in
+      let refutes (constructors,bands) (csts,args) =
         List.length csts = List.length inputs &&
+        List.for_all (matches_arm args) constructors &&
         try
           let observed = List.map2 (fun (_,term) c -> term,c) inputs csts in
           let at_input = function Cst _ as t -> t | t -> List.assoc t observed in
@@ -2625,12 +2644,12 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
           let admitted = concat_map (fun cell ->
               let facts = pre @ cell in
               let hidden = VarSet.diff (fvs_formula facts) keys in
-              NumS.project_exists ~max_rows ~vars:hidden facts) written_cells in
+              NumS.project_exists ~max_rows ~charge_cases:true ~vars:hidden facts) written_cells in
           let points = NumS.bounded_integer_points ~max_rows ~max_points:32 value
               (concat_map (fun facts -> List.map (fun alt -> facts @ alt) alternatives) admitted) loc in
           let guarded = concat_map (fun p ->
               let sb = VarMap.singleton result (p,loc) in
-              concat_map (fun alt -> NumS.project_exists ~max_rows ~vars:witnesses
+              concat_map (fun alt -> NumS.project_exists ~max_rows ~charge_cases:true ~vars:witnesses
                   (NumS.subst_num_formula sb alt)) alternatives) points in
           admitted <> [] && List.for_all (fun facts ->
               let openings = List.filter_map (fun cell ->
@@ -2705,7 +2724,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
                 | _ -> false) necessary_cells in
           !saw_sat && all_refuted in
         let test_refuted () =
-          List.exists (fun csts ->
+          List.exists (fun (csts,_) ->
               List.length csts = List.length inputs &&
               let test_pre = test_premises csts in
               match NumS.satisfiable test_pre with
@@ -2717,7 +2736,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signatur
                  | _ -> false))
             (concrete_test_calls name written tests) in
         if exact_bands &&
-           List.exists (fun found -> List.for_all (fun band -> List.mem band found) bands)
+           List.exists (fun (_,found) -> List.for_all (fun band -> List.mem band found) bands)
              (unconditional_call_bands name written body) &&
            (domain_refuted () || test_refuted ())
         then Refuted

@@ -231,9 +231,11 @@ val satisfiable_exn : ?max_rows:int -> ?state:state -> NumDefs.formula -> state
    ordering. *)
 val implies_cnj : ?max_rows:int -> state -> NumDefs.formula -> bool
 (** Existential projection over rational indices. The result is a disjunction
-    of conjunctions. Atoms independent of [vars] retain their original form. *)
+    of conjunctions. Atoms independent of [vars] retain their original form.
+    With [charge_cases], extremum branches count against [max_rows]. *)
 val project_exists :
-  ?max_rows:int -> vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
+  ?max_rows:int -> ?charge_cases:bool ->
+  vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
 (** Sample a constant from a solution that respects the variables' sorts.
     With [integer], the term must also take an integer value. *)
 val constant_witness :
