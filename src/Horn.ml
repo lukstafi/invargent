@@ -593,10 +593,12 @@ let rec eliminate_premises f =
   match f with
   | Checker.All (vs, Checker.Imp (prem, body)) ->
     let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map leaf prem) in
-    let prem = List.map (fun l -> l.Checker.atom) prem in
+    let body, restored_vs, restored_eqs = Checker.subst_f_pruning sb body in
+    let flex = VarSet.union flex restored_vs in
+    let prem = restored_eqs @ List.map (fun l -> l.Checker.atom) prem in
     if List.exists clash prem then Checker.Conj [] else
       Checker.all (List.filter (fun v -> VarSet.mem v flex) vs)
-        (Checker.imp prem (eliminate_premises (Checker.subst_f sb body)))
+        (Checker.imp prem (eliminate_premises body))
   | Checker.All (vs, g) -> Checker.All (vs, eliminate_premises g)
   | Checker.Imp (prem, g) ->
     (* No variable to bind, but equations between constructor terms still
