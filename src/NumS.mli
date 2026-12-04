@@ -234,6 +234,16 @@ val implies_cnj : ?max_rows:int -> state -> NumDefs.formula -> bool
     of conjunctions. Atoms independent of [vars] retain their original form. *)
 val project_exists :
   ?max_rows:int -> vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
+(** Sample a constant from a solution that respects the variables' sorts.
+    With [integer], the term must also take an integer value. *)
+val constant_witness :
+  max_rows:int -> integer:bool -> NumDefs.term -> NumDefs.formula -> Defs.loc ->
+  NumDefs.term option
+(** All integer values in the rational projection of the disjuncts onto the
+    term. Raises [Projection_limit] for unbounded or oversized projections. *)
+val bounded_integer_points :
+  max_rows:int -> max_points:int -> NumDefs.term -> NumDefs.formula list -> Defs.loc ->
+  NumDefs.term list
 (** Return a linear cell if it is equivalent under [admission] to the
     nonempty projection. No variable in [vars] may occur in the admission. *)
 val project_single_cell :
@@ -293,7 +303,7 @@ val join_cycle_guards : params:Defs.var_name list -> fields:NumDefs.term list li
     admission => postcondition clauses. Use fresh private witnesses for each
     distinct opening. Cells licensing the same opening may share its postcondition. *)
 val conditional_satisfiable :
-  NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
+  ?max_rows:int -> NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
 (** Feasibility of [pre] and [forall keys. admission => exists witnesses. post]
     over the rationals. An optional [integer_result] designates a term of the
     free observation whose value must be integral. With [integer_inputs] the

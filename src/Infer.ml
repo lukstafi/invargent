@@ -2151,8 +2151,9 @@ let rec diverges = function
      guarded arms or indexed constructors.
    - One recursive call binding [let x = f args in ...] with every
      numeric-bearing argument kept unchanged, followed by aliases and
-     leading guarded [assert false] arms on point integer bands before any
-     live arm, stopping at non-returning initializers.
+     leading guarded [assert false] arms before any live arm, stopping at
+     non-returning initializers. Band endpoints are literals or unchanged
+     outer Integer arguments. Concrete tests can pin the latter.
    - Unconditional non-recursive base arms packing a constant integer or a
      direct call to a known [gamma] function (not shadowed by any parameter
      or constructor-pattern binding) returning [Num] on outer parameters or
@@ -2292,9 +2293,9 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
 
 (* Tests can pick a fixed key for a concrete call when the opened value
    only reaches an unconstrained numeric observer. Each test is a chain of
-   those opens and observations, with no payload used as a call argument.
-   The exporter supplies a test key only when the call admits zero. *)
+   those opens and observations, with no payload used as a call argument. *)
 let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
+  preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let zero = Cst (0,1) in
   let rec data_literal = function
@@ -2308,7 +2309,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
          (match NumS.num_of t with Lin (1,1,v) -> v=i | _ -> false)
        | _ -> false)
     | _ -> false in
-  let rec scan i key admission values = function
+  let rec scan i integer key admission values = function
     | Letin (_, (PVar (v,_) as p), rhs, rest, loc)
       when List.assq_opt p opened=Some (Some i) && v<>name ->
       (match unwind_app rhs with
@@ -2317,12 +2318,18 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
              | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
-         (match NumS.satisfiable ~max_rows:2000 (Eq (key,zero,loc) :: matches @ admission) with
-          | Left _ -> raise Not_found
-          | Right _ ->
-            (p,(WParams [num zero],[])) :: scan i key admission (v::values) rest)
+         let facts = matches @ admission in
+         let selected =
+           match NumS.satisfiable ~max_rows:2000 (Eq (key,zero,loc) :: facts) with
+           | Right _ -> zero
+           | Left _ ->
+             (match NumS.constant_witness ~max_rows:2000 ~integer key facts loc with
+              | Some c -> c
+              | None -> raise Not_found) in
+         (p,(WParams [num selected],[])) :: scan i integer key admission (v::values) rest
        | _ -> raise Not_found)
-    | Letin (_,One _,value,rest,_) when observed values value -> scan i key admission values rest
+    | Letin (_,One _,value,rest,_) when observed values value ->
+      scan i integer key admission values rest
     | value when observed values value -> []
     | _ -> raise Not_found in
   match return_type arrow with
@@ -2330,7 +2337,8 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
     (try
        let admission = numeric_admission admission and key = NumS.num_of t in
        List.concat_map (fun e ->
-           try scan i key admission [] e with Not_found | NumS.Projection_limit -> []) tests
+           try scan i (typ_sort t = Int_sort) key admission [] e
+           with Not_found | NumS.Projection_limit -> []) tests
      with Not_found | Contradiction _ -> []
         | Failure msg when msg = "int_of_big_int" -> [])
   | _ -> []
@@ -2392,42 +2400,48 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
           acc := NumS.project_exists ~vars:hidden facts :: !acc);
   !acc
 
-(* Checks whether [body] contains one recursive call to [name], reachable
-   without refining any indexed datatype and keeping every numeric-bearing
-   argument unchanged, whose opened result reaches guarded [assert false]
-   arms covering every concrete point band in [bands] before any live arm. *)
-let unconditional_call_guards name written body bands =
+(* Collect guards from each recursive opening with unchanged numeric
+   arguments. The concrete proof follows direct openings and aliases so
+   its premises need no refinements from intervening bindings. *)
+let unconditional_call_bands ?(direct=false) name written body =
   let open NumDefs in
-  let band_of_arm arm = match guard_band arm with
-    | Some (Between (Literal l, Literal u)) when l = u ->
-      Some (Between (Cst (l, 1), Cst (u, 1)))
-    | _ -> None in
-  let rec guarded_assert_bands aliases = function
+  let band_of_arm params shadowed arm =
+    let endpoint = function
+      | Literal n -> Cst (n,1)
+      | Bound_value (x,_) when not (List.mem x shadowed) ->
+        (match List.find_opt (fun (_, p) -> p = Some x) params with
+         | Some (TCons (n,[t]),_) when n = integertype -> NumS.num_of t
+         | _ -> raise Not_found)
+      | Bound_value _ -> raise Not_found in
+    try Option.map (map_band endpoint) (guard_band arm) with Not_found -> None in
+  let rec guarded_assert_bands params shadowed aliases = function
     | Letin (_, _, AssertFalse _, _, _) -> []
-    | Letin (_, _, (RuntimeFailure _ as rhs), _, _) -> guarded_assert_bands aliases rhs
+    | Letin (_, _, (RuntimeFailure _ as rhs), _, _) ->
+      guarded_assert_bands params shadowed aliases rhs
     | Letin (_, PVar (a, _), Var (src, _), rest, _) when List.mem src aliases ->
-      guarded_assert_bands (a :: aliases) rest
+      guarded_assert_bands params (a :: shadowed) (a :: aliases) rest
     | Letin (_, p, rhs, rest, _) ->
-      let from_rhs = guarded_assert_bands aliases rhs in
-      if diverges rhs then from_rhs else
-        let shadowed = pat_vars [] p in
-        let remaining = List.filter (fun v -> not (List.mem v shadowed)) aliases in
-        from_rhs @ guarded_assert_bands remaining rest
+      let from_rhs = guarded_assert_bands params shadowed aliases rhs in
+      if direct || diverges rhs then from_rhs else
+        let bound = pat_vars [] p in
+        let remaining = List.filter (fun v -> not (List.mem v bound)) aliases in
+        from_rhs @ guarded_assert_bands params (bound @ shadowed) remaining rest
     | App (Lam (_, arms, _), Var (scrut, _), _) when List.mem scrut aliases ->
       let rec walk acc = function
         | [] -> acc
         | ((_, (_ :: _), AssertFalse _) as arm) :: rest ->
-          let acc = match band_of_arm arm with Some b -> b :: acc | None -> acc in
+          let acc = match band_of_arm params shadowed arm with Some b -> b :: acc | None -> acc in
           walk acc rest
-        | (One _, [], rhs) :: _ -> acc @ guarded_assert_bands aliases rhs
-        | (PVar (x, _), [], rhs) :: _ -> acc @ guarded_assert_bands (x :: aliases) rhs
+        | (One _, [], rhs) :: _ -> acc @ guarded_assert_bands params shadowed aliases rhs
+        | (PVar (x, _), [], rhs) :: _ ->
+          acc @ guarded_assert_bands params (x :: shadowed) (x :: aliases) rhs
         | _ -> acc in
       walk [] arms
     | _ -> [] in
   let rec scan_body params shadowed = function
-    | Letin (_, _, AssertFalse _, _, _) | Letin (_, _, RuntimeFailure _, _, _) -> false
+    | Letin (_, _, AssertFalse _, _, _) | Letin (_, _, RuntimeFailure _, _, _) -> []
     | Letin (_, p, rhs, rest, _) ->
-      if diverges rhs then false else
+      if diverges rhs then [] else
         let found = match p with
           | PVar (res, _) ->
             (match unwind_app rhs with
@@ -2439,20 +2453,21 @@ let unconditional_call_guards name written body bands =
                      | Some v, Var (a, _) -> v = a && not (List.mem v shadowed)
                      | _ -> false) params args in
                if same_num then
-                 let covered = guarded_assert_bands [res] rest in
-                 List.for_all (fun b -> List.mem b covered) bands
-               else false
-             | _ -> false)
-          | _ -> false in
-        found || scan_body params (pat_vars [] p @ shadowed) rest
-    | AssertLeq (_, _, rest, _) | AssertEqty (_, _, rest, _) ->
+                 (match guarded_assert_bands params (res :: shadowed) [res] rest with
+                  | [] -> []
+                  | bands -> [unique_sorted bands])
+               else []
+             | _ -> [])
+          | _ -> [] in
+        if direct then found else found @ scan_body params (pat_vars [] p @ shadowed) rest
+    | (AssertLeq (_, _, rest, _) | AssertEqty (_, _, rest, _)) when not direct ->
       scan_body params shadowed rest
-    | _ -> false in
-  let matched = ref false in
+    | _ -> [] in
+  let found = ref [] in
   iter_unconditional_arms written body (fun params outer_bound e ->
       let shadowed = if List.mem name outer_bound then [name] else [] in
-      if not !matched && scan_body params shadowed e then matched := true);
-  !matched
+      found := scan_body params shadowed e @ !found);
+  !found
 
 (* Collects concrete integer argument tuples from direct, unconditionally
    evaluated calls to [name] in [tests]. Discards continuations after
@@ -2515,7 +2530,7 @@ let concrete_test_calls name written tests =
 
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
-let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound signature written inferred loc =
+let check_key_admission ~integer_target ~gamma ~name ~body ~tests bound signature written inferred loc =
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
@@ -2526,18 +2541,19 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
       List.concat (List.map2 align xs ys)
     | TVar a,TVar b when var_sort a=var_sort b -> []
     | _ -> raise Not_found in
+  let max_rows = 8192 in
   try
-    let inferred_bound,actual,arrow = freshen_val_scheme inferred in
-    let decl = numeric_admission signature and actual = numeric_admission actual in
+    let decl = numeric_admission signature in
+    let inferred = Option.map (fun (bands,scheme) -> bands,freshen_val_scheme scheme) inferred in
+    let arrow = match inferred with Some (_,(_,_,arrow)) -> arrow | None -> written in
     let args t = TCons (tuple,arg_types t) in
     let package = return_type written in
     let inputs = align (args arrow) (args written) and outputs = align (return_type arrow) package in
     let positions = inputs @ outputs in
-    let original = List.map (fun (a,b) -> eq a b) positions @ actual @ decl in
     let input_slots = List.map (fun _ -> fresh_num_var ()) inputs
     and output_slots = List.map (fun _ -> fresh_num_var ()) outputs in
     let slots = input_slots @ output_slots in
-    let domain bound terms phi =
+    let domain ?max_rows bound terms phi =
       let bound = vars_of_list bound in
       let aliases = List.fold_left2 (fun sb term slot -> match term with
           | Lin (1,1,x) when VarSet.mem x bound && not (VarMap.mem x sb) ->
@@ -2546,22 +2562,91 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
       let matches = List.fold_left2 (fun phi term slot ->
           let term = hvsubst_term aliases term in
           if term=v slot then phi else eq term (v slot) :: phi) [] terms slots in
-      NumS.project_exists ~vars:(VarSet.diff bound (varmap_domain aliases))
+      NumS.project_exists ?max_rows ~vars:(VarSet.diff bound (varmap_domain aliases))
         (matches @ List.map (hvsubst_atom aliases) phi) in
     let inferred_terms,written_terms = List.split positions in
-    let actual_cells = domain inferred_bound inferred_terms actual in
-    let written_cells = domain bound written_terms decl in
-    let cells = concat_map (fun a -> List.map (fun b -> a @ b) written_cells) actual_cells in
-    let tag = match package with TCons (tag,_) -> tag | _ -> raise Not_found in
+    let tag = match package with
+      | TCons ((Extype _ as tag),ts) when List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts -> tag
+      | _ -> raise Not_found in
+    let same_inputs = List.map2 (fun slot (_,term) -> eq (v slot) term) input_slots inputs in
+    let inside value = function
+      | At_least lo -> [Leq (lo,value,loc)]
+      | At_most hi -> [Leq (value,hi,loc)]
+      | Between (lo,hi) -> [Leq (lo,value,loc); Leq (value,hi,loc)] in
+    let point_integer_band = function
+      | Between (Cst (lo, 1), Cst (hi, 1)) -> lo = hi
+      | _ -> false in
+    let test_premises csts =
+      List.map2 (fun (_, term) c -> eq term c) inputs csts @ decl @ same_inputs in
     let open_package at =
       let vars,prem,env = envfrag_gen_pat 0 (PCons (tag,[PVar ("x",loc)],loc)) at in
       match env with
       | [_,TCons (n,[t])] when n=integertype ->
         vars,NumS.num_of t,(unify ~use_quants:false empty_q prem).cnj_num
       | _ -> raise Not_found in
-    match policy with
-    | Restrict_calls _ -> assert false
-    | Exclude_bands bands ->
+    match inferred with
+    | None ->
+      let calls = concrete_test_calls name written tests in
+      let band_sets = unconditional_call_bands ~direct:true name written body
+          |> List.filter (fun bands -> not (List.for_all point_integer_band bands)) in
+      if calls = [] || band_sets = [] || not (Strategy.on Strategy.exclude_bands) then Unavailable else
+      (* The written package fixes the guard operand's integer sort.
+         Point alternatives pin that operand before projecting private
+         witnesses. A second private integer needs a different proof. *)
+      let vars,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
+      if List.length formals <> List.length output_slots then raise Not_found;
+      let result = match fields with
+        | [TCons (n,[t])] when n = integertype ->
+          (match NumS.num_of t with
+           | Lin (1,1,r) when var_sort r = Int_sort &&
+                             List.mem r vars && not (List.mem r formals) -> r
+           | _ -> raise Not_found)
+        | _ -> raise Not_found in
+      let aliases = varmap_of_assoc (List.combine formals output_slots) in
+      let post = List.map (hvsubst_atom aliases) (numeric_admission phi) in
+      let private_vars = VarSet.diff (vars_of_list vars) (vars_of_list (result :: formals)) in
+      let witnesses = VarSet.inter private_vars (fvs_formula post) in
+      if VarSet.exists (fun v -> var_sort v <> Num_sort) witnesses then Unavailable else
+      let written_cells = domain ~max_rows bound written_terms decl in
+      let keys = vars_of_list output_slots in
+      let value = v result in
+      let zero = Cst (0,1) in
+      let impossible = [Leq (Cst (1,1),zero,loc)] in
+      let refutes bands csts =
+        List.length csts = List.length inputs &&
+        try
+          let observed = List.map2 (fun (_,term) c -> term,c) inputs csts in
+          let at_input = function Cst _ as t -> t | t -> List.assoc t observed in
+          let alternatives = List.map (fun band -> inside value (map_band at_input band) @ post) bands in
+          let pre = test_premises csts in
+          (* A rational overapproximation of admitted keys is safe for a
+             cover, provided the concrete input actually has an admission. *)
+          Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc) &&
+          let admitted = concat_map (fun cell ->
+              let facts = pre @ cell in
+              let hidden = VarSet.diff (fvs_formula facts) keys in
+              NumS.project_exists ~max_rows ~vars:hidden facts) written_cells in
+          let points = NumS.bounded_integer_points ~max_rows ~max_points:32 value
+              (concat_map (fun facts -> List.map (fun alt -> facts @ alt) alternatives) admitted) loc in
+          let guarded = concat_map (fun p ->
+              let sb = VarMap.singleton result (p,loc) in
+              concat_map (fun alt -> NumS.project_exists ~max_rows ~vars:witnesses
+                  (NumS.subst_num_formula sb alt)) alternatives) points in
+          admitted <> [] && List.for_all (fun facts ->
+              let openings = List.filter_map (fun cell ->
+                  match NumS.satisfiable ~max_rows (facts @ cell) with
+                  | Left _ -> None
+                  | Right state -> Some (NumS.formula_of_state state,impossible)) guarded in
+              not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
+        with Not_found | NumS.Projection_limit -> false in
+      if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
+      then Refuted else Unavailable
+    | Some (bands,(inferred_bound,actual,_)) ->
+      let actual = numeric_admission actual in
+      let written_cells = domain bound written_terms decl in
+      let actual_cells = domain inferred_bound inferred_terms actual in
+      let cells = concat_map (fun a -> List.map (fun b -> a @ b) written_cells) actual_cells in
+      let original = List.map (fun (a,b) -> eq a b) positions @ actual @ decl in
       (* One typing of the call must exclude every band. For each admitted
          input there must be one key, of the inputs alone, at which no
          result the package admits lies in any band:
@@ -2572,7 +2657,6 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
       let candidate = TCons (tag,List.map (fun slot -> TVar slot) output_slots) in
       let witnesses,value,post = open_package candidate in
       let keys = vars_of_list output_slots in
-      let same_inputs = List.map2 (fun slot (_,term) -> eq (v slot) term) input_slots inputs in
       (* A paired opening follows a fully applied call. Only an actual Num
          argument, or an Integer component of an actual tuple, supplies a native
          value here. Numeric parameters inside an abstract type can be phantom. *)
@@ -2583,11 +2667,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
       let integer_inputs = if integer_target then concat_map native_values (arg_types written)
         else [] in
       let integer_witness = if integer_target then Some value else None in
-      let inside = function
-        | At_least lo -> [Leq (lo,value,loc)]
-        | At_most hi -> [Leq (value,hi,loc)]
-        | Between (lo,hi) -> [Leq (lo,value,loc); Leq (value,hi,loc)] in
-      let alternatives = List.map (fun band -> inside band @ post) bands in
+      let alternatives = List.map (fun band -> inside value band @ post) bands in
       if alternatives = [] then Unavailable else
       let witnesses = VarSet.union witnesses (NumDefs.fvs_term value) in
       match NumS.common_result_check ~integer_inputs ?integer_witness ~alternatives
@@ -2598,10 +2678,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
            scheme must satisfy, never from the tentative proposal's own
            narrowing: the written signature, necessary constraints from
            unconditional non-recursive base arms, and concrete test calls. *)
-        let point_integer_band = function
-          | Between (Cst (lo, 1), Cst (hi, 1)) -> lo = hi
-          | _ -> false in
-        let exact_bands = not integer_target || List.for_all point_integer_band bands in
+        let exact_bands = List.for_all point_integer_band bands in
         let exact_domain =
           exact_bands && (not integer_target || List.length integer_inputs <= 1) in
         let slot_vars = vars_of_list slots in
@@ -2630,8 +2707,7 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
         let test_refuted () =
           List.exists (fun csts ->
               List.length csts = List.length inputs &&
-              let test_eqs = List.map2 (fun (_, term) c -> eq term c) inputs csts in
-              let test_pre = test_eqs @ decl @ same_inputs in
+              let test_pre = test_premises csts in
               match NumS.satisfiable test_pre with
               | Left _ -> false
               | Right _ ->
@@ -2640,11 +2716,13 @@ let check_key_admission ~integer_target ~gamma ~name ~body ~tests policy bound s
                  | NumS.Uncovered { exact = true; _ } -> true
                  | _ -> false))
             (concrete_test_calls name written tests) in
-        if exact_bands && unconditional_call_guards name written body bands &&
+        if exact_bands &&
+           List.exists (fun found -> List.for_all (fun band -> List.mem band found) bands)
+             (unconditional_call_bands name written body) &&
            (domain_refuted () || test_refuted ())
         then Refuted
         else Unavailable
-  with Not_found | Terms.Contradiction _ -> Unavailable
+  with Not_found | Terms.Contradiction _ | NumS.Projection_limit -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let infer_prog ?(integer_target=false) ?check_excluded solver prog =
@@ -2707,7 +2785,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
               then retry (keep :: rest) else retry rest
             | _ -> raise exn in
       retry choices in
-  let solve_item ?(propose_call=(fun _ -> [])) ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
+  let solve_item ?(propose_call=(fun _ -> [])) ?(refutes=(fun () -> false))
+      ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
     let initial_packages = !all_ex_types in
     let exception Key_refuted in
     let search ?(call_constraints=Restrict_calls []) bounds =
@@ -2744,7 +2823,9 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       NumS.with_joint_retry (fun () ->
         let seen = ref false in
         try search (Observe_comparisons seen) with
-        | (NoAnswer _ | Contradiction _) as original when !seen ->
+        | (NoAnswer _ | Contradiction _) as original ->
+          if refutes () then raise Key_refuted;
+          if not !seen then raise original;
           let keep_original = NumS.keep_abd_failure original in
           let ambiguous = ref false and bands = ref [] in
           let try_proposals failed =
@@ -2791,6 +2872,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
       (* Refuted holds against the written signature and unconditional
          obligations alone, so it refutes the whole definition and replaces
          the earlier inconclusive failure (including any earlier error). *)
+      all_ex_types := initial_packages;
       NumS.abd_timeout_flag := false;
       NumS.abd_candidates_flag := false;
       NumS.abd_fail_flag := false;
@@ -2890,12 +2972,19 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
             let propose_call bands = match pat_loc, defsig with
               | None, Some _ -> interval_call_key !constructor_samples (Lazy.force call_signature) t e bands loc
               | _ -> [] in
+            let key_admission inferred =
+              check_key_admission ~integer_target ~gamma:!gamma ~name:x ~body:e ~tests
+                bvs sig_cn t inferred loc in
+            let refutes () =
+              pat_loc = None && defsig <> None && check_guards && tests <> [] &&
+              Strategy.on Strategy.guard_erasure &&
+              preserving_fresh_ids (fun () -> key_admission None = Refuted) in
             let admitted policy ((id,_,_,_,_),_,solution) = match policy with
               | Restrict_calls _ -> Admitted
-              | Exclude_bands _ ->
+              | Exclude_bands bands ->
                 (try
                    let _,_,_,scheme = answer id solution in
-                   check_key_admission ~integer_target ~gamma:!gamma ~name:x ~body:e ~tests policy bvs sig_cn t scheme loc
+                   key_admission (Some (bands,scheme))
                  with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
             let search ?(value_patterns=[]) ?(contract=(sig_cn,t)) () =
               let sig_cn,t = contract in
@@ -2903,7 +2992,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
                  Only a source annotation supplies a premise here. *)
               let assume_precondition = defsig <> None in
               let run separate_precondition =
-                solve_item ~propose_call ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
+                solve_item ~propose_call ~refutes ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
                   let call_signature = match call_constraints with
                     | Exclude_bands _ -> Some (Lazy.force call_signature) | Restrict_calls _ -> None in
                   let paired_openings = ref [] in

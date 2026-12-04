@@ -6681,8 +6681,8 @@ let conditional_satisfiable_charged ~charge pre openings =
           List.exists (branch true) (violations atom)) admits in
   match satisfiable pre with Left _ -> false | Right state -> possible state false openings
 
-let conditional_satisfiable pre openings =
-  conditional_satisfiable_charged ~charge:ignore pre openings
+let conditional_satisfiable ?max_rows pre openings =
+  conditional_satisfiable_charged ~charge:(row_charge max_rows) pre openings
 
 let project_single_cell ?max_rows ~vars ~admission phi =
   let charge = row_charge max_rows in
@@ -7111,6 +7111,58 @@ let coordinate_interval eqs bounds values v =
 let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
+
+let constant_witness ~max_rows ~integer value phi loc =
+  let charge = row_charge (Some max_rows) in
+  let coordinate = Terms.fresh_var (if integer then Int_sort else Num_sort) in
+  let facts = Eq (Lin (1,1,coordinate),value,loc) :: phi in
+  let variables = VarSet.elements (fvs_formula facts) in
+  let found = ref None in
+  let sample eqs bounds =
+    charge 1;
+    let assign values x =
+      let lo,hi = coordinate_interval eqs bounds values x in
+      let lo,hi =
+        if var_sort x = Int_sort then Option.map ceiling_num lo,Option.map floor_num hi
+        else lo,hi in
+      match lo,hi with
+      | Some l,Some h when l >/ h -> raise Not_found
+      | _ -> VarMap.add x (nearest_in_interval (lo,hi) (!/0)) values in
+    try
+      let values = List.fold_left assign VarMap.empty variables in
+      found := Some (expand_cst (VarMap.find coordinate values));
+      true
+    with Not_found -> false in
+  (try ignore (satisfiable_case_charged ~charge sample facts)
+   with Terms.Contradiction _ -> ());
+  !found
+
+let bounded_integer_points ~max_rows ~max_points value formulas loc =
+  let charge = row_charge (Some max_rows) in
+  let coordinate = Terms.fresh_num_var () in
+  let link = Eq (Lin (1,1,coordinate),value,loc) in
+  let points = ref [] in
+  let rec add hi n =
+    if n <=/ hi then (
+      if not (List.exists ((=/) n) !points) then (
+        if List.length !points >= max_points then raise Projection_limit;
+        points := n :: !points);
+      add hi (n +/ !/1)) in
+  let collect eqs bounds =
+    charge 1;
+    (match coordinate_interval eqs bounds VarMap.empty coordinate with
+     | Some lo,Some hi -> add (floor_num hi) (ceiling_num lo)
+     | _ -> raise Projection_limit);
+    (* Keep visiting the linear cases to cover every interval. *)
+    false in
+  List.iter (fun phi ->
+      let facts = link :: phi in
+      let hidden = VarSet.remove coordinate (fvs_formula facts) in
+      List.iter (fun cell ->
+          try ignore (satisfiable_case_charged ~charge collect cell)
+          with Terms.Contradiction _ -> ())
+        (project_exists_charged ~charge ~vars:hidden facts)) formulas;
+  List.map expand_cst !points
 
 (* The largest number of rows one check of [separating_guard] may derive.
    In the test suite no check there derives more than 14. Before the
