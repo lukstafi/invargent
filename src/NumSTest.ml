@@ -582,6 +582,8 @@ let tests = "NumS" >::: [
         (numeric_formula conclusion) in
     assert_bool "the integer midpoint is at least the lower input"
       (proves "2 m≤i+l ∧ i+l≤2 m+1 ∧ 0≤l ∧ l≤i" "l≤m");
+    assert_bool "the strict proof rounds the bounds of its cached premise"
+      (proves "1/2≤n ∧ n+k≤7/4" "k≤0");
     assert_bool "a positive fractional value is still possible for x"
       (not (proves "x≤1/2" "x≤0")));
   "integer elimination rounds stored bounds after substitution" >:: (fun () ->
@@ -593,7 +595,14 @@ let tests = "NumS" >::: [
     let goal = numeric_formula "n=2 k+1" in
     List.iter (fun state ->
         assert_bool "the new equation pins both sides to the same integer"
-          (implies_cnj state goal)) [incremental; batch]);
+          (implies_cnj state goal)) [incremental; batch];
+    let band = numeric_formula "m≤3 n ∧ 3 n≤m+1" in
+    let dividend = numeric_formula "m=3 k+1" in
+    let old = satisfiable_exn ~round_int:true band in
+    assert_bool "both bounds round inward after the substitution"
+      (not (is_right (satisfiable ~round_int:true ~state:old dividend)));
+    assert_bool "solving the same conjunction in one batch is also inconsistent"
+      (not (is_right (satisfiable ~round_int:true (band @ dividend)))));
   "project private admission witnesses onto shared coordinates" >:: (fun () ->
     let hidden = vars_of_list [VNam (Int_sort, "j"); VNam (Int_sort, "l")] in
     let check domain expected =

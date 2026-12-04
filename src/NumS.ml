@@ -1001,6 +1001,7 @@ type quant_viol_response =
 let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
+  let round_int = round_int && not strict in
   let storeable, use_quants, bvs = match use_quants with
     | Ignore_viol -> false, false, VarSet.empty
     | Store_viol bvs -> true, true, bvs
@@ -1008,13 +1009,16 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let eqs =
     if VarMap.is_empty eqs' then eqs
     else varmap_merge (subst_eqs ~cmp_v ~sb:eqs' eqs) eqs' in
+  (* A substitution can round both sides of an old pivot inward. Pair
+     the updated sides, including bounds from a rational premise state. *)
+  let ineqs, ineqn =
+    if round_int then VarMap.empty, unsolve ineqs @ ineqn
+    else ineqs, ineqn in
   let eqs_implicits = ref [] in
   let round_rows rows =
-    if round_int && not strict then List.map round_closed_row rows else rows in
-  let round_bound ~is_lhs v w =
-    if round_int && not strict then round_bound ~is_lhs v w else w in
+    if round_int then List.map round_closed_row rows else rows in
   let subst_side_ineq ~is_lhs v sb ohs w =
-    let vars, cst, lc as w' = round_bound ~is_lhs v (subst_w ~cmp_v sb w) in
+    let vars, cst, lc as w' = subst_w ~cmp_v sb w in
     if affine_mem ~is_lhs:(not is_lhs) w' ohs
     then eqs_implicits := ((v,!/(-1))::vars,cst,lc) :: !eqs_implicits;
     w' in
@@ -1171,7 +1175,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
         merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let trans_affine ~is_lhs rows =
         let bounds = trans_affine ~is_lhs rows in
-        if round_int && not strict then
+        if round_int then
           affine_map ~is_lhs (round_bound ~is_lhs v) bounds
         else bounds in
       let more_ineqs =
