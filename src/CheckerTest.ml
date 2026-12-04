@@ -25,7 +25,7 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
       Infer.reset_state ();
       let program = Parser.program Lexer.token (Lexing.from_string source) in
       let _, annot =
-        Infer.infer_prog ~integer_target:true
+        Infer.infer_prog
           ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
           (Infer.normalize_program program) in
       try InvarGenT.check_annotated annot; None
@@ -54,7 +54,7 @@ let refused ?(iterations = !Invariants.timeout_count) expected source () =
           Terms.reset_state ();
           Infer.reset_state ();
           let program = Parser.program Lexer.token (Lexing.from_string source) in
-          ignore (Infer.infer_prog ~integer_target:true
+          ignore (Infer.infer_prog
                     ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
                     (Infer.normalize_program program))))
 
@@ -388,7 +388,7 @@ let infer_text ?(num_abduction_timeout = !NumS.abd_timeout_count) ~file source =
   Infer.reset_state ();
   Defs.current_file_name := file;
   let program = Parser.program Lexer.token (Lexing.from_string source) in
-  snd (Infer.infer_prog ~integer_target:true
+  snd (Infer.infer_prog
          ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
          (Infer.normalize_program program))
 
@@ -1174,7 +1174,7 @@ let use : Probe (2,0,1) = probe
         Infer.reset_state ();
         let program = Parser.program Lexer.token (Lexing.from_string source) in
         let _, annot =
-          Infer.infer_prog ~integer_target:false
+          Infer.infer_prog
             ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
             (Infer.normalize_program program) in
         let old_rlimit = !Checker.rlimit in

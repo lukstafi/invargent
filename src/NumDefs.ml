@@ -186,6 +186,11 @@ let add t1 t2 =
 
 let diff t1 t2 = add t1 (scale_term (-1) 1 t2)
 
+let int_complement = function
+  | Leq (a,b,loc) when term_sort a = Int_sort && term_sort b = Int_sort ->
+    Some (Leq (add b (Cst (1,1)),a,loc))
+  | _ -> None
+
 let subst_atom unbox sb = function
   | Eq (t1, t2, loc) ->
     Eq (subst_term unbox sb t1, subst_term unbox sb t2, loc)

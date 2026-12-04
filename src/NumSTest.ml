@@ -24,6 +24,11 @@ let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
 let numeric_formula s =
   sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
 
+let sorted_result_possible ?alternatives ~keys ~witnesses ~admissions ~post pre =
+  match common_result_check ?alternatives ~keys ~witnesses ~admissions ~post pre with
+  | Covered -> false
+  | Uncovered _ -> true
+
 let with_search_rows limit f =
   let saved = !search_max_rows in
   search_max_rows := limit;
@@ -264,13 +269,11 @@ let tests = "NumS" >::: [
     assert_bool "the key two alone" (witnessed "n=2" post);
     assert_bool "a total maximum has a witness everywhere" (witnessed "0=0" "k=max(n,1) ∧ 1<=k"));
   "one key must exclude every band before the result is chosen (#38)" >:: (fun () ->
-    let v name = VNam (Int_sort,name) in
-    let l = Lin (1,1,v "l") in
-    (* The plain order: ∀inputs ∃k ∀l. post → l outside every band. *)
-    let excluded ?(integral=false) ?(inputs=[]) pre domain post bands =
-      not (common_result_possible ~integer_inputs:inputs
-             ?integer_witness:(if integral then Some l else None)
-             ~keys:(VarSet.singleton (v "k")) ~witnesses:(VarSet.singleton (v "l"))
+    (* The plain order: ∀inputs ∃x ∀y. post → y outside every band. *)
+    let key = VarSet.singleton (VNam (Num_sort, "x")) in
+    let excluded pre domain post bands =
+      not (sorted_result_possible ~keys:key
+             ~witnesses:(VarSet.singleton (VNam (Num_sort, "y")))
              ~admissions:[numeric_formula domain] ~post:[]
              ~alternatives:(List.map (fun b -> numeric_formula b @ numeric_formula post) bands)
              (numeric_formula pre)) in
@@ -278,25 +281,25 @@ let tests = "NumS" >::: [
        it, could find its own key. *)
     let excluded_after pre domain post bands =
       List.for_all (fun band ->
-          not (common_result_possible ~keys:(VarSet.singleton (v "k"))
+          not (common_result_possible ~keys:key
                  ~witnesses:VarSet.empty ~admissions:[numeric_formula domain]
                  ~post:(numeric_formula post) (numeric_formula (pre ^ " ∧ " ^ band)))) bands in
-    let width = "1<=k ∧ k<=n" and band = "min(l+1 + -k,k+1 + -l)<=0" in
+    let width = "1<=x ∧ x<=n" and band = "min(y+1 + -x,x+1 + -y)<=0" in
     assert_bool "no open band of width two covers 1..3"
-      (not (excluded "n=3" width band ["1<=l ∧ l<=n"]));
+      (not (excluded "n=3" width band ["1<=y ∧ y<=n"]));
     assert_bool "a key after the result excludes 1..3"
-      (excluded_after "n=3" width band ["1<=l ∧ l<=n"]);
+      (excluded_after "n=3" width band ["1<=y ∧ y<=n"]);
     assert_bool "the key 3/2 excludes 1..2 in either order"
-      (excluded "n=2" width band ["1<=l ∧ l<=n"] &&
-       excluded_after "n=2" width band ["1<=l ∧ l<=n"]);
-    let offset = "i + -n<=k ∧ k<=i" and interval = "k<=l ∧ l<=k+n" in
+      (excluded "n=2" width band ["1<=y ∧ y<=n"] &&
+       excluded_after "n=2" width band ["1<=y ∧ y<=n"]);
+    let offset = "i + -n<=x ∧ x<=i" and interval = "x<=y ∧ y<=x+n" in
     let state = "i= -1 ∧ n=2" in
     assert_bool "each guard alone has a key of its own"
-      (excluded state offset interval ["l=0"] && excluded state offset interval ["l= -2"]);
+      (excluded state offset interval ["y=0"] && excluded state offset interval ["y= -2"]);
     assert_bool "no single interval holding -1 avoids both 0 and -2"
-      (not (excluded state offset interval ["l=0"; "l= -2"]));
+      (not (excluded state offset interval ["y=0"; "y= -2"]));
     assert_bool "a key for each guard excludes both"
-      (excluded_after state offset interval ["l=0"; "l= -2"]));
+      (excluded_after state offset interval ["y=0"; "y= -2"]));
   "a scalar return can require a strict split in its opening key (limit_result_keys)" >:: (fun () ->
     let v n = VNam (Int_sort,n) in
     let key = v "k" and result = v "l" in
@@ -319,58 +322,45 @@ let tests = "NumS" >::: [
      | _ -> assert_failure "no affine key");
     assert_equal None (propose "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
-    let v name = VNam (Int_sort,name) in
-    let l = Lin (1,1,v "l") and i = Lin (1,1,v "i") in
-    let excluded integral inputs pre post band =
-      not (common_result_possible ~integer_inputs:inputs
-             ?integer_witness:(if integral then Some l else None)
-             ~keys:(VarSet.singleton (v "k")) ~witnesses:(VarSet.singleton (v "l"))
-             ~admissions:[numeric_formula "k=0"] ~post:[]
-             ~alternatives:[numeric_formula band @ numeric_formula post]
-             (numeric_formula pre)) in
-    let half = "0<=l ∧ 2 l<=3 ∧ min(l,3 + -2 l)<=0" in
-    assert_bool "only 3/2 lies in the band" (not (excluded false [] "0=0" half "1<=l ∧ l<=2"));
-    assert_bool "an integral result misses 3/2" (excluded true [] "0=0" half "1<=l ∧ l<=2");
-    let joint = "0<=l ∧ 2 l+2 i<=5 ∧ min(l,5 + -2 i + -2 l)<=0" in
-    let flag = "0<=i ∧ i<=2" in
-    assert_bool "a rational flag lets 5/2-i into the guard"
-      (not (excluded true [] flag joint "1<=l"));
+    let excluded witness pre post band =
+      let post = numeric_formula band @ numeric_formula post in
+      not (sorted_result_possible
+             ~keys:(VarSet.singleton (VNam (Num_sort, "x")))
+             ~witnesses:(VarSet.singleton witness)
+             ~admissions:[numeric_formula "x=0"] ~post (numeric_formula pre)) in
+    assert_bool "a rational result in the band can be three halves"
+      (not (excluded (VNam (Num_sort, "y")) "0=0"
+              "0<=y ∧ 2 y<=3 ∧ min(y,3 + -2 y)<=0" "1<=y ∧ y<=2"));
+    assert_bool "an integral result misses three halves"
+      (excluded (VNam (Int_sort, "l")) "0=0"
+         "0<=l ∧ 2 l<=3 ∧ min(l,3 + -2 l)<=0" "1<=l ∧ l<=2");
+    assert_bool "a rational flag lets 5/2-y into the guard"
+      (not (excluded (VNam (Int_sort, "l")) "0<=y ∧ y<=2"
+              "0<=l ∧ 2 l+2 y<=5 ∧ min(l,5 + -2 y + -2 l)<=0" "1<=l"));
     assert_bool "an integral flag and result leave only zero"
-      (excluded true [i] flag joint "1<=l"));
-  "only the observed payload must be integral" >:: (fun () ->
-    let v name = VNam (Int_sort,name) in
-    let l = Lin (1,1,v "l") in
-    let possible ?(result=l) pre domains post =
-      common_result_possible ~integer_result:result ~keys:(VarSet.singleton (v "k"))
-        ~witnesses:(VarSet.singleton (v "m"))
+      (excluded (VNam (Int_sort, "l")) "0<=i ∧ i<=2"
+         "0<=l ∧ 2 l+2 i<=5 ∧ min(l,5 + -2 i + -2 l)<=0" "1<=l"));
+  "observations and witnesses keep their numeric sorts" >:: (fun () ->
+    let possible pre domains post =
+      sorted_result_possible ~keys:(VarSet.singleton (VNam (Num_sort, "x")))
+        ~witnesses:(VarSet.singleton (VNam (Num_sort, "y")))
         ~admissions:(List.map numeric_formula domains) ~post:(numeric_formula post)
         (numeric_formula pre) in
-    let ends = ["k= -1";"k=0 ∧ i=0";"k=0 ∧ i=1"] in
-    let unit = "i=l ∧ 0≤i ∧ i≤1" in
+    let ends = ["x= -1";"x=0 ∧ z=0";"x=0 ∧ z=1"] in
     assert_bool "the open unit interval contains no integer"
-      (not (possible unit ends "k≤ -1"));
-    assert_bool "doubling the observed coordinate retains the midpoint"
-      (possible ~result:(Lin (2,1,v "l")) unit ends "k≤ -1");
+      (not (possible "z=l ∧ 0≤z ∧ z≤1" ends "x≤ -1"));
+    assert_bool "doubling the rational observation retains the midpoint"
+      (possible "n=2 z ∧ 0≤z ∧ z≤1" ends "x≤ -1");
     assert_bool "an admitted half key excludes one"
-      (not (possible "l=1" ["2 k=1"] "l≤k"));
-    assert_bool "each half-integral package witness remains legal"
-      (possible "l=1" ["k=0";"k=1"] "2 m=k+l"));
-  "integrality is joint across native values only" >:: (fun () ->
-    let v name = VNam (Int_sort,name) in
-    let i = Lin (1,1,v "i") and l = Lin (1,1,v "l") in
-    let possible ?integer_result inputs pre =
-      common_result_possible ?integer_result ~integer_inputs:inputs
-        ~keys:(VarSet.singleton (v "k")) ~witnesses:(VarSet.singleton (v "m"))
-        ~admissions:[numeric_formula "2 k=1"] ~post:(numeric_formula "2 m=k+l")
-        (numeric_formula pre) in
-    assert_bool "a result alone can use a fractional input"
-      (possible ~integer_result:l [] "2 l+2 i=5");
-    assert_bool "the primitive integer sum misses a half"
-      (not (possible ~integer_result:l [i] "2 l+2 i=5"));
-    assert_bool "native input constraints also apply without a designated result"
-      (not (possible [i;l] "2 l+2 i=5"));
-    assert_bool "the whole affine index is integral, its parameter can be fractional"
-      (possible ~integer_result:l [Lin (2,1,v "i")] "2 i=1 ∧ l=2"));
+      (not (possible "l=1" ["2 x=1"] "l≤x"));
+    assert_bool "rational package witnesses can depend on the key"
+      (possible "l=1" ["x=0";"x=1"] "2 y=x+l");
+    assert_bool "a result can share a constraint with a fractional input"
+      (possible "2 l+2 z=5" ["2 x=1"] "2 y=x+l");
+    assert_bool "two integral observations cannot sum to a half"
+      (not (possible "2 l+2 i=5" ["2 x=1"] "2 y=x+l"));
+    assert_bool "an integral affine index can have a rational parameter"
+      (possible "n=2 z ∧ 2 z=1 ∧ l=2" ["2 x=1"] "2 y=x+l"));
   "negative guard proposals preserve a witness in each live branch" >:: (fun () ->
     let check required forbidden =
       let live = List.map (fun s -> satisfiable_exn (numeric_formula s)) required in
@@ -393,10 +383,9 @@ let tests = "NumS" >::: [
     check ["2 i= -1 ∧ 3 j= -1"] ["min|max(i,j)"];
     check ["3 i=1 ∧ 4 j=1"] ["min||max(i,j)"]);
   "native equations must have a simultaneous integral solution" >:: (fun () ->
-    let term name = Lin (1,1,VNam (Int_sort,name)) in
     let possible pre =
-      common_result_possible ~integer_result:(term "l") ~integer_inputs:[term "i";term "i1"]
-        ~keys:VarSet.empty ~witnesses:VarSet.empty ~admissions:[[]] ~post:[] (numeric_formula pre) in
+      sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
+        ~admissions:[[]] ~post:[] (numeric_formula pre) in
     assert_bool "individually attainable rounded rows can have a fractional intersection"
       (not (possible "1≤5 i+5 l ∧ 5 i+5 l≤9 ∧ -4≤5 i + -5 l ∧ 5 i + -5 l≤4"));
     assert_bool "a free rational direction need not contain a native tuple"
@@ -409,30 +398,30 @@ let tests = "NumS" >::: [
     assert_bool "each alternative has its own equality system" (not (possible (endpoints "3")));
     assert_bool "one attainable alternative suffices" (possible (endpoints "2")));
   "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
-    let keys = VarSet.singleton (VNam (Int_sort, "k"))
+    let keys = VarSet.singleton (VNam (Num_sort, "x"))
     and witnesses = VarSet.singleton (VNam (Int_sort, "l")) in
-    let post = numeric_formula "k≤l ∧ l≤k+n" in
+    let post = numeric_formula "x≤l ∧ l≤x+n" in
     let alternatives = [
       numeric_formula "0≤l ∧ l≤0" @ post;
       numeric_formula "0≤l+2 ∧ l+2≤0" @ post;
     ] in
     let verdict admissions pre =
-      common_result_check ~integer_inputs:[Lin (1, 1, VNam (Int_sort, "n"))]
+      common_result_check
         ~alternatives ~keys ~witnesses ~admissions:[numeric_formula admissions]
         ~post:[] (numeric_formula pre) in
-    (* At state -1 and n = 1, k = -3/2 avoids both 0 and -2. *)
-    assert_equal Covered (verdict "k+1≤0 ∧ 0≤k+n+1" "n=1");
+    (* At state -1 and n = 1, x = -3/2 avoids both 0 and -2. *)
+    assert_equal Covered (verdict "x+1≤0 ∧ 0≤x+n+1" "n=1");
     (* At state -1 and n >= 0, n <= 1 is covered while n >= 2 is not. *)
     assert_equal (Uncovered { exact = true; none_covered = false })
-      (verdict "k+1≤0 ∧ 0≤k+n+1" "0≤n");
-    (* Requiring k <= -2 pins -2 inside every interval [k, k+n] containing -1. *)
+      (verdict "x+1≤0 ∧ 0≤x+n+1" "0≤n");
+    (* Requiring x <= -2 pins -2 inside every interval [x, x+n] containing -1. *)
     assert_equal (Uncovered { exact = true; none_covered = true })
-      (verdict "k+2≤0 ∧ 0≤k+n+1" "1≤n");
+      (verdict "x+2≤0 ∧ 0≤x+n+1" "1≤n");
     (* A key available only at fractional n = 1/2 does not cover integer n in [0, 1]. *)
-    let frac_post = numeric_formula "2 n=1 ∧ k≤l ∧ l≤k+1" in
+    let frac_post = numeric_formula "2 n=1 ∧ x≤l ∧ l≤x+1" in
     assert_equal (Uncovered { exact = true; none_covered = true })
-      (common_result_check ~integer_inputs:[Lin (1, 1, VNam (Int_sort, "n"))]
-         ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "k≤l ∧ l≤k+1"]
+      (common_result_check
+         ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "x≤l ∧ l≤x+1"]
          ~keys ~witnesses ~admissions:[frac_post]
          ~post:[] (numeric_formula "0≤n ∧ n≤1")));
   "#128: quantified_clauses_valid handles alternating prefixes and guarded sibling clauses" >:: (fun () ->
@@ -705,6 +694,60 @@ let tests = "NumS" >::: [
     check [base; step] true;
     check [step; base] true;
     check [base; step; "n1=n3+2 ∧ n2=2 n3+3"] false);
+
+  "sort-directed complements and redundancy checks" >:: (fun () ->
+    let check formula expected = match numeric_formula formula with
+      | [atom] ->
+        let actual = Option.map (fun a -> Format.asprintf "%a" pr_atom a) (int_complement atom)
+        and expected = Option.map (fun s -> Format.asprintf "%a" pr_atom
+            (List.hd (numeric_formula s))) expected in
+        assert_equal expected actual
+      | _ -> assert_failure "expected one comparison" in
+    check "n≤0" (Some "1≤n");
+    check "x≤0" None;
+    check "n≤x" None;
+    let keeps guard cmp =
+      prune_redundant q ~guard:(numeric_formula guard) ~initstep:false
+        (numeric_formula cmp) <> [] in
+    assert_bool "default pruning preserves bounds used by rational elimination"
+      (keeps "n≤1/2" "1/2 n≤0");
+    let saved = !strong_int_pruning in
+    Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+        strong_int_pruning := true;
+        assert_bool "the weakening heuristic can discard an adjacent integer bound"
+          (not (keeps "n≤1" "1/2 n≤0"));
+        assert_bool "a two-unit violation survives after clearing denominators"
+          (keeps "n≤2" "1/2 n≤0");
+        assert_bool "a mixed row admits a strict fractional counterexample"
+          (keeps "n+x≤1/2" "1/2 n+1/2 x≤0")));
+
+  "stronger pruning uses the margin on integer extrema" >:: (fun () ->
+    let keeps guard goal =
+      prune_redundant q ~guard:(numeric_formula guard)
+        ~allow_weakening:true ~initstep:true (numeric_formula goal) <> [] in
+    let saved = !strong_int_pruning in
+    Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+        strong_int_pruning := false;
+        assert_bool "default pruning keeps the equality at the maximum"
+          (keeps "0≤j ∧ j≤1 ∧ 0≤k ∧ k≤1 ∧ 0≤n ∧ n≤1" "n=max(j,k)");
+        strong_int_pruning := true;
+        assert_bool "the integer unit margin can discard that equality"
+          (not (keeps "0≤j ∧ j≤1 ∧ 0≤k ∧ k≤1 ∧ 0≤n ∧ n≤1" "n=max(j,k)"));
+        assert_bool "the rational equality still matters"
+          (keeps "0≤y ∧ y≤1 ∧ 0≤z ∧ z≤1 ∧ 0≤x ∧ x≤1" "x=max(y,z)")));
+
+  "hull reconstruction retains a rational face on integer coordinates" >:: (fun () ->
+    let bound = numeric_formula "n≤0" in
+    let branch = numeric_formula "n≤0 ∧ n≤k ∧ k≤1/2" in
+    let vs = fvs_formula branch in
+    let saved = !strong_int_pruning in
+    let _,_,result,_ =
+      Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+          strong_int_pruning := true;
+          disjelim q ~target_vs:vs ~preserve:vs
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false [[],branch]) in
+    assert_bool "n = 1/4 at k = 1/2 violates a face of the rational hull"
+      (implies_cnj (satisfiable_exn result) bound));
 
   "generalize two rational endpoints" >:: (fun () ->
     let bounds = numeric_formula "1/2<=n1 ∧ n1<=3/2" in

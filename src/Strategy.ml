@@ -53,7 +53,7 @@ let name_consumed_matches = define "name_consumed_matches"
 
 (* Guards and comparisons. *)
 let guard_erasure = define "guard_erasure"
-    "integer target: certify guarded assert false arms, retrying with comparison goals"
+    "certify guarded assert false arms, retrying with comparison goals"
 let complement_proofs = define "complement_proofs"
     "retry proving the complements of failed guard comparisons"
 let boundary_probes = define "boundary_probes"

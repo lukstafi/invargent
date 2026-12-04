@@ -8,7 +8,7 @@ open OUnit
    integer target as the command line is, or the rejection it raises. *)
 let infer_fixture file =
   let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
-  match InvarGenTTest.infer_source ~integer_target:true source with
+  match InvarGenTTest.infer_source source with
   | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
   | exception exn -> Error exn
 

@@ -316,11 +316,11 @@ let run_example ?test_annot ?cmp_sig ?full_annot name () =
         (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
     name ()
 
-let infer_source ?(integer_target=false) source =
+let infer_source source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = InvarGenT.parse (Lexing.from_string source) in
-  Infer.infer_prog ~integer_target ~check_excluded:InvarGenT.solve_checked
+  Infer.infer_prog ~check_excluded:InvarGenT.solve_checked
     InvarGenT.solver (Infer.normalize_program program)
 
 let check_and_run annot =
@@ -421,11 +421,11 @@ let assert_rejected msg expected run =
 
 (** A negative control: [source] must be rejected for the [expected]
     reason. *)
-let assert_rejects ?integer_target msg expected source =
+let assert_rejects msg expected source =
   let file = !Defs.current_file_name in
   Defs.current_file_name := "<inline source>";
   Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
-      assert_rejected msg expected (fun () -> ignore (infer_source ?integer_target source)))
+      assert_rejected msg expected (fun () -> ignore (infer_source source)))
 
 
 (** {2 Guarded arms of real code (#6, #12)}
@@ -498,8 +498,8 @@ let real_code_originals = [
 ]
 
 (** The scheme inference gives [name], compared by its tokens. *)
-let assert_scheme ?integer_target ?(check=false) expected name source =
-  let sigs, annot = infer_source ?integer_target source in
+let assert_scheme ?(check=false) expected name source =
+  let sigs, annot = infer_source source in
   let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
   assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
     (signature_tokens expected = signature_tokens actual);
@@ -779,6 +779,23 @@ let fractional = needs_half half
               (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
             close_out chan;
             assert_equal 0 (Sys.command ("ocaml -noinit " ^ Filename.quote path))));
+      "numeric conditionals prove the integer else guard" >:: (fun () ->
+        let source = {|
+external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"
+external let above : ∀n[1≤n]. Integer n → Integer 1 = "fun n -> assert (n >= 1); 1"
+external let check_zero : ∀n. Integer n → Bool = "fun n -> assert (n = 0); true"
+external let one : ∀n. Integer n → Bool = "fun n -> assert (n = 1); true"
+let plain : ∀n. Integer n → Bool = fun a ->
+  if a <= 0 then check_zero (below a) else one (above a)
+let packed : ∀n. Integer n → ∃i[0≤i ∧ i≤1]. Integer i = fun a ->
+  eif a <= 0 then below a else above a
+let eq = plain 0
+let gt = plain 1
+let packed_eq = let r = packed 0 in check_zero r
+let packed_gt = let r = packed 1 in one r
+|} in
+        let _, annot = infer_source source in
+        check_and_run annot);
       "rational values cannot be guard operands" >::: (
         let externals = {|
 external let half : Num (1/2) = "0.5"
@@ -1062,10 +1079,10 @@ let pick = efunction
       "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
         let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
         let reached = Strategy.without [] (fun () ->
-            ignore (infer_source ~integer_target:true source);
+            ignore (infer_source source);
             List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
         assert_bool "keep_discarded_retry should be reached" reached;
-        assert_rejects ~integer_target:true "k = 1 is outside the inferred domain"
+        assert_rejects "k = 1 is outside the inferred domain"
           Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Integer i → Integer 0 = fun x -> " in
@@ -1130,7 +1147,7 @@ let pick = efunction
       "#93: a min requirement projects onto the parameter" >::
         run_example "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "external let id : ∀i,j[i = j]. Integer i → Integer j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)\nlet good = f 0"));
       "#77: the written precondition admits the min requirement" >::
@@ -1143,27 +1160,27 @@ let pick = efunction
           (source ^ "\nlet outside = f 1"));
       "#129: the written precondition admits the min requirement in let rec" >:: (fun () ->
         Strategy.without ["export_precondition"] (fun () ->
-            assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+            assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: a recursive call proves the guard at its own instance" >:: (fun () ->
         let body arg = need_min ^
           "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> if s <= -1 then f " ^
           arg ^ " else need s" in
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (body "(s + 1)" ^ "\nlet inside = f -2");
         let source = body "1" in
         let text (start, stop) =
           String.sub source start.Lexing.pos_cnum (stop.Lexing.pos_cnum - start.Lexing.pos_cnum) in
-        match infer_source ~integer_target:true source with
+        match infer_source source with
         | _ -> assert_failure "the recursive call must prove 1 ≤ 0"
         | exception (Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, loc) as exn) ->
           assert_bool (Terms.pr_to_str Terms.pr_exception exn)
@@ -1198,7 +1215,7 @@ let pick = efunction
             let ((schemes, annot), lines), reached =
               Strategy.without [] (fun () ->
                   let res = Trace.capture (fun () ->
-                      infer_source ~integer_target:true (prefix ^ def)) in
+                      infer_source (prefix ^ def)) in
                   res, List.memq Strategy.value_patterns (Strategy.reached ())) in
             assert_equal ~msg:(label ^ ": expected one solve without a value-pattern retry")
               ~printer:string_of_int 1 (count_solves lines);
@@ -1221,7 +1238,7 @@ let pick = efunction
             let ((schemes, annot), lines), reached =
               Strategy.without [] (fun () ->
                   let res = Trace.capture (fun () ->
-                      infer_source ~integer_target:true
+                      infer_source
                         (rpacket ^
                          "let f : ∀x,y[x ≤ 5 ∧ y = min(0, x)]. RPacket x → Bool = fun p -> ruse p")) in
                   res, List.memq Strategy.value_patterns (Strategy.reached ())) in
@@ -1243,7 +1260,7 @@ let pick = efunction
           let (schemes, annot), lines =
             Strategy.without [] (fun () ->
                 let res = Trace.capture (fun () ->
-                    infer_source ~integer_target:true (packet ^ def)) in
+                    infer_source (packet ^ def)) in
                 assert_bool (label ^ ": value_patterns should be consulted")
                   (List.memq Strategy.value_patterns (Strategy.reached ()));
                 res) in
@@ -1254,7 +1271,7 @@ let pick = efunction
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
           let narrowed, _ =
             Strategy.without ["value_patterns"] (fun () ->
-                infer_source ~integer_target:true (packet ^ def)) in
+                infer_source (packet ^ def)) in
           assert_bool (label ^ ": disabling value_patterns must leave a narrower guard")
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed)
              <> "∀n[n ≤ 5]. Packet n → Bool") in
@@ -1266,15 +1283,15 @@ let pick = efunction
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)\ntest (f 5)" in
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Integer n → Bool" "f"
           (phantom_use ~mk:"k ≤ 5" ~use:"i = max (k, 3)" ^ f);
-        assert_scheme ~integer_target:true ~check:true "∀n[5 ≤ n]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[5 ≤ n]. Integer n → Bool" "f"
           (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
       "#93: a projection can narrow an inferred guard under a written precondition" >:: (fun () ->
         let body = "let f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\nlet good = f 0" in
         let linear = "external let need : ∀i[i ≤ 0]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
         List.iter (fun need ->
-            assert_scheme ~integer_target:true ~check:true
+            assert_scheme ~check:true
               "∀n[n ≤ 0 ∧ n ≤ 1]. Integer n → Bool" "f" (need ^ body))
           [need_min; linear]);
       "#93: a residual projecting to separated rays is refused" >:: (fun () ->
@@ -1282,40 +1299,38 @@ let pick = efunction
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
            "Integer i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
       "#93: an annotated binding exports the surviving cell of its residual" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Integer n → Bool" "f"
+        assert_scheme ~check:true "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Integer n → Bool" "f"
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
            "Integer i → Bool = \"fun _ -> true\"\n" ^
            "let f : ∀n[n ≤ 21/4]. Integer n → Bool = fun s -> need s\nlet good = f 5"));
       "#131: a written upper bound keeps the witness arm through zero" >:: (fun () ->
-        assert_scheme ~integer_target:true ~check:true
+        assert_scheme ~check:true
           "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
           (bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" ^
            "\nexternal let at_zero : Num 0 = \"0.\"\nlet good = f at_zero"));
       "#131: a written upper bound keeps the witness arm through minus one" >:: (fun () ->
         let source = bounded_witness "min(y,-y) ≤ -1" "x ≤ 0" in
-        assert_scheme ~integer_target:true ~check:true
+        assert_scheme ~check:true
           "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
           (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
-        assert_rejects ~integer_target:true "zero is outside the projected domain"
+        assert_rejects "zero is outside the projected domain"
           Num_abduction (source ^ "\nexternal let at_zero : Num 0 = \"0.\"\nlet outside = f at_zero"));
       "#131: a written domain between the witness arms still has no witness" >:: (fun () ->
-        assert_rejects ~integer_target:true "neither arm has a witness under the written bounds"
+        assert_rejects "neither arm has a witness under the written bounds"
           Hidden_extremum (bounded_witness "min(y,1 + -y) ≤ 0" "1/8 ≤ x ∧ x ≤ 1/4"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
-          List.iter (fun integer_target ->
-              assert_rejects ~integer_target "the result 1 exceeds max (k-1, 1-k) at k = 1"
-                Hidden_extremum (written_result ~domain:"0≤k ∧ k≤2"
-                                   ~post:"m=max(k + -1, 1 + -k) ∧ l≤m" ~result:"1");
-              assert_rejects ~integer_target "the result 1 fails only at the key 1/2"
-                Hidden_extremum (written_result ~domain:"0≤k ∧ k≤1"
-                                   ~post:"m=max(2 k + -1, 1 + -2 k) ∧ 0≤l ∧ l≤1 ∧ min(l, 1 + -m)≤0"
-                                   ~result:"1"))
-            [true; false]));
+          assert_rejects "the result 1 exceeds max (k-1, 1-k) at k = 1"
+            Hidden_extremum (written_result ~domain:"0≤k ∧ k≤2"
+                               ~post:"m=max(k + -1, 1 + -k) ∧ l≤m" ~result:"1");
+          assert_rejects "the result 1 fails only at the key 1/2"
+            Hidden_extremum (written_result ~domain:"0≤k ∧ k≤1"
+                               ~post:"m=max(2 k + -1, 1 + -2 k) ∧ 0≤l ∧ l≤1 ∧ min(l, 1 + -m)≤0"
+                               ~result:"1")));
       "#7: a guard cannot open a postcondition the body breaks" >:: (fun () ->
         with_iterations 4 (fun () ->
           (* The refused residual keeps the arm, which then fails to type. *)
-          assert_rejects ~integer_target:true "the erased arm is reachable at k = 1" Type_mismatch
+          assert_rejects "the erased arm is reachable at k = 1" Type_mismatch
             (nat ^ "external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n" ^
              "let rec run : ∀k[0≤k ∧ k≤2]. Nat → ∃l,m[m=max(k + -1, 1 + -k) ∧ l≤m]. Integer l =\n" ^
              "  efunction\n  | Z -> 1\n" ^
@@ -1324,7 +1339,7 @@ let pick = efunction
              "test (let q = run (S (S Z)) in observe q)")));
       "#7: a residual that forces the precondition cannot erase a sibling arm" >:: (fun () ->
         (* The refused residual keeps the arm, which then fails to type. *)
-        assert_rejects ~integer_target:true "the erased arm is reachable at s = 1" Type_mismatch
+        assert_rejects "the erased arm is reachable at s = 1" Type_mismatch
           ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)"));
       "#7: min/max requirements that every admitted parameter meets" >:: (fun () ->
@@ -1460,7 +1475,7 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Bounded → Bool" "f"
           (shape1_decls "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a h -> let t = mk 0 in match h with BWrap x -> use a x t");
         let shape1_mka_decls mk_guard n_guard =
@@ -1469,10 +1484,10 @@ let pick = efunction
           "external let mk : ∀m,k[" ^ mk_guard ^ "]. Integer m → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "T k → Integer m → Integer i → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Bounded → Bool" "f"
           (shape1_mka_decls "m ≤ k" "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
-        assert_scheme ~integer_target:true ~check:true "Outer → Bounded → Bool" "f"
+        assert_scheme ~check:true "Outer → Bounded → Bool" "f"
           ("datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
            shape1_decls "0 ≤ n ∧ n ≤ 2" ^
            "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t");
@@ -1498,7 +1513,7 @@ let pick = efunction
           "datatype Phantom : int\n" ^
           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
           "external let use : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (choice_decls "n ≤ 5" "n ≤ 5" ^ shape2_use ^
            "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
         assert_rejects "second sibling arm with n <= 6 exceeds k <= 5" Hidden_extremum
@@ -1510,9 +1525,9 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
           "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B _ -> True");
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (incompat_decls ^ "let f = let t = mk 0 in function A _ -> True | B x -> le x t");
         assert_rejects "incompatible sibling arms sharing outer mk 0 must be refused" Hidden_extremum
           (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B x -> le x t");
@@ -1523,7 +1538,7 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Choice → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Choice → Bool" "f"
           (comb_decls "0 ≤ n ∧ n ≤ 3" ^
            "let f = fun a c -> let t = mk 0 in match c with A x -> use a x t | B x -> use a x t");
         assert_rejects "negative n in second sibling arm refutes combined Shape 1 + Shape 2" Hidden_extremum
@@ -1678,7 +1693,7 @@ let pick = efunction
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
         let client = "\nexternal let negative : ∀i[i≤0]. Integer i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
-        assert_rejects ~integer_target:true "the base result is one" Num_abduction (source ^ client));
+        assert_rejects "the base result is one" Num_abduction (source ^ client));
       "four states choose a recursive interval across two forbidden bands" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "four_state_interval";
       "a recursive package chooses a child key from two input indices" >::
@@ -1690,7 +1705,7 @@ let pick = efunction
       "a guard can move with an observed input" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "moving_interval_guard";
       "one recursive opening cannot take a different key for each guard" >:: (fun () ->
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
           (input_file (example_path "erased_interval" ^ ".gadt")));
       "an opening outside one band takes no second key for another" >:: (fun () ->
@@ -1708,16 +1723,16 @@ let pick = efunction
           "  | S d -> let prior = run size d in\n" ^
           "           (match prior with r when 1 <= r && r <= 1 -> assert false\n" ^
           "            | q when 3 <= q && q <= 3 -> assert false | _ -> 0)\n" in
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at size three no key keeps the result away from both 1 and 3" Unavailable_key
           (body ^ "test (let p = run 3 (S (S Z)) in observe p)");
-        let _, annot = infer_source ~integer_target:true
+        let _, annot = infer_source
             (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
         check_and_run annot);
       "one fractional key excludes both possible positive results" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "result_dependent_key" ^ ".gadt")));
       "a test of Z cannot witness the guarded S arm" >:: (fun () ->
@@ -1727,34 +1742,40 @@ let pick = efunction
           |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : Mark 0 * Nat ⟶ Nat"
           |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
           |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
-        assert_rejects ~integer_target:true "only S would reach the guard, and Mark 0 is empty"
+        assert_rejects "only S would reach the guard, and Mark 0 is empty"
           Num_budget source);
       "a refuting key cannot depend on the result" >:: (fun () ->
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "reflected_result_key" ^ ".gadt")));
       "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "at size three every key admits a guarded result" Unavailable_key
+        assert_rejects "at size three every key admits a guarded result" Unavailable_key
           source);
+      "numeric conditionals preserve an unrelated guarded key refusal" >:: (fun () ->
+        let source = input_file (example_path "missing_result_key" ^ ".gadt") in
+        List.iter (fun keyword ->
+            assert_rejects (keyword ^ " leaves the guarded opening reachable") Unavailable_key
+              (source ^ "\nlet unrelated = " ^ keyword ^ " 0 <= 0 then True else False"))
+          ["if"; "eif"]);
       "one result typing cannot license the next" >:: (fun () ->
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at size nine no single key keeps every result out of the guard" Unavailable_key
           (input_file (example_path "staged_result_keys" ^ ".gadt")));
       "no single key avoids both guards of the recursive result" >:: (fun () ->
-        assert_rejects ~integer_target:true
+        assert_rejects
           "at size four every key admits a guarded result" Unavailable_key
           (input_file (example_path "unused_result_key" ^ ".gadt")));
       "a refuting key cannot leave its own admitted interval" >::
         (fun () ->
           todo "#69: inference takes about 400 s to reject the assert false form of this fixture";
-          assert_rejects ~integer_target:true
+          assert_rejects
             "at size two every key admits a guarded result" Num_contradiction
             (input_file (example_path "separated_result_keys" ^ ".gadt")));
       "a written interval can contain a key removed by inference" >:: (fun () ->
         todo "#69: inference takes about 380 s to reject the assert false form of this fixture";
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
-        assert_rejects ~integer_target:true "minus two reaches the second guard" Num_contradiction
+        assert_rejects "minus two reaches the second guard" Num_contradiction
           source);
       "a recursive key can be admitted under the consumer guard" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "switched_result_band";
@@ -1799,7 +1820,7 @@ let pick = efunction
         let _, annot = Fun.protect
             ~finally:(fun () -> NumS.abd_timeout_count := timeout) (fun () ->
                 NumS.abd_timeout_count := 40;
-                infer_source ~integer_target:true source) in
+                infer_source source) in
         let fixed = List.concat_map (function
             | Terms.ILetRecVal (_, "run", _, _, _, choices, _, _) ->
               List.filter_map (function
@@ -1812,7 +1833,7 @@ let pick = efunction
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "scaled_result_key";
       "all typings keep the actual recursive argument fixed" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
-        assert_rejects ~integer_target:true "flag one fixes the result at one, inside the guard"
+        assert_rejects "flag one fixes the result at one, inside the guard"
           Unavailable_key source);
       "opposite keys cover the same guard in different states" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "opposite_result_bands";
@@ -1822,57 +1843,63 @@ let pick = efunction
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_client_key";
       "conditional admission must respect the exported key domain" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Num_budget
+        assert_rejects "the base returns one and the upper key is unavailable" Num_budget
           source);
       "two result keys cannot license each other in a cycle" >:: (fun () ->
         todo "#69: the assert false form of this fixture is not decided within 600 s";
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
-        assert_rejects ~integer_target:true "the base returns three and reaches the guarded arm" Num_abduction
+        assert_rejects "the base returns three and reaches the guarded arm" Num_abduction
           source);
       "a second typing must admit the same recursive arguments" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "the negative state reaches its guarded arm" Unavailable_key
+        assert_rejects "the negative state reaches its guarded arm" Unavailable_key
           source);
+      "a tuple field can inhabit the guarded constructor arm" >:: (fun () ->
+        let source = input_file (example_path "unavailable_interval_key" ^ ".gadt")
+          |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : (Nat, ()) * Nat ⟶ Nat"
+          |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"
+          |> replace_all ~sub:"(S Z)" ~by:"(S ((Z, ()), Z))" in
+        assert_rejects "the tuple leaves the guard reachable" Unavailable_key source);
       "both endpoints miss a reachable assertion in the interior" >:: (fun () ->
         let source = "external let sample : Integer 0 → ∃j[0≤j ∧ j≤6]. Integer j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
-        assert_rejects ~integer_target:true "three reaches the guard" Reachable_assert source);
+        assert_rejects "three reaches the guard" Reachable_assert source);
       "a local match contract carries the observed index into the package" >::
         run_example "observed_coordinate";
       "the state index reaches the package through a tail match" >:: run_example "state_coordinate";
       "the original programs of fixtures that excluded real code" >:::
         List.map (fun (name, _, expected) ->
             name >:: (fun () ->
-                assert_rejects ~integer_target:true "an arm of real code is never excluded"
+                assert_rejects "an arm of real code is never excluded"
                   expected (real_code_original name)))
           real_code_originals;
       (* The table of the maintainer's decision on #12. *)
       "an unreachable guarded assertion narrows the domain" >:: (fun () ->
-        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+        assert_scheme "∀n[n ≤ 0]. Integer n → Bool" "f"
           "let f = fun x -> match x with m when 1 <= m -> assert false | _ -> True");
       "a reachable guarded assertion is rejected" >:: (fun () ->
-        assert_rejects ~integer_target:true "f 1 reaches the assertion" Num_abduction
+        assert_rejects "f 1 reaches the assertion" Num_abduction
           "let f = fun x -> match x with m when 1 <= m -> assert false | _ -> True\nlet bad = f 1");
       "a pattern can refute the guard of an assertion" >:: (fun () ->
-        assert_scheme ~integer_target:true "Seed → Bool" "f"
+        assert_scheme "Seed → Bool" "f"
           (pick_seed ^ "let f = function Pick n when 1 <= n -> assert false | Pick n -> True"));
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
-        assert_rejects ~integer_target:true "the arm returns a number" Type_abduction
+        assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));
       "an ill-typed guarded arm is a type error" >:: (fun () ->
-        assert_rejects ~integer_target:true "the arm returns a number" Type_mismatch
+        assert_rejects "the arm returns a number" Type_mismatch
           "let f = fun x -> match x with m when 1 <= m -> 0 | _ -> True");
       "an unrelated let and declaration do not excuse an ill-typed arm" >:: (fun () ->
-        assert_rejects ~integer_target:true "the arm returns a number" Type_mismatch
+        assert_rejects "the arm returns a number" Type_mismatch
           ("external let seal : ∀i. Integer i → ∃j[j≤i]. Integer j = \"fun n -> n\"\n" ^
            "let f = fun x -> let y = x in (match y with m when 1 <= m -> 0 | _ -> True)"));
       "#6: a call requirement does not exclude an ill-typed arm" >:: (fun () ->
-        assert_rejects ~integer_target:true "the arm returns a number" Type_mismatch
+        assert_rejects "the arm returns a number" Type_mismatch
           ("external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> 0 | _ -> True)\n" ^
            "let bad = f 1"));
       "#6: a witnessed call requirement serves an assertion" >:: (fun () ->
-        assert_scheme ~integer_target:true "∀n[n ≤ 0]. Integer n → Bool" "f"
+        assert_scheme "∀n[n ≤ 0]. Integer n → Bool" "f"
           ("external let need : ∀i[i ≤ 0]. Integer i → Integer i = \"fun i -> i\"\n" ^
            "let f = fun s -> let y = need s in (match y with m when 1 <= m -> assert false | _ -> True)"));
       "#108: mixed impossible and live guards keep the live bound" >:: (fun () ->
@@ -1881,7 +1908,7 @@ let pick = efunction
           "let f = fun s x -> let y = need s in\n" ^
           "  (match s with a when 1 <= a -> assert false\n" ^
           "   | _ -> (match x with m when 1 <= m -> assert false | _ -> y))\n" in
-        let _, annot = infer_source ~integer_target:true (body ^ "let ok = f 0 0") in
+        let _, annot = infer_source (body ^ "let ok = f 0 0") in
         InvarGenT.check_annotated annot;
         let ml = Filename.temp_file "invargent_mixed_guards_" ".ml" in
         Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
@@ -1892,9 +1919,9 @@ let pick = efunction
                 Format.pp_print_flush ppf ());
             assert_equal ~printer:string_of_int 0
               (Sys.command ("ocaml -noinit " ^ Filename.quote ml)));
-        assert_rejects ~integer_target:true "x = 1 reaches the live guard" Num_abduction
+        assert_rejects "x = 1 reaches the live guard" Num_abduction
           (body ^ "let bad = f 0 1");
-        assert_rejects ~integer_target:true "s = 1 violates need" Num_abduction
+        assert_rejects "s = 1 violates need" Num_abduction
           (body ^ "let bad = f 1 0"));
       "#108: an impossible interval guard alongside a live guard admits both states" >:: (fun () ->
         let body =
@@ -1909,7 +1936,7 @@ let pick = efunction
           "           (match prior with r when 2 <= r && r <= 4 -> assert false | _ -> base s)\n" ^
           "test (let a = (let p = run A 0 (S Z) in accept p) in " ^
           "let p = run B 0 (S (S Z)) in accept p)\n" in
-        let _, annot = infer_source ~integer_target:true body in
+        let _, annot = infer_source body in
         InvarGenT.check_annotated annot;
         let ml = Filename.temp_file "invargent_mixed_interval_" ".ml" in
         Fun.protect ~finally:(fun () -> if Sys.file_exists ml then Sys.remove ml) (fun () ->
@@ -1920,16 +1947,16 @@ let pick = efunction
                 Format.pp_print_flush ppf ());
             assert_equal ~printer:string_of_int 0
               (Sys.command ("ocaml -noinit " ^ Filename.quote ml)));
-        assert_rejects ~integer_target:true "x = 1 reaches the live guard" Num_abduction
+        assert_rejects "x = 1 reaches the live guard" Num_abduction
           (body ^ "let bad = let p = run A 1 (S Z) in accept p"));
       "#6: the widened band of state_dependent_interval is reachable" >:: (fun () ->
         todo "#69: numeric abduction under call-key proposals runs past the time limit";
-        assert_rejects ~integer_target:true "state B returns five" Num_abduction
+        assert_rejects "state B returns five" Num_abduction
           (replace_all (input_file (example_path "state_dependent_interval" ^ ".gadt"))
              ~sub:"2 <= r && r <= 4" ~by:"2 <= r && r <= 5"));
       "#6: the widened band of four_state_interval is reachable" >:: (fun () ->
         todo "#69: numeric abduction under call-key proposals runs past the time limit";
-        assert_rejects ~integer_target:true "state D returns thirteen" Num_abduction
+        assert_rejects "state D returns thirteen" Num_abduction
           (replace_all (input_file (example_path "four_state_interval" ^ ".gadt"))
              ~sub:"r <= 12" ~by:"r <= 13"));
       "a reachable package result must pass the final exclusion check" >:: (fun () ->
@@ -1937,7 +1964,7 @@ let pick = efunction
           "external let expects_nat : Nat → Bool = \"fun _ -> true\"\n" ^
           "let bad = let rec relay n = efunction Z -> n | S d -> relay n d in " ^
           "let r = relay 1 (S Z) in (match r with k when 1 <= k -> expects_nat k | _ -> True)" in
-        assert_rejects ~integer_target:true "the guarded value is a number" Type_mismatch source);
+        assert_rejects "the guarded value is a number" Type_mismatch source);
       "a constructor index witnesses a guarded call" >:: test_case "guarded_payload";
       "a call reached after opening an earlier return" >:: test_case "ordered_calls";
       "a partial application through two local aliases" >:: test_case "function_alias";

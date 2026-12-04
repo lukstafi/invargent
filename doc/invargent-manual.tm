@@ -719,8 +719,8 @@
     <item><verbatim|if m \<less\>= n then e1 else e2> is
     <math|\<lambda\><around*|(|_<with|math-font-series|bold| when
     >m\<leqslant\>n.e<rsub|1>,_<with|math-font-series|bold| when
-    >n+1\<leqslant\>m.e<rsub|2>|)> K<rsub|u>> if integer mode is on (as in
-    default setting),
+    >n+1\<leqslant\>m.e<rsub|2>|)> K<rsub|u>>. The operands have type
+    <verbatim|Integer>.
 
     <item>similarly for the <verbatim|eif> variants.
   </itemize>
@@ -1033,26 +1033,9 @@
     <verbatim|-no_num_abduction> may still find the correct invariant and
     postcondition.
 
-    <item*|<verbatim|-if_else_no_when>>Do not add <verbatim|when> clause to
-    the <verbatim|else> branch of an <verbatim|if> expression with a single
-    inequality as condition. Expressions <verbatim|if>, resp. <verbatim|eif>,
-    with a single inequality as the condition are expanded into expressions
-    <verbatim|match>, resp. <verbatim|ematch>, with <verbatim|when>
-    conditions on both the <verbatim|True> branch and the <verbatim|False>
-    branch. I.e. <verbatim|if m \<less\>= n then e1 else e2> is expanded into
-    <verbatim|match () with _ when m \<less\>= n -\<gtr\> e1 \| _ when n+1
-    \<less\>= m -\<gtr\> e2>. Passing <verbatim|-if_else_no_when> will result
-    in expansion <verbatim|match () with _ when m \<less\>= n -\<gtr\> e1 \|
-    _ -\<gtr\> e2>. The same effect can be achieved for a particular
-    expression by artificially incresing the number of inequalities:
-    <verbatim|if m \<less\>= n && m \<less\>= n then e1 else e2>.
-
-    <item*|<verbatim|-weaker_pruning>>Do not assume integers as the numerical
-    domain when pruning redundant atoms.
-
-    <item*|<verbatim|-stronger_pruning>>Prune atoms that force a numerical
-    variable to a single value under certain conditions; exclusive with
-    <verbatim|-weaker_pruning>.
+    <item*|<verbatim|-stronger_pruning>>Allow weaker answers when pruning
+    inequalities over integer indices. After clearing denominators, the
+    search can drop an inequality whose violation cannot exceed one.
 
     <item*|<verbatim|-disjelim_rotations>>Disjunction elimination: check
     coefficients from <math|1/N> (default 3). Numerical disjunction

@@ -25,11 +25,8 @@ val abd_candidates_count : int ref
 (** Rows allowed in one abduction projection or cyclic replay implication. *)
 val search_max_rows : int ref
 val abd_fail_timeout_count : int ref
-(** Treat the numerical domain as integers when pruning
-    formulas. Default [true]. *)
-val int_pruning : bool ref
-(** When pruning, discard constraints that force a variable to a
-    single value. Default [false]. *)
+(** Allow weakening when pruning integer inequalities with unit slack.
+    Default [false]. *)
 val strong_int_pruning : bool ref
 val passing_ineq_trs : bool ref
 (** Do not create subopti atoms of the form [k<=max(C,..)] etc. where
@@ -306,38 +303,31 @@ val join_cycle_guards : params:Defs.var_name list -> fields:NumDefs.term list li
     distinct opening. Cells licensing the same opening may share its postcondition. *)
 val conditional_satisfiable :
   ?max_rows:int -> NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
-(** Feasibility of [pre] and [forall keys. admission => exists witnesses. post]
-    over the rationals. An optional [integer_result] designates a term of the
-    free observation whose value must be integral. With [integer_inputs] the
-    checker also uses necessary joint integer constraints on the actual inputs
-    and result. Admissions are a union of cells. The two sets of bound
-    coordinates must be fresh for [pre] and disjoint from one another.
-
-    With [alternatives], the postcondition is their disjunction and [post]
-    is ignored. With [integer_witness], a term of the witnesses must be
-    integral, jointly with [integer_inputs]: a cell of the projected
-    postcondition counts only when it can contain such a point.
-
-    Which order of quantifiers this decides depends on where the caller
-    puts a value. A free observation in [pre] is chosen before the keys;
-    the same value among the witnesses is chosen after them. *)
 type common_result =
   | Covered
   | Uncovered of { exact : bool; none_covered : bool }
 
-(** Same decision as [common_result_possible], also reporting whether the
-    uncovered check avoided integer overflow fallbacks ([exact]) and whether
-    every input in [pre] lacks a refuting key ([none_covered]). *)
+(** Search for a free observation satisfying [pre] and
+    [forall keys. admission => exists witnesses. post]. [admissions] is a
+    union of cells. Nonempty [alternatives] replaces [post] by a disjunction.
+    The key and witness sets must be disjoint and fresh for [pre].
+    A free observation in [pre] is chosen before the keys. A value among
+    the witnesses is chosen separately at each key.
+
+    Integer observations and private witnesses are read from their sorts.
+    Projection remains rational, and the integer tuple test can retain
+    cells without a sorted point. [exact] records whether the observation
+    check avoided an overflow fallback. [none_covered] records the absence
+    of a separating key in the projected cells. A definite refusal also
+    needs an inhabited premise and exact guarded-hit coverage. *)
 val common_result_check :
-  ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
-  ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
+  ?alternatives:NumDefs.formula list ->
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula ->
   common_result
 
+(** The rational feasibility query used by cycle and hidden-extremum search. *)
 val common_result_possible :
-  ?integer_result:NumDefs.term -> ?integer_inputs:NumDefs.term list ->
-  ?alternatives:NumDefs.formula list -> ?integer_witness:NumDefs.term ->
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
 
