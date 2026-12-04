@@ -1133,10 +1133,11 @@ let use : Probe (2,0,1) = probe
             (fun () -> counted annot) in
         assert_equal ~printer:string_of_int 0 q;
         match res with
-        | None -> ()
         | Some (false, msg) ->
           assert_bool ("expected undecided verdict:\n" ^ msg)
             (contains msg "[undecided]")
+        | None ->
+          assert_failure "expected [undecided] under rlimit=10_000, got accepted"
         | Some (true, msg) ->
-          assert_failure ("expected undecided or accepted, got refuted:\n" ^ msg));
+          assert_failure ("expected [undecided], got refuted:\n" ^ msg));
   ]
