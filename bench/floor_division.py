@@ -25,8 +25,8 @@ Two types are tried for a divisor d:
   is some `k` in the band, and the caller learns no more. This is what the
   LiquidHaskell ports state (`2 v <= x < 2 v + 2`).
 - universal: `∀n, k[d k ≤ n ∧ n ≤ d k + d-1]. Integer n → Integer k`. InvarGenT
-  solves for `k` at each call, so over the rationals the caller picks the
-  point of the band, exact halving included.
+  solves for `k` at each call. The checker verifies that the integer witness
+  exists in the band.
 
 The variants are generated into a scratch directory (`--emit DIR` keeps a
 copy); the examples stay as they are. The hand-edited variants are in
@@ -251,10 +251,15 @@ def markdown(results, whole, tc, args):
             "one `k`. The search uses rational arithmetic to propose the answer. "
             "The checker verifies that the integer witness exists.", ""]
     out += ["## Summary", ""]
+    comparable = [n for n in using if results[n]["original"]["outcome"] == "accepts"]
+    unavailable = [n for n in using if n not in comparable]
+    if unavailable:
+        out += ["The exact-division baseline has no checked signature for %s."
+                % ", ".join(unavailable), ""]
     for form in FORMS:
-        plain = [n for n in using if same(results[n][form], results[n]["original"])]
+        plain = [n for n in comparable if same(results[n][form], results[n]["original"])]
         got = {}
-        for n in using:
+        for n in comparable:
             if n not in plain:
                 edit = matching_edit(results[n], form)
                 if edit is not None:
@@ -262,12 +267,18 @@ def markdown(results, whole, tc, args):
         kept = ([results[n]["original"] for n in accepted_unchanged]
                 + [results[n][form] for n in plain] + list(got.values()))
         no_annot = sum(r["annotations"] == 0 for r in kept)
-        lost = [n for n in using if n not in plain and n not in got]
+        lost = [n for n in comparable if n not in plain and n not in got]
+        accepted = [n for n in using if any(
+            trial["outcome"] == "accepts"
+            for trial in [results[n][form]] + results[n]["edits"][form])]
         s = ("- %s. %d of %d programs without a division primitive passed their "
-             "baseline run. Of the %d with a division primitive, %d kept their "
-             "original types as generated%s."
-             % (form, len(accepted_unchanged), len(unchanged), len(using), len(plain),
-                (" (%s)" % ", ".join(plain)) if plain else ""))
+             "baseline run. Of the %d with a division primitive, %d checked in a "
+             "generated or edited variant."
+             % (form, len(accepted_unchanged), len(unchanged), len(using), len(accepted)))
+        if comparable:
+            s += (" Of the %d with a checked baseline, %d kept their original types "
+                  "as generated%s." % (len(comparable), len(plain),
+                                        (" (%s)" % ", ".join(plain)) if plain else ""))
         for n, e in got.items():
             s += " %s gets its original types after an edit (%s)." % (n, e["edit"])
         if lost:

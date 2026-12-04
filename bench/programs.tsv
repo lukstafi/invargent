@@ -2,7 +2,7 @@
 # The benchmark set of #17: every example with a .gadti.target, its tier, and the
 # flags the test suite runs it with. Tiers: dsolve (translated DSolve benchmarks),
 # gadt (other examples written before the November 2026 sprint), sprint (added
-# 21-23 Nov 2026, alongside the feature each one tests).
+# during the sprint or alongside a later compiler change).
 # Six sprint examples lost their targets in #38: inference now rejects them,
 # and they stay here as rejections.
 affine_cyclic_values	sprint	-full_annot	
@@ -24,7 +24,7 @@ coherent_negative_guards	sprint
 compact_array	gadt	-full_annot	
 compare_term_indices	sprint	-full_annot	
 concat_strings	gadt	-full_annot	
-constructor_value_bounds	sprint	-full_annot	checker refutes the inferred type (#37)
+constructor_value_bounds	sprint	-full_annot	
 constructor_value_view	sprint		
 crossing_caps	sprint		
 crossing_caps_annotated	sprint		
@@ -39,6 +39,9 @@ erased_interval	sprint		assert false form (#74). Inference rejects: no key chose
 eval	gadt		
 eval_alt_syntax	gadt		
 ex_config_pc	gadt		
+exported_max_precondition	sprint		
+exported_min_precondition	sprint		
+extremum_split_live	sprint		
 filter	gadt		
 filter_map	gadt		
 fixed_orbit	sprint	-full_annot	
@@ -144,6 +147,7 @@ max_capped_climb	sprint
 moving_cap_interval	sprint		
 moving_floor	sprint		
 moving_floor_calls	sprint		
+moving_floor_rising_test	sprint		
 moving_interval_guard	sprint		assert false form (#74)
 moving_native_menu	sprint	-num_abduction_timeout 40	assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
 mutual_recursion_eval	gadt		
@@ -220,6 +224,7 @@ symbolic_floor_hint	sprint
 tagged_floor	sprint		
 tied_result_keys	sprint		assert false form (#74)
 tighter_supplier	sprint		
+toplevel_pattern_hidden	sprint		
 translated_coordinate	sprint		
 two_input_interval	sprint		assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
 unconstrained_result	sprint	-full_annot	
@@ -230,3 +235,5 @@ variable_width_interval	sprint		assert false form (#74)
 weighted_prefix_cycle	sprint	-full_annot	
 word_guard_cycle	sprint	-full_annot	
 written_callback	sprint		
+written_precondition	sprint		
+written_precondition_linear	sprint		

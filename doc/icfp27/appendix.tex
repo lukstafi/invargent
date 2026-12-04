@@ -3,9 +3,9 @@
 
 Table~\ref{tab:full} lists every program of the benchmark set.
 ``Exp.'' says whether the inferred signature is the expected one, ``Ann.'' counts type annotations on definitions in the source, ``Time'' is the wall-clock time of a whole run of \tool in seconds, checker included, ``Preds'' is the number of unknown predicates in the exported clauses, and ``Ex.\,h.'' the number of clauses with an existential head.
-In the solver columns, ``t/o'' is a timeout at 60\,s, ``unk.'' is the answer \textsf{unknown}, and a dash means that the solver was not run: the program was not accepted, has nothing to infer, or has an existential head.
+In the solver columns, ``t/o'' is a timeout at 60\,s, ``unk.'' is the answer \textsf{unknown}, and a dash means that the solver was not run: the program was not accepted, has nothing to infer, has an existential head, or has a quantified body.
 
-{\scriptsize\setlength{\tabcolsep}{3.5pt}
+{\scriptsize\setlength{\tabcolsep}{2.3pt}
 \FullTable
 }
 \captionof{table}{All \NAllPrograms{} programs.}
@@ -31,7 +31,7 @@ Each item names the claim it supports.
 \item \textbf{Mutation study with run-time validation} (C1).
 \item \textbf{Second solver for the checker} (C1).
 \item \textbf{Witnesses} (Q2). Witness export landed after the commit of the tables; item 1 measures it.
-\item \textbf{Golem, HoIce, and a solver for existential heads} (C4).
+\item \textbf{HoIce} (C4).
 \item \textbf{Diagnosis of \texttt{fft}} (C4).
 \item \textbf{LiquidHaskell ports of the numeric GADT-tier programs, and review of the eleven ports} (C3).
 \item \textbf{GHC and OCaml signatures for the non-numeric GADT tier} (C2).
