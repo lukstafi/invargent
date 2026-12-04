@@ -62,6 +62,7 @@ interior_result_key	sprint		assert false form (#74)
 issue2	gadt	-full_annot -keep_assert_false	
 joint_affine_abduction	sprint		
 joint_native_guard	sprint		assert false form (#74). Todo in the test suite (#69). The checker refuted the earlier inferred type (#38)
+kept_discarded_retry	sprint		
 lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Todo in the test suite (#69). The checker refuted the earlier inferred type (#38)
 limit_result_keys	sprint	-num_abduction_timeout 40	assert false form (#74)
 liquid_bcopy	dsolve		
