@@ -1215,7 +1215,7 @@ let pick = efunction
             let ((schemes, annot), lines), reached =
               Strategy.without [] (fun () ->
                   let res = Trace.capture (fun () ->
-                      infer_source ~integer_target:true (prefix ^ def)) in
+                      infer_source (prefix ^ def)) in
                   res, List.memq Strategy.value_patterns (Strategy.reached ())) in
             assert_equal ~msg:(label ^ ": expected one solve without a value-pattern retry")
               ~printer:string_of_int 1 (count_solves lines);
@@ -1238,7 +1238,7 @@ let pick = efunction
             let ((schemes, annot), lines), reached =
               Strategy.without [] (fun () ->
                   let res = Trace.capture (fun () ->
-                      infer_source ~integer_target:true
+                      infer_source
                         (rpacket ^
                          "let f : ∀x,y[x ≤ 5 ∧ y = min(0, x)]. RPacket x → Bool = fun p -> ruse p")) in
                   res, List.memq Strategy.value_patterns (Strategy.reached ())) in
@@ -1260,7 +1260,7 @@ let pick = efunction
           let (schemes, annot), lines =
             Strategy.without [] (fun () ->
                 let res = Trace.capture (fun () ->
-                    infer_source ~integer_target:true (packet ^ def)) in
+                    infer_source (packet ^ def)) in
                 assert_bool (label ^ ": value_patterns should be consulted")
                   (List.memq Strategy.value_patterns (Strategy.reached ()));
                 res) in
@@ -1271,7 +1271,7 @@ let pick = efunction
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
           let narrowed, _ =
             Strategy.without ["value_patterns"] (fun () ->
-                infer_source ~integer_target:true (packet ^ def)) in
+                infer_source (packet ^ def)) in
           assert_bool (label ^ ": disabling value_patterns must leave a narrower guard")
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed)
              <> "∀n[n ≤ 5]. Packet n → Bool") in
@@ -1475,7 +1475,7 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Bounded → Bool" "f"
           (shape1_decls "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a h -> let t = mk 0 in match h with BWrap x -> use a x t");
         let shape1_mka_decls mk_guard n_guard =
@@ -1484,10 +1484,10 @@ let pick = efunction
           "external let mk : ∀m,k[" ^ mk_guard ^ "]. Integer m → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "T k → Integer m → Integer i → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Bounded → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Bounded → Bool" "f"
           (shape1_mka_decls "m ≤ k" "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
-        assert_scheme ~integer_target:true ~check:true "Outer → Bounded → Bool" "f"
+        assert_scheme ~check:true "Outer → Bounded → Bool" "f"
           ("datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
            shape1_decls "0 ≤ n ∧ n ≤ 2" ^
            "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t");
@@ -1513,7 +1513,7 @@ let pick = efunction
           "datatype Phantom : int\n" ^
           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
           "external let use : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (choice_decls "n ≤ 5" "n ≤ 5" ^ shape2_use ^
            "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
         assert_rejects "second sibling arm with n <= 6 exceeds k <= 5" Hidden_extremum
@@ -1525,9 +1525,9 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let ge : ∀i,k,j[min(j, i + -k) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" ^
           "external let le : ∀i,k,j[min(j, k + -i) ≤ 0 ∧ 1 ≤ j]. Integer i → T k → Bool = \"fun _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B _ -> True");
-        assert_scheme ~integer_target:true ~check:true "Choice → Bool" "f"
+        assert_scheme ~check:true "Choice → Bool" "f"
           (incompat_decls ^ "let f = let t = mk 0 in function A _ -> True | B x -> le x t");
         assert_rejects "incompatible sibling arms sharing outer mk 0 must be refused" Hidden_extremum
           (incompat_decls ^ "let f = let t = mk 0 in function A x -> ge x t | B x -> le x t");
@@ -1538,7 +1538,7 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m,i,k,j[min(j, m + -k) ≤ 0 ∧ min(j, k + -m + -i) ≤ 0 ∧ 1 ≤ j]. " ^
           "Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" in
-        assert_scheme ~integer_target:true ~check:true "∀n. Integer n → Choice → Bool" "f"
+        assert_scheme ~check:true "∀n. Integer n → Choice → Bool" "f"
           (comb_decls "0 ≤ n ∧ n ≤ 3" ^
            "let f = fun a c -> let t = mk 0 in match c with A x -> use a x t | B x -> use a x t");
         assert_rejects "negative n in second sibling arm refutes combined Shape 1 + Shape 2" Hidden_extremum
