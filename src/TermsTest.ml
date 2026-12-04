@@ -61,6 +61,19 @@ let tests = "Terms" >::: [
       "datacons P : ∀i, n[i = n ∧ min|max (0, -i)]. Pair (i, n)"
       (Format.asprintf "%a" pr_signature [item]));
 
+  "signature keeps the first occurrence of a printed conjunct" >:: (fun () ->
+    let i = VNam (Num_sort, "i") in
+    let index = Lin (1, 1, i) in
+    let bound left right = A (Num_atom (Leq (left, right, dummy_loc))) in
+    let one = Cst (1, 1) in
+    let phi = [bound one index; bound index (Cst (2, 1));
+               bound (Add [Cst (0, 1); one]) index] in
+    let item = IPrimVal (None, "bounded", ([i], phi, num index),
+                         Right "bounded", dummy_loc) in
+    assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+      "external val bounded : ∀i[1 ≤ i ∧ i ≤ 2]. i"
+      (Format.asprintf "%a" pr_signature [item]));
+
   "parsing and printing" >::
     (fun () ->
       extype_id := 0;

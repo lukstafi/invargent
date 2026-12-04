@@ -1183,7 +1183,35 @@ let collect_argtys ty =
     | res -> res::args in
   List.rev (aux [] ty)
 
-let pr_exty = ref (fun ppf (i, rty) -> failwith "not implemented")
+let pr_exty = ref (fun pr_conj ppf (i, rty) -> failwith "not implemented")
+
+let pr_conjuncts pr_atom = pr_sep_list " ∧" pr_atom
+
+let pr_unique_conjuncts () =
+  let keys = Hashtbl.create 16 in
+  let key pr_atom atom =
+    match Hashtbl.find_opt keys atom with
+    | Some text -> text
+    | None ->
+      let buf = Buffer.create 64 in
+      let ppf = formatter_of_buffer buf in
+      pp_set_geometry ppf ~margin:(pp_infinity - 1) ~max_indent:(pp_infinity - 2);
+      fprintf ppf "%a%!" pr_atom atom;
+      let text = Buffer.contents buf in
+      Hashtbl.add keys atom text;
+      text in
+  fun pr_atom ppf atoms ->
+    let atoms = match atoms with
+      | [] | [_] -> atoms
+      | _ ->
+        (* Substitution and numeric presentation can give distinct atoms
+           the same spelling. Compare before the surrounding type wraps. *)
+        let seen = Hashtbl.create (List.length atoms) in
+        List.filter (fun atom ->
+            let text = key pr_atom atom in
+            if Hashtbl.mem seen text then false
+            else (Hashtbl.add seen text (); true)) atoms in
+    pr_conjuncts pr_atom ppf atoms
 
 let pr_alien_atom ppf = function
   | Num_atom a -> NumDefs.pr_atom ppf a
@@ -1198,51 +1226,58 @@ let alien_no_parens = function
   | Order_term t -> OrderDefs.term_no_parens t
 
 (* Using "X" because "script chi" is not available on all systems. *)
-let rec pr_atom ppf = function
+let rec pr_atom_with pr_conj ppf = function
   | Eqty (t1, t2, _) ->
-    fprintf ppf "@[<2>%a@ =@ %a@]" pr_one_ty t1 pr_one_ty t2
+    fprintf ppf "@[<2>%a@ =@ %a@]"
+      (pr_one_ty pr_conj) t1 (pr_one_ty pr_conj) t2
   | RetType (t1, t2, _) ->
-    fprintf ppf "@[<2>RetType@ (%a,@ %a)@]" pr_one_ty t1 pr_one_ty t2
+    fprintf ppf "@[<2>RetType@ (%a,@ %a)@]"
+      (pr_one_ty pr_conj) t1 (pr_one_ty pr_conj) t2
   | CFalse _ -> pp_print_string ppf "FALSE"
-  | PredVarU (i,ty,lc) -> fprintf ppf "@[<2>X%d(%a)@]" i pr_ty ty
+  | PredVarU (i,ty,lc) -> fprintf ppf "@[<2>X%d(%a)@]" i (pr_ty_with pr_conj) ty
   | PredVarB (i,t1,t2,lc) ->
+    let pr_ty = pr_ty_with pr_conj in
     fprintf ppf "@[<2>X%d(%a,@ %a)@]" i pr_ty t1 pr_ty t2
   | NotEx (t,lc) ->
-    fprintf ppf "@[<2>NotEx(%a)@]" pr_ty t
+    fprintf ppf "@[<2>NotEx(%a)@]" (pr_ty_with pr_conj) t
   | A a -> pr_alien_atom ppf a
 
-and pr_formula ppf atoms =
-  pr_sep_list " ∧" pr_atom ppf atoms
+and pr_formula_with pr_conj ppf atoms =
+  pr_conj (pr_atom_with pr_conj) ppf atoms
 
-and pr_ty ppf = function
+and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
   | TCons (CNam "Tuple", []) -> fprintf ppf "()"
   | TCons (CNam c, []) -> fprintf ppf "%s" c
   | TCons (CNam "Tuple", exps) ->
-    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," pr_ty) exps
+    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_ty_with pr_conj)) exps
   | TCons (CNam c, [(TVar _ | TCons (CNam _, [])) as ty]) ->
-    fprintf ppf "@[<2>%s@ %a@]" c pr_one_ty ty
+    fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
   | TCons (CNam c, [Alien t as ty]) when alien_no_parens t ->
-    fprintf ppf "@[<2>%s@ %a@]" c pr_one_ty ty
+    fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
   | TCons (CNam c, exps) ->
-    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," pr_ty ) exps
-  | TCons (Extype i, args) -> !pr_exty ppf (i, args)
+    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_ty_with pr_conj)) exps
+  | TCons (Extype i, args) -> !pr_exty pr_conj ppf (i, args)
   | Fun _ as ty ->
     let tys = collect_argtys ty in
     fprintf ppf "@[<2>%a@]"
-      (pr_sep_list " →" pr_fun_ty) tys
+      (pr_sep_list " →" (pr_fun_ty pr_conj)) tys
   | Alien t -> pr_alien_ty ppf t    
     
-and pr_one_ty ppf ty = match ty with
+and pr_one_ty pr_conj ppf ty = match ty with
   | TVar _ | Alien _
-  | TCons (_, []) -> pr_ty ppf ty
+  | TCons (_, []) -> pr_ty_with pr_conj ppf ty
   | _ ->
-    fprintf ppf "(%a)" pr_ty ty
+    fprintf ppf "(%a)" (pr_ty_with pr_conj) ty
 
-and pr_fun_ty ppf ty = match ty with
+and pr_fun_ty pr_conj ppf ty = match ty with
   | Fun _ ->
-    fprintf ppf "(%a)" pr_ty ty
-  | _ -> pr_ty ppf ty
+    fprintf ppf "(%a)" (pr_ty_with pr_conj) ty
+  | _ -> pr_ty_with pr_conj ppf ty
+
+let pr_atom = pr_atom_with pr_conjuncts
+let pr_formula = pr_formula_with pr_conjuncts
+let pr_ty = pr_ty_with pr_conjuncts
 
 let pr_sort ppf = function
   | Num_sort -> fprintf ppf "num"
@@ -1251,7 +1286,9 @@ let pr_sort ppf = function
 
 let pr_cns ppf name = fprintf ppf "%s" (cns_str name)
 
-let pr_typscheme ppf = function
+let pr_typscheme_with pr_conj ppf scheme =
+  let pr_ty = pr_ty_with pr_conj in
+  match scheme with
   | [], [], ty -> pr_ty ppf ty
   | vs, [], ty ->
     fprintf ppf "@[<0>∀%a.@ %a@]"
@@ -1259,7 +1296,9 @@ let pr_typscheme ppf = function
   | vs, phi, ty ->
     fprintf ppf "@[<0>∀%a[%a].@ %a@]"
       (pr_sep_list "," pr_tyvar) vs
-      pr_formula phi pr_ty ty
+      (pr_formula_with pr_conj) phi pr_ty ty
+
+let pr_typscheme = pr_typscheme_with pr_conjuncts
 
 let pr_ans ppf = function
   | [], ans -> pr_formula ppf ans
@@ -1326,7 +1365,11 @@ let next_var fvs sort =
     then aux (i+1) else v sort in
   aux 0
 
-let pr_sig_item ppf = function
+let pr_sig_item_with pr_conj ppf item =
+  let pr_ty = pr_ty_with pr_conj in
+  let pr_formula = pr_formula_with pr_conj in
+  let pr_typscheme = pr_typscheme_with pr_conj in
+  match item with
   | ITypConstr (_, Extype _, _, _) when not !show_extypes -> ()
   | ITypConstr (docu, name, [], _) ->
     (match docu with
@@ -1423,6 +1466,8 @@ let pr_sig_item ppf = function
          fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch)
       ppf tyschs
 
+let pr_sig_item = pr_sig_item_with pr_conjuncts
+
 let constructor_presentation = function
   | IValConstr (docu, name, vs, phi, args, c_n, c_args, prov, lc) as item ->
     let zero t = match NumDefs.strip_zero_addends t with
@@ -1458,7 +1503,8 @@ let pr_signature ppf p =
         | ITypConstr (_, Extype _, _, _)
         | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _) -> false
         | _ -> true) p in
-  pr_line_list "\n" (fun ppf item -> pr_sig_item ppf (constructor_presentation item)) ppf p
+  let pr_item = pr_sig_item_with (pr_unique_conjuncts ()) in
+  pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
 
 let pr_struct_item ppf = function
   | TypConstr (docu, name, sorts, lc) ->
@@ -1820,7 +1866,7 @@ let nice_ans ?sb ?(fvs=VarSet.empty) (vs, phi) =
   sb, (named_vs @ rvs, hvsubst_formula sb phi)
 
 let () = pr_exty :=
-  fun ppf (i, args) ->
+  fun pr_conj ppf (i, args) ->
     let vs, phi, ty, ety_n, pvs = Hashtbl.find sigma (Extype i) in
     let ty = match ty with [ty] -> ty | _ -> assert false in
     let sb =
@@ -1854,10 +1900,11 @@ let () = pr_exty :=
     (* DOT binds more tightly than ARROW in the source grammar. *)
     if phi = [] then
       fprintf ppf "%a.%a"
-        (pr_sep_list "," pr_tyvar) evs pr_fun_ty ty
+        (pr_sep_list "," pr_tyvar) evs (pr_fun_ty pr_conj) ty
     else
       fprintf ppf "%a[%a].%a"
-        (pr_sep_list "," pr_tyvar) evs pr_formula phi pr_fun_ty ty
+        (pr_sep_list "," pr_tyvar) evs
+        (pr_formula_with pr_conj) phi (pr_fun_ty pr_conj) ty
 
 (** {2 Globals} *)
 
