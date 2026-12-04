@@ -7005,7 +7005,7 @@ let region_project_exists_charged ~charge ~vars region =
       map_some (fun phi ->
           let c = { closed = phi; strict = [] } in
           if cell_satisfiable_charged ~charge c then Some c else None)
-        (project_exists_charged ~charge ~vars cell.closed)
+        (project_exists_charged ~charge ~charge_cases:true ~vars cell.closed)
     else
       let d = Terms.fresh_num_var () in
       map_some (fun phi ->
@@ -7013,7 +7013,7 @@ let region_project_exists_charged ~charge ~vars region =
           | None -> None
           | Some c ->
             if cell_satisfiable_charged ~charge c then Some c else None)
-        (project_exists_charged ~charge ~vars (encode_cell d cell)) in
+        (project_exists_charged ~charge ~charge_cases:true ~vars (encode_cell d cell)) in
   unique_sorted (concat_map project_cell region)
 
 let complement_region_charged ~charge ~context region =

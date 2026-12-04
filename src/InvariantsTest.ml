@@ -434,9 +434,10 @@ let tests = "Invariants" >::: [
           (parse "n1<=max(k, 3) ∧ k<=5"));
     (* Split-conclusion type equality: a = Integer k1 in Arm 1 and a = Integer k2 in Arm 2
        outside ty_res and common_prem still couple k1 = k2. *)
+    let a = VNam (Type_sort, "a") in
     let k1 = VNam (Int_sort, "k1") in
     let k2 = VNam (Int_sort, "k2") in
-    let q_split = order_q [k1, 0; k2, 0; n1, 1; n2, 1; j1, 2; j2, 2] [n1; n2] in
+    let q_split = order_q [a, 0; k1, 0; k2, 0; n1, 1; n2, 1; j1, 2; j2, 2] [n1; n2] in
     let run_split_ty arm2_concl =
       let brs = [
         parse "c = Int ∧ 0<=n1 ∧ n1<=1",
@@ -452,6 +453,34 @@ let tests = "Invariants" >::: [
     (match run_split_ty "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
      | Some _ -> ()
      | None -> assert_failure "compatible split-conclusion k1 = k2 = 1 should pass");
+    (* Premise-only type equality on an unrelated empty-conclusion arm must not
+       pull that arm into relevant obligations or trigger admission overlap. *)
+    let brs_prem_only = [
+      [], parse "k<=5";
+      parse "n1<=5", parse "n1<=max(k, 3)";
+      parse "a = Integer n2", [];
+    ] in
+    (match Invariants.check_hidden_extrema_clauses q_k_n12
+             ~owners:[1, b, []] ~brs:brs_prem_only [1, ([], [])]
+             (parse "a = Integer k ∧ n1<=max(k, 3) ∧ k<=5") with
+     | Some _ -> ()
+     | None -> assert_failure "premise-only unrelated arm must not refuse");
+    (* A nested branch's type conclusion must stay under its own guard and not
+       leak into the wider enclosing branch. *)
+    let q_mn_k = order_q [m, 0; n, 0; k, 1] [m; n] in
+    let run_nested_ty n_val =
+      let brs = [
+        parse "m<=5", parse "m<=max(k, 3) ∧ k<=5";
+        parse ("m<=5 ∧ n=" ^ n_val), parse "a = Integer n";
+      ] in
+      Invariants.check_hidden_extrema_clauses q_mn_k
+        ~owners:[1, b, [m]] ~brs [1, ([m], [])]
+        (parse "a = Integer k ∧ m<=max(k, 3) ∧ k<=5") in
+    (match run_nested_ty "5" with
+     | Some _ -> ()
+     | None -> assert_failure "nested a = Integer n under n = 5 must not leak to m <= 5");
+    assert_refused "nested a = Integer n under n = 6 conflicts with k <= 5"
+      (fun () -> run_nested_ty "6");
     (* Cross-arm admission/witness overlap must stay conservatively refused. *)
     assert_refused "witness k mentioned in sibling premise must be refused"
       (fun () ->

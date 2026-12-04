@@ -502,6 +502,12 @@ let tests = "NumS" >::: [
     assert_raises Projection_limit (fun () ->
         ignore (quantified_clauses_valid ~max_rows:3 ~prefix:prefix1
                   [nf "0≤n ∧ n≤2", post1]));
+    let many_arms =
+      "n1=n2 ∧ min(k1, n1)≤0 ∧ min(k2, n2)≤0 ∧ min(k3, n1)≤0 ∧ min(k4, n2)≤0" in
+    assert_raises Projection_limit (fun () ->
+        ignore (quantified_clauses_valid ~max_rows:6
+                  ~prefix:[Forall (vs ["n1"; "n2"]); Exists (vs ["k1"; "k2"; "k3"; "k4"])]
+                  [nf "", nf many_arms]));
     assert_raises (Invalid_argument "NumS.quantified_clauses_valid: admission variable not bound by Forall")
       (fun () ->
         ignore (quantified_clauses_valid ~prefix:[Exists (vs ["k"])] [nf "k≤5", nf "k≤5"]));
