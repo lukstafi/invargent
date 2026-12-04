@@ -1541,7 +1541,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                     Fun.protect ~finally:restore (fun () ->
                         try
                           let nvs_wo, ans_wo =
-                            NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of
+                            NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~required:false
                               ~nonparam_vars ~discard:discard.at_num ~iter_no
                               ((true, [], [], reduced_neg)::brs_num) in
                           let introduces_hidden_extremum =

@@ -175,6 +175,10 @@ let main () =
         if n < 0 then raise (Arg.Bad "Expected a nonnegative candidate limit");
         NumS.abd_candidates_count := n),
     "Limit on candidate work in a first numerical simple abduction search (default 100000)";
+    "-guard_abduction_work", Arg.Int (fun n ->
+        if n < 0 then raise (Arg.Bad "Expected a nonnegative work limit");
+        NumS.guard_abduction_work := n),
+    "Limit on cumulative candidate and projection work in a guarded search (default 12000000)";
     "-num_search_rows", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative row limit");
         NumS.search_max_rows := n),
@@ -329,8 +333,11 @@ let main () =
     if !NumS.abd_candidates_flag then Format.printf
         "Perhaps increase the -num_abduction_candidates parameter.@\n%!";
     (match exn with
-     | NoAnswer (Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
+     | NoAnswer (Num_sort, msg, _, _)
+       when msg = NumS.abd_projection_limit_msg || msg = NumS.guard_projection_limit_msg ->
        Format.printf "Perhaps increase the -num_search_rows parameter.@\n%!"
+     | NoAnswer (Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
+       Format.printf "Perhaps increase the -guard_abduction_work parameter.@\n%!"
      | _ -> ());
     if !NumS.abd_fail_flag then Format.printf
         "Perhaps increase the -num_abduction_fail parameter.@\n%!";

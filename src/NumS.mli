@@ -150,10 +150,21 @@ val abd_candidates_flag : bool ref
     re-raises [exn]. *)
 val keep_abd_failure : exn -> unit -> 'a
 val abd_projection_limit_msg : string
+(** One budget for candidates, projected rows and required projection
+    failures across guarded replays. Exhaustion leaves inference undecided. *)
+type guard_search_budget
+exception Guard_search_limit of string
+val guard_search_limit_msg : string
+val guard_projection_limit_msg : string
+val guard_abduction_work : int ref
+val make_guard_search_budget : unit -> guard_search_budget
+val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory
     and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
-    exhaustion. Optional [caller_checks] are the
+    exhaustion. Optional cleanup attempts pass [required:false] so they
+    can keep the original answer on projection exhaustion.
+    Optional [caller_checks] are the
     unsplit positive obligations used to validate a recovered input bound.
     With [round_int], implication checks can use closed integer bounds.
     Inference enables it on a retry after an unresolved goal. Every branch
@@ -168,6 +179,7 @@ val abd :
   ?b_of_v:(Defs.var_name -> Defs.var_name) ->
   upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
   nonparam_vars:Defs.VarSet.t ->
+  ?required:bool ->
   discard:NumDefs.formula list ->
   ?iter_no:int ->
   ?trace_site:string ->

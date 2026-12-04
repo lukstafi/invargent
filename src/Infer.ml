@@ -2888,7 +2888,7 @@ let infer_prog ?check_excluded solver prog =
   let value_families = lazy (try constructor_value_bounds prog with
       Failure msg when msg = "int_of_big_int" -> []) in
   let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
-  let search_item bounds packages generate =
+  let search_item ~guard_budget bounds packages generate =
     let run mode =
       uses_pos_assertions := false;
       let cn, preserve, written, data = generate mode in
@@ -2897,8 +2897,14 @@ let infer_prog ?check_excluded solver prog =
         | Certified_guards ((_ :: _ as checked), _), Some check ->
           check (List.map (fun (_, _, body) -> expr_loc body) checked)
         | _ -> solver in
-      let solution = solver ?written ~uses_pos_assertions:!uses_pos_assertions
+      let solve () = solver ?written ~uses_pos_assertions:!uses_pos_assertions
           ~new_ex_types:packages ~preserve cn in
+      let solution = match guard_budget, mode with
+        | Some budget, Collect_guards (pending, _) when !pending <> [] ->
+          NumS.with_guard_search_budget (Lazy.force budget) solve
+        | Some budget, Certified_guards _ ->
+          NumS.with_guard_search_budget (Lazy.force budget) solve
+        | _ -> solve () in
       data, packages, solution in
     if not (check_guards && Strategy.on Strategy.guard_erasure) then run Keep_bodies else
     let pending = ref [] in
@@ -2945,13 +2951,13 @@ let infer_prog ?check_excluded solver prog =
             | _ -> raise exn in
       retry choices in
   let solve_item ?(propose_call=(fun _ -> [])) ?(refutes=(fun () -> false))
-      ?(admitted=(fun _ _ -> Admitted)) packages e tests generate =
+      ?(admitted=(fun _ _ -> Admitted)) ?guard_budget packages e tests generate =
     let initial_packages = !all_ex_types in
     let refutation = lazy (refutes ()) in
     let exception Key_refuted in
     let search ?(call_constraints=Restrict_calls []) bounds =
       let run (e, tests) =
-        try search_item bounds packages (generate e tests call_constraints)
+        try search_item ~guard_budget bounds packages (generate e tests call_constraints)
         with Failure msg when msg="int_of_big_int" ->
           raise (NoAnswer (Num_sort,
               "Numeric inference exceeded the source coefficient range",None,expr_loc e)) in
@@ -3028,15 +3034,17 @@ let infer_prog ?check_excluded solver prog =
              | NoAnswer _ | Contradiction _ -> keep_original ()
              | Failure msg when msg = "int_of_big_int" -> keep_original ()
              | _ -> raise exn))
-    with Key_refuted ->
-      (* Refuted holds against the written signature and unconditional
-         obligations alone, so it refutes the whole definition and replaces
-         the earlier inconclusive failure (including any earlier error). *)
+    with
+    | (Key_refuted | NumS.Guard_search_limit _) as exn ->
       all_ex_types := initial_packages;
       NumS.abd_timeout_flag := false;
       NumS.abd_candidates_flag := false;
       NumS.abd_fail_flag := false;
-      raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
+      (* The independent admission proof can still refute the written
+         contract when abduction leaves it undecided. *)
+      match exn with
+      | NumS.Guard_search_limit _ when not (Lazy.force refutation) -> raise exn
+      | _ -> raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
   let ntime = ref (Sys.time ()) in
   let start_time = !ntime in
   let gamma = ref builtin_gamma in
@@ -3116,6 +3124,9 @@ let infer_prog ?check_excluded solver prog =
             | LetRecVal (_, _, _, _, tests, _) -> tests
             | LetVal _ -> []
             | _ -> assert false in
+          (* Refined patterns and guard policies spend the same pool. *)
+          let guard_budget =
+            if tests = [] then None else Some (lazy (NumS.make_guard_search_budget ())) in
           let bvs, sig_cn, t = match defsig with
             | None ->
               let b = fresh_typ_var () in
@@ -3127,7 +3138,7 @@ let infer_prog ?check_excluded solver prog =
             | _ -> None in
           let written = sig_cn in
           let answer = recursive_answer ~written ~drop_implied_written:(pat_loc=None) bvs loc in
-          let (chi_id, e, tests, elim_cells, paired_openings), new_ex_types, (q, phi_res, sb_chi) =
+          let (chi_id, e, tests, elim_cells, paired_openings), new_ex_types, (q, phi_res, sb_chi) = try
             let call_signature = lazy (project_call_signature bvs sig_cn t) in
             let propose_call bands = match pat_loc, defsig with
               | None, Some _ -> interval_call_key !constructor_samples (Lazy.force call_signature) t e bands loc
@@ -3152,7 +3163,7 @@ let infer_prog ?check_excluded solver prog =
                  Only a source annotation supplies a premise here. *)
               let assume_precondition = defsig <> None in
               let run separate_precondition =
-                solve_item ~propose_call ~refutes ~admitted new_ex_types e tests (fun e tests call_constraints erase_bodies ->
+                solve_item ~propose_call ~refutes ~admitted ?guard_budget new_ex_types e tests (fun e tests call_constraints erase_bodies ->
                   let call_signature = match call_constraints with
                     | Exclude_bands _ -> Some (Lazy.force call_signature) | Restrict_calls _ -> None in
                   let paired_openings = ref [] in
@@ -3230,7 +3241,7 @@ let infer_prog ?check_excluded solver prog =
                 if packages=[] && strictly_broader_guard old_scheme (scheme proposal)
                 then proposal else keep ()
               with
-              | NoAnswer _ | Contradiction _ | Report_toplevel _ -> keep ()
+              | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> keep ()
               | Failure msg when msg = "int_of_big_int" -> keep ()
               | exn -> all_ex_types := saved; raise exn in
             let _,packages,_ = original in
@@ -3250,7 +3261,9 @@ let infer_prog ?check_excluded solver prog =
             if patterns=[] then best else
             let trial () = search ~value_patterns:patterns () in
             improve best best_scheme (if best==original then trial
-                else fun () -> NumS.with_combined_guards trial) in
+                else fun () -> NumS.with_combined_guards trial)
+          with NumS.Guard_search_limit msg ->
+            raise (NoAnswer (Num_sort, msg, None, expr_loc e)) in
           let elim_extypes = concat_map (!) elim_cells in
           let nice_sb,sb_res,sb,((vs,phi,ty) as typ_sch) = answer chi_id (q,phi_res,sb_chi) in
           let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in

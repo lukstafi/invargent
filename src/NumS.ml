@@ -11,6 +11,7 @@ let abd_rotations = ref (* 2 *)3(* 4 *)
 let abd_prune_at = ref (* 4 *)6(* 10 *)
 let abd_timeout_count = ref (* 500 *)1000(* 5000 *)
 let abd_candidates_count = ref 100_000
+let guard_abduction_work = ref 12_000_000
 let search_max_rows = ref 8_192
 let abd_discard_param_only = ref (* false *)true
 let abd_fail_timeout_count = ref 20
@@ -963,6 +964,40 @@ let trans_wset ~cmp_v ineqs is_left wn =
    kept or not, and one per row the closure of bounds derives. It is not a
    verdict: the formula may be satisfiable or not. *)
 exception Projection_limit
+exception Guard_search_limit of string
+
+let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
+let guard_projection_limit_msg = "guarded numeric abduction reached repeated projection row limits"
+
+type guard_search_budget = {
+  spend_work : int -> unit;
+  projection_exhausted : unit -> unit;
+}
+
+let active_guard_budget = ref None
+
+let make_guard_search_budget () =
+  let limit = !guard_abduction_work in
+  let used = ref 0 in
+  let spend_work n =
+    if n > limit - !used then (
+      Trace.num_limit "guarded_abduction.work" !used limit;
+      raise (Guard_search_limit guard_search_limit_msg));
+    used := !used + n in
+  (* A required projection can reach its row limit in every replay of an
+     item. Each replay has its own local counter. *)
+  let stops = ref 0 and max_stops = 4 in
+  let projection_exhausted () =
+    incr stops;
+    if !stops >= max_stops then (
+      Trace.num_limit "guarded_abduction.projections" !stops max_stops;
+      raise (Guard_search_limit guard_projection_limit_msg)) in
+  {spend_work; projection_exhausted}
+
+let with_guard_search_budget budget search =
+  let previous = !active_guard_budget in
+  active_guard_budget := Some budget;
+  Fun.protect ~finally:(fun () -> active_guard_budget := previous) search
 
 (* One count of created rows, shared by every solve it is passed to. *)
 let row_charge ?(on_limit=ignore) = function
@@ -973,9 +1008,15 @@ let row_charge ?(on_limit=ignore) = function
       if n > limit - !rows then (on_limit !rows; raise Projection_limit);
       rows := !rows + n
 
+let charge_guard_rows rows =
+  match !active_guard_budget with
+  | None -> rows
+  | Some budget -> fun n -> rows n; budget.spend_work n
+
 let search_row_charge check =
   let limit = !search_max_rows in
-  row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
+  charge_guard_rows
+    (row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit))
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
@@ -2366,6 +2407,11 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         if !candidates >= limit then raise Candidates_exhausted;
         incr candidates in
       spend, spend in
+  let charge_guard spend = match !active_guard_budget with
+    | None -> spend
+    | Some budget -> fun () -> spend (); budget.spend_work 1 in
+  let spend_first = charge_guard spend_first
+  and spend_candidate = charge_guard spend_candidate in
   (* 1 *)
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
   and c_eqn' = List.map (subst_w ~cmp_v eqs_i) c_eqn in
@@ -4983,7 +5029,7 @@ let abd_projection_limit_msg = "numerical abduction exhausted its projection row
 (* A provider whose premise is a subformula of this guard holds here.
    Requiring fewer premise atoms orders the proofs of all imported facts.
    Every provider keeps its conclusion, including the unconditional ones. *)
-let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
+let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true)
     ~discard ?(iter_no=2) ?trace_site ?caller_checks ?(round_int=false) brs =
   let run_split ~kept_dead split fixed_for =
     abd_branches ~round_int ~kept_dead ~split fixed_for q ~bvs ~xbvs
@@ -5094,6 +5140,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       | Some answer -> answer | None -> give_up ()) with
   | answer -> answer
   | exception Projection_limit ->
+    if required then
+      Option.iter (fun budget -> budget.projection_exhausted ()) !active_guard_budget;
     let loc = List.fold_left (fun loc (_, _, prem, concl) ->
         List.fold_left (fun loc atom -> loc_union loc (atom_loc atom)) loc (prem @ concl))
         dummy_loc brs in
@@ -7444,7 +7492,7 @@ let abductive_holds q ~bvs (eqs, ineqs, optis, suboptis : state) cnj =
 
 (* For an affine template with the given coefficient columns and constant,
    eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
-let affine_validity ?max_rows loc columns constant eqs bounds =
+let affine_validity ~charge loc columns constant eqs bounds =
   let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_) =
     let u = Terms.fresh_num_var () in
     let cols = List.fold_left (fun map (v,k) ->
@@ -7459,7 +7507,7 @@ let affine_validity ?max_rows loc columns constant eqs bounds =
   let zero = Cst (0,1) in
   let dual = VarMap.fold (fun _ col facts -> Eq (row col,zero,loc)::facts)
       cols (Leq (row (constant,!/0),zero,loc)::signs) in
-  match project_exists ?max_rows ~vars:private_vars dual with
+  match project_exists_charged ~charge ~vars:private_vars dual with
   | [cone] -> cone
   | _ -> raise Not_found
 
@@ -7556,9 +7604,11 @@ let separating_guard_max_rows = 1000
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
   (* Every solve here is capped. Running out of rows ends the search like
      running out of fuel: no guard is found. *)
-  let max_rows = separating_guard_max_rows in
-  let satisfiable ?state cnj = satisfiable ~max_rows ?state cnj
-  and satisfiable_exn ?state cnj = satisfiable_exn ~max_rows ?state cnj in
+  let charge () = charge_guard_rows (row_charge (Some separating_guard_max_rows)) in
+  let satisfiable ?state cnj = satisfiable_charged ~charge:(charge ()) ?state cnj
+  and satisfiable_exn ?state cnj =
+    satisfiable_case_charged ~charge:(charge ()) ?state (fun _ _ -> true) cnj
+  and implies_cnj state cnj = implies_cnj_charged ~charge:(charge ()) state cnj in
   try
   let fresh = Terms.fresh_num_var in
   let normal = VarSet.fold (fun v cols -> VarMap.add v (fresh ()) cols)
@@ -7566,14 +7616,15 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
   let offset = fresh () in
   let spend () = if !fuel <= 0 then raise Not_found else decr fuel in
   let validity columns constant eqs bounds =
-    spend (); affine_validity ~max_rows loc columns constant eqs bounds in
+    spend ();
+    affine_validity ~charge:(charge ()) loc columns constant eqs bounds in
   let columns = VarMap.map (fun a -> [a,!/1],!/0) normal in
   let case_cones state =
     let cases = ref [] in
     let collect eqs bounds =
       cases := validity columns [offset,!/1] eqs bounds :: !cases; false in
     (* Returning false asks the visitor to continue through every feasible arm. *)
-    ignore (state_has_case ~charge:(row_charge (Some max_rows)) collect state);
+    ignore (state_has_case ~charge:(charge ()) collect state);
     !cases in
   let forbidden_cones = concat_map (fun (cnj,_) -> match satisfiable cnj with
       | Left _ -> [] | Right state -> case_cones state) forbidden in
@@ -7617,8 +7668,8 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
       List.iter (fun cell -> match satisfiable cell with
           | Left _ -> ()
           | Right st ->
-            ignore (state_has_case ~charge:(row_charge (Some max_rows)) collect st))
-        (project_exists ~max_rows ~vars:hidden facts);
+            ignore (state_has_case ~charge:(charge ()) collect st))
+        (project_exists_charged ~charge:(charge ()) ~vars:hidden facts);
       !cases in
     (* With the other witnesses fixed, coefficients in each surviving system
        K already protect them. A new point x is blocked exactly when every
@@ -7635,7 +7686,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         | true,false -> 1 | false,true -> -1 | _ -> state_cmp_v a b in
       let rec outside state = function
         | [] ->
-          let eqs,bounds,_,_ = solve ~charge:(row_charge (Some max_rows))
+          let eqs,bounds,_,_ = solve ~charge:(charge ())
               ~cnj:(formula_of_state state)
               ~cmp_v:last ~cmp_w:(order_rows last) (fun _ -> false) in
           let choose values v x = nearest_in_interval (coordinate_interval eqs bounds values v) x in
@@ -7647,7 +7698,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         | region::rest -> find_map (fun atom -> find_map (fun side ->
               spend ();
               match satisfiable ~state side with
-              | Right next when not (implies_cnj ~max_rows next [Leq (e,Cst (0,1),loc)]) ->
+              | Right next when not (implies_cnj next [Leq (e,Cst (0,1),loc)]) ->
                 outside next rest
               | _ -> None) (atom_violations positive atom)) region in
       find_map (fun (eqs,bounds) -> outside (eqs,bounds,[],[]) blocked) cells in
@@ -7685,7 +7736,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
            containing one. Apply this only after private indices are projected. *)
         let subset a b = List.for_all (fun (ae,ab) ->
             List.exists (fun (be,bb) ->
-                spend (); implies_cnj ~max_rows (ae,ab,[],[]) (expand_eqineqs be bb)) b) a in
+                spend (); implies_cnj (ae,ab,[],[]) (expand_eqineqs be bb)) b) a in
         let required = List.fold_left (fun old st ->
             let cells = samples st in
             if List.exists (fun prior -> subset prior cells) old then old

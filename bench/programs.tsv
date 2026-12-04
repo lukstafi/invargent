@@ -61,9 +61,9 @@ interior_interval	sprint		assert false form (#74)
 interior_result_key	sprint		assert false form (#74)
 issue2	gadt	-full_annot -keep_assert_false	
 joint_affine_abduction	sprint		
-joint_native_guard	sprint		assert false form (#74). Todo in the test suite (#69). The written typing passes the checker with integer operands and a rational key (#84)
+joint_native_guard	sprint		assert false form (#74). Integer rounding preserves the written domain 0 ≤ n ≤ 2 (#172)
 kept_discarded_retry	sprint		
-lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Todo in the test suite (#69). The written typing passes the checker with integer operands and a rational key (#84)
+lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Rational abduction fails on the fractional intersection (follow-up to #170). The written typing passes the checker with integer operands and a rational key (#84)
 limit_result_keys	sprint	-num_abduction_timeout 40	assert false form (#74)
 liquid_bcopy	dsolve		
 liquid_bcopy_simpler	dsolve		
@@ -221,7 +221,7 @@ tagged_floor	sprint
 tied_result_keys	sprint		assert false form (#74)
 tighter_supplier	sprint		
 translated_coordinate	sprint		
-two_input_interval	sprint		assert false form (#74). Todo in the test suite (#69)
+two_input_interval	sprint		assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
 unconstrained_result	sprint	-full_annot	
 unit_floor_shift	sprint		
 unreachable_payload	sprint		assert false form (#74)
