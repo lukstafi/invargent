@@ -402,8 +402,9 @@ let abstract_program annot =
           (match prov with
            | Written -> inferred_ex, ty :: fixed, nested @ inferred
            | Inferred -> inferred_ex, fixed, ty :: nested @ inferred)
-        | ILetVal (_, _, e, (_, _, ty), schs, _, prov, _) ->
+        | ILetVal (_, p, e, ((_, _, ty) as sch), schs, _, prov, _) ->
           let nested = expr_schemes [] e in
+          let schs = nonidentity_bound_schemes p sch schs in
           let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
           (match prov with
            | Written -> inferred_ex, tys @ fixed, nested @ inferred

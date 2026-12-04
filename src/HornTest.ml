@@ -220,6 +220,33 @@ let tests = "Horn" >::: [
         assert_bool ("written existential stays given:\n" ^ text)
           (not (contains text "; post_1:")));
 
+    "a non-recursive let rewrites its existential parameter" >:: (fun () ->
+        (* Ex1 depends on m + 1. Using m as its parameter lets the head
+           refer to the input index directly. *)
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let m = Defs.VNam (Defs.Num_sort, "m") in
+        let n = Defs.VNam (Defs.Num_sort, "n") in
+        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let m_plus_1 = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Cst (1, 1)]) in
+        let num_t t = TCons (numtype, [t]) in
+        let sch = [m], [], Fun (num_t (TVar m), TCons (Extype 1, [m_plus_1])) in
+        let payload = NumAdd (Var ("x", loc), Num (1, loc), loc) in
+        let body = Lam (None, [PVar ("x", loc), [], Cons (Extype 1, [payload], loc)], loc) in
+        let annot = [
+          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          IValConstr (None, Extype 1, [n; k],
+                      [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
+                      [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
+          ILetVal (None, PVar ("f", loc), body, sch, ["f", sch], no_choices, Inferred, loc);
+        ] in
+        let file = Filename.temp_file "invargent" ".smt2" in
+        with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
+        let text = InvarGenTTest.input_file file in
+        assert_header text "; Existential heads: 0.";
+        assert_header text "; pre_f: f : Num m → Ex1 m, over m";
+        check_answer annot);
+
     "an inferred existential inside another package payload is not rewritten" >:: (fun () ->
         (* Ex1 is used once in an inferred scheme with a term parameter
            [m + 1] and also in Ex2's payload, which [rewrite_ex] does not
