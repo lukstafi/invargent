@@ -694,10 +694,11 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
   (* Every variable of an obligation is universal: equations in the
      premise substitute, and decompose between constructor terms. *)
   let _, sb, prems = Checker.one_point all (List.map leaf ob.prems) in
-  let prems = List.map (fun l -> l.Checker.atom) prems in
+  let goal, _, restored_eqs = Checker.subst_f_pruning sb ob.goal in
+  let prems = restored_eqs @ List.map (fun l -> l.Checker.atom) prems in
   if List.exists clash prems then [] else
   let goal = Checker.simplify
-      (witness_types (eliminate_premises (Checker.subst_f sb ob.goal))) in
+      (witness_types (eliminate_premises goal)) in
   let ls, rest = conjuncts ([], []) goal in
   (* The steps above can expose implications and universals: split them
      into obligations of their own. *)

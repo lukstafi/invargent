@@ -1095,7 +1095,23 @@ let rec loop : ∀x[1 ≤ x ∧ 1 ≤ 1099511627777/1099511627776 x]. D x = Step
 let rec use : D 1 = loop
 |} in
         let clauses, _, _ = Horn.clauses (annotated source) in
-        assert_bool "expected Horn clauses" (clauses <> []));
+        assert_bool "expected Horn clauses" (clauses <> []);
+        (* A hoisted defining equation that overflows when [Horn.clauses_of_obligation]
+           solves it for another variable must be preserved in the premises rather
+           than crashing in [Checker.subst_f]. *)
+        let x = num_v "x" and y = num_v "y" and z = num_v "z" in
+        let a = 1099511627776 in
+        let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, a, y),
+                                          NumDefs.Add [NumDefs.Lin (1, 1, x);
+                                                       NumDefs.Lin (a, 1, z)],
+                                          dummy_loc))) in
+        let leq = A (Num_atom (NumDefs.Leq (NumDefs.Lin (a, 1, x),
+                                            NumDefs.Lin (1, 1, y),
+                                            dummy_loc))) in
+        let hoisted = Checker.simplify (Checker.Ex ([y], Checker.Atoms [leaf eq; leaf leq])) in
+        let obs = Checker.split [x; z] [] [] hoisted in
+        let hclauses = List.concat_map Horn.clauses_of_obligation obs in
+        assert_bool "expected clauses from hoisted overflowing obligation" (hclauses <> []));
     "#136: review 61 n=12 written program gets a checker verdict instead of crashing" >:: (fun () ->
         let source = {|
 datatype Probe : num * num * num
