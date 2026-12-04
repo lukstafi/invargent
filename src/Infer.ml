@@ -1790,6 +1790,7 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
   let sb_res, residual = separate_subst ~bvs:bound ~apply:true q residual in
+  let written = subst_formula sb_res written in
   let shape, _ = result_type bound sb_res in
   let interface = VarSet.union (fvs_typ shape) (fvs_formula written) in
   (* An affine equation that could not substitute for an integer index
@@ -1803,7 +1804,6 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   (* The body used these atoms as premises. Solve them with the inferred
      constraints so the published type and its callers enforce both.
      Reserve only names that survive the residual substitution. *)
-  let written = subst_formula sb_res written in
   let nice_sb,(vs,phi) =
     if written = [] then nice_sb,(vs,phi)
     else nice_ans ~fvs:(fvs_formula written) answer in

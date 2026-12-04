@@ -169,8 +169,7 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
 %token UNDERSCORE EXCLAMATION LOGAND
 %token LET REC IN ALL EX
 %token <string> UIDENT
-%token <string> LIDENT_ABCRST LIDENT_IJKLMN LIDENT_RESERVED
-  LIDENT_OPQ LIDENT_WXYZ
+%token <string> LIDENT_ABCRST LIDENT_NUMERIC LIDENT_RESERVED LIDENT_OPQ
 %token <int> INT
 %token <string> STRING
 %token <string> DOCUCOMMENT
@@ -271,8 +270,7 @@ order_atom:
 /* Numerical sort */
 
 num_var:
-  | LIDENT_IJKLMN { VNam (Int_sort, $1) }
-  | LIDENT_WXYZ   { VNam (Num_sort, $1) }
+  | LIDENT_NUMERIC { VNam (name_sort 1 $1, $1) }
 ;
 
 num_term:
@@ -828,7 +826,6 @@ program:
 
 lident:
   | LIDENT_ABCRST { $1 }
-  | LIDENT_IJKLMN { $1 }
+  | LIDENT_NUMERIC { $1 }
   | LIDENT_RESERVED  { $1 }
   | LIDENT_OPQ    { $1 }
-  | LIDENT_WXYZ { $1 }

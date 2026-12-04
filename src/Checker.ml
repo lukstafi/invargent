@@ -442,6 +442,7 @@ let rec gen st env e t : f =
              gen st env e1 (TVar a1); gen st env e2 (TVar a2);
              gen st env e3 t])
   | Letrec (_, ((vs, phi, ty), _), x, e1, e2, loc) ->
+    check_scheme_sorts st.lookup loc (vs, phi, ty);
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
     let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))

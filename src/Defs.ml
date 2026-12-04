@@ -92,7 +92,9 @@ let var_str = function
   | VNam (_,v) -> v
   | VId _ as d when d = delta -> "δ"
   | VId _ as d when d = delta' -> "δ'"
-  | VId (s,i) -> Char.escaped (var_letters s).[0] ^ string_of_int i
+  | VId (s, i) ->
+    let letter = match s with Int_sort -> 'n' | Num_sort -> 'x' | Type_sort -> 't' | Order_sort -> 'o' in
+    Char.escaped letter ^ string_of_int i
 
 module VarSet =
     Set.Make (struct type t = var_name let compare = Stdlib.compare end)

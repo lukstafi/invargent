@@ -184,14 +184,12 @@ rule token = parse
         STRING (Buffer.contents string_buff) }
   | (['a' 'b' 'c' 'r' 's' 't'] ident_body*) as id
       { LIDENT_ABCRST id }
-  | (['i' 'j' 'k' 'l' 'm' 'n'] ident_body*) as id
-      { LIDENT_IJKLMN id }
+  | (['i' 'j' 'k' 'l' 'm' 'n' 'w' 'x' 'y' 'z'] ident_body*) as id
+      { LIDENT_NUMERIC id }
   | (['d' 'e' 'f' 'g' 'h' 'u' 'v'] ident_body*) as id
       { LIDENT_RESERVED id }
   | (['o' 'p' 'q'] ident_body*) as id
       { LIDENT_OPQ id }
-  | (['w' 'x' 'y' 'z'] ident_body*) as id
-      { LIDENT_WXYZ id }
   | (uppercase ident_body*) as id
       { UIDENT id }
   | eof		{ EOF }

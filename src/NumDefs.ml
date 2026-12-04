@@ -106,8 +106,12 @@ let rec integer_summands = function
   | Add terms -> List.for_all integer_summands terms
   | _ -> false
 
-let term_sort t =
-  if integer_summands t || integer_affine (affine t) then Int_sort else Num_sort
+let term_sort = function
+  | Cst (j, k) when j mod k = 0 -> Int_sort
+  | Lin (0, _, _) -> Int_sort
+  | Lin (j, k, v) when var_sort v = Int_sort && j mod k = 0 -> Int_sort
+  | (Add _ as t) when integer_summands t || integer_affine (affine t) -> Int_sort
+  | _ -> Num_sort
 
 let add_fraction j k m n =
   if small_component j && small_component k && small_component m && small_component n
