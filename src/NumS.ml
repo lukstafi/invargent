@@ -2712,6 +2712,22 @@ let abd_simple ~samples ~qcmp_v ~cmp_w
             if proves_goal left && proves_goal right then
               try_trans_a (Subopti_w (left,right))
           | _ -> ());
+         (* A bound derived from the premise can fix a private witness
+            before projection sees all its extremum arms. Try the source
+            relation first so the witness can still vary with the key. *)
+         let public v = uni_v v || VarSet.mem v bvs in
+         let shares_witness pair =
+           let vs = fvs_2w (subst_2w ~cmp_v eqs_acc0 pair) in
+           List.exists (fun (v, _) -> not (public v) && VarSet.mem v vs) vars in
+         let cands =
+           match cands with
+           | _ :: _ :: _
+             when List.exists (fun (v, _) -> public v) vars &&
+                  List.exists (fun (v, _) -> not (public v)) vars &&
+                  (List.exists shares_witness c0optis || List.exists shares_witness c0suboptis) ->
+             let source, derived = List.partition (fun (_, row) -> equal_w ~cmp_v w row) cands in
+             source @ derived
+           | _ -> cands in
          List.iter try_trans_ineq cands;
          if List.exists (fun (v,_) -> hidden v) vars
             && use_fit joint_search then
