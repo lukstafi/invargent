@@ -247,6 +247,33 @@ let tests = "Horn" >::: [
         assert_header text "; pre_f: f : Num m → Ex1 m, over m";
         check_answer annot);
 
+    "equal existential indices stay equal when a parameter is a sum" >:: (fun () ->
+        (* Both calls return Ex1 1. The sum cannot be replaced by the
+           pair of summands without changing that equality. *)
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let m = Defs.VNam (Defs.Num_sort, "m") in
+        let n = Defs.VNam (Defs.Num_sort, "n") in
+        let k = Defs.VNam (Defs.Num_sort, "k") in
+        let sum = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Lin (1, 1, n)]) in
+        let num_v v = TCons (numtype, [TVar v]) in
+        let f_sch = [m; n], [], Fun (num_v m, Fun (num_v n, TCons (Extype 1, [sum]))) in
+        let payload = NumAdd (Var ("x", loc), Var ("y", loc), loc) in
+        let inner = Lam (None, [PVar ("y", loc), [], Cons (Extype 1, [payload], loc)], loc) in
+        let body = Lam (None, [PVar ("x", loc), [], inner], loc) in
+        let call a b = App (App (Var ("f", loc), Num (a, loc), loc), Num (b, loc), loc) in
+        let assertion = AssertEqty (call 0 1, call 1 0, Cons (CNam "True", [], loc), loc) in
+        let check_sch = [], [], TCons (booltype, []) in
+        let annot = [
+          ITypConstr (None, Extype 1, [Defs.Num_sort], loc);
+          IValConstr (None, Extype 1, [k], [], [num_v k], Extype 1, [TVar k], Inferred, loc);
+          ILetVal (None, PVar ("f", loc), body, f_sch, ["f", f_sch], no_choices, Inferred, loc);
+          ILetVal (None, PVar ("check", loc), assertion, check_sch,
+                   ["check", check_sch], no_choices, Inferred, loc);
+        ] in
+        Checker.check_program annot;
+        check_answer annot);
+
     "an inferred existential inside another package payload is not rewritten" >:: (fun () ->
         (* Ex1 is used once in an inferred scheme with a term parameter
            [m + 1] and also in Ex2's payload, which [rewrite_ex] does not
