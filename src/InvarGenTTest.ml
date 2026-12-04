@@ -1397,7 +1397,7 @@ test (f (S Z) 1 0)
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size three no band of width two covers 1, 2 and 3" Num_abduction
+          "the first search exhausts its budget" Num_budget
           (input_file (example_path "result_dependent_key" ^ ".gadt")));
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects ~integer_target:true

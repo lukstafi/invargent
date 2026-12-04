@@ -34,15 +34,18 @@ let assert_row_stop ~check ~used ~limit lines =
   assert_bool ("expected " ^ prefix ^ "in " ^ String.concat "\n" lines)
     (List.exists (String.starts_with ~prefix) lines)
 
-let assert_abduction_row_limit ~check ~limit ~used branches expected =
+let row_test_abduction branches =
+  let formula s = if s = "" then [] else numeric_formula s in
   let branches = List.map (fun (premise, goal) ->
-      true, [], (if premise = "" then [] else numeric_formula premise), numeric_formula goal)
+      true, [], formula premise, formula goal)
       branches in
   let public = List.fold_left (fun acc (_, _, premise, goal) ->
       VarSet.union acc (fvs_formula (premise @ goal))) VarSet.empty branches in
-  let run () =
-    snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
-           ~nonparam_vars:VarSet.empty ~discard:[] branches) in
+  fun () -> snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+                    ~nonparam_vars:VarSet.empty ~discard:[] branches)
+
+let assert_abduction_row_limit ~check ~limit ~used branches expected =
+  let run = row_test_abduction branches in
   let outcome, lines = with_search_rows limit (fun () ->
       Trace.capture (fun () ->
           try Ok (run ()) with
@@ -54,6 +57,22 @@ let assert_abduction_row_limit ~check ~limit ~used branches expected =
   assert_bool "the default budget yields the expected answer"
     (implies_cnj (satisfiable_exn answer) expected &&
      implies_cnj (satisfiable_exn expected) answer)
+
+let assert_retry_row_stop ~retry ~disabled ~check ~limit ~used branches =
+  let run = row_test_abduction branches in
+  let rejection disabled = Strategy.without disabled (fun () ->
+      with_search_rows limit (fun () -> Trace.capture (fun () ->
+          match run () with
+          | _ -> assert_failure "abduction returned an answer"
+          | exception Terms.Suspect (goal, loc) -> goal, loc))) in
+  let first, first_lines = rejection (retry :: disabled) in
+  assert_bool "the first search rejects without a budget stop"
+    (not (List.exists (String.starts_with ~prefix:"TRACE num_limit ") first_lines));
+  let retried, lines = rejection disabled in
+  assert_equal ~msg:"the retry must preserve the first suspect goal and location"
+    ~printer:(fun (goal, loc) -> Format.asprintf "%a@\n%a" pr_loc_long loc Terms.pr_formula goal)
+    first retried;
+  assert_row_stop ~check ~used ~limit lines
 
 let tests = "NumS" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
@@ -921,6 +940,20 @@ let tests = "NumS" >::: [
         let _, answer = run () in
         assert_bool "the default budget lets the retry establish the answer"
           (implies_cnj (satisfiable_exn answer) (numeric_formula "1<=n"))));
+
+  "row limit in the unsplit retry preserves the first rejection" >:: (fun () ->
+    (* Splitting lets the witness equation stand on its own. The unsplit
+       retry has to project with both that equation and the minimum. *)
+    assert_retry_row_stop ~retry:"unsplit_retry" ~disabled:["fixed_for_retry"; "keep_discarded_retry"]
+      ~check:"abd_simple.loop_implies" ~limit:1 ~used:1
+      ["0 <= k", "m = 2 ∧ min(2 k,m) <= 0"; "n+1 <= 2", "1 <= -1"]);
+
+  "row limit in the constant retry preserves the first rejection" >:: (fun () ->
+    (* Fixing n at zero turns the middle premise into opposite bounds on m. *)
+    assert_retry_row_stop ~retry:"fixed_for_retry" ~disabled:["unsplit_retry"; "keep_discarded_retry"]
+      ~check:"abd_branches.prepare" ~limit:0 ~used:0
+      ["", "n = min(0,0)"; "m + n <= k ∧ 0 <= m + -n", "";
+       "k = -k", "m = 2 ∧ m = min(n+1,n)"]);
 
   "row limit stops ranking more general candidates" >:: (fun () ->
     let saved = !more_general in
