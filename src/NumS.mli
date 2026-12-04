@@ -154,7 +154,8 @@ val abd_projection_limit_msg : string
     variables. Raise [Contradiction] if constraints are contradictory
     and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
     exhaustion. Optional [caller_checks] are the
-    unsplit positive obligations used to validate a recovered input bound. *)
+    unsplit positive obligations used to validate a recovered input bound.
+    With [round_int], implication checks can use closed integer bounds. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->

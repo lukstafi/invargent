@@ -1812,7 +1812,7 @@ test (agree4 5)
             assert_bool actual
               (signature_tokens actual = signature_tokens "∀n. Integer n → Bool"))
           ["agree2"; "agree4"];
-        InvarGenT.check_annotated annot);
+        check_and_run annot);
       "one affine guard separates both live constructors" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "oblique_guard";
       "negative guards share their choices across the live branches" >::

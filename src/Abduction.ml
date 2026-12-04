@@ -1144,11 +1144,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          themselves under min/max splitting. Isolating live guards keeps an
          impossible guard from injecting local restrictions or skewing the
          separator search. *)
+      let sorted_live cnj =
+        try is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows ~round_int:true cnj)
+        with NumS.Projection_limit -> true in
       let live_neg, dead_neg =
         List.partition
           (fun (orig, guard, _) ->
              is_right (NumS.satisfiable (ans_num @ guard)) &&
-             is_right (NumS.satisfiable ~round_int:true (ans_num @ orig)))
+             sorted_live (ans_num @ orig))
           num_neg_cns in
       let live_origs = List.map (fun (orig, _, _) -> orig) live_neg in
       let live_raw =
@@ -1159,8 +1162,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       let live_proposal =
         if live_raw = [] then []
         else
-          let excludes = still_excludes ~sat:(NumS.satisfiable ~round_int:true)
-              live_origs (ans_num @ live_raw) in
+          let excludes = still_excludes ~sat:NumS.satisfiable live_origs (ans_num @ live_raw) in
           let step1 =
             trim_atoms (fun a others ->
                 not (all_input a) && excludes (ans_num @ others))
@@ -1232,18 +1234,28 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             deadcode_flag := saved_deadcode;
             let nvs, ans_num = run_abd ~round_int live_proposal in
             nvs, ans_num, [] in
-        let integer_goal = function
-          | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as atom)) ->
-            let vars = NumDefs.fvs_atom atom in
-            not (VarSet.is_empty vars) &&
-            VarSet.for_all (fun v -> var_sort v = Int_sort) vars
+        let integer_linear = function
+          | (NumDefs.Eq _ | NumDefs.Leq _) as atom ->
+            VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom atom)
           | _ -> false in
+        let integer_goal = function
+          | A (Num_atom atom) ->
+            integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
+          | _ -> false in
+        let integer_linear_problem () =
+          let linear = List.for_all integer_linear in
+          linear search_neg &&
+          List.for_all (fun (_, _, prem, concl) -> linear prem && linear concl)
+            brs_num in
         try
           choose false
         with
-        | Suspect (goal, _) as first when List.exists integer_goal goal ->
+        | Suspect (goal, _) as first
+          when List.exists integer_goal goal && integer_linear_problem () ->
           (* Keep successful rational answers. An integer quotient may
-             require the unit margin to establish even its first typing. *)
+             require the unit margin to establish even its first typing.
+             Package choices with extrema or rational keys keep their
+             existing search. *)
           let keep = NumS.keep_abd_failure first in
           let failed_deadcode = !deadcode_flag in
           deadcode_flag := saved_deadcode;
