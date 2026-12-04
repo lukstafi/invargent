@@ -899,7 +899,7 @@ let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
                own verdict query and no diagnosis sub-queries. *)
             let q0 = Checker.stats.Checker.queries in
             let failures =
-              Checker.failures_of ~budget:(Checker.new_diag_budget 0) solver obs in
+              Checker.failures_of ~budget:{Checker.remaining_ms = Some 0.} solver obs in
             let q1 = Checker.stats.Checker.queries in
             assert_equal ~printer:string_of_int 2 (List.length failures);
             assert_equal ~printer:string_of_int (List.length obs) (q1 - q0);
@@ -912,19 +912,28 @@ let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
             (* With a live budget, diagnosis runs sub-queries and charges time
                to the shared budget across the program. *)
             let budget = Checker.new_diag_budget !Checker.timeout_ms in
-            let before = budget.Checker.remaining_ms in
+            let before = Option.get budget.Checker.remaining_ms in
             let q2 = Checker.stats.Checker.queries in
             let narrowed = Checker.failures_of ~budget solver obs in
             let q3 = Checker.stats.Checker.queries in
             assert_equal ~printer:string_of_int 2 (List.length narrowed);
             assert_bool "diagnosis ran sub-queries" (q3 - q2 > List.length obs);
             assert_bool "diagnosis charged elapsed time to budget"
-              (budget.Checker.remaining_ms < before);
+              (Option.get budget.Checker.remaining_ms < before);
             List.iter (fun (msg, _, refuted) ->
                 assert_bool msg refuted;
                 assert_bool msg (contains msg "requirement of need");
                 assert_bool msg (not (contains msg "does not follow (type)")))
               narrowed));
+    "#139: zero timeout still diagnoses a failed requirement" >:: (fun () ->
+        let source = {|
+external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
+let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
+|} in
+        let old_timeout = !Checker.timeout_ms in
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () -> Checker.timeout_ms := old_timeout)
+          (refutes_annotated source "does not follow (requirement of need)"));
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in

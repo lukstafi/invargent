@@ -265,8 +265,8 @@ let main () =
     "The SMT solver's resource limit for one checker obligation, which gives \
      the same verdict on every machine (default 1000000)";
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
-    "Time limit for one checker obligation, in milliseconds \
-     (default 10000, 0 uses the resource limit alone)";
+    "Time limit per checker obligation and shared across diagnosis queries, in \
+     milliseconds (default 10000, 0 uses only the solver's resource limit)";
     "-horn", Arg.Set_string Horn.output_file,
     "Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
      this file: the type shapes of the inferred answer, with its numeric \
