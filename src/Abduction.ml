@@ -1370,20 +1370,22 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         let trimmed =
           let step1 = pass (fun a -> not (all_input a)) [] ans_num in
           pass all_input [] step1 in
-        (* A strong hint from an impossible guard can swallow weaker positive
-           atoms during search (for instance turning 0 <= i <= 1 and
-           min(i, 1 - i) <= 0 into i = 1), so no subset of [trimmed] proves
-           the positive obligations. When [trimmed] still implies a dead hint,
-           re-abduce with [live_proposal] alone and adopt a strictly weaker
-           answer that introduces no new unexportable extremum. *)
-        let nvs, trimmed =
-          if dead_hints = [] then nvs, trimmed
+        (* A strong negative proposal atom can swallow weaker positive atoms
+           during search (for instance turning 0 <= i <= 1 and
+           min(i, 1 - i) <= 0 into i = 1, or 0 <= m into 5 <= m), so no
+           subset of [trimmed] proves the positive obligations. When [trimmed]
+           still implies a dead hint or a local live-proposal atom, re-abduce
+           without those atoms and adopt a strictly weaker answer that still
+           excludes all live guards and introduces no new unexportable
+           extremum. *)
+        let try_reabduce (nvs_cur, ans_cur) dropped_pool reduced_neg =
+          if dropped_pool = [] then nvs_cur, ans_cur
           else
-            match NumS.satisfiable trimmed with
-            | Left _ -> nvs, trimmed
-            | Right trimmed_state ->
-              if not (List.exists (fun h -> NumS.implies_cnj trimmed_state [h]) dead_hints)
-              then nvs, trimmed
+            match NumS.satisfiable ans_cur with
+            | Left _ -> nvs_cur, ans_cur
+            | Right cur_state ->
+              if not (List.exists (fun h -> NumS.implies_cnj cur_state [h]) dropped_pool)
+              then nvs_cur, ans_cur
               else
                 let saved_timeout = !NumS.abd_timeout_flag
                 and saved_fail = !NumS.abd_fail_flag
@@ -1397,23 +1399,26 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                       let nvs_wo, ans_wo =
                         NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of
                           ~nonparam_vars ~discard:discard.at_num ~iter_no
-                          ((true, [], [], live_proposal)::brs_num) in
+                          ((true, [], [], reduced_neg)::brs_num) in
                       let introduces_hidden_extremum =
                         List.exists (function
                             | (NumDefs.Opti _ | NumDefs.Subopti _) as a ->
                               not (all_input a) &&
-                              not (List.exists (NumDefs.eq_atom a) trimmed)
+                              not (List.exists (NumDefs.eq_atom a) ans_cur)
                             | _ -> false) ans_wo in
                       match NumS.satisfiable ans_wo with
                       | Right st_wo
                         when not introduces_hidden_extremum &&
                              excludes ans_wo &&
                              preserves_calls st_wo ans_wo &&
-                             NumS.implies_cnj trimmed_state ans_wo &&
-                             not (NumS.implies_cnj st_wo trimmed) ->
+                             NumS.implies_cnj cur_state ans_wo &&
+                             not (NumS.implies_cnj st_wo ans_cur) ->
                         nvs_wo, ans_wo
-                      | _ -> nvs, trimmed
-                    with Contradiction _ | Suspect _ | NoAnswer _ -> nvs, trimmed) in
+                      | _ -> nvs_cur, ans_cur
+                    with Contradiction _ | Suspect _ | NoAnswer _ -> nvs_cur, ans_cur) in
+        let nvs, trimmed = try_reabduce (nvs, trimmed) dead_hints live_proposal in
+        let live_input, live_local = List.partition all_input live_proposal in
+        let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
         if Trace.enabled () then (
           let dropped = dropped_atoms ans_num trimmed in
           Trace.neg_num ~iter_no ~site:trace_site ~stage:"answer"

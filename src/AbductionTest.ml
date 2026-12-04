@@ -179,8 +179,11 @@ let tests = "Abduction" >::: [
     Infer.reset_state ();
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
     let n_var = VNam (Num_sort, "n") in
-    let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6" in
-    let guard = p_formula "n ≤ 0 ∧ 0 ≤ m ∧ m ≤ 4" in
+    let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6 ∧ l = 0" in
+    (* Negating m + l <= 4 has a larger formula size than negating n <= 0, so
+       negation_elim proposes m + l >= 5 even though 2 <= n from the positive
+       obligation already excludes the guard. *)
+    let guard = p_formula "n ≤ 0 ∧ m + l ≤ 4" in
     let _, _, (_, answer) =
       abd q ~bvs:(VarSet.singleton n_var) ~xbvs:[]
         ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
@@ -188,8 +191,8 @@ let tests = "Abduction" >::: [
     let ans_num = num_of answer in
     assert_bool "answer must exclude the guard"
       (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of guard))));
-    assert_bool ("answer must admit n = 2 and m = 0; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0")))));
+    assert_bool ("answer must admit n = 2, m = 0, l = 0; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0 ∧ l = 0")))));
 
   "simple abduction: eval" >::
     (fun () ->
