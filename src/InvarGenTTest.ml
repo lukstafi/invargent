@@ -1402,15 +1402,15 @@ test (f (S Z) 1 0)
         assert_bool "the hint names the abduction failure limit" !NumS.abd_fail_flag);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size three every key admits a result between 1 and 3" Num_abduction
+          "at size three every key admits a result between 1 and 3" Num_budget
           (input_file (example_path "reflected_result_key" ^ ".gadt")));
       "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
-        assert_rejects ~integer_target:true "a base result of two reaches the guarded arm" Num_abduction
+        assert_rejects ~integer_target:true "a base result of two reaches the guarded arm" Num_budget
           source);
       "one result typing cannot license the next" >:: (fun () ->
         assert_rejects ~integer_target:true
-          "at size six no single key keeps every result out of the guard" Num_abduction
+          "at size six no single key keeps every result out of the guard" Num_budget
           (input_file (example_path "staged_result_keys" ^ ".gadt")));
       "no single key avoids both guards of the recursive result" >:: (fun () ->
         assert_rejects ~integer_target:true
@@ -1463,7 +1463,7 @@ test (f (S Z) 1 0)
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "scaled_result_key";
       "all typings keep the actual recursive argument fixed" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
-        assert_rejects ~integer_target:true "flag one returns one and enters the guard" Num_abduction source);
+        assert_rejects ~integer_target:true "flag one returns one and enters the guard" Num_budget source);
       "opposite keys cover the same guard in different states" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "opposite_result_bands";
       "a forced client key exposes the interior guard certificate" >::
@@ -1472,9 +1472,7 @@ test (f (S Z) 1 0)
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_client_key";
       "conditional admission must respect the exported key domain" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
-        (* With no second typing to propose (#38), the abduction fails
-           before its budget runs out. *)
-        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Num_abduction
+        assert_rejects ~integer_target:true "the base returns one and the upper key is unavailable" Num_budget
           source);
       "two result keys cannot license each other in a cycle" >:: (fun () ->
         todo "#69: the assert false form of this fixture is not decided within 600 s";

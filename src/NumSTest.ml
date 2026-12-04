@@ -66,7 +66,7 @@ let assert_retry_row_stop ~retry ~disabled ~check ~limit ~used branches =
           | _ -> assert_failure "abduction returned an answer"
           | exception Terms.Suspect (goal, loc) -> goal, loc))) in
   let first, first_lines = rejection (retry :: disabled) in
-  assert_bool "the first search rejects without a budget stop"
+  assert_bool "the first search emits no limit trace"
     (not (List.exists (String.starts_with ~prefix:"TRACE num_limit ") first_lines));
   let retried, lines = rejection disabled in
   assert_equal ~msg:"the retry must preserve the first suspect goal and location"
