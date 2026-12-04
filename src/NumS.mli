@@ -167,6 +167,7 @@ val abd :
   ?iter_no:int ->
   ?trace_site:string ->
   ?caller_checks:(NumDefs.formula * NumDefs.formula) list ->
+  ?round_int:bool ->
   (bool * (int * Terms.hvsubst) list *
      NumDefs.formula * NumDefs.formula) list ->
   Defs.var_name list * NumDefs.formula

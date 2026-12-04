@@ -1146,7 +1146,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          separator search. *)
       let live_neg, dead_neg =
         List.partition
-          (fun (_, guard, _) -> is_right (NumS.satisfiable ~round_int:true (ans_num @ guard)))
+          (fun (orig, guard, _) ->
+             is_right (NumS.satisfiable (ans_num @ guard)) &&
+             is_right (NumS.satisfiable ~round_int:true (ans_num @ orig)))
           num_neg_cns in
       let live_origs = List.map (fun (orig, _, _) -> orig) live_neg in
       let live_raw =
@@ -1214,24 +1216,40 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           if recover_caller && neg_brs=[] then
             Some (List.map (fun (_, _, prem, concl) -> prem, concl) verif_brs_num)
           else None in
-        let run_abd neg_atoms =
+        let run_abd ~round_int neg_atoms =
           NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?caller_checks
-            ~discard:discard.at_num ~iter_no ?trace_site
+            ~discard:discard.at_num ~iter_no ?trace_site ~round_int
             (* [true] means non-recursive *)
             ((true, [], [], neg_atoms)::brs_num) in
         let saved_deadcode = !deadcode_flag in
+        let choose round_int =
+          try
+            let nvs, ans_num = run_abd ~round_int search_neg in
+            nvs, ans_num, dead_hints
+          with
+          | (Contradiction _ | Suspect _) when live_proposal <> [] && dead_hints <> [] ->
+            (* An independent dead hint can conflict with a live proposal. *)
+            deadcode_flag := saved_deadcode;
+            let nvs, ans_num = run_abd ~round_int live_proposal in
+            nvs, ans_num, [] in
+        let integer_goal = function
+          | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as atom)) ->
+            let vars = NumDefs.fvs_atom atom in
+            not (VarSet.is_empty vars) &&
+            VarSet.for_all (fun v -> var_sort v = Int_sort) vars
+          | _ -> false in
         try
-          let nvs, ans_num = run_abd search_neg in
-          nvs, ans_num, dead_hints
+          choose false
         with
-        | (Contradiction _ | Suspect _) when live_proposal <> [] && dead_hints <> [] ->
-          (* Live and dead proposals are chosen independently, so a dead hint
-             can still conflict with branches jointly with a live bound. Retry
-             with [live_proposal] alone; when [live_proposal] is empty, keep
-             the dead-hint failure so outer strategy fallbacks still advance. *)
+        | Suspect (goal, _) as first when List.exists integer_goal goal ->
+          (* Keep successful rational answers. An integer quotient may
+             require the unit margin to establish even its first typing. *)
+          let keep = NumS.keep_abd_failure first in
+          let failed_deadcode = !deadcode_flag in
           deadcode_flag := saved_deadcode;
-          let nvs, ans_num = run_abd live_proposal in
-          nvs, ans_num, []
+          (try choose true with Suspect _ | Contradiction _ | NoAnswer _ ->
+             deadcode_flag := failed_deadcode;
+             keep ())
       with
       | Contradiction _ as e ->
         (*[* Format.printf "abd: num dead code@\n%!"; *]*)

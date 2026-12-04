@@ -569,9 +569,14 @@ let tests = "NumS" >::: [
     check "7/4≤j+x ∧ j+x≤y" "y=7/4 ∧ x=3/4");
   "integer elimination rounds weak and strict bounds in the right direction" >:: (fun () ->
     let checked s = satisfiable ~round_int:true (numeric_formula s) in
+    let lower = satisfiable_exn ~round_int:true (numeric_formula "7/4≤n") in
+    assert_bool "the normalized state gives the lower bound two"
+      (implies_cnj lower (numeric_formula "2≤n"));
     assert_bool "there is no integer in [5/4, 7/4]" (not (is_right (checked "5/4≤n ∧ 4 n≤7")));
     assert_bool "the lower bound rounds to minus one" (is_right (checked "-7/4≤n ∧ n=-1"));
     assert_bool "the upper bound rounds to minus two" (not (is_right (checked "n≤-7/4 ∧ n=-1")));
+    assert_bool "the linear relaxation can still miss a parity contradiction"
+      (is_right (checked "2 k=2 m+1"));
     let proves premise conclusion =
       implies_cnj ~round_int:true (satisfiable_exn (numeric_formula premise))
         (numeric_formula conclusion) in

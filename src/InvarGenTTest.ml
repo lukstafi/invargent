@@ -1792,6 +1792,27 @@ let pick = efunction
           "moving_native_menu";
       "the argument and recursive result are jointly integral" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "joint_native_guard";
+      "independent integer floor results agree at every input" >:: (fun () ->
+        let source = {|
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
+external let div4 : ∀n. Integer n → ∃k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer k =
+  "fun n -> let q = n / 4 in if n mod 4 < 0 then q - 1 else q"
+external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
+let rec agree2 : ∀n. Integer n → Bool =
+  fun n -> let k = div2 n in let j = div2 n in same k j
+test (agree2 (-3))
+let rec agree4 : ∀n. Integer n → Bool =
+  fun n -> let k = div4 n in let j = div4 n in same k j
+test (agree4 5)
+|} in
+        let sigs, annot = infer_source source in
+        List.iter (fun name ->
+            let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+            assert_bool actual
+              (signature_tokens actual = signature_tokens "∀n. Integer n → Bool"))
+          ["agree2"; "agree4"];
+        InvarGenT.check_annotated annot);
       "one affine guard separates both live constructors" >::
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "oblique_guard";
       "negative guards share their choices across the live branches" >::
