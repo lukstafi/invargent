@@ -2,7 +2,7 @@ datatype Z
 
 datatype S : type
 
-datatype List : type * int
+datatype List : type * type
 
 datacons LNil : ∀a. List (a, Z)
 

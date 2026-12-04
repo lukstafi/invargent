@@ -124,8 +124,9 @@
   OCaml <verbatim|int>. Literals, arithmetic and guard operands use
   <verbatim|Integer>. <verbatim|Num x> has a rational index and exports to
   OCaml <verbatim|float>. An external can convert between the indexed
-  types, for example <verbatim|external let to_num : all n. Integer n
-  -\<gtr\> Num n = "float_of_int">.
+  types, with an exact conversion over the binary64 integer range.
+  <verbatim|external let to_num : all n[-9007199254740992 \<less\>= n &&
+  n \<less\>= 9007199254740992]. Integer n -\<gtr\> Num n = "float_of_int">.
 
   The syntax <verbatim|external let> allows us to name an OCaml library
   function or give an OCaml definition which we opt-out from translating to
@@ -1324,7 +1325,7 @@
 
     datatype S : type
 
-    datatype List : type * int
+    datatype List : type * type
 
     datacons LNil : <math|\<forall\>>a. List(a, Z)
 

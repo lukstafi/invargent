@@ -554,6 +554,25 @@ let with_iterations n k =
   Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
 
 let tests = "InvarGenT" >::: [
+      "all GADT example sources have well-sorted written indices" >:: (fun () ->
+        let dir = Filename.dirname (example_path "pointwise_head") in
+        let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
+            (* The quicksort file holds the untranslated OCaml input. *)
+            if file = "liquid_quicksort.gadt" || not (Filename.check_suffix file ".gadt") then None
+            else (
+              Terms.reset_state ();
+              let path = Filename.concat dir file in
+              match In_channel.with_open_text path (fun input ->
+                  let lexbuf = Lexing.from_channel input in
+                  Lexing.set_filename lexbuf path;
+                  ignore (InvarGenT.parse lexbuf)) with
+              | () -> None
+              | exception Defs.Report_toplevel (msg, loc) ->
+                let place = match loc with
+                  | None -> file
+                  | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
+                Some (place ^ " " ^ msg))) in
+        assert_equal ~printer:(String.concat "\n") [] errors);
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
@@ -704,7 +723,7 @@ let tests = "InvarGenT" >::: [
            "datatype Box : int\ndatacons K : ∀x. Box x", "Sort mismatch for Box";
            "external let f : Int 0 = \"0\"", "Type arity mismatch for Int"];
         let source = {|
-external let to_num : ∀n. Integer n → Num n = "float_of_int"
+external let to_num : ∀n[0≤n ∧ n≤1024]. Integer n → Num n = "float_of_int"
 external let needs_half : ∀x[2 x = 1]. Num x → Bool = "fun x -> x = 0.5"
 external let half : Num (1/2) = "0.5"
 external let output : ∀n. Num n → Int = "int_of_float"

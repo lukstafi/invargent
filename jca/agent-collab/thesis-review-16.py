@@ -82,7 +82,7 @@ def main():
             for budget in (0, 4, 5, 80):
                 check(f"old_tag_{budget}", legacy_numeric, binary=old, budget=budget,
                       error="Answers do not converge" if budget < 5 else "numerical abduction failed")
-            written = numeric.replace("let rec f p = efunction",
+            written = legacy_numeric.replace("let rec f p = efunction",
                                       "let rec f : ∀i. Num i → Nat → ∃j.(Num j,Num (i+j)) = "
                                       "fun p -> efunction")
             check("old_written_tag", written, binary=old)

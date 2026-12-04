@@ -166,6 +166,11 @@ def arithmetic(driver):
     print(f"{len(exact)} exact mixed checks and {len(general)} general checks ({extra} conservative)")
 
 
+def legacy_native_source(name):
+    source = (HERE / (name + ".gadt")).read_text().replace("Integer", "Num")
+    return re.sub(r"\bx\b", "k", source)
+
+
 def sorted_source_checks(compiler):
     examples = HERE.parents[1] / "examples"
     moving = (examples / "moving_native_menu.gadt").read_text()
@@ -176,7 +181,7 @@ def sorted_source_checks(compiler):
     scaled = scaled.replace("min(x+2 i + -3,x+3", "min(2 x+2 i + -3,2 x+3")
     scaled = scaled.replace("l+x≤1", "l+2 x≤1")
     with TemporaryDirectory() as temp:
-        def run(name, source, error=None, *, output=None):
+        def run(name, source, error=None, *, output=("0",)):
             path = Path(temp) / (name + ".gadt")
             path.write_text(source)
             proc = subprocess.run([compiler, "-iterations_timeout", "4", "-num_abduction_timeout", "40",
@@ -188,12 +193,12 @@ def sorted_source_checks(compiler):
             assert proc.returncode == 0, (name, proc)
             result = subprocess.run(["ocaml", path.with_suffix(".ml")], check=True,
                                     text=True, capture_output=True)
-            expected = output if output is not None else {"0"}
-            assert set(result.stdout.splitlines()) == expected, (name, result)
+            assert tuple(result.stdout.splitlines()) == output, (name, result)
 
-        cases = [("moving", moving), ("paired", paired), ("tuple_alias", alias), ("scaled", scaled)]
-        for name, source in cases:
-            run(name, source)
+        cases = [("moving", moving, ("0", "0")), ("paired", paired, ("0",)),
+                 ("tuple_alias", alias, ("0",)), ("scaled", scaled, ("0", "0"))]
+        for name, source, output in cases:
+            run(name, source, output=output)
             run(name + "_real_code", source.replace("-> assert false |", "-> True |"), "Type mismatch")
         run("scaled_integer_key", re.sub(r"\bx\b", "k", scaled), "refuted")
 
@@ -208,7 +213,7 @@ def sorted_source_checks(compiler):
                    '"fun v -> print_endline (string_of_int v); 0"\n')
         numeric = affine.replace("let rec run", observe + "let rec run")
         run("affine_argument_numeric", numeric.replace("-> assert false |", "-> hit r |"),
-            output={"0", "1"})
+            output=("1", "0"))
 
         floating = """external let half : Num (3/2) = "1.5"
 let f = if half <= 1 then True else False
@@ -223,14 +228,11 @@ def source_checks(compiler, before):
         sorted_source_checks(compiler)
         if before is None:
             return
-    def legacy(name):
-        source = (HERE / (name + ".gadt")).read_text().replace("Integer", "Num")
-        return re.sub(r"\bx\b", "k", source)
-    paired = legacy("joint_native_guard")
+    paired = legacy_native_source("joint_native_guard")
     joint = paired.replace("∀i,j,k[", "∀i,k[").replace("(Num i, Num j) → Nat", "Num i → Nat")
     joint = joint.replace("fun (flag,hi) ->", "fun flag ->").replace("run (flag,hi)", "run flag")
     joint = joint.replace("r <= hi", "r <= flag").replace("run (2,2)", "run 2")
-    moving = legacy("moving_native_menu")
+    moving = legacy_native_source("moving_native_menu")
     with TemporaryDirectory() as temp:
         def run(exe, name, source, expected=None, opts=()):
             path = Path(temp)/(name+".gadt")
@@ -302,7 +304,7 @@ def source_checks(compiler, before):
 def trace_checks(compiler):
     with TemporaryDirectory() as temp:
         path = Path(temp)/"moving.gadt"
-        path.write_bytes((HERE/"moving_native_menu.gadt").read_bytes())
+        path.write_text(legacy_native_source("moving_native_menu"))
         for jump in (1, 8):
             run = subprocess.run([compiler, "-iterations_timeout", "4", "-num_abduction_timeout", "40",
                                   "-convergence_step", str(jump), "-no_verif", "-full_annot", "-overwrite_ml", path],
