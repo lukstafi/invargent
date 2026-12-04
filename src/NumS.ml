@@ -71,6 +71,15 @@ let abd_fail_flag = ref false
 let abd_timeout_flag = ref false
 let abd_candidates_flag = ref false
 
+let keep_abd_failure original =
+  let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
+  and failed = !abd_fail_flag in
+  fun () ->
+    abd_timeout_flag := timed_out;
+    abd_candidates_flag := exhausted;
+    abd_fail_flag := failed;
+    raise original
+
 open Defs
 open NumDefs
 (* open Terms *)
@@ -2174,10 +2183,7 @@ let with_retry strategy setting search =
     try run_in_mode setting (Observe seen) search with
     | (Terms.NoAnswer _ | Terms.Contradiction _) as original
       when !seen && Strategy.on strategy ->
-      let exhausted = !abd_candidates_flag in
-      let keep_failure () =
-        abd_candidates_flag := exhausted || !abd_candidates_flag;
-        raise original in
+      let keep_failure = keep_abd_failure original in
       (try run_in_mode setting Recover search with
        | Terms.NoAnswer _ | Terms.Contradiction _ -> keep_failure ()
        | Failure msg when msg = "int_of_big_int" -> keep_failure ())

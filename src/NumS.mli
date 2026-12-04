@@ -148,6 +148,10 @@ val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 val abd_candidates_flag : bool ref
+(** Call [keep_abd_failure exn] when catching [exn]. It reads the current
+    numeric budget flags and returns a function that restores them and
+    re-raises [exn]. *)
+val keep_abd_failure : exn -> unit -> 'a
 val abd_projection_limit_msg : string
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory

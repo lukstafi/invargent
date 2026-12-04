@@ -2631,6 +2631,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
     try run (Collect_guards (pending, bounds)) with
     | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original
       when msg <> "Answers do not converge" ->
+      let keep_original = NumS.keep_abd_failure original in
       let proposals = List.fold_right (fun (arm, check) rest ->
           match check () with
           | Check_with_postconditions i -> (arm, i) :: rest
@@ -2647,7 +2648,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            | [_] -> [unresolved]
            | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved) in
       let rec retry = function
-        | [] -> raise original
+        | [] -> keep_original ()
         | checked :: rest ->
           let before = !all_ex_types in
           let comparisons = map_some (fun arm -> match List.assq arm proposals with
@@ -2683,8 +2684,9 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
         all_ex_types := initial_packages;
         try run initial with
         | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original ->
+          let keep_original = NumS.keep_abd_failure original in
           let rec retry input = function
-            | [] -> raise original
+            | [] -> keep_original ()
             | rewrite :: rest ->
               match rewrite (fst input) (snd input) with
               | None -> retry input rest
@@ -2706,6 +2708,7 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
         let seen = ref false in
         try search (Observe_comparisons seen) with
         | (NoAnswer _ | Contradiction _) as original when !seen ->
+          let keep_original = NumS.keep_abd_failure original in
           let ambiguous = ref false and bands = ref [] in
           let try_proposals failed =
             let saved = List.map (fun (i,_) -> Extype i, Hashtbl.find sigma (Extype i)) packages in
@@ -2744,8 +2747,8 @@ let infer_prog ?(integer_target=false) ?check_excluded solver prog =
            with exn ->
              all_ex_types := initial_packages;
              match exn with
-             | NoAnswer _ | Contradiction _ -> raise original
-             | Failure msg when msg = "int_of_big_int" -> raise original
+             | NoAnswer _ | Contradiction _ -> keep_original ()
+             | Failure msg when msg = "int_of_big_int" -> keep_original ()
              | _ -> raise exn))
     with Key_refuted ->
       (* Refuted holds against the written signature and unconditional
