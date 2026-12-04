@@ -37,32 +37,17 @@
   supports conjunctive patterns using the <verbatim|as> keyword, but it
   currently does not support disjunctive patterns. It currently has limited
   support for guarded patterns: after <verbatim|when>, only inequality
-  <verbatim|\<less\>=> between values of the <verbatim|Num> type are allowed.
+  <verbatim|\<less\>=> between values of the <verbatim|Integer> type are allowed.
 
-  The sort of a type variable is identified by the first letter of the
-  variable. <verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...
-  are in the sort of terms called <verbatim|type>, i.e. ``types proper''.
-  <verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...
-  are in the sort of linear arithmetics over rational numbers called
-  <verbatim|num>. Remaining letters are reserved for sorts that may be added
-  in the future. Value constructors (like in OCaml) and type constructors
-  (unlike in OCaml) have the same syntax: capitalized name followed by a
-  tuple of arguments. They are introduced by <verbatim|datatype> and
-  <verbatim|datacons> respectively. The <verbatim|datatype> declaration might
-  be misleading in that it only lists the sorts of the arguments of the type,
-  the resulting sort is always <verbatim|type>. Values assumed into the
-  environment are introduced by <verbatim|external>. There is a built-in type
-  corresponding to declaration <verbatim|datatype Num : num> and definitions
-  of numeric constants <verbatim|newcons 0 : Num 0 newcons 1 : Num 1>... The
-  programmer can use <verbatim|external> declarations to give the semantics
-  of choice to the <verbatim|Num> data-type. The type with additional support
-  as <verbatim|Num> is the integers.
-
-  When solving negative constraints, arising from <verbatim|assert false>
-  clauses, we assume that the intended domain of the sort <verbatim|num> is
-  integers. This is a workaround to the lack of strict inequality in the sort
-  <verbatim|num>. We do not make the whole sort <verbatim|num> an integer
-  domain because it would complicate the algorithms.
+  The first letter of a type variable gives its sort. The letters
+  <verbatim|a b c r s t> are for <verbatim|type>, <verbatim|n k i j m l>
+  for <verbatim|int>, <verbatim|x y z w> for <verbatim|num> and
+  <verbatim|o p q> for <verbatim|order>. The remaining letters are reserved.
+  A <verbatim|datatype> declaration names the sorts of the arguments of
+  the type. For instance, <verbatim|datatype List : type * int> takes a
+  type and an integer index. The datatype itself has sort <verbatim|type>.
+  An integer affine term also fits in a <verbatim|num> position. A
+  constraint can relate integer and rational variables.
 
   In examples here we use Unicode characters. For ASCII equivalents, take a
   quick look at the tables in the following section.
@@ -134,13 +119,13 @@
     \ \ \ \ \| If (b, t, e) -\> (if eval b then eval t else eval e))
   </code>
 
-  The <verbatim|Int>, <verbatim|Num> and <verbatim|Bool> types are built-in.
-  <verbatim|Int> and <verbatim|Bool> follow the general scheme of exporting a
-  datatype constructor with the same name, only lower-case. However, numerals
-  <verbatim|0>, <verbatim|1>, ... are always type-checked as <verbatim|Num
-  0>, <verbatim|Num 1>... <verbatim|Num> can also be exported as a type other
-  than <verbatim|int>, and then numerals are exported via an injection
-  function (ending with) <verbatim|of_int>.
+  <verbatim|Int> is OCaml's unindexed <verbatim|int>. <verbatim|Integer n>
+  is the type of an integer with index <verbatim|n>. It also exports to
+  OCaml <verbatim|int>. Literals, arithmetic and guard operands use
+  <verbatim|Integer>. <verbatim|Num x> has a rational index and exports to
+  OCaml <verbatim|float>. An external can convert between the indexed
+  types, for example <verbatim|external let to_num : all n. Integer n
+  -\<gtr\> Num n = "float_of_int">.
 
   The syntax <verbatim|external let> allows us to name an OCaml library
   function or give an OCaml definition which we opt-out from translating to
@@ -158,8 +143,8 @@
   <math|\<forall\>>a. Term a<math|\<rightarrow\>>a>. GADTs make it possible
   to reveal that <verbatim|IsZero x> is a <verbatim|Term Bool> and therefore
   the result of <verbatim|eval> should in its case be <verbatim|Bool>,
-  <verbatim|Plus (x, y)> is a <verbatim|Term Num> and the result of
-  <verbatim|eval> should in its case be <verbatim|Num>, etc. The
+  <verbatim|Plus (x, y)> is a <verbatim|Term Integer> and the result of
+  <verbatim|eval> should in its case be <verbatim|Integer>, etc. The
   <verbatim|if/eif<math|\<ldots\>>then<math|\<ldots\>>else<math|\<ldots\>>>
   syntax is a syntactic sugar for <verbatim|match<math|/>ematch
   <math|\<ldots\>> with True -\<gtr\> <math|\<ldots\>> \| False -\<gtr\>
@@ -269,9 +254,9 @@
   Now we demonstrate numerical invariants:
 
   <\code>
-    datatype Binary : num
+    datatype Binary : int
 
-    datatype Carry : num
+    datatype Carry : int
 
     datacons Zero : Binary 0
 
@@ -494,7 +479,7 @@
 
     datacons False : Bool
 
-    datatype List : type * num
+    datatype List : type * int
 
     datacons LNil : <math|\<forall\>>a. List(a, 0)
 
@@ -533,7 +518,7 @@
   stands for ``upper bound'':
 
   <\code>
-    datatype Binary : num
+    datatype Binary : int
 
     datacons Zero : Binary 0
 
@@ -618,7 +603,7 @@
 
   <block|<tformat|<cwith|1|1|2|2|cell-halign|c>|<cwith|1|1|1|1|cell-halign|l>|<cwith|2|2|2|2|cell-halign|c>|<cwith|2|2|1|1|cell-halign|l>|<cwith|3|3|2|2|cell-halign|l>|<table|<row|<cell|type
   variable: types>|<cell|<math|\<alpha\>,\<beta\>,\<gamma\>,\<tau\>>>|<cell|<verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...>|<cell|>>|<row|<cell|type
-  variable: nums>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|>>|<row|<cell|type
+  variable: integers>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|>>|<row|<cell|type constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>>|<row|<cell|number
   (type)>|<cell|<math|7>>|<cell|<verbatim|7>>|<cell|>>|<row|<cell|numerical
@@ -626,6 +611,7 @@
   type>|<cell|<math|\<exists\>k,n<around*|[|k\<leqslant\>n|]>.\<tau\>>>|<cell|<verbatim|ex
   k, n [k\<less\>=n].t>>|<cell|<verbatim|<math|\<exists\>>k,n[k<math|\<leq\>>n].t>>>|<row|<cell|type
   sort>|<cell|<math|s<rsub|ty>>>|<cell|<verbatim|type>>|<cell|>>|<row|<cell|number
+  sort>|<cell|<math|s<rsub|Z>>>|<cell|<verbatim|int>>|<cell|>>|<row|<cell|rational
   sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>>|<row|<cell|function
   type>|<cell|<math|\<tau\><rsub|1>\<rightarrow\>\<tau\><rsub|2>>>|<cell|<verbatim|t1
   -\<gtr\> t2>>|<cell|<verbatim|t1 <math|\<rightarrow\>><verbatim|
@@ -694,8 +680,8 @@
 
   <block|<tformat|<cwith|1|1|2|2|cell-halign|l>|<cwith|1|1|1|1|cell-halign|l>|<cwith|1|1|1|1|cell-row-span|2>|<cwith|3|3|1|1|cell-row-span|3>|<cwith|6|6|1|1|cell-row-span|2>|<table|<row|<cell|type
   constructor>|<cell|<verbatim|datatype List : type *
-  num>>>|<row|<cell|>|<cell|<verbatim|type List = .. : type *
-  num>>>|<row|<cell|value constructor>|<cell|<verbatim|datacons Cons : all n
+  int>>>|<row|<cell|>|<cell|<verbatim|type List = .. : type *
+  int>>>|<row|<cell|value constructor>|<cell|<verbatim|datacons Cons : all n
   a. a * List(a,n) --\<gtr\> List(a,n+1)>>>|<row|<cell|>|<cell|<verbatim|datacons
   Cons : <math|\<forall\>>n,a. a * List(a,n) <math|\<longrightarrow\>>
   List(a,n+1)>>>|<row|<cell|>|<cell|<verbatim|type List += Cons : all n a. a
@@ -704,8 +690,8 @@
   \<exists\>>k[k\<less\>=n].List(a,k)="c_foo">>>|<row|<cell|>|<cell|<verbatim|external
   filter : <math|\<forall\>>n,a. List(a,n)<math|\<rightarrow\>
   \<exists\>>k[k\<less\>=n].List(a,k)>>>|<row|<cell|let-declaration>|<cell|<verbatim|external
-  let mult : <math|\<forall\>>n,m. Num n<math|\<rightarrow\>>Num
-  m<math|\<rightarrow\> \<exists\>>k.Num k = "( * )">>>|<row|<cell|rec.
+  let mult : <math|\<forall\>>n,m. Integer n<math|\<rightarrow\>>Integer
+  m<math|\<rightarrow\> \<exists\>>k.Integer k = "( * )">>>|<row|<cell|rec.
   definition>|<cell|<verbatim|let rec f =>...>>|<row|<cell|non-rec.
   definition>|<cell|<verbatim|let a, b =>...>>|<row|<cell|definition with
   test>|<cell|<verbatim|let rec f =>...<verbatim| test e1; >...<verbatim|;
@@ -894,13 +880,6 @@
 
     <item*|<verbatim|-no_verif>>Do not call <verbatim|ocamlc -c> on the
     generated <verbatim|.ml> file.
-
-    <item*|<verbatim|-num_is>>The exported type for which <verbatim|Num> is
-    an alias (default <verbatim|int>). If <verbatim|-num_is bar> for
-    <verbatim|bar> different than <verbatim|int>, numerals are exported as
-    integers passed to a <verbatim|bar_of_int> function. The variant
-    <verbatim|-num_is_mod> exports numerals by passing to a
-    <verbatim|Bar.of_int> function.
 
     <item*|<verbatim|-full_annot>>Annotate the <verbatim|function> and
     <verbatim|let>..<verbatim|in> nodes in generated OCaml code. This
@@ -1345,7 +1324,7 @@
 
     datatype S : type
 
-    datatype List : type * num
+    datatype List : type * int
 
     datacons LNil : <math|\<forall\>>a. List(a, Z)
 
@@ -1424,24 +1403,24 @@
   too hard to infer the full postcondition.
 
   <\code>
-    datatype Array : type * num
+    datatype Array : type * int
 
     external let array_make :
 
-    \ \ <math|\<forall\>>n, a [0<math|\<leqslant\>>n]. Num n
+    \ \ <math|\<forall\>>n, a [0<math|\<leqslant\>>n]. Integer n
     <math|\<rightarrow\>> a <math|\<rightarrow\>> Array (a, n) = "fun a b
     -\<gtr\> Array.make a b"
 
     external let array_get :
 
     <math|\<forall\>>n, k, a [0<math|\<leqslant\>>k <math|\<wedge\>>
-    k+1<math|\<leqslant\>>n]. Array (a, n) <math|\<rightarrow\>> Num k
+    k+1<math|\<leqslant\>>n]. Array (a, n) <math|\<rightarrow\>> Integer k
     <math|\<rightarrow\>> a = "fun a b -\<gtr\> Array.get a b"
 
     external let array_length :
 
     \ \ <math|\<forall\>>n, a [0<math|\<leqslant\>>n]. Array (a, n)
-    <math|\<rightarrow\>> Num n = "fun a -\<gtr\> Array.length a"
+    <math|\<rightarrow\>> Integer n = "fun a -\<gtr\> Array.length a"
 
     datatype LinOrder
 
@@ -1462,8 +1441,8 @@
     external let equal : <math|\<forall\>>a. a <math|\<rightarrow\>> a
     <math|\<rightarrow\>> Bool = "fun a b -\<gtr\> a = b"
 
-    external let div2 : <math|\<forall\>>n. Num (2 n) <math|\<rightarrow\>>
-    Num n = "fun x -\<gtr\> x / 2"
+    external let div2 : <math|\<forall\>>n. Integer (2 n) <math|\<rightarrow\>>
+    Integer n = "fun x -\<gtr\> x / 2"
 
     \;
 
@@ -1491,8 +1470,8 @@
   </code>
 
   \ We get the result type <verbatim|<math|\<exists\>>n[0 <math|\<leqslant\>>
-  n + 1].Num n> instead of <verbatim|<math|\<exists\>>k[k <math|\<leqslant\>>
-  n <math|\<wedge\>> 0 <math|\<leqslant\>> k + 1].Num k>. The inference of
+  n + 1].Integer n> instead of <verbatim|<math|\<exists\>>k[k <math|\<leqslant\>>
+  n <math|\<wedge\>> 0 <math|\<leqslant\>> k + 1].Integer k>. The inference of
   the intended type succeeds after we introduce an appropriate assertion,
   e.g. <verbatim|assert num -1 \<= hi>. Alternatively, we could include a use
   case for <verbatim|bsearch> where the full postcondition is required.

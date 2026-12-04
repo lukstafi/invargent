@@ -11,7 +11,7 @@ The search of \S\ref{sec:search} solves the constraint this section derives, and
 \begin{figure}
 \[
 \begin{array}{llcl}
-\text{types} & \tau & ::= & \alpha \mid \tau \to \tau \mid \varepsilon(\bar{t}) \mid \Num(n) \\
+\text{types} & \tau & ::= & \alpha \mid \tau \to \tau \mid \varepsilon(\bar{t}) \mid \Integer(m) \mid \Num(n) \\
 \text{numeric terms} & n & ::= & \beta \mid q \mid q\,n \mid n + n \qquad (q \in \mathbb{Q}) \\
 \text{index terms} & t & ::= & \tau \mid n \\
 \text{atoms} & a & ::= & \tau \eqd \tau \mid n \eqd n \mid n \le n \\
@@ -22,25 +22,27 @@ The search of \S\ref{sec:search} solves the constraint this section derives, and
 \text{patterns} & p & ::= & x \mid \_ \mid K\,\bar{p} \mid p \ \kw{as}\ x \\
 \text{clauses} & c & ::= & p \ \kw{when}\ \overline{e \le e} \ .\ e \\
 \text{expressions} & e & ::= & x \mid K\,\bar{e} \mid e\ e \mid \lambda(\bar{c}) \mid \lambda[K](\bar{c}) \mid \kw{let}\ p = e \ \kw{in}\ e \mid \kw{let\ rec}\ x = e \ \kw{in}\ e \\
- & & \mid & q \mid e + e \mid q\,e \mid \kw{assert\ false} \mid \kw{assert}\ e \le e;\, e \mid \kw{assert}\ e = e;\, e
+ & & \mid & m \mid e + e \mid m\,e \mid \kw{assert\ false} \mid \kw{assert}\ e \le e;\, e \mid \kw{assert}\ e = e;\, e
 \end{array}
 \]
-\caption{Types, constraints and expressions. Variables $\alpha$ range over both sorts and $\beta$ over the numeric sort.}
+\caption{Types, constraints and expressions. Variables $\alpha$ range over all sorts and $\beta$ over the numeric sorts. In expressions $m$ is an integer.}
 \label{fig:syntax}
 \end{figure}
 
 Figure~\ref{fig:syntax} gives the syntax.
-There are two sorts.
-A datatype $\varepsilon$ takes parameters of either sort, so $\tc{Avl}(a, n)$ has a type and a number.
-The type $\Num(n)$ is the singleton type of the number $n$.
+Datatype parameters have declared sorts.
+A list, for example, has a type parameter and an integer length.
+The type $\Integer(m)$ has an integer index $m$, and $\Num(n)$ has a rational index $n$.
+An integer affine term can stand in a rational position.
 Atoms are equations between types, and equations and inequalities between linear terms.
 Four forms of atom mention a minimum or a maximum, with a variable on the other side.
 
-Constraints are interpreted in a fixed model $\mathcal{M}$: finite trees for the sort of types and the rationals for the numeric sort.
-The choice of the rationals has a price that \S\ref{sec:threats} returns to.
-Program numbers are integers, and an obligation proved for every rational index holds for every integer one.
-A primitive whose type relates its result to its argument must then say so in terms the rationals validate.
-The benchmarks declare $\texttt{div2} : \forall n.\ \Num(2n) \to \Num(n)$, which is exact halving.
+Constraints are interpreted in a fixed model $\mathcal{M}$.
+Types are finite trees.
+Integer variables range over $\mathbb{Z}$ and rational variables range over $\mathbb{Q}$.
+A numeric atom may compare terms that mention both sorts.
+The search uses rational elimination for implications and the checker enforces the sorts of the variables.
+The literals and arithmetic in the expression language produce values of $\Integer(m)$.
 
 A constructor has a scheme whose result is its datatype applied to distinct variables $\bar{\alpha}$.
 Its constraint $D$ may mention further variables $\bar{\beta}$, which are existential from the point of view of a value: a match on $K$ brings $\bar{\beta}$ and $D$ into scope.
@@ -79,7 +81,7 @@ They may not occur as the type of a function argument.
 \and
 \inferrule[Clause]
   {C \vdash p : \tau_1 \longrightarrow \exists \bar{\beta}\,[D]\,\Gamma' \\ \bar{\beta} \mathrel{\#} \FV(C, \Gamma, \tau_2) \\
-   C \wedge D, \Gamma\Gamma' \vdash m_i : \Num(\mu_i) \\ C \wedge D, \Gamma\Gamma' \vdash n_i : \Num(\nu_i) \\
+   C \wedge D, \Gamma\Gamma' \vdash m_i : \Integer(\mu_i) \\ C \wedge D, \Gamma\Gamma' \vdash n_i : \Integer(\nu_i) \\
    C \wedge D \wedge \textstyle\bigwedge_i \mu_i \le \nu_i,\ \Gamma\Gamma' \vdash e : \tau_2}
   {C, \Gamma \vdash p \ \kw{when}\ \overline{m_i \le n_i} \ .\ e : \tau_1 \to \tau_2}
 \and
@@ -132,8 +134,8 @@ Primitives are declared with their types (\texttt{external}), and these declarat
 \sem{\Gamma \vdash e_1\ e_2 : \tau} & = & \exists \alpha.\ \sem{\Gamma \vdash e_1 : \alpha \to \tau} \wedge \sem{\Gamma \vdash e_2 : \alpha} \\[0.5ex]
 \sem{\Gamma \vdash \lambda(\bar{c}) : \tau} & = & \exists \alpha_1 \alpha_2.\ \alpha_1 \to \alpha_2 \eqd \tau \wedge \bigwedge_i \sem{\Gamma \vdash c_i : \alpha_1 \to \alpha_2} \\[0.5ex]
 \sem{\Gamma \vdash p\ \kw{when}\ \overline{m_i \le n_i}\ .\ e : \tau_1 \to \tau_2} & = &
-   \sem{p \downarrow \tau_1} \wedge \forall \bar{\beta}.\ D \Rightarrow \exists \bar{\mu}\bar{\nu}.\ \bigwedge_i \sem{\Gamma\Gamma' \vdash m_i : \Num(\mu_i)} \\
- & & \quad \wedge \bigwedge_i \sem{\Gamma\Gamma' \vdash n_i : \Num(\nu_i)} \wedge \bigl(\bigwedge_i \mu_i \le \nu_i \Rightarrow \sem{\Gamma\Gamma' \vdash e : \tau_2}\bigr) \\
+   \sem{p \downarrow \tau_1} \wedge \forall \bar{\beta}.\ D \Rightarrow \exists \bar{\mu}\bar{\nu}.\ \bigwedge_i \sem{\Gamma\Gamma' \vdash m_i : \Integer(\mu_i)} \\
+ & & \quad \wedge \bigwedge_i \sem{\Gamma\Gamma' \vdash n_i : \Integer(\nu_i)} \wedge \bigl(\bigwedge_i \mu_i \le \nu_i \Rightarrow \sem{\Gamma\Gamma' \vdash e : \tau_2}\bigr) \\
  & & \hfill \text{where } \exists \bar{\beta}\,[D]\,\Gamma' = \sem{p \uparrow \tau_1} \\[0.5ex]
 \sem{\Gamma \vdash \kw{assert\ false} : \tau} & = & \mathbf{F} \\[0.5ex]
 \sem{\Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau} & = &
@@ -185,5 +187,5 @@ In our setting the useful consequences are two.
 A well-typed program never evaluates $\kw{assert\ false}$.
 It calls every primitive with arguments that satisfy the constraint of the primitive's declared type, so an array access declared as in \S\ref{sec:ov-dotprod} is in bounds.
 Both are statements about mathematical integers.
-They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Num(n + n)$ of a sum does not describe a sum that wrapped around.
+They hold of a run on native integers only as long as no addition or multiplication overflows: the type $\Integer(n + n)$ of a sum does not describe a sum that wrapped around.
 \pending{State this as a corollary with the exact hypotheses, in particular how a match that is not exhaustive is treated, and whether exhaustiveness is checked or left to the OCaml compiler. Give the proof by reference to the embedding, in the appendix.}

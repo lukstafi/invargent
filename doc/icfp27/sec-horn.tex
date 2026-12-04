@@ -46,11 +46,12 @@ What remains is reported in the header of the file.
 Solvers for ordinary CHC do not accept these files, and \NAllExhead{} of our programs produce one.
 
 \paragraph{Reals and integers}
-The clauses are over \textsf{Real}, as our constraints are over the rationals.
-Guard operands carry an integrality premise when the target is OCaml's native integers.
-One of the solvers we use handles rational arithmetic poorly, so the export has a second reading in which every index is an \textsf{Int} and each atom is scaled to integer coefficients.
-For ordinary clauses the integer reading is a relaxation of the rational one.
-We run Spacer on both readings to separate the effect of the solver from that of the encoding.
+The default clauses declare integer indices as \textsf{Int} and rational indices as \textsf{Real}.
+An integer parameter with a fractional solution remains bound in the clause.
+The integer export declares both sorts as \textsf{Int} and scales each atom to integer coefficients.
+Restricting a universal clause to integer valuations weakens it.
+For an existential head the same restriction demands an integer witness.
+We run Spacer on both exports.
 
 \subsection{Two guards on the export}
 \label{sec:horn-guards}

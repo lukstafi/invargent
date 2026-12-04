@@ -11,3 +11,5 @@ Place for TODOs/FIXMEs, especially if not expressed in other places. See README.
 * FIXME: ater fallback, there is arity mismatch for parameters when computing verif_brs.
 * TODO: fix problems with allowing min/max atoms with a constant as one of min/max arguments.
 * FIXME: parsing of subtraction in types and expressions, e.g. "n - 1".
+* #147 stage 2 should derive guard complements and witness integrality from the sorts. Keep the rational intermediate variables used by relaxation.
+* #147 stage 3 should check floor bounds against the sorted corpus. The exact division fixtures expose calls that need a fractional quotient. Rounding belongs in the search, and the checker already enforces integer existence.
