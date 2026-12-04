@@ -1094,14 +1094,14 @@ let pick = efunction
         assert_scheme ~integer_target:true ~check:true
           "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
           (bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" ^
-           "\nexternal let zero : Num 0 = \"0.\"\nlet good = f zero"));
+           "\nexternal let at_zero : Num 0 = \"0.\"\nlet good = f at_zero"));
       "#131: a written upper bound keeps the witness arm through minus one" >:: (fun () ->
         let source = bounded_witness "min(y,-y) ≤ -1" "x ≤ 0" in
         assert_scheme ~integer_target:true ~check:true
           "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
           (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
         assert_rejects ~integer_target:true "zero is outside the projected domain"
-          Num_abduction (source ^ "\nexternal let zero : Num 0 = \"0.\"\nlet outside = f zero"));
+          Num_abduction (source ^ "\nexternal let at_zero : Num 0 = \"0.\"\nlet outside = f at_zero"));
       "#131: a written domain between the witness arms still has no witness" >:: (fun () ->
         assert_rejects ~integer_target:true "neither arm has a witness under the written bounds"
           Hidden_extremum (bounded_witness "min(y,1 + -y) ≤ 0" "1/8 ≤ x ∧ x ≤ 1/4"));
