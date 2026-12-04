@@ -311,6 +311,8 @@ type common_result =
     [forall keys. admission => exists witnesses. post]. [admissions] is a
     union of cells. Nonempty [alternatives] replaces [post] by a disjunction.
     The key and witness sets must be disjoint and fresh for [pre].
+    A free observation in [pre] is chosen before the keys. A value among
+    the witnesses is chosen separately at each key.
 
     Integer observations and private witnesses are read from their sorts.
     Projection remains rational, and the integer tuple test can retain

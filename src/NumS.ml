@@ -3814,9 +3814,9 @@ let keep_nonredund_opti ~cmp_v ~cmp_w ineqs optis suboptis =
         pr_w_formula cho pr_ineqn o_ineqn pr_ineq o_case; *]*)
       let o_ineqn' = o_case::o_ineqn in
       let res = (* disequality: both strict inequalities fail *)
-        strict_sat ~cmp_v ~cmp_w ineqs ~strict:(mult !/(-1) dsj1)
+        sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:(mult !/(-1) dsj1)
           o_ineqn' ||
-        strict_sat ~cmp_v ~cmp_w ineqs ~strict:dsj1
+        sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:dsj1
           o_ineqn' in
       (*[* Format.printf
         "NumS.keep_nonredund-opti: a=%a@ keep=%b@ strict=%a@ +ineqn'=%a@\n%!"
@@ -3824,7 +3824,7 @@ let keep_nonredund_opti ~cmp_v ~cmp_w ineqs optis suboptis =
       if not res
       then
         loop cho acc implicit (w1::w2::drop) optis
-      else if not (strict_sat ~cmp_v ~cmp_w ineqs
+      else if not (sorted_strict_sat ~cmp_v ~cmp_w ineqs
                      ~strict:(mult !/(-1) o_case) o_ineqn)
       then (* dsj1 <= dsj2, so: *)
         let s =

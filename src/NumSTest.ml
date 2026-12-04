@@ -721,6 +721,21 @@ let tests = "NumS" >::: [
         assert_bool "a mixed row admits a strict fractional counterexample"
           (keeps "n+x≤1/2" "1/2 n+1/2 x≤0")));
 
+  "stronger pruning uses the margin on integer extrema" >:: (fun () ->
+    let keeps guard goal =
+      prune_redundant q ~guard:(numeric_formula guard)
+        ~allow_weakening:true ~initstep:true (numeric_formula goal) <> [] in
+    let saved = !strong_int_pruning in
+    Fun.protect ~finally:(fun () -> strong_int_pruning := saved) (fun () ->
+        strong_int_pruning := false;
+        assert_bool "default pruning keeps the equality at the maximum"
+          (keeps "0≤j ∧ j≤1 ∧ 0≤k ∧ k≤1 ∧ 0≤n ∧ n≤1" "n=max(j,k)");
+        strong_int_pruning := true;
+        assert_bool "the integer unit margin can discard that equality"
+          (not (keeps "0≤j ∧ j≤1 ∧ 0≤k ∧ k≤1 ∧ 0≤n ∧ n≤1" "n=max(j,k)"));
+        assert_bool "the rational equality still matters"
+          (keeps "0≤y ∧ y≤1 ∧ 0≤z ∧ z≤1 ∧ 0≤x ∧ x≤1" "x=max(y,z)")));
+
   "hull reconstruction retains a rational face on integer coordinates" >:: (fun () ->
     let bound = numeric_formula "n≤0" in
     let branch = numeric_formula "n≤0 ∧ n≤k ∧ k≤1/2" in
