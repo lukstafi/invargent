@@ -11,7 +11,8 @@ unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
 malformed inputs). Also covers the pinned pre-witness diagnostic reader.
 Temporary outputs go to $RUNNER_TEMP when set.
 
-Outside scope: the full benchmark manifest, Eldarica, and Golem.
+Also checks how the main table displays independently recorded verdicts.
+Outside scope: the full benchmark manifest and live Eldarica and Golem runs.
 """
 import csv
 import json
@@ -94,6 +95,26 @@ class PreWitnessTest(unittest.TestCase):
         for headline, expected in cases:
             with self.subTest(headline=headline):
                 self.assertEqual(pre_witness.archived_verdict("checker rejects", headline), expected)
+
+
+class ResultsMarkdownTest(unittest.TestCase):
+    def test_checker_answer_and_solver_verdicts(self):
+        result = dict(program="liquid_heapsort_heapify_simpler2", tier="dsolve",
+                      invargent="accepts", checker_verdict="accepted",
+                      predicates=3, existential=0, answer_solves="passes",
+                      answer_solves_int="undecided", spacer="timeout")
+        args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
+        with mock.patch.object(evaluate, "dsolve_table", return_value={}), \
+             mock.patch.object(evaluate, "liquidhaskell_table", return_value={}):
+            md = evaluate.markdown([result], ["spacer", "spacer_int"], [], args)
+        _, table = md.split("## Programs\n", 1)
+        header, _, row = table.strip().splitlines()
+        cells = dict(zip(header.strip("|").split(" | "), row.strip("|").split(" | ")))
+        self.assertEqual(cells["checker verdict"], "accepted")
+        self.assertEqual(cells["existential heads"], "0")
+        self.assertEqual(cells["answer solves clauses"], "passes")
+        self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
+        self.assertEqual(cells["spacer"], "timeout")
 
 
 class EvaluateSmokeTest(unittest.TestCase):
@@ -660,20 +681,26 @@ class EntryAnyControlsTest(unittest.TestCase):
                 md,
             )
 
-    def test_entry_any_render_legacy_archived_csv(self):
-        archived = os.path.join(BENCH_DIR, "results", "entry_any.csv")
+    def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
         ) as out:
-            shutil.copy(archived, os.path.join(out, "entry_any.csv"))
+            with open(os.path.join(out, "entry_any.csv"), "w", newline="") as f:
+                f.write("# invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794\n")
+                rows = csv.writer(f)
+                rows.writerow(["program", "tier", "entries_differ", "answer_solves",
+                               "any_answer_solves", "any_answer_stops_at", "spacer",
+                               "spacer_model", "any_spacer"])
+                rows.writerow(["constructor_value_bounds", "sprint", "yes", "fails",
+                               "fails", "the definition of unpack; the entry of use",
+                               "sat", "passes", "unsat"])
             env = dict(os.environ, PATH=out)
             proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
-            self.assertIn("**Of the 114 problems, 70 received an unsat verdict", md)
+            self.assertIn("**Of the 1 problems, 1 received an unsat verdict", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
-            self.assertIn("| inferred_folded_cycle | eldarica | no prediction | sat |", md)
 
     def test_entry_any_render_fails_closed_on_malformed_csv(self):
         with tempfile.TemporaryDirectory(

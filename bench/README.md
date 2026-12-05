@@ -6,7 +6,7 @@ This directory holds the evaluation of #17: InvarGenT's results on its examples,
 python3 bench/evaluate.py
 ```
 
-The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `bench/setup.sh --solvers` installs Golem. On the machine of the ablation, Golem was installed by hand from the same pinned archive, after its SHA-256 matched, and its column was run there (see below). `python3 bench/evaluate.py --ablation` writes the ablation instead (see below).
+The script builds InvarGenT, runs every program in `programs.tsv`, and writes `results/results.csv`, `results/results.md` and `results/toolchain.txt`. Every result CSV records its run provenance in leading `# key: value` lines (`date`, `invargent`, `compiler_sha256`, `ocaml`, `z3`, `box`, `machine`, solver versions where applicable, and limits) and per-row `flags` and `fixture_sha256`. It needs Python 3 and z3. It also runs Eldarica (`eld`) and Golem (`golem`) when they are on `PATH`. `python3 bench/evaluate.py --ablation` writes the ablation instead.
 
 `bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
@@ -28,7 +28,7 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 - `dsolve`: the translations of the DSolve benchmarks and their variants.
 - `gadt`: the other examples written before the November 2026 sprint, among them the AVL trees, the red-black rotation, the evaluators and `equational_reas`.
-- `sprint`: the examples added on 21–23 November 2026. Each was written alongside the feature it tests.
+- `sprint`: the examples added during the November sprint or alongside a later compiler change.
 
 `dsolve.tsv` holds Table 1 of the Liquid Types paper (Rondon, Kawaguchi, Jhala, PLDI 2008): program size, the manual annotation of the DML version, and the manual annotation DSolve needs. It is the source of the DSolve columns.
 
@@ -65,13 +65,11 @@ Two checks guard the export:
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
 - `definitions`, `existential_signature`: the number of top-level `val` bindings and whether any of those signatures contains an existential type (1 or 0). The cells come from the run's `.gadti` and are blank if it produced none.
 - `predicates`, `existential heads`: from the header of the exported file.
-- `answer solves clauses`: the result of `-horn_check_answer`, on the Real clauses (and in the CSV, `answer_solves_int`, on the integer reading).
-- `spacer`, `spacer_int`, `eldarica`: Spacer on the Real clauses, Spacer and Eldarica on the integer reading.
+- `answer solves clauses`: the result of `-horn_check_answer` on the default export. `answer solves clauses (Int)` gives the result on the integer reading (`answer_solves_int` in the CSV).
+- `spacer`, `spacer_int`, `eldarica`, `golem`: Spacer on the default export, then Spacer, Eldarica and Golem on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
 Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
-
-The historical `results.csv` leaves the verdict and metric cells blank. The paper leaves their aggregates open until the rerun in #87.
 
 ## The pre-witness verdict baseline
 
@@ -114,17 +112,17 @@ The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep
 
 ## Golem
 
-Golem 0.9.0 was run on the integer reading, with a 60 s limit, on 1 December 2026 at `f059705`, on an Apple M4 Pro (14 cores) shared with other batches. Golem was installed by hand from the archive `bench/setup.sh` pins, after its SHA-256 matched. The run wrote to a scratch directory: `results.md` keeps the columns produced on the maintainer's machine at `facc6d2`, and Golem's column joins it when the table is next regenerated there.
+The current column is in [the results](results/results.md). The earlier Golem 0.9.0 run used the integer reading with a 60 s limit at `f059705`, on an Apple M4 Pro (14 cores) shared with other batches. Golem was installed by hand from the archive `bench/setup.sh` pins, after its SHA-256 matched.
 
 - Golem solves 110 of the 114 accepted programs whose clauses are ordinary CHC with a numeric constraint, and each of its 110 solutions passes InvarGenT's check (`-horn_model`).
-- It solves all eleven programs that Spacer and Eldarica left unsolved in `results.md`: `liquid_fft`, `liquid_fft_simpler`, and the nine sprint fixtures.
+- It solves the eleven programs that Spacer and Eldarica left unsolved at `facc6d2`, including `liquid_fft` and `liquid_fft_simpler`. [Archived solver table](https://github.com/lukstafi/invargent/blob/3b05d8c2f8d054110a8f3f285979f6ce838dffd0/bench/results/results.md)
 - It runs out of time on `caller_cyclic_value`, `inferred_folded_cycle`, `unit_floor_shift` and `weighted_prefix_cycle`.
 
-The counts differ from `results.md` because the source has moved on since `facc6d2`: InvarGenT now accepts 204 of the 221 programs.
+InvarGenT accepted 204 of 221 programs in that run, up from 194 of 221 at `facc6d2`.
 
 ## An existential-head solver: PCSat
 
-Twelve programs have an existential head, and no solver in the table takes them. CoAR's PCSat does ([hiroshi-unno/coar](https://github.com/hiroshi-unno/coar), read at its state of 23 November 2026). It has not been run here. This is what running it would take.
+The solver columns skip exports with existential heads. CoAR's PCSat reads them ([hiroshi-unno/coar](https://github.com/hiroshi-unno/coar), read at its state of 23 November 2026). PCSat was outside the run and prints no model for the checker. Running it would require its own switch or a container.
 
 - **Input.** PCSat reads SMT-LIB with `exists` in a head (`-p chc`, or any other name of its (D)QpCSP class). It skolemizes the witness into a functional predicate. The exported `.smt2` should need no change; whether it reads `is_int` and rational constants, or needs the integer reading (`-horn_int`), is to be tried.
 - **Build.** From source: an opam switch with OCaml 5.4.0, then `opam install . --deps-only` and `dune build main.exe`. The dependencies include `core`, `core_unix`, `domainslib`, the `z3` OCaml bindings (5.1.0 or later, which need a C++ compiler with `<format>`), a modified `libsvm-ocaml`, `camlzip`, `apronext`, and the system libraries BLAS, LAPACK, MPFR, GMP, GLPK and libffi. It cannot share the switch InvarGenT builds in. Alternatively, the published image `ghcr.io/hiroshi-unno/coar:main` packages the executable with its configurations, and needs only Docker.
