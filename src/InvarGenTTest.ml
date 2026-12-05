@@ -2334,11 +2334,17 @@ test (agree4 5)
             ignore (infer_source ~check:false source));
         assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
           (insert (input_file (file ^ ".gadti.target"))) (insert (Buffer.contents buf)));
+      (* [merge] has a written type here; every other type is inferred. *)
       "binomial_heap_merge" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "binomial_heap_merge" ());
+      (* The same program with no written type: the cost witness of #29. *)
+      "binomial_heap_merge_unannotated" >::
         (fun () ->
            todo "#29: no answer for merge";
            skip_if !debug "debug";
-           test_case "binomial_heap_merge" ());
+           test_case "binomial_heap_merge_unannotated" ());
       "liquid_dotprod-simpler" >::
         (fun () ->
            skip_if !debug "debug";

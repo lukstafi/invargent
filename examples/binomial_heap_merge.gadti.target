@@ -1,0 +1,72 @@
+(** We follow the implementation from Chris Okasaki "Purely Functional
+    Data Structures". The only difference is that instead of a generic
+    list type, we need two specific data types, [Forest] and [Heap].
+
+    [Heap (a, k, n)] is a heap whose first tree has rank [k]. The empty
+    heap has no rank to give, so the second index [n] bounds the ranks
+    from above, and [HNil] takes [n] as its first index. A fresh [HNil]
+    leaves that index free, which the search cannot handle in a returned
+    value (#29), so the base cases return the matched empty heap.
+    A tree's children are ordered by decreasing rank and a heap's trees
+    by increasing rank, so [heap_of_forest] reverses, as Okasaki's
+    [rev] does.
+
+    [merge] has a written type, and every other type is inferred. The
+    search for its postcondition does not finish (#29);
+    [binomial_heap_merge_unannotated.gadt] is the same program without
+    the written type. *)
+datatype Tree : type * int
+
+datatype Forest : type * int
+
+datatype Heap : type * int * int
+
+datacons Node : ∀k, a[0 ≤ k].Integer k * a * Forest (a, k) ⟶ Tree (a, k)
+
+datacons TCons : ∀n, a[0 ≤ n].Tree (a, n) * Forest (a, n) ⟶
+   Forest (a, n + 1)
+
+datacons TNil : ∀a. Forest (a, 0)
+
+datacons HCons : ∀k, m, n, a[0 ≤ k ∧ k + 1 ≤ m ∧ m ≤ n].Tree (a, k) *
+   Heap (a, m, n) ⟶ Heap (a, k, n)
+
+datacons HNil : ∀k, a. Heap (a, k, k)
+
+external val leq : ∀a. a → a → Bool
+
+val rank : ∀n, a. Tree (a, n) → Integer n
+
+val root : ∀n, a. Tree (a, n) → a
+
+val link : ∀n, a. (Tree (a, n), Tree (a, n)) → Tree (a, n + 1)
+
+val ins_tree :
+   ∀i, k, n, a[0 ≤ i].
+   Tree (a, i) → Heap (a, n, k) → ∃j, m[1 ≤ j ∧ 0 ≤ m ∧ i + 1 ≤ j ∧
+     m + 1 ≤ j ∧ n + m ≤ k + i ∧ m≤max (i, k) ∧ min (i, n)≤m].Heap (a, m, j)
+
+val insert :
+   ∀k, n, a.
+   a → Heap (a, n, k) → ∃i, j[1 ≤ i ∧ 0 ≤ j ∧ j + 1 ≤ i ∧ n + j ≤ k ∧
+     j≤max (0, k) ∧ min (0, n)≤j].Heap (a, j, i)
+
+val merge :
+   ∀i, j, k, n, a.
+   (Heap (a, k, i), Heap (a, n, j)) → ∃i, j[min (k, n)≤i ∧
+     i ≤ j].Heap (a, i, j)
+
+val remove_min_tree :
+   ∀k, n, a[n + 1 ≤ k].
+   Heap (a, n, k) → ∃i, j[i + j ≤ n + k ∧ n ≤ j ∧ 2 n + 1 ≤ i + j ∧ 0 ≤ i ∧
+     0 ≤ j ∧ n ≤ i ∧ i + 1 ≤ k].(Tree (a, i), Heap (a, j, k))
+
+val find_min : ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → a
+
+val rev_forest :
+   ∀k, n, a[k ≤ n]. Heap (a, k, n) → Forest (a, k) → Heap (a, 0, n)
+
+val heap_of_forest : ∀n, a. Forest (a, n) → Heap (a, 0, n)
+
+val delete_min :
+   ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → ∃n, k[0 ≤ n ∧ n ≤ k].Heap (a, n, k)
