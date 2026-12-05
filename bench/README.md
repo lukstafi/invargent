@@ -10,6 +10,17 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 
 `bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
+## Exporting Horn headers
+
+```bash
+python3 -B bench/evaluate.py --export-only --compiler /path/to/invargent \
+  --out /path/to/scratch/run broader_guard liquid_bcopy
+```
+
+Export-only mode runs the compiler once per selected manifest row, with the usual typing checker and Horn export. It writes `export_only.csv` with the compiler and checker verdicts, the elapsed time and the printed counts for predicates, rules, queries, existential heads and quantified bodies. A successful compiler run with a missing or incomplete export leaves the count cells empty. Older checkers supply a verdict when their headline explicitly reports a refutation or says the solver could not decide. The runner skips CHC solvers and answer and model checks. Without `--compiler` it builds the checkout's compiler as usual. A supplied executable skips the build, and the header records its SHA-256 with an unknown source revision.
+
+`--infer-timeout SECONDS` caps the whole compiler run. Use `--check-timeout MS` to override the compiler's checker time limit and record that flag in each row. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`.
+
 ## The problems without the root preconditions
 
 ```bash

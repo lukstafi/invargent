@@ -11,7 +11,8 @@ unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
 malformed inputs). Also covers the pinned pre-witness diagnostic reader.
 Temporary outputs go to $RUNNER_TEMP when set.
 
-Also checks how the main table displays independently recorded verdicts.
+Also covers row comparison across CSV schemas, export-only runs with a
+supplied compiler, and the main table's independently recorded verdicts.
 Outside scope: the full benchmark manifest and live Eldarica and Golem runs.
 """
 import csv
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import types
 import unittest
 from unittest import mock
@@ -53,6 +55,13 @@ def read_text(path):
 def read_csv_rows(path):
     _, _, rows = evaluate.read_csv_with_header(path)
     return rows
+
+
+def run_compare(baseline, rerun):
+    return subprocess.run(
+        [sys.executable, "-B", COMPARE_PY, baseline, rerun],
+        cwd=ROOT, capture_output=True, text=True, timeout=15,
+    )
 
 
 def run_evaluate(cli_args, env=None):
@@ -110,10 +119,7 @@ class CompareTest(unittest.TestCase):
         for path, content in ((self.baseline, baseline), (self.rerun, rerun)):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-        return subprocess.run(
-            [sys.executable, "-B", COMPARE_PY, self.baseline, self.rerun],
-            cwd=ROOT, capture_output=True, text=True, timeout=15,
-        )
+        return run_compare(self.baseline, self.rerun)
 
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
@@ -221,6 +227,127 @@ class ResultsMarkdownTest(unittest.TestCase):
         self.assertEqual(cells["answer solves clauses"], "passes")
         self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
         self.assertEqual(cells["spacer"], "timeout")
+
+
+class ExportOnlyTest(unittest.TestCase):
+    def test_compiler_only_records_verdicts_and_complete_headers(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = os.path.join(scratch, "supplied compiler")
+            calls = os.path.join(scratch, "compiler.jsonl")
+            with open(compiler, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\n")
+                f.write(textwrap.dedent(f"""\
+                    import json
+                    import sys
+                    import time
+                    from pathlib import Path
+
+                    argv = sys.argv[1:]
+                    with open({calls!r}, "a") as log:
+                        log.write(json.dumps(argv) + "\\n")
+                    program = Path(argv[-1]).stem
+                    horn = Path(argv[argv.index("-horn") + 1])
+                    counts = ("; pre_f: description\\n; Clauses: 2 rules, 3 queries.\\n"
+                              "; Existential heads: 1.\\n; Quantified bodies: 0.\\n")
+                    body = "(set-logic HORN)\\n"
+                    diagnostic = {{
+                        "affine_tag": "Checker: the solver could not decide whether these "
+                                      "conclusions hold [the solver ran out of its limit; "
+                                      "see -check_rlimit]:",
+                        "avl_tree": "Checker: 4 obligations fail:",
+                        "binary_plus": "Checker: these conclusions cannot hold together "
+                                       "with the others sharing their choice of types:",
+                        "binomial_heap": "Checker: [refuted] rejection from supplied compiler",
+                    }}.get(program)
+                    if diagnostic:
+                        print(diagnostic)
+                        sys.exit(1)
+                    if program == "binary_upper_bound":
+                        sys.exit(0)
+                    if program == "liquid_bcopy":
+                        horn.write_text(counts + body)
+                        time.sleep(5)
+                    elif program == "binomial_heap_nonrec":
+                        horn.write_text(counts + body)
+                    elif program == "liquid_bcopy_simpler":
+                        horn.write_text(body + counts + "(check-sat)\\n")
+                    else:
+                        horn.write_text(counts + body + "(check-sat)\\n")
+                    """))
+            os.chmod(compiler, 0o755)
+            trap = os.path.join(scratch, "golem-called")
+            solver = os.path.join(scratch, "golem")
+            with open(solver, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nopen({trap!r}, 'w').close()\n")
+            os.chmod(solver, 0o755)
+
+            programs = ["affine_tag", "avl_tree", "binary_plus", "binary_upper_bound",
+                        "binomial_heap", "binomial_heap_nonrec", "broader_guard",
+                        "liquid_bcopy", "liquid_bcopy_simpler"]
+
+            def export(directory, check_timeout):
+                out = os.path.join(scratch, directory)
+                proc = run_evaluate([
+                    "--export-only", "--compiler", compiler, "--jobs", "2",
+                    "--infer-timeout", "1", "--check-timeout", check_timeout,
+                    "--solvers", "golem", "--out", out,
+                ] + programs, env=dict(os.environ, PATH=scratch))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(os.listdir(out), ["export_only.csv"])
+                return os.path.join(out, "export_only.csv")
+
+            baseline = export("baseline", "60000")
+            header, fields, records = evaluate.read_csv_with_header(baseline)
+            meta = evaluate.parse_header_meta(header)
+            self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(compiler))
+            self.assertEqual(meta["invargent"], "unknown (supplied binary)")
+            self.assertNotIn("golem", fields)
+            self.assertNotIn("answer_solves", fields)
+            self.assertEqual([r["program"] for r in records], programs)
+            self.assertCountEqual([json.loads(line) for line in read_text(calls).splitlines()], [
+                ["-no_verif", "-no_ml", "-horn", program + ".smt2",
+                 "-check_timeout", "60000", program + ".gadt"]
+                for program in programs
+            ])
+            for row in records:
+                self.assertEqual(row["flags"], "-check_timeout 60000")
+                self.assertEqual(row["fixture_sha256"], evaluate.fixture_sha256(row["program"]))
+            by_name = {r["program"]: r for r in records}
+            for program, expected in (("affine_tag", "undecided"), ("avl_tree", ""),
+                                      ("binary_plus", "refuted"), ("binomial_heap", "refuted")):
+                self.assertEqual(by_name[program]["invargent"], "checker rejects", program)
+                self.assertEqual(by_name[program]["checker_verdict"], expected, program)
+            accepted = by_name["broader_guard"]
+            timed_out = by_name["liquid_bcopy"]
+            self.assertEqual(accepted["invargent"], "accepts")
+            self.assertEqual(accepted["checker_verdict"], "accepted")
+            self.assertEqual(accepted["horn_export"], "complete")
+            counts = ("predicates", "rules", "queries", "existential", "quantified")
+            self.assertEqual([accepted[key] for key in counts], ["1", "2", "3", "1", "0"])
+            self.assertEqual(timed_out["invargent"], "timeout")
+            for program, expected in (("binary_upper_bound", "missing"),
+                                      ("binomial_heap_nonrec", "incomplete"),
+                                      ("liquid_bcopy_simpler", "incomplete")):
+                self.assertEqual(by_name[program]["invargent"], "accepts", program)
+                self.assertEqual(by_name[program]["horn_export"], expected, program)
+            for row in records:
+                if row is accepted:
+                    continue
+                self.assertTrue(all(row[key] == "" for key in counts), row)
+
+            changed = run_compare(baseline, export("changed", "30000"))
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertEqual(changed.stdout.count(
+                "input changed: flags ('-check_timeout 60000' -> '-check_timeout 30000')"
+            ), len(programs), changed.stdout)
+            self.assertNotIn("Run limits changed", changed.stdout)
+            self.assertNotIn("Only timings changed.", changed.stdout)
+
+            same = run_compare(baseline, export("same", "60000"))
+            self.assertEqual(same.returncode, 0, same.stderr)
+            self.assertIn(f"Paired rows: {len(programs)}. Unpaired rows: 0.", same.stdout)
+            self.assertRegex(same.stdout, r"Only timings changed\.|No row differences\.")
+            self.assertFalse(os.path.exists(trap))
 
 
 class EvaluateSmokeTest(unittest.TestCase):
