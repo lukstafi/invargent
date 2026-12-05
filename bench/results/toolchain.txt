@@ -1,8 +1,12 @@
-date: 2026-11-30T20:31:18
-invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5
+date: 2026-12-05T00:18:46
+invargent: bc7711dc70dce4baf37c0564c660b9fcc8767ddd
+compiler_sha256: e0afd4baf5f35f2ad14a2dfdcf8c4db46722bf3c820f707023b417338a96067d
 ocaml: 5.5.1
-machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Max, 16 cores
+z3: Z3 version 5.4.1 - 64 bit
+box: Lukaszs-MacBook-Pro
+machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
 spacer: Z3 version 5.4.1 - 64 bit
 spacer_int: Z3 version 5.4.1 - 64 bit
 eldarica: Eldarica v2.3
-golem: not installed
+golem: Golem 0.9.0
+limits: InvarGenT 180 s per program, each CHC solver 60 s
