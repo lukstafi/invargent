@@ -3069,7 +3069,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let start_time = !ntime in
     let report_value x scheme =
       if !inform_toplevel then
-        Format.printf "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme scheme;
+        Format.printf "@[<2>val@ %s :@ %a@]@\n%!"
+          x pr_typscheme_unique_conjuncts scheme;
       if !inform_toplevel && !time_toplevel then (
         let time = Sys.time () in
         Format.printf "(t=%.3fs)@\n" (time -. !ntime);

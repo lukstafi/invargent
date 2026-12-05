@@ -1304,6 +1304,9 @@ let pr_typscheme_with pr_conj ppf scheme =
 
 let pr_typscheme = pr_typscheme_with pr_conjuncts
 
+let pr_typscheme_unique_conjuncts ppf scheme =
+  pr_typscheme_with (pr_unique_conjuncts ()) ppf scheme
+
 let pr_ans ppf = function
   | [], ans -> pr_formula ppf ans
   | vs, ans ->

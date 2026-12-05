@@ -467,6 +467,8 @@ val pr_sort : Format.formatter -> Defs.sort -> unit
 val pr_cns : Format.formatter -> cns_name -> unit
 val pr_typscheme :
   Format.formatter -> typ_scheme -> unit
+val pr_typscheme_unique_conjuncts :
+  Format.formatter -> typ_scheme -> unit
 val pr_ans :
   Format.formatter -> answer -> unit
 val pr_subst : Format.formatter -> subst -> unit
