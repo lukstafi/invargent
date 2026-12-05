@@ -14,10 +14,7 @@ let infer source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Parser.program Lexer.token (Lexing.from_string source) in
-  let _, annot =
-    Infer.infer_prog
-      ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-      (Infer.normalize_program program) in
+  let _, annot = InvarGenT.infer (Infer.normalize_program program) in
   annot
 
 let with_settings ?(entry = Horn.Entry_inferred) ?(int = false) ?(output = "")

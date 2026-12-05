@@ -147,12 +147,6 @@ let ex_intro_elim e =
 let fresh_chi_id = ref 0
 let fresh_expr_var_id = ref 0
 
-(* The package type and the opened value's type at each opening the search
-   chose, keyed by the pattern of the [let ... in] (compared physically),
-   as the opening decisions are. The parameters of the solved package type
-   are exported as the checker's witnesses. *)
-let package_openings : (pat * (int * typ * typ)) list ref = ref []
-
 let pack_value k e =
   let lc = expr_loc e in
   Letin (None, PVar ("xcase", lc), e, Cons (Extype k, [Var ("xcase", lc)], lc), lc)
@@ -809,7 +803,7 @@ let value_patterns families relevant e arrow =
     | _ -> [] in
   collect (arg_types arrow) e
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~erase_bodies arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ~erase_bodies arities gamma e t =
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1078,7 +1072,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?(value_patterns=[]) ~
              let trigger () =
                elim_extype := (p, Some i) :: !elim_extype;
                match other, paired_openings with
-               | None, _ -> package_openings := (p, (i, ta0, value)) :: !package_openings
+               | None, _ ->
+                 Option.iter (fun openings ->
+                     openings := (p, (i, ta0, value)) :: !openings) package_openings
                | Some (Outside_bands (tag,_,_)), Some sites when tag = k ->
                  sites := (p,i) :: !sites
                | _ -> () in
@@ -1236,18 +1232,18 @@ let rec with_live_packages mode generate =
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ~erase_bodies gamma e t =
+let gen_expr ?package_openings ~erase_bodies gamma e t =
   with_live_packages erase_bodies (fun () ->
-      constr_gen_expr_with_arities ~erase_bodies (Hashtbl.create 2) gamma e t)
+      constr_gen_expr_with_arities ?package_openings ~erase_bodies (Hashtbl.create 2) gamma e t)
 
 let constr_gen_expr gamma e t = gen_expr ~erase_bodies:Keep_bodies gamma e t
 
-let constr_gen_tests ~erase_bodies ~arities gamma tests =
+let constr_gen_tests ?package_openings ~erase_bodies ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ~erase_bodies arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ~erase_bodies arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -1318,7 +1314,6 @@ let observed_bands arrow body bands =
   map_some (fun band -> try Some (map_band resolve band) with Not_found -> None) bands
 
 let interval_call_key samples signature arrow body bands loc =
-  let gate strategy generate () = if Strategy.on strategy then generate () else [] in
   let variable = function
     | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> Some v
     | _ -> None in
@@ -1343,7 +1338,7 @@ let interval_call_key samples signature arrow body bands loc =
                NumS.fit_interval_calls ~index ~key ~samples:states ~bands:literals ~package pre loc) indices in
            let symbolic () = NumS.symbolic_interval_calls ~inputs:(VarSet.remove key inputs)
                ~key ~bands:literals ~package pre loc in
-           [gate Strategy.sampled_calls sampled; gate Strategy.symbolic_calls symbolic]
+           [Strategy.sampled_calls, sampled; Strategy.symbolic_calls, symbolic]
          | _ -> [])
       | _ -> [] in
     let observed = lazy (observed_bands arrow body bands) in
@@ -1378,16 +1373,17 @@ let interval_call_key samples signature arrow body bands loc =
         (match unique_sorted (Lazy.force observed) with
          | [] -> [] | bs -> List.map (fun bands -> Exclude_bands bands) (bs :: singles bs))
       | _ -> [] in
-    gate Strategy.exclude_bands (on_guard true) ::
-    List.map (fun generate () -> List.map (fun phi -> Restrict_calls (NumS.formula_of_sort phi)) (generate ()))
-      (before @ List.map (gate Strategy.guarded_calls) [guarded singles; guarded (fun bs -> [bs])]) @
-    [gate Strategy.exclude_bands (on_guard false)]
+    (Strategy.exclude_bands, on_guard true) ::
+    List.map (fun (s, generate) ->
+        s, fun () -> List.map (fun phi -> Restrict_calls (NumS.formula_of_sort phi)) (generate ()))
+      (before @ [Strategy.guarded_calls, guarded singles; Strategy.guarded_calls, guarded (fun bs -> [bs])]) @
+    [Strategy.exclude_bands, on_guard false]
   | _ -> []
 
 let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
 
-let gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
+let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -1434,7 +1430,7 @@ let gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_p
                        (return_type opened,vars_of_list fresh,same @ admitted)) in
       gamma,Some (def_typ,def_typ,other) in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
     let definition = if assume_precondition && sig_cn <> [] then
         (* Type equalities determine the shape exported to OCaml. *)
@@ -1456,18 +1452,18 @@ let gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_p
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ~erase_bodies ~arities gamma tests in
+    constr_gen_tests ?package_openings ~erase_bodies ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
 
-let constr_gen_letrec ?paired_openings ?call_signature ?(assume_precondition=true) ?(separate_precondition=false) ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
-  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
+let constr_gen_letrec ?paired_openings ?package_openings ?call_signature ?(assume_precondition=true) ?(separate_precondition=false) ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
-let constr_gen_let ~erase_bodies gamma p e ta =
+let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
   let pcns = constr_gen_pat p ta in
   let bs, exphi, env = envfrag_gen_pat 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ~erase_bodies gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ~erase_bodies gamma e ta in
   bs, exphi, env, cn_and pcns cn,
   (p, e), elim_cell, preserve
 
@@ -1505,18 +1501,16 @@ let can_erase_guarded_bodies prog =
 
 let infer_prog_mockup (prog : program) =
   let erase_bodies = Keep_bodies in
-  let gamma = ref [] in
-  let cns = List.map (function
-    | _, TypConstr _ -> [], VarSet.empty, And []
-    | _, PrimTyp _ -> [], VarSet.empty, And []
-    | _, ValConstr _ ->
-      [], VarSet.empty, And []
-    | _, PrimVal (docu, x, tsch, ext_def, loc) ->
-      gamma := (x, tsch) :: !gamma;
-      [], VarSet.empty, And []
+  let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
+    match item with
+    | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, ValConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, PrimVal (_docu, x, tsch, _ext_def, _loc) ->
+      (x, tsch) :: gamma, ([], VarSet.empty, And []) :: acc
     | new_ex_types,
-      (LetRecVal (docu, x, e, defsig, tests, loc) as it) ->
-      let bvs, sig_cn, t = match defsig with
+      (LetRecVal (_docu, x, e, defsig, tests, _loc) as it) ->
+      let _bvs, sig_cn, t = match defsig with
         | None ->
           let b = fresh_typ_var () in
           let tb = TVar b in
@@ -1524,13 +1518,12 @@ let infer_prog_mockup (prog : program) =
         | Some (vs, phi, t) -> vs, phi, t in
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
-      let chi_id, typ_sch, cn, e, tests, elim_cells, more_preserve =
-        constr_gen_letrec ~erase_bodies ~nonrecursive_branch !gamma x e sig_cn t tests in
-      gamma := (x, typ_sch) :: !gamma;
-      new_ex_types, add_vars more_preserve preserve, cn
+      let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
+        constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t tests in
+      (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types,
-      (LetVal (docu, PVar (x, _), e, defsig, loc) as it) ->
-      let bvs, sig_cn, t = match defsig with
+      (LetVal (_docu, PVar (x, _), e, defsig, _loc) as it) ->
+      let _bvs, sig_cn, t = match defsig with
         | None ->
           let b = fresh_typ_var () in
           let tb = TVar b in
@@ -1538,31 +1531,24 @@ let infer_prog_mockup (prog : program) =
         | Some (vs, phi, t) -> vs, phi, t in
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
-      let chi_id, typ_sch, cn, e, tests, elim_cells, more_preserve =
-        constr_gen_letrec ~erase_bodies ~nonrecursive_branch !gamma x e sig_cn t [] in
-      gamma := (x, typ_sch) :: !gamma;
-      (*[* Format.printf "LetRecVal: mock x=%s@\ncn=%a@\n%!" x
-        pr_cnstrnt cn; *]*)
-      new_ex_types, add_vars more_preserve preserve, cn
-    | new_ex_types, LetVal (docu, p, e, defsig, loc) ->
-      let avs, sig_vs, sig_cn, t = match defsig with
+      let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
+        constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t [] in
+      (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
+    | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
+      let _avs, sig_vs, sig_cn, t = match defsig with
         | None ->
           let a = fresh_typ_var () in
           let ta = TVar a in
           VarSet.singleton a, [], [], ta
         | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
-      let bs, exphi, env, cn, cl, elim_cell, preserve =
-        constr_gen_let ~erase_bodies !gamma p e t in
+      let bs, exphi, env, cn, _cl, _elim_cell, preserve =
+        constr_gen_let ~erase_bodies gamma p e t in
       let preserve = add_vars preserve
         (VarSet.union (fvs_typ t)
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
       let cn = impl sig_cn cn in
       let cn =
         if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
-      (*[* Format.printf "LetVal: mock p=%a@\ninit_cn=%a@\n%!" pr_pat p
-        pr_cnstrnt cn; *]*)
-      (* WARNING: dropping constraints on introduced variables *)
-      (* FIXME: Why is everything a postcondition? *)
       let typ_sch_ex =
         if VarSet.is_empty bs && exphi = []
         then fun (x, res) -> x, ([], [], res)
@@ -1576,14 +1562,10 @@ let infer_prog_mockup (prog : program) =
           let ex_sch = VarSet.elements vs, exphi, [res], ety_cn, resvs in
           Hashtbl.add sigma ety_cn ex_sch;
           all_ex_types := (ety_id, loc) :: !all_ex_types;
-          (*[* Format.printf
-            "infer_mockup-LetVal-ex_types: id=%d@ exphi=%a@ ty=%a@\n%!"
-            ety_id pr_formula exphi pr_ty res;
-          *]*)
           x, ([], [], ety) in
-      gamma := map_append typ_sch_ex env !gamma;
-      new_ex_types, preserve, cn
-  ) prog in
+      map_append typ_sch_ex env gamma, (new_ex_types, preserve, cn) :: acc)
+    ([], []) prog in
+  let cns = List.rev rev_cns in
   List.fold_right
     (fun (extys, pres, cn) (extys_acc, pres_acc, cn_acc) ->
       live_packages extys @ extys_acc, VarSet.union pres pres_acc, cn_and cn cn_acc)
@@ -1789,7 +1771,7 @@ let rec path_to v opened solved =
 (* The parameters of each package the definition opens, as the search
    solved them: over the enclosing definitions' indices and the indices of
    the packages opened before. A site with any other variable exports nothing. *)
-let package_witnesses q res_sb scopes elim =
+let package_witnesses package_openings q res_sb scopes elim =
   preserving_fresh_ids @@ fun () ->
   (* The opened value's type is the package's predicate variable; its
      solution gives the type, over the copies of the solution's variables
@@ -1806,7 +1788,7 @@ let package_witnesses q res_sb scopes elim =
     | t -> Some t in
   let selected = List.filter_map (function
       | p, Some i ->
-        (match List.assq_opt p scopes, List.assq_opt p !package_openings with
+        (match List.assq_opt p scopes, List.assq_opt p package_openings with
          | Some ws, Some (j, package, value) when i = j ->
            let opened = match opened_type i value with Some t -> t | None -> value in
            Some (p, i, subst_typ res_sb package, opened, subst_typ res_sb opened, ws)
@@ -1910,81 +1892,6 @@ let numeric_admission phi = List.map (function
       NumDefs.Eq (NumS.num_of a,NumS.num_of b,lc)
     | _ -> raise Not_found) phi
 
-(* A direct recursive constructor allocates one node. Each recursive field
-   opens that same node at its own indices. Hidden witnesses or other fields
-   require a separate construction. *)
-let direct_cycle self = function
-  | Cons (tag,(_::_ as args),loc) when Hashtbl.mem sigma tag && List.for_all (function
-        Var (x,_) -> x=self | _ -> false) args ->
-    let _,phi,fields,name,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
-    let interface = vars_of_list params in
-    if VarSet.cardinal interface<>List.length params || List.length fields<>List.length args ||
-       not (List.for_all (fun v -> is_numeric_sort (var_sort v)) params) then None else
-    (try
-       let guard = numeric_admission phi in
-       let fields = List.map (function
-           | TCons (child,ts) when child=name && List.length ts=List.length params &&
-               List.for_all (fun t -> is_numeric_sort (typ_sort t) && VarSet.subset (fvs_typ t) interface) ts ->
-             List.map NumS.num_of ts
-           | _ -> raise Not_found) fields in
-       if VarSet.subset (NumDefs.fvs_formula guard) interface
-       then Some (name,params,guard,fields) else None
-     with Not_found -> None)
-  | _ -> None
-
-let written_cycle name params guard fields scheme loc =
-  let _,phi,result = freshen_val_scheme scheme in
-  match result with
-  | TCons (head,args) when head=name && List.length args=List.length params ->
-    (try
-       let variables = List.map (function
-           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> v
-           | _ -> raise Not_found) args in
-       if VarSet.cardinal (vars_of_list variables)<>List.length params then false else
-       let rename = varmap_of_assoc (List.combine variables params) in
-       NumS.replay_cycle ~params ~guard ~fields (numeric_admission (hvsubst_formula rename phi)) loc
-     with Not_found -> false)
-  | _ -> false
-
-(* Written result types at later aliases give demands on this binding. Track
-   ordinary aliases as long as they still refer to it, including shadowing
-   in a nonrecursive right-hand side. These are synthesis hints; the normal
-   type checker still checks each use against the single published scheme. *)
-let cycle_callers self name params remaining =
-  let rec remove names = function
-    | PVar (v,_) -> Strings.remove v names
-    | PAnd (a,b,_) -> remove (remove names a) b
-    | PCons (_,ps,_) -> List.fold_left remove names ps
-    | Zero | One _ -> names in
-  let demand lc scheme =
-    let _,phi,result = freshen_val_scheme scheme in
-    match result with
-    | TCons (head,ts) when head=name && List.length ts=List.length params &&
-        List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
-      (try Some (List.map2 (fun v t ->
-           NumDefs.Eq (NumDefs.Lin (1,1,v),NumS.num_of t,lc)) params ts @ numeric_admission phi)
-       with Not_found -> None)
-    | _ -> None in
-  let rec scan names acc rest = if Strings.is_empty names then acc else match rest with
-    | [] -> acc
-    | (_,LetVal (_,PVar (v,_),Var (src,_),written,lc))::rest when Strings.mem src names ->
-      let acc = match written with None -> acc | Some s ->
-          (match demand lc s with None -> acc | Some d -> d::acc) in
-      scan (Strings.add v names) acc rest
-    | (_,LetVal (_,pat,_,_,_))::rest -> scan (remove names pat) acc rest
-    | (_,LetRecVal (_,v,_,_,_,_) | _,PrimVal (_,v,_,_,_))::rest ->
-      scan (Strings.remove v names) acc rest
-    | _::rest -> scan names acc rest in
-  scan (Strings.singleton self) [] remaining
-
-(* A plain alias can reuse a checked lift verbatim. Eliminating its local
-   witnesses again may expand a linear chain into exponentially many rows. *)
-let has_folded_domain (_,phi,result) loc =
-  let public = fvs_typ result in
-  not (VarSet.subset (fvs_formula phi) public) &&
-  (try NumS.is_folded_domain ~params:(VarSet.elements public) (numeric_admission phi) loc
-   with Not_found -> false)
-
 (* Pack tight-opening definitions into witness terms and resolved references. *)
 let export_defs ~resolve ~skip ~name defs =
   let refs = ref [] in
@@ -2029,45 +1936,6 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
      with Not_found -> None)
   | _ -> None
 
-(* Witnesses for a cyclic scheme's hidden indices expressed directly in the
-   scheme's own parameters and earlier hidden indices, when the cycle
-   certificate already builds the tight opening. *)
-let fold_witnesses (vs,phi,ty) ~params ~guard ~fields loc =
-  preserving_fresh_ids @@ fun () ->
-  match ty with
-  | TCons (_,ts) when List.length ts=List.length params ->
-    (try
-       let sparams = List.map (function
-           | TVar v | Alien (Num_term (NumDefs.Lin (1,1,v))) when is_numeric_sort (var_sort v) -> v
-           | _ -> raise Not_found) ts in
-       if VarSet.cardinal (vars_of_list sparams)<>List.length params then None else
-       let ren = varmap_of_assoc (List.combine params sparams) in
-       let guard = numeric_admission (hvsubst_formula ren guard) in
-       let fields = List.map (function
-           | TCons (_,us) -> List.map (fun u -> NumS.num_of (hvsubst_typ ren u)) us
-           | _ -> raise Not_found) fields in
-       match NumS.cycle_fold_opening ~params:sparams ~guard ~fields
-               (numeric_admission phi) loc with
-       | None -> None
-       | Some defs ->
-         let param_set = fvs_typ ty and bound = vars_of_list vs in
-         let resolve v = if VarSet.mem v bound then WScheme v else raise Not_found in
-         export_defs ~resolve
-           ~skip:(fun v -> VarSet.mem v param_set || not (VarSet.mem v bound))
-           ~name:(fun v -> v) defs
-     with Not_found -> None)
-  | _ -> None
-
-(* The identity witness of a scheme's hidden variables at a use whose
-   enclosing definition has the same scheme. *)
-let identity_witnesses (vs,_,ty) =
-  preserving_fresh_ids @@ fun () ->
-  let hidden = List.filter (fun v -> not (VarSet.mem v (fvs_typ ty))) vs in
-  if hidden=[] then None else
-  let placeholders,_ = freshening hidden in
-  Some (List.map2 (fun v p -> {wvar = v; wdef = WEq (TVar p)}) hidden placeholders,
-        List.map2 (fun v p -> p,WScope v) hidden placeholders)
-
 let covers_numeric_alias actual written loc =
   let vs,phi,result = freshen_val_scheme actual in
   let _,premise,expected = freshen_val_scheme written in
@@ -2081,53 +1949,6 @@ let covers_numeric_alias actual written loc =
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
-
-let covers_cycle_callers name params demands scheme loc =
-  let vs,phi,result = freshen_val_scheme scheme in
-  match result with
-  | TCons (head,ts) when head=name && List.length ts=List.length params &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
-    (try
-       let eqs = List.map2 (fun v t ->
-           NumDefs.Eq (NumDefs.Lin (1,1,v),NumS.num_of t,loc)) params ts in
-       let opening = eqs @ numeric_admission phi and hidden = vars_of_list vs in
-       List.for_all (fun premise -> NumS.cycle_alias ~premise ~hidden opening loc) demands
-     with Not_found -> false)
-  | _ -> false
-
-(* The returned value must be instantiable at every index of the proposed
-   cycle domain. A fresh copy of the inferred variables supplies its witnesses. *)
-let covers_cycle (guard,ty) inferred loc =
-  let vs,actual,result = freshen_val_scheme inferred in
-  match ty,result with
-  | TCons (name,params), TCons (other,terms) when name=other &&
-      List.length params=List.length terms && List.for_all (fun t -> is_numeric_sort (typ_sort t)) terms ->
-    (try
-       let equalities = List.map2 (fun p t -> NumDefs.Eq (NumS.num_of p,NumS.num_of t,loc))
-           params terms in
-       NumS.common_result_possible ~keys:(fvs_typ ty) ~witnesses:(vars_of_list vs)
-         ~admissions:[numeric_admission guard] ~post:(equalities @ numeric_admission actual) []
-     with Not_found | Contradiction _ -> false
-        | Failure msg when msg = "int_of_big_int" -> false)
-  | _ -> false
-
-(* Express the earlier type at the same public tuple before taking the union.
-   Each opening has its own witnesses for the earlier quantified variables. *)
-let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
-  let vs,phi,result = freshen_val_scheme earlier in
-  match result with
-  | TCons (head,args) when head=name && List.length args=List.length params &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) args ->
-    (try
-       let opened = List.map2 (fun p t ->
-           NumDefs.Eq (NumDefs.Lin (1,1,p),NumS.num_of t,loc)) params args in
-       match NumS.project_exists ~vars:(vars_of_list vs) (opened @ numeric_admission phi) with
-       | [old] when NumS.implies_cnj (NumS.satisfiable_exn old) guard ->
-         NumS.join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc
-       | _ -> None
-     with Not_found | Contradiction _ -> None
-        | Failure msg when msg = "int_of_big_int" -> None)
-  | _ -> None
 
 let index_variable = function
   | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
@@ -2666,7 +2487,7 @@ let concrete_test_calls name written tests =
 
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
-let check_key_admission ~gamma ~name ~body ~tests bound signature written inferred loc =
+let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature written inferred loc =
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
@@ -2774,7 +2595,7 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
           |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
-      if calls = [] || band_sets = [] || not (Strategy.on Strategy.exclude_bands) then Unavailable else
+      if calls = [] || band_sets = [] || not (enabled Strategy.exclude_bands) then Unavailable else
       (* Pin the payload before projecting private witnesses. *)
       let result = match value with
         | Lin (1,1,r) when var_sort r = Int_sort && VarSet.mem r witnesses -> r
@@ -2884,14 +2705,384 @@ let check_key_admission ~gamma ~name ~body ~tests bound signature written inferr
   with Not_found | Terms.Contradiction _ | NumS.Projection_limit -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
-let infer_prog ?check_excluded solver prog =
-  let value_families = lazy (try constructor_value_bounds prog with
-      Failure msg when msg = "int_of_big_int" -> []) in
-  let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
-  let search_item ~guard_budget bounds packages generate =
-    let run mode =
-      uses_pos_assertions := false;
-      let cn, preserve, written, data = generate mode in
+let convert_val_constr docu name vs phi args c_n c_args lc =
+  let sb, phi = constructor_subst ~apply:true vs phi in
+  let args = List.map (subst_typ sb) args in
+  let c_args = List.map
+      (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
+      c_args in
+  let vs = VarSet.inter (vars_of_list vs)
+      (fvs_formula
+         (Eqty (TCons (tuple, args),
+                TCons (tuple, c_args), dummy_loc) :: phi)) in
+  IValConstr (docu, name, VarSet.elements vs, phi,
+              args, c_n, c_args, Written, lc)
+
+let program_declarations (prog : program) =
+  List.filter_map (function
+      | _, TypConstr (docu, n, sorts, lc) -> Some (ITypConstr (docu, n, sorts, lc))
+      | _, PrimTyp (docu, n, sorts, expansion, lc) ->
+        Some (IPrimTyp (docu, n, sorts, expansion, lc))
+      | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
+        Some (convert_val_constr docu name vs phi args c_n c_args lc)
+      | _ -> None) prog
+
+let has_signature_target defsig = signature_target defsig <> None
+
+type item_context = {
+  source : (int * Defs.loc) list * Terms.struct_item;
+  remaining : program;
+  gamma : (string * Terms.typ_scheme) list;
+  reusable_cycle_schemes : Terms.typ_scheme list;
+  enabled : Strategy.t -> bool;
+  check_guards : bool;
+  constructor_samples : (Terms.cns_name * int) list;
+  value_families : (Terms.cns_name * (Defs.sort list * (int option * int option) list)) list Lazy.t;
+}
+
+type problem = {
+  ctx : item_context;
+  expr : Terms.uexpr;
+  tests : Terms.uexpr list;
+  fits : NumS.fits;
+  bounds : guard_bounds;
+  guards : guard_erasure;
+  calls : call_policy;
+  value_patterns :
+    (Terms.pat * (Terms.cns_name * Defs.sort list * (int option * int option) list)) list;
+  contract : (Terms.formula * Terms.typ) option;
+  separate_precondition : bool;
+  guard_budget : NumS.guard_search_budget Lazy.t option;
+}
+
+type answer =
+  | Direct of Proposer.finished_candidate
+  | Solved_letrec of {
+      packages : (int * Defs.loc) list;
+      scheme : Terms.typ_scheme Lazy.t;
+      used_combined : bool;
+      finished : Proposer.finished_candidate Lazy.t;
+    }
+  | Solved_letval of {
+      finish : unit -> Proposer.finished_candidate;
+    }
+
+let problem_source p = p.ctx.source
+let problem_remaining p = p.ctx.remaining
+let problem_gamma p = p.ctx.gamma
+let problem_reusable_cycles p = p.ctx.reusable_cycle_schemes
+let problem_enabled p s = p.ctx.enabled s
+let problem_with_contract contract p = { p with contract }
+
+let direct_answer fc = Direct fc
+
+let answer_packages = function
+  | Solved_letrec r -> r.packages
+  | Direct _ | Solved_letval _ -> []
+
+let answer_scheme = function
+  | Solved_letrec r -> Some (Lazy.force r.scheme)
+  | Direct { bindings = [_, sch]; _ } -> Some sch
+  | Direct _ | Solved_letval _ -> None
+
+let answer_used_combined = function
+  | Solved_letrec r -> r.used_combined
+  | Direct _ | Solved_letval _ -> false
+
+let finish_answer = function
+  | Direct fc -> fc
+  | Solved_letrec r -> Lazy.force r.finished
+  | Solved_letval r -> r.finish ()
+
+let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc x scheme =
+  let uses = match witness with None -> [] | Some w -> [(y, lc), w] in
+  let prov = if written <> None then Written else Inferred in
+  Proposer.{
+    bindings = [x, scheme];
+    items = [ILetVal (docu, pat, Var (y, lc), scheme, [x, scheme],
+                      { no_choices with uses }, prov, loc)];
+    reusable_schemes = if reusable then [scheme] else [];
+  }
+
+let item_name_of_pat p =
+  let rec collect acc = function
+    | PVar (x, _) -> x :: acc
+    | PAnd (p1, p2, _) -> collect (collect acc p2) p1
+    | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
+    | Zero | One _ -> acc in
+  match collect [] p with [] -> "_" | xs -> String.concat "," xs
+
+let update_new_ex_types q new_ex_types _sb _sb_chi =
+  let more_items = ref [] in
+  List.iter
+    (fun (ety_id, loc) ->
+       let vs, phi, ty, ety_n, pvs =
+         Hashtbl.find sigma (Extype ety_id) in
+       let nice_sb, (vs, phi) =
+         nice_ans ~fvs:(add_vars pvs (fvs_typ (TCons (tuple, ty)))) (vs, phi) in
+       let pvs = List.map
+           (fun v -> try VarMap.find v nice_sb with Not_found -> v)
+           pvs in
+       let ty = List.map (hvsubst_typ nice_sb) ty in
+       let extydec =
+         ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
+       let sb, phi =
+         separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi in
+       let ty = List.map (subst_typ sb) ty in
+       let pvs = List.map
+           (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
+           pvs in
+       let vs = VarSet.inter
+           (VarSet.union (fvs_formula phi) (fvs_typ (TCons (tuple, ty @ pvs))))
+           (vars_of_list vs) in
+       let extydef = IValConstr
+           (None, ety_n, VarSet.elements vs, phi, ty, ety_n, pvs, Inferred, loc) in
+       more_items := extydec :: extydef :: !more_items)
+    new_ex_types;
+  !more_items
+
+(* Layers 1..5 shared by named bindings ([LetRecVal], [LetVal (PVar _)]) and
+   general pattern bindings ([LetVal (p, ...)]). *)
+let solve_item_layers ~propose_call ~refutation ~admitted =
+  let exception Key_refuted in
+  let open Proposer in
+  (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets). *)
+  let layer1 =
+    make_layer [
+      {
+        switch = Some Strategy.guard_erasure;
+        ask = Instead (fun p ->
+            if not p.ctx.check_guards then None
+            else Some (fun () ->
+                let pending = ref [] in
+                Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
+                    | Ok ans -> Keep ans
+                    | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
+                      when msg <> "Answers do not converge" ->
+                      let proposals = List.fold_right (fun (arm, check) rest ->
+                          match check () with
+                          | Check_with_postconditions i -> (arm, i) :: rest
+                          | Keep_arm -> rest) !pending [] in
+                      let unresolved = List.map fst proposals in
+                      (match p.bounds with
+                       | Prove_complements (_, bands) | Probe_boundaries bands ->
+                         bands := unique_sorted (map_some guard_band unresolved @ !bands)
+                       | _ -> ());
+                      let choices = match unresolved with
+                        | [] -> []
+                        | [_] -> [unresolved]
+                        | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved in
+                      let rec retry = function
+                        | [] -> Fail original
+                        | checked :: rest ->
+                          let comparisons = map_some (fun arm -> match List.assq arm proposals with
+                              | Some i -> Some (arm, i) | None -> None) checked in
+                          let repeated = match p.bounds with
+                            | Observe_comparisons _ -> false
+                            | Prove_complements _ -> comparisons = []
+                            | Probe_boundaries _ ->
+                              comparisons = [] &&
+                              not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
+                          if repeated then retry rest
+                          else
+                            Problem ({ p with guards = Certified_guards (checked, comparisons) }, function
+                                | Ok ans -> Keep ans
+                                | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
+                                  let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
+                                  if List.length keep > 1 && List.length keep < List.length checked
+                                  then retry (keep :: rest) else retry rest
+                                | Error { refuted = true; _ } ->
+                                  retry rest
+                                | Error e -> Fail e) in
+                      retry choices
+                    | Error original -> Fail original)));
+      };
+    ] in
+  let retryable fail =
+    fail.refuted
+    || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
+  (* Layer 2: source rewrites chained via [fail.last]. *)
+  let layer2 =
+    make_layer [
+      {
+        switch = Some Strategy.branch_packages;
+        ask = On_failure (fun _p fail ->
+            match fail.exn with
+            | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
+              when msg = "Answers do not converge" -> None
+            | _ when retryable fail ->
+              Some (fun () ->
+                  match branch_packages fail.last.expr fail.last.tests with
+                  | None -> Nothing
+                  | Some (e', tests') ->
+                    let p' = { fail.last with expr = e'; tests = tests' } in
+                    Problem (p', function
+                        | Ok ans -> Keep ans
+                        | Error _ -> Fail { fail with last = p' }))
+            | _ -> None);
+      };
+      {
+        switch = Some Strategy.name_consumed_matches;
+        ask = On_failure (fun _p fail ->
+            if retryable fail then
+              Some (fun () ->
+                  match name_consumed_matches fail.last.expr fail.last.tests with
+                  | None -> Nothing
+                  | Some (e', tests') ->
+                    let p' = { fail.last with expr = e'; tests = tests' } in
+                    Problem (p', function
+                        | Ok ans -> Keep ans
+                        | Error _ -> Fail fail))
+            else None);
+      };
+    ] in
+  (* Layer 3: affine_retry, fresh Observe unless already Recover from joint_retry. *)
+  let layer3 =
+    make_layer
+      ~on_enter:(fun p ->
+          match p.fits.affine with
+          | NumS.Ordinary ->
+            { p with fits = { p.fits with affine = NumS.Observe (ref false) } }
+          | NumS.Observe _ | NumS.Recover -> p)
+      [
+        {
+          switch = Some Strategy.affine_retry;
+          ask = On_failure (fun p fail ->
+              match p.fits.affine with
+              | NumS.Observe seen when !seen && retryable fail ->
+                Some (fun () ->
+                    Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
+                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+              | _ -> None);
+        };
+      ] in
+  (* Layer 4: comparison proofs, boundary probes, and call-typing proposals. *)
+  let layer4 =
+    make_layer
+      ~on_enter:(fun p ->
+          match p.bounds with
+          | Observe_comparisons _ -> { p with bounds = Observe_comparisons (ref false) }
+          | _ -> p)
+      [
+        {
+          switch = None;
+          ask = On_failure (fun p fail ->
+              match fail.exn with
+              | NoAnswer _ | Contradiction _ ->
+                Some (fun () ->
+                    if Lazy.force refutation then Refuse Key_refuted
+                    else match p.bounds with
+                      | Observe_comparisons seen when !seen ->
+                        let ambiguous = ref false and bands = ref [] in
+                        let try_proposals () =
+                          let rec try_keys candidates groups =
+                            match candidates, groups with
+                            | [], [] -> Fail fail
+                            | [], (strat, next) :: rest ->
+                              let next_cands =
+                                if p.ctx.enabled strat then next () else [] in
+                              try_keys next_cands rest
+                            | call_constraints :: rest, _ ->
+                              let p' = { p with calls = call_constraints;
+                                                bounds = Observe_comparisons (ref false) } in
+                              Tentative (p', function
+                                  | Error _ -> try_keys rest groups
+                                  | Ok ans ->
+                                    match admitted call_constraints (found_value ans) with
+                                    | Admitted -> Check_or (ans, fun _ -> try_keys rest groups)
+                                    | Unavailable -> try_keys rest groups
+                                    | Refuted -> Refuse Key_refuted) in
+                          try_keys [] (propose_call !bands) in
+                        let after_complement () =
+                          if not (!ambiguous && p.ctx.enabled Strategy.boundary_probes) then
+                            try_proposals ()
+                          else
+                            Problem ({ p with bounds = Probe_boundaries bands }, function
+                                | Ok ans -> Keep ans
+                                | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
+                                  try_proposals ()
+                                | Error { exn = Failure msg; _ } when msg = "int_of_big_int" ->
+                                  Fail fail
+                                | Error e -> Fail e) in
+                        if p.ctx.enabled Strategy.complement_proofs then
+                          Problem ({ p with bounds = Prove_complements (ambiguous, bands) }, function
+                              | Ok ans -> Keep ans
+                              | Error { exn = (NoAnswer _ | Contradiction _); _ } ->
+                                after_complement ()
+                              | Error { exn = Failure msg; _ } when msg = "int_of_big_int" ->
+                                Fail fail
+                              | Error e -> Fail e)
+                        else
+                          after_complement ()
+                      | _ -> Nothing)
+              | _ -> None);
+        };
+      ] in
+  (* Layer 5: joint_retry + solve_item boundary for Key_refuted and Guard_search_limit. *)
+  let layer5 =
+    make_layer
+      ~on_enter:(fun p ->
+          match p.fits.joint with
+          | NumS.Ordinary ->
+            { p with fits = { p.fits with joint = NumS.Observe (ref false) } }
+          | NumS.Observe _ | NumS.Recover -> p)
+      ~on_escape:(fun p exn ->
+          match exn with
+          | Key_refuted ->
+            NumS.clear_abd_flags ();
+            Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
+                   flags = NumS.save_abd_flags ();
+                   last = p;
+                   refuted = false }
+          | NumS.Guard_search_limit _ ->
+            NumS.clear_abd_flags ();
+            if Lazy.force refutation then
+              Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
+                     flags = NumS.save_abd_flags ();
+                     last = p;
+                     refuted = false }
+            else None
+          | _ -> None)
+      [
+        {
+          switch = Some Strategy.joint_retry;
+          ask = On_failure (fun p fail ->
+              match p.fits.joint with
+              | NumS.Observe seen when !seen && retryable fail ->
+                Some (fun () ->
+                    Problem ({ p with fits = { p.fits with joint = NumS.Recover;
+                                                           affine = NumS.Recover } },
+                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+              | _ -> None);
+        };
+      ] in
+  [layer1; layer2; layer3; layer4; layer5]
+
+let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
+    ?(check = !Checker.enabled) ?accept ?on_commit ?(extra_layers = [])
+    solver prog =
+  let run_with accept on_commit =
+    let value_families = lazy (try constructor_value_bounds prog with
+        Failure msg when msg = "int_of_big_int" -> []) in
+    let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
+    let ntime = ref (Sys.time ()) in
+    let start_time = !ntime in
+    let report_value x scheme =
+      if !inform_toplevel then
+        Format.printf "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme scheme;
+      if !inform_toplevel && !time_toplevel then (
+        let time = Sys.time () in
+        Format.printf "(t=%.3fs)@\n" (time -. !ntime);
+        ntime := time) in
+    let driver = Proposer.create
+        ~initial_gamma:builtin_gamma
+        ~enabled
+        ~accept
+        ~on_commit
+        ~report:report_value
+        () in
+    let constructor_samples = ref [] in
+    let run_solver ~guard_budget ~mode ~packages ~written ~preserve cn =
       let packages = live_packages packages in
       let solver = match mode, check_excluded with
         | Certified_guards ((_ :: _ as checked), _), Some check ->
@@ -2905,754 +3096,512 @@ let infer_prog ?check_excluded solver prog =
         | Some budget, Certified_guards _ ->
           NumS.with_guard_search_budget (Lazy.force budget) solve
         | _ -> solve () in
-      data, packages, solution in
-    if not (check_guards && Strategy.on Strategy.guard_erasure) then run Keep_bodies else
-    let pending = ref [] in
-    try run (Collect_guards (pending, bounds)) with
-    | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original
-      when msg <> "Answers do not converge" ->
-      let keep_original = NumS.keep_abd_failure original in
-      let proposals = List.fold_right (fun (arm, check) rest ->
-          match check () with
-          | Check_with_postconditions i -> (arm, i) :: rest
-          | Keep_arm -> rest) !pending [] in
-      (* Check the package postcondition at each proposed exclusion, with
-         the original guard operands and opening witnesses in scope. *)
-      let unresolved = List.map fst proposals in
-      (match bounds with
-       | Prove_complements (_,bands) | Probe_boundaries bands -> bands := unique_sorted (map_some guard_band unresolved @ !bands)
-       | _ -> ());
-      let choices =
-          (match unresolved with
-           | [] -> []
-           | [_] -> [unresolved]
-           | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved) in
-      let rec retry = function
-        | [] -> keep_original ()
-        | checked :: rest ->
-          let before = !all_ex_types in
-          let comparisons = map_some (fun arm -> match List.assq arm proposals with
-              | Some i -> Some (arm, i) | None -> None) checked in
-          let repeated = match bounds with
-            | Observe_comparisons _ -> false
-            | Prove_complements _ -> comparisons = []
-            | Probe_boundaries _ -> comparisons = [] &&
-              not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
-          if repeated then retry rest else
-          try run (Certified_guards (checked, comparisons)) with exn ->
-            all_ex_types := before;
-            match exn with
-            | NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc) ->
-              (* When the solver identifies one of our negative goals, put
-                 its original body back and keep checking the other goals. *)
-              let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
-              if List.length keep > 1 && List.length keep < List.length checked
-              then retry (keep :: rest) else retry rest
-            | _ -> raise exn in
-      retry choices in
-  let solve_item ?(propose_call=(fun _ -> [])) ?(refutes=(fun () -> false))
-      ?(admitted=(fun _ _ -> Admitted)) ?guard_budget packages e tests generate =
-    let initial_packages = !all_ex_types in
-    let refutation = lazy (refutes ()) in
-    let exception Key_refuted in
-    let search ?(call_constraints=Restrict_calls []) bounds =
-      let run (e, tests) =
-        try search_item ~guard_budget bounds packages (generate e tests call_constraints)
-        with Failure msg when msg="int_of_big_int" ->
-          raise (NoAnswer (Num_sort,
-              "Numeric inference exceeded the source coefficient range",None,expr_loc e)) in
-      let initial = e, tests in
-      NumS.with_affine_retry (fun () ->
-        all_ex_types := initial_packages;
-        try run initial with
-        | (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)) as original ->
-          let keep_original = NumS.keep_abd_failure original in
-          let rec retry input = function
-            | [] -> keep_original ()
-            | rewrite :: rest ->
-              match rewrite (fst input) (snd input) with
-              | None -> retry input rest
-              | Some candidate ->
-                (* A failed search may have erased a local declaration. *)
-                all_ex_types := initial_packages;
-                try run candidate with exn ->
-                  all_ex_types := initial_packages;
-                  match exn with
-                  | NoAnswer _ | Contradiction _ -> retry candidate rest
-                  | _ -> raise exn in
-          let placements = if msg = "Answers do not converge" then []
-            else [Strategy.branch_packages, branch_packages] in
-          let gated (s, rewrite) e tests = if Strategy.on s then rewrite e tests else None in
-          retry initial (List.map gated
-                           (placements @ [Strategy.name_consumed_matches, name_consumed_matches]))) in
-    try
-      NumS.with_joint_retry (fun () ->
-        let seen = ref false in
-        try search (Observe_comparisons seen) with
-        | (NoAnswer _ | Contradiction _) as original ->
-          if Lazy.force refutation then raise Key_refuted;
-          if not !seen then raise original;
-          let keep_original = NumS.keep_abd_failure original in
-          let ambiguous = ref false and bands = ref [] in
-          let try_proposals failed =
-            let saved = List.map (fun (i,_) -> Extype i, Hashtbl.find sigma (Extype i)) packages in
-            let rec try_keys candidates groups = match candidates, groups with
-              | [], [] -> raise failed
-              | [], next::rest -> try_keys (next ()) rest
-              | call_constraints::rest, _ ->
-                let candidate = try Some (search ~call_constraints (Observe_comparisons (ref false)))
-                  with NoAnswer _ | Contradiction _ -> None in
-                (match candidate with
-                 | None -> try_keys rest groups
-                 | Some answer ->
-                   match admitted call_constraints answer with
-                   | Admitted -> answer
-                   | Unavailable ->
-                     (* Restore the schemes installed for this tentative answer.
-                        Every reduced family gets a new solve and admission check. *)
-                     List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
-                     all_ex_types := initial_packages;
-                     try_keys rest groups
-                   | Refuted ->
-                     List.iter (fun (tag,scheme) -> Hashtbl.replace sigma tag scheme) saved;
-                     all_ex_types := initial_packages;
-                     raise Key_refuted) in
-            try_keys [] (propose_call !bands) in
-          (try
-             try if Strategy.on Strategy.complement_proofs
-               then search (Prove_complements (ambiguous,bands)) else raise original with
-             | (NoAnswer _ | Contradiction _) as failed ->
-               (* A failed one-sided comparison can also need a different call
-                  typing. Boundary probes resolve ambiguity between comparisons. *)
-               if not (!ambiguous && Strategy.on Strategy.boundary_probes)
-               then try_proposals failed else
-               (try search (Probe_boundaries bands) with
-                | (NoAnswer _ | Contradiction _) as probed -> try_proposals probed)
-           with exn ->
-             all_ex_types := initial_packages;
-             match exn with
-             | NoAnswer _ | Contradiction _ -> keep_original ()
-             | Failure msg when msg = "int_of_big_int" -> keep_original ()
-             | _ -> raise exn))
-    with
-    | (Key_refuted | NumS.Guard_search_limit _) as exn ->
-      all_ex_types := initial_packages;
-      NumS.abd_timeout_flag := false;
-      NumS.abd_candidates_flag := false;
-      NumS.abd_fail_flag := false;
-      (* The independent admission proof can still refute the written
-         contract when abduction leaves it undecided. *)
-      match exn with
-      | NumS.Guard_search_limit _ when not (Lazy.force refutation) -> raise exn
-      | _ -> raise (Contradiction (Num_sort, unavailable_key_msg, None, expr_loc e)) in
-  let ntime = ref (Sys.time ()) in
-  let start_time = !ntime in
-  let gamma = ref builtin_gamma in
-  (*[* Format.printf "infer_prog: start time=%.2f@\n%!" start_time; *]*)
-  let update_new_ex_types q new_ex_types sb sb_chi =
-    let more_items = ref [] in
-    (* FIXME: possibly duplicate with code at the end of [solve].  Clean up
-       handling of ex. type parameters. *)
-    List.iter
-      (fun (ety_id, loc) ->
-         let vs, phi, ty, ety_n, pvs =
-           Hashtbl.find sigma (Extype ety_id) in
-         let nice_sb, (vs, phi) =
-           nice_ans ~fvs:(add_vars pvs (fvs_typ (TCons (tuple,ty)))) (vs, phi) in
-         let pvs = List.map
-             (fun v -> try VarMap.find v nice_sb with Not_found -> v)
-             pvs in
-         let ty = List.map (hvsubst_typ nice_sb) ty in
-         (*[* Format.printf
-           "infer-update-ex_types: from id=%d@ phi=%a@ ty=%a@\n%!"
-           ety_id pr_formula phi pr_ty (List.hd ty);
-         *]*)
-         let extydec =
-           ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
-         let sb, phi =
-           separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi in
-         let ty = List.map (subst_typ sb) ty in
-         let pvs = List.map
-             (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
-             pvs in
-         let vs = VarSet.inter
-             (VarSet.union (fvs_formula phi) (fvs_typ (TCons (tuple, ty @ pvs))))
-             (vars_of_list vs) in
-         let extydef = IValConstr
-             (None, ety_n, VarSet.elements vs, phi, ty, ety_n, pvs, Inferred, loc) in
-         more_items := extydec :: extydef :: !more_items)
-      new_ex_types;
-    !more_items in
-  let constructor_samples = ref [] in
-  let report_value x scheme =
-    if !inform_toplevel then Format.printf "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme scheme;
-    if !inform_toplevel && !time_toplevel then (
-      let time = Sys.time () in
-      Format.printf "(t=%.3fs)@\n" (time -. !ntime);
-      ntime := time) in
-  let infer_item ?(report=true) contract = function
-        | _, TypConstr (docu, n, sorts, lc) ->
-          [ITypConstr (docu, n, sorts, lc)]
-        | _, PrimTyp (docu, n, sorts, expansion, lc) ->
-          [IPrimTyp (docu, n, sorts, expansion, lc)]
-        | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
-          let sb,phi = constructor_subst ~apply:true vs phi in
-          (*[* Format.printf "ValConstr: n=%s@ sb=%a@ phi=%a@\n%!"
-            (cns_str name) pr_subst sb pr_formula phi; *]*)
-          let args = List.map (subst_typ sb) args in
-          let c_args = List.map
-            (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
-            c_args in
-          let vs = VarSet.inter (vars_of_list vs)
-              (fvs_formula
-                 (Eqty (TCons (tuple, args),
-                        TCons (tuple, c_args), dummy_loc)::phi)) in
-          (match c_args with
-           | [Alien (Num_term (NumDefs.Cst (x,1)))] ->
-             constructor_samples := (c_n,x) :: !constructor_samples
-           | _ -> ());
-          [IValConstr (docu, name, VarSet.elements vs, phi,
-                       args, c_n, c_args, Written, lc)]
-        | _, PrimVal (docu, x, tsch, ext_def, lc) ->
-          gamma := (x, tsch) :: !gamma;
-          [IPrimVal (docu, x, tsch, ext_def, lc)]
-        | new_ex_types,
-          (LetRecVal (docu, x, e, defsig, _, loc) as it)
-        | new_ex_types,
-          (LetVal (docu, PVar (x, _), e, defsig, loc) as it) ->
-          let tests = match it with
-            | LetRecVal (_, _, _, _, tests, _) -> tests
-            | LetVal _ -> []
-            | _ -> assert false in
-          (* Refined patterns and guard policies spend the same pool. *)
-          let guard_budget =
-            if tests = [] then None else Some (lazy (NumS.make_guard_search_budget ())) in
-          let bvs, sig_cn, t = match defsig with
-            | None ->
-              let b = fresh_typ_var () in
-              let tb = TVar b in
-              [b], [], tb
-            | Some (vs, phi, t) -> vs, phi, t in
-          let pat_loc = match it with
-            | LetVal (_, PVar (_, lc), _, _, _) -> Some lc
-            | _ -> None in
-          let written = sig_cn in
-          let answer = recursive_answer ~written ~drop_implied_written:(pat_loc=None) bvs loc in
-          let (chi_id, e, tests, elim_cells, paired_openings), new_ex_types, (q, phi_res, sb_chi) = try
-            let call_signature = lazy (project_call_signature bvs sig_cn t) in
-            let propose_call bands = match pat_loc, defsig with
-              | None, Some _ -> interval_call_key !constructor_samples (Lazy.force call_signature) t e bands loc
-              | _ -> [] in
-            let key_admission inferred =
-              check_key_admission ~gamma:!gamma ~name:x ~body:e ~tests
-                bvs sig_cn t inferred loc in
-            let refutes () =
-              pat_loc = None && defsig <> None && check_guards && tests <> [] &&
-              Strategy.on Strategy.guard_erasure &&
-              preserving_fresh_ids (fun () -> key_admission None = Refuted) in
-            let admitted policy ((id,_,_,_,_),_,solution) = match policy with
-              | Restrict_calls _ -> Admitted
-              | Exclude_bands bands ->
-                (try
-                   let _,_,_,scheme = answer id solution in
-                   key_admission (Some (bands,scheme))
-                 with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
-            let search ?(value_patterns=[]) ?(contract=(sig_cn,t)) () =
-              let sig_cn,t = contract in
-              (* A proposed cyclic domain must be proved by the definition.
-                 Only a source annotation supplies a premise here. *)
-              let assume_precondition = defsig <> None in
-              let run separate_precondition =
-                solve_item ~propose_call ~refutes ~admitted ?guard_budget new_ex_types e tests (fun e tests call_constraints erase_bodies ->
-                  let call_signature = match call_constraints with
-                    | Exclude_bands _ -> Some (Lazy.force call_signature) | Restrict_calls _ -> None in
-                  let paired_openings = ref [] in
-                  let chi_id, _, cn, e, tests, elim_cells, preserve =
-                    constr_gen_letrec ~paired_openings ?call_signature
-                      ~assume_precondition ~separate_precondition
-                      ~value_patterns ~call_constraints
-                      ~erase_bodies ~nonrecursive_branch:(pat_loc<>None)
-                      !gamma x e sig_cn t tests in
-                  let preserve = add_vars preserve
-                      (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
-                  let written = if written <> [] then Some (chi_id, t, written) else None in
-                  cn, preserve, written, (chi_id, e, tests, elim_cells, paired_openings)) in
-              let saved = !all_ex_types in
-              try run false with
-              | Contradiction (Num_sort, msg, _, _)
-                when pat_loc = None && written <> [] && msg = hidden_extremum_msg ->
-                (* Normalization removes a premise already present as an
-                   enclosing conclusion. Give each requirement its own clause
-                   so the hidden-index check can see the written premise. *)
-                all_ex_types := saved;
-                run true in
-            if new_ex_types<>[] || signature_target defsig<>None then search () else
-            if lambda_depth e=0 then (
-              match contract with
-              | None -> search ()
-              | Some contract ->
-                let saved = !all_ex_types in
-                let proposal =
-                  try
-                    let (id,_,_,_,_),packages,solution as answer = search ~contract () in
-                    let _,_,_,scheme = recursive_answer bvs loc id solution in
-                    if packages=[] && covers_cycle contract scheme loc then Some answer else None
-                  with NoAnswer _ | Contradiction _ | Report_toplevel _ -> None
-                     | Failure msg when msg = "int_of_big_int" -> None in
-                match proposal with Some ans -> ans | None -> all_ex_types := saved; search ())
-            else
-            let initial = !all_ex_types in
-            let hints vars ty = if not (Strategy.on Strategy.value_patterns) then [] else
-                value_patterns (Lazy.force value_families) vars e ty in
-            let original,seen =
-              try
-                if pat_loc=None || defsig<>None then search (),false
-                else NumS.observe_guard_choices (fun () -> search ())
-              with (NoAnswer _ | Contradiction _) as failed ->
-                (match defsig with
-                 | None -> raise failed
-                 | Some (_,_,ty) ->
-                   let patterns = hints (fvs_typ ty) ty in
-                   if patterns=[] then raise failed;
-                   let timed_out = !NumS.abd_timeout_flag
-                   and exhausted = !NumS.abd_candidates_flag
-                   and failed_flag = !NumS.abd_fail_flag in
-                   all_ex_types := initial;
-                   try search ~value_patterns:patterns (),false
-                   with NoAnswer _ | Contradiction _ ->
-                     (match failed with
-                      | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
-                        NumS.abd_timeout_flag := false;
-                        NumS.abd_candidates_flag := false;
-                        NumS.abd_fail_flag := false
-                      | _ ->
-                        NumS.abd_timeout_flag := timed_out || !NumS.abd_timeout_flag;
-                        NumS.abd_candidates_flag := exhausted || !NumS.abd_candidates_flag;
-                        NumS.abd_fail_flag := failed_flag || !NumS.abd_fail_flag);
-                     raise failed) in
-            let scheme ((id,_,_,_,_),_,solution) =
-              let _,_,_,sch = answer id solution in sch in
-            let improve current old_scheme trial =
-              let saved = !all_ex_types in
-              let keep () = all_ex_types := saved; current in
-              all_ex_types := initial;
-              try
-                let _,packages,_ as proposal = trial () in
-                if packages=[] && strictly_broader_guard old_scheme (scheme proposal)
-                then proposal else keep ()
-              with
-              | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> keep ()
-              | Failure msg when msg = "int_of_big_int" -> keep ()
-              | exn -> all_ex_types := saved; raise exn in
-            let _,packages,_ = original in
-            if packages<>[] then original else
-            let _,guard,_ as old_scheme = scheme original in
-            if guard=[] then original else
-            let best = if seen && Strategy.on Strategy.combined_guards then improve original old_scheme
-                (fun () -> NumS.with_combined_guards (fun () -> search ())) else original in
-            let _,guard,ty as best_scheme = if best==original then old_scheme else scheme best in
-            if guard=[] then best else
-            let covered = match defsig with
-              | Some ((_, _ :: _, _) as written_scheme) ->
-                covers_written_domain written_scheme best_scheme loc
-              | _ -> false in
-            if covered then best else
-            let patterns = hints (fvs_formula guard) ty in
-            if patterns=[] then best else
-            let trial () = search ~value_patterns:patterns () in
-            improve best best_scheme (if best==original then trial
-                else fun () -> NumS.with_combined_guards trial)
-          with NumS.Guard_search_limit msg ->
-            raise (NoAnswer (Num_sort, msg, None, expr_loc e)) in
-          let elim_extypes = concat_map (!) elim_cells in
-          let nice_sb,sb_res,sb,((vs,phi,ty) as typ_sch) = answer chi_id (q,phi_res,sb_chi) in
-          let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
-          let paired_packages = conditional_package_witness ~gamma:!gamma ~name:x ~scheme:typ_sch
-              ~body:e ~opened:elim_extypes !paired_openings in
-          let test_packages = if paired_packages=[] then [] else
-              fixed_test_packages ~gamma:!gamma ~name:x typ_sch elim_extypes tests in
-          let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
-          let packages = package_witnesses q sb scopes elim_extypes in
-          let packages = paired_packages @ packages @ test_packages in
-          let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
-          gamma := (x, typ_sch) :: !gamma;
-          let ex_items =
-            update_new_ex_types q new_ex_types sb_res sb_chi in
-          if report then report_value x typ_sch;
-          let prov = if defsig <> None then Written else Inferred in
-          (match pat_loc with
-           | Some lc ->
-             ex_items @
-               [ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                         {no_choices with opened = elim_extypes; packages}, prov, loc)]
-           | None ->
-             ex_items @
-               [ILetRecVal (docu, x, e, typ_sch,
-                            tests, {no_choices with opened = elim_extypes; packages}, prov, loc)])
-        | new_ex_types, LetVal (docu, p, e, defsig, loc) ->
-          let avs, sig_vs, sig_cn, t = match defsig with
-            | None ->
-              let a = fresh_typ_var () in
-              let ta = TVar a in
-              VarSet.singleton a, [], [], ta
-            | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
-          let (bs, exphi, env, p, e, elim_cell, preserve), new_ex_types, (q, phi, sb_chi) =
-            solve_item new_ex_types e [] (fun e _ _ erase_bodies ->
-                let bs, exphi, env, cn, (p, e), elim_cell, preserve =
-                  constr_gen_let ~erase_bodies !gamma p e t in
-                let preserve = add_vars preserve
-                    (VarSet.union (fvs_typ t)
-                       (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
-                let cn = impl sig_cn cn in
-                let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
-                let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
-                cn, preserve, None, (bs, exphi, env, p, e, elim_cell, preserve)) in
-          let elim_extypes = !elim_cell in
-          (*[* Format.printf "Infer: solved.@\n%!"; *]*)
-          (*[* Format.printf
-            "Infer: [6] phi=%a@\n%!"
-            pr_formula phi; *]*)
-          let sb, phi =
-            separate_subst ~bvs:preserve ~apply:true q phi in
-          (*[* Format.printf
-            "Infer: [7] sb=%a@\n%!" pr_subst sb; *]*)
-          let res = subst_typ sb t in
-          let gvs = VarSet.union (fvs_formula phi) (fvs_typ res) in
-          (*[* Format.printf "LetVal: res=%a@ gvs=%a@ phi=%a@\n%!"
-            pr_ty res pr_vars gvs pr_formula phi; *]*)
-          let gvs = VarSet.elements gvs in
-          let nice_sb, (gvs, phi) =
-            nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
-          (*[* Format.printf
-            "Infer: [8] nice_sb=%a@\n%!" pr_hvsubst nice_sb; *]*)
-          let sb_raw = sb in
-          let sb = hvsubst_sb nice_sb sb in
-          let res = hvsubst_typ nice_sb res in
-          (*[* Format.printf
-            "LetVal: nice@ res=%a@ gvs=%a@\nphi=%a@\nsb=%a@\nexphi=%a@\n%!"
-            pr_ty res pr_vars (vars_of_list gvs)
-            pr_formula phi pr_subst sb pr_formula exphi; *]*)
-          let top_sch = gvs, phi, res in
-          let top_names = add_vars gvs (VarSet.union (fvs_formula phi) (fvs_typ res)) in
-          let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
-          let exphi = subst_formula sb exphi in
-          (*[* Format.printf
-            "Infer: [9] exphi=%a@\n%!"
-            pr_formula exphi; *]*)
-          let exsb, exphi =
-            separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi in
-          (*[* Format.printf
-            "Infer: [10] exsb=%a@\n%!" pr_subst sb; *]*)
-          let exsb = update_sb ~more_sb:exsb sb in
-          let ex_items =
-            update_new_ex_types q new_ex_types sb sb_chi in
-          let more_items = ref [] in
-          (*[* Format.printf
-            "LetVal: exphi=%a@\nexsb=%a@\n%!" pr_formula exphi
-            pr_subst exsb; *]*)
-          (* A bound variable holds only for some matches when its type
-             names a variable the pattern opens, or the pattern's
-             constraint speaks of its type: it is packed into an
-             existential type. *)
-          let hides (_, res) =
-            let res = subst_typ exsb res in
-            not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
-            || snd (prepare_scheme exphi res) <> [] in
-          let packed_vars = List.map fst (List.filter hides env) in
-          let plain (x, res) =
-              let res' = subst_typ exsb res in
-              let gvs, phi = prepare_scheme phi res' in
-              (*[* Format.printf
-                "LetVal: x=%s@ res=%a@ nice res=%a@ gvs=%a@ phi=%a@\n%!"
-                x pr_ty res pr_ty res'
-                pr_vars gvs pr_formula phi; *]*)
-              let typ_sch = VarSet.elements gvs, phi, res' in
-              if !inform_toplevel
-              then Format.printf
-                  "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme typ_sch;
-              if !inform_toplevel && !time_toplevel
-              then (
-                let time = Sys.time () in
-                Format.printf "(t=%.3fs)@\n" (time -. !ntime);
-                ntime := time);
-              x, typ_sch in
-          let pack (x, res) =
-              let res = subst_typ exsb res in
-              let item_phi = phi in
-              let gvs, phi = prepare_scheme phi res in
-              let exvs, exphi = prepare_scheme exphi res in
-              (*[* Format.printf
-                "Infer: [11] exphi=%a@\n%!"
-                pr_formula exphi; *]*)
-              let more_sb, exphi =
-                separate_subst
-                  ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
-              (*[* Format.printf
-                "Infer: [12] more_sb=%a@\n%!" pr_subst sb; *]*)
-              let sb = update_sb ~more_sb sb in
-              let exvs = VarSet.diff exvs (vars_of_list [delta; delta']) in
-              let gvs = VarSet.diff gvs (vars_of_list [delta; delta']) in
-              let pvs = VarSet.diff exvs bs in
-              let pvs = VarSet.filter (not % q.uni_v) pvs in
-              let gvs = VarSet.elements
-                  (VarSet.diff gvs (VarSet.diff exvs pvs)) in
-              let exvs = VarSet.elements exvs in
-              let pvs = VarSet.elements pvs in
-              (* The hidden variables come from the pattern unnamed: name
-                 them, as [update_new_ex_types] does, so the export can
-                 print the existential type. *)
-              let hidden = List.filter (fun v -> not (List.mem v pvs)) exvs in
-              let nice_ex, (_, exphi) =
-                nice_ans ~fvs:(add_vars pvs (fvs_typ res)) (hidden, exphi) in
-              let res = hvsubst_typ nice_ex res in
-              let exvs = List.map
-                  (fun v -> try VarMap.find v nice_ex with Not_found -> v)
-                  exvs in
-              let ety_id = incr extype_id; !extype_id in
-              let ety_n = Extype ety_id in
-              let extydec =
-                ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
-              let pts = List.map
-                  (fun v ->
-                     try fst (VarMap.find v sb) with Not_found -> TVar v)
-                  pvs in
-              let extydef = IValConstr
-                  (None, ety_n, exvs, exphi, [res], ety_n, pts, Inferred, loc) in
-              more_items := extydef :: extydec :: !more_items;
-              let ex_sch = exvs, exphi, [res], ety_n, pvs in
-              Hashtbl.add sigma (ety_n) ex_sch;
-              all_ex_types := (ety_id, loc) :: !all_ex_types;
-              (*[* Format.printf "infer-LetVal-ex_types: id=%d@ phi=%a@ ty=%a@\n%!"
-                ety_id pr_formula exphi pr_ty res;
-              *]*)
-              (* Here in [ety] the variables are free, unlike the
-                 occurrences in [exphi]. *)
-              (* The parameters are the scheme's: generalize them under the
-                 constraint the definition puts on them. *)
-              let ety = TCons (ety_n, List.map (fun v->TVar v) pvs) in
-              let pgvs, pphi = prepare_scheme item_phi ety in
-              let gvs = VarSet.elements (add_vars gvs pgvs) in
-              let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
-              let typ_sch = gvs, phi, ety in
-              if !inform_toplevel
-              then Format.printf
-                  "@[<2>val@ %s :@ %a@]@\n%!" x pr_typscheme typ_sch;  
-              if !inform_toplevel && !time_toplevel
-              then (
-                let time = Sys.time () in
-                Format.printf "(t=%.3fs)@\n" (time -. !ntime);
-                ntime := time);
-              x, typ_sch in
-          let typ_sch_ex xres = if hides xres then pack xres else plain xres in
-          let typ_schs = List.map typ_sch_ex env in
-          gamma := typ_schs @ !gamma;
-          (* A packing binding becomes [let x1, ..., xn = match e with p ->
-             Ex1 x1, ..., xn]: the definition itself packs each hidden
-             variable into its existential type, so the export and the
-             checker see the plain rule for a constructor. *)
-          let p, e, top_sch =
-            if packed_vars = [] then p, e, top_sch else
-              let packed = List.map (fun (x, (_, _, ty)) ->
-                  match ty with
-                  | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
-                    Cons (k, [Var (x, loc)], loc)
-                  | _ -> Var (x, loc)) typ_schs in
-              let gvs, phi = List.fold_left (fun (gvs, phi) (_, (vs, psi, _)) ->
-                  add_vars vs gvs,
-                  phi @ List.filter (fun a -> not (List.mem a phi)) psi)
-                  (VarSet.empty, []) typ_schs in
-              let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
-              let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
-              let p', body, ty = match vars, packed, tys with
-                | [v], [b], [ty] -> v, b, ty
-                | _ -> PCons (tuple, vars, loc), Cons (tuple, packed, loc),
-                       TCons (tuple, tys) in
-              p', App (Lam (None, [p, [], body], loc), e, loc),
-              (VarSet.elements gvs, phi, ty) in
-          let packages =
-            if packed_vars = [] then package_witnesses q sb_raw scopes elim_extypes
-            else [] in
-          let prov = if defsig <> None then Written else Inferred in
-          ex_items @ List.rev !more_items
-          @ [ILetVal (docu, p, e, top_sch, typ_schs,
-                     {no_choices with opened = elim_extypes; packages}, prov, loc)]
-  in
-  (* A plain alias can reuse a checked greatest or folded cycle scheme, including
-     through other aliases. Match the scheme itself to respect shadowing. *)
-  let reusable_cycle_schemes = ref [] in
-  let item_name_of_pat p =
-    let rec collect acc = function
-      | PVar (x, _) -> x :: acc
-      | PAnd (p1, p2, _) -> collect (collect acc p2) p1
-      | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
-      | Zero | One _ -> acc in
-    match collect [] p with [] -> "_" | xs -> String.concat "," xs in
-  let infer source remaining =
-    if Trace.enabled () then (match snd source with
-      | LetRecVal (_, x, _, _, _, _) -> Trace.item x
-      | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
-      | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
-      | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
-    match source with
-    | [], LetRecVal (docu,x,(Cons (tag,args,lc) as e),written,tests,loc) when signature_target written=None ->
-      let install env scheme =
-        (* direct_cycle has checked that every child is this same binding. *)
-        let body = Cons (tag,List.map (function Var (v,l) -> Var (v,l) | _ -> assert false) args,lc) in
-        (* Each field opens the scheme at its own indices. *)
-        let uses = match scheme with
-          | vs,phi,TCons (_,ts) ->
-            (try
-               let _,cphi,fields,_,params = freshen_cns_scheme (Hashtbl.find sigma tag) in
-               let to_scheme = List.fold_left2 (fun sb v t -> VarMap.add v (t,lc) sb)
-                   VarMap.empty params ts in
-               let fold_w = fold_witnesses scheme ~params ~guard:cphi ~fields lc in
-               List.concat (List.map2 (fun arg field -> match arg,field with
-                   | Var (v,l),TCons (_,us) ->
-                     let w = match fold_w with
-                       | Some _ as w -> w
-                       | None ->
-                         opening_witnesses ~premise:phi ~outer:vs scheme
-                           (List.map (subst_typ to_scheme) us) l in
-                     (match w with Some w -> [(v,l),w] | None -> [])
-                   | _ -> []) args fields)
-             with Not_found | Invalid_argument _ -> [])
+      packages, solution in
+    let make_base_problem source remaining expr tests guard_budget =
+      let ctx = {
+        source;
+        remaining;
+        gamma = Proposer.gamma driver;
+        reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver;
+        enabled = Proposer.is_enabled driver;
+        check_guards;
+        constructor_samples = !constructor_samples;
+        value_families;
+      } in
+      {
+        ctx;
+        expr;
+        tests;
+        fits = NumS.ordinary_fits;
+        bounds = Observe_comparisons (ref false);
+        guards = Keep_bodies;
+        calls = Restrict_calls [];
+        value_patterns = [];
+        contract = None;
+        separate_precondition = false;
+        guard_budget;
+      } in
+    let infer_one source remaining =
+      if Trace.enabled () then (match snd source with
+        | LetRecVal (_, x, _, _, _, _) -> Trace.item x
+        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
+        | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
+        | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
+      match source with
+      | _, TypConstr (docu, n, sorts, lc) ->
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [];
+            items = [ITypConstr (docu, n, sorts, lc)];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
+      | _, PrimTyp (docu, n, sorts, expansion, lc) ->
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [];
+            items = [IPrimTyp (docu, n, sorts, expansion, lc)];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
+      | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
+        let val_item = convert_val_constr docu name vs phi args c_n c_args lc in
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [];
+            items = [val_item];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p;
+        (match val_item with
+         | IValConstr (_, _, _, _, _, c_n, [Alien (Num_term (NumDefs.Cst (x, 1)))], _, _) ->
+           constructor_samples := (c_n, x) :: !constructor_samples
+         | _ -> ())
+      | _, PrimVal (docu, x, tsch, ext_def, lc) ->
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [x, tsch];
+            items = [IPrimVal (docu, x, tsch, ext_def, lc)];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
+      | new_ex_types,
+        (LetRecVal (docu, x, e, defsig, _, loc) as it)
+      | new_ex_types,
+        (LetVal (docu, PVar (x, _), e, defsig, loc) as it) ->
+        let tests = match it with
+          | LetRecVal (_, _, _, _, tests, _) -> tests
+          | LetVal _ -> []
+          | _ -> assert false in
+        let guard_budget =
+          if tests = [] then None else Some (lazy (NumS.make_guard_search_budget ())) in
+        let bvs, sig_cn, t = match defsig with
+          | None ->
+            let b = fresh_typ_var () in
+            let tb = TVar b in
+            [b], [], tb
+          | Some (vs, phi, t) -> vs, phi, t in
+        let pat_loc = match it with
+          | LetVal (_, PVar (_, lc), _, _, _) -> Some lc
+          | _ -> None in
+        let written = sig_cn in
+        let answer_fn = recursive_answer ~written ~drop_implied_written:(pat_loc = None) bvs loc in
+        let base_p = make_base_problem source remaining e tests guard_budget in
+        let call_signature = lazy (project_call_signature bvs sig_cn t) in
+        let propose_call bands = match pat_loc, defsig with
+          | None, Some _ ->
+            interval_call_key base_p.ctx.constructor_samples (Lazy.force call_signature) t e bands loc
           | _ -> [] in
-        gamma := (x,scheme)::env;
-        report_value x scheme;
-        let prov = if written <> None then Written else Inferred in
-        [ILetRecVal (docu,x,body,scheme,[],{no_choices with uses},prov,loc)] in
-      (match direct_cycle x e,written with
-       | None,_ -> infer_item None source
-       | Some (name,params,guard,fields),Some scheme ->
-         if tests=[] && written_cycle name params guard fields scheme loc then install !gamma scheme
-         else infer_item None source
-       | Some (name,params,guard,fields),None ->
-         let ty = TCons (name,List.map (fun v -> TVar v) params) in
-         let empty () = raise (NoAnswer (Num_sort,
-             "No index satisfies every unfolding of this recursive constructor value",None,lc)) in
-         let on = Strategy.on in
-         match if on Strategy.cycle_affine then NumS.affine_cycle_guard ~params ~guard ~fields loc
-           else NumS.Outside_directions with
-         | NumS.Empty_cycle -> empty ()
-         | NumS.Cycle_guard domain -> infer_item (Some (NumS.formula_of_sort domain,ty)) source
-         | NumS.Outside_directions ->
-         if tests<>[] then infer_item None source else
-         let exact = match if on Strategy.cycle_planar
-             then NumS.exact_planar_cycle_guard ~params ~guard ~fields loc else None with
-           | Some domain -> NumS.Cycle_guard domain
-           | None -> if on Strategy.cycle_word then NumS.word_cycle_guard ~params ~guard ~fields loc
-             else NumS.Outside_directions in
-         match exact with
-         | NumS.Empty_cycle -> empty ()
-         | NumS.Cycle_guard exact ->
-           let phi = NumS.formula_of_sort exact in
-           let vs = VarSet.elements (VarSet.union (fvs_typ ty) (fvs_formula phi)) in
-           let sb,(vs,phi) = nice_ans ~fvs:(fvs_typ ty) (vs,phi) in
-           let scheme = vs,phi,hvsubst_typ sb ty in
-           reusable_cycle_schemes := scheme :: !reusable_cycle_schemes;
-           install !gamma scheme
-         | NumS.Outside_directions ->
-         let spectral = if on Strategy.cycle_spectral
-           then NumS.spectral_cycle_guard ~params ~guard ~fields loc else None in
-         let demands = cycle_callers x name params remaining in
-         if spectral=None && demands=[] then infer_item None source else
-         let env = !gamma and packages = !all_ex_types in
-         let previous =
-           try Right (infer_item ~report:false None source)
-           with (NoAnswer _ | Contradiction _) as error ->
-             gamma := env; all_ex_types := packages; Left error in
-         let publish scheme =
-           let improve ((current,_) as result) = function
-             | None -> result
-             | Some (bounds,future) ->
-               let domain = match current with
-                 | None -> Some (guard @ bounds @ future)
-                 | Some old -> join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future old loc in
-               match domain with None -> result | Some domain ->
-                 let phi = NumS.formula_of_sort domain in
-                 let vs = VarSet.elements (VarSet.union (fvs_typ ty) (fvs_formula phi)) in
-                 let sb,(vs,phi) = nice_ans ~fvs:(fvs_typ ty) (vs,phi) in
-                 Some (vs,phi,hvsubst_typ sb ty),true in
-           let current,changed = improve (scheme,false) spectral in
-           let covered = demands=[] || match current with None -> false | Some sch ->
-               covers_cycle_callers name params demands sch loc in
-           let caller = if covered || not (on Strategy.cycle_caller) then None else
-               match NumS.caller_cycle_guard ~params ~guard ~fields ~demands loc with
-               | None -> None | Some extra -> Some ([],extra) in
-           let current,changed = improve (current,changed) caller in
-           let covered = covered || match caller,current with
-             | Some _,Some sch -> covers_cycle_callers name params demands sch loc
-             | _ -> false in
-           let folded = if covered || not (on Strategy.cycle_folded) then None else
-               NumS.folded_caller_guard ~params ~guard ~fields ~demands loc in
-           let result = match folded with
-             | None -> current,changed
-             | Some domain ->
-               let phi = NumS.formula_of_sort domain in
-               let vs = VarSet.elements (VarSet.union (fvs_typ ty) (fvs_formula phi)) in
-               let sb,(vs,phi) = nice_ans ~fvs:(fvs_typ ty) (vs,phi) in
-               let proposed = vs,phi,hvsubst_typ sb ty in
-               (match current with
-                | Some earlier when not (covers_numeric_alias proposed earlier loc) -> current,changed
-                | _ -> reusable_cycle_schemes := proposed :: !reusable_cycle_schemes; Some proposed,true) in
-           match result,previous with
-           | (Some s,true),_ -> install env s
-           | _,Right items -> report_value x (List.assoc x !gamma); items
-           | _,Left error -> raise error in
-         (match previous with
-          | Left _ -> publish None
-          | Right [ILetRecVal (_,_,_,old,_,_,_,_)] -> publish (Some old)
-          | Right items -> report_value x (List.assoc x !gamma); items))
-    | [], LetVal (docu,(PVar (x,_) as pat),Var (y,lc),written,loc) ->
-      let env = !gamma in
-      let install ?witness scheme =
-        gamma := (x,scheme)::env;
-        report_value x scheme;
-        let uses = match witness with None -> [] | Some w -> [(y,lc),w] in
-        let prov = if written <> None then Written else Inferred in
-        [ILetVal (docu,pat,Var (y,lc),scheme,[x,scheme],{no_choices with uses},prov,loc)] in
-      (match (try Some (List.assoc y env) with Not_found -> None),written with
-       | Some old,Some s when covers_numeric_alias old s loc ->
-         let witness = match s,old with
-           | (svs,sphi,TCons (_,us)),_ ->
-             (try opening_witnesses ~premise:sphi ~outer:svs old us lc
-              with Not_found -> None)
-           | _ -> None in
-         install ?witness s
-       | Some old,None when (List.memq old !reusable_cycle_schemes || has_folded_domain old loc)
-                            && Strategy.on Strategy.alias_reuse ->
-         install ?witness:(identity_witnesses old) old
-       | Some old,None ->
-         let packages = !all_ex_types in
-         let reuse () =
-            (* The variable already has this scheme, even if re-eliminating
-               its constraints did not produce a printable answer. *)
-            all_ex_types := packages;
-            install old in
-         (try infer_item None source with
-          | NoAnswer _ when Strategy.on Strategy.alias_reuse -> reuse ()
-          | Failure msg when msg="int_of_big_int" && Strategy.on Strategy.alias_reuse -> reuse ())
-       | _ -> infer_item None source)
-    | _ -> infer_item None source in
-  let rec infer_items acc = function
-    | [] -> List.rev acc
-    | source::rest ->
-      let items =
-        try infer source rest with Not_found ->
-          let backtrace = Printexc.get_raw_backtrace () in
-          let name, loc = match snd source with
-            | LetRecVal (_, x, _, _, _, loc)
-            | PrimVal (_, x, _, _, loc) -> x, loc
-            | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
-            | TypConstr (_, tag, _, loc)
-            | PrimTyp (_, tag, _, _, loc)
-            | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
-          raise (Internal_inference_error (name, loc, backtrace)) in
-      infer_items (List.rev_append items acc) rest in
-  let items = infer_items [] prog in
-  if !time_toplevel
-  then Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);
-  List.rev !gamma, items
+        let key_admission inferred =
+          check_key_admission ~enabled:base_p.ctx.enabled ~gamma:base_p.ctx.gamma
+            ~name:x ~body:e ~tests bvs sig_cn t inferred loc in
+        let refutation = lazy (
+          pat_loc = None && defsig <> None && check_guards && tests <> [] &&
+          base_p.ctx.enabled Strategy.guard_erasure &&
+          preserving_fresh_ids (fun () -> key_admission None = Refuted)) in
+        let admitted policy ans = match policy with
+          | Restrict_calls _ -> Admitted
+          | Exclude_bands bands ->
+            (try
+               match answer_scheme ans with
+               | Some scheme -> key_admission (Some (bands, scheme))
+               | None -> Unavailable
+             with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
+        let leaf p =
+          Proposer.with_fits p.fits @@ fun () ->
+          try
+            uses_pos_assertions := false;
+            let sig_cn, t = match p.contract with
+              | Some contract -> contract
+              | None -> sig_cn, t in
+            let assume_precondition = defsig <> None in
+            let call_signature = match p.calls with
+              | Exclude_bands _ -> Some (Lazy.force call_signature)
+              | Restrict_calls _ -> None in
+            let paired_openings = ref [] in
+            let package_openings = ref [] in
+            let chi_id, _, cn, e, tests, elim_cells, preserve =
+              constr_gen_letrec ~paired_openings ~package_openings ?call_signature
+                ~assume_precondition ~separate_precondition:p.separate_precondition
+                ~value_patterns:p.value_patterns ~call_constraints:p.calls
+                ~erase_bodies:p.guards ~nonrecursive_branch:(pat_loc <> None)
+                p.ctx.gamma x p.expr sig_cn t p.tests in
+            let preserve = add_vars preserve
+                (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
+            let written_opt = if written <> [] then Some (chi_id, t, written) else None in
+            let packages, ((q, phi_res, sb_chi) as solution) =
+              run_solver ~guard_budget:p.guard_budget ~mode:p.guards
+                ~packages:new_ex_types ~written:written_opt ~preserve cn in
+            let answer_tuple = lazy (answer_fn chi_id solution) in
+            let scheme = lazy (let _, _, _, typ_sch = Lazy.force answer_tuple in typ_sch) in
+            let finished = lazy (
+              let elim_extypes = concat_map (!) elim_cells in
+              let nice_sb, sb_res, sb, ((vs, phi, ty) as typ_sch) = Lazy.force answer_tuple in
+              let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+              let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
+                  ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
+              let test_packages = if paired_packages = [] then [] else
+                  fixed_test_packages ~gamma:p.ctx.gamma ~name:x typ_sch elim_extypes tests in
+              let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
+              let pkg_ws = package_witnesses !package_openings q sb scopes elim_extypes in
+              let pkg_ws = paired_packages @ pkg_ws @ test_packages in
+              let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
+              let ex_items = update_new_ex_types q packages sb_res sb_chi in
+              let prov = if defsig <> None then Written else Inferred in
+              let annot_item = match pat_loc with
+                | Some lc ->
+                  ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
+                           { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc)
+                | None ->
+                  ILetRecVal (docu, x, e, typ_sch, tests,
+                              { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc) in
+              Proposer.{
+                bindings = [x, typ_sch];
+                items = ex_items @ [annot_item];
+                reusable_schemes = [];
+              }) in
+            Solved_letrec {
+              packages;
+              scheme;
+              used_combined = (p.fits.guard = NumS.Recover);
+              finished;
+            }
+          with Failure msg when msg = "int_of_big_int" ->
+            raise (NoAnswer (Num_sort,
+                             "Numeric inference exceeded the source coefficient range",
+                             None, expr_loc p.expr)) in
+        let open Proposer in
+        let base_layers = solve_item_layers ~propose_call ~refutation ~admitted in
+        (* Layer 6: separate_precondition on hidden_extremum_msg. *)
+        let layer6 =
+          make_layer [
+            {
+              switch = Some Strategy.separate_precondition;
+              ask = On_failure (fun p fail ->
+                  match fail.exn with
+                  | Contradiction (Num_sort, msg, _, _)
+                    when pat_loc = None && written <> [] && not p.separate_precondition &&
+                         msg = hidden_extremum_msg ->
+                    Some (fun () ->
+                        Problem ({ p with separate_precondition = true },
+                                 function Ok ans -> Keep ans | Error e -> Fail e))
+                  | _ -> None);
+            };
+          ] in
+        let has_value_pattern_layers =
+          new_ex_types = [] && signature_target defsig = None && lambda_depth e > 0 in
+        (* Layer 7: value_patterns on failure. *)
+        let layer7 =
+          if not has_value_pattern_layers then []
+          else [
+            make_layer [
+              {
+                switch = Some Strategy.value_patterns;
+                ask = On_failure (fun p fail ->
+                    match defsig, fail.exn with
+                    | Some (_, _, ty), (NoAnswer _ | Contradiction _) ->
+                      Some (fun () ->
+                          let patterns = value_patterns (Lazy.force p.ctx.value_families)
+                              (fvs_typ ty) p.expr ty in
+                          if patterns = [] then Nothing
+                          else
+                            Problem ({ p with value_patterns = patterns }, function
+                                | Ok ans -> Keep ans
+                                | Error retry_fail ->
+                                  let flags = match fail.exn with
+                                    | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
+                                      NumS.{ timeout = false; candidates = false; fail = false }
+                                    | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
+                                  Fail { fail with flags }))
+                    | _ -> None);
+              };
+            ];
+          ] in
+        (* The exceptions the pre-#24 [improve] caught (cf. [Proposer.is_search_failure]);
+           a failed improvement keeps the incumbent. *)
+        let safe_scheme ans =
+          try answer_scheme ans with
+          | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
+          | Failure msg when msg = "int_of_big_int" -> None in
+        (* Layer 8: combined_guards and value_patterns on answer in one layer
+           over layers 1..7, so value_patterns never re-enters improvement. *)
+        let layer8 =
+          if not has_value_pattern_layers then []
+          else [
+            make_layer
+              ~on_enter:(fun p ->
+                  if pat_loc <> None && defsig = None then
+                    { p with fits = { p.fits with guard = NumS.Observe (ref false) } }
+                  else p)
+              [
+                {
+                  switch = Some Strategy.combined_guards;
+                  ask = On_answer (fun p incumbent ->
+                      let ans = found_value incumbent in
+                      match p.fits.guard, answer_packages ans, answer_scheme ans with
+                      | NumS.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen ->
+                        Some (fun () ->
+                            let trial_p = { p with fits = { p.fits with guard = NumS.Recover } } in
+                            Tentative (trial_p, function
+                                | Ok cand ->
+                                  let cand_ans = found_value cand in
+                                  (match answer_packages cand_ans, safe_scheme cand_ans with
+                                   | [], Some new_scheme
+                                     when strictly_broader_guard old_scheme new_scheme ->
+                                     Keep cand
+                                   | _ -> Keep incumbent)
+                                | Error _ -> Keep incumbent))
+                      | _ -> None);
+                };
+                {
+                  switch = Some Strategy.value_patterns;
+                  ask = On_answer (fun p incumbent ->
+                      let ans = found_value incumbent in
+                      match answer_packages ans, answer_scheme ans with
+                      | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
+                        let covered = match defsig with
+                          | Some ((_, _ :: _, _) as written_scheme) ->
+                            covers_written_domain written_scheme best_scheme loc
+                          | _ -> false in
+                        if covered then None
+                        else
+                          Some (fun () ->
+                              let patterns = value_patterns (Lazy.force p.ctx.value_families)
+                                  (fvs_formula guard) p.expr ty in
+                              if patterns = [] then Keep incumbent
+                              else
+                                let guard_mode =
+                                  if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
+                                let trial_p = { p with value_patterns = patterns;
+                                                       fits = { p.fits with guard = guard_mode } } in
+                                Tentative (trial_p, function
+                                    | Ok cand ->
+                                      let cand_ans = found_value cand in
+                                      (match answer_packages cand_ans, safe_scheme cand_ans with
+                                       | [], Some new_scheme
+                                         when strictly_broader_guard best_scheme new_scheme ->
+                                         Keep cand
+                                       | _ -> Keep incumbent)
+                                    | Error _ -> Keep incumbent))
+                      | _ -> None);
+                };
+              ];
+          ] in
+        (* Outer named-binding boundary: convert escaping Guard_search_limit to NoAnswer. *)
+        let guard_limit_boundary =
+          make_layer
+            ~on_escape:(fun p exn ->
+                match exn with
+                | NumS.Guard_search_limit msg ->
+                  Some { exn = NoAnswer (Num_sort, msg, None, expr_loc p.expr);
+                         flags = NumS.save_abd_flags ();
+                         last = p;
+                         refuted = false }
+                | _ -> None)
+            [] in
+        (* General plain-alias layer: written numeric alias opening (always
+           available even with -no_cycles) and non-cyclic alias_reuse fallback. *)
+        let alias_layer = match source with
+          | [], LetVal (docu, (PVar (x, _) as pat), Var (y, lc), written, loc) ->
+            [
+              make_layer [
+                {
+                  switch = None;
+                  ask = Instead (fun p ->
+                      match List.assoc_opt y p.ctx.gamma, written with
+                      | Some old, Some s when covers_numeric_alias old s loc ->
+                        Some (fun () ->
+                            let witness = match s with
+                              | svs, sphi, TCons (_, us) ->
+                                (try opening_witnesses ~premise:sphi ~outer:svs old us lc
+                                 with Not_found -> None)
+                              | _ -> None in
+                            Answer (Direct (build_alias_candidate ?witness docu pat y lc written loc x s)))
+                      | _ -> None);
+                };
+                {
+                  switch = Some Strategy.alias_reuse;
+                  ask = On_failure (fun p fail ->
+                      match List.assoc_opt y p.ctx.gamma, written, fail.exn with
+                      | Some old, None, NoAnswer _ ->
+                        Some (fun () ->
+                            Answer (Direct (build_alias_candidate docu pat y lc written loc x old)))
+                      | Some old, None, Failure msg when msg = "int_of_big_int" ->
+                        Some (fun () ->
+                            Answer (Direct (build_alias_candidate docu pat y lc written loc x old)))
+                      | _ -> None);
+                };
+              ];
+            ]
+          | _ -> [] in
+        let layers =
+          base_layers @ [layer6] @ layer7 @ layer8 @ [guard_limit_boundary] @
+          alias_layer @ extra_layers in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p
+      | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
+        let avs, sig_vs, sig_cn, t = match defsig with
+          | None ->
+            let a = fresh_typ_var () in
+            let ta = TVar a in
+            VarSet.singleton a, [], [], ta
+          | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+        let base_p = make_base_problem source remaining e [] None in
+        let leaf p =
+          Proposer.with_fits p.fits @@ fun () ->
+          try
+            uses_pos_assertions := false;
+            let package_openings = ref [] in
+            let bs, exphi, env, cn, (pat, e), elim_cell, preserve =
+              constr_gen_let ~package_openings ~erase_bodies:p.guards p.ctx.gamma p_pat p.expr t in
+            let preserve = add_vars preserve
+                (VarSet.union (fvs_typ t)
+                   (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
+            let cn = impl sig_cn cn in
+            let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
+            let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
+            let packages, (q, phi, sb_chi) =
+              run_solver ~guard_budget:None ~mode:p.guards
+                ~packages:new_ex_types ~written:None ~preserve cn in
+            let finish () =
+              let elim_extypes = !elim_cell in
+              let sb, phi = separate_subst ~bvs:preserve ~apply:true q phi in
+              let res = subst_typ sb t in
+              let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
+              let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
+              let sb_raw = sb in
+              let sb = hvsubst_sb nice_sb sb in
+              let res = hvsubst_typ nice_sb res in
+              let top_sch = gvs, phi, res in
+              let top_names = add_vars gvs (VarSet.union (fvs_formula phi) (fvs_typ res)) in
+              let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
+              let exphi = subst_formula sb exphi in
+              let exsb, exphi =
+                separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi in
+              let exsb = update_sb ~more_sb:exsb sb in
+              let ex_items = update_new_ex_types q packages sb sb_chi in
+              let more_items = ref [] in
+              let hides (_, res) =
+                let res = subst_typ exsb res in
+                not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
+                || snd (prepare_scheme exphi res) <> [] in
+              let packed_vars = List.map fst (List.filter hides env) in
+              let plain (x, res) =
+                let res' = subst_typ exsb res in
+                let gvs, phi = prepare_scheme phi res' in
+                x, (VarSet.elements gvs, phi, res') in
+              let pack (x, res) =
+                let res = subst_typ exsb res in
+                let item_phi = phi in
+                let gvs, phi = prepare_scheme phi res in
+                let exvs, exphi = prepare_scheme exphi res in
+                let more_sb, exphi =
+                  separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
+                let sb = update_sb ~more_sb sb in
+                let exvs = VarSet.diff exvs (vars_of_list [delta; delta']) in
+                let gvs = VarSet.diff gvs (vars_of_list [delta; delta']) in
+                let pvs = VarSet.diff exvs bs in
+                let pvs = VarSet.filter (not % q.uni_v) pvs in
+                let gvs = VarSet.elements (VarSet.diff gvs (VarSet.diff exvs pvs)) in
+                let exvs = VarSet.elements exvs in
+                let pvs = VarSet.elements pvs in
+                let hidden = List.filter (fun v -> not (List.mem v pvs)) exvs in
+                let nice_ex, (_, exphi) =
+                  nice_ans ~fvs:(add_vars pvs (fvs_typ res)) (hidden, exphi) in
+                let res = hvsubst_typ nice_ex res in
+                let exvs = List.map
+                    (fun v -> try VarMap.find v nice_ex with Not_found -> v)
+                    exvs in
+                let ety_id = incr extype_id; !extype_id in
+                let ety_n = Extype ety_id in
+                let extydec = ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
+                let pts = List.map
+                    (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
+                    pvs in
+                let extydef = IValConstr
+                    (None, ety_n, exvs, exphi, [res], ety_n, pts, Inferred, loc) in
+                more_items := extydef :: extydec :: !more_items;
+                let ex_sch = exvs, exphi, [res], ety_n, pvs in
+                Hashtbl.add sigma ety_n ex_sch;
+                all_ex_types := (ety_id, loc) :: !all_ex_types;
+                let ety = TCons (ety_n, List.map (fun v -> TVar v) pvs) in
+                let pgvs, pphi = prepare_scheme item_phi ety in
+                let gvs = VarSet.elements (add_vars gvs pgvs) in
+                let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
+                x, (gvs, phi, ety) in
+              let typ_sch_ex xres = if hides xres then pack xres else plain xres in
+              let typ_schs = List.map typ_sch_ex env in
+              let pat, e, top_sch =
+                if packed_vars = [] then pat, e, top_sch else
+                  let packed = List.map (fun (x, (_, _, ty)) ->
+                      match ty with
+                      | TCons ((Extype _ as k), _) when List.mem x packed_vars ->
+                        Cons (k, [Var (x, loc)], loc)
+                      | _ -> Var (x, loc)) typ_schs in
+                  let gvs, phi = List.fold_left (fun (gvs, phi) (_, (vs, psi, _)) ->
+                      add_vars vs gvs,
+                      phi @ List.filter (fun a -> not (List.mem a phi)) psi)
+                      (VarSet.empty, []) typ_schs in
+                  let tys = List.map (fun (_, (_, _, ty)) -> ty) typ_schs in
+                  let vars = List.map (fun (x, _) -> PVar (x, loc)) typ_schs in
+                  let p', body, ty = match vars, packed, tys with
+                    | [v], [b], [ty] -> v, b, ty
+                    | _ -> PCons (tuple, vars, loc), Cons (tuple, packed, loc),
+                           TCons (tuple, tys) in
+                  p', App (Lam (None, [pat, [], body], loc), e, loc),
+                  (VarSet.elements gvs, phi, ty) in
+              let pkg_ws =
+                if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
+                else [] in
+              let prov = if defsig <> None then Written else Inferred in
+              Proposer.{
+                bindings = typ_schs;
+                items = ex_items @ List.rev !more_items @
+                        [ILetVal (docu, pat, e, top_sch, typ_schs,
+                                  { no_choices with opened = elim_extypes; packages = pkg_ws },
+                                  prov, loc)];
+                reusable_schemes = [];
+              } in
+            Solved_letval { finish }
+          with Failure msg when msg = "int_of_big_int" ->
+            raise (NoAnswer (Num_sort,
+                             "Numeric inference exceeded the source coefficient range",
+                             None, expr_loc p.expr)) in
+        let layers =
+          solve_item_layers
+            ~propose_call:(fun _ -> [])
+            ~refutation:(lazy false)
+            ~admitted:(fun _ _ -> Admitted) in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p in
+    let rec infer_items = function
+      | [] -> ()
+      | source :: rest ->
+        (try infer_one source rest with Not_found ->
+           let backtrace = Printexc.get_raw_backtrace () in
+           let name, loc = match snd source with
+             | LetRecVal (_, x, _, _, _, loc)
+             | PrimVal (_, x, _, _, loc) -> x, loc
+             | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+             | TypConstr (_, tag, _, loc)
+             | PrimTyp (_, tag, _, _, loc)
+             | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
+           raise (Internal_inference_error (name, loc, backtrace)));
+        infer_items rest in
+    infer_items prog;
+    if !time_toplevel then
+      Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);
+    Proposer.results driver in
+  let extra_commit = Option.value on_commit ~default:ignore in
+  match accept with
+  | Some accept -> run_with accept extra_commit
+  | None when check ->
+    Checker.with_session ~declarations:(program_declarations prog) (fun session ->
+        let on_commit items =
+          Checker.commit_items session items;
+          extra_commit items in
+        let res = run_with (Proposer.checker_accept session) on_commit in
+        Checker.finish_session session;
+        res)
+  | None -> run_with (fun _ -> Proposer.Accepted) extra_commit
 
 
 (** {2 Normalization} *)
@@ -4254,5 +4203,4 @@ let simplify preserve q brs =
 let reset_state () =
   Hashtbl.clear phantom_enumeration;
   Hashtbl.clear phantom_enumeration_arg;
-  package_openings := [];
   fresh_expr_var_id := 0; fresh_chi_id := 0

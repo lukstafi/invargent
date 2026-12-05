@@ -1263,8 +1263,11 @@ let invariant_candidates annot =
         (match rules d with [] -> None | rules -> Some (d, pool, rules))
       | _ -> None) annot
 
-(** A query that the solver cannot decide derives no bound. *)
-let solve_invariants solver families : invariants =
+(** A query that the solver cannot decide derives no bound, and marks the
+    derivation incomplete so a subsequent failure under weaker premises is
+    reported as undecided rather than refuted. *)
+let solve_invariants_status solver families : invariants * bool =
+  let complete = ref true in
   let holds previous (guard, fields, c_args, loc) bound =
     match bound_atom c_args loc bound with
     | None -> false
@@ -1272,7 +1275,10 @@ let solve_invariants solver families : invariants =
       let goal = Atoms [{atom; ctx = {item = "an invariant"; arm = None};
                          what = "invariant"}] in
       let prems = guard @ List.concat_map (value_facts previous loc) fields in
-      query solver {univ = []; prems; goal} goal = Smt.Unsat in
+      match query solver {univ = []; prems; goal} goal with
+      | Smt.Unsat -> true
+      | Smt.Sat -> false
+      | Smt.Unknown _ -> complete := false; false in
   let rec close previous =
     let next = List.map (fun (d, pool, rules) ->
         let prior = try List.assoc d previous with Not_found -> [] in
@@ -1280,8 +1286,13 @@ let solve_invariants solver families : invariants =
                                      List.for_all (fun r -> holds previous r bound) rules)
           pool) families in
     if next = previous then next else close next in
-  List.filter (fun (_, bounds) -> bounds <> [])
-    (close (List.map (fun (d, _, _) -> d, []) families))
+  let invariants =
+    List.filter (fun (_, bounds) -> bounds <> [])
+      (close (List.map (fun (d, _, _) -> d, []) families)) in
+  invariants, !complete
+
+let solve_invariants solver families : invariants =
+  fst (solve_invariants_status solver families)
 
 let pr_invariant ppf (d, bounds) =
   let pos = function None -> "0" | Some i -> "#" ^ string_of_int i in
@@ -1480,29 +1491,60 @@ let annotated_sorts annot =
         Some (name, sorts)
       | _ -> None) annot)
 
-let generate_items ?invariants annot =
-  let lookup = annotated_sorts annot in
-  let constructors = builtin_constructors () in
-  let _, items = List.fold_left (fun (env, acc) item ->
+type check_state = {
+  sort_decls : (cns_name * sort list) list;
+  constructors : (cns_name, var_name list * formula * typ list * cns_name * typ list) Hashtbl.t;
+  env : (string * typ_scheme) list;
+}
+
+let empty_state () = {
+  sort_decls = [];
+  constructors = builtin_constructors ();
+  env = builtin_gamma;
+}
+
+let extend_state ?invariants st annot =
+  let sort_decls =
+    List.fold_left (fun acc -> function
+        | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+          (name, sorts) :: acc
+        | _ -> acc) st.sort_decls annot in
+  let lookup = index_sorts (List.rev sort_decls) in
+  let constructors = Hashtbl.copy st.constructors in
+  let env, rev_items = List.fold_left (fun (env, acc) item ->
       let assumed = ref false in
       let env, fs = gen_item ?invariants ~assumed lookup constructors env item in
-      env, acc @ List.map (fun (x, f) -> x, f, assumed) fs) (builtin_gamma, []) annot in
-  List.map (fun (x, f, assumed) -> x, f, !assumed) items
+      env, List.rev_append (List.map (fun (x, f) -> x, f, !assumed) fs) acc)
+      (st.env, []) annot in
+  {sort_decls; constructors; env}, lookup, List.rev rev_items
+
+let generate_items ?invariants annot =
+  let _, _, items = extend_state ?invariants (empty_state ()) annot in
+  items
 
 let generate ?invariants annot =
   List.map (fun (x, f, _) -> x, f) (generate_items ?invariants annot)
 
+let downgrade_incomplete complete failures =
+  if complete then failures
+  else List.map (fun (msg, loc, _) -> msg, loc, false) failures
+
 (* Check the items; an item that fails is checked again with the
    invariants, when [retry] generates them for it. [retry] is called at
    most once, at the first failure, and returns the program's items again,
-   in the same order. Diagnosis is deferred until the failures to report
-   are known in program order, so discarded or truncated failures spend
-   none of [budget]. *)
-let check_retrying ~lookup ~budget solver retry per_item =
+   in the same order, together with whether invariant derivation was
+   complete. Diagnosis is deferred until the failures to report are known
+   in program order, so discarded or truncated failures spend none of
+   [budget]. *)
+let check_retrying ~lookup ~budget ?declared solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
-    | Some items -> items
-    | None -> let items = Array.of_list (retry solver) in second := Some items; items in
+    | Some pair -> pair
+    | None ->
+      let items, complete = retry solver in
+      let pair = Array.of_list items, complete in
+      second := Some pair;
+      pair in
   let counted = ref 0 in
   let first = List.mapi (fun i obligations ->
       if !counted >= max_reported then [], false else
@@ -1512,7 +1554,8 @@ let check_retrying ~lookup ~budget solver retry per_item =
           match query solver ob ob.goal with
           | Smt.Unsat -> go acc rest
           | (Smt.Sat | Smt.Unknown _) as answer ->
-            let _, _, assumed = (regenerated ()).(i) in
+            let items, _ = regenerated () in
+            let _, _, assumed = items.(i) in
             if assumed then [], true
             else if List.length acc + 1 + !counted >= max_reported then
               List.rev ((ob, answer) :: acc), false
@@ -1527,10 +1570,11 @@ let check_retrying ~lookup ~budget solver retry per_item =
       | (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget solver ob answer :: acc) rest in
     take limit [] raw in
+  let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->
       if again then [i] else []) first) in
   if again <> [] then (
-      let items = regenerated () in
+      let items, _ = regenerated () in
       let per_item = List.map (fun i ->
           let x, f, _ = items.(i) in
           if !verbose then Format.printf "@[<hv 2>Checker: %s, with invariants:@ %a@]@\n%!" x pr_f f;
@@ -1543,48 +1587,110 @@ let check_retrying ~lookup ~budget solver retry per_item =
          the same transcript. *)
       Smt.reset solver;
       let ctors = collect_constructors ~lookup (all @ deferred) in
+      Option.iter (fun r -> r := Some ctors) declared;
       Smt.with_types ctors @@ fun () ->
       Smt.declare solver (Smt.declare_types ctors);
       (* In program order, until the report is full. *)
-      report (List.rev (snd (List.fold_left (fun (i, acc) (raw, again) ->
+      report (downgrade_incomplete complete (List.rev (snd (List.fold_left (fun (i, acc) (raw, again) ->
           let limit = max_reported - List.length acc in
           let failures =
             if limit <= 0 then []
             else if again then failures_of ~limit ~budget solver (List.assoc i per_item)
             else diagnose_raw limit raw in
-          i + 1, List.rev_append failures acc) (0, []) first))))
+          i + 1, List.rev_append failures acc) (0, []) first)))))
   else
-    report (List.concat_map (fun (raw, _) -> diagnose_raw max_reported raw) first)
+    report (downgrade_incomplete complete
+              (List.concat_map (fun (raw, _) -> diagnose_raw max_reported raw) first))
 
-let with_solver ?(timeout = !timeout_ms) ?hint k =
+let solver_error ?hint msg =
+  let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
+  raise (Report_toplevel ("Checker: " ^ msg, None))
+
+let start_solver ?(timeout = !timeout_ms) ?hint () =
   if !log_file <> "" && !Smt.log = None then
     Smt.log := Some (open_out !log_file);
-  let solver_error msg =
-    let msg = match hint with None -> msg | Some hint -> msg ^ "\n" ^ hint in
-    raise (Report_toplevel ("Checker: " ^ msg, None)) in
-  let solver =
-    try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
-    | Not_found ->
-      solver_error ("the SMT solver `" ^ !solver_command ^ "` is not \
-                     installed or not in PATH. Install z3 or choose a solver \
-                     with -check_solver.")
-    | Smt.Solver_failure msg -> solver_error msg in
-  Fun.protect ~finally:(fun () -> Smt.close solver)
-    (fun () -> try k solver with Smt.Solver_failure msg -> solver_error msg)
+  try Smt.start !solver_command ~rlimit:!rlimit ~timeout_ms:timeout with
+  | Not_found ->
+    solver_error ?hint ("the SMT solver `" ^ !solver_command ^ "` is not \
+                        installed or not in PATH. Install z3 or choose a solver \
+                        with -check_solver.")
+  | Smt.Solver_failure msg -> solver_error ?hint msg
 
-(** Derive bounds from the original constructors. The checker can reuse
-    its solver when it retries a failed definition. *)
-let derive_invariants ?solver annot =
+let with_solver ?(timeout = !timeout_ms) ?hint k =
+  let solver = start_solver ~timeout ?hint () in
+  Fun.protect ~finally:(fun () -> Smt.close solver)
+    (fun () -> try k solver with Smt.Solver_failure msg -> solver_error ?hint msg)
+
+(** Derive bounds from the original constructors, together with whether
+    every derivation query received a definite verdict. *)
+let derive_invariants_status ?solver annot =
   match invariant_candidates annot with
-  | [] -> []
+  | [] -> [], true
   | families ->
     match solver with
-    | Some solver -> solve_invariants solver families
+    | Some solver -> solve_invariants_status solver families
     | None ->
       (* Export and model validation must derive the same premises. These
          quantifier-free queries use a resource limit independent of load. *)
       with_solver ~timeout:0 ~hint:"Horn clauses need a solver to derive datatype bounds."
-        (fun solver -> solve_invariants solver families)
+        (fun solver -> solve_invariants_status solver families)
+
+(** Derive bounds from the original constructors. The checker can reuse
+    its solver when it retries a failed definition. *)
+let derive_invariants ?solver annot =
+  fst (derive_invariants_status ?solver annot)
+
+let merge_ctors current needed =
+  let tbl = Hashtbl.create 32 in
+  let add (c, sorts) =
+    let arity = List.length sorts in
+    match Hashtbl.find_opt tbl (c, arity) with
+    | None -> Hashtbl.replace tbl (c, arity) sorts
+    | Some old ->
+      Hashtbl.replace tbl (c, arity)
+        (List.map2 (fun a b -> if subsort a b then b else a) old sorts) in
+  List.iter add current;
+  List.iter add needed;
+  Hashtbl.fold (fun (c, _) sorts acc -> (c, sorts) :: acc) tbl []
+
+let ctors_subset ~current needed =
+  List.for_all (fun (c, sorts) ->
+      match List.find_opt (fun (c', sorts') ->
+          c' = c && List.compare_lengths sorts sorts' = 0) current with
+      | Some (_, cur_sorts) -> cur_sorts = sorts
+      | None -> false) needed
+
+let check_items_in_solver ~lookup ?(declarations=[]) ?retry ?declared solver items =
+  if !verbose then List.iter (fun (x, f) ->
+      Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
+  let per_item = List.map (fun item -> obligations_of [item]) items in
+  let obligations = List.concat per_item in
+  if !verbose then List.iter (fun ob ->
+      Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
+  stats.obligations <- stats.obligations + List.length obligations;
+  let needed = collect_constructors ~lookup obligations in
+  let ctors = match declared with
+    | None ->
+      Smt.declare solver (Smt.declare_types needed);
+      List.iter (Smt.declare solver) declarations;
+      needed
+    | Some dec_ref ->
+      match !dec_ref with
+      | Some cur when ctors_subset ~current:cur needed -> cur
+      | cur_opt ->
+        let merged = match cur_opt with
+          | None -> needed
+          | Some cur -> merge_ctors cur needed in
+        if cur_opt <> None then Smt.reset solver;
+        Smt.declare solver (Smt.declare_types merged);
+        List.iter (Smt.declare solver) declarations;
+        dec_ref := Some merged;
+        merged in
+  Smt.with_types ctors @@ fun () ->
+  let budget = new_diag_budget !timeout_ms in
+  match retry with
+  | None -> check_all ~budget solver obligations
+  | Some retry -> check_retrying ~lookup ~budget ?declared solver retry per_item
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
@@ -1595,30 +1701,97 @@ let check_items ?(lookup = index_sorts []) ?(declarations=[]) ?retry ?solver_hin
     ~finally:(fun () ->
         stats.time <- stats.time +. (Unix.gettimeofday () -. start))
     (fun () ->
-      if !verbose then List.iter (fun (x, f) ->
-          Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
-      let per_item = List.map (fun item -> obligations_of [item]) items in
-      let obligations = List.concat per_item in
-      if !verbose then List.iter (fun ob ->
-          Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
-      stats.obligations <- stats.obligations + List.length obligations;
       (* Even an empty check diagnoses a missing solver. *)
       with_solver ?hint:solver_hint (fun solver ->
-          let ctors = collect_constructors ~lookup obligations in
-          Smt.with_types ctors @@ fun () ->
-          Smt.declare solver (Smt.declare_types ctors);
-          List.iter (Smt.declare solver) declarations;
-          let budget = new_diag_budget !timeout_ms in
-          match retry with
-          | None -> check_all ~budget solver obligations
-          | Some retry -> check_retrying ~lookup ~budget solver retry per_item))
+          check_items_in_solver ~lookup ~declarations ?retry solver items))
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
 let check_program annot =
   let retry solver =
-    let invariants = derive_invariants ~solver annot in
+    let invariants, complete = derive_invariants_status ~solver annot in
     if !verbose then List.iter (fun inv ->
         Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
-    generate_items ~invariants annot in
-  check_items ~lookup:(annotated_sorts annot) ~retry ~solver_hint:"Use -no_check to skip the program check." (generate annot)
+    generate_items ~invariants annot, complete in
+  check_items ~lookup:(annotated_sorts annot) ~retry
+    ~solver_hint:"Use -no_check to skip the program check." (generate annot)
+
+(** A persistent checking session across the items of one program. It keeps
+    one SMT solver process, evaluates each candidate against a tentative copy
+    of the committed environment and constructors, and advances state only
+    when [commit_items] is called. *)
+type session = {
+  declarations : annot_item list;
+  solver_hint : string option;
+  mutable state : check_state;
+  mutable solver : Smt.solver option;
+  declared : (cns_name * sort list) list option ref;
+  mutable invariants : (invariants * bool) option;
+  mutable checked_any : bool;
+}
+
+let open_session ?(declarations=[]) ?(solver_hint="Use -no_check to skip the program check.") () = {
+  declarations;
+  solver_hint = Some solver_hint;
+  state = empty_state ();
+  solver = None;
+  declared = ref None;
+  invariants = None;
+  checked_any = false;
+}
+
+let ensure_solver session =
+  match session.solver with
+  | Some s -> s
+  | None ->
+    let s = start_solver ?hint:session.solver_hint () in
+    session.solver <- Some s;
+    s
+
+let close_session session =
+  match session.solver with
+  | None -> ()
+  | Some s ->
+    session.solver <- None;
+    Smt.close s
+
+(** Check [candidate_items] in the context of committed items without
+    mutating [session.state]. *)
+let check_candidate session candidate_items =
+  let start = Unix.gettimeofday () in
+  Fun.protect
+    ~finally:(fun () ->
+        stats.time <- stats.time +. (Unix.gettimeofday () -. start))
+    (fun () ->
+      let _, lookup, gen_items = extend_state session.state candidate_items in
+      let items = List.map (fun (x, f, _) -> x, f) gen_items in
+      if items <> [] then (
+        session.checked_any <- true;
+        let solver = ensure_solver session in
+        let retry solver =
+          let invariants, complete = match session.invariants with
+            | Some pair -> pair
+            | None ->
+              let pair = derive_invariants_status ~solver session.declarations in
+              if !verbose then List.iter (fun inv ->
+                  Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
+                  (fst pair);
+              session.invariants <- Some pair;
+              pair in
+          let _, _, items_with_inv = extend_state ~invariants session.state candidate_items in
+          items_with_inv, complete in
+        try
+          check_items_in_solver ~lookup ~retry ~declared:session.declared solver items
+        with Smt.Solver_failure msg -> solver_error ?hint:session.solver_hint msg))
+
+let commit_items session items =
+  let next_state, _, _ = extend_state session.state items in
+  session.state <- next_state
+
+(** Diagnose a missing solver even when a program had no obligations. *)
+let finish_session session =
+  if not session.checked_any then ignore (ensure_solver session)
+
+let with_session ?declarations ?solver_hint k =
+  let session = open_session ?declarations ?solver_hint () in
+  Fun.protect ~finally:(fun () -> close_session session) (fun () -> k session)

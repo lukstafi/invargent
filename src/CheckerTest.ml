@@ -24,11 +24,9 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
       Terms.reset_state ();
       Infer.reset_state ();
       let program = Parser.program Lexer.token (Lexing.from_string source) in
-      let _, annot =
-        Infer.infer_prog
-          ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-          (Infer.normalize_program program) in
-      try InvarGenT.check_annotated annot; None
+      try
+        ignore (InvarGenT.infer (Infer.normalize_program program));
+        None
       with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
@@ -54,9 +52,7 @@ let refused ?(iterations = !Invariants.timeout_count) expected source () =
           Terms.reset_state ();
           Infer.reset_state ();
           let program = Parser.program Lexer.token (Lexing.from_string source) in
-          ignore (Infer.infer_prog
-                    ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-                    (Infer.normalize_program program))))
+          ignore (InvarGenT.infer (Infer.normalize_program program))))
 
 let fixture_source name =
   InvarGenTTest.input_file (InvarGenTTest.example_path name ^ ".gadt")
@@ -388,9 +384,7 @@ let infer_text ?(num_abduction_timeout = !NumS.abd_timeout_count) ~file source =
   Infer.reset_state ();
   Defs.current_file_name := file;
   let program = Parser.program Lexer.token (Lexing.from_string source) in
-  snd (Infer.infer_prog
-         ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-         (Infer.normalize_program program))
+  snd (InvarGenT.infer ~check:false (Infer.normalize_program program))
 
 let infer_source ?num_abduction_timeout source =
   infer_text ?num_abduction_timeout ~file:"<inline source>" source
@@ -1174,9 +1168,7 @@ let use : Probe (2,0,1) = probe
         Infer.reset_state ();
         let program = Parser.program Lexer.token (Lexing.from_string source) in
         let _, annot =
-          Infer.infer_prog
-            ~check_excluded:InvarGenT.solve_checked InvarGenT.solver
-            (Infer.normalize_program program) in
+          InvarGenT.infer ~check:false (Infer.normalize_program program) in
         let old_rlimit = !Checker.rlimit in
         Checker.rlimit := 10_000;
         let res, q =
@@ -1191,4 +1183,46 @@ let use : Probe (2,0,1) = probe
           assert_failure "expected [undecided] under rlimit=10_000, got accepted"
         | Some (true, msg) ->
           assert_failure ("expected [undecided], got refuted:\n" ^ msg));
+    "#24: inconclusive invariant derivation downgrades retry failure to undecided" >:: (fun () ->
+        let n = VNam (Int_sort, "n") in
+        let goal = Checker.Atoms [{
+            atom = A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, n), dummy_loc)));
+            ctx = { item = "unpack"; arm = None };
+            what = "requirement of consume";
+          }] in
+        let item = "unpack", Checker.All ([n], goal) in
+        let retry _solver = ["unpack", Checker.All ([n], goal), false], false in
+        (match Checker.check_items ~retry [item] with
+         | () -> assert_failure "expected incomplete-invariant failure to reject"
+         | exception Checker.Rejected { refuted = false; _ } -> ()
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_failure ("incomplete invariant derivation must not report refuted=true:\n" ^ msg));
+        (* Also verify solve_invariants_status itself sets complete=false when
+           the solver returns unknown (regression for right-to-left tuple eval). *)
+        let script = Filename.temp_file "invargent_mock_smt_" ".sh" in
+        let oc = open_out script in
+        output_string oc
+          "while IFS= read -r line; do\n\
+           case \"$line\" in\n\
+             '(echo \"ready\")') printf 'ready\\n' ;;\n\
+             '(check-sat'*) printf 'unknown\\n' ;;\n\
+             '(get-info :reason-unknown)') printf '(:reason-unknown \"timeout\")\\n' ;;\n\
+             '(exit)') exit 0 ;;\n\
+           esac\n\
+           done\n";
+        close_out oc;
+        Fun.protect ~finally:(fun () -> if Sys.file_exists script then Sys.remove script)
+          (fun () ->
+             let solver = Smt.start ("/bin/sh " ^ script) ~rlimit:1000 ~timeout_ms:1000 in
+             Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                 let src = {|
+datatype Nat : int
+datacons Z : Nat 0
+datacons S : ∀n. Nat n ⟶ Nat (n + 1)
+|} in
+                 let invariants, complete =
+                   Checker.derive_invariants_status ~solver (annotated src) in
+                 assert_equal [] invariants;
+                 assert_bool "unknown during invariant derivation must set complete=false"
+                   (not complete))));
   ]

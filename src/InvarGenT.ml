@@ -24,6 +24,16 @@ let solve_checked check_only ?written ~uses_pos_assertions ~new_ex_types ~preser
 
 let solver = solve_checked []
 
+(** Single composition root for inference: wires {!Cycles} as an outer
+    {!Proposer} plugin when {!Cycles.enabled} is set, and checks every
+    candidate inside the driver when [check] is true. *)
+let infer ?(check_excluded = solve_checked) ?(solver = solver)
+    ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
+    ?accept ?on_commit prog =
+  let extra_layers = if !Cycles.enabled then Cycles.layers () else [] in
+  Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit
+    ~extra_layers solver prog
+
 (** Parses a program, reporting a parse error at the token where the
     parser stopped. *)
 let parse lexbuf =
@@ -46,7 +56,7 @@ let check_annotated annot =
 
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) ?(check=check_annotated) fname =
+    ?(verif_ml=true) ?(full_annot=false) ?check fname =
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
@@ -61,12 +71,19 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Infer.annotating_letin := infer_annot_letin in
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
+  let check_in_driver = match check with
+    | None -> !Checker.enabled
+    | Some _ -> false in
   let _, annot =
-    try Infer.infer_prog
-          ~check_excluded:solve_checked solver (Infer.normalize_program parsed)
+    try infer ~check:check_in_driver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
-  check annot;
+  (match check with
+   | Some check_fn -> check_fn annot
+   | None ->
+     if !Checker.enabled && !Infer.time_toplevel then
+       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
+         Checker.stats.obligations Checker.stats.queries Checker.stats.time);
   if !Horn.output_file <> "" then Horn.export ~source:fname annot;
   if !Horn.model_file <> "" then Horn.check_model annot;
   if !Horn.answer_check then Horn.check_answer annot;
@@ -285,6 +302,8 @@ let main () =
     "-disable", Arg.String Strategy.disable,
     "Switch off these proposal strategies of the search, a comma-separated \
      list of names (see -list_strategies), or the groups `cycles` and `all`";
+    "-no_cycles", Arg.Clear Cycles.enabled,
+    "Do not run cyclic-value proposal strategies";
     "-list_strategies", Arg.Unit (fun () ->
         List.iter (fun s -> Printf.printf "%-22s %s\n" s.Strategy.name s.Strategy.doc)
           (Strategy.all ());

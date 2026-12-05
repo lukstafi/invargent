@@ -13,10 +13,11 @@
     reads a switch cannot be changed by it, so the ablation reruns a
     program only with the strategies its default run reached.
 
-    The registry is global state: the sites lie in [NumS], in the
-    closures of [Infer.infer_prog] and in [Invariants.solve], and an
-    argument would have to pass through every caller in between. The
-    driver of #24 replaces it with its list of enabled strategies.
+    The driver of {!Proposer} owns the selection of enabled strategies for
+    all item-level layers and passes it to each strategy decision. Eight
+    solver-internal and abduction-internal switches in [NumS], [Abduction],
+    and [Invariants] still read the active selection through {!on} until
+    stage 4 (#25) replaces those modules.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -24,18 +25,38 @@
 type t = {
   name : string;
   doc : string;
-  mutable enabled : bool;
   mutable reached : bool;
 }
 
 let registry = ref []
 
 let define name doc =
-  let s = {name; doc; enabled = true; reached = false} in
+  let s = {name; doc; reached = false} in
   registry := s :: !registry;
   s
 
-let on s = s.reached <- true; s.enabled
+let disabled = ref []
+let active_enabled : (t -> bool) option ref = ref None
+
+let default_enabled s = not (List.memq s !disabled)
+
+let is_enabled s =
+  match !active_enabled with
+  | Some enabled -> enabled s
+  | None -> default_enabled s
+
+let consult ~enabled s =
+  s.reached <- true;
+  enabled s
+
+let on s =
+  s.reached <- true;
+  is_enabled s
+
+let with_selection enabled f =
+  let saved = !active_enabled in
+  active_enabled := Some enabled;
+  Fun.protect ~finally:(fun () -> active_enabled := saved) f
 
 (* The search modes and retries of NumS. *)
 let affine_retry = define "affine_retry"
@@ -60,6 +81,8 @@ let boundary_probes = define "boundary_probes"
     "retry probing the boundaries of ambiguous comparisons"
 let value_patterns = define "value_patterns"
     "retry with patterns of the constructor values the program builds"
+let separate_precondition = define "separate_precondition"
+    "retry a recursive written signature with separated precondition clauses"
 
 (* Call typings proposed for a definition with a written signature. *)
 let exclude_bands = define "exclude_bands"
@@ -117,14 +140,17 @@ let groups () = [
 
 let names () = List.map (fun s -> s.name) (all ())
 
+let disable_one s =
+  if not (List.memq s !disabled) then disabled := s :: !disabled
+
 let disable spec =
   List.iter (fun name ->
       let name = String.trim name in
       match List.assoc_opt name (groups ()) with
-      | Some ss -> List.iter (fun s -> s.enabled <- false) ss
+      | Some ss -> List.iter disable_one ss
       | None ->
         match List.find_opt (fun s -> s.name = name) (all ()) with
-        | Some s -> s.enabled <- false
+        | Some s -> disable_one s
         | None ->
           raise (Arg.Bad (Printf.sprintf
               "unknown strategy %S; the strategies are: %s, and the groups %s"
@@ -135,11 +161,16 @@ let disable spec =
 let reached () = List.filter (fun s -> s.reached) (all ())
 
 (** Runs [f] with the named strategies off and the reached marks cleared,
-    then restores the registry, also after an exception. *)
+    then restores the selection and marks, also after an exception. *)
 let without names f =
-  let saved = List.map (fun s -> s, s.enabled, s.reached) (all ()) in
+  let saved_disabled = !disabled in
+  let saved_active = !active_enabled in
+  let saved_reached = List.map (fun s -> s, s.reached) (all ()) in
+  active_enabled := None;
   List.iter (fun s -> s.reached <- false) (all ());
   Fun.protect
     ~finally:(fun () ->
-        List.iter (fun (s, e, r) -> s.enabled <- e; s.reached <- r) saved)
+        disabled := saved_disabled;
+        active_enabled := saved_active;
+        List.iter (fun (s, r) -> s.reached <- r) saved_reached)
     (fun () -> List.iter disable names; f ())

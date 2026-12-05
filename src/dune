@@ -22,6 +22,7 @@
   CheckerTest
   HornTest
   StrategyTest
+  ProposerTest
   TraceTest)
  (libraries num unix))
 
@@ -50,6 +51,7 @@
   CheckerTest
   HornTest
   StrategyTest
+  ProposerTest
   TraceTest)
  (libraries invargent_lib ounit2 unix)
  (deps
