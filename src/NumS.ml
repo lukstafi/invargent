@@ -2828,6 +2828,14 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                   List.exists (fun (v, _) -> not (key_v v)) vars &&
                   (List.exists shares_witness c0optis || List.exists shares_witness c0suboptis) ->
              let source, derived = List.partition (fun (source, _, _) -> source) cands in
+             if Trace.enabled () then (
+               (* There is at most one source candidate. It moves only
+                  when the ranked list starts with a derived row. *)
+               match cands, source with
+               | (false, _, _) :: _, [_, _, row] ->
+                 Trace.emit ("TRACE num_abd witness-order source=[" ^
+                             Trace.one_line (Format.asprintf "%a" pr_ineq row) ^ "]")
+               | _ -> ());
              source @ derived
            | _ -> cands in
          List.iter (fun (_, acc, row) -> try_trans_ineq (acc, row)) cands;
