@@ -293,6 +293,40 @@ let tests = "Proposer" >::: [
             let gamma, _ = Proposer.results driver in
             assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]));
 
+    "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
+        let checked_count = ref 0 in
+        let driver = Proposer.create
+            ~accept:(fun _ -> incr checked_count; Proposer.Accepted) () in
+        let leaf x = x in
+        let finish x = Proposer.{ bindings = [x, ([], [], TCons (booltype, []))];
+                                  items = []; reusable_schemes = [] } in
+        let inner = Proposer.make_layer [
+            {
+              switch = None;
+              ask = Instead (fun p ->
+                  Some (fun () ->
+                      Problem (p ^ "+inner", function
+                          | Ok ans -> Keep ans
+                          | Error e -> Fail e)));
+            };
+          ] in
+        let outer = Proposer.make_layer [
+            {
+              switch = None;
+              ask = Instead (fun p ->
+                  Some (fun () ->
+                      Tentative (p, function
+                          | Ok _ ->
+                            (* Inner Problem must NOT have run the checker yet. *)
+                            assert_equal ~printer:string_of_int 0 !checked_count;
+                            Answer "filtered"
+                          | Error e -> Fail e)));
+            };
+          ] in
+        Proposer.item driver ~finish ~leaf ~layers:[inner; outer] "p0";
+        (* Exactly one check, on the final accepted candidate. *)
+        assert_equal ~printer:string_of_int 1 !checked_count);
+
     "-no_cycles bypasses Cycles plugin, rejects witnessed cyclic fixtures, and keeps acyclic numeric aliases" >:: (fun () ->
         Cycles.without (fun () ->
             assert_equal [] (Cycles.layers ());

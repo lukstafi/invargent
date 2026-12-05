@@ -230,7 +230,7 @@ let solve driver ~finish ~leaf ~layers problem =
         | Fail f -> Error f
         | Refuse exn -> raise (Refused_stop exn)
         | Problem (p', k) ->
-          let res = eval_below ~tentative:false p' in
+          let res = eval_below ~tentative p' in
           run_candidates ~tentative ~speculative current (k res)
         | Tentative (p', k) ->
           let res =
