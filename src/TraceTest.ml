@@ -66,6 +66,16 @@ let tests = "Trace" >::: [
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "attempt=split " && has_time l) lines);
 
+    "witness preference reports the promoted source inequality" >:: (fun () ->
+        let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" in
+        let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
+        let is_source_row line =
+          try Scanf.sscanf line "TRACE num_abd witness-order source=[-1*x%u+ 1*x%u + 0 ≤ 0]%!"
+                (fun witness key -> witness <> key)
+          with Scanf.Scan_failure _ | End_of_file -> false in
+        assert_has_line ~msg:"expected the source inequality to move ahead of a derived bound"
+          is_source_row lines);
+
     "unsplit-fallback and postcondition restart are recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "moving_floor_rising_test") in
         assert_has_line ~msg:"expected main-site unsplit-fallback"
