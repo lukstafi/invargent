@@ -423,7 +423,7 @@ let matches expected actual = match expected, actual with
   | _ -> expected = actual
 
 (** Fails unless [run ()] raises a rejection for the [expected] reason.
-    The failure message prints the error that was raised instead. *)
+    The failure message prints the raised error and any recognized reason. *)
 let assert_rejected msg expected run =
   let failure got = assert_failure
       (msg ^ ": expected " ^ pr_rejection expected ^ ", got " ^ got) in
@@ -432,10 +432,13 @@ let assert_rejected msg expected run =
   | exception exn ->
     match rejection_of exn with
     | Some actual when matches expected actual -> ()
-    | _ ->
+    | actual ->
       let shown = try Terms.pr_to_str Terms.pr_exception exn
         with _ -> Printexc.to_string exn in
-      failure (String.trim shown)
+      let shown = String.trim shown in
+      match actual with
+      | Some actual -> failure (pr_rejection actual ^ "\n" ^ shown)
+      | None -> failure shown
 
 (** A negative control: [source] must be rejected for the [expected]
     reason. *)
@@ -1041,6 +1044,19 @@ external let limit : Num 1 = "1."
           (fails Type_mismatch (code ^ "let bad = f 0"));
         assert_rejects "the typo is a scope error" (Source "Undefined variable")
           (code ^ "let bad = g 0"));
+      "a rejection mismatch reports both classes and the exception" >:: (fun () ->
+        let saved = !NumS.abd_timeout_flag in
+        let message = "numerical abduction failed" in
+        let mismatch = Fun.protect
+            ~finally:(fun () -> NumS.abd_timeout_flag := saved) (fun () ->
+              NumS.abd_timeout_flag := true;
+              match assert_rejected "control" Num_abduction (fun () ->
+                  raise (Terms.NoAnswer (Defs.Num_sort, message, None, Defs.dummy_loc))) with
+              | () -> assert_failure "the control must fail on a budget stop"
+              | exception OUnitTest.OUnit_failure msg -> msg) in
+        assert_bool mismatch
+          (contains mismatch "expected a failed numeric abduction, got an exhausted numeric abduction");
+        assert_bool mismatch (contains mismatch message));
       "hidden constructor indices have a joint witness at the call" >:: (fun () ->
         let code = "datatype Gate : num * num\n" ^
           "datacons Bad : ∀x,y[min|max(x,y)]. Gate (x,y)\n" in
@@ -2293,6 +2309,31 @@ test (agree4 5)
         (fun () ->
            skip_if !debug "debug";
            test_case "binomial_heap" ());
+      "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
+        let file = example_path "binomial_heap" in
+        let source = input_file (file ^ ".gadt") in
+        let insert output =
+          match String.split_on_char '\n' output
+                |> List.drop_while (fun line -> not (starts_with "val insert :" line)) with
+          | [] -> assert_failure "missing val insert"
+          | header :: lines ->
+            String.concat "\n" (header :: List.take_while (fun line ->
+                not (starts_with "val " line)) lines) in
+        let buf = Buffer.create 1024 in
+        let ppf = Format.std_formatter in
+        Format.pp_print_flush ppf ();
+        let out = Format.pp_get_formatter_out_functions ppf () in
+        let inform = !Infer.inform_toplevel in
+        Fun.protect ~finally:(fun () ->
+            Infer.inform_toplevel := inform;
+            Format.pp_set_formatter_out_functions ppf out) (fun () ->
+            Infer.inform_toplevel := true;
+            let capture = Format.formatter_of_buffer buf in
+            Format.pp_set_formatter_out_functions ppf
+              (Format.pp_get_formatter_out_functions capture ());
+            ignore (infer_source ~check:false source));
+        assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+          (insert (input_file (file ^ ".gadti.target"))) (insert (Buffer.contents buf)));
       "binomial_heap_merge" >::
         (fun () ->
            todo "#29: no answer for merge";
