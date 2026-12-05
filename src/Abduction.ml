@@ -1404,9 +1404,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           let preserves_calls state cand =
             preserves_calls_for call_branch_states state cand in
           (* Split exports only the atoms inside each owner's [xbvs] scope.
-             Compute each owner's baseline lazily on first modification so a
-             private witness in [cand] cannot mask a dropped public bound
-             without spending [Reval_budget] on untouched scopes. *)
+             Precompute what each owner's exported conjunction already proved
+             on its own so a private witness in [cand] cannot mask a dropped
+             public bound. *)
           let scope_checks =
             List.map (fun (_, scope) ->
                 let in_scope atoms =
@@ -1441,8 +1441,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
               List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) cand)) ans_num @
               List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) ans_num)) cand
               |> List.map NumDefs.fvs_atom in
-            changed_fvs = [] ||
             List.for_all (fun (scope, in_scope, baseline) ->
+                (* An untouched scope has the same local conjunction as [ans_num],
+                   so its baseline obligations hold by construction without
+                   forcing [baseline] or spending [Reval_budget]. *)
                 if not (List.exists (fun vs -> VarSet.subset vs scope) changed_fvs)
                 then true
                 else

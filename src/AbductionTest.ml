@@ -219,15 +219,20 @@ let tests = "Abduction" >::: [
     List.iter (fun point ->
         assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
           (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
-      ["i = 0"; "i = 1"];
-    (* Owner-scope preservation must still run for the modified scope when
-       many unrelated scopes are present. *)
+      ["i = 0"; "i = 1"]);
+
+  "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let extra_scopes =
+      List.init 200 (fun k ->
+          k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
     Terms.reset_state ();
     Infer.reset_state ();
-    let m_var = VNam (Int_sort, "m") in
-    let scope_m = VarSet.singleton m_var in
-    let domain2 = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
-    let impossible2 = p_formula "1 ≤ 3 i ∧ 3 i ≤ 5" in
+    let i_var = VNam (Int_sort, "i") and m_var = VNam (Int_sort, "m") in
+    let scope_i = VarSet.singleton i_var and scope_m = VarSet.singleton m_var in
+    let domain = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
+    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 5" in
     let q_nested =
       {q with
        cmp_v = (fun a b ->
@@ -235,21 +240,21 @@ let tests = "Abduction" >::: [
            else if a = m_var && b = i_var then Right_of
            else Same_quant);
        upward_of = (fun _ _ -> true)} in
-    let _, _, (_, answer2) =
+    let _, _, (_, answer) =
       abd q_nested ~bvs:(VarSet.union scope_i scope_m)
         ~xbvs:((1, scope_i) :: extra_scopes)
         ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
         [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1";
          true, [], p_formula "i = -2 ∧ m = -2", p_formula "i ≤ m";
-         true, [], domain2, []]
-        [domain2 @ impossible2, dummy_loc] in
-    let ans_num2 = num_of answer2 in
+         true, [], domain, []]
+        [domain @ impossible, dummy_loc] in
+    let ans_num = num_of answer in
     let owned_atoms =
-      List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num2 in
-    assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer2)
+      List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
+    assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
       (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
-    assert_bool ("answer must admit i = 1, m = 1; got " ^ pr_to_str pr_formula answer2)
-      (Aux.is_right (NumS.satisfiable (ans_num2 @ num_of (p_formula "i = 1 ∧ m = 1")))));
+    assert_bool ("answer must admit i = 1, m = 1; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1")))));
 
   "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
