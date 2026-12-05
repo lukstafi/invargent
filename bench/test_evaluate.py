@@ -229,6 +229,62 @@ class ResultsMarkdownTest(unittest.TestCase):
         self.assertEqual(cells["spacer"], "timeout")
 
 
+class ToolchainTest(unittest.TestCase):
+    def test_skipped_installed_solver_records_not_run(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-toolchain-", dir=temp_parent()
+        ) as fake_bin:
+            z3 = os.path.join(fake_bin, "z3")
+            with open(z3, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nprint('Z3 version 5.4.1 - 64 bit')\n")
+            os.chmod(z3, 0o755)
+
+            trap = os.path.join(fake_bin, "eld-called")
+            eld = os.path.join(fake_bin, "eld")
+            with open(eld, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nopen({trap!r}, 'w').close()\n")
+            os.chmod(eld, 0o755)
+
+            # `golem` is absent from PATH; `eld` and `z3` are installed.
+            with mock.patch.dict(os.environ, {"PATH": fake_bin}):
+                tc = evaluate.toolchain(
+                    ["spacer"],
+                    compiler=os.path.join(fake_bin, "missing"),
+                    revision="deadbeef",
+                    ocaml_version="5.5.1",
+                )
+                entries = dict(line.split(": ", 1) for line in tc)
+                self.assertEqual(entries["z3"], "Z3 version 5.4.1 - 64 bit")
+                self.assertEqual(entries["spacer"], "Z3 version 5.4.1 - 64 bit")
+                self.assertEqual(entries["spacer_int"], "not run")
+                self.assertEqual(entries["eldarica"], "not run")
+                self.assertEqual(entries["golem"], "not installed")
+                self.assertFalse(os.path.exists(trap))
+
+                tc_empty = evaluate.toolchain(
+                    [],
+                    compiler=os.path.join(fake_bin, "missing"),
+                    revision="deadbeef",
+                    ocaml_version="5.5.1",
+                )
+                empty_entries = dict(line.split(": ", 1) for line in tc_empty)
+                self.assertEqual(empty_entries["spacer"], "not run")
+                self.assertEqual(empty_entries["spacer_int"], "not run")
+                self.assertEqual(empty_entries["eldarica"], "not run")
+                self.assertEqual(empty_entries["golem"], "not installed")
+                self.assertFalse(os.path.exists(trap))
+
+                tc_none = evaluate.toolchain(
+                    None,
+                    compiler=os.path.join(fake_bin, "missing"),
+                    revision="deadbeef",
+                    ocaml_version="5.5.1",
+                )
+                none_entries = dict(line.split(": ", 1) for line in tc_none)
+                for solver in evaluate.SOLVERS:
+                    self.assertNotIn(solver, none_entries)
+
+
 class ExportOnlyTest(unittest.TestCase):
     def test_compiler_only_records_verdicts_and_complete_headers(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -394,6 +450,12 @@ class EvaluateSmokeTest(unittest.TestCase):
             for key in ("invargent:", "compiler_sha256:", "z3:", "box:", "limits:"):
                 self.assertIn(key, md)
                 self.assertIn(key, tc)
+            for skipped in ("eldarica", "golem"):
+                status = "not run" if shutil.which(evaluate.SOLVERS[skipped]["exe"]) else "not installed"
+                line = f"{skipped}: {status}"
+                self.assertIn(line, header)
+                self.assertIn("- " + line, md)
+                self.assertIn(line, tc.splitlines())
             for prog in SMOKE_PROGRAMS:
                 self.assertIn(prog, md)
 
@@ -710,6 +772,11 @@ class EvaluateSmokeTest(unittest.TestCase):
             )
             first_md = read_text(md_path)
             self.assertIn("Every definite verdict agrees with the prediction for its reading.", first_md)
+            for skipped in ("eldarica", "golem"):
+                status = "not run" if shutil.which(evaluate.SOLVERS[skipped]["exe"]) else "not installed"
+                line = f"{skipped}: {status}"
+                self.assertIn(line, header)
+                self.assertIn("- " + line, first_md)
 
             # Re-render from CSV with empty PATH so neither InvarGenT nor any
             # CHC solver can be invoked.

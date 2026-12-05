@@ -1275,8 +1275,13 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None)
     ]
     if solvers is not None:
         for s in SOLVERS:
-            lines.append("%s: %s" % (s, first_line(SOLVERS[s]["version"])
-                                     if s in solvers else "not installed"))
+            if s in solvers:
+                status = first_line(SOLVERS[s]["version"])
+            elif shutil.which(SOLVERS[s]["exe"]):
+                status = "not run"
+            else:
+                status = "not installed"
+            lines.append("%s: %s" % (s, status))
     return lines
 
 
