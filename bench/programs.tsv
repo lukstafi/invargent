@@ -12,7 +12,7 @@ avl_tree	gadt
 binary_plus	gadt		
 binary_plus_harder	gadt		todo in the test suite
 binary_upper_bound	gadt		
-binomial_heap	gadt		todo in the test suite; does not parse (#29)
+binomial_heap	gadt		
 binomial_heap_nonrec	gadt		
 broader_guard	sprint		
 callback_input	sprint		
