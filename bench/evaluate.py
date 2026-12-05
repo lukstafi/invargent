@@ -171,7 +171,7 @@ def load_programs():
     return rows
 
 
-def read_csv_with_header(path):
+def read_csv_with_header(path, *, strict=False):
     """Read leading `#` metadata lines, CSV fieldnames, and DictReader rows."""
     header = []
     with open(path, encoding="utf-8", newline="") as f:
@@ -187,7 +187,7 @@ def read_csv_with_header(path):
                 break
         if first_csv is None:
             return header, [], []
-        reader = csv.DictReader(itertools.chain([first_csv], lines))
+        reader = csv.DictReader(itertools.chain([first_csv], lines), strict=strict)
         return header, list(reader.fieldnames or []), list(reader)
 
 
@@ -197,7 +197,7 @@ PROVENANCE_META_KEYS = frozenset({
 })
 
 
-def parse_header_meta(header):
+def parse_header_meta(header, keys=PROVENANCE_META_KEYS):
     """Extract known `key: value` provenance entries; reject duplicates."""
     meta = {}
     for line in header:
@@ -205,7 +205,7 @@ def parse_header_meta(header):
             continue
         key, val = line.split(":", 1)
         key = key.strip()
-        if key not in PROVENANCE_META_KEYS:
+        if key not in keys:
             continue
         if key in meta:
             raise ValueError("duplicate provenance header key %r" % key)
@@ -1028,8 +1028,12 @@ def recorded_strategies(header):
     """The strategy list recorded in an ablation.md header, or None for older runs."""
     for line in header:
         if line.startswith("strategies: "):
-            return [s.strip() for s in line[len("strategies: "):].split(",") if s.strip()]
+            return split_strategies(line[len("strategies: "):])
     return None
+
+
+def split_strategies(value):
+    return [s.strip() for s in value.split(",") if s.strip()]
 
 
 def invargent_rev():

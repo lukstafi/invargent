@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True
 
 BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH_DIR)
+COMPARE_PY = os.path.join(BENCH_DIR, "compare.py")
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 sys.path.insert(0, BENCH_DIR)
@@ -95,6 +96,111 @@ class PreWitnessTest(unittest.TestCase):
         for headline, expected in cases:
             with self.subTest(headline=headline):
                 self.assertEqual(pre_witness.archived_verdict("checker rejects", headline), expected)
+
+
+class CompareTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=temp_parent())
+        self.addCleanup(temp.cleanup)
+        out = temp.name
+        self.baseline = os.path.join(out, "baseline.csv")
+        self.rerun = os.path.join(out, "rerun.csv")
+
+    def compare(self, baseline, rerun):
+        for path, content in ((self.baseline, baseline), (self.rerun, rerun)):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+        return subprocess.run(
+            [sys.executable, "-B", COMPARE_PY, self.baseline, self.rerun],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+
+    def test_schema_difference_compares_shared_fields_by_variant(self):
+        baseline = (
+            "# invargent: abc\n# archive: def:bench/results/results.csv\n"
+            "program,variant,fixture_sha256,flags,checker_verdict,predicates,"
+            "verdict_source,note\n"
+            "p,x,a,-no_check,refuted,3,archive,\n"
+            "p,y,b,,accepted,1,archive,\n"
+            "p,retired,c,,accepted,1,archive,\n"
+        )
+        rerun = (
+            "program,variant,fixture_sha256,flags,checker_verdict,predicates,infer_time\n"
+            "p,y,b,,accepted,1,0.10\n"
+            "p,new,d,,accepted,1,0.10\n"
+            "p,x,z,,accepted,2,0.20\n"
+        )
+        proc = self.compare(baseline, rerun)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for item in (
+            "archive: def:bench/results/results.csv",
+            "Baseline-only columns: note, verdict_source",
+            "Rerun-only columns: infer_time",
+            "Baseline only: p [retired]",
+            "Rerun only: p [new]",
+            "p [x] (baseline verdict source: archive)",
+            "input changed: fixture_sha256 ('a' -> 'z')",
+            "input changed: flags ('-no_check' -> '')",
+            "verdict changed: checker_verdict ('refuted' -> 'accepted')",
+            "field changed: predicates ('3' -> '2')",
+            "Paired rows: 2. Unpaired rows: 2.",
+        ):
+            self.assertIn(item, proc.stdout)
+        self.assertNotIn("p [y]", proc.stdout)
+        self.assertNotIn("Only timings changed", proc.stdout)
+
+    def test_recognized_timings_and_effective_flags(self):
+        baseline = (
+            "# ablation_flags: -no_check\n# strategies: joint_retry, affine_retry\n"
+            "program,strategy,flags,fixture_sha256,time,baseline_time,any_spacer_int_time,outcome\n"
+            "p,all,-x   -y,a,1,2,3,same\np,none,-x -y,a,1,2,3,accepts\n"
+        )
+        rerun = baseline.replace("-x   -y,a,1,2,3", "-x -y,a,4,5,6")
+        rerun = rerun.replace("joint_retry, affine_retry", "affine_retry, joint_retry")
+        proc = self.compare(baseline, rerun)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Only timings changed.", proc.stdout)
+        proc = self.compare(baseline, rerun.replace("-no_check", "-no_ml"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("input changed: ablation_flags ('-no_check' -> '-no_ml')", proc.stdout)
+        self.assertNotIn("Only timings changed.", proc.stdout)
+        proc = self.compare(baseline, rerun.replace("joint_retry", "guard_erasure"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("p [all]\n  input changed: strategies disabled by all", proc.stdout)
+        self.assertNotIn("p [none]", proc.stdout)
+        self.assertNotIn("Only timings changed.", proc.stdout)
+
+    def test_different_run_limits_preclude_timing_only_summary(self):
+        for field in ("limit", "limits"):
+            with self.subTest(field=field):
+                baseline = f"# {field}: 3 s\nprogram,flags,fixture_sha256,infer_time\np,,a,1\n"
+                rerun = baseline.replace("3 s", "4 s").replace("a,1", "a,2")
+                proc = self.compare(baseline, rerun)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(f"Run limits changed: {field} ('3 s' -> '4 s')", proc.stdout)
+                self.assertNotIn("Only timings changed.", proc.stdout)
+
+    def test_missing_inputs_and_unknown_time_suffix(self):
+        baseline = "program,fixture_sha256,custom_time\np,,1\n"
+        proc = self.compare(baseline, baseline.replace(",1", ",2"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("input unknown: fixture_sha256", proc.stdout)
+        self.assertIn("input unknown: flags", proc.stdout)
+        self.assertIn("field changed: custom_time ('1' -> '2')", proc.stdout)
+        self.assertNotIn("Only timings changed.", proc.stdout)
+
+    def test_rejects_ambiguous_csv(self):
+        for invalid, message in (
+            ("program,program\np,p\n", "duplicate CSV columns"),
+            ("program,variant\np,x\np,x\n", "duplicate row key"),
+            ("program,variant\np\n", "malformed CSV row"),
+            ('program,note\np,"incomplete\n', "unexpected end of data"),
+        ):
+            with self.subTest(invalid=invalid):
+                proc = self.compare("program\np\n", invalid)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(message, proc.stderr)
+                self.assertEqual(proc.stdout, "")
 
 
 class ResultsMarkdownTest(unittest.TestCase):

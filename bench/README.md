@@ -71,9 +71,17 @@ Two checks guard the export:
 
 Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
 
+## Comparing benchmark runs
+
+```bash
+python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.csv
+```
+
+The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
+
 ## The pre-witness verdict baseline
 
-[`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. Pair the 221 rows with the #87 rerun by `program`. The two tables' `fixture_sha256` and `flags` fields show which pairs share the same fixture and options. Rows added since the archive have no baseline.
+[`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
 
 The `invargent` and `detail` columns preserve the outcomes and diagnostics recorded in the archived CSV. A successful run passed the checker. For checker rejections, the archive gives a verdict when the first line explicitly says the solver could not decide, that conclusions cannot hold together, or that an `assert false` branch is reachable. A line that gives only the number of failing obligations can describe refutations, undecided obligations, or both. The issues that recorded similar rejections refer to separate runs.
 
