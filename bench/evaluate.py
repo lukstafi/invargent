@@ -52,6 +52,15 @@ provenance fields are refused.
 
 Only the Python standard library is needed.
 
+With --export-only, the script runs the manifest's compiler command once
+per program and writes export_only.csv. --compiler selects an existing
+binary and skips the build. The typing checker runs as usual. Counts come
+from the leading Horn comments for clauses, existential heads, quantified
+bodies and predicate descriptions, with a final (check-sat) required for
+a complete export. For an older compiler, explicit legacy checker
+headlines supply the verdict. The mode neither interprets the clauses nor
+solves them, and skips the answer and model checks.
+
 With --entry any the script compares two starting points instead. Each
 ordinary CHC problem is exported a second time with -horn_entry any, which
 asks for safety on every input, and the same solvers run on it. The
@@ -171,7 +180,7 @@ def load_programs():
     return rows
 
 
-def read_csv_with_header(path):
+def read_csv_with_header(path, *, strict=False):
     """Read leading `#` metadata lines, CSV fieldnames, and DictReader rows."""
     header = []
     with open(path, encoding="utf-8", newline="") as f:
@@ -187,7 +196,7 @@ def read_csv_with_header(path):
                 break
         if first_csv is None:
             return header, [], []
-        reader = csv.DictReader(itertools.chain([first_csv], lines))
+        reader = csv.DictReader(itertools.chain([first_csv], lines), strict=strict)
         return header, list(reader.fieldnames or []), list(reader)
 
 
@@ -197,7 +206,7 @@ PROVENANCE_META_KEYS = frozenset({
 })
 
 
-def parse_header_meta(header):
+def parse_header_meta(header, keys=PROVENANCE_META_KEYS):
     """Extract known `key: value` provenance entries; reject duplicates."""
     meta = {}
     for line in header:
@@ -205,7 +214,7 @@ def parse_header_meta(header):
             continue
         key, val = line.split(":", 1)
         key = key.strip()
-        if key not in PROVENANCE_META_KEYS:
+        if key not in keys:
             continue
         if key in meta:
             raise ValueError("duplicate provenance header key %r" % key)
@@ -268,6 +277,28 @@ def verdict(out, status):
 
 
 CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
+
+UNKNOWN_HEADLINES = (
+    "Checker: the solver could not decide whether these conclusions hold "
+    "[the solver ran out of its limit; see -check_rlimit]:",
+    "Checker: the solver could not decide whether these conclusions hold "
+    "[the solver answered unknown: ",
+)
+REFUTED_HEADLINES = (
+    "Checker: these conclusions cannot hold together with the others sharing "
+    "their choice of types:",
+    "Checker: the branch ending in assert false is reachable: its premises do "
+    "not contradict each other under the inferred types, in the arm at line ",
+)
+
+
+def legacy_checker_verdict(headline):
+    """Read the explicit verdict forms shared with the pre-witness archive."""
+    if headline == UNKNOWN_HEADLINES[0] or headline.startswith(UNKNOWN_HEADLINES[1]):
+        return "undecided"
+    if headline == REFUTED_HEADLINES[0] or headline.startswith(REFUTED_HEADLINES[1]):
+        return "refuted"
+    return None
 
 
 def undecided_or(status, out):
@@ -351,15 +382,24 @@ def without_comments_and_strings(source):
 
 
 HEADER = {
-    "rules": re.compile(r"; Clauses: (\d+) rules, (\d+) queries"),
-    "existential": re.compile(r"; Existential heads: (\d+)"),
-    "quantified": re.compile(r"; Quantified bodies: (\d+)"),
+    "rules": re.compile(r"^; Clauses: (\d+) rules, (\d+) queries\.?$", re.M),
+    "existential": re.compile(r"^; Existential heads: (\d+)\.?$", re.M),
+    "quantified": re.compile(r"^; Quantified bodies: (\d+)\.?$", re.M),
     "predicates": re.compile(r"^; (?:pre|inv|post)_", re.M),
 }
 
 
-def horn_stats(path):
-    text = open(path).read()
+def horn_stats(path, *, require_complete=False):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if require_complete:
+        if not text.rstrip().endswith("\n(check-sat)"):
+            return None
+        text = "\n".join(itertools.takewhile(lambda line: line.startswith(";"),
+                                              text.splitlines()))
+        if any(len(HEADER[key].findall(text)) != 1
+               for key in ("rules", "existential", "quantified")):
+            return None
     m = HEADER["rules"].search(text)
     return {
         "predicates": len(HEADER["predicates"].findall(text)),
@@ -547,6 +587,8 @@ def expected_for(res, solver):
 def evaluate(row, args, solvers):
     name, tier, flags, note = row
     flags = flags.split()
+    if args.export_only and args.check_timeout is not None:
+        flags += ["-check_timeout", str(args.check_timeout)]
     work = tempfile.mkdtemp(prefix="invargent-bench-")
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
@@ -555,14 +597,16 @@ def evaluate(row, args, solvers):
         gadt = name + ".gadt"
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw)
-        source = raw.decode("utf-8")
-        code = without_comments_and_strings(source)
-        res["annotations"] = annotations(source)
-        res["source_lines"] = sum(bool(line.strip()) for line in source.splitlines())
-        res["existential_markers"] = len(MARKER.findall(code))
-        res["assertion_hints"] = len(ASSERTION.findall(code))
+        if not args.export_only:
+            source = raw.decode("utf-8")
+            code = without_comments_and_strings(source)
+            res["annotations"] = annotations(source)
+            res["source_lines"] = sum(bool(line.strip()) for line in source.splitlines())
+            res["existential_markers"] = len(MARKER.findall(code))
+            res["assertion_hints"] = len(ASSERTION.findall(code))
+        compiler = args.compiler or EXE
         status, out, secs = run(
-            [EXE, "-no_verif", "-no_ml", "-horn", name + ".smt2"] + flags + [gadt],
+            [compiler, "-no_verif", "-no_ml", "-horn", name + ".smt2"] + flags + [gadt],
             args.infer_timeout, cwd=work)
         res["infer_time"] = "%.2f" % secs
         if status is None:
@@ -575,10 +619,25 @@ def evaluate(row, args, solvers):
             if rejection:
                 res["checker_verdict"] = rejection.group(1)
                 res["detail"] = rejection.group()[:160]
+            elif args.export_only and checker:
+                legacy = legacy_checker_verdict(checker[0])
+                if legacy is not None:
+                    res["checker_verdict"] = legacy
         else:
             res["invargent"] = "accepts"
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
+        horn = os.path.join(work, name + ".smt2")
+        if args.export_only:
+            if status == 0:
+                res["horn_export"] = "missing"
+                if os.path.exists(horn):
+                    st = horn_stats(horn, require_complete=True)
+                    res["horn_export"] = "incomplete" if st is None else "complete"
+                    if st is not None:
+                        res.update(st)
+            return res
+        if status == 0:
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
             signature = open(got).read() if os.path.exists(got) else None
@@ -594,7 +653,6 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = ("yes" if signature is not None and
                                         normalize(signature) ==
                                         normalize(open(target).read()) else "no")
-        horn = os.path.join(work, name + ".smt2")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
             return res
         st = horn_stats(horn)
@@ -1028,8 +1086,12 @@ def recorded_strategies(header):
     """The strategy list recorded in an ablation.md header, or None for older runs."""
     for line in header:
         if line.startswith("strategies: "):
-            return [s.strip() for s in line[len("strategies: "):].split(",") if s.strip()]
+            return split_strategies(line[len("strategies: "):])
     return None
+
+
+def split_strategies(value):
+    return [s.strip() for s in value.split(",") if s.strip()]
 
 
 def invargent_rev():
@@ -1224,6 +1286,20 @@ COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
 METRIC_COLUMNS = ["checker_verdict", "source_lines", "existential_markers",
                   "assertion_hints", "definitions", "existential_signature"]
+
+
+def write_export_only(results, tc, args):
+    columns = ["program", "tier", "invargent", "checker_verdict", "infer_time",
+               "horn_export", "predicates", "rules", "queries", "existential",
+               "quantified", "flags", "fixture_sha256", "note", "detail"]
+    path = os.path.join(args.out, "export_only.csv")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        for line in tc + [f"limit: InvarGenT {args.infer_timeout} s per program"]:
+            f.write(f"# {line}\n")
+        w = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(results)
+    print(f"Wrote {path}", file=sys.stderr)
 
 
 def liquidhaskell_table():
@@ -1697,6 +1773,11 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the work directories")
+    ap.add_argument("--export-only", action="store_true",
+                    help="run the compiler and Horn export only and write export_only.csv")
+    ap.add_argument("--compiler", help="with --export-only, use this binary and skip the build")
+    ap.add_argument("--check-timeout", type=int, metavar="MS",
+                    help="with --export-only, pass -check_timeout MS to the compiler")
     ap.add_argument("--ablation", action="store_true",
                     help="run InvarGenT alone with each proposal strategy off in turn, "
                     "and write ablation.{csv,md} instead of the solver table")
@@ -1716,6 +1797,15 @@ def main():
     args = ap.parse_args()
     ablation_mode = (args.ablation or args.ablation_full
                      or args.recheck or args.ablation_render)
+    if args.export_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
+        ap.error("--export-only cannot be combined with ablation or entry comparison")
+    if not args.export_only and (args.compiler is not None or args.check_timeout is not None):
+        ap.error("--compiler and --check-timeout require --export-only")
+    if args.compiler is not None:
+        args.compiler = os.path.abspath(args.compiler)
+        if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):
+            ap.error(f"compiler is not an executable file: {args.compiler}")
+        args.no_build = True
     if args.entry == "any" and ablation_mode:
         ap.error("--entry any cannot be combined with an ablation mode")
     if args.entry_any_render and ablation_mode:
@@ -1732,7 +1822,8 @@ def main():
     if args.ablation_full:
         args.ablation = True
 
-    if not args.ablation:
+    solvers = []
+    if not args.ablation and not args.export_only:
         solvers = [s for s in args.solvers.split(",")
                    if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
         if args.entry == "any" and not solvers:
@@ -1754,7 +1845,11 @@ def main():
         print("\n".join(tc), file=sys.stderr)
         ablation(rows, args, tc)
         return
-    tc = toolchain(solvers)
+    if args.compiler:
+        tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
+                       ocaml_version="unknown (supplied binary)")
+    else:
+        tc = toolchain(None if args.export_only else solvers)
     print("\n".join(tc), file=sys.stderr)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -1767,6 +1862,12 @@ def main():
                                       + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
                                          if args.entry == "any" else "")),
                   file=sys.stderr)
+    order = {row[0]: i for i, row in enumerate(rows)}
+    results.sort(key=lambda r: order[r["program"]])
+    os.makedirs(args.out, exist_ok=True)
+    if args.export_only:
+        write_export_only(results, tc, args)
+        return
     dsolve = dsolve_table()
     lh = liquidhaskell_table()
     for r in results:
@@ -1775,9 +1876,6 @@ def main():
         if r["program"] in lh and lh[r["program"]]["verdict"] == "SAFE" \
                 and lh[r["program"]]["checked"]:
             r["liquidhaskell_annotation_lines"] = lh[r["program"]]["lines"]
-    order = {row[0]: i for i, row in enumerate(rows)}
-    results.sort(key=lambda r: order[r["program"]])
-    os.makedirs(args.out, exist_ok=True)
     if args.entry == "any":
         write_entry_any(results, solvers, tc, args)
         return

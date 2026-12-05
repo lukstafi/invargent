@@ -10,6 +10,17 @@ The script builds InvarGenT, runs every program in `programs.tsv`, and writes `r
 
 `bench/setup.sh` installs the other tools at the versions the results were produced with, and skips what is already there. It puts the native build of Eldarica 2.3, which needs no Java, and the static build of Golem 0.9.0 in `~/.local/bin` (or `$PREFIX`), after checking each archive's SHA-256. `bench/setup.sh --solvers` stops there. With ghcup present (`brew install ghcup`), it installs GHC 9.14.1 and cabal 3.16.1.0 for the LiquidHaskell ports in `liquid/`. `bench/setup.sh --liquid` also builds LiquidHaskell and checks the ports; the versions are those of `liquid/cabal.project.freeze`. `--jobs` sets the number of programs run in parallel (default 4). The checker's limits are partly wall-clock, so a loaded machine can turn a verdict into "undecided". `python3 bench/evaluate.py liquid_bsearch filter` runs a selection, and `--tier dsolve` runs one tier.
 
+## Exporting Horn headers
+
+```bash
+python3 -B bench/evaluate.py --export-only --compiler /path/to/invargent \
+  --out /path/to/scratch/run broader_guard liquid_bcopy
+```
+
+Export-only mode runs the compiler once per selected manifest row, with the usual typing checker and Horn export. It writes `export_only.csv` with the compiler and checker verdicts, the elapsed time and the printed counts for predicates, rules, queries, existential heads and quantified bodies. A successful compiler run with a missing or incomplete export leaves the count cells empty. Older checkers supply a verdict when their headline explicitly reports a refutation or says the solver could not decide. The runner skips CHC solvers and answer and model checks. Without `--compiler` it builds the checkout's compiler as usual. A supplied executable skips the build, and the header records its SHA-256 with an unknown source revision.
+
+`--infer-timeout SECONDS` caps the whole compiler run. Use `--check-timeout MS` to override the compiler's checker time limit and record that flag in each row. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`.
+
 ## The problems without the root preconditions
 
 ```bash
@@ -71,9 +82,17 @@ Two checks guard the export:
 
 Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
 
+## Comparing benchmark runs
+
+```bash
+python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.csv
+```
+
+The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
+
 ## The pre-witness verdict baseline
 
-[`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. Pair the 221 rows with the #87 rerun by `program`. The two tables' `fixture_sha256` and `flags` fields show which pairs share the same fixture and options. Rows added since the archive have no baseline.
+[`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
 
 The `invargent` and `detail` columns preserve the outcomes and diagnostics recorded in the archived CSV. A successful run passed the checker. For checker rejections, the archive gives a verdict when the first line explicitly says the solver could not decide, that conclusions cannot hold together, or that an `assert false` branch is reachable. A line that gives only the number of failing obligations can describe refutations, undecided obligations, or both. The issues that recorded similar rejections refer to separate runs.
 

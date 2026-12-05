@@ -21,24 +21,12 @@ import re
 import subprocess
 import tempfile
 
-from evaluate import ROOT, first_line, normalize_flags, run, toolchain
+from evaluate import ROOT, first_line, legacy_checker_verdict, normalize_flags, run, toolchain
 
 
 ARCHIVE = "3b05d8c2f8d054110a8f3f285979f6ce838dffd0"
 REVISION = "facc6d2649e24112ffb258ae5707e7241e9bf6c5"
 INFER_TIMEOUT = 180
-UNKNOWN_HEADLINES = (
-    "Checker: the solver could not decide whether these conclusions hold "
-    "[the solver ran out of its limit; see -check_rlimit]:",
-    "Checker: the solver could not decide whether these conclusions hold "
-    "[the solver answered unknown: ",
-)
-REFUTED_HEADLINES = (
-    "Checker: these conclusions cannot hold together with the others sharing "
-    "their choice of types:",
-    "Checker: the branch ending in assert false is reachable: its premises do "
-    "not contradict each other under the inferred types, in the arm at line ",
-)
 VERDICT_TAG = re.compile(r"Checker verdict: (refuted|undecided)")
 
 
@@ -56,11 +44,8 @@ def archived_verdict(outcome, detail):
         return "", "compiler timed out without a recorded checker verdict"
     if outcome != "checker rejects":
         raise ValueError(f"unknown archived outcome {outcome!r}")
-    if detail == UNKNOWN_HEADLINES[0] or detail.startswith(UNKNOWN_HEADLINES[1]):
-        return "undecided", ""
-    if detail == REFUTED_HEADLINES[0] or detail.startswith(REFUTED_HEADLINES[1]):
-        return "refuted", ""
-    return None
+    verdict = legacy_checker_verdict(detail)
+    return None if verdict is None else (verdict, "")
 
 
 def build_replay(scratch):
