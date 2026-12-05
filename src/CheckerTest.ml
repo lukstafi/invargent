@@ -1192,9 +1192,37 @@ let use : Probe (2,0,1) = probe
           }] in
         let item = "unpack", Checker.All ([n], goal) in
         let retry _solver = ["unpack", Checker.All ([n], goal), false], false in
-        match Checker.check_items ~retry [item] with
-        | () -> assert_failure "expected incomplete-invariant failure to reject"
-        | exception Checker.Rejected { refuted = false; _ } -> ()
-        | exception Checker.Rejected { refuted = true; msg; _ } ->
-          assert_failure ("incomplete invariant derivation must not report refuted=true:\n" ^ msg));
+        (match Checker.check_items ~retry [item] with
+         | () -> assert_failure "expected incomplete-invariant failure to reject"
+         | exception Checker.Rejected { refuted = false; _ } -> ()
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_failure ("incomplete invariant derivation must not report refuted=true:\n" ^ msg));
+        (* Also verify solve_invariants_status itself sets complete=false when
+           the solver returns unknown (regression for right-to-left tuple eval). *)
+        let script = Filename.temp_file "invargent_mock_smt_" ".sh" in
+        let oc = open_out script in
+        output_string oc
+          "while IFS= read -r line; do\n\
+           case \"$line\" in\n\
+             '(echo \"ready\")') printf 'ready\\n' ;;\n\
+             '(check-sat'*) printf 'unknown\\n' ;;\n\
+             '(get-info :reason-unknown)') printf '(:reason-unknown \"timeout\")\\n' ;;\n\
+             '(exit)') exit 0 ;;\n\
+           esac\n\
+           done\n";
+        close_out oc;
+        Fun.protect ~finally:(fun () -> if Sys.file_exists script then Sys.remove script)
+          (fun () ->
+             let solver = Smt.start ("/bin/sh " ^ script) ~rlimit:1000 ~timeout_ms:1000 in
+             Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                 let src = {|
+datatype Nat : int
+datacons Z : Nat 0
+datacons S : ∀n. Nat n ⟶ Nat (n + 1)
+|} in
+                 let invariants, complete =
+                   Checker.derive_invariants_status ~solver (annotated src) in
+                 assert_equal [] invariants;
+                 assert_bool "unknown during invariant derivation must set complete=false"
+                   (not complete))));
   ]

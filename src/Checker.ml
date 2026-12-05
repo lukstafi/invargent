@@ -1286,9 +1286,10 @@ let solve_invariants_status solver families : invariants * bool =
                                      List.for_all (fun r -> holds previous r bound) rules)
           pool) families in
     if next = previous then next else close next in
-  List.filter (fun (_, bounds) -> bounds <> [])
-    (close (List.map (fun (d, _, _) -> d, []) families)),
-  !complete
+  let invariants =
+    List.filter (fun (_, bounds) -> bounds <> [])
+      (close (List.map (fun (d, _, _) -> d, []) families)) in
+  invariants, !complete
 
 let solve_invariants solver families : invariants =
   fst (solve_invariants_status solver families)

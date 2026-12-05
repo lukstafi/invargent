@@ -35,6 +35,7 @@ type 'p failure = {
   exn : exn;
   flags : NumS.abd_flags;
   last : 'p;
+  refuted : bool;
 }
 
 (** Abstract snapshot of existential-package state ([all_ex_types], [sigma],
@@ -69,7 +70,9 @@ type ('p, 'a) candidates =
   | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Answer of 'a
+  | Answer_or of 'a * ('p failure -> ('p, 'a) candidates)
   | Keep of 'a found
+  | Check_or of 'a found * ('p failure -> ('p, 'a) candidates)
   | Fail of 'p failure
   | Refuse of exn
 

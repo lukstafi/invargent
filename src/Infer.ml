@@ -2891,7 +2891,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                   let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
                                   if List.length keep > 1 && List.length keep < List.length checked
                                   then retry (keep :: rest) else retry rest
-                                | Error { exn = Checker.Rejected { refuted = true; _ }; _ } ->
+                                | Error { refuted = true; _ } ->
                                   retry rest
                                 | Error e -> Fail e) in
                       retry choices
@@ -2907,7 +2907,16 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
             match fail.exn with
             | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
               when msg = "Answers do not converge" -> None
-            | NoAnswer _ | Contradiction _ | Checker.Rejected { refuted = true; _ } ->
+            | NoAnswer _ | Contradiction _ ->
+              Some (fun () ->
+                  match branch_packages fail.last.expr fail.last.tests with
+                  | None -> Nothing
+                  | Some (e', tests') ->
+                    let p' = { fail.last with expr = e'; tests = tests' } in
+                    Problem (p', function
+                        | Ok ans -> Keep ans
+                        | Error _ -> Fail { fail with last = p' }))
+            | _ when fail.refuted ->
               Some (fun () ->
                   match branch_packages fail.last.expr fail.last.tests with
                   | None -> Nothing
@@ -2922,7 +2931,16 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
         switch = Some Strategy.name_consumed_matches;
         ask = On_failure (fun _p fail ->
             match fail.exn with
-            | NoAnswer _ | Contradiction _ | Checker.Rejected { refuted = true; _ } ->
+            | NoAnswer _ | Contradiction _ ->
+              Some (fun () ->
+                  match name_consumed_matches fail.last.expr fail.last.tests with
+                  | None -> Nothing
+                  | Some (e', tests') ->
+                    let p' = { fail.last with expr = e'; tests = tests' } in
+                    Problem (p', function
+                        | Ok ans -> Keep ans
+                        | Error _ -> Fail fail))
+            | _ when fail.refuted ->
               Some (fun () ->
                   match name_consumed_matches fail.last.expr fail.last.tests with
                   | None -> Nothing
@@ -2947,8 +2965,11 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
           switch = Some Strategy.affine_retry;
           ask = On_failure (fun p fail ->
               match p.fits.affine, fail.exn with
-              | NumS.Observe seen, (NoAnswer _ | Contradiction _ | Checker.Rejected { refuted = true; _ })
-                when !seen ->
+              | NumS.Observe seen, (NoAnswer _ | Contradiction _) when !seen ->
+                Some (fun () ->
+                    Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
+                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+              | NumS.Observe seen, _ when !seen && fail.refuted ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
                              function Ok ans -> Keep ans | Error _ -> Fail fail))
@@ -2988,7 +3009,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                   | Error _ -> try_keys rest groups
                                   | Ok ans ->
                                     match admitted call_constraints (found_value ans) with
-                                    | Admitted -> Keep ans
+                                    | Admitted -> Check_or (ans, fun _ -> try_keys rest groups)
                                     | Unavailable -> try_keys rest groups
                                     | Refuted -> Refuse Key_refuted) in
                           try_keys [] (propose_call !bands) in
@@ -3031,13 +3052,15 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
             NumS.clear_abd_flags ();
             Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
                    flags = NumS.save_abd_flags ();
-                   last = p }
+                   last = p;
+                   refuted = false }
           | NumS.Guard_search_limit _ ->
             NumS.clear_abd_flags ();
             if Lazy.force refutation then
               Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
                      flags = NumS.save_abd_flags ();
-                     last = p }
+                     last = p;
+                     refuted = false }
             else None
           | _ -> None)
       [
@@ -3045,8 +3068,12 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
           switch = Some Strategy.joint_retry;
           ask = On_failure (fun p fail ->
               match p.fits.joint, fail.exn with
-              | NumS.Observe seen, (NoAnswer _ | Contradiction _ | Checker.Rejected { refuted = true; _ })
-                when !seen ->
+              | NumS.Observe seen, (NoAnswer _ | Contradiction _) when !seen ->
+                Some (fun () ->
+                    Problem ({ p with fits = { p.fits with joint = NumS.Recover;
+                                                           affine = NumS.Recover } },
+                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+              | NumS.Observe seen, _ when !seen && fail.refuted ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with joint = NumS.Recover;
                                                            affine = NumS.Recover } },
@@ -3315,6 +3342,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               };
             ];
           ] in
+        let safe_scheme ans =
+          try answer_scheme ans with
+          | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
+          | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 8: combined_guards and value_patterns on answer in one layer
            over layers 1..7, so value_patterns never re-enters improvement. *)
         let layer8 =
@@ -3337,7 +3368,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                             Tentative (trial_p, function
                                 | Ok cand ->
                                   let cand_ans = found_value cand in
-                                  (match answer_packages cand_ans, answer_scheme cand_ans with
+                                  (match answer_packages cand_ans, safe_scheme cand_ans with
                                    | [], Some new_scheme
                                      when strictly_broader_guard old_scheme new_scheme ->
                                      Keep cand
@@ -3369,7 +3400,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                                 Tentative (trial_p, function
                                     | Ok cand ->
                                       let cand_ans = found_value cand in
-                                      (match answer_packages cand_ans, answer_scheme cand_ans with
+                                      (match answer_packages cand_ans, safe_scheme cand_ans with
                                        | [], Some new_scheme
                                          when strictly_broader_guard best_scheme new_scheme ->
                                          Keep cand
@@ -3387,7 +3418,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 | NumS.Guard_search_limit msg ->
                   Some { exn = NoAnswer (Num_sort, msg, None, expr_loc p.expr);
                          flags = NumS.save_abd_flags ();
-                         last = p }
+                         last = p;
+                         refuted = false }
                 | _ -> None)
             [] in
         (* General plain-alias layer: written numeric alias opening (always
@@ -3581,14 +3613,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     if !time_toplevel then
       Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);
     Proposer.results driver in
+  let extra_commit = Option.value on_commit ~default:ignore in
   match accept with
-  | Some accept -> run_with accept (Option.value on_commit ~default:ignore)
+  | Some accept -> run_with accept extra_commit
   | None when check ->
     Checker.with_session ~declarations:(program_declarations prog) (fun session ->
-        let res = run_with (Proposer.checker_accept session) (Checker.commit_items session) in
+        let on_commit items =
+          Checker.commit_items session items;
+          extra_commit items in
+        let res = run_with (Proposer.checker_accept session) on_commit in
         Checker.finish_session session;
         res)
-  | None -> run_with (fun _ -> Proposer.Accepted) ignore
+  | None -> run_with (fun _ -> Proposer.Accepted) extra_commit
 
 
 (** {2 Normalization} *)

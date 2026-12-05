@@ -1296,7 +1296,11 @@ let layers () =
                                 (current, changed), false
                               | _ -> (Some proposed, true), true in
                           match result, prev_res with
-                          | (Some s, true), _ ->
+                          | (Some s, true), Ok prev_found ->
+                            let fc = build_cycle_candidate ~reusable
+                                docu x tag args lc None loc s in
+                            Answer_or (Infer.direct_answer fc, fun _ -> Keep prev_found)
+                          | (Some s, true), Error _ ->
                             let fc = build_cycle_candidate ~reusable
                                 docu x tag args lc None loc s in
                             Answer (Infer.direct_answer fc)

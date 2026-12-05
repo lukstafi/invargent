@@ -291,7 +291,106 @@ let tests = "Proposer" >::: [
               ] in
             Proposer.item driver ~finish:Fun.id ~leaf ~layers:[layer] ();
             let gamma, _ = Proposer.results driver in
-            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]));
+            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]);
+        (* Custom accept returning Refuted with an arbitrary exception also
+           retains the incumbent rather than matching only Checker.Rejected. *)
+        let driver_custom = Proposer.create
+            ~accept:(fun items ->
+                if items == unsound.items then Proposer.Refuted Exit else Proposer.Accepted)
+            () in
+        let layer = Proposer.make_layer [
+            {
+              switch = None;
+              ask = On_answer (fun () _incumbent -> Some (fun () -> Answer unsound));
+            };
+          ] in
+        Proposer.item driver_custom ~finish:Fun.id ~leaf:(fun () -> sound) ~layers:[layer] ();
+        let gamma_c, _ = Proposer.results driver_custom in
+        assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma_c]);
+
+    "Check_or and Answer_or resume on Refuted and stop immediately on Undecided" >:: (fun () ->
+        let unsound, sound = sound_and_unsound_candidates () in
+        (* Check_or: Refuted resumes fallback, Undecided does not. *)
+        let fallback_called = ref false in
+        let check_or_layer = Proposer.make_layer [
+            {
+              switch = None;
+              ask = Instead (fun () ->
+                  Some (fun () ->
+                      Tentative ((), function
+                          | Ok cand ->
+                            Check_or (cand, fun _ ->
+                                fallback_called := true;
+                                Answer sound)
+                          | Error e -> Fail e)));
+            };
+          ] in
+        Checker.with_session (fun session ->
+            let driver = Proposer.create
+                ~accept:(Proposer.checker_accept session)
+                ~on_commit:(Checker.commit_items session) () in
+            Proposer.item driver ~finish:Fun.id ~leaf:(fun () -> unsound)
+              ~layers:[check_or_layer] ();
+            assert_bool "Check_or fallback ran after Refuted" !fallback_called;
+            let gamma, _ = Proposer.results driver in
+            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]);
+        fallback_called := false;
+        let driver_undecided = Proposer.create
+            ~accept:(fun _ -> Proposer.Undecided (Checker.Rejected { msg = "timeout"; loc = dummy_loc; refuted = false }))
+            () in
+        (match Proposer.item driver_undecided ~finish:Fun.id ~leaf:(fun () -> unsound)
+                 ~layers:[check_or_layer] () with
+         | () -> assert_failure "Check_or must stop on Undecided"
+         | exception Checker.Rejected { refuted = false; _ } -> ());
+        assert_bool "Check_or fallback must not run on Undecided" (not !fallback_called);
+        (* Answer_or: Refuted resumes fallback (Keep incumbent), Undecided stops. *)
+        let answer_or_layer = Proposer.make_layer [
+            {
+              switch = None;
+              ask = On_answer (fun () incumbent ->
+                  Some (fun () ->
+                      Answer_or (unsound, fun _ ->
+                          fallback_called := true;
+                          Keep incumbent)));
+            };
+          ] in
+        fallback_called := false;
+        Checker.with_session (fun session ->
+            let driver = Proposer.create
+                ~accept:(Proposer.checker_accept session)
+                ~on_commit:(Checker.commit_items session) () in
+            Proposer.item driver ~finish:Fun.id ~leaf:(fun () -> sound)
+              ~layers:[answer_or_layer] ();
+            assert_bool "Answer_or fallback ran after Refuted" !fallback_called;
+            let gamma, _ = Proposer.results driver in
+            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]);
+        fallback_called := false;
+        let calls = ref 0 in
+        let driver_undecided_2 = Proposer.create
+            ~accept:(fun _ ->
+                incr calls;
+                if !calls = 1 then Proposer.Accepted
+                else Proposer.Undecided (Checker.Rejected { msg = "timeout"; loc = dummy_loc; refuted = false }))
+            () in
+        (match Proposer.item driver_undecided_2 ~finish:Fun.id ~leaf:(fun () -> sound)
+                 ~layers:[answer_or_layer] () with
+         | () -> assert_failure "Answer_or must stop on Undecided"
+         | exception Checker.Rejected { refuted = false; _ } -> ());
+        assert_bool "Answer_or fallback must not run on Undecided" (not !fallback_called));
+
+    "Infer.infer_prog invokes caller-supplied on_commit in checked and unchecked modes" >:: (fun () ->
+        let source = "let id = fun x -> x\n" in
+        let run ~check =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = Infer.normalize_program
+              (Parser.program Lexer.token (Lexing.from_string source)) in
+          let committed = ref 0 in
+          ignore (InvarGenT.infer ~check ~on_commit:(fun items ->
+              committed := !committed + List.length items) prog);
+          !committed in
+        assert_bool "on_commit invoked when check=true" (run ~check:true > 0);
+        assert_bool "on_commit invoked when check=false" (run ~check:false > 0));
 
     "Tentative propagates through inner Problem layers before the checker gate runs" >:: (fun () ->
         let checked_count = ref 0 in

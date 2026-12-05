@@ -18,6 +18,7 @@ type 'p failure = {
   exn : exn;
   flags : NumS.abd_flags;
   last : 'p;
+  refuted : bool;
 }
 
 type snapshot = {
@@ -47,7 +48,9 @@ type ('p, 'a) candidates =
   | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Answer of 'a
+  | Answer_or of 'a * ('p failure -> ('p, 'a) candidates)
   | Keep of 'a found
+  | Check_or of 'a found * ('p failure -> ('p, 'a) candidates)
   | Fail of 'p failure
   | Refuse of exn
 
@@ -93,12 +96,14 @@ let save () =
   { all_ex_types; extype_id = !Terms.extype_id; sigma_ex }
 
 let restore snap =
-  let keep_ids = List.map fst snap.all_ex_types in
-  List.iter (fun (i, _) ->
-      if not (List.mem i keep_ids) then Hashtbl.remove Terms.sigma (Terms.Extype i))
-    !Terms.all_ex_types;
+  if !Terms.all_ex_types != snap.all_ex_types then (
+    let keep_ids = Hashtbl.create (List.length snap.all_ex_types) in
+    List.iter (fun (i, _) -> Hashtbl.replace keep_ids i ()) snap.all_ex_types;
+    List.iter (fun (i, _) ->
+        if not (Hashtbl.mem keep_ids i) then Hashtbl.remove Terms.sigma (Terms.Extype i))
+      !Terms.all_ex_types;
+    Terms.all_ex_types := snap.all_ex_types);
   List.iter (fun (tag, sch) -> Hashtbl.replace Terms.sigma tag sch) snap.sigma_ex;
-  Terms.all_ex_types := snap.all_ex_types;
   Terms.extype_id := snap.extype_id
 
 type driver = {
@@ -155,7 +160,7 @@ let solve driver ~finish ~leaf ~layers problem =
   let first_refutation : exn option ref = ref None in
   let record_refutation exn =
     if !first_refutation = None then first_refutation := Some exn in
-  let check_found (f : 'a found) : (checked_candidate, exn) result =
+  let check_found (f : 'a found) : (checked_candidate, exn * bool) result =
     match f.checked with
     | Some cc -> Ok cc
     | None ->
@@ -164,7 +169,7 @@ let solve driver ~finish ~leaf ~layers problem =
         try Ok (finish f.value)
         with exn when is_search_failure exn -> Error exn in
       match finished with
-      | Error exn -> Error exn
+      | Error exn -> Error (exn, false)
       | Ok finished ->
         (* Save any existential types created during finishing (e.g. pattern
            packing in LetVal) so commit retains them and rollback removes them. *)
@@ -176,9 +181,13 @@ let solve driver ~finish ~leaf ~layers problem =
           Ok cc
         | Refuted exn ->
           record_refutation exn;
-          Error exn
+          Error (exn, true)
         | Undecided exn ->
           raise (Undecided_stop exn) in
+  let make_failure ?(refuted = false) last exn =
+    let flags = NumS.save_abd_flags () in
+    restore item_snap;
+    { exn; flags; last; refuted } in
   let run_leaf ~tentative p =
     restore item_snap;
     try
@@ -188,14 +197,9 @@ let solve driver ~finish ~leaf ~layers problem =
       else
         match check_found f with
         | Ok _ -> Ok f
-        | Error exn ->
-          let flags = NumS.save_abd_flags () in
-          restore item_snap;
-          Error { exn; flags; last = p }
+        | Error (exn, refuted) -> Error (make_failure ~refuted p exn)
     with exn when is_search_failure exn ->
-      let flags = NumS.save_abd_flags () in
-      restore item_snap;
-      Error { exn; flags; last = p } in
+      Error (make_failure p exn) in
   let consult_switch = function
     | None -> true
     | Some s -> is_enabled driver s in
@@ -213,20 +217,32 @@ let solve driver ~finish ~leaf ~layers problem =
           else
             (match check_found f with
              | Ok _ -> Ok f
-             | Error exn ->
-               let flags = NumS.save_abd_flags () in
-               restore item_snap;
-               Error { exn; flags; last = p })
+             | Error (exn, refuted) -> Error (make_failure ~refuted p exn))
+        | Answer_or (value, on_fail) ->
+          let f = { value; state = save (); checked = None } in
+          if tentative then Ok f
+          else
+            (match check_found f with
+             | Ok _ -> Ok f
+             | Error (exn, refuted) ->
+               run_candidates ~tentative ~speculative current
+                 (on_fail (make_failure ~refuted p exn)))
         | Keep f ->
           restore f.state;
           if tentative then Ok f
           else
             (match check_found f with
              | Ok _ -> Ok f
-             | Error exn ->
-               let flags = NumS.save_abd_flags () in
-               restore item_snap;
-               Error { exn; flags; last = p })
+             | Error (exn, refuted) -> Error (make_failure ~refuted p exn))
+        | Check_or (f, on_fail) ->
+          restore f.state;
+          if tentative then Ok f
+          else
+            (match check_found f with
+             | Ok _ -> Ok f
+             | Error (exn, refuted) ->
+               run_candidates ~tentative ~speculative current
+                 (on_fail (make_failure ~refuted p exn)))
         | Fail f -> Error f
         | Refuse exn -> raise (Refused_stop exn)
         | Problem (p', k) ->
@@ -235,14 +251,8 @@ let solve driver ~finish ~leaf ~layers problem =
         | Tentative (p', k) ->
           let res =
             try eval_below ~tentative:true p' with
-            | Defs.Report_toplevel _ as exn ->
-              let flags = NumS.save_abd_flags () in
-              restore item_snap;
-              Error { exn; flags; last = p' }
-            | NumS.Guard_search_limit _ as exn when speculative ->
-              let flags = NumS.save_abd_flags () in
-              restore item_snap;
-              Error { exn; flags; last = p' } in
+            | Defs.Report_toplevel _ as exn -> Error (make_failure p' exn)
+            | NumS.Guard_search_limit _ as exn when speculative -> Error (make_failure p' exn) in
           run_candidates ~tentative ~speculative current (k res) in
       let run_layer () =
         (* First check if any Instead strategy in this layer takes over.
@@ -264,12 +274,12 @@ let solve driver ~finish ~leaf ~layers problem =
                  match thunk () with
                  | Nothing -> try_instead rest
                  | Answer _ as c ->
-                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p } in
+                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p; refuted = false } in
                    (match run_candidates ~tentative ~speculative:false sentinel c with
                     | Ok _ as ok -> Some ok
                     | Error _ -> try_instead rest)
                  | c ->
-                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p } in
+                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p; refuted = false } in
                    (match run_candidates ~tentative ~speculative:false sentinel c with
                     | Error { exn = Exit; _ } -> try_instead rest
                     | outcome -> Some outcome))
@@ -297,7 +307,7 @@ let solve driver ~finish ~leaf ~layers problem =
                       already-checked incumbent rather than turning an Ok into
                       an Error. *)
                    match next, ans.checked with
-                   | Error { exn = Checker.Rejected { refuted = true; _ }; _ }, Some _ ->
+                   | Error { refuted = true; _ }, Some _ ->
                      restore ans.state;
                      Ok ans
                    | _ -> next)
@@ -327,7 +337,7 @@ let solve driver ~finish ~leaf ~layers problem =
        | Ok cc ->
          restore cc.state;
          cc
-       | Error exn ->
+       | Error (exn, _) ->
          restore item_snap;
          raise exn)
     | Error fail ->
