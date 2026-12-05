@@ -9,7 +9,12 @@
     value (#29), so the base cases return the matched empty heap.
     A tree's children are ordered by decreasing rank and a heap's trees
     by increasing rank, so [heap_of_forest] reverses, as Okasaki's
-    [rev] does. *)
+    [rev] does.
+
+    [merge] has a written type, and every other type is inferred. The
+    search for its postcondition does not finish (#29);
+    [binomial_heap_merge_unannotated.gadt] is the same program without
+    the written type. *)
 
 datatype Tree : type * int
 datatype Forest : type * int
@@ -49,7 +54,9 @@ let rec ins_tree = fun t ->
 
 let insert = fun x ts -> ins_tree (Node (0, x, TNil)) ts
 
-let rec merge = efunction
+let rec merge :
+  ∀a, n, k, m, l. (Heap (a, n, k), Heap (a, m, l)) →
+    ∃i, j[min (n, m) ≤ i ∧ i ≤ j]. Heap (a, i, j) = efunction
   | (HNil as e), HNil -> e
   | (HCons (_,_) as ts1), HNil -> ts1
   | HNil, (HCons (_,_) as ts2) -> ts2
@@ -85,6 +92,6 @@ let rec rev_forest = fun acc ->
 
 let heap_of_forest = fun ts -> rev_forest HNil ts
 
-let delete_min = fun ts ->
+let delete_min = efunction ts ->
   let Node (_, _, ts1), ts2 = remove_min_tree ts in
   merge (heap_of_forest ts1, ts2)
