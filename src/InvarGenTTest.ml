@@ -112,49 +112,61 @@ let solver_version () =
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
 
-(* The checker for a fixture: a counterexample fails the test unless the
-   fixture is listed, and a listed fixture must not be accepted. *)
-let checker_for file =
+(* Run a fixture through the production checked driver. For listed expected
+   rejections, compare the golden output from an explicitly unchecked run and
+   assert rejection separately through the production driver. *)
+let run_fixture ~do_ml ~full_annot file out =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
-  if List.mem name quantifier_free then (fun annot ->
+  let rlimit = !Checker.rlimit in
+  let explain msg =
+    if decide then
+      Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
+        msg name (solver_version ()) rlimit
+    else msg in
+  let run_checked () =
+    if decide then (
+      let timeout = !Checker.timeout_ms in
+      Checker.timeout_ms := 0;
+      Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
+        (fun () ->
+           InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt")))
+    else if List.mem name quantifier_free then (
       let before = Checker.stats.Checker.quantified in
-      InvarGenT.check_annotated annot;
+      let res = InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
         ~msg:("quantified solver queries for " ^ name) 0
-        (Checker.stats.Checker.quantified - before))
-  else
-  fun annot ->
-    let rlimit = !Checker.rlimit in
-    let explain msg =
-      if decide then
-        Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
-          msg name (solver_version ()) rlimit
-      else msg in
-    let check () =
-      if decide then (
-        let timeout = !Checker.timeout_ms in
-        Checker.timeout_ms := 0;
-        Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
-          (fun () -> InvarGenT.check_annotated annot))
-      else InvarGenT.check_annotated annot in
-    match check (), listed with
-    | (), None -> ()
-    | (), Some issue ->
-      assert_failure (explain (Printf.sprintf
-                                 "the checker now accepts %s: remove it from the \
-                                  expected rejections (%s)" name issue))
-    | exception Checker.Rejected {msg; loc; refuted}
-        when decide && (not refuted || listed = None) ->
-      raise (Checker.Rejected {msg = explain msg; loc; refuted})
-    | exception (Checker.Rejected {refuted = true; _} as exn) ->
-      if listed = None then raise exn
-    | exception Checker.Rejected {refuted = false; msg; _} ->
-      let listing = match listed with
-        | Some issue -> Printf.sprintf ", listed as refuted (%s)" issue
-        | None -> "" in
-      Format.printf "@\nUndecided, passing (#39): %s%s@\n%s@\n%!" name listing msg
+        (Checker.stats.Checker.quantified - before);
+      res)
+    else
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+  match listed with
+  | Some issue ->
+    let verif_res =
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    (match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
+     | _ ->
+       assert_failure (explain (Printf.sprintf
+                                  "the checker now accepts %s: remove it from the \
+                                   expected rejections (%s)" name issue))
+     | exception Checker.Rejected { refuted = true; _ } -> ()
+     | exception Checker.Rejected { refuted = false; msg; _ } ->
+       Format.printf "@\nUndecided, passing (#39): %s, listed as refuted (%s)@\n%s@\n%!"
+         name issue msg);
+    verif_res
+  | None ->
+    match run_checked () with
+    | res -> res
+    | exception Checker.Rejected { msg; loc; refuted } when decide ->
+      raise (Checker.Rejected { msg = explain msg; loc; refuted })
+    | exception Checker.Rejected { refuted = false; msg; _ } ->
+      Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
+      Terms.reset_state ();
+      Infer.reset_state ();
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
     ?drop_assert_false
@@ -237,8 +249,7 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
      with_scratch_copy file (fun out ->
        let verif_res =
          (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
-         InvarGenT.process_file ~do_sig:true ~do_ml
-           ~full_annot ~check:(checker_for file) (out^".gadt") in
+         run_fixture ~do_ml ~full_annot file out in
        assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
          (input_file (file^".gadti.target"))
          (input_file (out^".gadti"));
@@ -316,12 +327,11 @@ let run_example ?test_annot ?cmp_sig ?full_annot name () =
         (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
     name ()
 
-let infer_source source =
+let infer_source ?check source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = InvarGenT.parse (Lexing.from_string source) in
-  Infer.infer_prog ~check_excluded:InvarGenT.solve_checked
-    InvarGenT.solver (Infer.normalize_program program)
+  InvarGenT.infer ?check (Infer.normalize_program program)
 
 let check_and_run annot =
   InvarGenT.check_annotated annot;
@@ -865,7 +875,7 @@ external let limit : Num 1 = "1."
         Fun.protect ~finally:(fun () ->
             Defs.current_file_name := file;
             Printexc.record_backtrace recording) (fun () ->
-            match Infer.infer_prog solver (Infer.normalize_program program) with
+            match InvarGenT.infer ~solver (Infer.normalize_program program) with
             | _ -> assert_failure "an incomplete solver answer is accepted"
             | exception exn ->
               let shown = Terms.pr_to_str Terms.pr_exception exn in
@@ -1593,7 +1603,7 @@ let pick = efunction
         Terms.reset_state (); Infer.reset_state ();
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
         let program = Parser.program Lexer.token (Lexing.from_string source) in
-        let _, annot = Infer.infer_prog InvarGenT.solver (Infer.normalize_program program) in
+        let _, annot = InvarGenT.infer (Infer.normalize_program program) in
         let script = Format.asprintf "%a@\nlet () = assert (result = 8)@\n"
             (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
         let file, output = Filename.open_temp_file "invargent_arithmetic" ".ml" in

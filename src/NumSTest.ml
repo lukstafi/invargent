@@ -97,12 +97,12 @@ let tests = "NumS" >::: [
                                  ["7/9 i + 8/9 j";"4/9 i + -7/9 j";"33/32 k"]] in
     let guard = numeric_formula "i≤1+k" in
     let demands = List.map numeric_formula ["i=2 ∧ j=0 ∧ k=1";"j=0 ∧ 1≤k ∧ -k≤i ∧ i≤k"] in
-    match folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
+    match Cycles.folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
     | None -> assert_failure "the product rotates the measured plane"
     | Some domain ->
       assert_bool "the inferred type closes under each original reflection"
-        (replay_cycle ~params ~guard ~fields domain dummy_loc);
-      (match cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
+        (Cycles.replay_cycle ~params ~guard ~fields domain dummy_loc);
+      (match Cycles.cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
        | Some (_ :: _) -> ()
        | _ -> assert_failure "planar fold should export its tight-opening definitions"));
   "quadratic fold exports its own witnesses and callers validate with settled signs (#44)" >:: (fun () ->
@@ -113,17 +113,17 @@ let tests = "NumS" >::: [
     let fields = [field ["i + -1"; "j + -2 i + 1"]] in
     let guard = numeric_formula "0≤j" in
     let demands = [numeric_formula "i=1024 ∧ j=1048576"] in
-    match folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
+    match Cycles.folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
     | None -> assert_failure "expected a ten-fold quadratic domain"
     | Some domain ->
       let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
       assert_equal ~printer:string_of_int 10 (VarSet.cardinal hidden);
-      (match cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
+      (match Cycles.cycle_fold_opening ~params ~guard ~fields domain dummy_loc with
        | Some defs -> assert_equal ~printer:string_of_int 10 (List.length defs)
        | None -> assert_failure "quadratic fold should export all ten witnesses");
       (* Extra constraints break the exact fold lift. *)
       let extra = numeric_formula "0≤i" @ domain in
-      assert_equal None (cycle_fold_opening ~params ~guard ~fields extra dummy_loc);
+      assert_equal None (Cycles.cycle_fold_opening ~params ~guard ~fields extra dummy_loc);
       let check_caller premise_s max_lps =
         let lps = ref 0 in
         match instance_opening ~lp_count:lps ~premise:(numeric_formula premise_s)
@@ -160,7 +160,7 @@ let tests = "NumS" >::: [
     let domain = numeric_formula
         ("2 i≤1/" ^ c ^ " m ∧ -2 i≤1/" ^ c ^ " m ∧ j≤n ∧ -j≤n") in
     assert_bool "non-fold scheme with oversized isolated bound returns false"
-      (not (is_folded_domain ~params:[v "i"; v "j"] domain dummy_loc)));
+      (not (Cycles.is_folded_domain ~params:[v "i"; v "j"] domain dummy_loc)));
   "planar fold callers bound rational LPs on inferred_folded_cycle shapes (#44)" >:: (fun () ->
     let v n = VNam (Int_sort, n) in
     let params = [v "i"; v "j"; v "k"] in
@@ -170,7 +170,7 @@ let tests = "NumS" >::: [
     let guard = numeric_formula "i≤1+k" in
     let demands = List.map numeric_formula
         ["i=2 ∧ j=0 ∧ k=1"; "-1≤i ∧ i≤1 ∧ -1≤j ∧ j≤1 ∧ k=1"; "1≤k ∧ -k≤i ∧ i≤k ∧ j=0"] in
-    match folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
+    match Cycles.folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
     | None -> assert_failure "expected a planar folded domain"
     | Some domain ->
       let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
@@ -203,7 +203,7 @@ let tests = "NumS" >::: [
   "private linear witnesses can change at a recursive field" >:: (fun () ->
     let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
     let turn n = [Add [Lin (1,1,j);Cst (n,1)];Lin (1,1,i)] in
-    let replay guard fields domain = replay_cycle ~params:[i;j] ~guard:(numeric_formula guard)
+    let replay guard fields domain = Cycles.replay_cycle ~params:[i;j] ~guard:(numeric_formula guard)
         ~fields (numeric_formula domain) dummy_loc in
     let strip = "m=i + -j ∧ 0≤m ∧ m≤1" in
     assert_bool "the child can replace m by 1-m" (replay "j≤i" [turn 1] strip);
@@ -1252,7 +1252,7 @@ let tests = "NumS" >::: [
   "row limit leaves a cyclic implication unproved" >:: (fun () ->
     let i = VNam (Int_sort, "i") in
     let guard = numeric_formula "0<=i" in
-    let run () = replay_cycle ~params:[i] ~guard ~fields:[] guard dummy_loc in
+    let run () = Cycles.replay_cycle ~params:[i] ~guard ~fields:[] guard dummy_loc in
     let proved, lines = with_search_rows 0 (fun () -> Trace.capture run) in
     assert_bool "the exhausted replay has no proof" (not proved);
     assert_row_stop ~check:"replay_cycle.implies" ~used:0 ~limit:0 lines;

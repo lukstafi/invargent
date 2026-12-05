@@ -34,6 +34,7 @@ val freshen_cns_scheme :
   Terms.cns_name * Defs.var_name list ->
   Defs.var_name list * Terms.atom list * Terms.typ list *
   Terms.cns_name * Defs.var_name list
+val freshening : Defs.var_name list -> Defs.var_name list * Defs.var_name Defs.VarMap.t
 val freshen_val_scheme : Terms.typ_scheme -> Terms.typ_scheme
 val constr_gen_pat : Terms.pat -> Terms.typ -> cnstrnt
 type envfrag = Defs.VarSet.t * Terms.formula * (string * Terms.typ) list
@@ -60,12 +61,63 @@ val infer_prog_mockup :
 
 (** Exported only for testing purposes. *)
 val uses_pos_assertions : bool ref
+
+(** Source datatype and constructor declarations converted into the exact
+    annotated items used by {!Checker.open_session}. *)
+val program_declarations : program -> Terms.annot_item list
+
+(** Problem and answer types exposed to outer proposer plugins such as
+    {!Cycles}. *)
+type problem
+type answer
+
+val problem_source : problem -> (int * Defs.loc) list * Terms.struct_item
+val problem_remaining : problem -> program
+val problem_gamma : problem -> (string * Terms.typ_scheme) list
+val problem_reusable_cycles : problem -> Terms.typ_scheme list
+val problem_enabled : problem -> Strategy.t -> bool
+val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> problem
+
+val direct_answer : Proposer.finished_candidate -> answer
+val answer_packages : answer -> (int * Defs.loc) list
+val answer_scheme : answer -> Terms.typ_scheme option
+val finish_answer : answer -> Proposer.finished_candidate
+
+val has_signature_target : Terms.typ_scheme option -> bool
+val numeric_admission : Terms.formula -> NumDefs.formula
+val export_defs :
+  resolve:(Defs.var_name -> Terms.wref) ->
+  skip:(Defs.var_name -> bool) ->
+  name:(Defs.var_name -> Defs.var_name) ->
+  (Defs.var_name * NumS.opening_def) list ->
+  (Terms.witness list * (Defs.var_name * Terms.wref) list) option
+val opening_witnesses :
+  premise:Terms.formula ->
+  outer:Defs.var_name list ->
+  Terms.typ_scheme ->
+  Terms.typ list ->
+  Defs.loc ->
+  (Terms.witness list * (Defs.var_name * Terms.wref) list) option
+val covers_numeric_alias : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
+val build_alias_candidate :
+  ?witness:(Terms.witness list * (Defs.var_name * Terms.wref) list) ->
+  ?reusable:bool ->
+  string option -> Terms.pat -> string -> Defs.loc ->
+  Terms.typ_scheme option -> Defs.loc -> string -> Terms.typ_scheme ->
+  Proposer.finished_candidate
+
 (** Integer comparisons may show a guarded [assert false] unreachable.
     Arms with other bodies must type-check. [check_excluded locs] may defer
     negative goals at those locations until its final check. Both solvers
     must establish all negative clauses. *)
 val infer_prog :
-  ?check_excluded:(Defs.loc list -> solver) -> solver ->
+  ?check_excluded:(Defs.loc list -> solver) ->
+  ?enabled:(Strategy.t -> bool) ->
+  ?check:bool ->
+  ?accept:(Terms.annot_item list -> Proposer.verdict) ->
+  ?on_commit:(Terms.annot_item list -> unit) ->
+  ?extra_layers:(problem, answer) Proposer.layer list ->
+  solver ->
   program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
 

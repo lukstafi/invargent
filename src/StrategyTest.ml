@@ -4,11 +4,11 @@
     higher), NO WARRANTY of correctness etc. *)
 open OUnit
 
-(* The signature the command line would print for a fixture, run with the
-   integer target as the command line is, or the rejection it raises. *)
+(* The signature the command line would print for a fixture, run unchecked
+   as [bench/evaluate.py --ablation] runs it, or the rejection it raises. *)
 let infer_fixture file =
   let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
-  match InvarGenTTest.infer_source source with
+  match InvarGenTTest.infer_source ~check:false source with
   | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
   | exception exn -> Error exn
 
@@ -34,6 +34,7 @@ let witnesses : (Strategy.t * string * change) list =
     guardless_callers, "local_guard_helper", r Quantifier_violation;
     guard_erasure, "variable_width_interval", r Num_budget;
     complement_proofs, "interior_interval", r Num_budget;
+    boundary_probes, "interior_interval", r Num_budget;
     call_inputs, "callback_input", Rejects_saying "term abduction failed";
     export_precondition, "exported_min_precondition", r Hidden_extremum;
     supplier_pass, "crossing_caps", r Not_converging;
@@ -50,11 +51,22 @@ let witnesses : (Strategy.t * string * change) list =
     alias_reuse, "weighted_prefix_cycle", Other_type;
   ]
 
-(* The strategies with no witness fixture in examples/: the four round-1
-   proposal strategies that bench/results/ablation.md found unneeded by any
+(* Inline witness for [separate_precondition], added in #129 after #88. *)
+let inline_witnesses : (Strategy.t * string * string * change) list =
+  let open InvarGenTTest in
+  [
+    Strategy.separate_precondition, "separate_precondition",
+    "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun _ -> true\"\n\
+     let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n\
+     let at_boundary = f 0\n",
+    Rejects Hidden_extremum;
+  ]
+
+(* The strategies with no witness fixture in examples/: the three proposal
+   strategies that bench/results/ablation.md (#87) found unneeded by any
    program (the finding for #18). *)
 let no_witness : Strategy.t list =
-  Strategy.[boundary_probes; sampled_calls; symbolic_calls; guarded_calls]
+  Strategy.[sampled_calls; symbolic_calls; guarded_calls]
 
 let tests = "Strategy" >::: [
     "the strategy names are unique" >:: (fun () ->
@@ -72,12 +84,43 @@ let tests = "Strategy" >::: [
              assert_bool "affine_retry is off too" (Strategy.on Strategy.affine_retry);
              raise Exit)
          with Exit -> ());
-        assert_bool "cycle_word stays off afterwards" Strategy.cycle_word.Strategy.enabled);
+        assert_bool "cycle_word stays off afterwards" (Strategy.is_enabled Strategy.cycle_word));
     "every strategy has a witness or is listed as needed by no fixture" >:: (fun () ->
-        let covered = List.map (fun (s, _, _) -> s) witnesses @ no_witness in
+        let covered =
+          List.map (fun (s, _, _) -> s) witnesses @
+          List.map (fun (s, _, _, _) -> s) inline_witnesses @
+          no_witness in
         List.iter (fun s ->
             assert_bool (s.Strategy.name ^ " has no witness and is not listed")
               (List.memq s covered)) (Strategy.all ()));
+    "each inline-witness strategy changes its witness when off" >:::
+    List.map (fun (s, label, source, expected) ->
+        (s.Strategy.name ^ ": " ^ label) >:: (fun () ->
+            let run () =
+              match InvarGenTTest.infer_source ~check:false source with
+              | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
+              | exception exn -> Error exn in
+            let default = Strategy.without ["export_precondition"] run in
+            let off = Strategy.without ["export_precondition"; s.Strategy.name] run in
+            match default, off, expected with
+            | Error exn, _, _ ->
+              assert_failure (label ^ " is rejected by default: " ^ Printexc.to_string exn)
+            | Ok _, _, Rejects reason ->
+              InvarGenTTest.assert_rejected (label ^ " without " ^ s.Strategy.name) reason
+                (fun () -> match off with Ok _ -> () | Error exn -> raise exn)
+            | Ok _, Ok _, Rejects_saying _ ->
+              assert_failure (label ^ " is accepted without " ^ s.Strategy.name)
+            | Ok _, Error exn, Rejects_saying part ->
+              let shown = Terms.pr_to_str Terms.pr_exception exn in
+              assert_bool (label ^ " without " ^ s.Strategy.name ^ ": " ^ shown)
+                (InvarGenTTest.contains shown part)
+            | Ok before, Ok after, Other_type ->
+              assert_bool (label ^ " has the same signature without " ^ s.Strategy.name)
+                (not (Aux.equal_modulo_layout before after))
+            | Ok _, Error exn, Other_type ->
+              assert_failure (label ^ " is rejected without " ^ s.Strategy.name ^ ": "
+                              ^ Printexc.to_string exn)))
+      inline_witnesses;
     "each strategy changes its witness when it is off" >:::
     List.map (fun (s, file, expected) ->
         (s.Strategy.name ^ ": " ^ file) >:: (fun () ->

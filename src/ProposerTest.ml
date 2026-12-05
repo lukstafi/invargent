@@ -1,0 +1,323 @@
+(** Unit tests for the proposer interface, driver state isolation,
+    checker-gated candidate acceptance, and the Cycles plugin switch (#24).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+open OUnit
+open Defs
+open Terms
+
+let int_ty t = TCons (integertype, [t])
+
+let sound_and_unsound_candidates () =
+  let n = VNam (Int_sort, "n") in
+  let x = PVar ("x", dummy_loc) in
+  let body = Lam (None, [x, [], Var ("x", dummy_loc)], dummy_loc) in
+  let unsound_sch = [n], [], Fun (int_ty (TVar n), int_ty (Alien (Num_term (NumDefs.Cst (0, 1))))) in
+  let sound_sch = [n], [], Fun (int_ty (TVar n), int_ty (TVar n)) in
+  let make sch =
+    Proposer.{
+      bindings = ["f", sch];
+      items = [ILetVal (None, PVar ("f", dummy_loc), body, sch, ["f", sch],
+                        no_choices, Inferred, dummy_loc)];
+      reusable_schemes = [];
+    } in
+  make unsound_sch, make sound_sch
+
+let tests = "Proposer" >::: [
+    "a two-strategy layer chains last as p; s1 p; s2 (s1 p)" >:: (fun () ->
+        let tried = ref [] in
+        let driver = Proposer.create () in
+        let leaf p =
+          tried := p :: !tried;
+          if p = "s2(s1(p0))" then p
+          else raise (NoAnswer (Type_sort, "fail " ^ p, None, dummy_loc)) in
+        let finish s = Proposer.{ bindings = [s, ([], [], TCons (booltype, []))];
+                                  items = []; reusable_schemes = [] } in
+        let layer = Proposer.make_layer [
+            {
+              switch = Some Strategy.branch_packages;
+              ask = On_failure (fun _p fail ->
+                  Some (fun () ->
+                      let p' = "s1(" ^ fail.last ^ ")" in
+                      Problem (p', function
+                          | Ok ans -> Keep ans
+                          | Error _ -> Fail { fail with last = p' })));
+            };
+            {
+              switch = Some Strategy.name_consumed_matches;
+              ask = On_failure (fun _p fail ->
+                  Some (fun () ->
+                      let p' = "s2(" ^ fail.last ^ ")" in
+                      Problem (p', function
+                          | Ok ans -> Keep ans
+                          | Error _ -> Fail fail)));
+            };
+          ] in
+        Strategy.without [] (fun () ->
+            Proposer.item driver ~finish ~leaf ~layers:[layer] "p0");
+        assert_equal ~printer:(String.concat "; ")
+          ["p0"; "s1(p0)"; "s2(s1(p0))"] (List.rev !tried);
+        let gamma, _ = Proposer.results driver in
+        assert_bool "winning binding installed" (List.mem_assoc "s2(s1(p0))" gamma));
+
+    "combined-guard winner followed by value-pattern trial never re-enters improvement" >:: (fun () ->
+        let seen_calls = ref [] in
+        let improve_entries = ref 0 in
+        let driver = Proposer.create () in
+        let leaf (tag, fits) =
+          Proposer.with_fits fits (fun () ->
+              let mode_tag = match !NumS.guard_choice with
+                | NumS.Ordinary -> "ord"
+                | NumS.Observe r -> r := true; "obs"
+                | NumS.Recover -> "rec" in
+              seen_calls := (tag ^ ":" ^ mode_tag) :: !seen_calls;
+              tag ^ ":" ^ mode_tag, fits.guard = NumS.Recover) in
+        let finish (s, _) = Proposer.{ bindings = [s, ([], [], TCons (booltype, []))];
+                                       items = []; reusable_schemes = [] } in
+        let improve_layer = Proposer.make_layer
+            ~on_enter:(fun (tag, fits) ->
+                incr improve_entries;
+                tag, { fits with NumS.guard = NumS.Observe (ref false) })
+            [
+              {
+                switch = Some Strategy.combined_guards;
+                ask = On_answer (fun (tag, fits) incumbent ->
+                    match fits.NumS.guard with
+                    | NumS.Observe seen when !seen ->
+                      Some (fun () ->
+                          Tentative ((tag ^ "+cg", { fits with guard = NumS.Recover }), function
+                              | Ok cand -> Keep cand
+                              | Error _ -> Keep incumbent))
+                    | _ -> None);
+              };
+              {
+                switch = Some Strategy.value_patterns;
+                ask = On_answer (fun (tag, fits) incumbent ->
+                    let _, used_combined = Proposer.found_value incumbent in
+                    Some (fun () ->
+                        let guard = if used_combined then NumS.Recover else NumS.Ordinary in
+                        Tentative ((tag ^ "+vp", { fits with guard }), function
+                            | Ok cand -> Keep cand
+                            | Error _ -> Keep incumbent)));
+              };
+            ] in
+        Strategy.without [] (fun () ->
+            Proposer.item driver ~finish ~leaf ~layers:[improve_layer] ("base", NumS.ordinary_fits));
+        assert_equal ~printer:string_of_int 1 !improve_entries;
+        assert_equal ~printer:(String.concat "; ")
+          ["base:obs"; "base+cg:rec"; "base+vp:rec"] (List.rev !seen_calls);
+        assert_equal NumS.Ordinary !NumS.guard_choice);
+
+    "rewrite returning None still marks switch reached; disabled thunk never runs; inapplicable stays unreached" >:: (fun () ->
+        let driver = Proposer.create () in
+        let leaf _ = raise (NoAnswer (Type_sort, "no", None, dummy_loc)) in
+        let finish () = Proposer.{ bindings = []; items = []; reusable_schemes = [] } in
+        let layer = Proposer.make_layer [
+            {
+              switch = Some Strategy.branch_packages;
+              ask = On_failure (fun _p _fail -> Some (fun () -> Nothing));
+            };
+            {
+              switch = Some Strategy.name_consumed_matches;
+              ask = On_failure (fun _p _fail -> Some (fun () -> failwith "must not force disabled thunk"));
+            };
+            {
+              switch = Some Strategy.joint_retry;
+              ask = On_failure (fun _p _fail -> None);
+            };
+          ] in
+        Strategy.without ["name_consumed_matches"] (fun () ->
+            (try Proposer.item driver ~finish ~leaf ~layers:[layer] ()
+             with NoAnswer _ -> ());
+            let reached = Strategy.reached () in
+            assert_bool "branch_packages marked reached even on Nothing"
+              (List.memq Strategy.branch_packages reached);
+            assert_bool "disabled name_consumed_matches marked reached without forcing"
+              (List.memq Strategy.name_consumed_matches reached);
+            assert_bool "inapplicable joint_retry not marked reached"
+              (not (List.memq Strategy.joint_retry reached))));
+
+    "failing attempt restores all_ex_types, sigma, and extype_id; Keep reinstates incumbent state" >:: (fun () ->
+        Terms.reset_state ();
+        let ex1 = Extype 1 in
+        let orig_sch = [], [], [TCons (booltype, [])], ex1, [] in
+        let alt_sch = [], [], [TCons (stringtype, [])], ex1, [] in
+        let extra_sch = [], [], [TCons (booltype, [])], Extype 2, [] in
+        Hashtbl.replace sigma ex1 orig_sch;
+        all_ex_types := [1, dummy_loc];
+        extype_id := 1;
+        let driver = Proposer.create () in
+        let leaf step =
+          if step = 0 then (
+            Hashtbl.replace sigma ex1 alt_sch;
+            all_ex_types := [2, dummy_loc; 1, dummy_loc];
+            extype_id := 2;
+            Hashtbl.add sigma (Extype 2) extra_sch;
+            raise (NoAnswer (Type_sort, "mutate and fail", None, dummy_loc)))
+          else (
+            (* Must see restored state before step 1 runs. *)
+            assert_equal [1, dummy_loc] !all_ex_types;
+            assert_equal 1 !extype_id;
+            assert_equal (Some orig_sch) (Hashtbl.find_opt sigma ex1);
+            assert_equal None (Hashtbl.find_opt sigma (Extype 2));
+            if step = 1 then (
+              Hashtbl.replace sigma ex1 alt_sch;
+              "incumbent")
+            else (
+              (* Speculative trial mutates state and loses. *)
+              Hashtbl.replace sigma ex1 orig_sch;
+              all_ex_types := [3, dummy_loc; 1, dummy_loc];
+              extype_id := 3;
+              Hashtbl.add sigma (Extype 3) extra_sch;
+              "loser")) in
+        let finish s = Proposer.{ bindings = [s, ([], [], TCons (booltype, []))];
+                                  items = []; reusable_schemes = [] } in
+        let layer = Proposer.make_layer [
+            {
+              switch = None;
+              ask = On_failure (fun _p _fail ->
+                  Some (fun () ->
+                      Problem (1, function Ok a -> Keep a | Error e -> Fail e)));
+            };
+            {
+              switch = None;
+              ask = On_answer (fun _p incumbent ->
+                  Some (fun () ->
+                      Tentative (2, fun _ -> Keep incumbent)));
+            };
+          ] in
+        Proposer.item driver ~finish ~leaf ~layers:[layer] 0;
+        (* Incumbent's state (alt_sch on Extype 1, no Extype 3) must be reinstated. *)
+        assert_equal [1, dummy_loc] !all_ex_types;
+        assert_equal 1 !extype_id;
+        assert_equal (Some alt_sch) (Hashtbl.find_opt sigma ex1);
+        assert_equal None (Hashtbl.find_opt sigma (Extype 3)));
+
+    "with_fits restores all three mode references after normal return and exception" >:: (fun () ->
+        let modes = NumS.{ affine = Recover; joint = Observe (ref false); guard = Recover } in
+        let inside = Proposer.with_fits modes (fun () ->
+            !NumS.affine_search = NumS.Recover && !NumS.guard_choice = NumS.Recover) in
+        assert_bool "modes active inside with_fits" inside;
+        assert_equal NumS.Ordinary !NumS.affine_search;
+        assert_equal NumS.Ordinary !NumS.joint_search;
+        assert_equal NumS.Ordinary !NumS.guard_choice;
+        (try
+           Proposer.with_fits modes (fun () -> raise Exit)
+         with Exit -> ());
+        assert_equal NumS.Ordinary !NumS.affine_search;
+        assert_equal NumS.Ordinary !NumS.joint_search;
+        assert_equal NumS.Ordinary !NumS.guard_choice);
+
+    "checker decides in the driver: refuted strategy rolls back to sound strategy (with unchecked negative control)" >:: (fun () ->
+        let unsound, sound = sound_and_unsound_candidates () in
+        let strat2_called = ref false in
+        let layers = [
+          Proposer.make_layer [
+            {
+              switch = None;
+              ask = Instead (fun () -> Some (fun () -> Answer unsound));
+            };
+            {
+              switch = None;
+              ask = Instead (fun () ->
+                  Some (fun () -> strat2_called := true; Answer sound));
+            };
+          ];
+        ] in
+        let leaf () = raise (NoAnswer (Type_sort, "no leaf", None, dummy_loc)) in
+        (* With real Checker.session: Strategy 1 is refuted, Strategy 2 is installed. *)
+        Checker.with_session (fun session ->
+            let driver = Proposer.create
+                ~accept:(Proposer.checker_accept session)
+                ~on_commit:(Checker.commit_items session) () in
+            Proposer.item driver ~finish:Fun.id ~leaf ~layers ();
+            assert_bool "strategy 2 ran after strategy 1 was refuted" !strat2_called;
+            let gamma, _ = Proposer.results driver in
+            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]);
+        (* Negative control: with checking disabled, Strategy 1 is installed and Strategy 2 never runs. *)
+        strat2_called := false;
+        let driver_unchecked = Proposer.create ~accept:(fun _ -> Proposer.Accepted) () in
+        Proposer.item driver_unchecked ~finish:Fun.id ~leaf ~layers ();
+        assert_bool "strategy 2 must not run when checking is disabled" (not !strat2_called);
+        let gamma_u, _ = Proposer.results driver_unchecked in
+        assert_equal [snd (List.hd unsound.bindings)] [List.assoc "f" gamma_u]);
+
+    "Undecided stops immediately without steering to later strategies; all-refuted installs nothing" >:: (fun () ->
+        let unsound, sound = sound_and_unsound_candidates () in
+        let strat2_called = ref false in
+        let leaf () = raise (NoAnswer (Type_sort, "no leaf", None, dummy_loc)) in
+        let layers = [
+          Proposer.make_layer [
+            { switch = None; ask = Instead (fun () -> Some (fun () -> Answer unsound)) };
+            { switch = None; ask = Instead (fun () -> Some (fun () -> strat2_called := true; Answer sound)) };
+          ];
+        ] in
+        let driver_undecided = Proposer.create
+            ~accept:(fun _ -> Proposer.Undecided (Checker.Rejected { msg = "timeout"; loc = dummy_loc; refuted = false }))
+            () in
+        (match Proposer.item driver_undecided ~finish:Fun.id ~leaf ~layers () with
+         | () -> assert_failure "Undecided must not be accepted"
+         | exception Checker.Rejected { refuted = false; _ } -> ());
+        assert_bool "Undecided must not steer to strategy 2" (not !strat2_called);
+        assert_equal ([], []) (Proposer.results driver_undecided);
+        (* All-refuted raises Checker.Rejected and installs nothing. *)
+        let driver_refuted = Proposer.create
+            ~accept:(fun _ -> Proposer.Refuted (Checker.Rejected { msg = "bad"; loc = dummy_loc; refuted = true }))
+            () in
+        let layers_one = [
+          Proposer.make_layer [
+            { switch = None; ask = Instead (fun () -> Some (fun () -> Answer unsound)) };
+          ];
+        ] in
+        (match Proposer.item driver_refuted ~finish:Fun.id ~leaf ~layers:layers_one () with
+         | () -> assert_failure "all-refuted must not be accepted"
+         | exception Checker.Rejected { refuted = true; _ } -> ());
+        assert_equal ([], []) (Proposer.results driver_refuted));
+
+    "unsound On_answer improvement is rejected by checker and keeps already-checked incumbent" >:: (fun () ->
+        let unsound, sound = sound_and_unsound_candidates () in
+        Checker.with_session (fun session ->
+            let driver = Proposer.create
+                ~accept:(Proposer.checker_accept session)
+                ~on_commit:(Checker.commit_items session) () in
+            let leaf () = sound in
+            let layer = Proposer.make_layer [
+                {
+                  switch = None;
+                  ask = On_answer (fun () _incumbent ->
+                      Some (fun () -> Answer unsound));
+                };
+              ] in
+            Proposer.item driver ~finish:Fun.id ~leaf ~layers:[layer] ();
+            let gamma, _ = Proposer.results driver in
+            assert_equal [snd (List.hd sound.bindings)] [List.assoc "f" gamma]));
+
+    "-no_cycles bypasses Cycles plugin, rejects witnessed cyclic fixtures, and keeps acyclic numeric aliases" >:: (fun () ->
+        Cycles.without (fun () ->
+            assert_equal [] (Cycles.layers ());
+            List.iter (fun (file, reason) ->
+                let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+                InvarGenTTest.assert_rejected (file ^ " without Cycles") reason
+                  (fun () -> ignore (InvarGenTTest.infer_source ~check:false source)))
+              [
+                "affine_cyclic_values", InvarGenTTest.Not_converging;
+                "word_guard_cycle", InvarGenTTest.Num_abduction;
+                "spectral_cyclic_value", InvarGenTTest.Num_abduction;
+                "caller_cyclic_value", InvarGenTTest.Num_abduction;
+                "folded_quadratic_cycle", InvarGenTTest.Num_abduction;
+              ];
+            (* General acyclic written numeric alias opening remains available. *)
+            let acyclic_alias = {|
+datatype Box : int
+datacons Mk : ∀n. Integer n ⟶ Box n
+external let hide : ∀n,k[0 ≤ k ∧ n ≤ k]. Box n = "()"
+let narrow : ∀n[n ≤ 0]. Box n = hide
+|} in
+            ignore (InvarGenTTest.infer_source acyclic_alias);
+            (* Non-cyclic fixtures still pass under -no_cycles. *)
+            List.iter (fun file ->
+                let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+                ignore (InvarGenTTest.infer_source source))
+              ["broader_guard"; "packed_closure"; "constructor_value_bounds"]));
+  ]

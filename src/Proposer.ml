@@ -1,0 +1,362 @@
+(** Proposer interface and single strategy driver for InvarGenT (#24).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+type finished_candidate = {
+  bindings : (string * Terms.typ_scheme) list;
+  items : Terms.annot_item list;
+  reusable_schemes : Terms.typ_scheme list;
+}
+
+type verdict =
+  | Accepted
+  | Refuted of exn
+  | Undecided of exn
+
+type 'p failure = {
+  exn : exn;
+  flags : NumS.abd_flags;
+  last : 'p;
+}
+
+type snapshot = {
+  all_ex_types : (int * Defs.loc) list;
+  extype_id : int;
+  sigma_ex :
+    (Terms.cns_name *
+     (Defs.var_name list * Terms.formula * Terms.typ list *
+      Terms.cns_name * Defs.var_name list)) list;
+}
+
+type checked_candidate = {
+  finished : finished_candidate;
+  state : snapshot;
+}
+
+type 'a found = {
+  value : 'a;
+  state : snapshot;
+  mutable checked : checked_candidate option;
+}
+
+let found_value f = f.value
+
+type ('p, 'a) candidates =
+  | Nothing
+  | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
+  | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
+  | Answer of 'a
+  | Keep of 'a found
+  | Fail of 'p failure
+  | Refuse of exn
+
+type ('p, 'a) ask =
+  | Instead of ('p -> (unit -> ('p, 'a) candidates) option)
+  | On_failure of ('p -> 'p failure -> (unit -> ('p, 'a) candidates) option)
+  | On_answer of ('p -> 'a found -> (unit -> ('p, 'a) candidates) option)
+
+type ('p, 'a) strategy = {
+  switch : Strategy.t option;
+  ask : ('p, 'a) ask;
+}
+
+type ('p, 'a) layer = {
+  strategies : ('p, 'a) strategy list;
+  on_enter : ('p -> 'p) option;
+  on_escape : ('p -> exn -> 'p failure option) option;
+}
+
+let make_layer ?on_enter ?on_escape strategies =
+  { strategies; on_enter; on_escape }
+
+let with_fits (fits : NumS.fits) f =
+  let prev_affine = !NumS.affine_search
+  and prev_joint = !NumS.joint_search
+  and prev_guard = !NumS.guard_choice in
+  NumS.affine_search := fits.affine;
+  NumS.joint_search := fits.joint;
+  NumS.guard_choice := fits.guard;
+  Fun.protect
+    ~finally:(fun () ->
+        NumS.affine_search := prev_affine;
+        NumS.joint_search := prev_joint;
+        NumS.guard_choice := prev_guard)
+    f
+
+let save () =
+  let all_ex_types = !Terms.all_ex_types in
+  let sigma_ex = List.filter_map (fun (i, _) ->
+      let tag = Terms.Extype i in
+      Option.map (fun sch -> tag, sch) (Hashtbl.find_opt Terms.sigma tag))
+      all_ex_types in
+  { all_ex_types; extype_id = !Terms.extype_id; sigma_ex }
+
+let restore snap =
+  let keep_ids = List.map fst snap.all_ex_types in
+  List.iter (fun (i, _) ->
+      if not (List.mem i keep_ids) then Hashtbl.remove Terms.sigma (Terms.Extype i))
+    !Terms.all_ex_types;
+  List.iter (fun (tag, sch) -> Hashtbl.replace Terms.sigma tag sch) snap.sigma_ex;
+  Terms.all_ex_types := snap.all_ex_types;
+  Terms.extype_id := snap.extype_id
+
+type driver = {
+  mutable gamma : (string * Terms.typ_scheme) list;
+  mutable reusable_cycle_schemes : Terms.typ_scheme list;
+  mutable rev_items : Terms.annot_item list;
+  enabled : Strategy.t -> bool;
+  accept : Terms.annot_item list -> verdict;
+  on_commit : Terms.annot_item list -> unit;
+  report : string -> Terms.typ_scheme -> unit;
+}
+
+let create
+    ?(initial_gamma = [])
+    ?(enabled = Strategy.default_enabled)
+    ?(accept = fun _ -> Accepted)
+    ?(on_commit = ignore)
+    ?(report = fun _ _ -> ())
+    () =
+  {
+    gamma = initial_gamma;
+    reusable_cycle_schemes = [];
+    rev_items = [];
+    enabled;
+    accept;
+    on_commit;
+    report;
+  }
+
+let checker_accept session items =
+  try
+    Checker.check_candidate session items;
+    Accepted
+  with
+  | Checker.Rejected { refuted = true; _ } as exn -> Refuted exn
+  | Checker.Rejected { refuted = false; _ } as exn -> Undecided exn
+
+let gamma d = d.gamma
+let reusable_cycle_schemes d = d.reusable_cycle_schemes
+let is_enabled d s = Strategy.consult ~enabled:d.enabled s
+let results d = List.rev d.gamma, List.rev d.rev_items
+
+(* Internal control exceptions for hard stops that bypass ordinary fallbacks. *)
+exception Undecided_stop of exn
+exception Refused_stop of exn
+
+let is_search_failure = function
+  | Terms.NoAnswer _ | Terms.Contradiction _ | Checker.Rejected _ -> true
+  | Failure msg when msg = "int_of_big_int" -> true
+  | _ -> false
+
+let solve driver ~finish ~leaf ~layers problem =
+  let item_snap = save () in
+  let first_refutation : exn option ref = ref None in
+  let record_refutation exn =
+    if !first_refutation = None then first_refutation := Some exn in
+  let check_found (f : 'a found) : (checked_candidate, exn) result =
+    match f.checked with
+    | Some cc -> Ok cc
+    | None ->
+      restore f.state;
+      let finished =
+        try Ok (finish f.value)
+        with exn when is_search_failure exn -> Error exn in
+      match finished with
+      | Error exn -> Error exn
+      | Ok finished ->
+        (* Save any existential types created during finishing (e.g. pattern
+           packing in LetVal) so commit retains them and rollback removes them. *)
+        let post_finish_state = save () in
+        match driver.accept finished.items with
+        | Accepted ->
+          let cc = { finished; state = post_finish_state } in
+          f.checked <- Some cc;
+          Ok cc
+        | Refuted exn ->
+          record_refutation exn;
+          Error exn
+        | Undecided exn ->
+          raise (Undecided_stop exn) in
+  let run_leaf ~tentative p =
+    restore item_snap;
+    try
+      let value = leaf p in
+      let f = { value; state = save (); checked = None } in
+      if tentative then Ok f
+      else
+        match check_found f with
+        | Ok _ -> Ok f
+        | Error exn ->
+          let flags = NumS.save_abd_flags () in
+          restore item_snap;
+          Error { exn; flags; last = p }
+    with exn when is_search_failure exn ->
+      let flags = NumS.save_abd_flags () in
+      restore item_snap;
+      Error { exn; flags; last = p } in
+  let consult_switch = function
+    | None -> true
+    | Some s -> is_enabled driver s in
+  let rec eval_layers ~tentative ls p =
+    match ls with
+    | [] -> run_leaf ~tentative p
+    | layer :: lower ->
+      let p = match layer.on_enter with None -> p | Some f -> f p in
+      let eval_below ~tentative p' = eval_layers ~tentative lower p' in
+      let rec run_candidates ~tentative ~speculative current = function
+        | Nothing -> current
+        | Answer value ->
+          let f = { value; state = save (); checked = None } in
+          if tentative then Ok f
+          else
+            (match check_found f with
+             | Ok _ -> Ok f
+             | Error exn ->
+               let flags = NumS.save_abd_flags () in
+               restore item_snap;
+               Error { exn; flags; last = p })
+        | Keep f ->
+          restore f.state;
+          if tentative then Ok f
+          else
+            (match check_found f with
+             | Ok _ -> Ok f
+             | Error exn ->
+               let flags = NumS.save_abd_flags () in
+               restore item_snap;
+               Error { exn; flags; last = p })
+        | Fail f -> Error f
+        | Refuse exn -> raise (Refused_stop exn)
+        | Problem (p', k) ->
+          let res = eval_below ~tentative:false p' in
+          run_candidates ~tentative ~speculative current (k res)
+        | Tentative (p', k) ->
+          let res =
+            try eval_below ~tentative:true p' with
+            | Defs.Report_toplevel _ as exn ->
+              let flags = NumS.save_abd_flags () in
+              restore item_snap;
+              Error { exn; flags; last = p' }
+            | NumS.Guard_search_limit _ as exn when speculative ->
+              let flags = NumS.save_abd_flags () in
+              restore item_snap;
+              Error { exn; flags; last = p' } in
+          run_candidates ~tentative ~speculative current (k res) in
+      let run_layer () =
+        (* First check if any Instead strategy in this layer takes over.
+           - [Nothing] declines, so the next [Instead] strategy (or the lower
+             layers) runs.
+           - A refuted [Answer] rolls back and continues to the next [Instead]
+             strategy or lower layers; [first_refutation] preserves the
+             rejection if no later candidate succeeds.
+           - A [Problem]/[Tentative] that terminates with [Ok] or [Error]
+             already ran the lower layers, so its outcome stands. *)
+        let rec try_instead = function
+          | [] -> None
+          | { switch; ask = Instead ask } :: rest ->
+            (match ask p with
+             | None -> try_instead rest
+             | Some thunk ->
+               if not (consult_switch switch) then try_instead rest
+               else
+                 match thunk () with
+                 | Nothing -> try_instead rest
+                 | Answer _ as c ->
+                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p } in
+                   (match run_candidates ~tentative ~speculative:false sentinel c with
+                    | Ok _ as ok -> Some ok
+                    | Error _ -> try_instead rest)
+                 | c ->
+                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p } in
+                   (match run_candidates ~tentative ~speculative:false sentinel c with
+                    | Error { exn = Exit; _ } -> try_instead rest
+                    | outcome -> Some outcome))
+          | _ :: rest -> try_instead rest in
+        let initial = match try_instead layer.strategies with
+          | Some res -> res
+          | None -> eval_below ~tentative p in
+        List.fold_left (fun outcome strat ->
+            match outcome, strat.ask with
+            | _, Instead _ -> outcome
+            | Error fail, On_failure ask ->
+              (match ask p fail with
+               | None -> outcome
+               | Some thunk ->
+                 if not (consult_switch strat.switch) then outcome
+                 else run_candidates ~tentative ~speculative:false outcome (thunk ()))
+            | Ok ans, On_answer ask ->
+              (match ask p ans with
+               | None -> outcome
+               | Some thunk ->
+                 if not (consult_switch strat.switch) then outcome
+                 else
+                   let next = run_candidates ~tentative ~speculative:true outcome (thunk ()) in
+                   (* If an improvement was refuted by the checker, keep the
+                      already-checked incumbent rather than turning an Ok into
+                      an Error. *)
+                   match next, ans.checked with
+                   | Error { exn = Checker.Rejected { refuted = true; _ }; _ }, Some _ ->
+                     restore ans.state;
+                     Ok ans
+                   | _ -> next)
+            | _ -> outcome)
+          initial layer.strategies in
+      try run_layer () with
+      | Undecided_stop _ as exn -> raise exn
+      | Refused_stop exn ->
+        (match layer.on_escape with
+         | Some handle ->
+           (match handle p exn with
+            | Some fail -> restore item_snap; Error fail
+            | None -> raise (Refused_stop exn))
+         | None -> raise (Refused_stop exn))
+      | exn ->
+        (match layer.on_escape with
+         | Some handle ->
+           (match handle p exn with
+            | Some fail -> restore item_snap; Error fail
+            | None -> raise exn)
+         | None -> raise exn) in
+  Strategy.with_selection driver.enabled @@ fun () ->
+  try
+    match eval_layers ~tentative:false (List.rev layers) problem with
+    | Ok f ->
+      (match check_found f with
+       | Ok cc ->
+         restore cc.state;
+         cc
+       | Error exn ->
+         restore item_snap;
+         raise exn)
+    | Error fail ->
+      restore item_snap;
+      (match !first_refutation with
+       | Some exn -> raise exn
+       | None ->
+         NumS.restore_abd_flags fail.flags;
+         raise fail.exn)
+  with
+  | Undecided_stop exn ->
+    restore item_snap;
+    raise exn
+  | Refused_stop exn ->
+    restore item_snap;
+    raise exn
+  | exn ->
+    restore item_snap;
+    raise exn
+
+let commit driver (cc : checked_candidate) =
+  restore cc.state;
+  driver.on_commit cc.finished.items;
+  driver.gamma <- cc.finished.bindings @ driver.gamma;
+  driver.reusable_cycle_schemes <-
+    cc.finished.reusable_schemes @ driver.reusable_cycle_schemes;
+  driver.rev_items <- List.rev_append cc.finished.items driver.rev_items;
+  List.iter (fun (x, sch) -> driver.report x sch) cc.finished.bindings
+
+let item driver ~finish ~leaf ~layers problem =
+  let cc = solve driver ~finish ~leaf ~layers problem in
+  commit driver cc

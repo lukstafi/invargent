@@ -6,12 +6,18 @@
     @since Mar 2013
 *)
 
-(** Retry a failed search with fitted scalar equations. *)
-val with_affine_retry : (unit -> 'a) -> 'a
-(** Retry a failed declaration with joint equation fits and projected numeric guards. *)
-val with_joint_retry : (unit -> 'a) -> 'a
-val observe_guard_choices : (unit -> 'a) -> 'a * bool
-val with_combined_guards : (unit -> 'a) -> 'a
+(** Search modes read by numeric abduction. Only {!Proposer.with_fits} writes
+    these references. *)
+type search_mode = Ordinary | Observe of bool ref | Recover
+type fits = {
+  affine : search_mode;
+  joint : search_mode;
+  guard : search_mode;
+}
+val ordinary_fits : fits
+val affine_search : search_mode ref
+val joint_search : search_mode ref
+val guard_choice : search_mode ref
 
 (** Try four times as many linear combinations (k,-k,1/k,-1/k). *)
 val abd_rotations : int ref
@@ -145,6 +151,15 @@ val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 val abd_candidates_flag : bool ref
+type abd_flags = {
+  timeout : bool;
+  candidates : bool;
+  fail : bool;
+}
+val save_abd_flags : unit -> abd_flags
+val restore_abd_flags : abd_flags -> unit
+val clear_abd_flags : unit -> unit
+val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
 (** Call [keep_abd_failure exn] when catching [exn]. It reads the current
     numeric budget flags and returns a function that restores them and
     re-raises [exn]. *)
@@ -272,20 +287,6 @@ val bounded_integer_points :
 val project_single_cell :
   ?max_rows:int -> vars:Defs.VarSet.t -> admission:NumDefs.formula ->
   NumDefs.formula -> NumDefs.formula option
-type cycle_domain = Outside_directions | Empty_cycle | Cycle_guard of NumDefs.formula
-
-(** A recursive data value with affine field indices. Project a common
-    inductive bound for each live guard direction when its pullbacks fit. *)
-val affine_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula ->
-  fields:NumDefs.term list list -> Defs.loc -> cycle_domain
-
-(** Infer the greatest public domain when a finite frontier of necessary word guards closes. *)
-val word_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula ->
-  fields:NumDefs.term list list -> Defs.loc -> cycle_domain
-
-(** Replay a direct constructor against the cells of a proposed recursive scheme. *)
-val replay_cycle : params:Defs.var_name list -> guard:NumDefs.formula -> fields:NumDefs.term list list ->
-  NumDefs.formula -> Defs.loc -> bool
 (** Check a numeric value alias after identifying the requested public tuple. *)
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
 (** A definition of a hidden index: a linear term, or the absolute value
@@ -298,29 +299,6 @@ type opening_def = Opening_eq of NumDefs.term | Opening_abs of NumDefs.term
     solved increments it. *)
 val instance_opening : ?lp_count:int ref -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
   NumDefs.formula -> Defs.loc -> (Defs.var_name * opening_def) list option
-(** If a cyclic scheme's domain is a quadratic or planar fold certified for
-    [(params, guard, fields)], return the tight-opening definitions of its
-    hidden indices in dependency order. *)
-val cycle_fold_opening : params:Defs.var_name list -> guard:NumDefs.formula ->
-  fields:NumDefs.term list list -> NumDefs.formula -> Defs.loc ->
-  (Defs.var_name * opening_def) list option
-(** Enlarge a certified cone by exact field preimages until it covers the caller domains. *)
-val caller_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula -> fields:NumDefs.term list list ->
-  demands:NumDefs.formula list -> Defs.loc -> NumDefs.formula option
-(** Recognize a folded scheme that a plain alias can reuse verbatim. *)
-val is_folded_domain : params:Defs.var_name list -> NumDefs.formula -> Defs.loc -> bool
-(** Greatest polyhedral domain for a recovered finite planar group or an infinite group at fixed slack. *)
-val exact_planar_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula ->
-  fields:NumDefs.term list list -> Defs.loc -> NumDefs.formula option
-(** Construct a private folded domain for an expanding planar norm or a quadratic guard orbit. *)
-val folded_caller_guard : params:Defs.var_name list -> guard:NumDefs.formula -> fields:NumDefs.term list list ->
-  demands:NumDefs.formula list -> Defs.loc -> NumDefs.formula option
-(** Private component bounds and field obligations for a checked spectral scheme. *)
-val spectral_cycle_guard : params:Defs.var_name list -> guard:NumDefs.formula ->
-  fields:NumDefs.term list list -> Defs.loc -> (NumDefs.formula * NumDefs.formula) option
-val join_cycle_guards : params:Defs.var_name list -> fields:NumDefs.term list list -> old:NumDefs.formula ->
-  guard:NumDefs.formula -> bounds:NumDefs.formula -> future:NumDefs.formula ->
-  Defs.loc -> NumDefs.formula option
 
 (** Feasibility of a numeric premise and a finite conjunction of
     admission => postcondition clauses. Use fresh private witnesses for each
@@ -407,3 +385,46 @@ val refutes_recursive_step :
   guard:NumDefs.formula ->
   NumDefs.formula ->
   Defs.loc option
+
+(** Internal linear-form and polytope helpers exported for {!Cycles} until
+    stage 4 (#25) replaces the numeric solver core. *)
+module Linear : sig
+  type w = (Defs.var_name * Num.num) list * Num.num * Defs.loc
+  type w_subst = w Defs.VarMap.t
+  type w_atom =
+    | Eq_w of w | Leq_w of w | Opti_w of (w * w) | Subopti_w of (w * w)
+  module CombMap : Map.S with type key = (Defs.var_name * Num.num) list
+  val state_cmp_v : Defs.var_name -> Defs.var_name -> int
+  val compare_comb : (Defs.var_name * Num.num) list -> (Defs.var_name * Num.num) list -> int
+  val compare_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w -> int
+  val equal_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w -> bool
+  val zero_p : w -> bool
+  val fvs_w : w -> Defs.VarSet.t
+  val norm_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w
+  val mult : Num.num -> w -> w
+  val sum_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w -> w
+  val diff : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w -> w
+  val subst_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w
+  val flatten : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> NumDefs.atom -> w_atom
+  val split_flatten :
+    cmp_v:(Defs.var_name -> Defs.var_name -> int) -> NumDefs.formula ->
+    w list * w list * (w * w) list * (w * w) list
+  val expand_cst : Num.num -> NumDefs.term
+  val expand_w : w -> NumDefs.term
+  val expand_atom : bool -> w -> NumDefs.atom
+  val implies_cnj_charged :
+    charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool
+  val search_row_charge : string -> int -> unit
+  val cycle_rows : NumDefs.formula -> w list
+  val cycle_point : ?pivot:(unit -> unit) -> w list -> Num.num Defs.VarMap.t option
+  val normalize_cycle_row : w -> w
+  val cycle_entails : ?pivot:(unit -> unit) -> w list -> Defs.loc -> w -> bool
+  val cycle_bound : Defs.var_name -> w -> Num.num * w
+  val cycle_abs : Defs.var_name -> Defs.VarSet.t -> w list -> w * w list
+  val cycle_coefficient : Defs.var_name -> (Defs.var_name * Num.num) list -> Num.num
+  val cycle_fibres : w list -> Defs.VarSet.t -> w list -> w list -> Defs.loc -> bool
+  val expand_opening_defs :
+    (Defs.var_name * [`Eq of w | `Abs of w]) list -> (Defs.var_name * opening_def) list
+  val project_cycle_rows : ?reduce:bool -> Defs.var_name list -> w list -> Defs.loc -> w list
+  val project_cycle_domain : Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
+end

@@ -1,0 +1,156 @@
+(** Proposer interface and single strategy driver for InvarGenT (#24).
+
+    A strategy is a value that either proposes a finished candidate answer
+    directly or reshapes the item problem for the driver to solve. One driver
+    owns the typing environment [gamma], reusable cycle schemes, existential
+    package rollback ([all_ex_types], [sigma], [extype_id]), solver mode
+    references ([NumS.affine_search], [NumS.joint_search], [NumS.guard_choice]),
+    and candidate acceptance through {!Checker}.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+(** A complete, ready-to-check candidate for one toplevel item. *)
+type finished_candidate = {
+  bindings : (string * Terms.typ_scheme) list;
+  items : Terms.annot_item list;
+  reusable_schemes : Terms.typ_scheme list;
+}
+
+(** The checker's three-way verdict on a candidate.
+    - [Accepted]: all obligations hold.
+    - [Refuted exn]: a definite counterexample with complete invariant
+      derivation; the driver rolls back and tries the next candidate.
+    - [Undecided exn]: the solver ran out of its limit or invariant derivation
+      was inconclusive; the driver stops immediately so load cannot steer
+      strategy selection (#39). *)
+type verdict =
+  | Accepted
+  | Refuted of exn
+  | Undecided of exn
+
+(** Failure recorded by an attempt, carrying its diagnostic abduction flags
+    and the problem that was last tried. *)
+type 'p failure = {
+  exn : exn;
+  flags : NumS.abd_flags;
+  last : 'p;
+}
+
+(** Abstract snapshot of existential-package state ([all_ex_types], [sigma],
+    [extype_id]). Owned by the driver. *)
+type snapshot
+
+(** Abstract handle to a tentative answer paired with the state snapshot left
+    by the attempt that produced it. *)
+type 'a found
+
+val found_value : 'a found -> 'a
+
+(** Abstract witness that a {!finished_candidate} passed the driver's checker
+    gate. Only {!Proposer} constructs values of this type, and only {!commit}
+    installs them. *)
+type checked_candidate
+
+(** Lazy, feedback-driven candidate stream returned by a strategy.
+    - [Nothing]: this strategy contributes no change; the outcome so far stands.
+    - [Problem (p, k)]: ask the driver to solve [p] in the layers beneath this
+      one (from the item's initial snapshot) and feed the result back to [k].
+    - [Tentative (p, k)]: like [Problem], but defer the checker gate until the
+      strategy filters the candidate and yields [Keep] or [Answer].
+    - [Answer a]: propose [a] directly; the driver finishes and checks it.
+    - [Keep f]: select an existing handle [f], reinstating its state and
+      checking it if it was produced tentatively.
+    - [Fail f]: replace the current failure and its diagnostic flags with [f].
+    - [Refuse exn]: abort the current item's search with [exn], bypassing
+      remaining strategies unless an enclosing layer's [on_escape] converts it. *)
+type ('p, 'a) candidates =
+  | Nothing
+  | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
+  | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
+  | Answer of 'a
+  | Keep of 'a found
+  | Fail of 'p failure
+  | Refuse of exn
+
+(** When a strategy is consulted. Returning [None] skips the strategy without
+    marking its switch reached; returning [Some thunk] consults the driver's
+    enabled predicate (marking the switch reached) and forces [thunk] only if
+    enabled. *)
+type ('p, 'a) ask =
+  | Instead of ('p -> (unit -> ('p, 'a) candidates) option)
+  | On_failure of ('p -> 'p failure -> (unit -> ('p, 'a) candidates) option)
+  | On_answer of ('p -> 'a found -> (unit -> ('p, 'a) candidates) option)
+
+type ('p, 'a) strategy = {
+  switch : Strategy.t option;
+  ask : ('p, 'a) ask;
+}
+
+(** One stratum of strategies. [on_enter], when present, allocates fresh
+    observation state for problems entering this layer; [on_escape], when
+    present, may convert an escaping exception (such as [Key_refuted] or
+    [NumS.Guard_search_limit]) into a layer-level failure. *)
+type ('p, 'a) layer = {
+  strategies : ('p, 'a) strategy list;
+  on_enter : ('p -> 'p) option;
+  on_escape : ('p -> exn -> 'p failure option) option;
+}
+
+val make_layer :
+  ?on_enter:('p -> 'p) ->
+  ?on_escape:('p -> exn -> 'p failure option) ->
+  ('p, 'a) strategy list ->
+  ('p, 'a) layer
+
+(** The sole writer of {!NumS.affine_search}, {!NumS.joint_search}, and
+    {!NumS.guard_choice}, always restoring them on return or exception. *)
+val with_fits : NumS.fits -> (unit -> 'a) -> 'a
+
+(** Abstract driver owning [gamma], [reusable_cycle_schemes], accepted items,
+    strategy selection, and checker session. *)
+type driver
+
+val create :
+  ?initial_gamma:(string * Terms.typ_scheme) list ->
+  ?enabled:(Strategy.t -> bool) ->
+  ?accept:(Terms.annot_item list -> verdict) ->
+  ?on_commit:(Terms.annot_item list -> unit) ->
+  ?report:(string -> Terms.typ_scheme -> unit) ->
+  unit ->
+  driver
+
+(** Build a checker-backed [accept] and [on_commit] pair from a persistent
+    {!Checker.session}. *)
+val checker_accept : Checker.session -> Terms.annot_item list -> verdict
+
+val gamma : driver -> (string * Terms.typ_scheme) list
+val reusable_cycle_schemes : driver -> Terms.typ_scheme list
+val is_enabled : driver -> Strategy.t -> bool
+val results : driver -> (string * Terms.typ_scheme) list * Terms.annot_item list
+
+(** Solve one item through [layers] (innermost first) over [leaf], finishing
+    and checking candidates before returning a {!checked_candidate}. Restores
+    existential state on failure. *)
+val solve :
+  driver ->
+  finish:('a -> finished_candidate) ->
+  leaf:('p -> 'a) ->
+  layers:('p, 'a) layer list ->
+  'p ->
+  checked_candidate
+
+(** Commit a {!checked_candidate} to [driver]: installs its bindings into
+    [gamma], records any [reusable_schemes], appends its [items], notifies
+    [on_commit], and calls [report]. Nothing outside {!Proposer} can install
+    an answer. *)
+val commit : driver -> checked_candidate -> unit
+
+(** Solve and immediately commit one item. *)
+val item :
+  driver ->
+  finish:('a -> finished_candidate) ->
+  leaf:('p -> 'a) ->
+  layers:('p, 'a) layer list ->
+  'p ->
+  unit

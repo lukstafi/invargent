@@ -6,7 +6,7 @@ let subsuites =
    AbductionTest.tests; DisjElimTest.tests;
    InvariantsTest.tests; InvarGenTTest.tests;
    CheckerTest.tests; HornTest.tests;
-   StrategyTest.tests; TraceTest.tests]
+   StrategyTest.tests; ProposerTest.tests; TraceTest.tests]
 
 (* ounit2 counts a todo case as a failure, so todo cases become skips with
    their reason kept. Each non-skipped case prints its wall time, OCaml CPU
