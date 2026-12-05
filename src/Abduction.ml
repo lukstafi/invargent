@@ -1408,24 +1408,26 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              on its own so a private witness in [cand] cannot mask a dropped
              public bound. *)
           let scope_checks =
-            map_some (fun (_, scope) ->
+            List.map (fun (_, scope) ->
                 let in_scope atoms =
                   List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
-                let full_local = in_scope ans_num in
-                match sat full_local with
-                | Left _ -> None
-                | Right full_local_state ->
-                  let local_excludes = still_excludes ~sat live_origs full_local in
-                  let local_brs =
-                    List.map (fun (prem, concl) ->
-                        let held_opt =
-                          match sat ~state:full_local_state prem with
-                          | Right st ->
-                            Some (List.filter (fun c -> impl st [c]) concl)
-                          | Left _ -> None in
-                        prem, held_opt, concl) br_checks in
-                  let local_calls = call_states_for full_local_state in
-                  Some (in_scope, local_excludes, local_brs, local_calls))
+                let baseline = lazy (
+                  let full_local = in_scope ans_num in
+                  match sat full_local with
+                  | Left _ -> None
+                  | Right full_local_state ->
+                    let local_excludes = still_excludes ~sat live_origs full_local in
+                    let local_brs =
+                      List.map (fun (prem, concl) ->
+                          let held_opt =
+                            match sat ~state:full_local_state prem with
+                            | Right st ->
+                              Some (List.filter (fun c -> impl st [c]) concl)
+                            | Left _ -> None in
+                          prem, held_opt, concl) br_checks in
+                    let local_calls = call_states_for full_local_state in
+                    Some (local_excludes, local_brs, local_calls)) in
+                scope, in_scope, baseline)
               xbvs in
           let sat_local cnj = sat_exn cnj
           and extend state prem = sat_exn ~state prem in
@@ -1435,21 +1437,34 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             List.for_all (fun x ->
                 not (impl state [x]) || interface_redundant ~sat_local ~impl x cand)
               removed &&
-            List.for_all (fun (in_scope, local_excludes, local_brs, local_calls) ->
-                let cand_local = in_scope cand in
-                match sat cand_local with
-                | Left _ -> false
-                | Right local_state ->
-                  local_excludes cand_local &&
-                  List.for_all (fun (prem, held_opt, full_concl) ->
-                      let needed = match held_opt with
-                        | Some held -> held
-                        | None -> full_concl in
-                      if needed = [] then true
-                      else
-                        try impl (sat_exn ~state:local_state prem) needed
-                        with Contradiction _ -> true) local_brs &&
-                  preserves_calls_for local_calls local_state cand)
+            let changed_fvs =
+              List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) cand)) ans_num @
+              List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) ans_num)) cand
+              |> List.map NumDefs.fvs_atom in
+            List.for_all (fun (scope, in_scope, baseline) ->
+                (* An untouched scope has the same local conjunction as [ans_num],
+                   so its baseline obligations hold by construction without
+                   forcing [baseline] or spending [Reval_budget]. *)
+                if not (List.exists (fun vs -> VarSet.subset vs scope) changed_fvs)
+                then true
+                else
+                  match Lazy.force baseline with
+                  | None -> true
+                  | Some (local_excludes, local_brs, local_calls) ->
+                    let cand_local = in_scope cand in
+                    match sat cand_local with
+                    | Left _ -> false
+                    | Right local_state ->
+                      local_excludes cand_local &&
+                      List.for_all (fun (prem, held_opt, full_concl) ->
+                          let needed = match held_opt with
+                            | Some held -> held
+                            | None -> full_concl in
+                          if needed = [] then true
+                          else
+                            try impl (sat_exn ~state:local_state prem) needed
+                            with Contradiction _ -> true) local_brs &&
+                      preserves_calls_for local_calls local_state cand)
               scope_checks in
           let sufficient_cand removed cand =
             match sat cand with
