@@ -2898,6 +2898,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     | Error original -> Fail original)));
       };
     ] in
+  let retryable fail =
+    fail.refuted
+    || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
   (* Layer 2: source rewrites chained via [fail.last]. *)
   let layer2 =
     make_layer [
@@ -2907,16 +2910,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
             match fail.exn with
             | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
               when msg = "Answers do not converge" -> None
-            | NoAnswer _ | Contradiction _ ->
-              Some (fun () ->
-                  match branch_packages fail.last.expr fail.last.tests with
-                  | None -> Nothing
-                  | Some (e', tests') ->
-                    let p' = { fail.last with expr = e'; tests = tests' } in
-                    Problem (p', function
-                        | Ok ans -> Keep ans
-                        | Error _ -> Fail { fail with last = p' }))
-            | _ when fail.refuted ->
+            | _ when retryable fail ->
               Some (fun () ->
                   match branch_packages fail.last.expr fail.last.tests with
                   | None -> Nothing
@@ -2930,8 +2924,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       {
         switch = Some Strategy.name_consumed_matches;
         ask = On_failure (fun _p fail ->
-            match fail.exn with
-            | NoAnswer _ | Contradiction _ ->
+            if retryable fail then
               Some (fun () ->
                   match name_consumed_matches fail.last.expr fail.last.tests with
                   | None -> Nothing
@@ -2940,16 +2933,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     Problem (p', function
                         | Ok ans -> Keep ans
                         | Error _ -> Fail fail))
-            | _ when fail.refuted ->
-              Some (fun () ->
-                  match name_consumed_matches fail.last.expr fail.last.tests with
-                  | None -> Nothing
-                  | Some (e', tests') ->
-                    let p' = { fail.last with expr = e'; tests = tests' } in
-                    Problem (p', function
-                        | Ok ans -> Keep ans
-                        | Error _ -> Fail fail))
-            | _ -> None);
+            else None);
       };
     ] in
   (* Layer 3: affine_retry, fresh Observe unless already Recover from joint_retry. *)
@@ -2964,12 +2948,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
         {
           switch = Some Strategy.affine_retry;
           ask = On_failure (fun p fail ->
-              match p.fits.affine, fail.exn with
-              | NumS.Observe seen, (NoAnswer _ | Contradiction _) when !seen ->
-                Some (fun () ->
-                    Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
-                             function Ok ans -> Keep ans | Error _ -> Fail fail))
-              | NumS.Observe seen, _ when !seen && fail.refuted ->
+              match p.fits.affine with
+              | NumS.Observe seen when !seen && retryable fail ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
                              function Ok ans -> Keep ans | Error _ -> Fail fail))
@@ -3067,13 +3047,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
         {
           switch = Some Strategy.joint_retry;
           ask = On_failure (fun p fail ->
-              match p.fits.joint, fail.exn with
-              | NumS.Observe seen, (NoAnswer _ | Contradiction _) when !seen ->
-                Some (fun () ->
-                    Problem ({ p with fits = { p.fits with joint = NumS.Recover;
-                                                           affine = NumS.Recover } },
-                             function Ok ans -> Keep ans | Error _ -> Fail fail))
-              | NumS.Observe seen, _ when !seen && fail.refuted ->
+              match p.fits.joint with
+              | NumS.Observe seen when !seen && retryable fail ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with joint = NumS.Recover;
                                                            affine = NumS.Recover } },
@@ -3342,6 +3317,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               };
             ];
           ] in
+        (* The exceptions the pre-#24 [improve] caught (cf. [Proposer.is_search_failure]);
+           a failed improvement keeps the incumbent. *)
         let safe_scheme ans =
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
