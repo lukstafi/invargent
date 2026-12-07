@@ -747,6 +747,26 @@ class EvaluateSmokeTest(unittest.TestCase):
             assert_refused("changed_hash", "fixture_sha256 mismatch for 'liquid_bcopy'",
                            mutate_rows=change_hash)
 
+            def change_tags(recs):
+                recs = mark_timeout(recs)
+                for r in recs:
+                    if r["program"] == "liquid_bcopy":
+                        r["tags"] = "cyclic"
+                return recs
+
+            assert_refused("changed_tags", "tags mismatch for 'liquid_bcopy'",
+                           mutate_rows=change_tags)
+
+            assert_refused(
+                "bad_ablation_mode",
+                "unrecognized ablation_mode header",
+                mutate_header=lambda h: [
+                    "ablation_mode: bogus" if l.startswith("ablation_mode: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
             assert_refused(
                 "changed_rev",
                 "compiler revision mismatch",
@@ -1218,12 +1238,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                     f.write("# box: test-box\n")
                     f.write("# strategies: combined_guards\n")
                     f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
+                    f.write("# ablation_mode: reached\n")
                     f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
                     w = csv.writer(f)
                     w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
                     w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
-                                "accepts", "0.01", "reached: ", "", broader_hash])
-                by_name = {"broader_guard": ["broader_guard", "sprint", "", ""]}
+                                "accepts", "0.01", "reached: ", "", broader_hash, ""])
+                by_name = {"broader_guard": ["broader_guard", "sprint", "", "", ""]}
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
@@ -1565,10 +1586,37 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
                 "liquid_bcopy",
             ])
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            _, _, rows = evaluate.read_csv_with_header(os.path.join(out, "ablation.csv"))
+            csv_path = os.path.join(out, "ablation.csv")
+            hdr, fnames, rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(hdr)
+            self.assertEqual(meta["ablation_mode"], "full")
             by_key = {(r["program"], r["strategy"]): r for r in rows}
             self.assertEqual(by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
             self.assertEqual(by_key[("liquid_bcopy", "all")]["outcome"], "same")
+
+            # Recovering a timed-out baseline from --ablation-full must restore
+            # all strategy rows and the no_cycles row for an untagged program.
+            rec_dir = os.path.join(out, "recover_full")
+            os.makedirs(rec_dir)
+            base_row = dict(by_key[("liquid_bcopy", "none")])
+            base_row["outcome"] = "timeout"
+            base_row["baseline"] = "timeout"
+            base_row["detail"] = "reached: unknown"
+            rec_csv = os.path.join(rec_dir, "ablation.csv")
+            with open(rec_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fnames, extrasaction="ignore")
+                w.writeheader()
+                w.writerow(base_row)
+            shutil.copy(os.path.join(out, "ablation.md"), os.path.join(rec_dir, "ablation.md"))
+            recheck = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
+            self.assertEqual(recheck.returncode, 0, recheck.stderr)
+            _, _, rec_rows = evaluate.read_csv_with_header(rec_csv)
+            rec_by_key = {(r["program"], r["strategy"]): r for r in rec_rows}
+            self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["first_outcome"], "not run")
+            self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
+            self.assertEqual(len(rec_rows), len(rows))
 
 
 if __name__ == "__main__":

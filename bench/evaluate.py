@@ -57,11 +57,11 @@ columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
 or differs from the live checkout: `invargent`, `compiler_sha256`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
-`ablation_flags`, `limit`, and every recorded program's normalized `flags`
-in bench/programs.tsv and `fixture_sha256` in examples/. It does not
-require `date`, `ocaml`, `z3`, `machine`, or `load average` to match
-(ablation runs with `-no_check`). Legacy ablation.csv files without these
-provenance fields are refused.
+`ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
+normalized `flags` and `tags` in bench/programs.tsv and `fixture_sha256` in
+examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
+`load average` to match (ablation runs with `-no_check`). Legacy
+ablation.csv files without these provenance fields are refused.
 
 Only the Python standard library is needed.
 
@@ -204,6 +204,10 @@ def parse_tags(raw, *, program="?"):
     return frozenset(tags)
 
 
+def normalize_tags(raw, *, program="?"):
+    return ",".join(sorted(parse_tags(raw, program=program)))
+
+
 def load_programs(path=None):
     """Read bench/programs.tsv into a list of [program, tier, flags, tags, note]."""
     if path is None:
@@ -243,7 +247,7 @@ def read_csv_with_header(path, *, strict=False):
 
 PROVENANCE_META_KEYS = frozenset({
     "date", "invargent", "compiler_sha256", "ocaml", "z3", "box", "machine",
-    "strategies", "ablation_flags", "limit", "limits",
+    "strategies", "ablation_flags", "ablation_mode", "limit", "limits",
 })
 
 
@@ -960,6 +964,7 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
     header = tc + [
         "strategies: " + ", ".join(names),
         "ablation_flags: " + " ".join(ABLATION_FLAGS),
+        "ablation_mode: " + ("full" if args.ablation_full else "reached"),
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
         "infers, and the checker's verdicts depend on the machine's load.",
@@ -977,31 +982,33 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
         w = csv.writer(f)
         w.writerow(["program", "tier", "strategy", "outcome", "time",
                     "baseline", "baseline_time", "detail", "flags",
-                    "fixture_sha256"])
+                    "fixture_sha256", "tags"])
         for row in rows:
             b = base[row[0]]
             flags = normalize_flags(row[2])
             fhash = hashes[row[0]]
+            tags = normalize_tags(row[3], program=row[0])
             w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
                         b["verdict"], "%.2f" % b["time"],
                         "reached: " + ("unknown" if b["reached"] is None
                                        else ",".join(b["reached"])),
-                        flags, fhash])
+                        flags, fhash, tags])
             for s in names + [NO_CYCLES_VARIANT, "all"]:
                 if (row[0], s) in cells:
                     outcome, r = cells[(row[0], s)]
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
                                 b["verdict"], "%.2f" % b["time"], r["detail"],
-                                flags, fhash])
+                                flags, fhash, tags])
     render_ablation(args.out, header)
 
 
 ABLATION_REQUIRED_COLS = (
     "program", "tier", "strategy", "outcome", "time",
-    "baseline", "baseline_time", "detail", "flags", "fixture_sha256",
+    "baseline", "baseline_time", "detail", "flags", "fixture_sha256", "tags",
 )
 ABLATION_REQUIRED_META = (
-    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags", "limit",
+    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
+    "ablation_mode", "limit",
 )
 
 
@@ -1053,6 +1060,12 @@ def verify_ablation_inputs(path, by_name):
     if meta.get("ablation_flags") and meta["ablation_flags"] != cur_ablation_flags:
         errors.append("ablation_flags mismatch: recorded %r, current %r"
                       % (meta["ablation_flags"], cur_ablation_flags))
+    ablation_full = False
+    if meta.get("ablation_mode"):
+        if meta["ablation_mode"] == "full":
+            ablation_full = True
+        elif meta["ablation_mode"] != "reached":
+            errors.append("unrecognized ablation_mode header: %r" % meta["ablation_mode"])
     infer_timeout = None
     if meta.get("limit"):
         m = re.match(r"^InvarGenT (\d+) s\b", meta["limit"])
@@ -1065,6 +1078,7 @@ def verify_ablation_inputs(path, by_name):
     if not missing_cols and not dups:
         seen_flag_err = set()
         seen_hash_err = set()
+        seen_tag_err = set()
         seen_missing_prog = set()
         for r in records:
             if None in r or any(v is None for v in r.values()):
@@ -1092,6 +1106,12 @@ def verify_ablation_inputs(path, by_name):
                 seen_flag_err.add((prog, rec_flags))
                 errors.append("flags mismatch for %r: recorded %r, current %r"
                               % (prog, rec_flags, cur_flags))
+            cur_tags = normalize_tags(by_name[prog][3], program=prog)
+            rec_tags = r.get("tags") or ""
+            if rec_tags != cur_tags and (prog, rec_tags) not in seen_tag_err:
+                seen_tag_err.add((prog, rec_tags))
+                errors.append("tags mismatch for %r: recorded %r, current %r"
+                              % (prog, rec_tags, cur_tags))
             rec_hash = r.get("fixture_sha256") or ""
             if rec_hash != hashes[prog] and (prog, rec_hash) not in seen_hash_err:
                 seen_hash_err.add((prog, rec_hash))
@@ -1115,7 +1135,7 @@ def verify_ablation_inputs(path, by_name):
         sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
                  "- strategy registry mismatch: recorded %r, current %r"
                  % (path, recorded_strats, names))
-    return csv_header, records, names, sources, hashes, infer_timeout
+    return csv_header, records, names, sources, hashes, infer_timeout, ablation_full
 
 
 def recheck_timeouts(args):
@@ -1123,8 +1143,9 @@ def recheck_timeouts(args):
     outcomes. A cell that finishes the second time takes that verdict."""
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
-    prior_header, records, names, sources, hashes, infer_timeout = verify_ablation_inputs(
-        path, by_name)
+    prior_header, records, names, sources, hashes, infer_timeout, ablation_full = (
+        verify_ablation_inputs(path, by_name)
+    )
     args.infer_timeout = infer_timeout
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
                               for w in ("timeout", "killed"))
@@ -1172,8 +1193,9 @@ def recheck_timeouts(args):
             at = max(i for i, r in enumerate(records) if r["program"] == name)
             norm = normalize_flags(row[2])
             fhash = hashes[name]
-            variants = list(base["reached"] if base["reached"] is not None else names)
-            if needs_no_cycles(row, base["reached"]):
+            tags = normalize_tags(row[3], program=name)
+            variants = list(names if ablation_full or base["reached"] is None else base["reached"])
+            if needs_no_cycles(row, base["reached"], full=ablation_full):
                 variants.append(NO_CYCLES_VARIANT)
             variants.append("all")
             for s in variants:
@@ -1185,14 +1207,15 @@ def recheck_timeouts(args):
                     "outcome": compare(base, again), "time": "%.2f" % again["time"],
                     "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
                     "detail": again["detail"], "first_outcome": "not run",
-                    "flags": norm, "fixture_sha256": fhash})
+                    "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
         "recheck (`--recheck`): %d cells that timed out were run again, one at a "
         "time, on %s (box %s); load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
            current_box(), load_start, load_average())]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
-              "baseline_time", "detail", "first_outcome", "flags", "fixture_sha256"]
+              "baseline_time", "detail", "first_outcome", "flags",
+              "fixture_sha256", "tags"]
     with open(path, "w", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
