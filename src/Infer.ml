@@ -3265,9 +3265,12 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
       (match List.assoc_opt y env with
        | Some (yvs, yphi, yty) ->
          let fmap, rmap = freshen_vars scope yvs in
+         let ret_eqs = match expected_ty with
+           | Some exp -> match_order_eqs loc (hvsubst_typ fmap yty) exp
+           | None -> [] in
          let extra_hidden = if discarded then fvs_typ yty else VarSet.empty in
          record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
-           ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs:[]
+           ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs:ret_eqs
        | None -> ())
     | Cons (CNam "Tuple", args, _) ->
       let elem_tys = match expected_ty with
@@ -3279,16 +3282,21 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
     | Cons (k, args, loc) ->
       let arg_discarded, arg_expected, arg_premise =
         match Hashtbl.find_opt cns_table k with
-        | Some (cvs, cphi, cargtys, _, c_args) ->
+        | Some (cvs, cphi, cargtys, c_n, c_args) ->
           let fmap, rmap = freshen_vars scope cvs in
           let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
-          let call_eqs =
+          let c_args_f = List.map (hvsubst_typ fmap) c_args in
+          let arg_eqs =
             if List.length cargtys_f = List.length args then
               concat_map (fun (arg, expected) ->
                   match infer_expr_typ env scope arg with
                   | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
                   | None, eqs -> eqs) (List.combine args cargtys_f)
             else [] in
+          let ret_eqs = match expected_ty with
+            | Some exp -> match_order_eqs loc (TCons (c_n, c_args_f)) exp
+            | None -> [] in
+          let call_eqs = arg_eqs @ ret_eqs in
           let arg_fvs = fvs_typs cargtys in
           let res_fvs = fvs_typs c_args in
           let visible = VarSet.union res_fvs arg_fvs in
@@ -3336,15 +3344,19 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
            | Some (yvs, yphi, yty) ->
              let fmap, rmap = freshen_vars scope yvs in
              let yty_f = hvsubst_typ fmap yty in
-             let doms_f, _ = peel_arrows (List.length args) yty_f in
+             let doms_f, ret_f = peel_arrows (List.length args) yty_f in
              let doms_orig, ret_orig = peel_arrows (List.length args) yty in
-             let call_eqs =
+             let arg_eqs =
                if List.length doms_f = List.length args then
                  concat_map (fun (arg, expected) ->
                      match infer_expr_typ env scope arg with
                      | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
                      | None, eqs -> eqs) (List.combine args doms_f)
                else [] in
+             let ret_eqs = match expected_ty with
+               | Some exp -> match_order_eqs loc ret_f exp
+               | None -> [] in
+             let call_eqs = arg_eqs @ ret_eqs in
              let extra_hidden =
                if discarded && List.length doms_orig = List.length args then
                  VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
