@@ -384,8 +384,9 @@ val negation_elim :
   (NumDefs.formula * Defs.loc) list ->
   NumDefs.formula
 val separate_subst :
-  Defs.quant_ops -> ?no_csts:bool -> ?keep:Defs.VarSet.t ->
-  ?bvs:Defs.VarSet.t -> apply:bool -> NumDefs.formula ->
+  Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->
+  apply:bool -> NumDefs.formula ->
   Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
 
 val transitive_cl : Defs.quant_ops -> NumDefs.formula -> NumDefs.formula

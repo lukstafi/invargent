@@ -112,7 +112,7 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
                     (keep_uni || not (q.uni_v v))) sb in
   let sb_ty = filter cnj_typ in
   let sb_num, _, cnj_num =
-    NumS.separate_subst q ?keep ?bvs ~apply cnj_num in
+    NumS.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
   let sb_ord, cnj_ord = OrderS.separate_subst q cnj_ord in
   let sb_ord = filter sb_ord in

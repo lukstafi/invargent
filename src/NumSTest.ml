@@ -909,7 +909,22 @@ let tests = "NumS" >::: [
       separate_subst q ~no_csts:true ~keep:(VarSet.singleton x) ~apply:true input4 in
     assert_well_sorted sb;
     assert_equivalent input4 sb residual;
-    assert_bool "n is not bound to rational x" (not (VarMap.mem n sb)));
+    assert_bool "n is not bound to rational x" (not (VarMap.mem n sb));
+    (* 5. Recovery keeps defining equations for excluded universal/avoided variables. *)
+    let rank v = if v = y then 0 else if v = i then 1 else 2 in
+    let q_uni_n = {
+      q with
+      uni_v = (fun v -> v = n);
+      cmp_v = (fun a b ->
+          if a = b then Same_quant
+          else if rank a < rank b then Left_of else Right_of);
+    } in
+    let input5 = numeric_formula "i = 2 y ∧ n = 2 y" in
+    let _, sb, residual =
+      separate_subst q_uni_n ~keep_uni:false ~apply:true input5 in
+    assert_well_sorted sb;
+    assert_bool "universal n is not dropped into sb" (not (VarMap.mem n sb));
+    assert_equivalent input5 sb residual);
   "instance_opening and cycle_alias refuse fractional integer witnesses" >:: (fun () ->
     let k = VNam (Int_sort, "k") and y = VNam (Num_sort, "y") in
     let open_with hidden s =
@@ -925,13 +940,32 @@ let tests = "NumS" >::: [
       (Option.is_some (open_with y "1/2 n <= y ∧ -1/2 n <= y"));
     assert_bool "integer abs accepts n"
       (Option.is_some (open_with k "n <= k ∧ -n <= k"));
+    (* Chained affine definition simplifies 2 y = n ∧ k = 2 y to k := n. *)
+    assert_bool "chained affine witness simplifies k = 2 y to k = n"
+      (Option.is_some
+         (instance_opening ~premise:(numeric_formula "0<=n")
+            ~hidden:(vars_of_list [y; k])
+            (numeric_formula "2 y = n ∧ k = 2 y ∧ 0<=k") dummy_loc));
     let alias hidden s =
       cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4") ~hidden:(VarSet.singleton hidden)
         (numeric_formula s) dummy_loc in
     assert_bool "integer alias refuses 2 k = n" (not (alias k "2 k = n"));
     assert_bool "integer alias refuses 2 k <= n ∧ n <= 2 k" (not (alias k "2 k <= n ∧ n <= 2 k"));
     assert_bool "rational alias accepts 2 y = n" (alias y "2 y = n");
-    assert_bool "integer alias accepts k = n + 1" (alias k "k = n + 1"));
+    assert_bool "integer alias accepts k = n + 1" (alias k "k = n + 1");
+    (* Piecewise integral witness k = |n| on [-1, 1] stays accepted. *)
+    assert_bool "integer alias accepts piecewise k = |n| on [-1, 1]"
+      (cycle_alias ~premise:(numeric_formula "-1<=n ∧ n<=1")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "n<=k ∧ -n<=k ∧ k<=1") dummy_loc);
+    (* One-sided integer slack stays exact in unbounded replay projection. *)
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
+    let guard = numeric_formula "0<=i" in
+    let step = [Add [Lin (1,1,i); Cst (1,1)]; Lin (1,1,j)] in
+    let domain = numeric_formula
+        "0<=i ∧ l=65536 i ∧ m=65536 l ∧ n=65536 m ∧ k=65536 n ∧ j<=k ∧ i<=i2" in
+    assert_bool "one-sided integer slack projects without overflowing machine ints"
+      (Cycles.replay_cycle ~params:[i; j] ~guard ~fields:[step] domain dummy_loc));
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in
