@@ -37,6 +37,7 @@ let witnesses : (Strategy.t * string * change) list =
     boundary_probes, "interior_interval", r Num_budget;
     call_inputs, "callback_input", Rejects_saying "term abduction failed";
     export_precondition, "exported_min_precondition", r Hidden_extremum;
+    separate_precondition, "separate_precondition", r Hidden_extremum;
     supplier_pass, "crossing_caps", r Not_converging;
     recover_caller, "moving_floor_calls", r Not_converging;
     unsplit_retry, "moving_floor_rising_test", r Num_abduction;
@@ -49,17 +50,6 @@ let witnesses : (Strategy.t * string * change) list =
     cycle_caller, "caller_cyclic_value", r Num_abduction;
     cycle_folded, "folded_quadratic_cycle", r Num_abduction;
     alias_reuse, "weighted_prefix_cycle", Other_type;
-  ]
-
-(* Inline witness for [separate_precondition], added in #129 after #88. *)
-let inline_witnesses : (Strategy.t * string * string * change) list =
-  let open InvarGenTTest in
-  [
-    Strategy.separate_precondition, "separate_precondition",
-    "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun _ -> true\"\n\
-     let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n\
-     let at_boundary = f 0\n",
-    Rejects Hidden_extremum;
   ]
 
 (* The strategies with no witness fixture in examples/: the three proposal
@@ -88,39 +78,10 @@ let tests = "Strategy" >::: [
     "every strategy has a witness or is listed as needed by no fixture" >:: (fun () ->
         let covered =
           List.map (fun (s, _, _) -> s) witnesses @
-          List.map (fun (s, _, _, _) -> s) inline_witnesses @
           no_witness in
         List.iter (fun s ->
             assert_bool (s.Strategy.name ^ " has no witness and is not listed")
               (List.memq s covered)) (Strategy.all ()));
-    "each inline-witness strategy changes its witness when off" >:::
-    List.map (fun (s, label, source, expected) ->
-        (s.Strategy.name ^ ": " ^ label) >:: (fun () ->
-            let run () =
-              match InvarGenTTest.infer_source ~check:false source with
-              | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
-              | exception exn -> Error exn in
-            let default = Strategy.without ["export_precondition"] run in
-            let off = Strategy.without ["export_precondition"; s.Strategy.name] run in
-            match default, off, expected with
-            | Error exn, _, _ ->
-              assert_failure (label ^ " is rejected by default: " ^ Printexc.to_string exn)
-            | Ok _, _, Rejects reason ->
-              InvarGenTTest.assert_rejected (label ^ " without " ^ s.Strategy.name) reason
-                (fun () -> match off with Ok _ -> () | Error exn -> raise exn)
-            | Ok _, Ok _, Rejects_saying _ ->
-              assert_failure (label ^ " is accepted without " ^ s.Strategy.name)
-            | Ok _, Error exn, Rejects_saying part ->
-              let shown = Terms.pr_to_str Terms.pr_exception exn in
-              assert_bool (label ^ " without " ^ s.Strategy.name ^ ": " ^ shown)
-                (InvarGenTTest.contains shown part)
-            | Ok before, Ok after, Other_type ->
-              assert_bool (label ^ " has the same signature without " ^ s.Strategy.name)
-                (not (Aux.equal_modulo_layout before after))
-            | Ok _, Error exn, Other_type ->
-              assert_failure (label ^ " is rejected without " ^ s.Strategy.name ^ ": "
-                              ^ Printexc.to_string exn)))
-      inline_witnesses;
     "each strategy changes its witness when it is off" >:::
     List.map (fun (s, file, expected) ->
         (s.Strategy.name ^ ": " ^ file) >:: (fun () ->

@@ -1,243 +1,248 @@
-# name	tier	flags	note
-# The benchmark set of #17: every example with a .gadti.target, its tier, and the
-# flags the test suite runs it with. Tiers: dsolve (translated DSolve benchmarks),
-# gadt (other examples written before the November 2026 sprint), sprint (added
-# during the sprint or alongside a later compiler change).
+# name	tier	flags	tags	note
+# The benchmark set of #17: every example with a .gadti.target, its tier, the
+# flags the test suite runs it with, its tags, and a note. Tiers: dsolve
+# (translated DSolve benchmarks), gadt (other examples written before the
+# November 2026 sprint), sprint (added during the sprint or alongside a later
+# compiler change).
 # No dsolve or gadt program carries a type annotation on a definition. A program
 # with a written definition type belongs in sprint, and bench/test_evaluate.py
 # enforces the rule.
+# Tags (comma-separated, closed allowlist): cyclic (uses the Cycles plugin,
+# including written direct cycles that reach no cycle_* switch, so --ablation
+# exercises -no_cycles on it).
 # Six sprint examples lost their targets in #38: inference now rejects them,
 # and they stay here as rejections.
-affine_cyclic_values	sprint	-full_annot	
-affine_tag	sprint		
-avl_delmin_simpler	gadt		
-avl_tree	gadt		
-binary_plus	gadt		
-binary_plus_harder	gadt		todo in the test suite
-binary_upper_bound	gadt		
-binomial_heap	gadt		
-binomial_heap_merge	sprint		
-binomial_heap_nonrec	gadt		
-broader_guard	sprint		
-callback_input	sprint		
-caller_cyclic_value	sprint	-full_annot	
-capped_climb	sprint		
-capped_pair	sprint	-iterations_timeout 24	
-choice_arms	sprint		
-coherent_negative_guards	sprint		
-compact_array	gadt	-full_annot	
-compare_term_indices	sprint	-full_annot	
-concat_strings	gadt	-full_annot	
-constructor_value_bounds	sprint	-full_annot	
-constructor_value_view	sprint		
-crossing_caps	sprint		
-crossing_caps_annotated	sprint		
-diverging_result	sprint	-full_annot	
-double_rate_supplier	sprint		
-equal1_wrong	gadt		
-equal_assert	gadt		
-equal_test	gadt		
-equal_triple	sprint		
-equational_reas	gadt		
-erased_interval	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-eval	gadt		
-eval_alt_syntax	gadt		
-ex_config_pc	gadt		
-exported_max_precondition	sprint		
-exported_min_precondition	sprint		
-extremum_split_live	sprint		
-filter	gadt		
-filter_map	gadt		
-fixed_orbit	sprint	-full_annot	
-flatten_pairs	gadt		
-flatten_quadrs	gadt		
-flatten_septs	gadt	-term_abduction_timeout 3000 -num_abduction_rotations 4	
-folded_cyclic_value	sprint	-full_annot	
-folded_quadratic_cycle	sprint	-full_annot	
-four_state_interval	sprint		assert false form (#74)
-fractional_guard_result	sprint		assert false form (#74)
-function_alias	sprint		
-guard_contract	sprint		assert false form (#74)
-guard_overflow	sprint		
-guarded_client_key	sprint		
-guarded_interval_bands	sprint		assert false form (#74)
-guarded_payload	sprint		
-impossible_maximum	sprint		
-inferred_folded_cycle	sprint	-full_annot	
-interior_interval	sprint		assert false form (#74)
-interior_result_key	sprint		assert false form (#74)
-issue2	gadt	-full_annot -keep_assert_false	
-joint_affine_abduction	sprint		
-joint_native_guard	sprint		assert false form (#74). Integer rounding preserves the written domain 0 ≤ n ≤ 2 (#172)
-kept_discarded_retry	sprint		
-lattice_guard	sprint	-num_abduction_timeout 40	assert false form (#74). Rational abduction fails on the fractional intersection (follow-up to #170). The written typing passes the checker with integer operands and a rational key (#84)
-limit_result_keys	sprint	-num_abduction_timeout 40	assert false form (#74)
-liquid_bcopy	dsolve		
-liquid_bcopy_simpler	dsolve		
-liquid_bsearch	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder1	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder2	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder3	dsolve	-full_annot	Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder4	dsolve		todo in the test suite
-liquid_bsearch2_simpler	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_simpler2	dsolve		
-liquid_bsearch_harder	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch_simpler	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_dotprod	dsolve		
-liquid_dotprod_simpler	dsolve		
-liquid_fft	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_ffor	dsolve		
-liquid_fft_full	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_full_asserted	dsolve	-same_with_assertions	Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_simpler	dsolve	-same_with_assertions	Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_tests	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_gauss	dsolve		
-liquid_gauss2	dsolve	-prefer_bound_to_local	
-liquid_gauss_asserted	dsolve		
-liquid_gauss_harder	dsolve		todo in the test suite
-liquid_gauss_harder_asserted	dsolve		
-liquid_gauss_rowElim	dsolve		
-liquid_gauss_rowMax_2	dsolve		
-liquid_gauss_rowSwap	dsolve		
-liquid_gauss_simpler	dsolve		
-liquid_gauss_simpler_asserted	dsolve		
-liquid_heapsort	dsolve		Exact division can require a fractional index at an odd argument (#147).
-liquid_heapsort_heapify	dsolve		
-liquid_heapsort_heapify_simpler	dsolve		
-liquid_heapsort_heapify_simpler2	dsolve		
-liquid_heapsort_heapify_simpler3	dsolve		
-liquid_heapsort_heapsort	dsolve		
-liquid_heapsort_heapsort_simpler	dsolve		
-liquid_isort	dsolve		
-liquid_isort_full	dsolve		
-liquid_isort_harder	dsolve		
-liquid_isort_simpler	dsolve		
-liquid_isort_simpler1	dsolve		
-liquid_isort_simpler2	dsolve		
-liquid_isort_simpler3	dsolve		
-liquid_matmult	dsolve		
-liquid_queen	dsolve		
-liquid_queen_simpler	dsolve		
-liquid_quicksort	dsolve		
-liquid_simplex	dsolve	-full_annot	
-liquid_simplex_harder	dsolve		
-liquid_simplex_step_2	dsolve		
-liquid_simplex_step_2a	dsolve		
-liquid_simplex_step_3	dsolve		todo in the test suite
-liquid_simplex_step_3a	dsolve	-prefer_bound_to_local -only_off_by_1	
-liquid_simplex_step_4a	dsolve		
-liquid_simplex_step_5a	dsolve		
-liquid_simplex_step_6_2	dsolve		
-liquid_simplex_step_6_3	dsolve		
-liquid_simplex_step_6a	dsolve		
-liquid_simplex_step_6a_1	dsolve		
-liquid_simplex_step_6a_2	dsolve	-prefer_bound_to_local	
-liquid_simplex_step_6a_3	dsolve		
-liquid_simplex_step_7a	dsolve		
-liquid_tower	dsolve		
-liquid_tower_asserted	dsolve		
-liquid_tower_harder	dsolve	-prefer_bound_to_local	
-liquid_tower_showposts	dsolve		
-liquid_tower_simpler	dsolve		
-liquid_vecswap	dsolve		
-liquid_vecswap_simpler	dsolve		
-list_head	gadt		
-local_guard_helper	sprint		
-local_guard_pair	sprint		assert false form (#74)
-local_packed_guards	sprint		assert false form (#74)
-marked_calls	sprint		
-max_capped_climb	sprint		
-moving_cap_interval	sprint		
-moving_floor	sprint		
-moving_floor_calls	sprint		
-moving_floor_rising_test	sprint		
-moving_interval_guard	sprint		assert false form (#74)
-moving_native_menu	sprint	-num_abduction_timeout 40	assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
-mutual_recursion_eval	gadt		
-mutual_recursion_eval_docs	gadt	-full_annot	
-mutual_simple_recursion_eval	gadt		
-non_outsidein_rx	gadt		
-non_pointwise_avl	gadt		
-non_pointwise_avl_delmin	gadt		
-non_pointwise_avl_delmin2	gadt		
-non_pointwise_avl_delmin_modified	gadt		
-non_pointwise_avl_small	gadt		
-non_pointwise_avl_small_rec	gadt		
-non_pointwise_fd_comp	gadt		
-non_pointwise_fd_comp2	gadt		
-non_pointwise_fd_comp_harder	gadt		todo in the test suite
-non_pointwise_leq	gadt	-prefer_guess	
-non_pointwise_run_state	gadt		
-non_pointwise_run_state2	gadt		
-non_pointwise_split	gadt		
-non_pointwise_vary	gadt		
-non_pointwise_zip1	gadt		
-non_pointwise_zip1_modified	gadt	-prefer_guess	
-non_pointwise_zip1_simpler	gadt	-prefer_guess	
-non_pointwise_zip1_simpler2	gadt	-prefer_guess	
-oblique_guard	sprint		
-observed_coordinate	sprint		
-observed_tag	sprint		
-only_guarded_arm	sprint	-full_annot	
-opaque_guard	sprint		
-opposite_result_bands	sprint		assert false form (#74)
-ordered_calls	sprint		
-packed_closure	sprint	-full_annot	
-packed_payload	sprint		
-pointwise_avl_ins	gadt		
-pointwise_avl_rotl	gadt		
-pointwise_extract	gadt		
-pointwise_extract0	gadt		
-pointwise_extract1	gadt		
-pointwise_extract2	gadt		
-pointwise_head	gadt		todo in the test suite
-pointwise_rbtree_rotate	gadt		
-pointwise_refine	gadt		
-pointwise_run_state	gadt		
-pointwise_zip2	gadt		
-pointwise_zip2_harder	gadt		
-pointwise_zip2_simpler1	gadt		
-pointwise_zip2_simpler2	gadt		
-pointwise_zip2_simpler3	gadt		
-pointwise_zip2_simpler4	gadt		
-private_result_key	sprint		assert false form (#74)
-public_interval_bound	sprint		assert false form (#74)
-punctured_two_keys	sprint		assert false form (#74)
-redundant_supplier	sprint		
-reflected_floor	sprint		
-reflected_result_key	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-result_dependent_key	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-scaled_coordinate	sprint		
-scaled_result_key	sprint		assert false form (#74)
-separated_result_keys	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-separating_pair	sprint		
-shared_result_allowance	sprint		
-shifted_capped_climb	sprint		
-signed_tag	sprint		
-simple_eval	gadt		
-simple_when	gadt		
-skew_floor	sprint		
-spectral_cyclic_value	sprint	-full_annot	
-split_shifted_climb	sprint		
-staged_result_keys	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-state_coordinate	sprint		
-state_dependent_interval	sprint		assert false form (#74)
-switched_result_band	sprint		assert false form (#74)
-symbolic_floor_hint	sprint		
-tagged_floor	sprint		
-tied_result_keys	sprint		assert false form (#74)
-tighter_supplier	sprint		
-toplevel_pattern_hidden	sprint		
-translated_coordinate	sprint		
-two_input_interval	sprint		assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
-unconstrained_result	sprint	-full_annot	
-unit_floor_shift	sprint		
-unreachable_payload	sprint		assert false form (#74)
-unused_result_key	sprint		assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
-variable_width_interval	sprint		assert false form (#74)
-weighted_prefix_cycle	sprint	-full_annot	
-word_guard_cycle	sprint	-full_annot	
-written_callback	sprint		
-written_precondition	sprint		
-written_precondition_linear	sprint		
+affine_cyclic_values	sprint	-full_annot	cyclic	
+affine_tag	sprint			
+avl_delmin_simpler	gadt			
+avl_tree	gadt			
+binary_plus	gadt			
+binary_plus_harder	gadt			todo in the test suite
+binary_upper_bound	gadt			
+binomial_heap	gadt			
+binomial_heap_merge	sprint			
+binomial_heap_nonrec	gadt			
+broader_guard	sprint			
+callback_input	sprint			
+caller_cyclic_value	sprint	-full_annot	cyclic	
+capped_climb	sprint			
+capped_pair	sprint	-iterations_timeout 24		
+choice_arms	sprint			
+coherent_negative_guards	sprint			
+compact_array	gadt	-full_annot		
+compare_term_indices	sprint	-full_annot		
+concat_strings	gadt	-full_annot		
+constructor_value_bounds	sprint	-full_annot		
+constructor_value_view	sprint			
+crossing_caps	sprint			
+crossing_caps_annotated	sprint			
+diverging_result	sprint	-full_annot		
+double_rate_supplier	sprint			
+equal1_wrong	gadt			
+equal_assert	gadt			
+equal_test	gadt			
+equal_triple	sprint			
+equational_reas	gadt			
+erased_interval	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+eval	gadt			
+eval_alt_syntax	gadt			
+ex_config_pc	gadt			
+exported_max_precondition	sprint			
+exported_min_precondition	sprint			
+extremum_split_live	sprint			
+filter	gadt			
+filter_map	gadt			
+fixed_orbit	sprint	-full_annot	cyclic	
+flatten_pairs	gadt			
+flatten_quadrs	gadt			
+flatten_septs	gadt	-term_abduction_timeout 3000 -num_abduction_rotations 4		
+folded_cyclic_value	sprint	-full_annot	cyclic	
+folded_quadratic_cycle	sprint	-full_annot	cyclic	
+four_state_interval	sprint			assert false form (#74)
+fractional_guard_result	sprint			assert false form (#74)
+function_alias	sprint			
+guard_contract	sprint			assert false form (#74)
+guard_overflow	sprint			
+guarded_client_key	sprint			
+guarded_interval_bands	sprint			assert false form (#74)
+guarded_payload	sprint			
+impossible_maximum	sprint			
+inferred_folded_cycle	sprint	-full_annot	cyclic	
+interior_interval	sprint			assert false form (#74)
+interior_result_key	sprint			assert false form (#74)
+issue2	gadt	-full_annot -keep_assert_false		
+joint_affine_abduction	sprint			
+joint_native_guard	sprint			assert false form (#74). Integer rounding preserves the written domain 0 ≤ n ≤ 2 (#172)
+kept_discarded_retry	sprint			
+lattice_guard	sprint	-num_abduction_timeout 40		assert false form (#74). Rational abduction fails on the fractional intersection (follow-up to #170). The written typing passes the checker with integer operands and a rational key (#84)
+limit_result_keys	sprint	-num_abduction_timeout 40		assert false form (#74)
+liquid_bcopy	dsolve			
+liquid_bcopy_simpler	dsolve			
+liquid_bsearch	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder1	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder2	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder3	dsolve	-full_annot		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_harder4	dsolve			todo in the test suite
+liquid_bsearch2_simpler	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_simpler2	dsolve			
+liquid_bsearch_harder	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch_simpler	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_dotprod	dsolve			
+liquid_dotprod_simpler	dsolve			
+liquid_fft	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_ffor	dsolve			
+liquid_fft_full	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_full_asserted	dsolve	-same_with_assertions		Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_simpler	dsolve	-same_with_assertions		Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_tests	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_gauss	dsolve			
+liquid_gauss2	dsolve	-prefer_bound_to_local		
+liquid_gauss_asserted	dsolve			
+liquid_gauss_harder	dsolve			todo in the test suite
+liquid_gauss_harder_asserted	dsolve			
+liquid_gauss_rowElim	dsolve			
+liquid_gauss_rowMax_2	dsolve			
+liquid_gauss_rowSwap	dsolve			
+liquid_gauss_simpler	dsolve			
+liquid_gauss_simpler_asserted	dsolve			
+liquid_heapsort	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_heapsort_heapify	dsolve			
+liquid_heapsort_heapify_simpler	dsolve			
+liquid_heapsort_heapify_simpler2	dsolve			
+liquid_heapsort_heapify_simpler3	dsolve			
+liquid_heapsort_heapsort	dsolve			
+liquid_heapsort_heapsort_simpler	dsolve			
+liquid_isort	dsolve			
+liquid_isort_full	dsolve			
+liquid_isort_harder	dsolve			
+liquid_isort_simpler	dsolve			
+liquid_isort_simpler1	dsolve			
+liquid_isort_simpler2	dsolve			
+liquid_isort_simpler3	dsolve			
+liquid_matmult	dsolve			
+liquid_queen	dsolve			
+liquid_queen_simpler	dsolve			
+liquid_quicksort	dsolve			
+liquid_simplex	dsolve	-full_annot		
+liquid_simplex_harder	dsolve			
+liquid_simplex_step_2	dsolve			
+liquid_simplex_step_2a	dsolve			
+liquid_simplex_step_3	dsolve			todo in the test suite
+liquid_simplex_step_3a	dsolve	-prefer_bound_to_local -only_off_by_1		
+liquid_simplex_step_4a	dsolve			
+liquid_simplex_step_5a	dsolve			
+liquid_simplex_step_6_2	dsolve			
+liquid_simplex_step_6_3	dsolve			
+liquid_simplex_step_6a	dsolve			
+liquid_simplex_step_6a_1	dsolve			
+liquid_simplex_step_6a_2	dsolve	-prefer_bound_to_local		
+liquid_simplex_step_6a_3	dsolve			
+liquid_simplex_step_7a	dsolve			
+liquid_tower	dsolve			
+liquid_tower_asserted	dsolve			
+liquid_tower_harder	dsolve	-prefer_bound_to_local		
+liquid_tower_showposts	dsolve			
+liquid_tower_simpler	dsolve			
+liquid_vecswap	dsolve			
+liquid_vecswap_simpler	dsolve			
+list_head	gadt			
+local_guard_helper	sprint			
+local_guard_pair	sprint			assert false form (#74)
+local_packed_guards	sprint			assert false form (#74)
+marked_calls	sprint			
+max_capped_climb	sprint			
+moving_cap_interval	sprint			
+moving_floor	sprint			
+moving_floor_calls	sprint			
+moving_floor_rising_test	sprint			
+moving_interval_guard	sprint			assert false form (#74)
+moving_native_menu	sprint	-num_abduction_timeout 40		assert false form (#74). The checker accepts the inferred type with integer arguments and a rational key (#84)
+mutual_recursion_eval	gadt			
+mutual_recursion_eval_docs	gadt	-full_annot		
+mutual_simple_recursion_eval	gadt			
+non_outsidein_rx	gadt			
+non_pointwise_avl	gadt			
+non_pointwise_avl_delmin	gadt			
+non_pointwise_avl_delmin2	gadt			
+non_pointwise_avl_delmin_modified	gadt			
+non_pointwise_avl_small	gadt			
+non_pointwise_avl_small_rec	gadt			
+non_pointwise_fd_comp	gadt			
+non_pointwise_fd_comp2	gadt			
+non_pointwise_fd_comp_harder	gadt			todo in the test suite
+non_pointwise_leq	gadt	-prefer_guess		
+non_pointwise_run_state	gadt			
+non_pointwise_run_state2	gadt			
+non_pointwise_split	gadt			
+non_pointwise_vary	gadt			
+non_pointwise_zip1	gadt			
+non_pointwise_zip1_modified	gadt	-prefer_guess		
+non_pointwise_zip1_simpler	gadt	-prefer_guess		
+non_pointwise_zip1_simpler2	gadt	-prefer_guess		
+oblique_guard	sprint			
+observed_coordinate	sprint			
+observed_tag	sprint			
+only_guarded_arm	sprint	-full_annot		
+opaque_guard	sprint			
+opposite_result_bands	sprint			assert false form (#74)
+ordered_calls	sprint			
+packed_closure	sprint	-full_annot		
+packed_payload	sprint			
+pointwise_avl_ins	gadt			
+pointwise_avl_rotl	gadt			
+pointwise_extract	gadt			
+pointwise_extract0	gadt			
+pointwise_extract1	gadt			
+pointwise_extract2	gadt			
+pointwise_head	gadt			todo in the test suite
+pointwise_rbtree_rotate	gadt			
+pointwise_refine	gadt			
+pointwise_run_state	gadt			
+pointwise_zip2	gadt			
+pointwise_zip2_harder	gadt			
+pointwise_zip2_simpler1	gadt			
+pointwise_zip2_simpler2	gadt			
+pointwise_zip2_simpler3	gadt			
+pointwise_zip2_simpler4	gadt			
+private_result_key	sprint			assert false form (#74)
+public_interval_bound	sprint			assert false form (#74)
+punctured_two_keys	sprint			assert false form (#74)
+redundant_supplier	sprint			
+reflected_floor	sprint			
+reflected_result_key	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+result_dependent_key	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+scaled_coordinate	sprint			
+scaled_result_key	sprint			assert false form (#74)
+separate_precondition	sprint			
+separated_result_keys	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+separating_pair	sprint			
+shared_result_allowance	sprint			
+shifted_capped_climb	sprint			
+signed_tag	sprint			
+simple_eval	gadt			
+simple_when	gadt			
+skew_floor	sprint			
+spectral_cyclic_value	sprint	-full_annot	cyclic	
+split_shifted_climb	sprint			
+staged_result_keys	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+state_coordinate	sprint			
+state_dependent_interval	sprint			assert false form (#74)
+switched_result_band	sprint			assert false form (#74)
+symbolic_floor_hint	sprint			
+tagged_floor	sprint			
+tied_result_keys	sprint			assert false form (#74)
+tighter_supplier	sprint			
+toplevel_pattern_hidden	sprint			
+translated_coordinate	sprint			
+two_input_interval	sprint			assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
+unconstrained_result	sprint	-full_annot		
+unit_floor_shift	sprint			
+unreachable_payload	sprint			assert false form (#74)
+unused_result_key	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
+variable_width_interval	sprint			assert false form (#74)
+weighted_prefix_cycle	sprint	-full_annot	cyclic	
+word_guard_cycle	sprint	-full_annot	cyclic	
+written_callback	sprint			
+written_precondition	sprint			
+written_precondition_linear	sprint			

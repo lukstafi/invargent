@@ -1197,6 +1197,8 @@ let pick = efunction
             assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
+      "#192: recursive written precondition reaches separate_precondition" >::
+        run_example "separate_precondition";
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
         assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^

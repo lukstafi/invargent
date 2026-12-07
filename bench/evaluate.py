@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tabulate InvarGenT against CHC solvers on the benchmark set of #17.
 
-For every program in bench/programs.tsv:
+For every program in bench/programs.tsv (five tab-separated columns:
+program, tier, flags, tags, note; tags are comma-separated from the closed
+allowlist {cyclic}, rejecting unknown, empty, padded, or duplicate tags and
+malformed row widths):
 
 1. InvarGenT infers the types, the checker of #16 checks them, and the
    constraint is exported as constrained Horn clauses (-horn). Recorded:
@@ -40,7 +43,9 @@ These scans do not parse terms, types, expression bodies after `=`, or
 target signatures.
 
 With --ablation, the script instead runs InvarGenT alone with each proposal
-strategy switched off in turn (-disable), and writes ablation.csv and
+strategy switched off in turn (-disable), with `-no_cycles` on programs
+tagged `cyclic` or reaching a cyclic strategy (all programs under
+`--ablation-full`), and with `-disable all`, writing ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs.
 
@@ -52,11 +57,11 @@ columns and rows, verifies `compiler_sha256` before executing the binary,
 and fails closed if any required provenance field is missing, duplicated,
 or differs from the live checkout: `invargent`, `compiler_sha256`, `box`
 (comparing names with any trailing `.local` stripped), `strategies`,
-`ablation_flags`, `limit`, and every recorded program's normalized `flags`
-in bench/programs.tsv and `fixture_sha256` in examples/. It does not
-require `date`, `ocaml`, `z3`, `machine`, or `load average` to match
-(ablation runs with `-no_check`). Legacy ablation.csv files without these
-provenance fields are refused.
+`ablation_flags`, `ablation_mode`, `limit`, and every recorded program's
+normalized `flags` and `tags` in bench/programs.tsv and `fixture_sha256` in
+examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
+`load average` to match (ablation runs with `-no_check`). Legacy
+ablation.csv files without these provenance fields are refused.
 
 Only the Python standard library is needed.
 
@@ -180,17 +185,43 @@ def normalize_flags(flags):
 
 KNOWN_TIERS = frozenset({"dsolve", "gadt", "sprint"})
 UNANNOTATED_TIERS = frozenset({"dsolve", "gadt"})
+KNOWN_TAGS = frozenset({"cyclic"})
+
+
+def parse_tags(raw, *, program="?"):
+    """Parse a comma-separated tag cell from bench/programs.tsv (fail closed)."""
+    if not raw:
+        return frozenset()
+    tags = set()
+    for part in raw.split(","):
+        if not part or part != part.strip():
+            raise ValueError("%s: malformed tag list %r" % (program, raw))
+        if part not in KNOWN_TAGS:
+            raise ValueError("%s: unknown tag %r" % (program, part))
+        if part in tags:
+            raise ValueError("%s: duplicate tag %r" % (program, part))
+        tags.add(part)
+    return frozenset(tags)
+
+
+def normalize_tags(raw, *, program="?"):
+    return ",".join(sorted(parse_tags(raw, program=program)))
 
 
 def load_programs(path=None):
-    """Read bench/programs.tsv into a list of [program, tier, flags, note]."""
+    """Read bench/programs.tsv into a list of [program, tier, flags, tags, note]."""
     if path is None:
         path = os.path.join(ROOT, "bench", "programs.tsv")
     rows = []
     with open(path, encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             if not line.startswith("#") and line.strip():
-                rows.append((line.rstrip("\n").split("\t") + ["", "", "", ""])[:4])
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) != 5 or not parts[0]:
+                    raise ValueError("%s:%d: expected five tab-separated columns"
+                                     % (path, lineno))
+                parse_tags(parts[3], program=parts[0])
+                rows.append(parts)
     return rows
 
 
@@ -216,7 +247,7 @@ def read_csv_with_header(path, *, strict=False):
 
 PROVENANCE_META_KEYS = frozenset({
     "date", "invargent", "compiler_sha256", "ocaml", "z3", "box", "machine",
-    "strategies", "ablation_flags", "limit", "limits",
+    "strategies", "ablation_flags", "ablation_mode", "limit", "limits",
 })
 
 
@@ -395,7 +426,7 @@ def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
     if rows is None:
         rows = load_programs()
     offenders = []
-    for name, tier, _flags, _note in rows:
+    for name, tier, _flags, _tags, _note in rows:
         if not name:
             raise ValueError("empty program name in programs.tsv")
         if tier not in KNOWN_TIERS:
@@ -668,7 +699,7 @@ def expected_for(res, solver):
 
 
 def evaluate(row, args, solvers):
-    name, tier, flags, note = row
+    name, tier, flags, _tags, note = row
     flags = flags.split()
     if args.export_only and args.check_timeout is not None:
         flags += ["-check_timeout", str(args.check_timeout)]
@@ -774,7 +805,28 @@ def evaluate(row, args, solvers):
 # turn (-disable). The checker is off (-no_check): the question is what the
 # search infers, and the checker's verdicts depend on the machine's load.
 ABLATION_FLAGS = ["-no_check", "-no_verif", "-no_ml", "-reached"]
+NO_CYCLES_VARIANT = "no_cycles"
 REACHED = re.compile(r"^Strategies reached: (.*)$", re.M)
+
+
+def ablation_variant_flags(disable):
+    """CLI flags for one ablation variant (`[]`, `['no_cycles']`, or `['<name>']`)."""
+    if not disable:
+        return []
+    if disable == [NO_CYCLES_VARIANT]:
+        return ["-no_cycles"]
+    if NO_CYCLES_VARIANT in disable:
+        raise ValueError("cannot combine %r with -disable" % NO_CYCLES_VARIANT)
+    return ["-disable", ",".join(disable)]
+
+
+def needs_no_cycles(row, reached, *, full=False):
+    """Whether `--ablation` runs `-no_cycles` on this manifest row."""
+    if full or reached is None:
+        return True
+    if "cyclic" in parse_tags(row[3], program=row[0]):
+        return True
+    return any(s.startswith("cycle_") or s == "alias_reuse" for s in reached)
 
 
 def strategies():
@@ -795,7 +847,7 @@ def infer_alone(row, args, disable, source_bytes):
         with open(os.path.join(work, name + ".gadt"), "wb") as f:
             f.write(source_bytes)
         status, out, secs = run(
-            [EXE] + ABLATION_FLAGS + (["-disable", ",".join(disable)] if disable else [])
+            [EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
         got = os.path.join(work, name + ".gadti")
         res = {"time": secs, "signature": None, "detail": ""}
@@ -883,6 +935,8 @@ def ablation(rows, args, tc):
         tried = names if args.ablation_full or reached is None else reached
         for s in tried:
             pairs[(row[0], s)] = (row, [s])
+        if needs_no_cycles(row, reached, full=args.ablation_full):
+            pairs[(row[0], NO_CYCLES_VARIANT)] = (row, [NO_CYCLES_VARIANT])
         pairs[(row[0], "all")] = (row, ["all"])
     off = run_all(pairs)
     pool.shutdown()
@@ -910,6 +964,7 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
     header = tc + [
         "strategies: " + ", ".join(names),
         "ablation_flags: " + " ".join(ABLATION_FLAGS),
+        "ablation_mode: " + ("full" if args.ablation_full else "reached"),
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
         "infers, and the checker's verdicts depend on the machine's load.",
@@ -927,31 +982,33 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
         w = csv.writer(f)
         w.writerow(["program", "tier", "strategy", "outcome", "time",
                     "baseline", "baseline_time", "detail", "flags",
-                    "fixture_sha256"])
+                    "fixture_sha256", "tags"])
         for row in rows:
             b = base[row[0]]
             flags = normalize_flags(row[2])
             fhash = hashes[row[0]]
+            tags = normalize_tags(row[3], program=row[0])
             w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
                         b["verdict"], "%.2f" % b["time"],
                         "reached: " + ("unknown" if b["reached"] is None
                                        else ",".join(b["reached"])),
-                        flags, fhash])
-            for s in names + ["all"]:
+                        flags, fhash, tags])
+            for s in names + [NO_CYCLES_VARIANT, "all"]:
                 if (row[0], s) in cells:
                     outcome, r = cells[(row[0], s)]
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
                                 b["verdict"], "%.2f" % b["time"], r["detail"],
-                                flags, fhash])
+                                flags, fhash, tags])
     render_ablation(args.out, header)
 
 
 ABLATION_REQUIRED_COLS = (
     "program", "tier", "strategy", "outcome", "time",
-    "baseline", "baseline_time", "detail", "flags", "fixture_sha256",
+    "baseline", "baseline_time", "detail", "flags", "fixture_sha256", "tags",
 )
 ABLATION_REQUIRED_META = (
-    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags", "limit",
+    "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
+    "ablation_mode", "limit",
 )
 
 
@@ -1003,6 +1060,12 @@ def verify_ablation_inputs(path, by_name):
     if meta.get("ablation_flags") and meta["ablation_flags"] != cur_ablation_flags:
         errors.append("ablation_flags mismatch: recorded %r, current %r"
                       % (meta["ablation_flags"], cur_ablation_flags))
+    ablation_full = False
+    if meta.get("ablation_mode"):
+        if meta["ablation_mode"] == "full":
+            ablation_full = True
+        elif meta["ablation_mode"] != "reached":
+            errors.append("unrecognized ablation_mode header: %r" % meta["ablation_mode"])
     infer_timeout = None
     if meta.get("limit"):
         m = re.match(r"^InvarGenT (\d+) s\b", meta["limit"])
@@ -1015,6 +1078,7 @@ def verify_ablation_inputs(path, by_name):
     if not missing_cols and not dups:
         seen_flag_err = set()
         seen_hash_err = set()
+        seen_tag_err = set()
         seen_missing_prog = set()
         for r in records:
             if None in r or any(v is None for v in r.values()):
@@ -1042,6 +1106,12 @@ def verify_ablation_inputs(path, by_name):
                 seen_flag_err.add((prog, rec_flags))
                 errors.append("flags mismatch for %r: recorded %r, current %r"
                               % (prog, rec_flags, cur_flags))
+            cur_tags = normalize_tags(by_name[prog][3], program=prog)
+            rec_tags = r.get("tags") or ""
+            if rec_tags != cur_tags and (prog, rec_tags) not in seen_tag_err:
+                seen_tag_err.add((prog, rec_tags))
+                errors.append("tags mismatch for %r: recorded %r, current %r"
+                              % (prog, rec_tags, cur_tags))
             rec_hash = r.get("fixture_sha256") or ""
             if rec_hash != hashes[prog] and (prog, rec_hash) not in seen_hash_err:
                 seen_hash_err.add((prog, rec_hash))
@@ -1065,7 +1135,7 @@ def verify_ablation_inputs(path, by_name):
         sys.exit("Cannot --recheck %s; re-run --ablation instead:\n"
                  "- strategy registry mismatch: recorded %r, current %r"
                  % (path, recorded_strats, names))
-    return csv_header, records, names, sources, hashes, infer_timeout
+    return csv_header, records, names, sources, hashes, infer_timeout, ablation_full
 
 
 def recheck_timeouts(args):
@@ -1073,8 +1143,9 @@ def recheck_timeouts(args):
     outcomes. A cell that finishes the second time takes that verdict."""
     path = os.path.join(args.out, "ablation.csv")
     by_name = {fields[0]: fields for fields in load_programs()}
-    prior_header, records, names, sources, hashes, infer_timeout = verify_ablation_inputs(
-        path, by_name)
+    prior_header, records, names, sources, hashes, infer_timeout, ablation_full = (
+        verify_ablation_inputs(path, by_name)
+    )
     args.infer_timeout = infer_timeout
     timed_out = lambda r: any(w in r["outcome"] or r["baseline"] == w
                               for w in ("timeout", "killed"))
@@ -1122,7 +1193,12 @@ def recheck_timeouts(args):
             at = max(i for i, r in enumerate(records) if r["program"] == name)
             norm = normalize_flags(row[2])
             fhash = hashes[name]
-            for s in (base["reached"] if base["reached"] is not None else names) + ["all"]:
+            tags = normalize_tags(row[3], program=name)
+            variants = list(names if ablation_full or base["reached"] is None else base["reached"])
+            if needs_no_cycles(row, base["reached"], full=ablation_full):
+                variants.append(NO_CYCLES_VARIANT)
+            variants.append("all")
+            for s in variants:
                 again = infer_alone(row, args, [s], sources[name])
                 count += 1
                 at += 1
@@ -1131,14 +1207,15 @@ def recheck_timeouts(args):
                     "outcome": compare(base, again), "time": "%.2f" % again["time"],
                     "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
                     "detail": again["detail"], "first_outcome": "not run",
-                    "flags": norm, "fixture_sha256": fhash})
+                    "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
         "recheck (`--recheck`): %d cells that timed out were run again, one at a "
         "time, on %s (box %s); load average %s at the start, %s at the end"
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
            current_box(), load_start, load_average())]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
-              "baseline_time", "detail", "first_outcome", "flags", "fixture_sha256"]
+              "baseline_time", "detail", "first_outcome", "flags",
+              "fixture_sha256", "tags"]
     with open(path, "w", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
@@ -1216,7 +1293,7 @@ def render_ablation(out_dir, header):
                 "reached": None if reached == "unknown"
                 else [s for s in reached.split(",") if s]}
         else:
-            if r["strategy"] != "all" and r["strategy"] not in names:
+            if r["strategy"] not in (NO_CYCLES_VARIANT, "all") and r["strategy"] not in names:
                 names.append(r["strategy"])
             first = r.get("first_outcome") or ""
             cells[(r["program"], r["strategy"])] = r["outcome"] + (
@@ -1243,18 +1320,20 @@ def render_ablation(out_dir, header):
         names = [s for s in doc if s in names] + [s for s in names if s not in doc]
     outside = [p for p in progs if base[p]["verdict"] in ("timeout", "killed")]
     progs = [p for p in progs if p not in outside]
+    has_no_cycles = any((p, NO_CYCLES_VARIANT) in cells for p in progs)
+    extra = ([NO_CYCLES_VARIANT] if has_no_cycles else []) + ["all"]
     changed_cell = lambda p, s: not cells.get((p, s), "same").startswith(("same", "killed"))
     # The programs whose default run consulted each strategy; a default run
     # cut off by the time limit counts for every strategy.
     reached = {s: [p for p in progs if base[p]["reached"] is None
                    or s in base[p]["reached"]] for s in names}
-    changed = {s: [p for p in progs if changed_cell(p, s)] for s in names + ["all"]}
+    changed = {s: [p for p in progs if changed_cell(p, s)] for s in names + extra}
     needs = {p: [s for s in names if changed_cell(p, s)] for p in progs}
-    affected = [p for p in progs if needs[p] or changed_cell(p, "all")]
+    affected = [p for p in progs if needs[p] or any(changed_cell(p, v) for v in extra)]
     # A killed run gives no verdict: such a program is not counted unchanged.
     killed_cell = lambda p, s: cells.get((p, s), "").startswith("killed")
     inconclusive = [p for p in progs
-                    if any(killed_cell(p, s) for s in names + ["all"])]
+                    if any(killed_cell(p, s) for s in names + extra)]
     any_killed = bool(inconclusive)
     out = ["# Ablation of the proposal strategies", ""]
     out += ["Generated by `bench/evaluate.py --ablation`. Toolchain and machine:", ""]
@@ -1265,7 +1344,10 @@ def render_ablation(out_dir, header):
             "`rejects`, `timeout`, `accepts`: the verdict changed to this. A cell that "
             "changed is run a second time alone; `unstable` means the two runs "
             "disagree. The `all` row switches every strategy off at once, which also "
-            "shows the rows where two strategies cover for each other.", "",
+            "shows the rows where two strategies cover for each other."
+            + (" The `no_cycles` row switches the `Cycles` plugin off (`-no_cycles`) on "
+               "programs tagged `cyclic` in `programs.tsv` or reaching a cyclic strategy "
+               "(all programs under `--ablation-full`)." if has_no_cycles else ""), "",
             "`guard_erasure` gates certification of source `assert false` arms "
             "and the associated comparison and call proposals. Switches nest. "
             "`complement_proofs` collects "
@@ -1299,7 +1381,9 @@ def render_ablation(out_dir, header):
             len(ps) - len(hit) - len(open_), len(hit))
             + (" %d |" % len(open_) if any_killed else ""))
     out += ["", "A program is unchanged when its verdict and its inferred type are the "
-            "same with each strategy off in turn and with all of them off at once. "
+            "same with each strategy off in turn"
+            + (", with `-no_cycles` when tested," if has_no_cycles else "")
+            + " and with all of them off at once. "
             "A program whose default run times out has no verdict to compare with, "
             "so it is outside the ablation"
             + (": " + ", ".join("%s (%s)" % (p, tier[p]) for p in outside)
@@ -1307,10 +1391,20 @@ def render_ablation(out_dir, header):
     out += ["## Strategies", "",
             "| strategy | what it proposes | programs reaching it | programs changed | changes |",
             "|---|---|---|---|---|"]
-    for s in names + ["all"]:
+    variant_doc = {
+        NO_CYCLES_VARIANT: "disable the Cycles plugin (-no_cycles)",
+        "all": "every strategy off",
+    }
+    for s in names + extra:
+        if s in reached:
+            tested = len(reached[s])
+        elif s == NO_CYCLES_VARIANT:
+            tested = sum((p, NO_CYCLES_VARIANT) in cells for p in progs)
+        else:
+            tested = len(progs)
         out.append("| %s | %s | %s | %d | %s |" % (
-            s, doc.get(s, "every strategy off").strip(),
-            len(reached[s]) if s in reached else len(progs), len(changed[s]),
+            s, doc.get(s, variant_doc.get(s, "")).strip(),
+            tested, len(changed[s]),
             ", ".join("%s (%s)" % (p, cells[(p, s)]) for p in changed[s])))
     # A killed run has no verdict: its strategy is not shown to be unneeded.
     unused = [s for s in names if reached[s] and not changed[s]
@@ -1321,16 +1415,26 @@ def render_ablation(out_dir, header):
             "changes no row.", "",
             "**Reached by no program:** " + (", ".join(unreached) if unreached else "none")
             + ".", ""]
+    prog_head = ["program", "tier", "default run", "time (s)", "strategies it needs"]
+    if has_no_cycles:
+        prog_head.append(NO_CYCLES_VARIANT)
+    prog_head.append("all off")
     out += ["## Programs that change", "",
-            "| program | tier | default run | time (s) | strategies it needs | all off |",
-            "|---|---|---|---|---|---|"]
+            "| " + " | ".join(prog_head) + " |",
+            "|" + "---|" * len(prog_head)]
     for p in affected:
-        out.append("| %s | %s | %s | %.2f | %s | %s |" % (
-            p, tier[p], base[p]["verdict"], base[p]["time"],
+        prog_cells = [
+            p, tier[p], base[p]["verdict"], "%.2f" % base[p]["time"],
             ", ".join("%s (%s)" % (s, cells[(p, s)]) for s in needs[p]) or "none",
-            cells.get((p, "all"), "same")))
+        ]
+        if has_no_cycles:
+            prog_cells.append(cells.get((p, NO_CYCLES_VARIANT), ""))
+        prog_cells.append(cells.get((p, "all"), "same"))
+        out.append("| " + " | ".join(prog_cells) + " |")
     out += ["", "Programs not listed give the same verdict and type with every "
-            "strategy off, one at a time and all at once.", ""]
+            "strategy off, one at a time"
+            + (", with `-no_cycles` when tested," if has_no_cycles else "")
+            + " and all at once.", ""]
     with open(os.path.join(out_dir, "ablation.md"), "w") as f:
         f.write("\n".join(out))
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)

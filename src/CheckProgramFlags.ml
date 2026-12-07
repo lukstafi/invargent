@@ -1,8 +1,13 @@
 (* Compare the flags column with direct [test_case] and [run_example]
-   applications in the [tests] binding of InvarGenTTest.ml. Fixture names
-   and compiler options must be literals. Pass a fixture's compiler options
-   as arguments because the check cannot see settings changed around a call.
-   This includes calls under [todo].
+   applications in the [tests] binding of InvarGenTTest.ml, and validate the
+   tags column of bench/programs.tsv against a closed allowlist.
+   Recognised manifest columns (5, tab-separated): name, tier, flags, tags,
+   note. Recognised tags (comma-separated, no whitespace or duplicates):
+   "cyclic". Any other column count, empty tag segment, duplicate tag, or
+   unknown tag fails closed.
+   Fixture names and compiler options must be literals. Pass a fixture's
+   compiler options as arguments because the check cannot see settings
+   changed around a call. This includes calls under [todo].
    Signature comparators, callbacks, and OCaml output selection belong to
    the suite. Inline programs, calls in other bindings, and the table's
    notes and tiers are outside the comparison. *)
@@ -116,6 +121,22 @@ let show_flags flags =
   |> List.concat_map (function flag, None -> [flag] | flag, Some value -> [flag; value])
   |> String.concat " "
 
+let known_tags = ["cyclic"]
+
+let validate_tags report name raw =
+  if raw <> "" then
+    let seen = Hashtbl.create 4 in
+    List.iter (fun tag ->
+        if tag = "" || tag <> String.trim tag then
+          report (Printf.sprintf "%s: malformed tag list \"%s\"" name raw)
+        else if not (List.mem tag known_tags) then
+          report (Printf.sprintf "%s: unknown tag \"%s\"" name tag)
+        else if Hashtbl.mem seen tag then
+          report (Printf.sprintf "%s: duplicate tag \"%s\"" name tag)
+        else
+          Hashtbl.replace seen tag ())
+      (String.split_on_char ',' raw)
+
 let () =
   let source = Sys.argv.(1) and table = Sys.argv.(2) in
   let fixtures = read_fixtures source in
@@ -128,16 +149,17 @@ let () =
       In_channel.input_lines input |> List.iteri (fun i line ->
           if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
             match String.split_on_char '\t' line with
-            | [name; _; flags; _] when name <> "" ->
+            | [name; _; flags; tags; _] when name <> "" ->
               if Hashtbl.mem rows name then report "duplicate row for %s" name;
               Hashtbl.replace rows name ();
+              validate_tags (report "%s") name tags;
               let expected = expected_flags name (Hashtbl.find_all fixtures name) in
               let actual = String.split_on_char ' ' (String.trim flags)
                            |> List.filter ((<>) "") in
               if not (flags_match expected actual) then
                 report "%s: expected \"%s\", found \"%s\"" name
                   (show_flags expected) (String.concat " " actual)
-            | _ -> report "line %d must have four tab-separated columns" (i + 1)));
+            | _ -> report "line %d must have five tab-separated columns" (i + 1)));
   Hashtbl.to_seq_keys fixtures |> List.of_seq |> List.sort_uniq String.compare
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then

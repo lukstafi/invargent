@@ -12,9 +12,10 @@ malformed inputs). Also covers the pinned pre-witness diagnostic reader.
 Temporary outputs go to $RUNNER_TEMP when set.
 
 Also covers row comparison across CSV schemas, export-only runs with a
-supplied compiler, the main table's independently recorded verdicts, and the
+supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
-definition.
+definition, manifest tag validation, `separate_precondition` ablation, and
+`-no_cycles` ablation over tagged written direct cycles.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
@@ -92,8 +93,8 @@ def run_floor(cli_args, env=None):
 class ManifestAnnotationTest(unittest.TestCase):
     def test_dsolve_and_gadt_rows_carry_no_annotations(self):
         rows = evaluate.load_programs()
-        self.assertTrue(any(tier == "dsolve" for _, tier, _, _ in rows))
-        self.assertTrue(any(tier == "gadt" for _, tier, _, _ in rows))
+        self.assertTrue(any(tier == "dsolve" for _, tier, _, _, _ in rows))
+        self.assertTrue(any(tier == "gadt" for _, tier, _, _, _ in rows))
         offenders = evaluate.annotated_in_unannotated_tiers(rows)
         self.assertEqual(
             offenders,
@@ -135,10 +136,10 @@ class ManifestAnnotationTest(unittest.TestCase):
                 ) as f:
                     f.write(src)
             rows = [
-                ["clean_dsolve", "dsolve", "", ""],
-                ["planted_dsolve", "dsolve", "", ""],
-                ["planted_gadt", "gadt", "", ""],
-                ["allowed_sprint", "sprint", "", ""],
+                ["clean_dsolve", "dsolve", "", "", ""],
+                ["planted_dsolve", "dsolve", "", "", ""],
+                ["planted_gadt", "gadt", "", "", ""],
+                ["allowed_sprint", "sprint", "", "", ""],
             ]
             self.assertEqual(
                 evaluate.annotated_in_unannotated_tiers(rows, examples_dir=examples_dir),
@@ -151,19 +152,19 @@ class ManifestAnnotationTest(unittest.TestCase):
         ) as examples_dir:
             with self.assertRaisesRegex(ValueError, "unknown tier"):
                 evaluate.annotated_in_unannotated_tiers(
-                    [["p", "GADT", "", ""]], examples_dir=examples_dir
+                    [["p", "GADT", "", "", ""]], examples_dir=examples_dir
                 )
             with self.assertRaisesRegex(ValueError, "empty program name"):
                 evaluate.annotated_in_unannotated_tiers(
-                    [["", "gadt", "", ""]], examples_dir=examples_dir
+                    [["", "gadt", "", "", ""]], examples_dir=examples_dir
                 )
             with self.assertRaises(FileNotFoundError):
                 evaluate.annotated_in_unannotated_tiers(
-                    [["missing_prog", "gadt", "", ""]], examples_dir=examples_dir
+                    [["missing_prog", "gadt", "", "", ""]], examples_dir=examples_dir
                 )
             with self.assertRaises(FileNotFoundError):
                 evaluate.annotated_in_unannotated_tiers(
-                    [["missing_sprint", "sprint", "", ""]], examples_dir=examples_dir
+                    [["missing_sprint", "sprint", "", "", ""]], examples_dir=examples_dir
                 )
 
     def test_annotation_scanner_forms_and_exclusions(self):
@@ -746,6 +747,26 @@ class EvaluateSmokeTest(unittest.TestCase):
             assert_refused("changed_hash", "fixture_sha256 mismatch for 'liquid_bcopy'",
                            mutate_rows=change_hash)
 
+            def change_tags(recs):
+                recs = mark_timeout(recs)
+                for r in recs:
+                    if r["program"] == "liquid_bcopy":
+                        r["tags"] = "cyclic"
+                return recs
+
+            assert_refused("changed_tags", "tags mismatch for 'liquid_bcopy'",
+                           mutate_rows=change_tags)
+
+            assert_refused(
+                "bad_ablation_mode",
+                "unrecognized ablation_mode header",
+                mutate_header=lambda h: [
+                    "ablation_mode: bogus" if l.startswith("ablation_mode: ") else l
+                    for l in h
+                ],
+                mutate_rows=mark_timeout,
+            )
+
             assert_refused(
                 "changed_rev",
                 "compiler revision mismatch",
@@ -1217,12 +1238,13 @@ class EntryAnyControlsTest(unittest.TestCase):
                     f.write("# box: test-box\n")
                     f.write("# strategies: combined_guards\n")
                     f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
+                    f.write("# ablation_mode: reached\n")
                     f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
                     w = csv.writer(f)
                     w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
                     w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
-                                "accepts", "0.01", "reached: ", "", broader_hash])
-                by_name = {"broader_guard": ["broader_guard", "sprint", "", ""]}
+                                "accepts", "0.01", "reached: ", "", broader_hash, ""])
+                by_name = {"broader_guard": ["broader_guard", "sprint", "", "", ""]}
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
                 self.assertIn("compiler_sha256 mismatch", str(cm.exception))
@@ -1389,6 +1411,212 @@ class EntryAnyControlsTest(unittest.TestCase):
                 evaluate.entry_any(res, "semi", st, horn_default, ["spacer"], [], work, args)
             self.assertEqual(res["any_expected"], "unsat")
             self.assertEqual(evaluate.disagreements([res], ["spacer"]), [])
+
+
+class ManifestTagsTest(unittest.TestCase):
+    def test_live_manifest_tags_and_separate_precondition(self):
+        rows = evaluate.load_programs()
+        by_name = {r[0]: r for r in rows}
+        self.assertIn("separate_precondition", by_name)
+        self.assertEqual(by_name["separate_precondition"][1], "sprint")
+        self.assertEqual(by_name["separate_precondition"][3], "")
+        expected_cyclic = {
+            "affine_cyclic_values",
+            "caller_cyclic_value",
+            "fixed_orbit",
+            "folded_cyclic_value",
+            "folded_quadratic_cycle",
+            "inferred_folded_cycle",
+            "spectral_cyclic_value",
+            "weighted_prefix_cycle",
+            "word_guard_cycle",
+        }
+        actual_cyclic = {
+            r[0] for r in rows
+            if "cyclic" in evaluate.parse_tags(r[3], program=r[0])
+        }
+        self.assertEqual(actual_cyclic, expected_cyclic)
+
+    def test_malformed_manifest_rows_and_tags_fail_closed(self):
+        bad_manifests = [
+            ("four columns", "a\tsprint\t\t\n"),
+            ("six columns", "a\tsprint\t\t\t\t\n"),
+            ("empty program", "\tsprint\t\t\t\n"),
+            ("unknown tag", "a\tsprint\t\tbogus\t\n"),
+            ("duplicate tag", "a\tsprint\t\tcyclic,cyclic\t\n"),
+            ("trailing comma", "a\tsprint\t\tcyclic,\t\n"),
+            ("padded tag", "a\tsprint\t\t cyclic\t\n"),
+        ]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-manifest-neg-", dir=temp_parent()
+        ) as scratch:
+            for label, content in bad_manifests:
+                with self.subTest(label=label):
+                    path = os.path.join(scratch, label.replace(" ", "_") + ".tsv")
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(content)
+                    with self.assertRaises(ValueError):
+                        evaluate.load_programs(path)
+
+    def test_ablation_variant_flags(self):
+        self.assertEqual(evaluate.ablation_variant_flags([]), [])
+        self.assertEqual(evaluate.ablation_variant_flags(["no_cycles"]), ["-no_cycles"])
+        self.assertEqual(
+            evaluate.ablation_variant_flags(["separate_precondition"]),
+            ["-disable", "separate_precondition"],
+        )
+        self.assertEqual(evaluate.ablation_variant_flags(["all"]), ["-disable", "all"])
+        with self.assertRaises(ValueError):
+            evaluate.ablation_variant_flags(["no_cycles", "all"])
+
+
+class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.path.exists(evaluate.EXE):
+            raise AssertionError(
+                f"{evaluate.EXE} is missing; run `dune build` first"
+            )
+
+    def test_ablation_covers_separate_precondition_and_written_cycles(self):
+        selected = [
+            "separate_precondition",
+            "fixed_orbit",
+            "folded_cyclic_value",
+            "broader_guard",
+        ]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-sep-cycles-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--ablation", "--jobs", "2", "--out", out,
+            ] + selected)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            csv_path = os.path.join(out, "ablation.csv")
+            md_path = os.path.join(out, "ablation.md")
+            _, _, rows = evaluate.read_csv_with_header(csv_path)
+            by_key = {(r["program"], r["strategy"]): r for r in rows}
+
+            # separate_precondition is reached and needed without disabling other switches.
+            sep_base = by_key[("separate_precondition", "none")]
+            self.assertEqual(sep_base["outcome"], "accepts")
+            self.assertIn("separate_precondition", sep_base["detail"])
+            self.assertEqual(
+                by_key[("separate_precondition", "separate_precondition")]["outcome"],
+                "rejects",
+            )
+            self.assertEqual(by_key[("separate_precondition", "all")]["outcome"], "rejects")
+            self.assertNotIn(("separate_precondition", "no_cycles"), by_key)
+            self.assertNotIn(("broader_guard", "no_cycles"), by_key)
+
+            # Written direct cycles reach no cycle_* switch, stay same under -disable all,
+            # and reject under -no_cycles because programs.tsv tags them cyclic.
+            for prog in ("fixed_orbit", "folded_cyclic_value"):
+                base = by_key[(prog, "none")]
+                self.assertEqual(base["outcome"], "accepts", prog)
+                self.assertNotIn("cycle_", base["detail"], prog)
+                self.assertEqual(by_key[(prog, "all")]["outcome"], "same", prog)
+                self.assertEqual(by_key[(prog, "no_cycles")]["outcome"], "rejects", prog)
+
+            md = read_text(md_path)
+            self.assertIn(
+                "| separate_precondition |", md
+            )
+            self.assertIn("separate_precondition (rejects)", md)
+            self.assertIn(
+                "| no_cycles | disable the Cycles plugin (-no_cycles) | 2 | 2 | "
+                "fixed_orbit (rejects), folded_cyclic_value (rejects) |",
+                md,
+            )
+            self.assertIn("| fixed_orbit | sprint | accepts |", md)
+            self.assertIn("| folded_cyclic_value | sprint | accepts |", md)
+
+            # --ablation-render reproduces ablation.md identically.
+            os.unlink(md_path)
+            render = run_evaluate(["--no-build", "--ablation-render", "--out", out])
+            self.assertEqual(render.returncode, 0, render.stderr)
+            self.assertEqual(read_text(md_path), md)
+
+            # --recheck reruns a timed-out no_cycles cell with -no_cycles and recovers
+            # a timed-out cyclic default with a no_cycles row.
+            recheck_dir = os.path.join(out, "recheck")
+            os.makedirs(recheck_dir)
+            hdr, fnames, orig_rows = evaluate.read_csv_with_header(csv_path)
+            mutated = []
+            for r in orig_rows:
+                r = dict(r)
+                if r["program"] == "fixed_orbit" and r["strategy"] == "no_cycles":
+                    r["outcome"] = "timeout"
+                    mutated.append(r)
+                elif r["program"] == "folded_cyclic_value":
+                    if r["strategy"] == "none":
+                        r["outcome"] = "timeout"
+                        r["baseline"] = "timeout"
+                        r["detail"] = "reached: unknown"
+                        mutated.append(r)
+                else:
+                    mutated.append(r)
+            recheck_csv = os.path.join(recheck_dir, "ablation.csv")
+            with open(recheck_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fnames, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(mutated)
+            shutil.copy(md_path, os.path.join(recheck_dir, "ablation.md"))
+            recheck = run_evaluate(["--no-build", "--recheck", "--out", recheck_dir])
+            self.assertEqual(recheck.returncode, 0, recheck.stderr)
+            _, _, rec_rows = evaluate.read_csv_with_header(recheck_csv)
+            rec_by_key = {(r["program"], r["strategy"]): r for r in rec_rows}
+            self.assertEqual(rec_by_key[("fixed_orbit", "no_cycles")]["first_outcome"], "timeout")
+            self.assertEqual(rec_by_key[("fixed_orbit", "no_cycles")]["outcome"], "rejects")
+            self.assertEqual(
+                rec_by_key[("folded_cyclic_value", "no_cycles")]["first_outcome"], "not run"
+            )
+            self.assertEqual(
+                rec_by_key[("folded_cyclic_value", "no_cycles")]["outcome"], "rejects"
+            )
+
+    def test_ablation_full_runs_no_cycles_on_acyclic_program(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-full-no-cycles-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--ablation-full", "--jobs", "2", "--out", out,
+                "liquid_bcopy",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            csv_path = os.path.join(out, "ablation.csv")
+            hdr, fnames, rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(hdr)
+            self.assertEqual(meta["ablation_mode"], "full")
+            by_key = {(r["program"], r["strategy"]): r for r in rows}
+            self.assertEqual(by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
+            self.assertEqual(by_key[("liquid_bcopy", "all")]["outcome"], "same")
+
+            # Recovering a timed-out baseline from --ablation-full must restore
+            # all strategy rows and the no_cycles row for an untagged program.
+            rec_dir = os.path.join(out, "recover_full")
+            os.makedirs(rec_dir)
+            base_row = dict(by_key[("liquid_bcopy", "none")])
+            base_row["outcome"] = "timeout"
+            base_row["baseline"] = "timeout"
+            base_row["detail"] = "reached: unknown"
+            rec_csv = os.path.join(rec_dir, "ablation.csv")
+            with open(rec_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fnames, extrasaction="ignore")
+                w.writeheader()
+                w.writerow(base_row)
+            shutil.copy(os.path.join(out, "ablation.md"), os.path.join(rec_dir, "ablation.md"))
+            recheck = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
+            self.assertEqual(recheck.returncode, 0, recheck.stderr)
+            _, _, rec_rows = evaluate.read_csv_with_header(rec_csv)
+            rec_by_key = {(r["program"], r["strategy"]): r for r in rec_rows}
+            self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["first_outcome"], "not run")
+            self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
+            self.assertEqual(len(rec_rows), len(rows))
 
 
 if __name__ == "__main__":
