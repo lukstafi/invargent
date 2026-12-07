@@ -356,12 +356,13 @@ val holds :
 val abductive_holds :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   state -> NumDefs.formula -> state * NumDefs.formula
-(** Search over [variables] for affine forms that are nonpositive on every
-    satisfiable [forbidden] cell and strictly positive at some point of each
-    [live] state, returning the first candidate accepted by [accept]. Returns
-    [None] when no [forbidden] guard is satisfiable, when a check exceeds the
-    row cap, or when no guard is found. May raise [Not_found] if [fuel] runs
-    out while building cell cones. *)
+(** Search over [variables] for affine forms that jointly separate [live] from
+    the satisfiable [forbidden] cells: every satisfiable forbidden cell makes at
+    least one form nonpositive, while each [live] state keeps a point where
+    every form is strictly positive. Return the first candidate accepted by
+    [accept], or [None] when no [forbidden] guard is satisfiable, when a check
+    exceeds the row cap, or when no guard is found. May raise [Not_found] if
+    [fuel] runs out while building cell cones. *)
 val separating_guard :
   variables:Defs.VarSet.t ->
   live:state list ->
