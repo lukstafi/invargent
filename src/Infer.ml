@@ -3191,6 +3191,41 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
           | None -> None, [])
        | _ -> None, [])
     | _ -> None, [] in
+  let rec bind_pat_env avoid env p ty_opt =
+    let rec collect p ty_opt =
+      match p with
+      | Zero | One _ -> [], []
+      | PVar (x, _) ->
+        (match ty_opt with Some ty -> [x, ([], [], ty)], [] | None -> [], [])
+      | PAnd (p1, p2, _) ->
+        let b1, prem1 = collect p1 ty_opt in
+        let b2, prem2 = collect p2 ty_opt in
+        b1 @ b2, prem1 @ prem2
+      | PCons (CNam "Tuple", ps, _) ->
+        let arg_tys = match ty_opt with
+          | Some (TCons (c, ts)) when c = tuple && List.length ts = List.length ps ->
+            List.map (fun t -> Some t) ts
+          | _ -> List.map (fun _ -> None) ps in
+        List.fold_left2 (fun (bs, prems) pi ti ->
+            let b, pr = collect pi ti in
+            bs @ b, prems @ pr) ([], []) ps arg_tys
+      | PCons (k, ps, lc) ->
+        match Hashtbl.find_opt cns_table k with
+        | Some (cvs, cphi, cargtys, c_n, c_args) when List.length ps = List.length cargtys ->
+          let fmap, _ = freshen_vars avoid cvs in
+          let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
+          let c_args_f = List.map (hvsubst_typ fmap) c_args in
+          let cphi_f = order_atoms (hvsubst_formula fmap cphi) in
+          let res_eqs = match ty_opt with
+            | Some actual -> match_order_eqs lc actual (TCons (c_n, c_args_f))
+            | None -> [] in
+          let bs, sub_prems = List.fold_left2 (fun (bs, prems) pi ti ->
+              let b, pr = collect pi (Some ti) in
+              bs @ b, prems @ pr) ([], []) ps cargtys_f in
+          bs, cphi_f @ res_eqs @ sub_prems
+        | _ -> [], [] in
+    let bs, prems = collect p ty_opt in
+    bs @ shadow_env env p, prems in
   let uses = ref [] in
   let record key loc ~scope ~premise ~scheme_vs ~fmap ~rmap ~visible ~extra_hidden ~phi ~call_eqs =
     let hidden_orig = List.filter (fun v ->
@@ -3225,7 +3260,7 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
               | c -> WEq (Alien (Order_term c)) in
             { wvar = h_orig; wdef }) defs in
         uses := ((key, loc), (ws, !refs)) :: !uses in
-  let rec walk ~discarded env scope premise = function
+  let rec walk ~discarded ?expected_ty env scope premise = function
     | Var (y, loc) ->
       (match List.assoc_opt y env with
        | Some (yvs, yphi, yty) ->
@@ -3234,26 +3269,55 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
          record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
            ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs:[]
        | None -> ())
+    | Cons (CNam "Tuple", args, _) ->
+      let elem_tys = match expected_ty with
+        | Some (TCons (c, ts)) when c = tuple && List.length ts = List.length args ->
+          List.map (fun t -> Some t) ts
+        | _ -> List.map (fun _ -> None) args in
+      List.iter2 (fun arg ety ->
+          walk ~discarded ?expected_ty:ety env scope premise arg) args elem_tys
     | Cons (k, args, loc) ->
-      (match Hashtbl.find_opt cns_table k with
-       | Some (cvs, cphi, cargtys, _, c_args) ->
-         let fmap, rmap = freshen_vars scope cvs in
-         let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
-         let call_eqs =
-           if List.length cargtys_f = List.length args then
-             concat_map (fun (arg, expected) ->
-                 match infer_expr_typ env scope arg with
-                 | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
-                 | None, eqs -> eqs) (List.combine args cargtys_f)
-           else [] in
-         let arg_fvs = fvs_typs cargtys in
-         let res_fvs = fvs_typs c_args in
-         let visible = VarSet.union res_fvs arg_fvs in
-         let extra_hidden = if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty in
-         record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~fmap ~rmap
-           ~visible ~extra_hidden ~phi:cphi ~call_eqs
-       | None -> ());
-      List.iter (walk ~discarded:false env scope premise) args
+      let arg_discarded =
+        match Hashtbl.find_opt cns_table k with
+        | Some (cvs, cphi, cargtys, _, c_args) ->
+          let fmap, rmap = freshen_vars scope cvs in
+          let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
+          let call_eqs =
+            if List.length cargtys_f = List.length args then
+              concat_map (fun (arg, expected) ->
+                  match infer_expr_typ env scope arg with
+                  | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
+                  | None, eqs -> eqs) (List.combine args cargtys_f)
+            else [] in
+          let arg_fvs = fvs_typs cargtys in
+          let res_fvs = fvs_typs c_args in
+          let visible = VarSet.union res_fvs arg_fvs in
+          let extra_hidden = if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty in
+          record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~fmap ~rmap
+            ~visible ~extra_hidden ~phi:cphi ~call_eqs;
+          if discarded && List.length cargtys = List.length args then
+            let phi_vs = fvs_formula cphi in
+            List.mapi (fun i ty ->
+                match ty with
+                | TVar a when var_sort a = Type_sort && not (VarSet.mem a phi_vs) ->
+                  let other_vs = List.fold_left (fun acc (j, t) ->
+                      if j = i then acc else VarSet.union acc (fvs_typ t))
+                      VarSet.empty (List.mapi (fun j t -> j, t) cargtys) in
+                  not (VarSet.mem a other_vs)
+                | _ -> false) cargtys
+          else List.map (fun _ -> false) args
+        | None -> List.map (fun _ -> false) args in
+      List.iter2 (fun arg d -> walk ~discarded:d env scope premise arg) args arg_discarded
+    | App (Lam (_, cls, _), scrut, _) ->
+      walk ~discarded:false env scope premise scrut;
+      let scrut_ty, scrut_eqs = infer_expr_typ env scope scrut in
+      List.iter (fun (p, guards, body) ->
+          let env', pat_prem = bind_pat_env scope env p scrut_ty in
+          let prem' = pat_prem @ scrut_eqs @ premise in
+          List.iter (fun (a, b) ->
+              walk ~discarded:false env' scope prem' a;
+              walk ~discarded:false env' scope prem' b) guards;
+          walk ~discarded ?expected_ty env' scope prem' body) cls
     | App _ as app ->
       let head, args = unwind_app [] app in
       (match head with
@@ -3286,34 +3350,36 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       walk ~discarded:false env scope premise a;
       walk ~discarded:false env scope premise b;
-      walk ~discarded env scope premise c
+      walk ~discarded ?expected_ty env scope premise c
     | Letin (_, p, e1, e2, _) ->
       let bound = pat_bound_names p in
       let e1_discarded =
         bound = [] || not (List.exists (fun x -> expr_uses_var x e2) bound) in
       walk ~discarded:e1_discarded env scope premise e1;
-      let env2 = shadow_env env p in
-      let env2 = match p, infer_expr_typ env scope e1 with
-        | PVar (x, _), (Some t1, _) -> (x, ([], [], t1)) :: env2
-        | _ -> env2 in
-      walk ~discarded env2 scope premise e2
+      let t1_opt, e1_eqs = infer_expr_typ env scope e1 in
+      let env2, pat_prem = bind_pat_env scope env p t1_opt in
+      walk ~discarded ?expected_ty env2 scope (pat_prem @ e1_eqs @ premise) e2
     | Letrec (_, ((lvs, lphi, lty) as lsch, _), x, e1, e2, _) ->
       let env' = (x, lsch) :: List.filter (fun (n, _) -> n <> x) env in
       let scope1 = VarSet.union scope (add_vars lvs (VarSet.union (fvs_formula lphi) (fvs_typ lty))) in
-      walk ~discarded:false env' scope1 (order_atoms lphi @ premise) e1;
-      walk ~discarded env' scope premise e2
+      walk ~discarded:false ~expected_ty:lty env' scope1 (order_atoms lphi @ premise) e1;
+      walk ~discarded ?expected_ty env' scope premise e2
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      let dom_ty, ret_ty = match expected_ty with
+        | Some (Fun (a, r)) -> Some a, Some r
+        | _ -> None, None in
       List.iter (fun (p, guards, body) ->
-          let env' = shadow_env env p in
+          let env', pat_prem = bind_pat_env scope env p dom_ty in
+          let prem' = pat_prem @ premise in
           List.iter (fun (a, b) ->
-              walk ~discarded:false env' scope premise a;
-              walk ~discarded:false env' scope premise b) guards;
-          walk ~discarded:false env' scope premise body) cls
+              walk ~discarded:false env' scope prem' a;
+              walk ~discarded:false env' scope prem' b) guards;
+          walk ~discarded:false ?expected_ty:ret_ty env' scope prem' body) cls
     | Num _ | String _ | AssertFalse _ -> () in
   let vs, phi, ty = scheme in
   let init_scope = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
-  walk ~discarded:false gamma init_scope (order_atoms phi) e;
-  List.iter (walk ~discarded:false gamma VarSet.empty []) tests;
+  walk ~discarded:false ~expected_ty:ty gamma init_scope (order_atoms phi) e;
+  List.iter (walk ~discarded:false ~expected_ty:(TCons (booltype, [])) gamma VarSet.empty []) tests;
   !uses
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)

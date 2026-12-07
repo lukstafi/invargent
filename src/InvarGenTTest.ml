@@ -2753,7 +2753,10 @@ let packed = Pack True
 let arg_eq_ok = use_between LLow
 let shadowed = fun ok -> ok True
 let rec caller : ∀o[Low ≤ o ∧ o ≤ High]. Level o → Bool = fun _ -> callee LBot
+let rec forward_high : Level High → Bool = fun x -> use_between x
 let discarded = let _ = make_lvl True in True
+let discarded_tuple = let _ = (make_lvl True, True) in True
+let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False) in True
 let rec with_test = fun b -> b test (ok True)
 |} in
         InvarGenT.check_annotated annot);

@@ -636,5 +636,15 @@ let ok = gate LBot LTop
         assert_bool "disjoint OC_Bot prefix in SMT" (contains text "|OC_Bot|");
         assert_bool "disjoint OC_Top prefix in SMT" (contains text "|OC_Top|");
         assert_bool "O_Bot extremum preserved" (contains text "O_Bot");
-        check_answer annot);
+        check_answer annot;
+        (* Hidden order witness survives Horn abstraction and validates cleanly. *)
+        let box_src = {|
+order Public <= Secret
+datatype Box
+datacons MkBox : ∀o[Secret <= o]. Bool ⟶ Box
+let rec make_box : Bool → Box = fun b -> MkBox b
+|} in
+        let box_annot, _, box_text = export box_src in
+        assert_header box_text "; Existential heads: 0.";
+        check_answer box_annot);
   ]

@@ -473,8 +473,15 @@ let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
             | _, WOpened _ -> true
             | _, WScheme _ -> false) refs
       | _ -> false) choices.packages in
-  (* Call witnesses can name variables in the old scheme's constraint. *)
-  {choices with packages; uses = []}
+  (* Numeric call witnesses can name variables eliminated during numeric
+     abstraction, while order variables and constraints survive intact. *)
+  let uses = List.filter (fun (_, (ws, refs)) ->
+      ws <> [] &&
+      List.for_all (fun {wvar; _} -> var_sort wvar = Order_sort) ws &&
+      List.for_all (function
+          | _, WScope v -> var_sort v = Order_sort
+          | _, (WScheme _ | WOpened _) -> true) refs) choices.uses in
+  {choices with packages; uses}
 
 (** The program with its inferred numeric constraints abstracted, and the
     roots. Definitions and existential types marked [Written] came from the
