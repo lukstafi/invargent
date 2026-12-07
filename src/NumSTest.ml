@@ -382,6 +382,38 @@ let tests = "NumS" >::: [
     check ["i=3 ∧ j= -4"; "i= -2 ∧ j=3"] ["i≤0 ∧ j≤0"];
     check ["2 i= -1 ∧ 3 j= -1"] ["min|max(i,j)"];
     check ["3 i=1 ∧ 4 j=1"] ["min||max(i,j)"]);
+  "separating_guard returns None when no forbidden guard is satisfiable (#177)" >:: (fun () ->
+    let i = VNam (Int_sort, "i") in
+    let variables = VarSet.singleton i in
+    let live = List.map (fun s -> satisfiable_exn (numeric_formula s)) ["i= -1"; "i=2"] in
+    let assert_no_guard label forbidden =
+      let accepted = ref false in
+      let accept forms = accepted := true; Some forms in
+      let fuel = ref 100 in
+      let result = separating_guard ~variables ~live ~forbidden ~fuel ~accept dummy_loc in
+      assert_equal ~msg:label None result;
+      assert_bool (label ^ " must not invoke accept") (not !accepted) in
+    assert_no_guard "empty forbidden list" [];
+    assert_no_guard "linearly unsatisfiable forbidden guard"
+      [numeric_formula "i≤0 ∧ 1≤i", dummy_loc];
+    let unsat_split = numeric_formula "0≤i ∧ i≤1 ∧ min(i+1,2 + -i)≤0" in
+    assert_no_guard "extremum-unsatisfiable forbidden guard"
+      [unsat_split, dummy_loc];
+    (* A satisfiable forbidden entry alongside an unsatisfiable one still yields a guard. *)
+    let live_pos = [satisfiable_exn (numeric_formula "i=1")] in
+    let mixed = [unsat_split, dummy_loc; numeric_formula "i≤0", dummy_loc] in
+    (match separating_guard ~variables ~live:live_pos ~forbidden:mixed
+             ~fuel:(ref 100) ~accept:(fun forms -> Some forms) dummy_loc with
+     | Some (_ :: _ as forms) ->
+       let guard = List.map (fun w -> Leq (Cst (1,1), w, dummy_loc)) forms in
+       assert_bool "mixed guard preserves the live state"
+         (match satisfiable ~state:(List.hd live_pos) guard with Right _ -> true | Left _ -> false);
+       assert_bool "mixed guard excludes the satisfiable forbidden cell"
+         (match satisfiable (guard @ numeric_formula "i≤0") with Left _ -> true | Right _ -> false)
+     | _ -> assert_failure "expected a separating guard for the satisfiable forbidden entry");
+    let answer = negation_elim q ~bvs:VarSet.empty ~verif_cns:live [unsat_split, dummy_loc] in
+    assert_equal ~msg:"negation_elim must return [] when all forbidden guards are unsatisfiable"
+      ~printer:(Format.asprintf "%a" pr_formula) [] answer);
   "native equations must have a simultaneous integral solution" >:: (fun () ->
     let possible pre =
       sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
