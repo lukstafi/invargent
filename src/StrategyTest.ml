@@ -4,13 +4,19 @@
     higher), NO WARRANTY of correctness etc. *)
 open OUnit
 
+(* Fixtures whose manifest row passes [-allow_dead_code]. *)
+let allow_dead_code_witnesses = ["local_guard_helper"; "separate_precondition"]
+
 (* The signature the command line would print for a fixture, run unchecked
    as [bench/evaluate.py --ablation] runs it, or the rejection it raises. *)
 let infer_fixture file =
   let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
-  match InvarGenTTest.infer_source ~check:false source with
-  | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
-  | exception exn -> Error exn
+  let saved = !Defs.nodeadcode in
+  if List.mem file allow_dead_code_witnesses then Defs.nodeadcode := false;
+  Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
+      match InvarGenTTest.infer_source ~check:false source with
+      | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
+      | exception exn -> Error exn)
 
 (* How a witness changes when its strategy is off. *)
 type change =

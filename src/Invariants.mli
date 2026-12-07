@@ -35,11 +35,18 @@ val forced_call_guard : Defs.quant_ops -> (Terms.formula * Terms.formula) list -
   Terms.formula -> bool
 
 val solve :
-  ?check_only:Defs.loc list -> ?written:(int * Terms.typ * Terms.formula) ->
+  ?check_only:Defs.loc list ->
+  ?arms:Infer.arm_premise list ->
+  ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+  ?written:(int * Terms.typ * Terms.formula) ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * chi_subst
+
+(** The message of the rejection when a real-code source arm's premise
+    is unsatisfiable under the final answer (#205). *)
+val unreachable_arm_msg : string
 
 (** The message of the rejection when the final residual relates an
     index (a scheme parameter, a pattern-bound index, or an opened

@@ -37,7 +37,7 @@ let test_common ?more_general ?more_existential ?no_num_abduction
   (*[* Format.printf "orig_cn: %s@\n%a@\n%!" msg
     Infer.pr_cnstrnt orig_cn; *]*)
   let q_ops, cn = Infer.prenexize orig_cn in
-  let exty_res_of_chi, brs = Infer.normalize q_ops cn in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
   (*[* Format.printf "brs: %s@\n%a@\n%!" msg Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
   (*[* Format.printf "simpl-brs: %s@\n%a@\nex_types:@\n%!"
@@ -68,7 +68,7 @@ let test_common ?more_general ?more_existential ?no_num_abduction
   (match prefer_guess with
    | None -> () | Some prefer_guess -> Abduction.prefer_guess := prefer_guess);
   let _, res, sol =
-    Invariants.solve ~uses_pos_assertions:!Infer.uses_pos_assertions
+    Invariants.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
       q_ops new_ex_types exty_res_of_chi brs in
   Defs.nodeadcode := old_nodeadcode;
   Defs.guess_from_postcond := old_guess_from_postcond;

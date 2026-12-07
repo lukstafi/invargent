@@ -5015,7 +5015,8 @@ let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cn
   eqs, ineqs, optis, suboptis
 
 let satisfiable_case_exn ?max_rows ?round_int ?state accepts cnj =
-  satisfiable_case_charged ~charge:(row_charge max_rows) ?round_int ?state accepts cnj
+  let charge = row_charge max_rows in
+  satisfiable_case_charged ~charge ~charge_branch:charge ?round_int ?state accepts cnj
 
 let satisfiable_exn ?max_rows ?round_int ?state cnj =
   satisfiable_case_exn ?max_rows ?round_int ?state (fun _ _ -> true) cnj
