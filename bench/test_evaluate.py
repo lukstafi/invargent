@@ -161,6 +161,10 @@ class ManifestAnnotationTest(unittest.TestCase):
                 evaluate.annotated_in_unannotated_tiers(
                     [["missing_prog", "gadt", "", ""]], examples_dir=examples_dir
                 )
+            with self.assertRaises(FileNotFoundError):
+                evaluate.annotated_in_unannotated_tiers(
+                    [["missing_sprint", "sprint", "", ""]], examples_dir=examples_dir
+                )
 
     def test_annotation_scanner_forms_and_exclusions(self):
         cases = [
@@ -177,8 +181,12 @@ class ManifestAnnotationTest(unittest.TestCase):
             ("let (* c *) rec (* c *) f (* c *) : Int = 0", 1),
             ("let g = 1 let f : Int = 0", 1),
             ("let f = my_external\nlet g : Int = 0", 1),
+            ("let x = 0let f : Integer 1 = 1", 1),
+            ("let x0let : Int = 0", 1),
+            ("x0let : Int = 0", 0),
             ("let f' : Int = 0", 1),
             ('external let f : Int = "0"', 0),
+            ('let x = 0external let f : Int = "0"', 0),
             ('external\n  let f : Int = "0"', 0),
             ('external (* c *) let f : Int = "0"', 0),
             ('external f : Int = "0"', 0),
@@ -188,6 +196,8 @@ class ManifestAnnotationTest(unittest.TestCase):
             ("type T = .. : type", 0),
             ("(* let f : Int = 0 *)", 0),
             ("(* outer (* let f : Int = 0 *) *)", 0),
+            ("(**) Example: let f : Integer 0 = 0 *) let x = 0", 0),
+            ("(* outer (**) let f : Int = 0 *) let x = 0", 0),
             ('let s = "let f : Int = 0"', 0),
             ("let f x = x\ndatatype T : type", 0),
             ("let outlet = 1", 0),

@@ -25,18 +25,19 @@ bytes).
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
 Other diagnostics supply no verdict. The source metrics count nonblank
-lines and, outside nested comments and strings, the tokens efunction,
-ematch, eif, assert num, assert type, and definition type annotations. A
-definition annotation is a `let` header (optional `rec` and pattern or
-parameter tokens) followed by `:` before `=`, excluding `external let`
-primitive declarations. The manifest tier check accepts only the closed
-tier allowlist (`dsolve`, `gadt`, `sprint`), fails closed on unknown tiers
-or missing fixtures, and requires zero definition annotations on every
-`dsolve` and `gadt` row while leaving `sprint` rows unrestricted. The
-signature metrics read only top-level val blocks of the generated .gadti,
-with indented continuation lines, and recognise the printed ∃. These scans
-do not parse terms, types, expression bodies after `=`, or target
-signatures.
+lines and, outside nested comments (including `(**` doc comments) and
+strings, the tokens efunction, ematch, eif, assert num, assert type, and
+definition type annotations. A definition annotation is a `let` token
+(not preceded by `external`, and split from a leading integer literal as
+in the lexer) followed by one or more pattern or parameter tokens and `:`
+before `=`. The manifest tier check accepts only the closed tier allowlist
+(`dsolve`, `gadt`, `sprint`), fails closed on unknown tiers or missing
+fixtures across all tiers, and requires zero definition annotations on
+every `dsolve` and `gadt` row while leaving `sprint` rows unrestricted.
+The signature metrics read only top-level val blocks of the generated
+.gadti, with indented continuation lines, and recognise the printed ∃.
+These scans do not parse terms, types, expression bodies after `=`, or
+target signatures.
 
 With --ablation, the script instead runs InvarGenT alone with each proposal
 strategy switched off in turn (-disable), and writes ablation.csv and
@@ -334,9 +335,22 @@ def normalize(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-ANNOT = re.compile(
-    r"(?<![\w'])(?:(?P<ext>external)\s+)?let(?![\w'])\s*[\w'(!][\s\w'(),!]*:"
+# Lexemes relevant to `let` headers after comments and strings are stripped.
+# Identifiers start with an ASCII letter or underscore, so `0let` splits into
+# `0` and `let` while `x0let` remains one identifier.
+LEX_TOKEN = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_']*|[0-9]+|[():=,!]|[^\sA-Za-z0-9_():=,!]+"
 )
+NON_HEADER_KEYWORDS = frozenset({"let", "external", "datatype", "datacons", "type", "in"})
+
+
+def _is_header_token(tok):
+    if tok in ("(", ")", ",", "!"):
+        return True
+    if tok in NON_HEADER_KEYWORDS:
+        return False
+    ch = tok[0]
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ch == "_"
 
 
 def annotations(source):
@@ -346,13 +360,34 @@ def annotations(source):
     1
     >>> annotations('let rec f (x, y) : (Int, Int) -> Int = x')
     1
+    >>> annotations('let x = 0let f : Integer 1 = 1')
+    1
     >>> annotations('external let f : Int -> Int = "id"\\n(* let g : Int = 0 *)')
+    0
+    >>> annotations('(**) Example: let f : Integer 0 = 0 *) let x = 0')
     0
     >>> annotations('(** doc *) let f : Int = 0\\nlet s = "let h : Int = 0"')
     1
     """
-    code = without_comments_and_strings(source)
-    return sum(1 for m in ANNOT.finditer(code) if m.group("ext") is None)
+    tokens = LEX_TOKEN.findall(without_comments_and_strings(source))
+    count = 0
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == "external" and i + 1 < n and tokens[i + 1] == "let":
+            i += 2
+            continue
+        if tok == "let":
+            j = i + 1
+            while j < n and _is_header_token(tokens[j]):
+                j += 1
+            if j > i + 1 and j < n and tokens[j] == ":":
+                count += 1
+                i = j + 1
+                continue
+        i += 1
+    return count
 
 
 def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
@@ -365,9 +400,11 @@ def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
             raise ValueError("empty program name in programs.tsv")
         if tier not in KNOWN_TIERS:
             raise ValueError("unknown tier %r for program %r" % (tier, name))
+        path = os.path.join(examples_dir, name + ".gadt")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
         if tier not in UNANNOTATED_TIERS:
             continue
-        path = os.path.join(examples_dir, name + ".gadt")
         with open(path, encoding="utf-8") as f:
             count = annotations(f.read())
         if count:
@@ -376,7 +413,7 @@ def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
 
 
 STRING = r'"(?:[^"\\]|\\(?:[\s\S]|\Z))*(?:"|\Z)'
-CODE_GAP = re.compile(r"\(\*|" + STRING)
+CODE_GAP = re.compile(r"\(\*\*?|" + STRING)
 COMMENT_TOKEN = re.compile(
     r"\(\*|\*\)|" + STRING + r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
 )
@@ -415,7 +452,7 @@ def without_comments_and_strings(source):
         if token.startswith('"') and depth == 0:
             parts.append('"' + "\n" * token.count("\n"))
             end = match.end()
-        elif token == "(*":
+        elif token.startswith("(*"):
             depth += 1
         elif token == "*)" and depth:
             depth -= 1
