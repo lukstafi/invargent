@@ -1,0 +1,21 @@
+order Public ≤ Internal ≤ Secret ≤ HighA, Secret ≤ HighB,
+      Internal ≤ Audit ≤ HighA, Audit ≤ HighB
+
+datatype Level : order
+datacons LPublic : Level Public
+datacons LInternal : Level Internal
+datacons LSecret : Level Secret
+datacons LAudit : Level Audit
+
+datatype LList : order
+datacons LNil : ∀o[Public ≤ o]. LList o
+datacons LCons : ∀o, p[p ≤ o]. Level p * LList o ⟶ LList o
+
+let pick_high = efunction
+  | True -> LSecret
+  | False -> LAudit
+
+let rec bounded = efunction
+  | LNil -> LPublic
+  | LCons (x, LNil) -> x
+  | LCons (_, (LCons (_, _) as xs)) -> bounded xs

@@ -473,8 +473,15 @@ let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
             | _, WOpened _ -> true
             | _, WScheme _ -> false) refs
       | _ -> false) choices.packages in
-  (* Call witnesses can name variables in the old scheme's constraint. *)
-  {choices with packages; uses = []}
+  (* Numeric call witnesses can name variables eliminated during numeric
+     abstraction, while order variables and constraints survive intact. *)
+  let uses = List.filter (fun (_, (ws, refs)) ->
+      ws <> [] &&
+      List.for_all (fun {wvar; _} -> var_sort wvar = Order_sort) ws &&
+      List.for_all (function
+          | _, WScope v -> var_sort v = Order_sort
+          | _, (WScheme _ | WOpened _) -> true) refs) choices.uses in
+  {choices with packages; uses}
 
 (** The program with its inferred numeric constraints abstracted, and the
     roots. Definitions and existential types marked [Written] came from the
@@ -502,7 +509,7 @@ let abstract_program annot =
           (match prov with
            | Written -> inferred_ex, tys @ fixed, nested @ inferred
            | Inferred -> inferred_ex, fixed, tys @ nested @ inferred)
-        | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
+        | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
       ([], [], []) annot in
   plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys;
   let rec go acc roots = function
@@ -567,7 +574,7 @@ let abstract_program annot =
         | ITypConstr (docu, (Extype i as name), _, loc) when Hashtbl.mem ex_params i ->
           let sorts = List.map typ_sort (new_params (Hashtbl.find ex_params i)) in
           ITypConstr (docu, name, sorts, loc), []
-        | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
+        | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
       go (item' :: acc) (List.rev_append item_roots roots) later in
   go [] [] annot
 
@@ -589,7 +596,86 @@ let entry_formula r =
               :: replace_loc r.loc (hvsubst_formula ub phi')))))
 
 (** The constraint items of the abstracted program, with the entries. *)
+(* Refuse nonlinear rational programs before abstraction or file creation so
+   irrational real solutions cannot enter a Horn model. Integer-only nonlinear
+   programs pass through and export with integer arithmetic. *)
+let reject_nonlinear_rational annot =
+  let fail loc msg =
+    raise (Report_toplevel
+             ("Horn: nonlinear rational arithmetic is not supported (" ^ msg ^ ")",
+              Some loc)) in
+  let check_term loc t =
+    if NumDefs.is_nonlinear_rational_term t
+    then fail loc (pr_to_str NumDefs.pr_term t) in
+  let rec check_typ loc = function
+    | TVar _ -> ()
+    | Fun (a, b) -> check_typ loc a; check_typ loc b
+    | TCons (_, args) -> List.iter (check_typ loc) args
+    | Alien (Num_term t) -> check_term loc t
+    | Alien (Order_term _) -> () in
+  let check_atom fallback_loc = function
+    | A (Num_atom a) ->
+      let loc =
+        let lc = NumDefs.atom_loc a in
+        if lc = dummy_loc then fallback_loc else lc in
+      if NumDefs.is_nonlinear_rational_atom a then
+        fail loc (pr_to_str NumDefs.pr_atom a)
+    | Eqty (t1, t2, lc) ->
+      let loc = if lc = dummy_loc then fallback_loc else lc in
+      (match Checker.num_term_of t1, Checker.num_term_of t2 with
+       | Some a, Some b ->
+         if NumDefs.is_nonlinear_rational_diff a b then
+           fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
+       | _ -> check_typ loc t1; check_typ loc t2)
+    | PredVarU (_, t, lc) | NotEx (t, lc) ->
+      check_typ (if lc = dummy_loc then fallback_loc else lc) t
+    | PredVarB (_, t1, t2, lc) | RetType (t1, t2, lc) ->
+      let loc = if lc = dummy_loc then fallback_loc else lc in
+      check_typ loc t1; check_typ loc t2
+    | CFalse _ | A (Order_atom _) -> () in
+  let check_scheme loc (_, phi, ty) =
+    List.iter (check_atom loc) phi;
+    check_typ loc ty in
+  let check_choices loc choices =
+    List.iter (fun (_, (witness, _)) ->
+        match witness with
+        | WParams ts -> List.iter (check_typ loc) ts
+        | WIfLt (a, b, yes, no) ->
+          List.iter (check_term loc) [a; b; yes; no]) choices.packages in
+  let rec check_expr = function
+    | Letrec (_, (sch, _), _, e1, e2, loc) ->
+      check_scheme loc sch; check_expr e1; check_expr e2
+    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | NumAdd (a, b, _) | App (a, b, _) -> check_expr a; check_expr b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
+    | Cons (_, args, _) -> List.iter check_expr args
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, gs, e) ->
+          List.iter (fun (a, b) -> check_expr a; check_expr b) gs;
+          check_expr e) cls
+    | Letin (_, _, a, b, _) -> check_expr a; check_expr b
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      check_expr a; check_expr b; check_expr c in
+  List.iter (function
+      | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> ()
+      | IValConstr (_, _, _, phi, args, _, c_args, _, loc) ->
+        List.iter (check_atom loc) phi;
+        List.iter (check_typ loc) args;
+        List.iter (check_typ loc) c_args
+      | IPrimVal (_, _, sch, _, loc) -> check_scheme loc sch
+      | ILetRecVal (_, _, e, sch, tests, choices, _, loc) ->
+        check_scheme loc sch;
+        check_choices loc choices;
+        check_expr e;
+        List.iter check_expr tests
+      | ILetVal (_, _, e, sch, schs, choices, _, loc) ->
+        check_scheme loc sch;
+        List.iter (fun (_, s) -> check_scheme loc s) schs;
+        check_choices loc choices;
+        check_expr e) annot
+
 let generate annot =
+  reject_nonlinear_rational annot;
   (* Derive the same bounds as the checker before the constructor guards
      become predicates. The integer reading keeps these premises. *)
   let invariants =
@@ -635,7 +721,8 @@ let clash = function
 let rec has_pred = function
   | Checker.Atoms ls -> List.exists (fun l -> Smt.is_pred_atom l.Checker.atom) ls
   | Checker.Conj fs -> List.exists has_pred fs
-  | Checker.Imp (_, f) | Checker.All (_, f) | Checker.Ex (_, f) -> has_pred f
+  | Checker.Imp (_, f) | Checker.All (_, f)
+  | Checker.Ex (_, f) | Checker.SatEx (_, f) -> has_pred f
 
 (* The top-level conjuncts of a conclusion: its atoms and the rest. *)
 let rec conjuncts (ls, rest) = function
@@ -698,6 +785,7 @@ let rec eliminate_premises f =
     if List.exists clash prem then Checker.Conj [] else
       Checker.imp prem (eliminate_premises g)
   | Checker.Ex (vs, g) -> Checker.Ex (vs, eliminate_premises g)
+  | Checker.SatEx (vs, g) -> Checker.SatEx (vs, eliminate_premises g)
   | Checker.Conj fs -> Checker.Conj (List.map eliminate_premises fs)
   | Checker.Atoms _ -> f
 
@@ -706,14 +794,15 @@ let rec bound_vars = function
   | Checker.Conj fs ->
     List.fold_left (fun acc f -> VarSet.union acc (bound_vars f)) VarSet.empty fs
   | Checker.Imp (_, f) -> bound_vars f
-  | Checker.All (vs, f) | Checker.Ex (vs, f) -> add_vars vs (bound_vars f)
+  | Checker.All (vs, f) | Checker.Ex (vs, f) | Checker.SatEx (vs, f) ->
+    add_vars vs (bound_vars f)
 
 let rec premise_vars = function
   | Checker.Atoms _ -> VarSet.empty
   | Checker.Conj fs ->
     List.fold_left (fun acc f -> VarSet.union acc (premise_vars f)) VarSet.empty fs
   | Checker.Imp (p, f) -> VarSet.union (fvs_formula p) (premise_vars f)
-  | Checker.All (_, f) | Checker.Ex (_, f) -> premise_vars f
+  | Checker.All (_, f) | Checker.Ex (_, f) | Checker.SatEx (_, f) -> premise_vars f
 
 (* An existential type variable that occurs only in conclusions [v = τ],
    with the same [τ] each time and [τ] in its scope, has the witness [τ]:
@@ -721,7 +810,8 @@ let rec premise_vars = function
    This also preserves equivalence. *)
 let rec witness_types f =
   match f with
-  | Checker.Ex (vs, body) ->
+  | (Checker.Ex (vs, body) | Checker.SatEx (vs, body)) as ef ->
+    let sat = match ef with Checker.SatEx _ -> true | _ -> false in
     let body = witness_types body in
     let inner = bound_vars body and in_prems = premise_vars body in
     let leaves = Checker.leaves_of body in
@@ -742,8 +832,11 @@ let rec witness_types f =
         match witness v with
         | Some t -> VarMap.add v (t, dummy_loc) sb
         | None -> sb) VarMap.empty vs in
-    if VarMap.is_empty sb then Checker.Ex (vs, body) else
-      Checker.ex (List.filter (fun v -> not (VarMap.mem v sb)) vs)
+    if VarMap.is_empty sb then
+      (if sat then Checker.SatEx (vs, body) else Checker.Ex (vs, body))
+    else
+      let wrap = if sat then Checker.sat_ex else Checker.ex in
+      wrap (List.filter (fun v -> not (VarMap.mem v sb)) vs)
         (Checker.subst_f sb body)
   | Checker.All (vs, g) -> Checker.All (vs, witness_types g)
   | Checker.Imp (p, g) -> Checker.Imp (p, witness_types g)
@@ -819,7 +912,8 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
      mention the definition's indices asks it too. Entries are what keep a
      predicate from being vacuously false. *)
   let inhabitation = function
-    | Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}])
+    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}])
+      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}]))
       when id >= 0 && c = tuple ->
       (* The arguments are distinct bound variables: nothing relates them.
          [∃n. P (n, -n)] is a real requirement, not this. *)
@@ -842,6 +936,10 @@ let count kind cls = List.length (List.filter (fun c -> c.kind = kind) cls)
    they print, so it cannot drift from what the printer emits. *)
 let uses_datatypes cls = List.exists (fun c -> Smt.mentions_datatypes c.text) cls
 
+let clause_is_nonlinear c =
+  List.exists Checker.atom_has_nonlinear c.ob.prems
+  || Checker.f_has_nonlinear c.ob.goal
+
 let pr_header ppf ~source ~roots cls =
   let p fmt = Format.fprintf ppf fmt in
   p "; Constrained Horn clauses exported by InvarGenT from %s.@\n" source;
@@ -859,7 +957,9 @@ let pr_header ppf ~source ~roots cls =
     p "; Numbers: Int (-horn_int). Coefficients are scaled to integers. Where@\n\
        ; the export solved an equation such as 2 n = k for n, these clauses do@\n\
        ; not require the solution to be an integer.@\n"
-  else p "; Numbers: Int and Real, according to index sorts.@\n"
+  else p "; Numbers: Int and Real, according to index sorts.@\n";
+  if List.exists clause_is_nonlinear cls then
+    p "; Arithmetic: nonlinear.@\n"
 
 (** The clauses of a program, and its roots. *)
 let clauses annot =
@@ -872,6 +972,7 @@ let clauses annot =
 
 let export ~source annot =
   with_mode @@ fun () ->
+  let order = order_of_annot_items annot in
   let cls, roots, lookup = clauses annot in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
@@ -880,7 +981,8 @@ let export ~source annot =
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
         Format.fprintf ppf "%s@\n"
-          (Smt.declare_types (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
+          (Smt.declare_types ~order
+             (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
             (String.concat " " (List.map (fun v -> Smt.smt_sort (var_sort v)) pr.params))) !preds;
@@ -962,10 +1064,11 @@ let check_model ?(full=false) annot =
                   ^ pr.name, None))) !preds;
   let quantified = List.exists (fun d ->
       Smt.contains d "(forall" || Smt.contains d "(exists") defs in
+  let order = order_of_annot_items annot in
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := quantified;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items ~order ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 
@@ -974,6 +1077,7 @@ let check_model ?(full=false) annot =
     [Checker.Rejected] when a clause fails. *)
 let check_answer annot =
   with_mode @@ fun () ->
+  let order = order_of_annot_items annot in
   let cls, _, lookup = clauses annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "
@@ -984,6 +1088,6 @@ let check_answer annot =
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := true;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items ~order ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The inferred answer solves the exported clauses \
                  (%d predicates)@\n%!" (List.length !preds)

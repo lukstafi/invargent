@@ -3,7 +3,8 @@
 
     The type sort is one algebraic datatype [Ty] with a constructor per
     type constructor and arity in use, the numeric sort is [Real], and the
-    order sort is a datatype [Ord] of naturals with a top element.
+    order sort is a finite enumeration datatype [Ord] of the program's
+    declared elements plus [O_Bot] and [O_Top].
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
@@ -69,12 +70,17 @@ let rec num_term = function
   | NumDefs.Add [] -> rat 0 1
   | NumDefs.Add [t] -> num_term t
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
+  | NumDefs.Mul [] -> rat 1 1
+  | NumDefs.Mul [t] -> num_term t
+  | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map num_term ts) ^ ")"
 
-let rec ord_term = function
-  | OrderDefs.Zero -> "(OFin 0)"
-  | OrderDefs.Top -> "OTop"
+let ord_const_sym name = "|OC_" ^ escape name ^ "|"
+
+let ord_term = function
+  | OrderDefs.Bot -> "O_Bot"
+  | OrderDefs.Top -> "O_Top"
+  | OrderDefs.Const s -> ord_const_sym s
   | OrderDefs.OVar v -> var_sym v
-  | OrderDefs.Succ t -> "(osucc " ^ ord_term t ^ ")"
 
 exception Unprintable of atom
 
@@ -84,9 +90,9 @@ exception Unprintable of atom
    once multiplied. *)
 let q j k = Num.(num_of_int j // num_of_int k)
 
-let rec coefficients = function
-  | NumDefs.Cst (j, k) | NumDefs.Lin (j, k, _) -> [q j k]
-  | NumDefs.Add ts -> List.concat_map coefficients ts
+let coefficients t =
+  let mons, cst = NumDefs.poly_of_term t in
+  cst :: List.map snd (NumDefs.MonMap.bindings mons)
 
 (** The least positive integer that makes every coefficient of [ts] an
     integer. *)
@@ -106,16 +112,30 @@ let int_lit x =
   let s = Num.string_of_num (Num.abs_num x) in
   if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
 
+(* The polynomial multiplied by [m], whose coefficients are then integers. *)
+let scaled_poly m (mons, cst) =
+  let mon_term vs c =
+    let vars = List.map var_sym vs in
+    let factors =
+      if Num.(c =/ num_of_int 1) then vars
+      else int_lit c :: vars in
+    match factors with
+    | [] -> "1"
+    | [x] -> x
+    | xs -> "(* " ^ String.concat " " xs ^ ")" in
+  let parts =
+    NumDefs.MonMap.fold (fun vs c acc ->
+        mon_term vs Num.(m */ c) :: acc)
+      mons
+      (let c = Num.(m */ cst) in
+       if Num.sign_num c = 0 then [] else [int_lit c]) in
+  match parts with
+  | [] -> "0"
+  | [x] -> x
+  | xs -> "(+ " ^ String.concat " " (List.rev xs) ^ ")"
+
 (* The term multiplied by [m], whose coefficients are then integers. *)
-let rec scaled_term m = function
-  | NumDefs.Cst (j, k) -> int_lit Num.(m */ q j k)
-  | NumDefs.Lin (j, k, v) ->
-    let c = Num.(m */ q j k) in
-    if Num.(c =/ num_of_int 1) then var_sym v
-    else "(* " ^ int_lit c ^ " " ^ var_sym v ^ ")"
-  | NumDefs.Add [] -> "0"
-  | NumDefs.Add [t] -> scaled_term m t
-  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map (scaled_term m) ts) ^ ")"
+let scaled_term m t = scaled_poly m (NumDefs.poly_of_term t)
 
 (* Terms compared with each other: scaled together in integer mode. *)
 let integer_vars t =
@@ -149,14 +169,6 @@ let num_atom = function
 let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
   | OrderDefs.Leq (a, b, _) -> "(oleq " ^ ord_term a ^ " " ^ ord_term b ^ ")"
-  | OrderDefs.EqMin (a, b, c, _) ->
-    "(= " ^ ord_term a ^ " (omin " ^ ord_term b ^ " " ^ ord_term c ^ "))"
-  | OrderDefs.MinLeq (a, b, c, _) ->
-    "(oleq (omin " ^ ord_term a ^ " " ^ ord_term b ^ ") " ^ ord_term c ^ ")"
-  | OrderDefs.EqMax (a, b, c, _) ->
-    "(= " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
-  | OrderDefs.LeqMax (a, b, c, _) ->
-    "(oleq " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
 
 (* The graph of a real-valued package witness. Its arguments are numeric
    types so the checker's ordinary formula substitution also reaches them. *)
@@ -201,17 +213,10 @@ let with_types ctors k =
   Fun.protect ~finally:(fun () -> fields := saved) k
 
 let integer_term t =
-  let vars, cst as linear = NumDefs.affine t in
-  if not (NumDefs.integer_affine linear) then
+  let poly = NumDefs.poly_of_term t in
+  if not (NumDefs.integer_poly poly) then
     raise (Report_toplevel ("Checker: a non-integer term occupies an integer field", None));
-  let parts = VarMap.fold (fun v c acc ->
-      let symbol = var_sym v in
-      (if Num.(c =/ num_of_int 1) then symbol else "(* " ^ int_lit c ^ " " ^ symbol ^ ")")
-      :: acc) vars (if Num.sign_num cst = 0 then [] else [int_lit cst]) in
-  match parts with
-  | [] -> "0"
-  | [t] -> t
-  | _ -> "(+ " ^ String.concat " " (List.rev parts) ^ ")"
+  scaled_poly (Num.num_of_int 1) poly
 
 let rec typ t = at_sort (typ_sort t) t
 and at_sort expected t =
@@ -259,12 +264,9 @@ let conj = function
 
 let formula phi = conj (List.map atom phi)
 
-(** Order-sort values are naturals or top; a quantified [Ord] variable
-    must be restricted to them. *)
-let valid_var v =
-  match var_sort v with
-  | Order_sort -> Some ("(ovalid " ^ var_sym v ^ ")")
-  | _ -> None
+(** Every [Ord] constructor denotes a valid element of the declared poset,
+    so no sort validity guard is required. *)
+let valid_var _ = None
 
 let binders vs =
   "(" ^ String.concat " "
@@ -285,8 +287,9 @@ let exists vs body =
 (** {2 Declarations} *)
 
 (** The constructors of [Ty]: for each one its name and the sorts of its
-    arguments. [Fun] is always present. *)
-let declare_types ctors =
+    arguments. [Fun] is always present. [order] supplies the finite
+    declared poset for [Ord] and [oleq]. *)
+let declare_types ?(order = OrderDefs.empty_poset) ctors =
   (* A field symbol extends the quoted constructor symbol. *)
   let field sym i s =
     "(" ^ String.sub sym 0 (String.length sym - 1) ^ "." ^ string_of_int i
@@ -296,14 +299,32 @@ let declare_types ctors =
     if sorts = [] then "(" ^ sym ^ ")" else
       "(" ^ sym ^ " "
       ^ String.concat " " (List.mapi (field sym) sorts) ^ ")" in
+  let elements = OrderDefs.poset_elements order in
+  let ord_ctors =
+    "(O_Bot) (O_Top)"
+    ^ String.concat "" (List.map (fun e -> " (" ^ ord_const_sym e ^ ")") elements) in
+  let n_elems = List.length elements in
+  let elem_pairs =
+    let clauses = ref [] in
+    for i = 1 to n_elems do
+      let ci = ord_const_sym (List.nth elements (i - 1)) in
+      let uppers = ref [] in
+      for j = 1 to n_elems do
+        if i <> j && OrderDefs.poset_leq_id order i j then
+          uppers := ("(= y " ^ ord_const_sym (List.nth elements (j - 1)) ^ ")") :: !uppers
+      done;
+      match List.rev !uppers with
+      | [] -> ()
+      | [u] -> clauses := ("(and (= x " ^ ci ^ ") " ^ u ^ ")") :: !clauses
+      | us -> clauses := ("(and (= x " ^ ci ^ ") (or " ^ String.concat " " us ^ "))") :: !clauses
+    done;
+    List.rev !clauses in
+  let oleq_body =
+    let base = ["(= x y)"; "(= x O_Bot)"; "(= y O_Top)"] @ elem_pairs in
+    "(or " ^ String.concat " " base ^ ")" in
   let ord =
-    "(declare-datatypes ((Ord 0)) (((OFin (ofin Int)) (OTop))))\n\
-     (define-fun ovalid ((x Ord)) Bool (or ((_ is OTop) x) (>= (ofin x) 0)))\n\
-     (define-fun osucc ((x Ord)) Ord (ite ((_ is OTop) x) OTop (OFin (+ (ofin x) 1))))\n\
-     (define-fun oleq ((x Ord) (y Ord)) Bool\n  \
-       (or ((_ is OTop) y) (and ((_ is OFin) x) (<= (ofin x) (ofin y)))))\n\
-     (define-fun omin ((x Ord) (y Ord)) Ord (ite (oleq x y) x y))\n\
-     (define-fun omax ((x Ord) (y Ord)) Ord (ite (oleq x y) y x))\n" in
+    "(declare-datatypes ((Ord 0)) ((" ^ ord_ctors ^ ")))\n\
+     (define-fun oleq ((x Ord) (y Ord)) Bool " ^ oleq_body ^ ")\n" in
   ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
   ^ String.concat " " (List.map ctor ctors) ^ ")))"
 
@@ -311,9 +332,10 @@ let declare_types ctors =
     constructors, fields and functions of [Ty] and [Ord]. Kept beside
     [declare_types] so that the two change together. *)
 let datatype_symbol tok =
-  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "OFin"; "ofin"; "OTop";
-                "ovalid"; "osucc"; "oleq"; "omin"; "omax"]
-  || String.starts_with ~prefix:"|T_" tok || String.starts_with ~prefix:"|Ex" tok
+  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "O_Bot"; "O_Top"; "oleq"]
+  || String.starts_with ~prefix:"|T_" tok
+  || String.starts_with ~prefix:"|Ex" tok
+  || String.starts_with ~prefix:"|OC_" tok
 
 (** Whether SMT-LIB text names a symbol [declare_types] defines. *)
 let mentions_datatypes text =
@@ -425,14 +447,78 @@ let contains s sub =
   let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
   at 0
 
-(** The solver ran out of its resource or time limit. *)
-let exhausted reason =
-  List.exists (contains reason) ["resource"; "canceled"; "timeout"; "resourceout"]
+(** Classification of a solver's [unknown] reason. *)
+type unknown_kind =
+  | Resource_limit
+  | Timeout
+  | Ambiguous
+  | Other
+
+(* Unwrap a single-line SMT-LIB [(get-info :reason-unknown)] response to its
+   string or symbol payload. Any other shape, or a blank payload, stays
+   verbatim as the raw trimmed line. *)
+let parse_reason_unknown raw =
+  let s = String.trim raw in
+  let len = String.length s in
+  if len < 2 || s.[0] <> '(' || s.[len - 1] <> ')' then s
+  else
+    let body = String.trim (String.sub s 1 (len - 2)) in
+    let key = ":reason-unknown" in
+    let klen = String.length key and blen = String.length body in
+    if blen <= klen || not (String.starts_with ~prefix:key body) then s
+    else
+      match body.[klen] with
+      | ' ' | '\t' | '\n' | '\r' ->
+        let inner = String.trim (String.sub body klen (blen - klen)) in
+        let ilen = String.length inner in
+        if ilen >= 2 && inner.[0] = '"' && inner.[ilen - 1] = '"' then
+          let b = Buffer.create ilen in
+          let rec scan i =
+            if i = ilen - 1 then Some (Buffer.contents b)
+            else if inner.[i] = '"' then
+              if i + 1 < ilen - 1 && inner.[i + 1] = '"' then (
+                Buffer.add_char b '"';
+                scan (i + 2))
+              else None
+            else (
+              Buffer.add_char b inner.[i];
+              scan (i + 1)) in
+          (match scan 1 with
+           | Some text when String.trim text <> "" -> text
+           | _ -> s)
+        else if ilen >= 2 && inner.[0] = '|' && inner.[ilen - 1] = '|' then
+          let text = String.sub inner 1 (ilen - 2) in
+          if String.trim text <> ""
+             && not (String.contains text '|') && not (String.contains text '\\')
+          then text
+          else s
+        else if ilen > 0
+                && not (String.exists (function
+                    | ' ' | '\t' | '\n' | '\r' | '(' | ')' | '"' | '|' -> true
+                    | _ -> false) inner)
+        then inner
+        else s
+      | _ -> s
+
+(** Classify a decoded [unknown] reason. Generic cancellation reasons such as
+    Z3's [canceled] are marked [Ambiguous] because solvers emit them for both
+    resource exhaustion and wall-clock timeouts. *)
+let classify_reason reason =
+  let r = String.lowercase_ascii reason in
+  let has words = List.exists (contains r) words in
+  let resource = has ["resource"; "rlimit"] in
+  let timeout = has ["timeout"; "time limit"; "tlimit"] in
+  let canceled = has ["canceled"; "cancelled"; "interrupted"] in
+  if resource && timeout then Ambiguous
+  else if resource then Resource_limit
+  else if timeout then Timeout
+  else if canceled then Ambiguous
+  else Other
 
 let reason_unknown s =
   send s "(get-info :reason-unknown)";
   flush s.oc;
-  read_line s
+  parse_reason_unknown (read_line s)
 
 (* When [deadline] is given (a Unix timestamp in seconds), bound this check
    and every step of its portfolio to finish by [deadline]. Per-query
@@ -474,7 +560,8 @@ let check ?(quantified=false) ?(default_first=false) ?deadline s =
      scale. The [qsat] tactic goes first: it decides at once some
      obligations on which [qe] runs out of its time limit (#39). After a
      [push], plain [check-sat] uses the incremental solver, which frequently
-     gives up on these quantified goals. *)
+     gives up on these quantified goals. When every step returns [Unknown],
+     [portfolio] returns the last step's reason. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd

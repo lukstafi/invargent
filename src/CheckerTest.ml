@@ -98,6 +98,7 @@ let annotated ?(normalize=false) source =
   (* Normalization gives each written package its constructor application. *)
   let program = if normalize then List.map snd (Infer.normalize_program program) else program in
   List.map (function
+      | OrderDecl (d, chains, l) -> IOrderDecl (d, chains, l)
       | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
       | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
       | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
@@ -1225,4 +1226,477 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
                  assert_equal [] invariants;
                  assert_bool "unknown during invariant derivation must set complete=false"
                    (not complete))));
+    "#149: nonlinear Lin.solve, hoistable_var, Smt scaling, and rational-vs-real soundness" >:: (fun () ->
+        let open NumDefs in
+        let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m")
+        and k = VNam (Int_sort, "k") in
+        let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+        let xx = Mul [Lin (1, 1, x); Lin (1, 1, x)] in
+        let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
+        (* Lin.solve isolates a degree-1 variable from k = n * m, not n from n * m = k. *)
+        let form = Checker.Lin.of_term (Add [Lin (1, 1, k); Mul [Lin (-1, 1, n); Lin (1, 1, m)]]) in
+        assert_bool "k is solvable from k - n*m = 0"
+          (Option.is_some (Checker.Lin.solve (fun v -> v = k) form));
+        assert_bool "n is not solvable from k - n*m = 0"
+          (Option.is_none (Checker.Lin.solve (fun v -> v = n) form));
+        (* hoistable_var inspects every factor: y = x*x with {x,y} flexible refuses. *)
+        let y_eq_xx = mk_leaf (A (Num_atom (Eq (Lin (1, 1, y), xx, dummy_loc)))) in
+        assert_equal None (Checker.hoistable_var (vars_of_list [x; y]) y_eq_xx);
+        assert_equal (Some y) (Checker.hoistable_var (VarSet.singleton y) y_eq_xx);
+        (* Smt scaling clears product denominators once per monomial, not per factor. *)
+        let prod = Mul [Lin (1, 2, n); Lin (1, 3, m)] in
+        let smt_eq = Smt.num_atom (Eq (prod, Lin (1, 1, k), dummy_loc)) in
+        assert_bool ("expected multiplier 6 once, got: " ^ smt_eq)
+          (contains smt_eq "(* 6 |i_k|)" && not (contains smt_eq "36"));
+        (* Rational-vs-real soundness: ∃x. x*x = 2 must NOT be accepted over Q;
+           ∃x. x*x = -1 is refuted; ∀x. x*x >= 0 is accepted; ∀x. x*x <= 1 is undecided. *)
+        let run_ob ob =
+          let solver = Smt.start !Checker.solver_command
+              ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+          Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+              Smt.declare solver (Smt.declare_types [Terms.tuple, []]);
+              Checker.query solver ob ob.Checker.goal) in
+        let ex_sqrt2 = {
+          Checker.univ = []; prems = [];
+          goal = Checker.Ex ([x], Checker.Atoms [mk_leaf (A (Num_atom (Eq (xx, Cst (2, 1), dummy_loc))))]);
+        } in
+        (match run_ob ex_sqrt2 with
+         | Smt.Unknown _ -> ()
+         | Smt.Unsat -> assert_failure "∃x:num. x*x = 2 must not be accepted (irrational witness)"
+         | Smt.Sat -> assert_failure "unexpected Sat");
+        let ex_neg1 = {
+          Checker.univ = []; prems = [];
+          goal = Checker.Ex ([x], Checker.Atoms [mk_leaf (A (Num_atom (Eq (xx, Cst (-1, 1), dummy_loc))))]);
+        } in
+        assert_equal Smt.Sat (run_ob ex_neg1);
+        let univ_nonneg = {
+          Checker.univ = [x]; prems = [];
+          goal = Checker.Atoms [mk_leaf (A (Num_atom (Leq (Cst (0, 1), xx, dummy_loc))))];
+        } in
+        assert_equal Smt.Unsat (run_ob univ_nonneg);
+        let univ_false = {
+          Checker.univ = [x]; prems = [];
+          goal = Checker.Atoms [mk_leaf (A (Num_atom (Leq (xx, Cst (1, 1), dummy_loc))))];
+        } in
+        (match run_ob univ_false with
+         | Smt.Unknown _ -> ()
+         | other -> assert_failure ("expected Unknown for nonlinear rational countermodel, got "
+                                    ^ (match other with Smt.Sat -> "Sat" | Smt.Unsat -> "Unsat" | _ -> "")));
+        (* Corrupted flatten (wrong return length n*m + 1) is definitely refuted by the checker. *)
+        let bad_flatten = {|
+datatype Vec : type * int
+datacons VNil : ∀a. Vec (a, 0)
+datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+datatype Mat : type * int * int
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+datacons MCons : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, m) * Mat (a, n, m) ⟶ Mat (a, n + 1, m)
+let rec append : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, n) → Vec (a, m) → Vec (a, n + m) =
+  function VNil -> (fun ys -> ys)
+    | VCons (x, xs) -> (fun ys -> VCons (x, append xs ys))
+let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
+  function MNil -> VNil
+    | MCons (row, rest) -> append row (flatten rest)
+|} in
+        (match Checker.check_program (annotated bad_flatten) with
+         | () -> assert_failure "corrupted flatten must be rejected"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg)));
+
+    "#28: order rejection classes, term-witness rule, multi-order replay, and sessions" >:: (fun () ->
+        let expect_refuted label annot =
+          match Checker.check_program annot with
+          | () -> assert_failure (label ^ ": checker accepted unsound program")
+          | exception Checker.Rejected { refuted = true; _ } -> ()
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ ": expected refuted, got undecided:\n" ^ msg) in
+        let lc = dummy_loc in
+
+        (* 1. Dropped residual order guard. *)
+        expect_refuted "dropped residual order guard" (annotated {|
+order Public <= Secret
+datatype Level : order
+datacons LPublic : Level Public
+datacons LSecret : Level Secret
+datatype Sink : order
+datacons MkSink : ∀o. Level o ⟶ Sink o
+datatype Log
+datacons Write : ∀o, p[o <= p]. Level o * Sink p ⟶ Log
+let rec write_to : ∀o, p. Level o → Sink p → Log = fun lvl sink -> Write (lvl, sink)
+|});
+
+        (* 2. False order bound / unsound signature. *)
+        expect_refuted "false order bound" (annotated {|
+order Public <= Internal <= Secret, Internal <= Audit
+datatype Level : order
+datacons LSecret : Level Secret
+datacons LAudit : Level Audit
+let rec bad : Level Secret → Level Audit = fun x -> x
+|});
+
+        (* 3. Erased reachable assert false arm on Shared twin (bypassing inference). *)
+        expect_refuted "erased reachable arm on Shared twin" (annotated {|
+order Dev <= Shared, Ops <= Shared, Shared <= Lead, Shared <= Sre
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LShared : Level Shared
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+datatype Relay
+datacons Relay : ∀q[Dev <= q && Ops <= q && q <= Lead && q <= Sre]. Level q ⟶ Relay
+let rec no_relay : ∀a. Relay → a = function Relay _ -> assert false
+|});
+
+        (* 4. Uninhabited published scheme. *)
+        expect_refuted "uninhabited published scheme" (annotated {|
+order Public <= Secret
+datatype Level : order
+datacons LPublic : Level Public
+datacons LSecret : Level Secret
+let rec empty_sig : ∀o[Secret <= o && o <= Public]. Level o → Bool = fun _ -> True
+|});
+
+        (* 5. Undeclared constant in annot. *)
+        let o = VNam (Order_sort, "o") in
+        expect_refuted "undeclared constant in annot" [
+          IOrderDecl (None, [["Low"; "High"]], lc);
+          ITypConstr (None, CNam "Level", [Order_sort], lc);
+          IValConstr (None, CNam "Bad", [o],
+                      [A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Missing", OrderDefs.OVar o, lc)))],
+                      [], CNam "Level", [TVar o], Written, lc);
+        ];
+
+        (* 6. Duplicate IOrderDecl in annot. *)
+        expect_refuted "duplicate IOrderDecl" [
+          IOrderDecl (None, [["A"; "B"]], lc);
+          IOrderDecl (None, [["C"; "D"]], lc);
+        ];
+
+        (* 7. Cyclic IOrderDecl in annot. *)
+        expect_refuted "cyclic IOrderDecl" [
+          IOrderDecl (None, [["A"; "B"]; ["B"; "A"]], lc);
+        ];
+
+        (* 8. Wrong / out-of-scope order witness (WEq). *)
+        let w_annot = annotated {|
+order Public <= Secret
+datatype Box
+datacons MkBox : ∀o[Secret <= o]. Bool ⟶ Box
+let rec make_box : Bool → Box = fun b -> MkBox b
+|} in
+        let mk_loc = match List.rev w_annot with
+          | ILetRecVal (_, _, Lam (_, [(_, _, Cons (CNam "MkBox", _, cloc))], _), _, _, _, _, _) :: _ -> cloc
+          | _ -> assert_failure "expected MkBox call" in
+        let bad_choices = {
+          no_choices with
+          uses = [("MkBox", mk_loc),
+                  ([{ wvar = o; wdef = WEq (Alien (Order_term (OrderDefs.Const "Public"))) }], [])];
+        } in
+        let with_choices ch = List.map (function
+            | ILetRecVal (d, x, e, s, t, _, p, l) -> ILetRecVal (d, x, e, s, t, ch, p, l)
+            | item -> item) w_annot in
+        expect_refuted "wrong constant order witness" (with_choices bad_choices);
+        let good_choices = {
+          no_choices with
+          uses = [("MkBox", mk_loc),
+                  ([{ wvar = o; wdef = WEq (Alien (Order_term (OrderDefs.Const "Secret"))) }], [])];
+        } in
+        Checker.check_program (with_choices good_choices);
+
+        (* 9. Quantifier-order violation (∃o ∀p[o = p]). *)
+        let p = VNam (Order_sort, "p") in
+        let qv_item = "quant_viol",
+          Checker.Ex ([o], Checker.All ([p], Checker.Atoms [{
+            atom = A (Order_atom (OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.OVar p, lc)));
+            ctx = { item = "quant_viol"; arm = None };
+            what = "order quantifier violation";
+          }])) in
+        (match Checker.check_items [qv_item] with
+         | () -> assert_failure "expected quantifier violation rejection"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg));
+
+        (* 10. Finite-chain Between interpolation case: pointwise true in SMT,
+           but no single term witness works, so the term-witness rule rejects it. *)
+        let between_annot = annotated {|
+order Low <= Mid <= High
+datatype L : order
+datacons LLow : L Low
+datatype Between : order * order
+datacons MkBetween : ∀o, p, q[Low <= q && o <= q && q <= p && q <= High]. L o * L p ⟶ Between (o, p)
+let rec mk : ∀o, p[o <= High && Low <= p && o <= p]. L o → L p → Between (o, p) =
+  fun x y -> MkBetween (x, y)
+|} in
+        (match Checker.check_program between_annot with
+         | () -> assert_failure "Between interpolation must be rejected without a term witness"
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_bool ("expected term-witness message naming mk, got:\n" ^ msg)
+             (contains msg "order existential requires a term witness" &&
+              contains msg "the definition of mk")
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg));
+
+        (* 11. Multi-order replay in one process & session with unrelated earlier definition. *)
+        let annot_a = annotated {|
+order A <= B
+datatype L : order
+datacons LA : L A
+datacons LB : L B
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_a : Gate = Mk (LA, LB)
+|} in
+        let annot_b = annotated {|
+order B <= A
+datatype L : order
+datacons LA : L A
+datacons LB : L B
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_b : Gate = Mk (LB, LA)
+|} in
+        Checker.check_program annot_a;
+        Checker.check_program annot_b;
+        (* Re-checking saved annot_a after annot_b must still use annot_a's order. *)
+        Checker.check_program annot_a;
+
+        (* Persistent session with unrelated earlier item before order-using item. *)
+        let sess_annot = annotated {|
+let rec id_bool : Bool → Bool = fun b -> b
+order Low <= High
+datatype L : order
+datacons LLow : L Low
+datacons LHigh : L High
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_gate : Gate = Mk (LLow, LHigh)
+|} in
+        let decls = List.filter (function
+            | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> true
+            | _ -> false) sess_annot in
+        Checker.with_session ~declarations:decls (fun session ->
+            List.iter (fun item ->
+                Checker.check_candidate session [item];
+                Checker.commit_items session [item]) sess_annot));
+    "#189: parse_reason_unknown, classify_reason and failure_reason preserve solver reasons" >:: (fun () ->
+        assert_equal ~printer:Fun.id "max. resource limit exceeded"
+          (Smt.parse_reason_unknown "(:reason-unknown \"max. resource limit exceeded\")");
+        assert_equal ~printer:Fun.id "timeout"
+          (Smt.parse_reason_unknown "(:reason-unknown \"timeout\")");
+        assert_equal ~printer:Fun.id "timeout"
+          (Smt.parse_reason_unknown "( :reason-unknown \"timeout\" )");
+        assert_equal ~printer:Fun.id "canceled"
+          (Smt.parse_reason_unknown "(:reason-unknown \"canceled\")");
+        assert_equal ~printer:Fun.id "push canceled"
+          (Smt.parse_reason_unknown "(:reason-unknown \"push canceled\")");
+        assert_equal ~printer:Fun.id "resourceout"
+          (Smt.parse_reason_unknown "(:reason-unknown resourceout)");
+        assert_equal ~printer:Fun.id "resource limits reached"
+          (Smt.parse_reason_unknown "(:reason-unknown |resource limits reached|)");
+        assert_equal ~printer:Fun.id "a \"quoted\" reason"
+          (Smt.parse_reason_unknown "(:reason-unknown \"a \"\"quoted\"\" reason\")");
+        assert_equal ~printer:Fun.id "(:reason-unknown incomplete)"
+          (Smt.parse_reason_unknown "(:reason-unknown \"(:reason-unknown incomplete)\")");
+        assert_equal ~printer:Fun.id "(:reason-unknown \"\")"
+          (Smt.parse_reason_unknown "(:reason-unknown \"\")");
+        assert_equal ~printer:Fun.id "(:reason-unknown \"a\" \"b\")"
+          (Smt.parse_reason_unknown "(:reason-unknown \"a\" \"b\")");
+        assert_equal ~printer:Fun.id "timeout"
+          (Smt.parse_reason_unknown "timeout");
+        assert_equal Smt.Resource_limit
+          (Smt.classify_reason "max. resource limit exceeded");
+        assert_equal Smt.Resource_limit
+          (Smt.classify_reason "resource limits reached");
+        assert_equal Smt.Resource_limit
+          (Smt.classify_reason "resourceout");
+        assert_equal Smt.Timeout
+          (Smt.classify_reason "timeout");
+        assert_equal Smt.Timeout
+          (Smt.classify_reason "Time Limit Exceeded");
+        assert_equal Smt.Ambiguous
+          (Smt.classify_reason "canceled");
+        assert_equal Smt.Ambiguous
+          (Smt.classify_reason "push canceled");
+        assert_equal Smt.Ambiguous
+          (Smt.classify_reason "interrupted");
+        assert_equal Smt.Ambiguous
+          (Smt.classify_reason "timeout or resource limit");
+        assert_equal Smt.Other
+          (Smt.classify_reason "memout");
+        assert_equal Smt.Other
+          (Smt.classify_reason "incomplete");
+        assert_equal Smt.Other
+          (Smt.classify_reason "");
+        assert_equal ~printer:Fun.id "" (Checker.failure_reason Smt.Sat);
+        assert_equal ~printer:Fun.id
+          " [the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
+          (Checker.failure_reason (Smt.Unknown "max. resource limit exceeded"));
+        assert_equal ~printer:Fun.id
+          " [the solver timed out: timeout; see -check_timeout]"
+          (Checker.failure_reason (Smt.Unknown "timeout"));
+        assert_equal ~printer:Fun.id
+          " [the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]"
+          (Checker.failure_reason (Smt.Unknown "canceled"));
+        assert_equal ~printer:Fun.id
+          " [the solver answered unknown: (:reason-unknown incomplete)]"
+          (Checker.failure_reason (Smt.Unknown "(:reason-unknown incomplete)"));
+        assert_equal ~printer:Fun.id
+          " [the solver answered unknown: incomplete]"
+          (Checker.failure_reason (Smt.Unknown "incomplete"));
+        assert_equal ~printer:Fun.id
+          " [the solver answered unknown]"
+          (Checker.failure_reason (Smt.Unknown "")));
+    "#189: undecided checker diagnostics preserve raw reasons across solver replies" >:: (fun () ->
+        let n = VNam (Int_sort, "n") in
+        let mk_leaf c = {
+          Checker.atom = A (Num_atom (NumDefs.Leq (NumDefs.Cst (c, 1), NumDefs.Lin (1, 1, n), dummy_loc)));
+          ctx = { item = "the definition of f"; arm = None };
+          what = "requirement of need";
+        } in
+        let single_item = ["f", Checker.All ([n], Checker.Atoms [mk_leaf 0])] in
+        let multi_item = ["f", Checker.All ([n], Checker.Atoms [mk_leaf 0; mk_leaf 1])] in
+        let run_with_reply reply items =
+          let script = Filename.temp_file "invargent_mock_reason_" ".sh" in
+          let oc = open_out script in
+          Printf.fprintf oc
+            "while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+               '(echo \"ready\")') printf 'ready\\n' ;;\n\
+               '(check-sat'*) printf 'unknown\\n' ;;\n\
+               '(get-info :reason-unknown)') printf '%%s\\n' %s ;;\n\
+               '(exit)') exit 0 ;;\n\
+             esac\n\
+             done\n"
+            (Filename.quote reply);
+          close_out oc;
+          let saved_cmd = !Checker.solver_command in
+          Checker.solver_command := "/bin/sh " ^ script;
+          Fun.protect
+            ~finally:(fun () ->
+                Checker.solver_command := saved_cmd;
+                if Sys.file_exists script then Sys.remove script)
+            (fun () ->
+                match Checker.check_items items with
+                | () -> assert_failure ("expected undecided rejection for " ^ reply)
+                | exception Checker.Rejected { refuted = false; msg; _ } -> msg
+                | exception Checker.Rejected { refuted = true; msg; _ } ->
+                  assert_failure ("expected undecided, got refuted:\n" ^ msg)) in
+        let cases = [
+          "(:reason-unknown \"max. resource limit exceeded\")",
+          "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]",
+          ["-check_timeout"; "ambiguous"];
+          "(:reason-unknown resourceout)",
+          "[the solver ran out of its resource limit: resourceout; see -check_rlimit]",
+          ["-check_timeout"; "ambiguous"];
+          "(:reason-unknown \"timeout\")",
+          "[the solver timed out: timeout; see -check_timeout]",
+          ["-check_rlimit"; "ambiguous"];
+          "( :reason-unknown \"timeout\" )",
+          "[the solver timed out: timeout; see -check_timeout]",
+          ["-check_rlimit"; "ambiguous"];
+          "(:reason-unknown \"canceled\")",
+          "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]",
+          [];
+          "(:reason-unknown \"push canceled\")",
+          "[the solver stopped with an ambiguous reason: push canceled; see -check_rlimit and -check_timeout]",
+          [];
+          "(:reason-unknown \"(:reason-unknown incomplete)\")",
+          "[the solver answered unknown: (:reason-unknown incomplete)]",
+          ["-check_rlimit"; "-check_timeout"; "ambiguous"];
+          "(:reason-unknown \"smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)\")",
+          "[the solver answered unknown: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]",
+          ["-check_rlimit"; "-check_timeout"; "ambiguous"];
+        ] in
+        List.iter (fun (reply, expected, forbidden) ->
+            List.iter (fun items ->
+                let msg = run_with_reply reply items in
+                assert_bool ("expected [undecided] in:\n" ^ msg) (contains msg "[undecided]");
+                assert_bool ("expected " ^ expected ^ " in:\n" ^ msg) (contains msg expected);
+                List.iter (fun bad ->
+                    assert_bool ("did not expect " ^ bad ^ " in:\n" ^ msg)
+                      (not (contains msg bad)))
+                  forbidden)
+              [single_item; multi_item])
+          cases);
+    "#189: z3 resource limit and canceled, and the checker's expired deadline" >:: (fun () ->
+        let iv name = VNam (Int_sort, name) in
+        let lin c v = NumDefs.Lin (c, 1, v) in
+        let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+        let leaf what atom = {
+          Checker.atom;
+          ctx = { item = "the definition of probe"; arm = None };
+          what;
+        } in
+        let run_z3 ~rlimit ~timeout_ms items =
+          let old_rlimit = !Checker.rlimit and old_timeout = !Checker.timeout_ms in
+          Checker.rlimit := rlimit;
+          Checker.timeout_ms := timeout_ms;
+          Fun.protect
+            ~finally:(fun () ->
+                Checker.rlimit := old_rlimit;
+                Checker.timeout_ms := old_timeout)
+            (fun () ->
+                match Checker.check_items items with
+                | () -> assert_failure "expected undecided rejection from z3"
+                | exception Checker.Rejected { refuted = false; msg; _ } -> msg
+                | exception Checker.Rejected { refuted = true; msg; _ } ->
+                  assert_failure ("expected undecided, got refuted:\n" ^ msg)) in
+        (* 1. Quantified obligation with rlimit=1 hits z3's resource limit in qe,
+           both with timeout=0 and under the default 10 s try-for wrapper. *)
+        let a = iv "a" and b = iv "b" in
+        let y1 = iv "y1" and y2 = iv "y2" and y3 = iv "y3" in
+        let x1 = iv "x1" and x2 = iv "x2" and x3 = iv "x3" and x4 = iv "x4" in
+        let zero = NumDefs.Cst (0, 1) in
+        let q_goal =
+          Checker.All ([a; b],
+            Checker.Ex ([y1; y2; y3],
+              Checker.All ([x1; x2; x3; x4],
+                Checker.Imp ([leq zero (lin 1 x1); leq zero (lin 1 x2);
+                              leq zero (lin 1 x3); leq zero (lin 1 x4)],
+                  Checker.Atoms [
+                    leaf "quantified bound"
+                      (leq (NumDefs.Add [lin 2 x1; lin 3 x2; lin 5 y1])
+                         (NumDefs.Add [lin 1 a; lin 1 b; lin 7 x3; lin 11 x4; lin 13 y2; lin 17 y3]))
+                  ])))) in
+        List.iter (fun timeout_ms ->
+            let msg_rlimit = run_z3 ~rlimit:1 ~timeout_ms ["probe", q_goal] in
+            assert_bool
+              (Printf.sprintf "expected resource limit reason (timeout_ms=%d) in:\n%s"
+                 timeout_ms msg_rlimit)
+              (contains msg_rlimit "[undecided]"
+               && contains msg_rlimit
+                 "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
+               && not (contains msg_rlimit "ambiguous")
+               && not (contains msg_rlimit "-check_timeout")))
+          [0; 10_000];
+        (* 2. Quantifier-free obligation under incremental push with rlimit=1, timeout=0
+           returns z3's ambiguous "canceled" reason. *)
+        let qf_goal =
+          Checker.All ([x1; x2],
+            Checker.Imp ([leq zero (lin 1 x1); leq zero (lin 1 x2)],
+              Checker.Atoms [
+                leaf "linear bound"
+                  (leq zero (NumDefs.Add [lin 2 x1; lin 3 x2]))
+              ])) in
+        let msg_canceled = run_z3 ~rlimit:1 ~timeout_ms:0 ["probe", qf_goal] in
+        assert_bool ("expected ambiguous canceled reason in:\n" ^ msg_canceled)
+          (contains msg_canceled "[undecided]"
+           && contains msg_canceled
+             "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]");
+        (* 3. Expired deadline in Checker.query produces a timeout diagnostic. *)
+        let ob = List.hd (Checker.obligations_of ["probe", qf_goal]) in
+        let solver = Smt.start !Checker.solver_command
+            ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+            let ans = Checker.query ~deadline:(Unix.gettimeofday () -. 1.) solver ob ob.Checker.goal in
+            assert_equal (Smt.Unknown "timeout") ans;
+            let detail, _, refuted =
+              Checker.diagnose_failure ~budget:(Checker.new_diag_budget 0) solver ob ans in
+            assert_bool "deadline timeout must not be refuted" (not refuted);
+            assert_bool ("expected timeout diagnostic in:\n" ^ detail)
+              (contains detail "[the solver timed out: timeout; see -check_timeout]"
+               && not (contains detail "-check_rlimit")
+               && not (contains detail "ambiguous"))));
   ]

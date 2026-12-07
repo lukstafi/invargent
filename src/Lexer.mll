@@ -105,8 +105,11 @@ rule token = parse
   | "int"       { INT_SORT }
   | "order"     { ORDER }
   | "type"      { TYPE }
-  | "zero"      { ZERO }
+  | "\\bot"     { BOT }
+  | "⊥"         { BOT }
   | "top"       { TOP }
+  | "\\top"     { TOP }
+  | "⊤"         { TOP }
   | "<="        { LESSEQUAL }
   | "≤"         { LESSEQUAL }
   | ';'         { SEMICOLON }
@@ -141,7 +144,6 @@ rule token = parse
   | "→"         { ARROW }
   | "min"       { MIN }
   | "max"       { MAX }
-  | "succ"       { SUCC }
   | "==>"       { DOUBLEARROW }
   | "⟹"        { DOUBLEARROW }
   | "(**"

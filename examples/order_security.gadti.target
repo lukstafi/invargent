@@ -1,0 +1,29 @@
+order Public ≤ Internal ≤ Secret, Internal ≤ Audit
+
+datatype Level : order
+
+datacons LPublic : Level Public
+
+datacons LInternal : Level Internal
+
+datacons LSecret : Level Secret
+
+datacons LAudit : Level Audit
+
+datatype Sink : order
+
+datacons MkSink : ∀o.Level o ⟶ Sink o
+
+datatype Log
+
+datacons Write : ∀o, p[o ≤ p].Level o * Sink p ⟶ Log
+
+val write_to : ∀o, p[p ≤ o]. Level p → Sink o → Log
+
+val emit_public : ∀o[Public ≤ o]. Sink o → Log
+
+val publish : ∀o[o ≤ Internal]. Level o → Bool
+
+val ok_write : Log
+
+val ok_pub : Bool

@@ -12,7 +12,7 @@ The search of \S\ref{sec:search} solves the constraint this section derives, and
 \[
 \begin{array}{llcl}
 \text{types} & \tau & ::= & \alpha \mid \tau \to \tau \mid \varepsilon(\bar{t}) \mid \Integer(m) \mid \Num(n) \\
-\text{numeric terms} & n & ::= & \beta \mid q \mid q\,n \mid n + n \qquad (q \in \mathbb{Q}) \\
+\text{numeric terms} & n & ::= & \beta \mid q \mid q\,n \mid n + n \mid n \cdot n \qquad (q \in \mathbb{Q}) \\
 \text{index terms} & t & ::= & \tau \mid n \\
 \text{atoms} & a & ::= & \tau \eqd \tau \mid n \eqd n \mid n \le n \\
  & & \mid & \beta \eqd \min(n, n) \mid \beta \eqd \max(n, n) \mid \min(n, n) \le \beta \mid \beta \le \max(n, n) \\
@@ -33,8 +33,8 @@ Figure~\ref{fig:syntax} gives the syntax.
 Datatype parameters have declared sorts.
 A list, for example, has a type parameter and an integer length.
 The type $\Integer(m)$ has an integer index $m$, and $\Num(n)$ has a rational index $n$.
-An integer affine term can stand in a rational position.
-Atoms are equations between types, and equations and inequalities between linear terms.
+An integer polynomial term can stand in a rational position.
+Atoms are equations between types, and equations and inequalities between polynomial terms.
 Four forms of atom mention a minimum or a maximum, with a variable on the other side.
 
 Constraints are interpreted in a fixed model $\mathcal{M}$.

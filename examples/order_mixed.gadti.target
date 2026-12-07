@@ -1,0 +1,19 @@
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+
+datacons LLow : Level Low
+
+datacons LMid : Level Mid
+
+datacons LHigh : Level High
+
+datatype Packet : order * int
+
+datacons Pkt : ∀n, o[0 ≤ n ∧ Low ≤ o].Level o * Integer n ⟶ Packet (o, n)
+
+external val send_high : ∀o, n[Mid ≤ o ∧ 1 ≤ n]. Packet (o, n) → Bool
+
+val forward : ∀n, o[1 ≤ n ∧ Mid ≤ o]. Level o → Integer n → Bool
+
+val ok : Bool

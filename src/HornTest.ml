@@ -119,9 +119,9 @@ let tests = "Horn" >::: [
         assert_equal ~printer:Fun.id "unsat" (fst (spacer file)));
 
     "the datatypes are declared for whatever the clauses print" >:: (fun () ->
-        (* A ground order atom prints with oleq, OFin and OTop. *)
+        (* A ground order atom prints with oleq, O_Bot and O_Top. *)
         let loc = Defs.dummy_loc in
-        let order = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Zero, OrderDefs.Top, loc))) in
+        let order = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Bot, OrderDefs.Top, loc))) in
         let bool = Terms.Eqty (Terms.TCons (Terms.booltype, []), Terms.TCons (Terms.booltype, []), loc) in
         let x = Defs.VNam (Defs.Num_sort, "x") in
         let num = Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, x), NumDefs.Cst (0, 1), loc))) in
@@ -616,4 +616,104 @@ let () =
         assert_header text "; Existential heads: 1.";
         assert_bool "the head chooses a rational index"
           (contains text "(exists ((|n_"));
+
+    "#149: integer-only nonlinear programs export with nonlinear header and check" >:: (fun () ->
+        let source = CheckerTest.fixture_source "matrix_flatten" in
+        let annot, _, text = export source in
+        assert_header text "; Arithmetic: nonlinear.";
+        check_answer annot;
+        (* A non-recursive integer-only nonlinear CHC program exports without
+           existential heads, Spacer solves it as sat, and the checker validates the model. *)
+        let core = {|
+datatype Box : int
+datacons Mk : ∀n[0 ≤ n]. Box n
+let id = function Mk -> Mk
+let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
+|} in
+        let core_annot, core_file, core_text = export core in
+        assert_header core_text "; Arithmetic: nonlinear.";
+        assert_header core_text "; Existential heads: 0.";
+        check_answer core_annot;
+        let verdict, model = spacer core_file in
+        assert_equal ~printer:Fun.id "sat" verdict;
+        check_model core_annot model;
+        (* Products that cancel to an affine form stay linear in the header. *)
+        let cancelled = {|
+datatype Box : int
+datacons Mk : ∀n, m[0 ≤ n]. Box (n * m + -n * m + n)
+let rec id = function Mk -> Mk
+|} in
+        let _, _, lin_text = export cancelled in
+        assert_bool ("cancelled product should not mark nonlinear:\n" ^ lin_text)
+          (not (contains lin_text "; Arithmetic: nonlinear.")));
+
+    "#149: Horn refuses nonlinear rational programs before touching output file" >:: (fun () ->
+        let src = {|
+datatype R : num
+datacons Mk : ∀x[x * x = 2]. R x
+let id : ∀x[x * x = 2]. R x → R x = fun r -> r
+|} in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = Parser.program Lexer.token (Lexing.from_string src) in
+        let _, annot = InvarGenT.infer ~check:false (Infer.normalize_program program) in
+        let sentinel = Filename.temp_file "invargent_sentinel_" ".smt2" in
+        let model = Filename.temp_file "invargent_empty_" ".model" in
+        Fun.protect ~finally:(fun () ->
+            if Sys.file_exists sentinel then Sys.remove sentinel;
+            if Sys.file_exists model then Sys.remove model)
+          (fun () ->
+              List.iter (fun int ->
+                  let mode = if int then "-horn_int" else "default" in
+                  Out_channel.with_open_text sentinel (fun ch -> output_string ch "UNTOUCHED");
+                  (match with_settings ~int ~output:sentinel (fun () -> Horn.export ~source:"test" annot) with
+                   | () -> assert_failure ("expected Horn.export to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg));
+                  assert_equal ~printer:Fun.id "UNTOUCHED" (InvarGenTTest.input_file sentinel);
+                  (match check_answer ~int annot with
+                   | () -> assert_failure ("expected Horn.check_answer to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg));
+                  (match check_model ~int annot model with
+                   | () -> assert_failure ("expected Horn.check_model to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg)))
+                [false; true]));
+    "order sort ground elements and Bot/Top user names export and validate" >:: (fun () ->
+        let loc = Defs.dummy_loc in
+        let ground = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "Secret", loc))) in
+        assert_bool "ground declared order constant triggers datatype decl"
+          (Smt.mentions_datatypes (Smt.atom ground));
+        let source = {|
+order Bot <= Top
+datatype L : order
+datacons LBot : L Bot
+datacons LTop : L Top
+datatype Gate
+datacons MkGate : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let gate = fun x y -> MkGate (x, y)
+let ok = gate LBot LTop
+|} in
+        let annot, _, text = export source in
+        assert_bool "disjoint OC_Bot prefix in SMT" (contains text "|OC_Bot|");
+        assert_bool "disjoint OC_Top prefix in SMT" (contains text "|OC_Top|");
+        assert_bool "O_Bot extremum preserved" (contains text "O_Bot");
+        check_answer annot;
+        (* Hidden order witness survives Horn abstraction and validates cleanly. *)
+        let box_src = {|
+order Public <= Secret
+datatype Box
+datacons MkBox : ∀o[Secret <= o]. Bool ⟶ Box
+let rec make_box : Bool → Box = fun b -> MkBox b
+|} in
+        let box_annot, _, box_text = export box_src in
+        assert_header box_text "; Existential heads: 0.";
+        check_answer box_annot);
   ]

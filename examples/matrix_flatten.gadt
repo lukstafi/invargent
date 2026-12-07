@@ -1,0 +1,20 @@
+datatype Vec : type * int
+datacons VNil : ∀a. Vec (a, 0)
+datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+
+datatype Mat : type * int * int
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+datacons MCons : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, m) * Mat (a, n, m) ⟶ Mat (a, n + 1, m)
+
+let rec append =
+  function VNil -> (fun ys -> ys)
+    | VCons (x, xs) -> (fun ys -> VCons (x, append xs ys))
+
+let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m) =
+  function MNil -> VNil
+    | MCons (row, rest) -> append row (flatten rest)
+
+let row1 = VCons (True, VCons (False, VCons (True, VNil)))
+let row2 = VCons (False, VCons (True, VCons (False, VNil)))
+let mat2x3 = MCons (row1, MCons (row2, MNil))
+let sample_flat = flatten mat2x3

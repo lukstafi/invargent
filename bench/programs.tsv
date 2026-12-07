@@ -151,6 +151,7 @@ local_guard_helper	sprint	-allow_dead_code
 local_guard_pair	sprint			assert false form (#74)
 local_packed_guards	sprint			assert false form (#74)
 marked_calls	sprint			
+matrix_flatten	sprint			
 max_capped_climb	sprint			
 moving_cap_interval	sprint			
 moving_floor	sprint			

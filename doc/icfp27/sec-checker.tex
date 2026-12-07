@@ -163,7 +163,8 @@ A mutation run before the checker existed changed one literal in each of a set o
 \subsection{What the checker cannot decide}
 \label{sec:undecided}
 
-When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and linear real arithmetic, and the solver decides it in milliseconds.
+When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic, and the solver decides linear obligations in milliseconds.
+For a nonlinear obligation that mentions a rational variable, the checker accepts a universal proof over \textsf{Real} (which holds over $\mathbb{Q}$ as well), while leaving \textsf{Sat} results and residual rational existentials undecided so irrational solutions cannot witness or refute rational indices.
 This is the case for about 420 of the 439 programs of the test suite.
 \draftnote{Recount at the submission commit.}
 

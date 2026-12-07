@@ -220,6 +220,17 @@ val disjelim :
   Defs.var_name list * NumDefs.formula * NumDefs.formula *
     NumDefs.formula list
 
+(** Like {!disjelim}, tagging each surviving numeric region with its
+    originating input branch index so other sorts can pair their own branch
+    facts with each region. *)
+val disjelim_indexed :
+  Defs.quant_ops -> ?previous:NumDefs.formula -> target_vs:Defs.VarSet.t -> preserve:Defs.VarSet.t ->
+  bvs:Defs.VarSet.t -> param_bvs:Defs.VarSet.t ->
+  guess:bool -> initstep:bool ->
+  (NumDefs.formula * NumDefs.formula) list ->
+  Defs.var_name list * NumDefs.formula * NumDefs.formula *
+    (int * NumDefs.formula) list
+
 (** Eliminate provided variables from the substitution part of solved
     form and generally simplify the formula, but do not perform
     quantifier elimination -- preserve those variables that are not
@@ -261,6 +272,11 @@ val pr_state : Format.formatter -> state -> unit
     not a verdict: the formula may be satisfiable or not. A check without
     [max_rows] never raises it. *)
 exception Projection_limit
+(** Raised when an exact, complementing, or enumerating path cannot eliminate
+    a variable that still occurs inside a degree >= 2 monomial after linear
+    substitution, or when a surviving nonlinear state cannot certify a concrete
+    observation. *)
+exception Nonlinear_elimination
 (** With [round_int], use integrality to tighten all-integer bounds.
     Inference enables it here to refute original guard premises. A
     surviving state can still have no sorted witness. *)
@@ -271,13 +287,17 @@ val satisfiable_exn :
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
-(** Existential projection over rational indices. The result is a disjunction
+(** Existential projection over numeric indices. The result is a disjunction
     of conjunctions. Atoms independent of [vars] retain their original form.
     With [round_int], the result can be tighter and still contains the
     projection over sorted valuations.
-    With [charge_cases], extremum branches count against [max_rows]. *)
+    With [charge_cases], extremum branches count against [max_rows].
+    With [exact] (default [true]), raises [Nonlinear_elimination] if an
+    eliminated variable still occurs inside a degree >= 2 monomial after
+    variable substitution. With [~exact:false], drops rows mentioning such
+    variables and returns a necessary consequence. *)
 val project_exists :
-  ?max_rows:int -> ?round_int:bool -> ?charge_cases:bool ->
+  ?max_rows:int -> ?round_int:bool -> ?charge_cases:bool -> ?exact:bool ->
   vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
 (** Sample a constant from a solution that respects the variables' sorts.
     With [integer], the term must also take an integer value. *)

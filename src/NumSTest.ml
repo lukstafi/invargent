@@ -1816,6 +1816,106 @@ let tests = "NumS" >::: [
         assert_failure (Printexc.to_string exn) *)
     );
 
+  "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
+    (* Variable substitution distributes through products. *)
+    let st = satisfiable_exn (numeric_formula "n = k + 1 ∧ l = n * m") in
+    assert_bool "n = k + 1 ∧ l = n * m implies l = k * m + m"
+      (implies_cnj st (numeric_formula "l = k * m + m"));
+    (* Degree-2 monomial pivot cancellation detects contradiction. *)
+    (match satisfiable (numeric_formula "n * m = k ∧ k = n * m + 1") with
+     | Aux.Left (Terms.Contradiction _) -> ()
+     | Aux.Left exn -> assert_failure ("unexpected exn: " ^ Printexc.to_string exn)
+     | Aux.Right _ -> assert_failure "expected contradiction on n*m = k ∧ k = n*m + 1");
+    (* Whole-row reconstruction catches factor substitution creating the old pivot.
+       Under state_cmp_v (reverse name order), k < j < i, so k*i*i pivots first and
+       j = i*i pivots on j, rewriting the RHS of k*i*i = k*j + 1 into k*i*i + 1. *)
+    let st0 = satisfiable_exn (numeric_formula "k * i * i = k * j + 1") in
+    (match satisfiable ~state:st0 (numeric_formula "j = i * i") with
+     | Aux.Left (Terms.Contradiction _) -> ()
+     | Aux.Left exn -> assert_failure ("unexpected exn: " ^ Printexc.to_string exn)
+     | Aux.Right _ ->
+       assert_failure "expected contradiction after j = i*i turns k*i*i = k*j + 1 into 0 = 1");
+    (* Same check for an inequality bound whose RHS matches the old pivot. *)
+    let st1 = satisfiable_exn (numeric_formula "k * j + 1 ≤ k * i * i") in
+    (match satisfiable ~state:st1 (numeric_formula "j = i * i") with
+     | Aux.Left (Terms.Contradiction _) -> ()
+     | Aux.Left exn -> assert_failure ("unexpected exn: " ^ Printexc.to_string exn)
+     | Aux.Right _ ->
+       assert_failure "expected contradiction after j = i*i turns k*j + 1 <= k*i*i into 1 <= 0");
+    (* Higher degree monomials cancel, shared products unify equalities, and
+       separate_subst retains composite equations. *)
+    let st3 = satisfiable_exn (numeric_formula "n = k + 1 ∧ l = n * m * i") in
+    assert_bool "degree 3 distribution"
+      (implies_cnj st3 (numeric_formula "l = k * m * i + m * i"));
+    let st_shared = satisfiable_exn (numeric_formula "n * m = i ∧ n * m = j") in
+    assert_bool "shared product n*m = i ∧ n*m = j implies i = j"
+      (implies_cnj st_shared (numeric_formula "i = j"));
+    let _, _, residual =
+      separate_subst q ~keep:VarSet.empty ~apply:true (numeric_formula "n * m = 1") in
+    assert_bool "purely composite equation n * m = 1 stays in residual"
+      (implies_cnj (satisfiable_exn residual) (numeric_formula "n * m = 1"));
+    (* Re-pivoting a nonlinear bound whose rewritten RHS sorts ahead of its old
+       pivot avoids cyclic bounds in trans_affine. *)
+    let st_ord = satisfiable_exn (numeric_formula "m * k ≤ m * j") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "j = i * i") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "m * i * i ≤ m * k") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "m * i * i * i ≤ m * i * i") in
+    assert_bool "cyclic bound avoided and equality derived"
+      (implies_cnj st_ord (numeric_formula "m * i * i = m * k"));
+    (* Reconstructed equations in elim are reduced against retained pivots. *)
+    let st_red = satisfiable_exn (numeric_formula "m * l = 1 ∧ m * i = 0 ∧ l = k + i") in
+    assert_bool "m*l = 1 ∧ m*i = 0 ∧ l = k + i implies m*k = 1"
+      (implies_cnj st_red (numeric_formula "m * k = 1"));
+    (* Exponential binomial expansion hits the cap before allocating huge polynomials. *)
+    let rec mk_binomials idx acc =
+      if idx = 0 then acc else
+      let v = VNam (Int_sort, "n" ^ string_of_int idx) in
+      mk_binomials (idx - 1) (NumDefs.Add [NumDefs.Lin (1, 1, v); NumDefs.Cst (1, 1)] :: acc) in
+    let blowup = NumDefs.Mul (mk_binomials 30 []) in
+    (match satisfiable ~max_rows:1 [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
+     | _ -> assert_failure "expected Projection_limit on 30-binomial expansion with max_rows=1"
+     | exception Projection_limit -> ());
+    (match satisfiable [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
+     | _ -> assert_failure "expected Projection_limit on uncapped 30-binomial expansion"
+     | exception Projection_limit -> ());
+    (match NumDefs.poly_of_term blowup with
+     | _ -> assert_failure "expected Report_toplevel on 30-binomial poly_of_term"
+     | exception Defs.Report_toplevel _ -> ()));
+
+  "#149: projection exact vs necessary consequence, and nonlinear observation guard" >:: (fun () ->
+    let n = VNam (Int_sort, "n") in
+    let vars = VarSet.singleton n in
+    (* Exact projection (default) refuses an eliminated variable inside a product. *)
+    (match project_exists ~vars (numeric_formula "0 ≤ k ∧ n * m = k") with
+     | _ -> assert_failure "expected Nonlinear_elimination for exact projection"
+     | exception Nonlinear_elimination -> ());
+    (* Necessary-consequence mode drops the product row and keeps remaining bounds. *)
+    let weak = project_exists ~exact:false ~vars (numeric_formula "0 ≤ k ∧ n * m = k") in
+    assert_equal ~printer:string_of_int 1 (List.length weak);
+    assert_bool "weak projection keeps 0 <= k"
+      (implies_cnj (satisfiable_exn (List.hd weak)) (numeric_formula "0 ≤ k"));
+    (* Linear substitution removes the variable from the product before projection. *)
+    let linear_elim = project_exists ~vars (numeric_formula "n = 2 ∧ n * m = k") in
+    assert_equal ~printer:string_of_int 1 (List.length linear_elim);
+    assert_bool "n = 2 ∧ n * m = k projects to 2 * m = k"
+      (implies_cnj (satisfiable_exn (List.hd linear_elim)) (numeric_formula "2 m = k"));
+    (* A free nonlinear observation such as x*x = -1 raises Nonlinear_elimination
+       rather than claiming a witness exists. *)
+    let pre = numeric_formula "x * x = -1" in
+    (match common_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
+             ~admissions:[[]] ~post:[] pre with
+     | _ -> assert_failure "expected Nonlinear_elimination on x*x = -1"
+     | exception Nonlinear_elimination -> ());
+    (match common_result_check ~keys:VarSet.empty ~witnesses:VarSet.empty
+             ~admissions:[[]] ~post:[] pre with
+     | _ -> assert_failure "expected Nonlinear_elimination on x*x = -1"
+     | exception Nonlinear_elimination -> ());
+    (* Oversized product coefficient fails cleanly with int_of_big_int on source export. *)
+    let big = numeric_formula "10000000000 n * 10000000000 m = k" in
+    (match separate_subst q ~keep:VarSet.empty ~apply:true big with
+     | _ -> assert_failure "expected int_of_big_int overflow on oversized polynomial term"
+     | exception Failure msg when msg = "int_of_big_int" -> ()));
+
 ]
 
 
