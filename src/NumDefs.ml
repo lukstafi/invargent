@@ -134,6 +134,33 @@ let scale_term j k t =
     | Add cmb -> Add (List.map aux cmb) in
   if j=1 && k=1 then t else aux t
 
+let scale_term_big_int k t =
+  let open Big_int in
+  if eq_big_int k unit_big_int then Some t
+  else if eq_big_int k (minus_big_int unit_big_int) then Some (scale_term (-1) 1 t)
+  else
+    let small_j =
+      if is_int_big_int k then
+        let j = int_of_big_int k in
+        if small_component j then Some j else None
+      else None in
+    let k_num = Num.num_of_big_int k in
+    let exception Overflow in
+    let times m n =
+      match small_j with
+      | Some j when small_component m && small_component n -> m * j, n
+      | _ ->
+        let r = Num.ratio_of_num (Num.mult_num k_num (rational m n)) in
+        let num = Ratio.numerator_ratio r and den = Ratio.denominator_ratio r in
+        if is_int_big_int num && is_int_big_int den then
+          int_of_big_int num, int_of_big_int den
+        else raise Overflow in
+    let rec aux = function
+      | Cst (m, n) -> let a, b = times m n in Cst (a, b)
+      | Lin (m, n, v) -> let a, b = times m n in Lin (a, b, v)
+      | Add cmb -> Add (List.map aux cmb) in
+    try Some (aux t) with Overflow -> None
+
 let rec iter_term_vars f = function
   | Cst _ -> ()
   | Lin (_, _, v) -> f v
@@ -238,13 +265,11 @@ let iter_terms f = function
   | Subopti (t1, t2, loc) -> f t1; f t2
 
 let rec denom = function
-  | Cst (_, d) -> d
-  | Lin (_, d, _) -> d
+  | Cst (_, d) -> Big_int.(abs_big_int (big_int_of_int d))
+  | Lin (_, d, _) -> Big_int.(abs_big_int (big_int_of_int d))
   | Add cmb ->
-    List.fold_left (fun a t ->
-        let b = denom t in
-        if small_component a && small_component b then lcm a b
-        else Big_int.(int_of_big_int (lcm_big_int (big_int_of_int a) (big_int_of_int b)))) 1 cmb
+    List.fold_left (fun a t -> lcm_big_int a (denom t))
+      Big_int.unit_big_int cmb
 
 open Format
 

@@ -168,21 +168,19 @@ let w_complexity1 bvs vars =
        0. vars)
 
 let w_complexity2 bvs (vars, cst, _) =
-  let rcst = Num.ratio_of_num cst in
-  let cc =
-    abs (Big_int.int_of_big_int (Ratio.numerator_ratio rcst)) +
-      abs (Big_int.int_of_big_int
-             (Ratio.denominator_ratio rcst)) - 1 in
+  let open Big_int in
+  let ratio_size r =
+    pred_big_int
+      (add_big_int
+         (abs_big_int (Ratio.numerator_ratio r))
+         (abs_big_int (Ratio.denominator_ratio r))) in
+  let cc = ratio_size (Num.ratio_of_num cst) in
+  let reward = big_int_of_int !opti_postcond_reward in
   List.fold_left
     (fun acc (v, k) ->
        if VarSet.mem v bvs then
-         let r = Num.ratio_of_num k in
-         let kk =
-           abs (Big_int.int_of_big_int (Ratio.numerator_ratio r)) +
-             abs (Big_int.int_of_big_int
-                    (Ratio.denominator_ratio r)) - 1 in
-         acc - kk
-       else acc + !opti_postcond_reward)
+         sub_big_int acc (ratio_size (Num.ratio_of_num k))
+       else add_big_int acc reward)
     cc vars
 
 let compare_comb vars1 vars2 =
@@ -4626,10 +4624,10 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     pr_optis optis; *]*)
   let optis =
     List.map snd
-      (List.sort (fun (x, _) (y, _) -> y - x)
+      (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
          (List.map
             (fun (w1, w2 as c) ->
-               w_complexity2 bvs w1 + w_complexity2 bvs w2, c)
+               Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
             optis)) in
   let optis = list_take !max_opti_postcond optis in
   (*[* Format.printf "NumS.disjelim: filtered optis=@\n%a@\n%!"
@@ -4790,10 +4788,10 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
   let ineq_guards, more_ineqn = List.split opt_ineqn in
   let suboptis =
     List.map snd
-      (List.sort (fun (x, _) (y, _) -> y - x)
+      (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
          (List.map
             (fun (w1, w2 as c) ->
-               w_complexity2 bvs w1 + w_complexity2 bvs w2, c)
+               Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
             suboptis)) in
   (* While choosing the package parameters, prefer a bound with the same
      arm that captures fewer indices. Later passes can use both bounds. *)
@@ -6977,56 +6975,49 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
          let guard_cnj, cnj = List.partition
              (fun a -> VarSet.exists uni_v (fvs_atom a)) cnj in
          prune_redund ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
+  let try_candidate ?dN ((_, selN, selS) as acc) d =
+    let dN = match dN with Some n -> n | None -> validated_num d
+    and dS = formula_size d in
+    if dN < selN ||
+       dN=selN && dS > selS
+    then (d, dN, dS) else acc in
   let res = concat_map (fun (cnj,loc) ->
          let d, _, _ = List.fold_left
-             (fun (sel, selN, selS as acc) c ->
+             (fun acc c ->
                 (*[* Format.printf "NumS.negation_elim: try c=@ %a@\n%!"
                   pr_atom c; *]*)
                 match c with
-                  | Leq (lhs, rhs, lc) ->
+                  | Leq (lhs, rhs, _) ->
                     let w = NumDefs.diff lhs rhs in
                     let k = denom w in
-                    let lhs = NumDefs.scale_term ~-k 1 w in
-                    let d = [Leq (lhs, Cst (-1, 1), loc)] in
-                    let dN = validated_num d
-                    and dS = formula_size d in
-                    if dN < selN ||
-                       dN=selN && dS > selS
-                    then (d, dN, dS) else acc
-                  | Eq (lhs, rhs, lc) ->
+                    (match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
+                     | None -> acc
+                     | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)])
+                  | Eq (lhs, rhs, _) ->
                     let w = NumDefs.diff lhs rhs in
                     let k = denom w in
-                    let lhs1 = NumDefs.scale_term ~-k 1 w in
-                    let d1 = [Leq (lhs1, Cst (-1, 1), loc)] in
-                    let d1N = validated_num d1
-                    and d1S = formula_size d1 in
-                    let _, selN, selS as acc =
-                      if d1N < selN ||
-                       d1N=selN && d1S > selS
-                      then (d1, d1N, d1S) else acc in
-                    if d1N=0 then acc
+                    let acc, d1_zero =
+                      match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
+                      | None -> acc, false
+                      | Some lhs1 ->
+                        let d1 = [Leq (lhs1, Cst (-1, 1), loc)] in
+                        let d1N = validated_num d1 in
+                        try_candidate ~dN:d1N acc d1, d1N = 0 in
+                    if d1_zero then acc
                     else
-                      let lhs2 = NumDefs.scale_term k 1 w in
-                      let d2 = [Leq (lhs2, Cst (-1, 1), loc)] in
-                      let d2N = validated_num d2
-                      and d2S = formula_size d2 in
-                      if d2N < selN ||
-                       d2N=selN && d2S > selS
-                      then (d2, d2N, d2S) else acc
+                      (match NumDefs.scale_term_big_int k w with
+                       | None -> acc
+                       | Some lhs2 -> try_candidate acc [Leq (lhs2, Cst (-1, 1), loc)])
                   | Opti _ -> acc
-                  | Subopti (t1, t2, lc) ->
-                    let k1 = denom t1 in
-                    let lhs1 = NumDefs.scale_term ~-k1 1 t1 in
-                    let k2 = denom t2 in
-                    let lhs2 = NumDefs.scale_term ~-k2 1 t2 in
-                    let d =
-                      [Leq (lhs1, Cst (-1, 1), loc);
-                       Leq (lhs2, Cst (-1, 1), loc)] in
-                    let dN = validated_num d
-                    and dS = formula_size d in
-                    if dN < selN ||
-                       dN=selN && dS > selS
-                    then (d, dN, dS) else acc)
+                  | Subopti (t1, t2, _) ->
+                    let k1 = denom t1 and k2 = denom t2 in
+                    (match NumDefs.scale_term_big_int (Big_int.minus_big_int k1) t1,
+                           NumDefs.scale_term_big_int (Big_int.minus_big_int k2) t2 with
+                     | Some lhs1, Some lhs2 ->
+                       try_candidate acc
+                         [Leq (lhs1, Cst (-1, 1), loc);
+                          Leq (lhs2, Cst (-1, 1), loc)]
+                     | _ -> acc))
              ([], List.length verif_cns, 0) cnj in
          (*[* Format.printf "NumS.negation_elim: selected d=@ %a@\n%!"
            pr_formula d; *]*)

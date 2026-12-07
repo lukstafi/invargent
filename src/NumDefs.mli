@@ -63,8 +63,11 @@ val atom_size : atom -> int
 val formula_size : formula -> int
 val iter_terms : (term -> unit) -> atom -> unit
 val scale_term : int -> int -> term -> term
+(** Scale a term by an arbitrary-precision integer, returning [None] if any
+    scaled coefficient falls outside OCaml [int]. *)
+val scale_term_big_int : Big_int.big_int -> term -> term option
 val iter_term_vars : (Defs.var_name -> unit) -> term -> unit
-val denom : term -> int
+val denom : term -> Big_int.big_int
 val flatten :
   term -> (int * int * Defs.var_name) list * (int * int)
 val direct_opti :
