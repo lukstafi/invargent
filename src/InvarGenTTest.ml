@@ -399,9 +399,10 @@ let rejection_of = function
     when contains msg "source coefficient range" -> Some Range
   | Defs.Report_toplevel (msg, _) -> Some (Source msg)
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
+  | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
+    when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
   | Terms.Contradiction (Defs.Type_sort, msg, _, _)
     when contains msg "assert false" && contains msg "is possible" -> Some Reachable_assert
-  | Terms.NoAnswer (_, "negative clause", _, _) -> Some Reachable_assert
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some Quantifier_violation
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
@@ -902,7 +903,7 @@ external let limit : Num 1 = "1."
               if Printexc.raw_backtrace_length (Printexc.get_callstack 1) > 0 then
                 assert_bool shown (String.length (String.trim shown) > String.length prefix)));
       "lookup audit: Infer.refined_pattern skips undefined constructor in discarded continuation" >:: (fun () ->
-        assert_rejects "undefined constructor in discarded continuation" Type_abduction
+        assert_rejects "undefined constructor in discarded continuation" Reachable_assert
           "let f = function x ->\n  let _ = assert false in\n  ((function Unknown -> 0) x) + 1");
       "lookup audit: Infer.freshen_cns_scheme keeps package parameters in allvs" >:: (fun () ->
         let gamma, annot = infer_source
@@ -2375,6 +2376,112 @@ let rec agree2 : ∀n. Integer n → Bool =
           (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
         assert_scheme ~check:true "Seed → Bool" "g"
           (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
+      "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
+        let check_message ?check label expected_sort expected_text source =
+          let saved_file = !Defs.current_file_name
+          and saved_deadcode = !Defs.deadcode_flag
+          and saved_term_to = !Abduction.abd_timeout_flag
+          and saved_term_fail = !Abduction.abd_fail_flag in
+          Defs.current_file_name := "<inline source>";
+          Defs.deadcode_flag := false;
+          Abduction.abd_timeout_flag := false;
+          Abduction.abd_fail_flag := false;
+          Fun.protect
+            ~finally:(fun () ->
+                Defs.current_file_name := saved_file;
+                Defs.deadcode_flag := saved_deadcode;
+                Abduction.abd_timeout_flag := saved_term_to;
+                Abduction.abd_fail_flag := saved_term_fail)
+            (fun () ->
+               match infer_source ?check source with
+               | _ -> assert_failure (label ^ ": expected reachable assert false rejection")
+               | exception (Terms.NoAnswer (sort, msg, None, _) as exn) ->
+                 assert_equal ~msg:label ~printer:Defs.sort_str expected_sort sort;
+                 assert_equal ~msg:label ~printer:(fun s -> s)
+                   Invariants.reachable_assert_msg msg;
+                 assert_equal ~msg:label ~printer:(fun s -> s) expected_text
+                   (Terms.pr_to_str Terms.pr_exception exn);
+                 assert_bool (label ^ ": term timeout flag should stay clear")
+                   (not !Abduction.abd_timeout_flag);
+                 assert_bool (label ^ ": term fail flag should stay clear")
+                   (not !Abduction.abd_fail_flag);
+                 assert_bool (label ^ ": deadcode flag should stay clear")
+                   (not !Defs.deadcode_flag)
+               | exception exn ->
+                 assert_failure (label ^ ": unexpected " ^
+                                 Terms.pr_to_str Terms.pr_exception exn)) in
+        let unguarded = "let fail = fun x -> assert false" in
+        let unguarded_expected =
+          "File \"<inline source>\", line 1, characters 20-32:\n\
+           No answer in type: assert false is reachable\n" in
+        check_message "unguarded default" Defs.Type_sort unguarded_expected unguarded;
+        check_message ~check:false "unguarded -no_check" Defs.Type_sort unguarded_expected unguarded;
+        let guarded = pick_seed ^ "let f = function Pick n when n <= 0 -> assert false" in
+        let guarded_expected =
+          "File \"<inline source>\", line 3, characters 39-51:\n\
+           No answer in num: assert false is reachable\n" in
+        check_message "guarded default" Defs.Num_sort guarded_expected guarded;
+        check_message ~check:false "guarded -no_check" Defs.Num_sort guarded_expected guarded;
+        check_message "unguarded match keeps clean flags" Defs.Type_sort
+          "File \"<inline source>\", line 1, characters 38-50:\n\
+           No answer in type: assert false is reachable\n"
+          "let f = fun x -> match x with True -> assert false | False -> True";
+        check_message "recursive with test preserves assert false through call_inputs" Defs.Type_sort
+          "File \"<inline source>\", line 1, characters 24-36:\n\
+           No answer in type: assert false is reachable\n"
+          "let rec fail = fun x -> assert false\ntest fail 0";
+        check_message "order sort reachable assert false" Defs.Order_sort
+          "File \"<inline source>\", line 6, characters 26-38:\n\
+           No answer in order: assert false is reachable\n"
+          ("order Low ≤ High\n\
+            datatype Level : order\n\
+            datacons LLow : Level Low\n\
+            datatype Box\n\
+            datacons Box : ∀o[Low ≤ o]. Level o ⟶ Box\n\
+            let f = function Box _ -> assert false");
+        let saved_neg = !Invariants.neg_constrns
+        and saved_file = !Defs.current_file_name in
+        Invariants.neg_constrns := false;
+        Defs.current_file_name := "<inline source>";
+        Fun.protect
+          ~finally:(fun () ->
+              Invariants.neg_constrns := saved_neg;
+              Defs.current_file_name := saved_file)
+          (fun () ->
+             match infer_source unguarded with
+             | _ -> assert_failure "final check should reject reachable assert false"
+             | exception (Terms.Contradiction (Defs.Type_sort, msg, None, _) as exn) ->
+               assert_equal ~printer:(fun s -> s) Invariants.reachable_assert_msg msg;
+               assert_equal ~printer:(fun s -> s)
+                 "File \"<inline source>\", line 1, characters 20-32:\n\
+                  Contradiction in type: assert false is reachable\n"
+                 (Terms.pr_to_str Terms.pr_exception exn)
+             | exception exn ->
+               assert_failure ("final check: unexpected " ^
+                               Terms.pr_to_str Terms.pr_exception exn));
+        (* Neighbouring programs whose assert false is unreachable stay accepted and run. *)
+        let guarded_ok =
+          pick_seed ^
+          "let f = function Pick n when 1 <= n -> assert false | Pick n -> True\n\
+           external let check : Bool → Bool = \"fun b -> assert b; b\"\n\
+           let ok = check (f (Pick 0))" in
+        let sigs, annot = infer_source guarded_ok in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+        assert_bool actual (signature_tokens "Seed → Bool" = signature_tokens actual);
+        check_and_run annot;
+        let gadt_ok =
+          "datatype A\n\
+           datatype B\n\
+           datatype Tag : type\n\
+           datacons TA : Tag A\n\
+           datacons TB : Tag B\n\
+           let f = function TA -> assert false | TB -> True\n\
+           external let check : Bool → Bool = \"fun b -> assert b; b\"\n\
+           let ok = check (f TB)" in
+        let sigs, annot = infer_source gadt_ok in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+        assert_bool actual (signature_tokens "Tag B → Bool" = signature_tokens actual);
+        check_and_run annot);
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));
