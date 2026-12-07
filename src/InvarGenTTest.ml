@@ -401,8 +401,6 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
-  | Terms.Contradiction (Defs.Type_sort, msg, _, _)
-    when contains msg "assert false" && contains msg "is possible" -> Some Reachable_assert
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some Quantifier_violation
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
@@ -2430,6 +2428,18 @@ let rec agree2 : ∀n. Integer n → Bool =
           "File \"<inline source>\", line 1, characters 24-36:\n\
            No answer in type: assert false is reachable\n"
           "let rec fail = fun x -> assert false\ntest fail 0";
+        Strategy.without [] (fun () ->
+            check_message "guarded external caller preserves assert false through guardless_callers"
+              Defs.Type_sort
+              "File \"<inline source>\", line 4, characters 24-36:\n\
+               No answer in type: assert false is reachable\n"
+              ("datatype Box\n\
+                datacons B : ∀n[0 ≤ n]. Box\n\
+                external let box : Box = \"B\"\n\
+                let rec fail = fun x -> assert false\n\
+                test (match box with B -> fail True)");
+            assert_bool "guardless_callers should be reached"
+              (List.memq Strategy.guardless_callers (Strategy.reached ())));
         check_message "order sort reachable assert false" Defs.Order_sort
           "File \"<inline source>\", line 6, characters 26-38:\n\
            No answer in order: assert false is reachable\n"

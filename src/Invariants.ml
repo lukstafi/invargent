@@ -2057,9 +2057,15 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
         restore_solver_flags saved_flags;
         last_pass := saved_pass;
         err in
+      (* Clear numeric budget flags so [is_solver_limit] only sees limits hit
+         by the retry itself, not stale flags from an earlier recovered pass. *)
+      NumS.clear_abd_flags ();
       (try
          match retry () with
-         | Aux.Right _ as res -> res
+         | Aux.Right _ as res ->
+           NumS.restore_abd_flags
+             (NumS.merge_abd_flags saved_flags.num (NumS.save_abd_flags ()));
+           res
          | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
          | Aux.Left _ -> keep_original ()
        with
