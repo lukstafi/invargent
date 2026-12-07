@@ -1009,7 +1009,45 @@ let tests = "NumS" >::: [
          (numeric_formula "2 i<=3 j ∧ 2 j<=3 k ∧ 2 k<=3 l ∧ 2 l<=3 m ∧ 2 m<=3 n") dummy_loc);
     assert_bool "reversed non-monotonic integer chain projects to cover every n"
       (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
-         (numeric_formula "2 m<=3 l ∧ 2 l<=3 k ∧ 2 k<=3 j ∧ 2 j<=3 i ∧ 2 i<=3 n") dummy_loc));
+         (numeric_formula "2 m<=3 l ∧ 2 l<=3 k ∧ 2 k<=3 j ∧ 2 j<=3 i ∧ 2 i<=3 n") dummy_loc);
+    (* Premise equalities establish divisibility for integer witnesses. *)
+    assert_equal (Some [k, Opening_eq (Lin (1, 1, m))])
+      (instance_opening ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n ∧ 0 <= k") dummy_loc);
+    assert_bool "premise evenness n = 2 m lets cycle_alias accept 2 k = n"
+      (cycle_alias ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n") dummy_loc);
+    assert_bool "premise evenness n = 2 m lets cycle_alias accept 2 k <= n ∧ n <= 2 k"
+      (cycle_alias ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k <= n ∧ n <= 2 k") dummy_loc);
+    assert_equal None
+      (instance_opening ~premise:(numeric_formula "n = 2 m + 1 ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n") dummy_loc);
+    assert_bool "premise oddness n = 2 m + 1 still refuses 2 k = n"
+      (not (cycle_alias ~premise:(numeric_formula "n = 2 m + 1 ∧ 0 <= m")
+              ~hidden:(VarSet.singleton k)
+              (numeric_formula "2 k = n") dummy_loc));
+    (* Shared row budget stops exponential blowup across repeated integer eliminations:
+       4 hidden integers each with 5 independent lower bounds give 21 initial rows
+       (shared limit 441), while eliminating all 4 would yield 5^4 = 625 facets. *)
+    let ks = List.init 4 (fun idx -> VNam (Int_sort, Printf.sprintf "k%d" idx)) in
+    let t = VNam (Int_sort, "n") in
+    let lower_bounds = List.concat (List.mapi (fun idx kv ->
+        List.init 5 (fun j ->
+            let xv = VNam (Int_sort, Printf.sprintf "i%d_%d" idx j) in
+            Leq (Lin (1, 1, xv), Lin (1, 1, kv), dummy_loc))) ks) in
+    let sum_bound = Leq (Add (List.map (fun kv -> Lin (1, 1, kv)) ks), Lin (1, 1, t), dummy_loc) in
+    let bounded_out =
+      try
+        ignore (Linear.project_cycle_domain ~preserve_int:true (vars_of_list ks)
+                  (sum_bound :: lower_bounds) dummy_loc);
+        false
+      with Not_found -> true in
+    assert_bool "shared row budget caps exponential integer elimination" bounded_out);
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in
