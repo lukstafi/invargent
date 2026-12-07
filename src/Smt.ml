@@ -550,7 +550,8 @@ let check ?(quantified=false) ?(default_first=false) ?deadline s =
      scale. The [qsat] tactic goes first: it decides at once some
      obligations on which [qe] runs out of its time limit (#39). After a
      [push], plain [check-sat] uses the incremental solver, which frequently
-     gives up on these quantified goals. *)
+     gives up on these quantified goals. When every step returns [Unknown],
+     [portfolio] returns the last step's reason. *)
   let rec portfolio = function
     | [] -> assert false
     | [scale, cmd] -> answer ~scale cmd

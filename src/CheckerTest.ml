@@ -1544,7 +1544,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   forbidden)
               [single_item; multi_item])
           cases);
-    "#189: z3 reproduces resource limit, canceled and deadline timeout diagnostics" >:: (fun () ->
+    "#189: z3 resource limit and canceled, and the checker's expired deadline" >:: (fun () ->
         let iv name = VNam (Int_sort, name) in
         let lin c v = NumDefs.Lin (c, 1, v) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
@@ -1567,7 +1567,8 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                 | exception Checker.Rejected { refuted = false; msg; _ } -> msg
                 | exception Checker.Rejected { refuted = true; msg; _ } ->
                   assert_failure ("expected undecided, got refuted:\n" ^ msg)) in
-        (* 1. Quantified obligation with rlimit=1, timeout=0 hits z3's resource limit in qe. *)
+        (* 1. Quantified obligation with rlimit=1 hits z3's resource limit in qe,
+           both with timeout=0 and under the default 10 s try-for wrapper. *)
         let a = iv "a" and b = iv "b" in
         let y1 = iv "y1" and y2 = iv "y2" and y3 = iv "y3" in
         let x1 = iv "x1" and x2 = iv "x2" and x3 = iv "x3" and x4 = iv "x4" in
@@ -1583,13 +1584,17 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                       (leq (NumDefs.Add [lin 2 x1; lin 3 x2; lin 5 y1])
                          (NumDefs.Add [lin 1 a; lin 1 b; lin 7 x3; lin 11 x4; lin 13 y2; lin 17 y3]))
                   ])))) in
-        let msg_rlimit = run_z3 ~rlimit:1 ~timeout_ms:0 ["probe", q_goal] in
-        assert_bool ("expected resource limit reason in:\n" ^ msg_rlimit)
-          (contains msg_rlimit "[undecided]"
-           && contains msg_rlimit
-             "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
-           && not (contains msg_rlimit "ambiguous")
-           && not (contains msg_rlimit "-check_timeout"));
+        List.iter (fun timeout_ms ->
+            let msg_rlimit = run_z3 ~rlimit:1 ~timeout_ms ["probe", q_goal] in
+            assert_bool
+              (Printf.sprintf "expected resource limit reason (timeout_ms=%d) in:\n%s"
+                 timeout_ms msg_rlimit)
+              (contains msg_rlimit "[undecided]"
+               && contains msg_rlimit
+                 "[the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]"
+               && not (contains msg_rlimit "ambiguous")
+               && not (contains msg_rlimit "-check_timeout")))
+          [0; 10_000];
         (* 2. Quantifier-free obligation under incremental push with rlimit=1, timeout=0
            returns z3's ambiguous "canceled" reason. *)
         let qf_goal =
