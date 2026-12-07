@@ -449,6 +449,19 @@ let hidden_extremum_row_budget () = max 20000 !NumS.search_max_rows
 let hidden_extremum_budget_msg =
   "Too many min/max requirements on hidden indices to verify"
 
+(* Explicit iteration and numeric budget stops; term-abduction step timeouts
+   are excluded because discarding the only valid type can spin term search. *)
+let is_solver_limit = function
+  | NoAnswer (Type_sort, "Answers do not converge", _, _) -> true
+  | NoAnswer (Num_sort, msg, _, _) ->
+    msg = NumS.abd_projection_limit_msg
+    || msg = NumS.guard_search_limit_msg
+    || msg = NumS.guard_projection_limit_msg
+    || (msg = "numerical abduction failed"
+        && (!NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag))
+  | Contradiction (Num_sort, msg, _, _) -> msg = hidden_extremum_budget_msg
+  | _ -> false
+
 let owner_predicate q b = PredVarU (q.find_chi b, TVar b, dummy_loc)
 
 type extremum_check =
@@ -2033,7 +2046,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   (* Discarding the primary candidate after a reachable [assert false] still
      tries alternatives that might exclude it; if none succeeds, report the
      original reachable [assert false] and its solver flags rather than a
-     secondary abduction failure from the exhausted retry. *)
+     secondary abduction failure from the exhausted retry. Explicit solver
+     limits still surface because the retry did not finish searching. *)
   let preserve_reachable_assert err retry =
     match err with
     | Aux.Left (_, e) when is_reachable_assert e ->
@@ -2046,8 +2060,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (try
          match retry () with
          | Aux.Right _ as res -> res
+         | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
          | Aux.Left _ -> keep_original ()
-       with NoAnswer _ | Contradiction _ -> keep_original ())
+       with
+       | (NoAnswer _ | Contradiction _) as retry_e when is_solver_limit retry_e ->
+         raise retry_e
+       | NoAnswer _ | Contradiction _ -> keep_original ())
     | _ -> retry () in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
