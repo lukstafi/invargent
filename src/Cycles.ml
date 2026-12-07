@@ -62,7 +62,7 @@ let affine_cycle_guard ~params ~guard ~fields loc =
     | [domain] -> (match satisfiable domain with
         | Right _ -> Cycle_guard domain | Left _ -> Empty_cycle)
     | _ -> Outside_directions
-  with Not_found -> Outside_directions
+  with Not_found | Nonlinear_elimination -> Outside_directions
      | Failure msg when msg = "int_of_big_int" -> Outside_directions
 
 
@@ -375,7 +375,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
        Keep it in rational arithmetic when it is used only for this proof. *)
     (try linear_cycle_check ~guard maps [project_cycle_domain hidden domain loc] loc
      with Not_found -> validate (project_exists ~vars:hidden domain))
-  with Terms.Contradiction _ | Projection_limit -> false
+  with Terms.Contradiction _ | Projection_limit | Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
 module RateMap = Map.Make (struct type t = num let compare = compare_num end)
@@ -892,7 +892,7 @@ let join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc =
       let hull = cycle_hull ~params old public loc in
       if implies_cnj earlier hull && implies_cnj state hull && replay_cycle ~params ~guard ~fields hull loc
       then Some hull else None
-    with Not_found | Terms.Contradiction _ -> None
+    with Not_found | Nonlinear_elimination | Terms.Contradiction _ -> None
        | Failure msg when msg = "int_of_big_int" -> None in
   match hull with Some _ -> hull | None ->
   let reference = List.hd params in
@@ -1086,7 +1086,7 @@ let covers_cycle (guard, ty) inferred loc =
        NumS.common_result_possible ~keys:(fvs_typ ty) ~witnesses:(vars_of_list vs)
          ~admissions:[Infer.numeric_admission guard]
          ~post:(equalities @ Infer.numeric_admission actual) []
-     with Not_found | Contradiction _ -> false
+     with Not_found | NumS.Nonlinear_elimination | Contradiction _ -> false
         | Failure msg when msg = "int_of_big_int" -> false)
   | _ -> false
 
@@ -1106,7 +1106,7 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
        | [old] when NumS.implies_cnj (NumS.satisfiable_exn old) guard ->
          join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc
        | _ -> None
-     with Not_found | Contradiction _ -> None
+     with Not_found | NumS.Nonlinear_elimination | Contradiction _ -> None
         | Failure msg when msg = "int_of_big_int" -> None)
   | _ -> None
 

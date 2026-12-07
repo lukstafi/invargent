@@ -596,7 +596,86 @@ let entry_formula r =
               :: replace_loc r.loc (hvsubst_formula ub phi')))))
 
 (** The constraint items of the abstracted program, with the entries. *)
+(* Refuse nonlinear rational programs before abstraction or file creation so
+   irrational real solutions cannot enter a Horn model. Integer-only nonlinear
+   programs pass through and export with integer arithmetic. *)
+let reject_nonlinear_rational annot =
+  let fail loc msg =
+    raise (Report_toplevel
+             ("Horn: nonlinear rational arithmetic is not supported (" ^ msg ^ ")",
+              Some loc)) in
+  let check_term loc t =
+    if NumDefs.is_nonlinear_rational_term t
+    then fail loc (pr_to_str NumDefs.pr_term t) in
+  let rec check_typ loc = function
+    | TVar _ -> ()
+    | Fun (a, b) -> check_typ loc a; check_typ loc b
+    | TCons (_, args) -> List.iter (check_typ loc) args
+    | Alien (Num_term t) -> check_term loc t
+    | Alien (Order_term _) -> () in
+  let check_atom fallback_loc = function
+    | A (Num_atom a) ->
+      let loc =
+        let lc = NumDefs.atom_loc a in
+        if lc = dummy_loc then fallback_loc else lc in
+      if NumDefs.is_nonlinear_rational_atom a then
+        fail loc (pr_to_str NumDefs.pr_atom a)
+    | Eqty (t1, t2, lc) ->
+      let loc = if lc = dummy_loc then fallback_loc else lc in
+      (match Checker.num_term_of t1, Checker.num_term_of t2 with
+       | Some a, Some b ->
+         if NumDefs.is_nonlinear_rational_diff a b then
+           fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
+       | _ -> check_typ loc t1; check_typ loc t2)
+    | PredVarU (_, t, lc) | NotEx (t, lc) ->
+      check_typ (if lc = dummy_loc then fallback_loc else lc) t
+    | PredVarB (_, t1, t2, lc) | RetType (t1, t2, lc) ->
+      let loc = if lc = dummy_loc then fallback_loc else lc in
+      check_typ loc t1; check_typ loc t2
+    | CFalse _ | A (Order_atom _) -> () in
+  let check_scheme loc (_, phi, ty) =
+    List.iter (check_atom loc) phi;
+    check_typ loc ty in
+  let check_choices loc choices =
+    List.iter (fun (_, (witness, _)) ->
+        match witness with
+        | WParams ts -> List.iter (check_typ loc) ts
+        | WIfLt (a, b, yes, no) ->
+          List.iter (check_term loc) [a; b; yes; no]) choices.packages in
+  let rec check_expr = function
+    | Letrec (_, (sch, _), _, e1, e2, loc) ->
+      check_scheme loc sch; check_expr e1; check_expr e2
+    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | NumAdd (a, b, _) | App (a, b, _) -> check_expr a; check_expr b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
+    | Cons (_, args, _) -> List.iter check_expr args
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, gs, e) ->
+          List.iter (fun (a, b) -> check_expr a; check_expr b) gs;
+          check_expr e) cls
+    | Letin (_, _, a, b, _) -> check_expr a; check_expr b
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      check_expr a; check_expr b; check_expr c in
+  List.iter (function
+      | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> ()
+      | IValConstr (_, _, _, phi, args, _, c_args, _, loc) ->
+        List.iter (check_atom loc) phi;
+        List.iter (check_typ loc) args;
+        List.iter (check_typ loc) c_args
+      | IPrimVal (_, _, sch, _, loc) -> check_scheme loc sch
+      | ILetRecVal (_, _, e, sch, tests, choices, _, loc) ->
+        check_scheme loc sch;
+        check_choices loc choices;
+        check_expr e;
+        List.iter check_expr tests
+      | ILetVal (_, _, e, sch, schs, choices, _, loc) ->
+        check_scheme loc sch;
+        List.iter (fun (_, s) -> check_scheme loc s) schs;
+        check_choices loc choices;
+        check_expr e) annot
+
 let generate annot =
+  reject_nonlinear_rational annot;
   (* Derive the same bounds as the checker before the constructor guards
      become predicates. The integer reading keeps these premises. *)
   let invariants =
@@ -857,6 +936,10 @@ let count kind cls = List.length (List.filter (fun c -> c.kind = kind) cls)
    they print, so it cannot drift from what the printer emits. *)
 let uses_datatypes cls = List.exists (fun c -> Smt.mentions_datatypes c.text) cls
 
+let clause_is_nonlinear c =
+  List.exists Checker.atom_has_nonlinear c.ob.prems
+  || Checker.f_has_nonlinear c.ob.goal
+
 let pr_header ppf ~source ~roots cls =
   let p fmt = Format.fprintf ppf fmt in
   p "; Constrained Horn clauses exported by InvarGenT from %s.@\n" source;
@@ -874,7 +957,9 @@ let pr_header ppf ~source ~roots cls =
     p "; Numbers: Int (-horn_int). Coefficients are scaled to integers. Where@\n\
        ; the export solved an equation such as 2 n = k for n, these clauses do@\n\
        ; not require the solution to be an integer.@\n"
-  else p "; Numbers: Int and Real, according to index sorts.@\n"
+  else p "; Numbers: Int and Real, according to index sorts.@\n";
+  if List.exists clause_is_nonlinear cls then
+    p "; Arithmetic: nonlinear.@\n"
 
 (** The clauses of a program, and its roots. *)
 let clauses annot =

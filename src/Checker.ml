@@ -547,7 +547,7 @@ let rec gen st env e t : f =
            let rec valid = function
              | NumDefs.Cst (_, d) -> d <> 0
              | NumDefs.Lin (_, d, v) -> d <> 0 && is_numeric_sort (var_sort v)
-             | NumDefs.Add ts -> List.for_all valid ts in
+             | NumDefs.Add ts | NumDefs.Mul ts -> List.for_all valid ts in
            let resolve term =
              if not (valid term) then malformed what loc;
              in_scope (NumDefs.fvs_term term);
@@ -687,22 +687,30 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ~order lookup constructors en
 
 module Lin = struct
   open Num
-  (* A linear form: coefficients of variables, and a constant. *)
-  type t = num VarMap.t * num
+  (* A polynomial form: coefficients of monomials, and a constant. *)
+  type t = NumDefs.poly
 
-  let scale c ((m, k) : t) : t = VarMap.map (fun x -> c */ x) m, c */ k
-  let add = NumDefs.add_affine
-  let of_term = NumDefs.affine
+  let scale = NumDefs.scale_poly
+  let add = NumDefs.add_poly
+  let of_term = NumDefs.poly_of_term
 
   let to_int_pair x =
     let r = Ratio.normalize_ratio (ratio_of_num x) in
     Big_int.int_of_big_int (Ratio.numerator_ratio r),
     Big_int.int_of_big_int (Ratio.denominator_ratio r)
 
+  let mon_to_term vs c =
+    let j, d = to_int_pair c in
+    match vs with
+    | [] -> NumDefs.Cst (j, d)
+    | [v] -> NumDefs.Lin (j, d, v)
+    | v :: rest ->
+      NumDefs.Mul (NumDefs.Lin (j, d, v) :: List.map (fun u -> NumDefs.Lin (1, 1, u)) rest)
+
   (* Raises [Failure] when a coefficient does not fit an int. *)
   let to_term ((m, k) : t) =
-    let vars = VarMap.fold (fun v c acc ->
-        let j, d = to_int_pair c in NumDefs.Lin (j, d, v) :: acc) m [] in
+    let vars = NumDefs.MonMap.fold (fun vs c acc ->
+        mon_to_term vs c :: acc) m [] in
     let cst = if sign_num k = 0 then [] else
         let j, d = to_int_pair k in [NumDefs.Cst (j, d)] in
     match vars @ cst with
@@ -711,17 +719,22 @@ module Lin = struct
     | [t] -> Alien (Num_term t)
     | ts -> Alien (Num_term (NumDefs.Add ts))
 
-  (* Solve [form = 0] for a variable satisfying [ok]. *)
+  (* Solve [form = 0] for a degree-1 variable satisfying [ok] that does not
+     occur in any other monomial of [m]. *)
   let solve ok ((m, k) : t) =
-    VarMap.bindings m |> List.find_map (fun (v, c) ->
-        if not (ok v) then None else
-        let rest = VarMap.remove v m, k in
-        let solution = scale (num_of_int (-1) // c) rest in
-        if var_sort v = Int_sort &&
-           not (NumDefs.integer_affine solution)
-        then None
-        else (try Some (v, to_term solution) with Failure _ -> None))
-  let is_zero ((m, k) : t) = VarMap.is_empty m && sign_num k = 0
+    NumDefs.MonMap.bindings m |> List.find_map (fun (vs, c) ->
+        match vs with
+        | [v] when ok v
+                && not (NumDefs.MonMap.exists (fun u _ ->
+                    u <> [v] && NumDefs.Mon.has_var v u) m) ->
+          let rest = NumDefs.MonMap.remove [v] m, k in
+          let solution = scale (num_of_int (-1) // c) rest in
+          if var_sort v = Int_sort &&
+             not (NumDefs.integer_poly solution)
+          then None
+          else (try Some (v, to_term solution) with Failure _ -> None)
+        | _ -> None)
+  let is_zero ((m, k) : t) = NumDefs.MonMap.is_empty m && sign_num k = 0
 end
 
 let subst_leaf sb l = {l with atom = subst_atom sb l.atom}
@@ -762,7 +775,7 @@ let overflowing_in_num_term sb acc t =
              with e when is_int_overflow e -> VarSet.add v acc)
           | None -> acc)
        | None -> acc)
-    | NumDefs.Add ts -> List.fold_left go acc ts in
+    | NumDefs.Add ts | NumDefs.Mul ts -> List.fold_left go acc ts in
   go acc t
 
 let rec overflowing_in_typ sb acc = function
@@ -958,20 +971,27 @@ let hoistable_var flex leaf =
     | Some a, Some b ->
       let m, k =
         Lin.add (Lin.of_term a) (Lin.scale (Num.num_of_int (-1)) (Lin.of_term b)) in
-      let in_flex = VarMap.fold (fun v c acc ->
-          if VarSet.mem v flex then (v, c) :: acc else acc) m [] in
-      (match in_flex with
-       | [v, c] ->
-         let solution =
-           Lin.scale Num.(num_of_int (-1) // c) (VarMap.remove v m, k) in
-         if var_sort v = Int_sort then
-           if NumDefs.integer_affine solution then Some v else None
-         else if not !Smt.int_mode then Some v
-         else
-           let rest_m, rest_k = solution in
-           if Num.is_integer_num rest_k
-              && VarMap.for_all (fun _ x -> Num.is_integer_num x) rest_m
-           then Some v else None
+      let flex_vars =
+        NumDefs.MonMap.fold (fun vs _ acc ->
+            List.fold_left (fun acc v ->
+                if VarSet.mem v flex then VarSet.add v acc else acc) acc vs)
+          m VarSet.empty in
+      (match VarSet.elements flex_vars with
+       | [v] ->
+         (match NumDefs.MonMap.find_opt [v] m with
+          | Some c when not (NumDefs.MonMap.exists (fun u _ ->
+              u <> [v] && NumDefs.Mon.has_var v u) m) ->
+            let solution =
+              Lin.scale Num.(num_of_int (-1) // c) (NumDefs.MonMap.remove [v] m, k) in
+            if var_sort v = Int_sort then
+              if NumDefs.integer_poly solution then Some v else None
+            else if not !Smt.int_mode then Some v
+            else
+              let rest_m, rest_k = solution in
+              if Num.is_integer_num rest_k
+                 && NumDefs.MonMap.for_all (fun _ x -> Num.is_integer_num x) rest_m
+              then Some v else None
+          | _ -> None)
        | _ -> None)
     | _ -> None in
   let type_or_ord_def v t =
@@ -1285,42 +1305,99 @@ let rec reject_unwitnessed_order_ex = function
     else
       Ex (vs, reject_unwitnessed_order_ex body)
 
+let rec typ_has_nonlinear = function
+  | TVar _ -> false
+  | Fun (a, b) -> typ_has_nonlinear a || typ_has_nonlinear b
+  | TCons (_, args) -> List.exists typ_has_nonlinear args
+  | Alien (Num_term t) -> NumDefs.is_nonlinear_term t
+  | Alien (Order_term _) -> false
+
+let atom_has_nonlinear = function
+  | A (Num_atom a) -> NumDefs.is_nonlinear_atom a
+  | Eqty (t1, t2, _) ->
+    (match num_term_of t1, num_term_of t2 with
+     | Some a, Some b -> NumDefs.is_nonlinear_diff a b
+     | _ -> typ_has_nonlinear t1 || typ_has_nonlinear t2)
+  | PredVarU (_, t, _) | NotEx (t, _) -> typ_has_nonlinear t
+  | PredVarB (_, t1, t2, _) | RetType (t1, t2, _) ->
+    typ_has_nonlinear t1 || typ_has_nonlinear t2
+  | CFalse _ | A (Order_atom _) -> false
+
+let rec f_has_nonlinear = function
+  | Atoms ls -> List.exists (fun l -> atom_has_nonlinear l.atom) ls
+  | Conj fs -> List.exists f_has_nonlinear fs
+  | Imp (p, g) -> List.exists atom_has_nonlinear p || f_has_nonlinear g
+  | All (_, g) | Ex (_, g) | SatEx (_, g) -> f_has_nonlinear g
+
+let rec all_vars_f acc = function
+  | Atoms ls -> List.fold_left (fun acc l -> VarSet.union acc (fvs_atom l.atom)) acc ls
+  | Conj fs -> List.fold_left all_vars_f acc fs
+  | Imp (p, g) -> all_vars_f (VarSet.union acc (fvs_formula p)) g
+  | All (vs, g) | Ex (vs, g) | SatEx (vs, g) ->
+    all_vars_f (VarSet.union acc (vars_of_list vs)) g
+
+let rec has_real_existential = function
+  | Atoms _ -> false
+  | Conj fs -> List.exists has_real_existential fs
+  | Imp (_, g) | All (_, g) -> has_real_existential g
+  | Ex (vs, g) | SatEx (vs, g) ->
+    List.exists (fun v -> var_sort v = Num_sort || var_sort v = Type_sort) vs
+    || has_real_existential g
+
 let query ?deadline solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
   if expired then Smt.Unknown "timeout" else
   (stats.queries <- stats.queries + 1;
+   let has_nonlinear_ob =
+     List.exists atom_has_nonlinear ob.prems || f_has_nonlinear goal in
+   let all_ob_vars =
+     all_vars_f (VarSet.union (vars_of_list ob.univ) (fvs_formula ob.prems)) goal in
+   let has_nonlinear_real_ob =
+     has_nonlinear_ob && not !Smt.int_mode &&
+     VarSet.exists (fun v -> var_sort v = Num_sort) all_ob_vars in
    let free = VarSet.diff
        (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
    match ob.univ, ob.prems, goal with
    | [], [], (Ex (us, g) | SatEx (us, g)) when not !quantified_declarations
                           && VarSet.is_empty free && not (quantified g) ->
-     (* A closed existential holds iff its body is satisfiable. *)
+     (* A closed existential holds iff its body is satisfiable.
+        Over nonlinear [Real], a model can use irrational coordinates, so [Sat]
+        cannot witness a rational point, while [Unsat] still refutes it. *)
      Smt.push solver;
      List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
      Smt.assert_ solver (smt_query g);
      let answer = match Smt.check ?deadline solver with
-       | Smt.Sat -> Smt.Unsat
+       | Smt.Sat ->
+         if has_nonlinear_real_ob then Smt.Unknown "nonlinear rational witness"
+         else Smt.Unsat
        | Smt.Unsat -> Smt.Sat
        | Smt.Unknown _ as answer -> answer in
      Smt.pop solver;
      ignore us;
      answer
    | _ ->
-   if quantified goal then stats.quantified <- stats.quantified + 1;
-   Smt.push solver;
-   List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
-   (* These premises are outside the binders, so opposite bounds need no
-      rewrite for quantifier elimination. *)
-   List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
-     (List.concat_map index_equalities ob.prems);
-   Smt.assert_ solver ("(not " ^ smt_query goal ^ ")");
-   let answer =
-     Smt.check ?deadline ~quantified:(!quantified_declarations || quantified goal)
-       ~default_first:!quantified_declarations solver in
-   Smt.pop solver;
-   answer)
+   if has_nonlinear_real_ob && has_real_existential goal then
+     Smt.Unknown "nonlinear rational existential"
+   else begin
+     if quantified goal then stats.quantified <- stats.quantified + 1;
+     Smt.push solver;
+     List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
+     (* These premises are outside the binders, so opposite bounds need no
+        rewrite for quantifier elimination. *)
+     List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
+       (List.concat_map index_equalities ob.prems);
+     Smt.assert_ solver ("(not " ^ smt_query goal ^ ")");
+     let raw =
+       Smt.check ?deadline ~quantified:(!quantified_declarations || quantified goal)
+         ~default_first:(!quantified_declarations || has_nonlinear_ob) solver in
+     Smt.pop solver;
+     match raw with
+     | Smt.Sat when has_nonlinear_real_ob ->
+       Smt.Unknown "nonlinear rational countermodel"
+     | answer -> answer
+   end)
 
 (** {2 Deriving the invariants}
 

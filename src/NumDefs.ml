@@ -12,19 +12,41 @@ let sort = Num_sort
 
 type term =
   | Cst of int * int                  (** [Cst (i,j)] = $(i/j)$ *)
-  | Lin of int * int * var_name       (** [Lin [i,j,n]] = $(i/j)*n$ *)
+  | Lin of int * int * var_name       (** [Lin (i,j,n)] = $(i/j)*n$ *)
   | Add of term list
+  | Mul of term list
+
+module Mon = struct
+  type t = var_name list
+  let compare = Stdlib.compare
+  let of_var v = [v]
+  let as_var = function [v] -> Some v | _ -> None
+  let mul m1 m2 = List.merge Stdlib.compare m1 m2
+  let vars m = vars_of_list m
+  let has_var v m = List.mem v m
+  let degree m = List.length m
+  let is_int m = List.for_all (fun v -> var_sort v = Int_sort) m
+  let hvsubst sb m =
+    List.sort Stdlib.compare
+      (List.map (fun v -> try VarMap.find v sb with Not_found -> v) m)
+  let pr ppf m =
+    Format.fprintf ppf "%s" (String.concat "*" (List.map var_str m))
+end
+
+module MonMap = Map.Make (Mon)
+
+type poly = Num.num MonMap.t * Num.num
 
 let rec fvs_term = function
   | Cst _ -> VarSet.empty
   | Lin (_, _, v) -> VarSet.singleton v
-  | Add cmb -> vars_of_map fvs_term cmb
+  | Add cmb | Mul cmb -> vars_of_map fvs_term cmb
 
 let rec has_var_term v = function
   | Cst _ -> false
   | Lin (_, _, v2) -> v = v2
-  | Add cmb -> List.fold_left
-                 (fun acc t -> acc || has_var_term v t) false cmb
+  | Add cmb | Mul cmb ->
+    List.fold_left (fun acc t -> acc || has_var_term v t) false cmb
 
 type atom =
   | Eq of term * term * Defs.loc
@@ -89,35 +111,101 @@ let source_fraction q =
 
 let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
-let add_affine (left, left_cst) (right, right_cst) =
-  VarMap.union (fun _ a b ->
-      let sum = Num.add_num a b in
-      if Num.sign_num sum = 0 then None else Some sum) left right,
-  Num.add_num left_cst right_cst
+let max_poly_monomials = 4096
 
-let rec affine = function
-  | Cst (j, k) -> VarMap.empty, rational j k
-  | Lin (0, _, _) -> VarMap.empty, Num.num_of_int 0
-  | Lin (j, k, v) -> VarMap.singleton v (rational j k), Num.num_of_int 0
+let poly_limit_exn () =
+  Report_toplevel ("Polynomial expansion exceeded term limit", None)
+
+let add_poly (left, left_cst) (right, right_cst) =
+  let mons =
+    MonMap.union (fun _ a b ->
+        let sum = Num.add_num a b in
+        if Num.sign_num sum = 0 then None else Some sum) left right in
+  if MonMap.cardinal mons > max_poly_monomials then raise (poly_limit_exn ());
+  mons, Num.add_num left_cst right_cst
+
+let scale_poly c (mons, cst) =
+  if Num.sign_num c = 0 then MonMap.empty, Num.num_of_int 0
+  else MonMap.map (Num.mult_num c) mons, Num.mult_num c cst
+
+let mul_poly (m1, c1) (m2, c2) =
+  let n1 = MonMap.cardinal m1 + (if Num.sign_num c1 = 0 then 0 else 1) in
+  let n2 = MonMap.cardinal m2 + (if Num.sign_num c2 = 0 then 0 else 1) in
+  if n1 > 0 && n2 > 0 && n1 > max_poly_monomials / n2 then
+    raise (poly_limit_exn ());
+  let acc = ref (add_poly (scale_poly c2 (m1, c1)) (scale_poly c1 (m2, Num.num_of_int 0))) in
+  MonMap.iter (fun k1 a1 ->
+      MonMap.iter (fun k2 a2 ->
+          let k = Mon.mul k1 k2 in
+          let p = Num.mult_num a1 a2 in
+          let mons, cst = !acc in
+          let mons =
+            match MonMap.find_opt k mons with
+            | None ->
+              if Num.sign_num p = 0 then mons else (
+                if MonMap.cardinal mons >= max_poly_monomials then
+                  raise (poly_limit_exn ());
+                MonMap.add k p mons)
+            | Some prev ->
+              let sum = Num.add_num prev p in
+              if Num.sign_num sum = 0 then MonMap.remove k mons
+              else MonMap.add k sum mons in
+          acc := mons, cst) m2) m1;
+  !acc
+
+let rec poly_of_term = function
+  | Cst (j, k) -> MonMap.empty, rational j k
+  | Lin (0, _, _) -> MonMap.empty, Num.num_of_int 0
+  | Lin (j, k, v) -> MonMap.singleton [v] (rational j k), Num.num_of_int 0
   | Add terms ->
-    List.fold_left (fun acc t -> add_affine acc (affine t))
-      (VarMap.empty, Num.num_of_int 0) terms
+    List.fold_left (fun acc t -> add_poly acc (poly_of_term t))
+      (MonMap.empty, Num.num_of_int 0) terms
+  | Mul terms ->
+    List.fold_left (fun acc t -> mul_poly acc (poly_of_term t))
+      (MonMap.empty, Num.num_of_int 1) terms
 
-let integer_affine (vars, cst) =
+let integer_poly (mons, cst) =
   Num.is_integer_num cst &&
-  VarMap.for_all (fun v c -> var_sort v = Int_sort && Num.is_integer_num c) vars
+  MonMap.for_all (fun m c -> Mon.is_int m && Num.is_integer_num c) mons
+
+let diff_poly t1 t2 =
+  add_poly (poly_of_term t1) (scale_poly (Num.num_of_int (-1)) (poly_of_term t2))
+
+let is_nonlinear_poly (mons, _) =
+  MonMap.exists (fun m _ -> Mon.degree m >= 2) mons
+
+let is_nonlinear_term t = is_nonlinear_poly (poly_of_term t)
+
+let is_nonlinear_diff t1 t2 = is_nonlinear_poly (diff_poly t1 t2)
+
+let is_nonlinear_rational_poly p =
+  is_nonlinear_poly p && not (integer_poly p)
+
+let is_nonlinear_rational_term t = is_nonlinear_rational_poly (poly_of_term t)
+
+let is_nonlinear_rational_diff t1 t2 = is_nonlinear_rational_poly (diff_poly t1 t2)
+
+let is_nonlinear_atom = function
+  | Eq (t1, t2, _) | Leq (t1, t2, _) -> is_nonlinear_diff t1 t2
+  | Opti (t1, t2, _) | Subopti (t1, t2, _) ->
+    is_nonlinear_term t1 || is_nonlinear_term t2
+
+let is_nonlinear_rational_atom = function
+  | Eq (t1, t2, _) | Leq (t1, t2, _) -> is_nonlinear_rational_diff t1 t2
+  | Opti (t1, t2, _) | Subopti (t1, t2, _) ->
+    is_nonlinear_rational_term t1 || is_nonlinear_rational_term t2
 
 let rec integer_summands = function
   | Cst (_, 1) -> true
   | Lin (_, 1, v) -> var_sort v = Int_sort
-  | Add terms -> List.for_all integer_summands terms
+  | Add terms | Mul terms -> List.for_all integer_summands terms
   | _ -> false
 
 let term_sort = function
   | Cst (j, k) when j mod k = 0 -> Int_sort
   | Lin (0, _, _) -> Int_sort
   | Lin (j, k, v) when var_sort v = Int_sort && j mod k = 0 -> Int_sort
-  | (Add _ as t) when integer_summands t || integer_affine (affine t) -> Int_sort
+  | (Add _ | Mul _ as t) when integer_summands t || integer_poly (poly_of_term t) -> Int_sort
   | _ -> Num_sort
 
 let add_fraction j k m n =
@@ -138,7 +226,10 @@ let scale_term j k t =
   let rec aux = function
     | Cst (m,n) -> scale (fun a b -> Cst (a,b)) m n
     | Lin (m,n,v) -> scale (fun a b -> Lin (a,b,v)) m n
-    | Add cmb -> Add (List.map aux cmb) in
+    | Add cmb -> Add (List.map aux cmb)
+    | Mul [] -> Cst (j, k)
+    | Mul ((Cst _ | Lin _ as t) :: ts) -> Mul (aux t :: ts)
+    | Mul ts -> Mul (Cst (j, k) :: ts) in
   if j=1 && k=1 then t else aux t
 
 let scale_term_big_int k t =
@@ -163,13 +254,16 @@ let scale_term_big_int k t =
     let rec aux = function
       | Cst (m, n) -> let a, b = times m n in Cst (a, b)
       | Lin (m, n, v) -> let a, b = times m n in Lin (a, b, v)
-      | Add cmb -> Add (List.map aux cmb) in
+      | Add cmb -> Add (List.map aux cmb)
+      | Mul [] -> let a, b = times 1 1 in Cst (a, b)
+      | Mul ((Cst _ | Lin _ as t) :: ts) -> Mul (aux t :: ts)
+      | Mul ts -> let a, b = times 1 1 in Mul (Cst (a, b) :: ts) in
     try Some (aux t) with Overflow -> None
 
 let rec iter_term_vars f = function
   | Cst _ -> ()
   | Lin (_, _, v) -> f v
-  | Add cmb -> List.iter (iter_term_vars f) cmb
+  | Add cmb | Mul cmb -> List.iter (iter_term_vars f) cmb
 
 
 let subst_term unbox sb t =
@@ -180,7 +274,8 @@ let subst_term unbox sb t =
          let t, lc = VarMap.find v sb in
          scale_term j k (unbox v lc t)
        with Not_found -> t)
-    | Add cmb -> Add (List.map aux cmb) in
+    | Add cmb -> Add (List.map aux cmb)
+    | Mul cmb -> Mul (List.map aux cmb) in
   aux t
 
 let nsubst_term sb t =
@@ -190,7 +285,8 @@ let nsubst_term sb t =
       (try
          scale_term j k (VarMap.find v sb)
        with Not_found -> t)
-    | Add cmb -> Add (List.map aux cmb) in
+    | Add cmb -> Add (List.map aux cmb)
+    | Mul cmb -> Mul (List.map aux cmb) in
   aux t
 
 let hvsubst_term sb t =
@@ -199,13 +295,14 @@ let hvsubst_term sb t =
     | Lin (j, k, v) as t ->
       (try Lin (j, k, VarMap.find v sb)
        with Not_found -> t)
-    | Add cmb -> Add (List.map aux cmb) in
+    | Add cmb -> Add (List.map aux cmb)
+    | Mul cmb -> Mul (List.map aux cmb) in
   aux t
 
 let rec term_size = function
   | Cst _
   | Lin _ -> 1
-  | Add cmb -> List.fold_left (fun acc t -> acc+term_size t) 1 cmb
+  | Add cmb | Mul cmb -> List.fold_left (fun acc t -> acc+term_size t) 1 cmb
 
 let add t1 t2 =
   match t1, t2 with
@@ -215,6 +312,16 @@ let add t1 t2 =
   | Add ds, Add es -> Add (ds @ es)
   | Add es, t | t, Add es -> Add (t::es)
   | _ -> Add [t1; t2]
+
+let mul t1 t2 =
+  match t1, t2 with
+  | Cst (j, k), t | t, Cst (j, k) ->
+    (try scale_term j k t
+     with Failure msg when msg="int_of_big_int" -> Mul [t1; t2])
+  | Mul ds, Mul es -> Mul (ds @ es)
+  | Mul ds, t -> Mul (ds @ [t])
+  | t, Mul es -> Mul (t :: es)
+  | _ -> Mul [t1; t2]
 
 let diff t1 t2 = add t1 (scale_term (-1) 1 t2)
 
@@ -275,12 +382,15 @@ let rec denom = function
   | Add cmb ->
     List.fold_left (fun a t -> lcm_big_int a (denom t))
       Big_int.unit_big_int cmb
+  | Mul cmb ->
+    List.fold_left (fun a t -> Big_int.mult_big_int a (denom t))
+      Big_int.unit_big_int cmb
 
 open Format
 
-let strip_zero_addends = function
+let rec strip_zero_addends = function
   | Add ts ->
-    let rec collect t acc = match t with
+    let rec collect t acc = match strip_zero_addends t with
       | Add ts -> List.fold_right collect ts acc
       | Cst (0, _) -> acc
       | t -> t :: acc in
@@ -288,9 +398,32 @@ let strip_zero_addends = function
      | [] -> Cst (0, 1)
      | [t] -> t
      | ts -> Add ts)
+  | Mul ts ->
+    let rec collect t acc = match strip_zero_addends t with
+      | Mul ts -> List.fold_right collect ts acc
+      | t -> t :: acc in
+    let fs = List.fold_right collect ts [] in
+    if List.exists (function Cst (0, _) -> true | _ -> false) fs then
+      Cst (0, 1)
+    else
+      (match List.filter (function Cst (j, k) when j = k -> false | _ -> true) fs with
+       | [] -> Cst (1, 1)
+       | [t] -> t
+       | ts -> Mul ts)
   | t -> t
 
-let rec pr_sum ppf = function
+let rec pr_factor ~first ppf = function
+  | Add _ as t -> fprintf ppf "(%a)" pr_sum t
+  | Mul _ as t -> fprintf ppf "(%a)" pr_sum t
+  | Cst (m, 1) when m < 0 && not first -> fprintf ppf "(%d)" m
+  | Lin (m, 1, v) when m < 0 && not first ->
+    if m = -1 then fprintf ppf "(-%s)" (var_str v)
+    else fprintf ppf "(%d %s)" m (var_str v)
+  | Lin (m, 1, v) when m <> 1 && not first ->
+    fprintf ppf "(%d %s)" m (var_str v)
+  | t -> pr_sum ppf t
+
+and pr_sum ppf = function
   | Cst (m, 1) -> fprintf ppf "%d" m
   | Cst (m, n) -> fprintf ppf "(%d/%d)" m n
   | Lin (1, 1, v) -> fprintf ppf "%s" (var_str v)
@@ -298,15 +431,25 @@ let rec pr_sum ppf = function
   | Lin (m, 1, v) -> fprintf ppf "%d %s" m (var_str v)
   | Lin (m, n, v) -> fprintf ppf "(%d/%d) %s" m n (var_str v)
   | Add cmb -> fprintf ppf "%a" (pr_sep_list " +" pr_sum) cmb
+  | Mul [] -> fprintf ppf "1"
+  | Mul [t] -> pr_sum ppf t
+  | Mul (t :: ts) ->
+    fprintf ppf "%a" (pr_factor ~first:true) t;
+    List.iter (fun f -> fprintf ppf "*%a" (pr_factor ~first:false) f) ts
 
 let pr_term ppf t = pr_sum ppf (strip_zero_addends t)
 
-let flatten t =
-  let rec flat (vars, (j,k as cst) as acc) = function
+let flatten_with_extra t =
+  let rec flat (vars, extra, (j,k as cst) as acc) = function
     | Add sum -> List.fold_left flat acc sum
-    | Cst (j2,k2) -> vars, add_fraction j k j2 k2
-    | Lin (j,k,v) -> (j,k,v)::vars, cst in
-  flat ([], (0,1)) t
+    | Cst (j2,k2) -> vars, extra, add_fraction j k j2 k2
+    | Lin (j,k,v) -> (j,k,v)::vars, extra, cst
+    | Mul _ as m -> vars, m::extra, cst in
+  flat ([], [], (0,1)) t
+
+let flatten t =
+  let vars, _, cst = flatten_with_extra t in
+  vars, cst
 
 let equal_to_cst =
   let rec flatten = function
@@ -326,21 +469,25 @@ let factor_opti t1 t2 =
   let uncst (j,k) = if j=0 then [] else [Cst (j,k)] in
   let negate j = if j=min_int then raise Not_found else -j in
   let negterms = List.map (fun (j,k,v) -> negate j,k,v) in
+  let negextra = List.map (scale_term (-1) 1) in
   let negcst (j,k) = negate j,k in
   try
-    let ts1, cst1 = flatten t1
-    and ts2, cst2 = flatten t2 in
-    let (j,k,v as i) = List.find (fun (j,k,_ as term) ->
-        j <> 0 && k <> 0 && j <> min_int && k <> min_int && List.mem term ts2) ts1 in
+    let ts1, ex1, cst1 = flatten_with_extra t1
+    and ts2, ex2, cst2 = flatten_with_extra t2 in
+    let (j,k,v as i) = List.find (fun (j,k,v as term) ->
+        j <> 0 && k <> 0 && j <> min_int && k <> min_int &&
+        not (List.exists (has_var_term v) ex1) &&
+        not (List.exists (has_var_term v) ex2) &&
+        List.mem term ts2) ts1 in
     let vs1, ts1 = List.partition ((=) i) ts1
     and vs2, ts2 = List.partition ((=) i) ts2 in
     let ts1 = List.tl vs1 @ ts1 and ts2 = List.tl vs2 @ ts2 in
     let s = (j > 0) = (k > 0) in
-    let ts1, ts2, cst1, cst2 =
-      if not s then ts1, ts2, cst1, cst2
-      else negterms ts1, negterms ts2, negcst cst1, negcst cst2 in
-    Some ((abs j, abs k, v), s, Add (map_append unpack ts1 (uncst cst1)),
-          Add (map_append unpack ts2 (uncst cst2)))
+    let ts1, ts2, ex1, ex2, cst1, cst2 =
+      if not s then ts1, ts2, ex1, ex2, cst1, cst2
+      else negterms ts1, negterms ts2, negextra ex1, negextra ex2, negcst cst1, negcst cst2 in
+    Some ((abs j, abs k, v), s, Add (map_append unpack ts1 (ex1 @ uncst cst1)),
+          Add (map_append unpack ts2 (ex2 @ uncst cst2)))
   with Not_found -> None
      | Failure msg when msg="int_of_big_int" -> None
 

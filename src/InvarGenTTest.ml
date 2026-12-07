@@ -98,7 +98,7 @@ let quantifier_free = [
 (** These quantified fixtures require a definite verdict. The checker uses
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
-let must_decide = ["moving_interval_guard"; "moving_native_menu"]
+let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
    mode. Display the single version reply as a label. When checker logging
@@ -2980,6 +2980,53 @@ let rec agree2 : ∀n. Integer n → Bool =
         (fun () ->
            skip_if !debug "debug";
            test_case "eval_alt_syntax" ());
+      "matrix_flatten" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "matrix_flatten" ());
+      "#149: recursive publication preserves nonlinear constraint against violating caller" >::
+        (fun () ->
+           let prefix =
+"datatype Vec : type * int
+datacons VNil : ∀a. Vec (a, 0)
+datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+datatype Mat : type * int * int
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+datacons MCons : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, m) * Mat (a, n, m) ⟶ Mat (a, n + 1, m)
+let rec append =
+  function VNil -> (fun ys -> ys)
+    | VCons (x, xs) -> (fun ys -> VCons (x, append xs ys))
+let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m) =
+  function MNil -> VNil
+    | MCons (row, rest) -> append row (flatten rest)
+let row1 = VCons (True, VCons (False, VCons (True, VNil)))
+let row2 = VCons (False, VCons (True, VCons (False, VNil)))
+let mat2x3 = MCons (row1, MCons (row2, MNil))" in
+           let bad_line = 16 in
+           let bad_caller = prefix ^ "\nlet bad : Vec (Bool, 5) = flatten mat2x3\n" in
+           let assert_bad_line ~check =
+             Terms.reset_state ();
+             Infer.reset_state ();
+             let prog = Parser.program Lexer.token (Lexing.from_string bad_caller) in
+             let check_loc label loc =
+               let end_line = loc.Defs.end_pos.Lexing.pos_lnum in
+               assert_equal ~msg:(label ^ " should reach the violating caller line")
+                 ~printer:string_of_int bad_line end_line in
+             match InvarGenT.infer ~check (Infer.normalize_program prog) with
+             | _ -> assert_failure "expected caller violating n*m = 6 (claiming 5) to be rejected"
+             | exception Terms.Contradiction (_, _, _, loc) -> check_loc "Contradiction" loc
+             | exception Terms.NoAnswer (_, _, _, loc) -> check_loc "NoAnswer" loc
+             | exception Checker.Rejected { loc; msg; _ } ->
+               check_loc ("Checker.Rejected: " ^ msg) loc in
+           (* First confirm the prefix without [bad] succeeds with the checker enabled. *)
+           Terms.reset_state ();
+           Infer.reset_state ();
+           let ok_prog = Parser.program Lexer.token (Lexing.from_string (prefix ^ "\n")) in
+           ignore (InvarGenT.infer ~check:true (Infer.normalize_program ok_prog));
+           (* Both unchecked inference (which sees flatten's published nonlinear constraint)
+              and full checked inference must reject at the [let bad] line. *)
+           assert_bad_line ~check:false;
+           assert_bad_line ~check:true);
       "#28: Relay non-lattice exact satisfiability example" >::
         run_example "order_relay";
       "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->

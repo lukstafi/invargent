@@ -1226,6 +1226,82 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
                  assert_equal [] invariants;
                  assert_bool "unknown during invariant derivation must set complete=false"
                    (not complete))));
+    "#149: nonlinear Lin.solve, hoistable_var, Smt scaling, and rational-vs-real soundness" >:: (fun () ->
+        let open NumDefs in
+        let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m")
+        and k = VNam (Int_sort, "k") in
+        let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+        let xx = Mul [Lin (1, 1, x); Lin (1, 1, x)] in
+        let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
+        (* Lin.solve isolates a degree-1 variable from k = n * m, not n from n * m = k. *)
+        let form = Checker.Lin.of_term (Add [Lin (1, 1, k); Mul [Lin (-1, 1, n); Lin (1, 1, m)]]) in
+        assert_bool "k is solvable from k - n*m = 0"
+          (Option.is_some (Checker.Lin.solve (fun v -> v = k) form));
+        assert_bool "n is not solvable from k - n*m = 0"
+          (Option.is_none (Checker.Lin.solve (fun v -> v = n) form));
+        (* hoistable_var inspects every factor: y = x*x with {x,y} flexible refuses. *)
+        let y_eq_xx = mk_leaf (A (Num_atom (Eq (Lin (1, 1, y), xx, dummy_loc)))) in
+        assert_equal None (Checker.hoistable_var (vars_of_list [x; y]) y_eq_xx);
+        assert_equal (Some y) (Checker.hoistable_var (VarSet.singleton y) y_eq_xx);
+        (* Smt scaling clears product denominators once per monomial, not per factor. *)
+        let prod = Mul [Lin (1, 2, n); Lin (1, 3, m)] in
+        let smt_eq = Smt.num_atom (Eq (prod, Lin (1, 1, k), dummy_loc)) in
+        assert_bool ("expected multiplier 6 once, got: " ^ smt_eq)
+          (contains smt_eq "(* 6 |i_k|)" && not (contains smt_eq "36"));
+        (* Rational-vs-real soundness: ∃x. x*x = 2 must NOT be accepted over Q;
+           ∃x. x*x = -1 is refuted; ∀x. x*x >= 0 is accepted; ∀x. x*x <= 1 is undecided. *)
+        let run_ob ob =
+          let solver = Smt.start !Checker.solver_command
+              ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+          Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+              Smt.declare solver (Smt.declare_types [Terms.tuple, []]);
+              Checker.query solver ob ob.Checker.goal) in
+        let ex_sqrt2 = {
+          Checker.univ = []; prems = [];
+          goal = Checker.Ex ([x], Checker.Atoms [mk_leaf (A (Num_atom (Eq (xx, Cst (2, 1), dummy_loc))))]);
+        } in
+        (match run_ob ex_sqrt2 with
+         | Smt.Unknown _ -> ()
+         | Smt.Unsat -> assert_failure "∃x:num. x*x = 2 must not be accepted (irrational witness)"
+         | Smt.Sat -> assert_failure "unexpected Sat");
+        let ex_neg1 = {
+          Checker.univ = []; prems = [];
+          goal = Checker.Ex ([x], Checker.Atoms [mk_leaf (A (Num_atom (Eq (xx, Cst (-1, 1), dummy_loc))))]);
+        } in
+        assert_equal Smt.Sat (run_ob ex_neg1);
+        let univ_nonneg = {
+          Checker.univ = [x]; prems = [];
+          goal = Checker.Atoms [mk_leaf (A (Num_atom (Leq (Cst (0, 1), xx, dummy_loc))))];
+        } in
+        assert_equal Smt.Unsat (run_ob univ_nonneg);
+        let univ_false = {
+          Checker.univ = [x]; prems = [];
+          goal = Checker.Atoms [mk_leaf (A (Num_atom (Leq (xx, Cst (1, 1), dummy_loc))))];
+        } in
+        (match run_ob univ_false with
+         | Smt.Unknown _ -> ()
+         | other -> assert_failure ("expected Unknown for nonlinear rational countermodel, got "
+                                    ^ (match other with Smt.Sat -> "Sat" | Smt.Unsat -> "Unsat" | _ -> "")));
+        (* Corrupted flatten (wrong return length n*m + 1) is definitely refuted by the checker. *)
+        let bad_flatten = {|
+datatype Vec : type * int
+datacons VNil : ∀a. Vec (a, 0)
+datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+datatype Mat : type * int * int
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+datacons MCons : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, m) * Mat (a, n, m) ⟶ Mat (a, n + 1, m)
+let rec append : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, n) → Vec (a, m) → Vec (a, n + m) =
+  function VNil -> (fun ys -> ys)
+    | VCons (x, xs) -> (fun ys -> VCons (x, append xs ys))
+let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
+  function MNil -> VNil
+    | MCons (row, rest) -> append row (flatten rest)
+|} in
+        (match Checker.check_program (annotated bad_flatten) with
+         | () -> assert_failure "corrupted flatten must be rejected"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg)));
 
     "#28: order rejection classes, term-witness rule, multi-order replay, and sessions" >:: (fun () ->
         let expect_refuted label annot =

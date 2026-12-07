@@ -48,6 +48,7 @@ Solvers for ordinary CHC do not accept these files, and \NAllExhead{} of our pro
 \paragraph{Reals and integers}
 The default clauses declare integer indices as \textsf{Int} and rational indices as \textsf{Real}.
 An integer parameter with a fractional solution remains bound in the clause.
+Integer-only nonlinear programs export with a nonlinear header marker, while nonlinear rational programs are refused before abstraction so irrational solutions cannot enter a model.
 The integer export declares both sorts as \textsf{Int} and scales each atom to integer coefficients.
 Restricting a universal clause to integer valuations weakens it.
 For an existential head the same restriction demands an integer witness.

@@ -1905,12 +1905,18 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   let written = subst_formula sb_res written in
   let shape, _ = result_type bound sb_res in
   let interface = VarSet.union (fvs_typ shape) (fvs_formula written) in
-  (* An affine equation that could not substitute for an integer index
-     still constrains the published interface when both sides are in it. *)
+  (* An affine equation that could not substitute for an integer index, or a
+     held nonlinear equation, still constrains the published interface when
+     its variables stay in that interface. *)
   let integer_equations = List.filter (function
       | (Terms.A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, v), t, _))) as atom) ->
         var_sort v = Int_sort && NumDefs.term_sort t = Num_sort &&
         VarSet.mem v (fvs_typ shape) && VarSet.subset (fvs_atom atom) interface
+      | (Terms.A (Num_atom (NumDefs.Eq _ as na)) as atom)
+        when NumDefs.is_nonlinear_atom na ->
+        let vs = fvs_atom atom in
+        not (VarSet.is_empty (VarSet.inter vs (fvs_typ shape))) &&
+        VarSet.subset vs interface
       | _ -> false) residual in
   let written = written @ formula_diff integer_equations written in
   (* The body used these atoms as premises. Solve them with the inferred
@@ -2125,7 +2131,7 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
         match NumS.project_exists ~max_rows ~vars:rem goal with
         | [projected] -> NumS.implies_cnj ~max_rows state projected
         | _ -> false
-  with Not_found | Contradiction _ | NumS.Projection_limit -> false
+  with Not_found | Contradiction _ | NumS.Projection_limit | NumS.Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
 (* A recursive occurrence instantiates the quantified variables of the written
@@ -2135,7 +2141,7 @@ let project_call_signature bound signature arrow =
   let vars = VarSet.diff (VarSet.inter (vars_of_list bound) (fvs_formula signature))
       (fvs_typ arrow) in
   if VarSet.is_empty vars then signature else
-  try match NumS.project_exists ~vars (numeric_admission signature) with
+  try match NumS.project_exists ~exact:false ~vars (numeric_admission signature) with
     | [phi] -> NumS.formula_of_sort phi
     | _ -> signature
   with Not_found -> signature
@@ -2428,7 +2434,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
         | None -> ()
         | Some facts ->
           let hidden = VarSet.diff (NumDefs.fvs_formula facts) slot_vars in
-          acc := NumS.project_exists ~vars:hidden facts :: !acc);
+          acc := NumS.project_exists ~exact:false ~vars:hidden facts :: !acc);
   !acc
 
 (* Collect guards from each recursive opening with unchanged numeric
@@ -2623,7 +2629,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
        leave no admitted input. A sampling miss leaves the proof open. *)
     let admitted_input pre =
       try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
-      with NumS.Projection_limit -> false in
+      with NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
     (* Both proofs need a constructor tree with closed, index-free types. *)
     let closed_constructor = function
       | [],[],fields,parent,[] -> Some (fields,parent)
@@ -2702,7 +2708,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
                   | Left _ -> None
                   | Right state -> Some (NumS.formula_of_state state,impossible)) guarded in
               not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
-        with Not_found | NumS.Projection_limit -> false in
+        with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
       then Refuted else Unavailable
     | Some (bands,(inferred_bound,actual,_)) ->
@@ -2776,7 +2782,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
             (unconditional_call_bands name written body)
         then Refuted
         else Unavailable
-  with Not_found | Terms.Contradiction _ | NumS.Projection_limit -> Unavailable
+  with Not_found | Terms.Contradiction _ | NumS.Projection_limit | NumS.Nonlinear_elimination -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =

@@ -605,7 +605,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           try Some (NumS.quantified_clauses_valid
                       ~max_rows:(hidden_extremum_row_budget ())
                       ~prefix pairs)
-          with NumS.Projection_limit -> None
+          with NumS.Projection_limit | NumS.Nonlinear_elimination -> None
              | Failure msg when msg = "int_of_big_int" -> None
              | Not_found -> Some false in
         match active with
@@ -615,7 +615,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           let fast =
             try Some (NumS.common_result_possible ~keys:all_keys
                         ~witnesses:inner ~admissions:[admission] ~post [])
-            with Not_found -> Some false in
+            with NumS.Nonlinear_elimination -> None
+               | Not_found -> Some false in
           if fast = Some true || not (has_alternation exact) then fast
           else run_qe exact [admission, post]
         | _ ->
@@ -880,7 +881,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
            then Some (Export {owner=b; guard; instantiated=cell; refusal})
            else None
          | _ -> None
-       with Not_found | NumS.Projection_limit | Contradiction _ -> None
+       with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination | Contradiction _ -> None
           | Failure msg when msg = "int_of_big_int" -> None)
     | _ -> None in
   let exception Proposed of extremum_check in
