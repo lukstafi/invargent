@@ -25,11 +25,18 @@ bytes).
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
 Other diagnostics supply no verdict. The source metrics count nonblank
-lines and the tokens efunction, ematch, eif, assert num and assert type
-outside nested comments and strings. The signature metrics read only
-top-level val blocks of the generated .gadti, with indented continuation
-lines, and recognise the printed ∃. These scans do not parse terms or
-types, or read a target signature for metrics.
+lines and, outside nested comments and strings, the tokens efunction,
+ematch, eif, assert num, assert type, and definition type annotations. A
+definition annotation is a `let` header (optional `rec` and pattern or
+parameter tokens) followed by `:` before `=`, excluding `external let`
+primitive declarations. The manifest tier check accepts only the closed
+tier allowlist (`dsolve`, `gadt`, `sprint`), fails closed on unknown tiers
+or missing fixtures, and requires zero definition annotations on every
+`dsolve` and `gadt` row while leaving `sprint` rows unrestricted. The
+signature metrics read only top-level val blocks of the generated .gadti,
+with indented continuation lines, and recognise the printed ∃. These scans
+do not parse terms, types, expression bodies after `=`, or target
+signatures.
 
 With --ablation, the script instead runs InvarGenT alone with each proposal
 strategy switched off in turn (-disable), and writes ablation.csv and
@@ -170,10 +177,16 @@ def normalize_flags(flags):
     return " ".join(flags.split())
 
 
-def load_programs():
+KNOWN_TIERS = frozenset({"dsolve", "gadt", "sprint"})
+UNANNOTATED_TIERS = frozenset({"dsolve", "gadt"})
+
+
+def load_programs(path=None):
     """Read bench/programs.tsv into a list of [program, tier, flags, note]."""
+    if path is None:
+        path = os.path.join(ROOT, "bench", "programs.tsv")
     rows = []
-    with open(os.path.join(ROOT, "bench", "programs.tsv"), encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             if not line.startswith("#") and line.strip():
                 rows.append((line.rstrip("\n").split("\t") + ["", "", "", ""])[:4])
@@ -321,12 +334,45 @@ def normalize(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-ANNOT = re.compile(r"^\s*let\s+(rec\s+)?[\w']+\s*:", re.M)
+ANNOT = re.compile(
+    r"(?<![\w'])(?:(?P<ext>external)\s+)?let(?![\w'])\s*[\w'(!][\s\w'(),!]*:"
+)
 
 
 def annotations(source):
-    """Type annotations on definitions written in the source."""
-    return len(ANNOT.findall(source))
+    """Count type annotations on definitions outside comments and strings.
+
+    >>> annotations('let f : Int -> Int = fun x -> x')
+    1
+    >>> annotations('let rec f (x, y) : (Int, Int) -> Int = x')
+    1
+    >>> annotations('external let f : Int -> Int = "id"\\n(* let g : Int = 0 *)')
+    0
+    >>> annotations('(** doc *) let f : Int = 0\\nlet s = "let h : Int = 0"')
+    1
+    """
+    code = without_comments_and_strings(source)
+    return sum(1 for m in ANNOT.finditer(code) if m.group("ext") is None)
+
+
+def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
+    """Return (program, tier, count) for dsolve/gadt rows with annotations."""
+    if rows is None:
+        rows = load_programs()
+    offenders = []
+    for name, tier, _flags, _note in rows:
+        if not name:
+            raise ValueError("empty program name in programs.tsv")
+        if tier not in KNOWN_TIERS:
+            raise ValueError("unknown tier %r for program %r" % (tier, name))
+        if tier not in UNANNOTATED_TIERS:
+            continue
+        path = os.path.join(examples_dir, name + ".gadt")
+        with open(path, encoding="utf-8") as f:
+            count = annotations(f.read())
+        if count:
+            offenders.append((name, tier, count))
+    return offenders
 
 
 STRING = r'"(?:[^"\\]|\\(?:[\s\S]|\Z))*(?:"|\Z)'

@@ -3,6 +3,9 @@
 # flags the test suite runs it with. Tiers: dsolve (translated DSolve benchmarks),
 # gadt (other examples written before the November 2026 sprint), sprint (added
 # during the sprint or alongside a later compiler change).
+# No dsolve or gadt program carries a type annotation on a definition. A program
+# with a written definition type belongs in sprint, and bench/test_evaluate.py
+# enforces the rule.
 # Six sprint examples lost their targets in #38: inference now rejects them,
 # and they stay here as rejections.
 affine_cyclic_values	sprint	-full_annot	
