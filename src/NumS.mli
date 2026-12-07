@@ -164,6 +164,12 @@ val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
     numeric budget flags and returns a function that restores them and
     re-raises [exn]. *)
 val keep_abd_failure : exn -> unit -> 'a
+(** Bound a retry of numeric abduction by the shared retry candidate pool,
+    defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
+    [None] (and emits a trace limit line when [check] is given) when the
+    pool runs out; an already active retry pool is shared without
+    replenishing it. *)
+val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
 (** One budget for candidates, projected rows and required projection
     failures across guarded replays. Exhaustion leaves inference undecided. *)
@@ -182,7 +188,8 @@ val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
     Optional [caller_checks] are the
     unsplit positive obligations used to validate a recovered input bound.
     With [round_int], implication checks can use closed integer bounds.
-    Inference enables it on a retry after an unresolved goal. Every branch
+    Inference enables it on a retry after an unresolved goal, bounded by
+    {!with_retry_budget}. Every branch
     and guard proposal in that retry must consist of linear atoms over
     integer variables. The gate preserves the search for rational keys
     and package choices involving extrema. *)
