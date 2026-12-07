@@ -169,7 +169,9 @@ type parsed_item =
       string option * cns_name * var_name list * formula * typ list *
       typ * (cns_name * loc) option * loc * loc
 
-let builtin_type_names = ["Int"; "Num"; "Integer"; "Bool"; "String"; "Tuple"]
+let builtin_type_names =
+  CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ -> acc)
+    init_types []
 
 let struct_item_uses_order = function
   | OrderDecl _ -> false

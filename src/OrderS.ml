@@ -897,22 +897,70 @@ let find_witness ?poset ~premise ~scope ~hidden req =
     (* Under an inconsistent premise any constant witness is vacuously valid. *)
     Some (List.map (fun h -> h, Bot) hidden)
   | Ok prem_cl ->
+    let prem_state = Closed prem_cl in
+    let hidden_set = VarSet.of_list hidden in
+    let atom_hidden a = VarSet.inter (fvs_atom a) hidden_set in
+    (* Check requirements mentioning no hidden variable up front. *)
+    let const_reqs, var_reqs =
+      List.partition (fun a -> VarSet.is_empty (atom_hidden a)) req in
+    if not (implies_cnj ~poset prem_state const_reqs) then None else
     let scope_terms = List.map (fun v -> OVar v)
         (VarSet.elements (VarSet.filter (fun v -> var_sort v = Order_sort) scope)) in
     let declared_terms = List.map (fun s -> Const s) (poset_elements poset) in
     let pool = scope_terms @ declared_terms @ [Bot; Top] in
-    let rec search sb = function
-      | [] ->
-        let osb = varmap_of_assoc (List.map (fun (v, t) -> v, (t, dummy_loc)) sb) in
-        let instantiated = List.map (osubst_atom osb) req in
-        if implies_cnj ~poset (Closed prem_cl) instantiated then Some (List.rev sb)
-        else None
-      | h :: rest ->
-        let rec try_pool = function
+    (* Unary pre-filtering shrinks each hidden variable's domain before search. *)
+    let unary_for h =
+      List.filter (fun a ->
+          let hs = atom_hidden a in
+          VarSet.cardinal hs = 1 && VarSet.mem h hs) var_reqs in
+    let domains = List.map (fun h ->
+        let ureqs = unary_for h in
+        let dom =
+          if ureqs = [] then pool
+          else List.filter (fun t ->
+              let osb = VarMap.singleton h (t, dummy_loc) in
+              implies_cnj ~poset prem_state (List.map (osubst_atom osb) ureqs)) pool in
+        h, dom) hidden in
+    if List.exists (fun (_, dom) -> dom = []) domains then None else
+    (* MRV ordering: assign smallest filtered domains first. *)
+    let ordered =
+      List.sort (fun (_, d1) (_, d2) -> compare (List.length d1) (List.length d2)) domains in
+    let n = List.length ordered in
+    let vars = Array.of_list (List.map fst ordered) in
+    let doms = Array.of_list (List.map snd ordered) in
+    let idx_of = Hashtbl.create n in
+    Array.iteri (fun i h -> Hashtbl.replace idx_of h i) vars;
+    (* Bucket multi-variable requirements at the last hidden variable they mention
+       so invalid partial assignments prune immediately. *)
+    let checks_at = Array.make n [] in
+    List.iter (fun a ->
+        let hs = atom_hidden a in
+        if VarSet.cardinal hs >= 2 then (
+          let max_i = VarSet.fold (fun h acc -> max acc (Hashtbl.find idx_of h)) hs 0 in
+          checks_at.(max_i) <- a :: checks_at.(max_i))) var_reqs;
+    let steps = ref 0 in
+    let max_steps = 10_000 in
+    let rec search i osb =
+      if i = n then Some osb
+      else if !steps >= max_steps then None
+      else
+        let h = vars.(i) in
+        let checks = checks_at.(i) in
+        let rec try_dom = function
           | [] -> None
           | t :: more ->
-            (match search ((h, t) :: sb) rest with
-             | Some _ as ok -> ok
-             | None -> try_pool more) in
-        try_pool pool in
-    search [] hidden
+            incr steps;
+            if !steps > max_steps then None else
+            let osb' = VarMap.add h (t, dummy_loc) osb in
+            let ok =
+              checks = [] ||
+              implies_cnj ~poset prem_state (List.map (osubst_atom osb') checks) in
+            if not ok then try_dom more
+            else match search (i + 1) osb' with
+              | Some _ as ans -> ans
+              | None -> try_dom more in
+        try_dom doms.(i) in
+    match search 0 VarMap.empty with
+    | None -> None
+    | Some osb ->
+      Some (List.map (fun h -> h, fst (VarMap.find h osb)) hidden)

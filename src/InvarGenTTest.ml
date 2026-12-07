@@ -2748,12 +2748,16 @@ external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "f
 external let ok : ∀o[Low ≤ o]. Bool → Bool = "fun b -> b"
 external let callee : ∀o, p[o ≤ p ∧ Low ≤ p ∧ p ≤ High]. Level o → Bool = "fun _ -> true"
 external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let apply_high : (Level High → Bool) → Bool = "fun _ -> true"
+external let apply_poly : ∀o. Level o → (Level o → Bool) → Bool = "fun _ _ -> true"
 
 let packed = Pack True
 let arg_eq_ok = use_between LLow
 let shadowed = fun ok -> ok True
 let rec caller : ∀o[Low ≤ o ∧ o ≤ High]. Level o → Bool = fun _ -> callee LBot
 let rec forward_high : Level High → Bool = fun x -> use_between x
+let ho_high = apply_high (fun x -> use_between x)
+let ho_poly = apply_poly LHigh (fun x -> use_between x)
 let discarded = let _ = make_lvl True in True
 let discarded_tuple = let _ = (make_lvl True, True) in True
 let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False) in True

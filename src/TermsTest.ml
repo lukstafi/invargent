@@ -244,6 +244,8 @@ external check_ext : ∀o[\bot <= o && o <= \top && o <= top && ⊥ ≤ o ∧ o 
         "external id : ∀a[Low = Low]. a → a\norder Low";
       parse_err "element collides with datatype" "order Foo <= Bar\ndatatype Foo";
       parse_err "element collides with built-in Int" "order Int <= High";
+      parse_err "element collides with built-in Float" "order Float <= High";
+      parse_err "element collides with built-in Array" "order Array <= High";
       parse_err "undeclared element in <=" "order Low <= High\nexternal f : ∀o[o <= Missing]. Bool";
       parse_err "applied element" "order Low <= High\ndatatype L : order\nexternal f : L (Low Int) → Bool";
       parse_err "explicit type variable equated to order element"

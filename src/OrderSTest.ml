@@ -293,6 +293,16 @@ let tests = "OrderS" >::: [
         ~scope:(VarSet.of_list [v "o"; v "p"]) ~hidden:[v "q"]
         [leq (c "Low") (ov "q"); leq (ov "o") (ov "q");
          leq (ov "q") (ov "p"); leq (ov "q") (c "High")] in
-    assert_equal None w_none);
+    assert_equal None w_none;
+
+    (* 16 hidden variables constrained by High <= pi finish immediately via pruning. *)
+    let many_vars = List.init 16 (fun i -> v ("p" ^ string_of_int i)) in
+    let many_req = List.map (fun h -> leq (c "High") (OVar h)) many_vars in
+    (match find_witness ~poset:chain ~premise:[] ~scope:VarSet.empty ~hidden:many_vars many_req with
+     | Some defs ->
+       assert_equal 16 (List.length defs);
+       List.iter (fun (_, t) ->
+           assert_bool "each witness satisfies High <= t" (poset_leq_term chain (c "High") t)) defs
+     | None -> assert_failure "expected witness for 16-variable High <= pi constraint"));
 
 ]
