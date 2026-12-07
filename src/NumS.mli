@@ -213,6 +213,17 @@ val disjelim :
   Defs.var_name list * NumDefs.formula * NumDefs.formula *
     NumDefs.formula list
 
+(** Like {!disjelim}, tagging each surviving numeric region with its
+    originating input branch index so other sorts can pair their own branch
+    facts with each region. *)
+val disjelim_indexed :
+  Defs.quant_ops -> ?previous:NumDefs.formula -> target_vs:Defs.VarSet.t -> preserve:Defs.VarSet.t ->
+  bvs:Defs.VarSet.t -> param_bvs:Defs.VarSet.t ->
+  guess:bool -> initstep:bool ->
+  (NumDefs.formula * NumDefs.formula) list ->
+  Defs.var_name list * NumDefs.formula * NumDefs.formula *
+    (int * NumDefs.formula) list
+
 (** Eliminate provided variables from the substitution part of solved
     form and generally simplify the formula, but do not perform
     quantifier elimination -- preserve those variables that are not

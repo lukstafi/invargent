@@ -119,9 +119,9 @@ let tests = "Horn" >::: [
         assert_equal ~printer:Fun.id "unsat" (fst (spacer file)));
 
     "the datatypes are declared for whatever the clauses print" >:: (fun () ->
-        (* A ground order atom prints with oleq, OFin and OTop. *)
+        (* A ground order atom prints with oleq, O_Bot and O_Top. *)
         let loc = Defs.dummy_loc in
-        let order = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Zero, OrderDefs.Top, loc))) in
+        let order = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Bot, OrderDefs.Top, loc))) in
         let bool = Terms.Eqty (Terms.TCons (Terms.booltype, []), Terms.TCons (Terms.booltype, []), loc) in
         let x = Defs.VNam (Defs.Num_sort, "x") in
         let num = Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, x), NumDefs.Cst (0, 1), loc))) in
@@ -616,4 +616,25 @@ let () =
         assert_header text "; Existential heads: 1.";
         assert_bool "the head chooses a rational index"
           (contains text "(exists ((|n_"));
+
+    "order sort ground elements and Bot/Top user names export and validate" >:: (fun () ->
+        let loc = Defs.dummy_loc in
+        let ground = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "Secret", loc))) in
+        assert_bool "ground declared order constant triggers datatype decl"
+          (Smt.mentions_datatypes (Smt.atom ground));
+        let source = {|
+order Bot <= Top
+datatype L : order
+datacons LBot : L Bot
+datacons LTop : L Top
+datatype Gate
+datacons MkGate : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let gate = fun x y -> MkGate (x, y)
+let ok = gate LBot LTop
+|} in
+        let annot, _, text = export source in
+        assert_bool "disjoint OC_Bot prefix in SMT" (contains text "|OC_Bot|");
+        assert_bool "disjoint OC_Top prefix in SMT" (contains text "|OC_Top|");
+        assert_bool "O_Bot extremum preserved" (contains text "O_Bot");
+        check_answer annot);
   ]

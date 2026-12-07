@@ -1,0 +1,255 @@
+(** Located transitive-closure kernel and reusable [≤]/[=] closure engine.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026
+*)
+open Defs
+
+let transitive_cl edge_l =
+  let edges = Hashtbl.create 8 in
+  let nodes = Hashtbl.create 8 in
+  List.iter
+    (fun (t1, t2, loc) ->
+       Hashtbl.replace nodes t1 (); Hashtbl.replace nodes t2 ();
+       if not (Hashtbl.mem edges (t1, t2)) then
+         Hashtbl.add edges (t1, t2) loc)
+    edge_l;
+  let add i j k =
+    if not (Hashtbl.mem edges (i, j)) then
+      let lc1 = Hashtbl.find edges (i, k)
+      and lc2 = Hashtbl.find edges (k, j) in
+      let lc = loc_union lc1 lc2 in
+      Hashtbl.add edges (i, j) lc in
+  Hashtbl.iter
+    (fun k _ ->
+       Hashtbl.iter
+         (fun i _ ->
+            Hashtbl.iter
+              (fun j _ -> try add i j k with Not_found -> ())
+              nodes) nodes) nodes;
+  edges
+
+module type TERM = sig
+  type t
+  type poset
+
+  val compare : t -> t -> int
+  val bot : t
+  val top : t
+  val is_const : poset -> t -> int option
+  val const_leq : poset -> int -> int -> bool
+  val const_of_id : poset -> int -> t
+  val const_count : poset -> int
+  val describe : t -> string
+end
+
+module Make (T : TERM) = struct
+  module TSet = Set.Make (struct
+      type t = T.t
+      let compare = T.compare
+    end)
+
+  type state = {
+    poset : T.poset;
+    nodes : T.t list;
+    const_ids : int list;
+    edges : (T.t * T.t, loc) Hashtbl.t;
+  }
+
+  let empty poset = {
+    poset;
+    nodes = [];
+    const_ids = [];
+    edges = Hashtbl.create 1;
+  }
+
+  let poset st = st.poset
+  let nodes st = st.nodes
+
+  let edge_loc st u v =
+    match Hashtbl.find_opt st.edges (u, v) with
+    | Some lc -> lc
+    | None -> dummy_loc
+
+  let close ?state poset new_edges =
+    let base_edges = match state with
+      | None -> []
+      | Some st ->
+        Hashtbl.fold (fun (u, v) lc acc -> (u, v, lc) :: acc) st.edges [] in
+    let raw_edges = List.rev_append base_edges new_edges in
+    (* Fast contradiction check on direct ground pairs before graph build. *)
+    let rec check_direct acc node_set = function
+      | [] -> Ok (acc, node_set)
+      | (u, v, lc) :: rest ->
+        let node_set = TSet.add u (TSet.add v node_set) in
+        if T.compare u v = 0 || T.compare u T.bot = 0 || T.compare v T.top = 0 then
+          check_direct acc node_set rest
+        else
+          match T.is_const poset u, T.is_const poset v with
+          | Some c1, Some c2 ->
+            if T.const_leq poset c1 c2 then check_direct acc node_set rest
+            else
+              Error (Printf.sprintf "Order contradiction: %s ≤ %s"
+                       (T.describe u) (T.describe v), lc)
+          | _ ->
+            check_direct ((u, v, lc) :: acc) node_set rest in
+    let base_nodes = match state with
+      | None -> TSet.empty
+      | Some st -> List.fold_left (fun s t -> TSet.add t s) TSet.empty st.nodes in
+    match check_direct [] base_nodes raw_edges with
+    | Error _ as err -> err
+    | Ok ([], node_set) ->
+      let nodes = TSet.elements node_set in
+      let const_ids = List.filter_map (T.is_const poset) nodes in
+      Ok { poset; nodes; const_ids; edges = Hashtbl.create 1 }
+    | Ok (kept, node_set) ->
+      let nodes = TSet.elements node_set in
+      let const_terms = List.filter_map (fun t ->
+          Option.map (fun id -> id, t) (T.is_const poset t)) nodes in
+      (* Add declared constant-order edges among mentioned constants so
+         chains like x ≤ A, B ≤ y with A ≤_P B derive x ≤ y. *)
+      let const_edges = List.fold_left (fun acc (c1, t1) ->
+          List.fold_left (fun acc (c2, t2) ->
+              if c1 <> c2 && T.const_leq poset c1 c2 then
+                (t1, t2, dummy_loc) :: acc
+              else acc) acc const_terms) [] const_terms in
+      let edges = transitive_cl (const_edges @ kept) in
+      let contradiction = ref None in
+      Hashtbl.iter (fun (u, v) lc ->
+          if !contradiction = None then
+            match T.is_const poset u, T.is_const poset v with
+            | Some c1, Some c2 when not (T.const_leq poset c1 c2) ->
+              contradiction := Some (Printf.sprintf "Order contradiction: %s ≤ %s"
+                                       (T.describe u) (T.describe v), lc)
+            | _ -> ()) edges;
+      match !contradiction with
+      | Some err -> Error err
+      | None ->
+        let const_ids = List.map fst const_terms in
+        Ok { poset; nodes; const_ids; edges }
+
+  let implies_leq st u v =
+    if T.compare u v = 0 || T.compare u T.bot = 0 || T.compare v T.top = 0 then true
+    else if Hashtbl.mem st.edges (u, v) then true
+    else if Hashtbl.mem st.edges (u, T.bot) || Hashtbl.mem st.edges (T.top, v) then true
+    else
+      match T.is_const st.poset u, T.is_const st.poset v with
+      | Some c1, Some c2 -> T.const_leq st.poset c1 c2
+      | None, Some c2 ->
+        List.exists (fun c1 ->
+            T.const_leq st.poset c1 c2 &&
+            let tc1 = T.const_of_id st.poset c1 in
+            T.compare u tc1 = 0 || Hashtbl.mem st.edges (u, tc1))
+          st.const_ids
+      | Some c1, None ->
+        List.exists (fun c2 ->
+            T.const_leq st.poset c1 c2 &&
+            let tc2 = T.const_of_id st.poset c2 in
+            T.compare tc2 v = 0 || Hashtbl.mem st.edges (tc2, v))
+          st.const_ids
+      | None, None -> false
+
+  let implies_eq st u v =
+    implies_leq st u v && implies_leq st v u
+
+  let equiv_classes st =
+    let rec partition visited acc = function
+      | [] -> List.rev acc
+      | t :: rest ->
+        if TSet.mem t visited then partition visited acc rest
+        else
+          let cls = t :: List.filter (fun u ->
+              not (TSet.mem u visited) && T.compare t u <> 0 && implies_eq st t u)
+              rest in
+          let cls = List.sort T.compare cls in
+          let visited = List.fold_left (fun s x -> TSet.add x s) visited cls in
+          partition visited (cls :: acc) rest in
+    partition TSet.empty [] st.nodes
+
+  let prune_edges ?guard poset edges =
+    let base = match guard with Some g -> g | None -> empty poset in
+    let rec loop kept = function
+      | [] -> List.rev kept
+      | ((u, v, _) as e) :: rest ->
+        if T.compare u v = 0 || T.compare u T.bot = 0 || T.compare v T.top = 0 then
+          loop kept rest
+        else
+          let others = List.rev_append kept rest in
+          let implied =
+            match close ~state:base poset others with
+            | Ok st -> implies_leq st u v
+            | Error _ -> false in
+          if implied then loop kept rest
+          else loop (e :: kept) rest in
+    loop [] edges
+
+  let default_rep cls =
+    match List.find_opt (fun t -> T.compare t T.bot = 0 || T.compare t T.top = 0) cls with
+    | Some c -> c
+    | None -> List.hd cls
+
+  let project ~keep ?guard ?(choose_rep = default_rep) st =
+    let poset = st.poset in
+    let kept_vars = List.filter (fun t -> keep t && T.is_const poset t = None) st.nodes in
+    let n_consts = T.const_count poset in
+    (* Group kept variables into equivalence classes; attach any equivalent constant. *)
+    let classes =
+      let rec go visited acc = function
+        | [] -> List.rev acc
+        | v :: rest ->
+          if TSet.mem v visited then go visited acc rest
+          else
+            let peers = v :: List.filter (fun w ->
+                not (TSet.mem w visited) && T.compare v w <> 0 && implies_eq st v w)
+                rest in
+            let visited = List.fold_left (fun s x -> TSet.add x s) visited peers in
+            let eq_const =
+              let rec find_c id =
+                if id >= n_consts then None
+                else
+                  let c = T.const_of_id poset id in
+                  if implies_eq st v c then Some c else find_c (id + 1) in
+              find_c 0 in
+            let members = match eq_const with
+              | Some c -> c :: peers
+              | None -> peers in
+            go visited (List.sort T.compare members :: acc) rest in
+      go TSet.empty [] kept_vars in
+    let reps_and_eqs = List.map (fun cls ->
+        let rep = choose_rep cls in
+        let eqs = List.filter_map (fun t ->
+            if T.compare t rep = 0 then None
+            else
+              let lc = loc_union (edge_loc st t rep) (edge_loc st rep t) in
+              Some (t, rep, lc)) cls in
+        rep, eqs) classes in
+    let reps = List.map fst reps_and_eqs in
+    let eqs = List.concat_map snd reps_and_eqs in
+    (* Non-constant representatives that still need inequality projection. *)
+    let var_reps = List.filter (fun t -> T.is_const poset t = None) reps in
+    (* Collect variable-variable and variable-constant inequalities from closure. *)
+    let all_consts = List.init n_consts (T.const_of_id poset) in
+    let cand_edges = ref [] in
+    List.iter (fun u ->
+        List.iter (fun v ->
+            if T.compare u v <> 0 && implies_leq st u v then
+              cand_edges := (u, v, edge_loc st u v) :: !cand_edges) var_reps;
+        List.iter (fun c ->
+            if T.compare c T.bot <> 0 && T.compare c T.top <> 0 then (
+              if implies_leq st c u then
+                cand_edges := (c, u, edge_loc st c u) :: !cand_edges;
+              if implies_leq st u c then
+                cand_edges := (u, c, edge_loc st u c) :: !cand_edges)) all_consts)
+      var_reps;
+    let eq_edges = List.concat_map (fun (u, v, lc) -> [(u, v, lc); (v, u, lc)]) eqs in
+    let guard_with_eqs =
+      let base = match guard with Some g -> g | None -> empty poset in
+      match close ~state:base poset eq_edges with
+      | Ok g -> g
+      | Error _ -> base in
+    let leqs = prune_edges ~guard:guard_with_eqs poset (List.rev !cand_edges) in
+    let eqs = match guard with
+      | None -> eqs
+      | Some g -> List.filter (fun (u, v, _) -> not (implies_eq g u v)) eqs in
+    eqs, leqs
+end

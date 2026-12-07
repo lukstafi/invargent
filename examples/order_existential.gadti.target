@@ -1,0 +1,22 @@
+order Public ≤ Internal ≤ Secret ≤ HighA, Secret ≤ HighB, Internal ≤ Audit ≤
+  HighA, Audit ≤ HighB
+
+datatype Level : order
+
+datacons LPublic : Level Public
+
+datacons LInternal : Level Internal
+
+datacons LSecret : Level Secret
+
+datacons LAudit : Level Audit
+
+datatype LList : order
+
+datacons LNil : ∀o[Public ≤ o]. LList o
+
+datacons LCons : ∀o, p[p ≤ o].Level p * LList o ⟶ LList o
+
+val pick_high : Bool → ∃o[Internal ≤ o ∧ o ≤ HighA ∧ o ≤ HighB].Level o
+
+val bounded : ∀o. LList o → ∃p[p ≤ o].Level p

@@ -167,6 +167,7 @@ val reset_state : unit -> unit
 (** [string option] stores the documentation comment appearing in
     front of a definition or declaration. *)
 type struct_item =
+| OrderDecl of string option * string list list * lc
 | TypConstr of string option * cns_name * Defs.sort list * lc
 | PrimTyp of string option * cns_name * Defs.sort list * string * lc
 | ValConstr of
@@ -236,6 +237,7 @@ type provenance =
 (** Represents both signature items and annotated structure items to
     be printed as OCaml source code. *)
 type annot_item =
+| IOrderDecl of string option * string list list * lc
 | ITypConstr of string option * cns_name * Defs.sort list * lc
 | IPrimTyp of string option * cns_name * Defs.sort list * string * lc
 | IValConstr of
@@ -289,6 +291,7 @@ type ('a, 'b, 'c, 'd) sep_sorts = {
 
 val num_unbox : t2:typ -> Defs.loc -> typ -> NumDefs.term
 val num_v_unbox : Defs.var_name -> Defs.loc -> typ -> NumDefs.term
+val order_unbox : t2:typ -> Defs.loc -> typ -> OrderDefs.term
 val subst_atom : subst -> atom -> atom
 val subst_formula : subst -> formula -> formula
 val hvsubst_formula : hvsubst -> formula -> formula
@@ -499,6 +502,14 @@ val constructor_parameters :
   (cns_name -> Defs.sort list option) -> (Defs.sort -> Defs.var_name) ->
   cns_name -> typ list -> lc -> Defs.var_name list * formula
 val check_source_sorts : struct_item list -> struct_item list
+val order_of_struct_items : struct_item list -> OrderDefs.poset
+val order_of_annot_items : annot_item list -> OrderDefs.poset
+val resolve_order_typ : OrderDefs.poset -> lc -> typ -> typ
+val resolve_order_formula : OrderDefs.poset -> lc -> formula -> formula
+val check_order_consts_typ : OrderDefs.poset -> lc -> typ -> unit
+val check_order_consts_scheme : OrderDefs.poset -> lc -> typ_scheme -> unit
+val typ_uses_order : typ -> bool
+val formula_uses_order : formula -> bool
 val next_var : Defs.VarSet.t -> Defs.sort -> Defs.var_name
 (** The [fvs] argument only lists additional variable names to
     consider "occupied" besides variables in the answer provided. *)

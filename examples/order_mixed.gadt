@@ -1,0 +1,15 @@
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+datacons LLow : Level Low
+datacons LMid : Level Mid
+datacons LHigh : Level High
+
+datatype Packet : order * int
+datacons Pkt : ∀o, n[Low ≤ o ∧ 0 ≤ n]. Level o * Integer n ⟶ Packet (o, n)
+
+external let send_high : ∀o, n[Mid ≤ o ∧ 1 ≤ n]. Packet (o, n) → Bool = "fun _ -> true"
+
+let forward = fun lvl count -> send_high (Pkt (lvl, count))
+
+let ok = forward LHigh 2

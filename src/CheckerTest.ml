@@ -98,6 +98,7 @@ let annotated ?(normalize=false) source =
   (* Normalization gives each written package its constructor application. *)
   let program = if normalize then List.map snd (Infer.normalize_program program) else program in
   List.map (function
+      | OrderDecl (d, chains, l) -> IOrderDecl (d, chains, l)
       | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
       | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
       | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
@@ -1225,4 +1226,175 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
                  assert_equal [] invariants;
                  assert_bool "unknown during invariant derivation must set complete=false"
                    (not complete))));
+
+    "#28: order rejection classes, term-witness rule, multi-order replay, and sessions" >:: (fun () ->
+        let expect_refuted label annot =
+          match Checker.check_program annot with
+          | () -> assert_failure (label ^ ": checker accepted unsound program")
+          | exception Checker.Rejected { refuted = true; _ } -> ()
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ ": expected refuted, got undecided:\n" ^ msg) in
+        let lc = dummy_loc in
+
+        (* 1. Dropped residual order guard. *)
+        expect_refuted "dropped residual order guard" (annotated {|
+order Public <= Secret
+datatype Level : order
+datacons LPublic : Level Public
+datacons LSecret : Level Secret
+datatype Sink : order
+datacons MkSink : ∀o. Level o ⟶ Sink o
+datatype Log
+datacons Write : ∀o, p[o <= p]. Level o * Sink p ⟶ Log
+let rec write_to : ∀o, p. Level o → Sink p → Log = fun lvl sink -> Write (lvl, sink)
+|});
+
+        (* 2. False order bound / unsound signature. *)
+        expect_refuted "false order bound" (annotated {|
+order Public <= Internal <= Secret, Internal <= Audit
+datatype Level : order
+datacons LSecret : Level Secret
+datacons LAudit : Level Audit
+let rec bad : Level Secret → Level Audit = fun x -> x
+|});
+
+        (* 3. Erased reachable assert false arm on Shared twin (bypassing inference). *)
+        expect_refuted "erased reachable arm on Shared twin" (annotated {|
+order A <= M <= C, A <= M <= D, B <= M <= C, B <= M <= D
+datatype Relay
+datacons Relay : ∀o[A <= o && B <= o && o <= C && o <= D]. Relay
+let rec no_relay : ∀a. Relay → a = function Relay -> assert false
+|});
+
+        (* 4. Uninhabited published scheme. *)
+        expect_refuted "uninhabited published scheme" (annotated {|
+order Public <= Secret
+datatype Level : order
+datacons LPublic : Level Public
+datacons LSecret : Level Secret
+let rec empty_sig : ∀o[Secret <= o && o <= Public]. Level o → Bool = fun _ -> True
+|});
+
+        (* 5. Undeclared constant in annot. *)
+        let o = VNam (Order_sort, "o") in
+        expect_refuted "undeclared constant in annot" [
+          IOrderDecl (None, [["Low"; "High"]], lc);
+          ITypConstr (None, CNam "Level", [Order_sort], lc);
+          IValConstr (None, CNam "Bad", [o],
+                      [A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Missing", OrderDefs.OVar o, lc)))],
+                      [], CNam "Level", [TVar o], Written, lc);
+        ];
+
+        (* 6. Duplicate IOrderDecl in annot. *)
+        expect_refuted "duplicate IOrderDecl" [
+          IOrderDecl (None, [["A"; "B"]], lc);
+          IOrderDecl (None, [["C"; "D"]], lc);
+        ];
+
+        (* 7. Cyclic IOrderDecl in annot. *)
+        expect_refuted "cyclic IOrderDecl" [
+          IOrderDecl (None, [["A"; "B"]; ["B"; "A"]], lc);
+        ];
+
+        (* 8. Wrong / out-of-scope order witness (WEq). *)
+        let w_annot = annotated {|
+order Public <= Secret
+datatype Box
+datacons MkBox : ∀o[Secret <= o]. Bool ⟶ Box
+let rec make_box : Bool → Box = fun b -> MkBox b
+|} in
+        let mk_loc = match List.rev w_annot with
+          | ILetRecVal (_, _, Lam (_, [(_, _, Cons (CNam "MkBox", _, cloc))], _), _, _, _, _, _) :: _ -> cloc
+          | _ -> assert_failure "expected MkBox call" in
+        let bad_choices = {
+          no_choices with
+          uses = [("MkBox", mk_loc),
+                  ([{ wvar = o; wdef = WEq (Alien (Order_term (OrderDefs.Const "Public"))) }], [])];
+        } in
+        let with_choices ch = List.map (function
+            | ILetRecVal (d, x, e, s, t, _, p, l) -> ILetRecVal (d, x, e, s, t, ch, p, l)
+            | item -> item) w_annot in
+        expect_refuted "wrong constant order witness" (with_choices bad_choices);
+        let good_choices = {
+          no_choices with
+          uses = [("MkBox", mk_loc),
+                  ([{ wvar = o; wdef = WEq (Alien (Order_term (OrderDefs.Const "Secret"))) }], [])];
+        } in
+        Checker.check_program (with_choices good_choices);
+
+        (* 9. Quantifier-order violation (∃o ∀p[o = p]). *)
+        let p = VNam (Order_sort, "p") in
+        let qv_item = "quant_viol",
+          Checker.Ex ([o], Checker.All ([p], Checker.Atoms [{
+            atom = A (Order_atom (OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.OVar p, lc)));
+            ctx = { item = "quant_viol"; arm = None };
+            what = "order quantifier violation";
+          }])) in
+        (match Checker.check_items [qv_item] with
+         | () -> assert_failure "expected quantifier violation rejection"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg));
+
+        (* 10. Finite-chain Between interpolation case: pointwise true in SMT,
+           but no single term witness works, so the term-witness rule rejects it. *)
+        let between_annot = annotated {|
+order Low <= Mid <= High
+datatype L : order
+datacons LLow : L Low
+datatype Between : order * order
+datacons MkBetween : ∀o, p, q[Low <= q && o <= q && q <= p && q <= High]. L o * L p ⟶ Between (o, p)
+let rec mk : ∀o, p[o <= High && Low <= p && o <= p]. L o → L p → Between (o, p) =
+  fun x y -> MkBetween (x, y)
+|} in
+        (match Checker.check_program between_annot with
+         | () -> assert_failure "Between interpolation must be rejected without a term witness"
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_bool ("expected term-witness message, got:\n" ^ msg)
+             (contains msg "order existential requires a term witness")
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg));
+
+        (* 11. Multi-order replay in one process & session with unrelated earlier definition. *)
+        let annot_a = annotated {|
+order A <= B
+datatype L : order
+datacons LA : L A
+datacons LB : L B
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_a : Gate = Mk (LA, LB)
+|} in
+        let annot_b = annotated {|
+order B <= A
+datatype L : order
+datacons LA : L A
+datacons LB : L B
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_b : Gate = Mk (LB, LA)
+|} in
+        Checker.check_program annot_a;
+        Checker.check_program annot_b;
+        (* Re-checking saved annot_a after annot_b must still use annot_a's order. *)
+        Checker.check_program annot_a;
+
+        (* Persistent session with unrelated earlier item before order-using item. *)
+        let sess_annot = annotated {|
+let rec id_bool : Bool → Bool = fun b -> b
+order Low <= High
+datatype L : order
+datacons LLow : L Low
+datacons LHigh : L High
+datatype Gate
+datacons Mk : ∀o, p[o <= p]. L o * L p ⟶ Gate
+let rec ok_gate : Gate = Mk (LLow, LHigh)
+|} in
+        let decls = List.filter (function
+            | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> true
+            | _ -> false) sess_annot in
+        Checker.with_session ~declarations:decls (fun session ->
+            List.iter (fun item ->
+                Checker.check_candidate session [item];
+                Checker.commit_items session [item]) sess_annot));
   ]

@@ -280,52 +280,69 @@ let pr_bchi_subst ppf chi_sb =
   pr_sep_list ";" (fun ppf (v,ans) ->
     Format.fprintf ppf "X(%s):=%a" (var_str v) pr_ans ans) ppf chi_sb
 
-type state = subst * NumS.state
+type state = subst * NumS.state * OrderS.state
 
-let empty_state : state = VarMap.empty, NumS.empty_state
+let empty_state : state = VarMap.empty, NumS.empty_state, OrderS.empty_state
 
-let holds q ~avs (ty_st, num_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
+let holds q ~avs (ty_st, num_st, ord_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
   let num_st = NumS.holds q.op avs num_st cnj_num in
-  ty_st, num_st
+  let ord_st = OrderS.holds q.op avs ord_st cnj_ord in
+  ty_st, num_st, ord_st
 
-let satisfiable q (ty_st, num_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
+let satisfiable q (ty_st, num_st, ord_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   let num_st = NumS.satisfiable_exn ~state:num_st cnj_num in
-  ty_st, num_st
+  let ord_st = OrderS.satisfiable_exn ~state:ord_st cnj_ord in
+  ty_st, num_st, ord_st
 
-let implies q (ty_st, num_st) cnj =
-  let {cnj_typ; cnj_num; cnj_so=_} =
+let implies q (ty_st, num_st, ord_st) cnj =
+  let {cnj_typ; cnj_num; cnj_ord; cnj_so=_} =
     solve ~use_quants:false q.op
       (subst_formula ty_st cnj) in
-  let {cnj_typ=res_ty; cnj_num=res_num; cnj_so=_} =
+  let {cnj_typ=res_ty; cnj_num=res_num; cnj_ord=res_ord; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op
       (to_formula cnj_typ) in
   (*[* Format.printf
     "Invariants.implies: cnj_typ=%a;@ res_ty=%a;@ res_num=%a@\n%!"
     pr_subst cnj_typ pr_subst res_ty NumDefs.pr_formula res_num; *]*)
   (*[* let res = *]*)
-  VarMap.is_empty cnj_typ && res_num = [] && NumS.implies_cnj num_st cnj_num
+  VarMap.is_empty cnj_typ && res_num = [] && res_ord = []
+  && NumS.implies_cnj num_st cnj_num && OrderS.implies_cnj ord_st cnj_ord
     (*[* in Format.printf "Invariants.implies: res=%b@\n%!" res; res *]*)
 
 (* 4, 6 *)
-let abductive_holds q ~avs ~bvs (ty_st, num_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
+let abductive_holds q ~avs ~bvs (ty_st, num_st, ord_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
   (* No need to use avs. *)
-  let num_st, more = NumS.abductive_holds
+  let num_st, more_num = NumS.abductive_holds
       q.op ~bvs num_st cnj_num in
+  let ord_st, more_ord = OrderS.abductive_holds
+      q.op ~bvs ord_st cnj_ord in
   (* 5 *)
-  let old, more = List.partition
-      (fun c -> List.exists (NumDefs.eq_atom c) cnj_num) more in
-  (ty_st, num_st), NumS.num_to_formula old, NumS.num_to_formula more
+  let old_num, more_num = List.partition
+      (fun c -> List.exists (NumDefs.eq_atom c) cnj_num) more_num in
+  let old_ord, more_ord = List.partition
+      (fun c -> List.exists (OrderDefs.eq_atom c) cnj_ord) more_ord in
+  (ty_st, num_st, ord_st),
+  NumS.num_to_formula old_num @ OrderS.formula_of_sort old_ord,
+  NumS.num_to_formula more_num @ OrderS.formula_of_sort more_ord
 
-let satisfiable q (ty_st, num_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
-    solve ~use_quants:false ~sb:ty_st q.op cnj in
-  ty_st, NumS.satisfiable_exn ~state:num_st cnj_num
+let check_neg_clause q ans (cnj, loc) =
+  try
+    let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_so=_} =
+      unify ~use_quants:false q.op (ans @ cnj) in
+    if num_cn = [] && ord_cn = [] then
+      raise (NoAnswer (Type_sort, "negative clause", None, loc));
+    let num_sat = num_cn = [] || Aux.is_right (NumS.satisfiable num_cn) in
+    let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
+    if num_sat && ord_sat then
+      let sort = if ord_cn <> [] && num_cn = [] then Order_sort else Num_sort in
+      raise (NoAnswer (sort, "negative clause", None, loc))
+  with Contradiction _ -> ()
 
 let hidden_extremum_msg = Infer.hidden_extremum_msg
 
@@ -1101,7 +1118,7 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
     else if c2 then Left_of
     else q_ops.Defs.cmp_v v1 v2 in
   let q = {q_ops with cmp_v} in
-  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_so=_} =
+  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_so=_} =
     unify ~use_quants:false q cnj in
   (*[* Format.printf "simplify: ty ";
   List.iter
@@ -1155,23 +1172,31 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
   let num_sb, num_nsb, num_ans =
     NumS.separate_subst q ~keep:(VarSet.diff keepvs' vs) ~bvs
       ~no_csts:true ~apply:true num_ans in
+  let ord_sb, _, ord_ans =
+    OrderS.separate_subst q ~keep:(VarSet.diff keepvs' vs) ~bvs
+      ~no_csts:true ~apply:true ord_ans in
   (* Keep the same representative in the result type and its side constraints.
      In particular a local alias must not replace a captured parameter. *)
   (*[* Format.printf "simplify:@\nnum_sb=%a@\nnum_ans0=%a@\n%!"
     pr_subst num_sb NumDefs.pr_formula num_ans; *]*)
   let num_ans = List.map (NumDefs.nsubst_atom num_nsb) num_ans in
-  let guard = map_opt guard
+  let guard_num = map_opt guard
     (fun cnj -> (sep_formulas cnj).cnj_num) in
+  let guard_ord = map_opt guard
+    (fun cnj -> (sep_formulas cnj).cnj_ord) in
   let localvs =
     match initstep with
     | None | Some true -> None
     | Some false -> Some vs in
   (* Passing [localvs] will prune atoms with non-local variables. *)
   let _, num_ans' =
-    NumS.simplify q ?keepvs ?localvs ?guard VarSet.empty num_ans in
+    NumS.simplify q ?keepvs ?localvs ?guard:guard_num VarSet.empty num_ans in
+  let _, ord_ans' =
+    OrderS.simplify q ?keepvs ?localvs ?guard:guard_ord VarSet.empty ord_ans in
   (*[* Format.printf "simplify:@\nnum_ans=%a@\nnum_ans'=%a@\n%!"
     NumDefs.pr_formula num_ans NumDefs.pr_formula num_ans'; *]*)
-  let ty_ans = subst_sb ~sb:num_sb ty_ans in
+  let alien_sb = varmap_merge num_sb ord_sb in
+  let ty_ans = subst_sb ~sb:alien_sb ty_ans in
   let ty_sb, ty_ans =
     match keepvs with
     | Some keepvs ->
@@ -1179,11 +1204,13 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
         (fun v _ -> VarSet.mem v vs || not (VarSet.mem v keepvs)) ty_ans
     | None ->
       VarMap.partition (fun v _ -> VarSet.mem v vs) ty_ans in
-  let ans = to_formula ty_ans @ NumS.formula_of_sort num_ans' in
+  let ans = to_formula ty_ans
+            @ NumS.formula_of_sort num_ans'
+            @ OrderS.formula_of_sort ord_ans' in
   let vs = VarSet.inter vs (fvs_formula ans) in
   (*[* Format.printf "simplify: vs=%a@ ty_sb=%a@ num_sb=%a@ ans=%a@\n%!"
     pr_vars vs pr_subst ty_sb pr_subst num_sb pr_formula ans; *]*)
-  varmap_merge ty_sb num_sb, (vs, ans)
+  varmap_merge ty_sb alien_sb, (vs, ans)
 
 let vsimplify q_ops ~bvs ?keepvs ?guard ?initstep ans =
   let num_sb, (vs, ans) = simplify q_ops ~bvs ?keepvs ?guard ?initstep ans in
@@ -1201,7 +1228,7 @@ let prune_redund q_ops ?localvs ?guard ~initstep (vs, cnj) =
     else if c2 then Left_of
     else q_ops.Defs.cmp_v v1 v2 in
   let q_ops = {q_ops with cmp_v} in
-  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_so=_} =
+  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_so=_} =
     unify ~use_quants:false q_ops cnj in
   (* We "cheat": eliminate variables introduced earlier, so that
      convergence check has easier job (i.e. just syntactic). *)
@@ -1217,15 +1244,21 @@ let prune_redund q_ops ?localvs ?guard ~initstep (vs, cnj) =
       (varmap_to_assoc ty_sb) in
   let ty_sb = varmap_of_assoc ty_sb in
   let ty_ans = update_sb ~more_sb:ty_sb ty_ans in
-  let guard = map_opt guard
+  let guard_num = map_opt guard
     (fun cnj -> (sep_formulas cnj).cnj_num) in
+  let guard_ord = map_opt guard
+    (fun cnj -> (sep_formulas cnj).cnj_ord) in
   let num_ans =
-    NumS.prune_redundant q_ops ?localvs ?guard ~initstep num_ans in
+    NumS.prune_redundant q_ops ?localvs ?guard:guard_num ~initstep num_ans in
+  let ord_ans =
+    OrderS.prune_redundant q_ops ?localvs ?guard:guard_ord ~initstep ord_ans in
   (*[* Format.printf "prune-simplified:@\nnum_ans=%a@\n%!"
     NumDefs.pr_formula num_ans; *]*)
   let ty_sb, ty_ans = VarMap.partition
       (fun v _ -> VarSet.mem v vs && v <> delta && v <> delta') ty_ans in
-  let ans = to_formula ty_ans @ NumS.formula_of_sort num_ans in
+  let ans = to_formula ty_ans
+            @ NumS.formula_of_sort num_ans
+            @ OrderS.formula_of_sort ord_ans in
   let vs = VarSet.inter vs (fvs_formula ans) in
   (*[* Format.printf "prune-simplify: vs=%a@ ty_sb=%a@ ans=%a@\n%!"
     pr_vars vs pr_subst ty_sb pr_formula ans; *]*)
@@ -1259,10 +1292,10 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
     "converge: check_only=%b@ vs1=%a@ vs2=%a@\ncnj1=%a@\ncnj2=%a\n%!"
     check_only pr_vars (vars_of_list vs1) pr_vars (vars_of_list vs2)
     pr_formula cnj1 pr_formula cnj2; *]*)
-  let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_so=c1_so} =
+  let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_so=c1_so} =
     try unify ~use_quants:false q_ops cnj1 with
     | Contradiction (sort, _, _, _) as exn -> raise (Inconsistent_proposal (sort, exn)) in
-  let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_so=c2_so} =
+  let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_so=c2_so} =
     unify ~use_quants:false q_ops cnj2 in
   let recover_param c_ty cnj =
     try match
@@ -1302,6 +1335,12 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
       when is_numeric_sort (var_sort w) && a = b -> pair v w acc
     | Alien (Num_term (NumDefs.Lin (a,b,v))), Alien (Num_term (NumDefs.Lin (c,d,w)))
       when a <> 0 && c <> 0 && Num.(coefficient a b =/ coefficient c d) -> pair v w acc
+    | TVar v, Alien (Order_term (OrderDefs.OVar w))
+      when var_sort v = Order_sort -> pair v w acc
+    | Alien (Order_term (OrderDefs.OVar v)), TVar w
+      when var_sort w = Order_sort -> pair v w acc
+    | Alien (Order_term (OrderDefs.OVar v)), Alien (Order_term (OrderDefs.OVar w)) ->
+      pair v w acc
     | TCons (f, xs), TCons (g, ys) when f = g && List.length xs = List.length ys ->
       List.fold_left2 (fun acc x y -> match_types x y acc) acc xs ys
     | Fun (x, y), Fun (x', y') -> match_types y y' (match_types x x' acc)
@@ -1331,16 +1370,19 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
   let c2_ty = VarMap.fold (fun v (t,loc) sb ->
       VarMap.add (rename v) (hvsubst_typ names t, loc) sb) c2_ty VarMap.empty in
   let c2_num = List.map (NumDefs.hvsubst_atom names) c2_num in
+  let c2_ord = List.map (OrderDefs.hvsubst_atom names) c2_ord in
   let vs2 = vars_of_list (List.map rename vs2) in
   let localvs = VarSet.diff vs2 pms_new in
   (*[* Format.printf "converge: initstep=%b localvs=%a@\n%!"
     initstep pr_vars localvs; *]*)
-  let guard = map_opt guard
+  let guard_num = map_opt guard
       (fun cnj -> (sep_formulas cnj).cnj_num) in
+  let guard_ord = map_opt guard
+      (fun cnj -> (sep_formulas cnj).cnj_ord) in
   let c_num =
     if check_only
     then NumS.prune_redundant q_ops ~allow_weakening:initstep
-        ~localvs ?guard ~initstep c2_num
+        ~localvs ?guard:guard_num ~initstep c2_num
     else
       let branches = List.map (fun branch ->
         List.map (NumDefs.hvsubst_atom names) (sep_formulas branch).cnj_num) branches in
@@ -1348,9 +1390,15 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
           (fvs_typ (subst_typ types tdelta)) in
       let interface = VarSet.inter (public_vars c1_ty tpar_old)
           (public_vars c2_ty tpar_new) in
-      NumS.converge q_ops ~recover_caps ~localvs ?guard ~suppliers:(interface, branches)
+      NumS.converge q_ops ~recover_caps ~localvs ?guard:guard_num ~suppliers:(interface, branches)
         ~initstep c1_num c2_num in
-  let res = to_formula c2_ty @ NumS.formula_of_sort c_num in
+  let c_ord =
+    if check_only
+    then OrderS.prune_redundant q_ops ~localvs ?guard:guard_ord ~initstep c2_ord
+    else OrderS.converge q_ops ~localvs ?guard:guard_ord ~initstep c1_ord c2_ord in
+  let res = to_formula c2_ty
+            @ NumS.formula_of_sort c_num
+            @ OrderS.formula_of_sort c_ord in
   let res_vs = fvs_formula res in
   let res_pms = VarSet.elements (VarSet.inter pms_new res_vs) in
   let res_tpar = TCons
@@ -1453,7 +1501,8 @@ let call_input_samples q branches sites =
       | _ -> [] in
     try
       let sample = unify ~use_quants:false q.op (equations formals actuals) in
-      if VarMap.is_empty sample.cnj_typ then None else Some sample.cnj_typ
+      if VarMap.is_empty sample.cnj_typ && sample.cnj_num = [] && sample.cnj_ord = []
+      then None else Some sample
     with Contradiction _ -> None in
   concat_map (function
       | _, [PredVarU (i, TVar v, _)], conclusion ->
@@ -1900,7 +1949,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
            let dead_case =
              try
                ignore
-                 (satisfiable q (VarMap.empty, NumS.empty_state)
+                 (satisfiable q empty_state
                     (prem @ allconcl));
                false
              with Contradiction _ (*[* as e *]*) ->
@@ -2290,36 +2339,8 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
         (* 7b *)
         (* Check negative constraints ("assert false" clauses) once
            all positive constraints have been involved in answering. *)
-        if !neg_constrns && iter_no > 1 then List.iter
-            (* raise [NoAnswer] when needed *)
-            (fun (cnj, loc) ->
-               try
-                 (*[* Format.printf "neg_cl_check: cnj=@ %a@\n%!" pr_formula
-                   cnj; *]*)
-                 let {cnj_typ=ty_cn; cnj_num=num_cn; cnj_so=_} =
-                   unify ~use_quants:false q.op (ans @ cnj) in
-                 if num_cn = [] then (
-                   (*[* Format.printf
-                     "neg_cl_check: fallback typ@ ty_cn=@ %a@\n%!"
-                     pr_subst ty_cn; *]*)
-                   raise
-                     (NoAnswer (Type_sort, "negative clause", None, loc)));
-                 if Aux.is_right (NumS.satisfiable num_cn) then (
-                   (*[* Format.printf
-                     "neg_cl_check: fallback num@ num_cn=@ %a@\n%!"
-                     NumDefs.pr_formula num_cn; *]*)
-                   raise
-                     (NoAnswer (Num_sort,
-                                "negative clause", None, loc)));
-                 (*[* Format.printf
-                   "neg_cl_check: passed (num)@ ty_cn=@ %a@\nnum_cn=@ %a@\n%!"
-                   pr_subst ty_cn NumDefs.pr_formula num_cn; *]*)
-               with Contradiction _ (*[*as e*]*) ->
-                 (*[* Format.printf
-                   "neg_cl_check: passed (typ) by contradicting=@\n%a@\n%!"
-                   pr_exception e; *]*)
-                 ())
-            neg_cns1;
+        if !neg_constrns && iter_no > 1 then
+          List.iter (check_neg_clause q ans) neg_cns1;
         let ans_res, more_discard, ans_sol =
           split (iter_no>0 || !early_postcond_abd)
             ~avs:vs ans negchi_locs ~bvs ~cand_bvs q in
@@ -2375,6 +2396,8 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                then sort, disc
                else if s_discard.cnj_num <> []
                then Num_sort, {empty_disc with at_num=s_discard.cnj_num}
+               else if s_discard.cnj_ord <> []
+               then Order_sort, {empty_disc with at_ord=s_discard.cnj_ord}
                else sort, empty_disc in
              if s_discard = empty_disc then (
                (*[* Format.printf
@@ -2582,7 +2605,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
       let unproved = List.filter (fun a ->
           not (List.exists (eq_atom a) ans_res) &&
           match a with
-          | A (Num_atom _) -> not (implies q (Lazy.force state) [a])
+          | A _ -> not (implies q (Lazy.force state) [a])
           | _ -> true) residual in
       match unproved with
       | a :: _ ->
@@ -2821,7 +2844,9 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
       | Covered replacement ->
         let residual_state = match replacement with
           | None -> residual_state
-          | Some num -> fst residual_state, NumS.satisfiable_exn num in
+          | Some num ->
+            let ty_st, _, ord_st = residual_state in
+            ty_st, NumS.satisfiable_exn num, ord_st in
         List.iter (fun (cnj, loc) ->
             let reachable =
               try
@@ -2838,7 +2863,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
         let fail () = timeout_flag := saved_timeout; raise refusal in
         let keeps_guard rol sol =
           let phi = sb_atom_pred q false rol sol (owner_predicate q owner) in
-          let _, state = satisfiable q empty_state phi in
+          let _, state, _ = satisfiable q empty_state phi in
           NumS.implies_cnj state instantiated in
         (try
            let id = q.find_chi owner in

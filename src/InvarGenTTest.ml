@@ -351,6 +351,8 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
+  | Order_contradiction  (** order constraints have no finite-domain solution *)
+  | Order_abduction  (** order abduction finds no guard that admits the program *)
   | Num_budget  (** numeric abduction exhausts its budget and leaves the obligation undecided *)
   | Guard_budget  (** cumulative work in a guarded search exhausts its budget *)
   | Guard_projection_budget  (** required projections repeatedly reach their row limits *)
@@ -367,6 +369,8 @@ let pr_rejection = function
   | Quantifier_violation -> "a quantifier violation"
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
+  | Order_contradiction -> "an order contradiction"
+  | Order_abduction -> "a failed order abduction"
   | Num_budget -> "an exhausted numeric abduction"
   | Guard_budget -> "an exhausted guarded numeric search"
   | Guard_projection_budget -> "repeated projection row limits in a guarded numeric search"
@@ -403,6 +407,8 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
+  | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
+  | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
     Some Num_budget
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
@@ -2664,6 +2670,55 @@ test (agree4 5)
         (fun () ->
            skip_if !debug "debug";
            test_case "eval_alt_syntax" ());
+      "#28: Relay non-lattice exact satisfiability example" >::
+        run_example "order_relay";
+      "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->
+        let shared = {|
+order A ≤ M ≤ C, A ≤ M ≤ D, B ≤ M ≤ C, B ≤ M ≤ D
+datatype Relay
+datacons Relay : ∀o[A ≤ o ∧ B ≤ o ∧ o ≤ C ∧ o ≤ D]. Relay
+let no_relay = function
+  | Relay -> assert false
+|} in
+        assert_rejects "Shared twin rejected with default checking" Reachable_assert shared;
+        let saved_check = !Checker.enabled in
+        Checker.enabled := false;
+        Fun.protect ~finally:(fun () -> Checker.enabled := saved_check) (fun () ->
+            assert_rejects "Shared twin rejected with -no_check" Reachable_assert shared));
+      "#28: security levels singleton over incomparable elements" >::
+        run_example "order_security";
+      "#28: existential generalization and recursive convergence over incomparable elements" >::
+        run_example "order_existential";
+      "#28: mixed order and integer indices with negative controls" >:: (fun () ->
+        run_example "order_mixed" ();
+        let src = input_file (example_path "order_mixed" ^ ".gadt") in
+        assert_rejects "order violation rejected" Order_abduction
+          (src ^ "\nlet bad_ord = forward LLow 2");
+        assert_rejects "numeric violation rejected" Num_abduction
+          (src ^ "\nlet bad_num = forward LHigh 0"));
+      "#28: 2014 stub crash #48 concrete singleton toplevel pattern" >:: (fun () ->
+        let _, annot = infer_source {|
+order Low ≤ High
+datatype Order : order
+datacons Zero : Order Low
+datatype Rank : order
+datacons Rank : ∀o. Order o ⟶ Rank o
+let Rank r = Rank Zero
+|} in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val r : Order Low"));
+      "#28: 2014 stub crash #119 two-arg order efunction" >:: (fun () ->
+        let _, annot = infer_source {|
+order Low ≤ High
+datatype Choice : order * order
+datacons Left : Choice (Low, High)
+datacons Right : Choice (High, Low)
+let pick = efunction True -> Left | False -> Right
+|} in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "Choice (o, p)"));
     ]
 
 let () =

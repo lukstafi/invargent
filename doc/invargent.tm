@@ -99,10 +99,14 @@
 
   For type and formula connectives, we have ASCII and unicode syntactic
   variants (the difference is only in lexer). Quantified variables can be
-  space or comma separated. Variables of various sorts have to start with
-  specific letters: <verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,
-  resp. <verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>.
-  Remaining letters are reserved for future sorts. The table below is
+  space or comma separated. The first letter of a type variable gives its
+  sort: <verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>
+  for <verbatim|type>,
+  <verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>
+  for <verbatim|int>, <verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>
+  for <verbatim|num>, and <verbatim|o>,<verbatim|p>,<verbatim|q> for
+  <verbatim|order>. Remaining letters are reserved for future sorts. The
+  table below is
   analogous to information for expressions above. We pass variables
   environment <verbatim|gamma> as function parameters. We keep constructors
   environment <verbatim|sigma> as a global table. Existential type constructs
@@ -116,7 +120,12 @@
 
   <block|<tformat|<cwith|1|1|1|1|cell-halign|l>|<cwith|2|2|1|1|cell-halign|l>|<cwith|3|3|2|2|cell-halign|l>|<cwith|2|2|2|2|cell-halign|l>|<cwith|1|1|2|2|cell-halign|l>|<cwith|3|3|4|4|cell-col-span|2>|<cwith|2|2|4|4|cell-col-span|2>|<cwith|1|1|4|4|cell-col-span|2>|<cwith|1|1|4|4|cell-halign|r>|<cwith|2|2|4|4|cell-halign|r>|<cwith|3|3|4|4|cell-halign|r>|<table|<row|<cell|type
   variable: types>|<cell|<math|\<alpha\>,\<beta\>,\<gamma\>,\<tau\>>>|<cell|<verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...>|<cell|<verbatim|TVar(VNam(Type_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
-  variable: nums>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|<verbatim|TVar(VNam(Num_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
+  variable: nums>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|<verbatim|TVar(VNam(Int_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
+  variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|<verbatim|TVar(VNam(Num_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
+  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|<verbatim|TVar(VNam(Order_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|order
+  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\bot>,
+  <verbatim|\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
+  <math|\<top\>>>>|<cell|<verbatim|Alien(Order_term(Bot\|Top))>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|<small|<verbatim|Alien(Lin(1,3,VNam(Num_sort,"n")))>>>|<cell|>>|<row|<cell|type
   constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>|<cell|<verbatim|TCons(CNamed>...<verbatim|)>>>|<row|<cell|number
@@ -128,7 +137,8 @@
   type>|<cell|<math|\<exists\>k,n<around*|[|k\<leqslant\>n|]>.\<tau\>>>|<cell|<verbatim|ex
   k n [k\<less\>=n].t>>|<cell|<verbatim|<math|\<exists\>>k,n[k<math|\<leq\>>n].t>>|<cell|<verbatim|TCons(Extype>...<verbatim|)>>>|<row|<cell|type
   sort>|<cell|<math|s<rsub|ty>>>|<cell|<verbatim|type>>|<cell|>|<cell|<verbatim|Type_sort>>>|<row|<cell|number
-  sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>|<cell|<verbatim|Num_sort>>>|<row|<cell|function
+  sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>|<cell|<verbatim|Num_sort>>>|<row|<cell|order
+  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>|<cell|<verbatim|Order_sort>>>|<row|<cell|function
   type>|<cell|<math|\<tau\><rsub|1>\<rightarrow\>\<tau\><rsub|2>>>|<cell|<verbatim|t1
   -\<gtr\> t2>>|<cell|<verbatim|t1 <math|\<rightarrow\>><verbatim|
   t2>>>|<cell|<verbatim|Fun>>>|<row|<cell|equation>|<cell|<math|a<wide|=|\<dot\>>b>>|<cell|<verbatim|a

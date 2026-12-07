@@ -163,6 +163,112 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
         App (ExLam (!extype_id, cases, lc), cond, lc))
   else App (Lam ((), cases, lc), cond, lc)
 
+type parsed_item =
+  | Ready of Terms.struct_item
+  | RawValConstr of
+      string option * cns_name * var_name list * formula * typ list *
+      typ * (cns_name * loc) option * loc * loc
+
+let builtin_type_names = ["Int"; "Num"; "Integer"; "Bool"; "String"; "Tuple"]
+
+let parsed_item_uses_order = function
+  | Ready (OrderDecl _) -> false
+  | Ready (TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _)) ->
+    List.mem Order_sort sorts
+  | Ready (ValConstr (_, _, vs, phi, args, _, ps, _)) ->
+    List.exists (fun v -> var_sort v = Order_sort) (vs @ ps)
+    || formula_uses_order phi || List.exists typ_uses_order args
+  | Ready (PrimVal (_, _, (vs, phi, ty), _, _)
+          | LetVal (_, _, _, Some (vs, phi, ty), _)
+          | LetRecVal (_, _, _, Some (vs, phi, ty), _, _)) ->
+    List.exists (fun v -> var_sort v = Order_sort) vs
+    || formula_uses_order phi || typ_uses_order ty
+  | Ready (LetVal (_, _, _, None, _) | LetRecVal (_, _, _, None, _, _)) -> false
+  | RawValConstr (_, _, vs, phi, args, res, _, _, _) ->
+    List.exists (fun v -> var_sort v = Order_sort) vs
+    || formula_uses_order phi || List.exists typ_uses_order (res :: args)
+
+let finalize_program raw_items =
+  let order_decls = List.filter_map (function
+      | Ready (OrderDecl (_, chains, loc)) -> Some (chains, loc)
+      | _ -> None) raw_items in
+  let poset, decl_loc = match order_decls with
+    | [] -> OrderDefs.empty_poset, None
+    | [chains, loc] ->
+      (match OrderDefs.build_poset chains with
+       | Ok p -> p, Some loc
+       | Error msg -> raise (Report_toplevel (msg, Some loc)))
+    | _ :: (_, loc) :: _ ->
+      raise (Report_toplevel ("Duplicate order declaration", Some loc)) in
+  (* An order declaration may follow unrelated items, but must precede any
+     item that already uses the order sort. *)
+  (match decl_loc with
+   | None -> ()
+   | Some loc ->
+     let seen_order_use = ref false in
+     List.iter (function
+         | Ready (OrderDecl _) ->
+           if !seen_order_use then
+             raise (Report_toplevel
+                      ("Order declaration must precede items that use the order sort",
+                       Some loc))
+         | item ->
+           if parsed_item_uses_order item then seen_order_use := true)
+       raw_items);
+  (* Declared element names must not collide with type constructors. *)
+  List.iter (fun name ->
+      if OrderDefs.poset_mem poset name then
+        raise (Report_toplevel
+                 ("Order element " ^ name ^ " collides with built-in type " ^ name,
+                  decl_loc)))
+    builtin_type_names;
+  List.iter (function
+      | Ready (TypConstr (_, CNam name, _, loc)
+              | PrimTyp (_, CNam name, _, _, loc))
+        when OrderDefs.poset_mem poset name ->
+        raise (Report_toplevel
+                 ("Order element " ^ name ^ " collides with a type constructor",
+                  Some loc))
+      | _ -> ()) raw_items;
+  OrderDefs.set_order poset;
+  let resolve_scheme loc (vs, phi, ty) =
+    vs, resolve_order_formula poset loc phi, resolve_order_typ poset loc ty in
+  let items = List.map (function
+      | Ready (ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)) ->
+        let phi = resolve_order_formula poset loc phi in
+        let args = List.map (resolve_order_typ poset loc) args in
+        Hashtbl.replace sigma n (vs, phi, args, c_n, c_args);
+        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)
+      | Ready (PrimVal (doc, x, sch, ext, loc)) ->
+        PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
+      | Ready (LetVal (doc, p, e, Some sch, loc)) ->
+        LetVal (doc, p, e, Some (resolve_scheme loc sch), loc)
+      | Ready (LetRecVal (doc, x, e, Some sch, tests, loc)) ->
+        LetRecVal (doc, x, e, Some (resolve_scheme loc sch), tests, loc)
+      | Ready item -> item
+      | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
+        let phi = resolve_order_formula poset loc phi in
+        let args = List.map (resolve_order_typ poset loc) args in
+        let res = resolve_order_typ poset res_loc res in
+        let allvs = VarSet.union (vars_of_list vs)
+            (VarSet.union (fvs_formula phi)
+               (List.fold_left VarSet.union (fvs_typ res)
+                  (List.map fvs_typ args))) in
+        let c_n, c_args, more_phi = extract_datatyp allvs res_loc res in
+        (match expected_cn with
+         | Some (decl_cn, decl_loc) when c_n <> decl_cn ->
+           raise (Report_toplevel
+                    ("Syntax error: mismatch between declared and actual type of constructor",
+                     Some decl_loc))
+         | _ -> ());
+        let more_phi = resolve_order_formula poset res_loc more_phi in
+        let vs = Aux.unique_sorted (c_args @ vs) in
+        let phi = more_phi @ phi in
+        Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
+        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc))
+      raw_items in
+  check_source_sorts items
+
 %}
 
       /* Ocamlyacc Declarations */
@@ -178,8 +284,8 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
 %token STAR SLASH
 %token MINUS
 %token PLUS ARROW BAR AS
-%token MIN MAX SUCC
-%token ZERO TOP
+%token MIN MAX
+%token BOT TOP
 %token FUNCTION EFUNCTION FUN MATCH EMATCH WITH WHEN IF EIF THEN ELSE
 %token NUM INT_SORT TYPE ORDER
 %token LESSEQUAL
@@ -240,33 +346,50 @@ alien_atom:
 
 /* Add new sort syntax here (most recent domain first) */
 
-/* Linear order sort with bottom and top elements: natural numbers
-   with infinity, i.e. countable cardinal numbers. */
+/* Closed-world order sort: declared elements under <=, with implicit bot/top. */
 
 order_term:
-  | ZERO
-    { OrderDefs.Zero }
+  | BOT
+    { OrderDefs.Bot }
   | TOP
     { OrderDefs.Top }
   | LIDENT_OPQ
     { OrderDefs.OVar (VNam (Order_sort, $1)) }
-  | SUCC order_term
-    { OrderDefs.Succ $2 }
+;
+
+order_arg:
+  | order_term
+    { $1 }
+  | UIDENT
+    { OrderDefs.Const $1 }
 ;
 
 order_atom:
-  | order_term LESSEQUAL order_term
+  | order_arg LESSEQUAL order_arg
     { OrderDefs.Leq ($1, $3, get_loc ()) }
-  | order_term EQUAL MIN LPAREN order_term COMMA order_term RPAREN
-    { OrderDefs.EqMin ($1, $5, $7, get_loc ()) }
-  | order_term EQUAL MAX LPAREN order_term COMMA order_term RPAREN
-    { OrderDefs.EqMax ($1, $5, $7, get_loc ()) }
-  | order_term LESSEQUAL MAX LPAREN order_term COMMA order_term RPAREN
-    { OrderDefs.LeqMax ($1, $5, $7, get_loc ()) }
-  | MIN LPAREN order_term COMMA order_term RPAREN LESSEQUAL order_term
-    { OrderDefs.MinLeq ($3, $5, $8, get_loc ()) }
-  | order_term EQUAL order_term
-    { OrderDefs.Eq ($1, $3, get_loc ()) }
+;
+
+order_decl_elem:
+  | UIDENT
+    { $1 }
+  | BOT
+    { syntax_error "⊥ is implicit in an order declaration" 1 }
+  | TOP
+    { syntax_error "⊤ is implicit in an order declaration" 1 }
+;
+
+order_chain:
+  | order_decl_elem
+    { [$1] }
+  | order_chain LESSEQUAL order_decl_elem
+    { $3 :: $1 }
+;
+
+order_chains:
+  | order_chain
+    { [List.rev $1] }
+  | order_chains COMMA order_chain
+    { List.rev $3 :: $1 }
 ;
 
 /* Numerical sort */
@@ -634,23 +757,16 @@ lident_list:
 ;
 
 structure_item_raw:
+  | opt_docucomment ORDER order_chains
+      { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
+  | opt_docucomment ORDER error
+      { syntax_error "order element expected after order" 3 }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
       { let n = CNam $3 in
         if List.length $6 = 1 then Hashtbl.add unary_vals n ();
         let vs, phi = $5 in
-        let args = List.rev $6 in
-        let res = $8 in
-        let allvs = VarSet.union (vars_of_list vs)
-          (VarSet.union (fvs_formula phi)
-             (List.fold_left VarSet.union (fvs_typ res)
-                (List.map fvs_typ args))) in
-        let c_n, c_args, more_phi =
-          extract_datatyp allvs (rhs_loc 8) res in
-        let vs = Aux.unique_sorted (c_args @ vs) in
-        let phi = more_phi @ phi in
-        Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
-        ValConstr ($1, n, vs, phi, args, c_n, c_args, get_loc ()) }
+        RawValConstr ($1, n, vs, phi, List.rev $6, $8, None, rhs_loc 8, get_loc ()) }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list error
       { unclosed "datacons" 2 "-->" 7 }
@@ -661,15 +777,7 @@ structure_item_raw:
   | opt_docucomment DATACONS UIDENT COLON opt_constr_intro typ
       { let n = CNam $3 in
         let vs, phi = $5 in
-        let res = $6 in
-        let allvs = VarSet.union (vars_of_list vs)
-          (VarSet.union (fvs_formula phi) (fvs_typ res)) in
-        let c_n, c_args, more_phi =
-          extract_datatyp allvs (rhs_loc 6) res in
-        let vs = Aux.unique_sorted (c_args @ vs) in
-        let phi = more_phi @ phi in
-        Hashtbl.add sigma n (vs, phi, [], c_n, c_args);
-        ValConstr ($1, n, vs, phi, [], c_n, c_args, get_loc ()) }
+        RawValConstr ($1, n, vs, phi, [], $6, None, rhs_loc 6, get_loc ()) }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW error
       { syntax_error ("inside the constructor value type") 5 }
@@ -689,88 +797,67 @@ structure_item_raw:
       { let n = CNam $5 in
         if List.length $8 = 1 then Hashtbl.add unary_vals n ();
         let vs, phi = $7 in
-        let args = List.rev $8 in
-        let res = $10 in
-        let allvs = VarSet.union (vars_of_list vs)
-          (VarSet.union (fvs_formula phi)
-             (List.fold_left VarSet.union (fvs_typ res)
-                (List.map fvs_typ args))) in
-        let c_n, c_args, more_phi =
-          extract_datatyp allvs (rhs_loc 10) res in
-        (if c_n <> CNam $3 then syntax_error
-             "mismatch between declared and actual type of constructor" 3);
-        let vs = Aux.unique_sorted (c_args @ vs) in
-        let phi = more_phi @ phi in
-        Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
-        ValConstr ($1, n, vs, phi, args, c_n, c_args, get_loc ()) }
+        RawValConstr ($1, n, vs, phi, List.rev $8, $10,
+                      Some (CNam $3, rhs_loc 3), rhs_loc 10, get_loc ()) }
   | opt_docucomment TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ
       { let n = CNam $5 in
         let vs, phi = $7 in
-        let res = $8 in
-        let allvs = VarSet.union (vars_of_list vs)
-          (VarSet.union (fvs_formula phi) (fvs_typ res)) in
-        let c_n, c_args, more_phi =
-          extract_datatyp allvs (rhs_loc 8) res in
-        let vs = Aux.unique_sorted (c_args @ vs) in
-        (if c_n <> CNam $3 then syntax_error
-             "mismatch between declared and actual type of constructor" 3);
-        let phi = more_phi @ phi in
-        Hashtbl.add sigma n (vs, phi, [], c_n, c_args);
-        ValConstr ($1, n, vs, phi, [], c_n, c_args, get_loc ()) }
+        RawValConstr ($1, n, vs, phi, [], $8,
+                      Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
   | opt_docucomment DATATYPE UIDENT COLON sort_star_list
       {
         if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
-        TypConstr ($1, CNam ($3), List.rev ($5), get_loc ()) }
+        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
       {
         if List.length ($7) = 1 then Hashtbl.add unary_typs ($3) ();
-        TypConstr ($1, CNam ($3), List.rev ($7), get_loc ()) }
+        Ready (TypConstr ($1, CNam ($3), List.rev ($7), get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list EQUAL STRING
       {
         if List.length ($6) = 1 then Hashtbl.add unary_typs ($4) ();
-        PrimTyp ($1, CNam ($4), List.rev ($6), $8, get_loc ()) }
+        Ready (PrimTyp ($1, CNam ($4), List.rev ($6), $8, get_loc ())) }
   | opt_docucomment DATATYPE COLON
       { syntax_error
 	  "lacking type identifier" 3 }
   | opt_docucomment DATATYPE UIDENT
-      { TypConstr ($1, CNam $3, [], get_loc ()) }
+      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT
-      { TypConstr ($1, CNam $3, [], get_loc ()) }
+      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT EQUAL STRING
-      { PrimTyp ($1, CNam $4, [], $6, get_loc ()) }
+      { Ready (PrimTyp ($1, CNam $4, [], $6, get_loc ())) }
   | opt_docucomment
     EXTERNAL lident COLON opt_constr_intro typ EQUAL STRING
-      { PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $8, get_loc ()) }
+      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $8, get_loc ())) }
   | opt_docucomment
     EXTERNAL lident COLON opt_constr_intro typ
-      { PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ()) }
+      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
   | opt_docucomment
     EXTERNAL LET lident COLON opt_constr_intro typ EQUAL STRING
-      { PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $9, get_loc ()) }
+      { Ready (PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $9, get_loc ())) }
   | opt_docucomment EXTERNAL COLON
       { syntax_error
 	  "lacking external binding identifier" 3 }
   | opt_docucomment LET REC lident opt_sig_typ_scheme EQUAL expr opt_tests
-      { LetRecVal ($1, $4, $7, $5, $8, get_loc ()) }
+      { Ready (LetRecVal ($1, $4, $7, $5, $8, get_loc ())) }
   | opt_docucomment LET REC lident simple_pattern_list
     opt_sig_typ_scheme EQUAL expr opt_tests
-      { LetRecVal ($1, $4,
+      { Ready (LetRecVal ($1, $4,
                    (List.fold_right
                       (fun p e -> Lam ((), [p, [], e], get_loc ()))
 	              (List.rev $5) $8),
-                   $6, $9, get_loc ()) }
+                   $6, $9, get_loc ())) }
   | opt_docucomment LET REC EQUAL
       { syntax_error
 	  "lacking global let-rec-binding identifier" 4 }
   | opt_docucomment LET pattern opt_sig_typ_scheme EQUAL expr
-      { LetVal ($1, $3, $6, $4, get_loc ()) }
+      { Ready (LetVal ($1, $3, $6, $4, get_loc ())) }
   | opt_docucomment LET pattern simple_pattern_list
     opt_sig_typ_scheme EQUAL expr
-      { LetVal ($1, $3,
+      { Ready (LetVal ($1, $3,
                    (List.fold_right
                       (fun p e -> Lam ((), [p, [], e], get_loc ()))
 	              (List.rev $4) $7),
-                $5, get_loc ()) }
+                $5, get_loc ())) }
   | opt_docucomment LET EQUAL
       { syntax_error
 	  "lacking global let-binding identifier" 3 }
@@ -794,7 +881,8 @@ opt_tests:
 ;
 structure_item:
   | structure_item_raw
-      { let res = List.rev !more_items @ [ $1 ] in more_items := []; res }
+      { let res = List.map (fun it -> Ready it) (List.rev !more_items) @ [ $1 ] in
+        more_items := []; res }
 
 typ_star_list:
   | typ
@@ -822,8 +910,8 @@ structure_item_list:
 ;
 
 program:
-  | EOF              { [] }
-  | structure_item_list EOF { check_source_sorts (List.concat (List.rev $1)) }
+  | EOF              { OrderDefs.reset_order (); [] }
+  | structure_item_list EOF { finalize_program (List.concat (List.rev $1)) }
 ;
 
 lident:

@@ -78,4 +78,39 @@ let tests = "DisjElim" >::: [
         "∃. ta = (Term te → td)"
     );
 
+  "order generalization over incomparable upper bounds" >::
+    (fun () ->
+       Terms.reset_state ();
+       Infer.reset_state ();
+       let poset = match OrderDefs.build_poset [
+           ["Public"; "Internal"; "Secret"; "HighA"];
+           ["Secret"; "HighB"];
+           ["Internal"; "Audit"; "HighA"];
+           ["Audit"; "HighB"]] with
+         | Ok p -> p | Error m -> assert_failure m in
+       OrderDefs.with_order poset @@ fun () ->
+       let target = VNam (Type_sort, "ta") in
+       let lc = dummy_loc in
+       let br1 = [Eqty (TVar target,
+                        TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Secret"))]),
+                        lc)] in
+       let br2 = [Eqty (TVar target,
+                        TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Audit"))]),
+                        lc)] in
+       let _, _, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:true
+           ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+           ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
+           [([], br1); ([], br2)] in
+       let ord_var = match List.find_opt (fun v -> var_sort v = Order_sort) vs with
+         | Some v -> v
+         | None -> assert_failure ("expected generalized order variable in: " ^ pr_to_str pr_formula ans) in
+       let sep = sep_formulas ans in
+       let st = OrderS.satisfiable_exn sep.cnj_ord in
+       assert_bool "Internal <= o"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.Const "Internal", OrderDefs.OVar ord_var, lc)]);
+       assert_bool "o <= HighA"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighA", lc)]);
+       assert_bool "o <= HighB"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighB", lc)]));
+
 ]

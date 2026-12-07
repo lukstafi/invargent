@@ -33,7 +33,7 @@ let residuum q prem concl =
   let concl = to_formula concl in
   solve ~use_quants:false q (subst_formula prem concl)
 
-type t_validation = (VarSet.t * (subst * NumS.state)) list
+type t_validation = (VarSet.t * (subst * NumS.state * OrderS.state)) list
 (* Result remembers the invariant parameters [bvs]. *)
 exception Result of VarSet.t * var_name list * subst * t_validation
 
@@ -241,14 +241,16 @@ let connecteds_vs tvs sb =
 (* Even a fresh left-hand side can occur inside an existing binding. *)
 let validate q validation added_vs x t lc =
   List.map
-    (fun (br_vs, (state_typ, state_num) as br) ->
+    (fun (br_vs, (state_typ, state_num, state_ord) as br) ->
        if !verif_all_brs || not (VarSet.is_empty (VarSet.inter added_vs br_vs))
        then
          let upd =
            unify ~use_quants:false ~sb:state_typ q [Eqty (TVar x, t, lc)] in
          let state_num =
            NumS.satisfiable_exn ~state:state_num upd.cnj_num in
-         VarSet.union added_vs br_vs, (upd.cnj_typ, state_num)
+         let state_ord =
+           OrderS.satisfiable_exn ~state:state_ord upd.cnj_ord in
+         VarSet.union added_vs br_vs, (upd.cnj_typ, state_num, state_ord)
        else br)
     validation
 
@@ -297,13 +299,14 @@ let abd_simple q ?without_quant ~obvs ~bvs ~dissociate
       let cnj = update_sep ~typ_updated:true ~more:res more_prem in
       let impl_ty = VarMap.is_empty res.cnj_typ in
       let impl_num = is_right (NumS.satisfiable cnj.cnj_num) in
+      let impl_ord = is_right (OrderS.satisfiable cnj.cnj_ord) in
       (*[* Format.printf "abd_simple: implies? %b impl_num=%b@ \
     #res_ty=%d@\nans=@ %a@\nmore_prem=@ %a@\nconcl=@ %a@\nres_ty=@ %a@\n%!"
         (impl_ty && impl_num) impl_num
         (VarMap.cardinal res.cnj_typ) pr_subst ans
         pr_subst more_prem.cnj_typ pr_subst concl
         pr_subst res.cnj_typ; *]*)
-      impl_ty && impl_num in
+      impl_ty && impl_num && impl_ord in
     let unpack_cand reorder bvs init_cand =
       let rec aux acc cand =
         match cand with
@@ -744,7 +747,7 @@ module TermAbd = struct
   type discarded = answer
   (* premise including alien premise, conclusion *)
   type branch = sep_formula * subst
-  type br_state = subst * NumS.state
+  type br_state = subst * NumS.state * OrderS.state
   type validation = t_validation
 
   let abd_fail_timeout = fail_timeout_count
@@ -841,14 +844,15 @@ let abd_mockup_num q ~bvs brs =
                  (function CFalse _ -> true | _ -> false) prem.cnj_so
              then None
              else                          (* can raise Contradiction *)
-               let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_so=concl_so} =
+               let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord; cnj_so=concl_so} =
                  solve ~use_quants:false q concl in
                List.iter (function
                    | CFalse loc ->
                      raise (Contradiction (Type_sort,
                                            "assert false is possible", None, loc))
                    | _ -> ()) concl_so;
-               if not (is_right (NumS.satisfiable concl_num)) then None
+               if not (is_right (NumS.satisfiable concl_num))
+                  || not (is_right (OrderS.satisfiable concl_ord)) then None
                else Some ((prem, concl_typ),
                           (prem.cnj_num, concl_num))
            | None -> None)
@@ -868,10 +872,11 @@ let abd_mockup_num q ~bvs brs =
          (* TODO: after cleanup optimized in abd_simple, pass clean_ans
             and remove cleanup here *)
          try
-           let {cnj_typ=sb_ty; cnj_num=ans_num; cnj_so=_} =
+           let {cnj_typ=sb_ty; cnj_num=ans_num; cnj_ord=ans_ord; cnj_so=_} =
              combine_sbs q [prem.cnj_typ; concl_ty] in
            let cnj_num = ans_num @ prem.cnj_num @ concl_num in
-           Some (br_vs, (sb_ty, NumS.satisfiable_exn cnj_num))
+           let cnj_ord = ans_ord @ prem.cnj_ord in
+           Some (br_vs, (sb_ty, NumS.satisfiable_exn cnj_num, OrderS.satisfiable_exn cnj_ord))
          with Contradiction _ -> None)
       verif_brs in
   let neg_validate _ = 0 in
@@ -915,7 +920,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let dissociate = iter_no <= 0 in
   (* Do not change the order and no. of branches afterwards. *)
   (*[* Format.printf "abd: iter_no=%d prepare branches@\n%!" iter_no; *]*)
-  let brs_typ, brs_num = List.split
+  let brs_typ, brs_num, brs_ord = split3
       (map_some (fun (nonrecursive_branch, chi_pos, prem, concl) ->
            let prems_opt =
              try Some (unify ~use_quants:false q prem)
@@ -927,18 +932,27 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              if List.exists
                  (function CFalse _ -> true | _ -> false) prem.cnj_so
              then None
-             else                          (* can raise Contradiction *)
-               let concl = solve ~use_quants:false q concl in
-               (*[* if concl.cnj_so <> [] then Format.printf
-                   "abd-br: concl-so=%a@\n%!" pr_formula concl.cnj_so; *]*)
-               assert (concl.cnj_so = []);
-               if not (is_right (NumS.satisfiable prem.cnj_num)) then None
-               else (
-                 (*[* Format.printf "br-num: prem=%a; concl=%a@\n%!"
-                   NumDefs.pr_formula prem.cnj_num
-                   NumDefs.pr_formula concl.cnj_num; *]*)
-                 Some ((prem, concl.cnj_typ),
-                       (nonrecursive_branch, chi_pos, prem.cnj_num, concl.cnj_num)))
+             else
+               let ord_prem_ok =
+                 match OrderS.satisfiable prem.cnj_ord with
+                 | Right _ -> true
+                 | Left e ->
+                   if !nodeadcode then (deadcode_flag := true; raise e)
+                   else false in
+               if not ord_prem_ok then None
+               else                          (* can raise Contradiction *)
+                 let concl = solve ~use_quants:false q concl in
+                 (*[* if concl.cnj_so <> [] then Format.printf
+                     "abd-br: concl-so=%a@\n%!" pr_formula concl.cnj_so; *]*)
+                 assert (concl.cnj_so = []);
+                 if not (is_right (NumS.satisfiable prem.cnj_num)) then None
+                 else (
+                   (*[* Format.printf "br-num: prem=%a; concl=%a@\n%!"
+                     NumDefs.pr_formula prem.cnj_num
+                     NumDefs.pr_formula concl.cnj_num; *]*)
+                   Some ((prem, concl.cnj_typ),
+                         (nonrecursive_branch, chi_pos, prem.cnj_num, concl.cnj_num),
+                         (nonrecursive_branch, chi_pos, prem.cnj_ord, concl.cnj_ord)))
            | None -> None)
           brs) in
   (* Negative constraint prior to abduction. *)
@@ -951,33 +965,43 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                "abd-neg-pre: trying neg=%a...@\n%!" pr_formula cnj;
               *]*)
              let cnj = unify ~use_quants:false q cnj in
-             (*[* Format.printf "abd-neg-pre: passed@\n%!"; *]*)
-             Some (cnj, loc)
+             if not (is_right (OrderS.satisfiable cnj.cnj_ord)) then None
+             else Some (cnj, loc)
            with Contradiction _ -> None)
         neg_brs in
   let verif_brs = List.map2
-      (fun (prem, concl_ty) (_, _, prem_num, concl_num) ->
-         VarSet.union (fvs_sb concl_ty) (NumDefs.fvs_formula concl_num),
-         prem, concl_ty, prem_num @ concl_num)
-      brs_typ brs_num in
+      (fun (prem, concl_ty) ((_, _, prem_num, concl_num), (_, _, prem_ord, concl_ord)) ->
+         VarSet.union (fvs_sb concl_ty)
+           (VarSet.union (NumDefs.fvs_formula concl_num)
+              (OrderDefs.fvs_formula concl_ord)),
+         prem, concl_ty, prem_num @ concl_num, prem_ord @ concl_ord)
+      brs_typ (List.combine brs_num brs_ord) in
   let validation =
     map_some
-      (fun (br_vs, prem, concl_ty, concl_num) ->
+      (fun (br_vs, prem, concl_ty, concl_num, concl_ord) ->
          try
            (* Do not use quantifiers, because premise is in the conjunction. *)
            (* TODO: after cleanup optimized in abd_simple, pass clean_ans
               and remove cleanup here *)
-           let {cnj_typ=sb_ty; cnj_num=ans_num; cnj_so=_} =
+           let {cnj_typ=sb_ty; cnj_num=ans_num; cnj_ord=ans_ord; cnj_so=_} =
              combine_sbs q [prem.cnj_typ; concl_ty] in
            let cnj_num = ans_num @ prem.cnj_num @ concl_num in
-           (* FIXME: need num state? *)
-           Some (br_vs, (sb_ty, NumS.satisfiable_exn cnj_num))
+           let cnj_ord = ans_ord @ prem.cnj_ord @ concl_ord in
+           Some (br_vs, (sb_ty, NumS.satisfiable_exn cnj_num, OrderS.satisfiable_exn cnj_ord))
          with Contradiction _ -> None)
       verif_brs in
   (* Calls instantiate polymorphic inputs independently. Each call gets
      a separate consistency check on the candidate. *)
-  let validation = List.map (fun sb -> fvs_sb sb, (sb, NumS.empty_state))
-      call_inputs @ validation in
+  let call_val_states = map_some (fun sample ->
+      try
+        let vs = VarSet.union (fvs_sb sample.cnj_typ)
+            (VarSet.union (NumDefs.fvs_formula sample.cnj_num)
+               (OrderDefs.fvs_formula sample.cnj_ord)) in
+        let st_num = NumS.satisfiable_exn sample.cnj_num in
+        let st_ord = OrderS.satisfiable_exn sample.cnj_ord in
+        Some (vs, (sample.cnj_typ, st_num, st_ord))
+      with Contradiction _ -> None) call_inputs in
+  let validation = call_val_states @ validation in
   (* TODO: could be optimized too. *)
   let neg_validate (vs, ans) =
     (* Returns the number of negative constraints not contradicted by
@@ -1063,9 +1087,15 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       (fun (nonrecursive_branch, chi_pos, prem, concl) (more_p, more_c) ->
          nonrecursive_branch, chi_pos, more_p.cnj_num @ prem, more_c.cnj_num @ concl)
       brs_num more_in_brs in
+  let verif_brs_ord = List.map2
+      (fun (nonrecursive_branch, chi_pos, prem, concl) (more_p, more_c) ->
+         nonrecursive_branch, chi_pos, more_p.cnj_ord @ prem, more_c.cnj_ord @ concl)
+      brs_ord more_in_brs in
   (* OK, we can change [brs_num] now. *)
   let brs_num = List.filter
       (fun (_, _, _, concl) -> concl<>[]) verif_brs_num in
+  let brs_ord = List.filter
+      (fun (_, _, _, concl) -> concl<>[]) verif_brs_ord in
   (* Filter out negated constraints that already are contradicted. Of
      the result, use only sorts other than [Type_sort] as negated
      constraints. *)
@@ -1080,8 +1110,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
               *]*)
              let cnj =
                combine_sbs ~use_quants:false q ~more_phi:cnj [ans_typ] in
-             (*[* Format.printf "abd-neg: passed@\n%!"; *]*)
-             Some (cnj, loc)
+             if not (is_right (OrderS.satisfiable cnj.cnj_ord)) then None
+             else Some (cnj, loc)
            with Contradiction _ -> None)
         neg_brs in
   let mentions_input a =
@@ -1131,10 +1161,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              try Some (NumS.satisfiable_exn (ans_num @ prem @ allconcl))
              with Contradiction _ -> None)
           verif_brs_num in
-      (* Filter out already solved negative constraints. *)
+      (* Filter out already solved negative constraints and pure-order guards. *)
       let num_neg_cns = map_some
           (fun (c,lc)->
              let cnj = c.cnj_num in
+             if cnj = [] && c.cnj_ord <> [] then None else
              let elimvs =
                VarSet.diff (NumDefs.fvs_formula cnj) bvs in
              try Some (cnj, snd (NumS.simplify q elimvs cnj), lc)
@@ -1594,5 +1625,35 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       live_post @ ans_num
     else if run_num_abd then ans_num
     else live_proposal @ ans_num in
+  let verif_cns_ord =
+    let from_calls = List.map (fun (_, (_, _, st_ord)) -> st_ord) call_val_states in
+    let from_brs = map_some (fun (_, _, prem, _) ->
+        let allconcl = concat_map (fun (_, _, prem2, concl2) ->
+            if OrderDefs.subformula prem2 prem then concl2 else [])
+            verif_brs_ord in
+        try Some (OrderS.satisfiable_exn (prem @ allconcl))
+        with Contradiction _ -> None) verif_brs_ord in
+    from_calls @ from_brs in
+  let ord_neg_guards = map_some (fun (c, lc) ->
+      if c.cnj_ord = [] then None
+      else if c.cnj_num <> [] && not (is_right (NumS.satisfiable (final_num @ c.cnj_num))) then None
+      else Some (c.cnj_ord, lc)) neg_cns_post in
+  let ovs, final_ord =
+    if dissociate then [], []
+    else
+      let neg_ord =
+        if ord_neg_guards = [] then []
+        else OrderS.negation_elim q ~bvs ~upward_of ~verif_cns:verif_cns_ord ord_neg_guards in
+      if brs_ord = [] && neg_ord = [] then [], []
+      else
+        try
+          OrderS.abd q ~bvs ~xbvs ~upward_of ~nonparam_vars
+            ~discard:discard.at_ord ~verif_cns:verif_cns_ord
+            ((true, [], [], neg_ord) :: brs_ord)
+        with
+        | Contradiction _ as e -> raise e
+        | Suspect (_, lc) ->
+          raise (NoAnswer (Order_sort, "order abduction failed", None, lc)) in
   cand_bvs, alien_eqs,
-  (nvs @ tvs, ans_typ @ NumS.formula_of_sort final_num)
+  (ovs @ nvs @ tvs,
+   ans_typ @ NumS.formula_of_sort final_num @ OrderS.formula_of_sort final_ord)

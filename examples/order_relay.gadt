@@ -1,0 +1,7 @@
+order A ≤ C, A ≤ D, B ≤ C, B ≤ D
+
+datatype Relay
+datacons Relay : ∀o[A ≤ o ∧ B ≤ o ∧ o ≤ C ∧ o ≤ D]. Relay
+
+let no_relay = function
+  | Relay -> assert false

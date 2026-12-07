@@ -1,24 +1,298 @@
 (** Order sort operations tests for InvarGenT.
 
     Released under the GNU General Public Licence (version 2 or
-    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013
-    @author Lukasz Stafiniak lukstafi (AT) gmail.com
-    @since Mar 2013
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013-2026
 *)
 open OUnit
-
-let debug = ref true(* false *)
 
 open Aux
 open Defs
 open OrderDefs
-(* open Terms *)
 open OrderS
 
-let cmp_v v1 v2 = Same_quant
-let uni_v v = v=VNam (Order_sort, "tx")
-              || v=VNam (Order_sort, "ty")
-let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
-         upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
+let loc = dummy_loc
+let v name = VNam (Order_sort, name)
+let ov name = OVar (v name)
+let c name = Const name
+let leq a b = Leq (a, b, loc)
+let eq a b = Eq (a, b, loc)
 
-let tests = "OrderS" >::: [ ]
+let cmp_v _ _ = Same_quant
+let make_q ?(cmp_v = cmp_v) ?(uni_v = fun _ -> false) () =
+  { cmp_v; uni_v; same_as = (fun _ _ -> ());
+    upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty) }
+
+let q = make_q ~uni_v:(fun x -> x = v "ox" || x = v "oy") ()
+
+let poset_exn chains =
+  match build_poset chains with
+  | Ok p -> p
+  | Error msg -> assert_failure ("build_poset failed: " ^ msg)
+
+(* Brute-force finite-domain oracle for small constraints. *)
+let brute_force_sat poset cnj =
+  let vars = VarSet.elements (fvs_formula cnj) in
+  let n = poset_size poset in
+  let env = Hashtbl.create 8 in
+  let eval = function
+    | Bot -> 0
+    | Top -> n - 1
+    | Const s ->
+      (match poset_const_id poset s with Some id -> id | None -> assert false)
+    | OVar x -> Hashtbl.find env x in
+  let check () =
+    List.for_all (function
+        | Leq (a, b, _) -> poset_leq_id poset (eval a) (eval b)
+        | Eq (a, b, _) -> eval a = eval b) cnj in
+  let rec assign = function
+    | [] -> check ()
+    | x :: rest ->
+      let rec try_id i =
+        if i >= n then false
+        else (
+          Hashtbl.replace env x i;
+          if assign rest then true else try_id (i + 1)) in
+      try_id 0 in
+  assign vars
+
+let tests = "OrderS" >::: [
+
+  "poset construction, validation, and lattice detection" >:: (fun () ->
+    let diamond = poset_exn [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]] in
+    assert_bool "diamond is a lattice" (poset_is_lattice diamond);
+    assert_bool "Lo <= Hi by transitivity" (poset_leq_term diamond (c "Lo") (c "Hi"));
+    assert_bool "A and B incomparable"
+      (not (poset_leq_term diamond (c "A") (c "B")) &&
+       not (poset_leq_term diamond (c "B") (c "A")));
+    assert_bool "Bot <= every element" (poset_leq_term diamond Bot (c "Lo"));
+    assert_bool "every element <= Top" (poset_leq_term diamond (c "Hi") Top);
+
+    let iso = poset_exn [["Solo"]; ["A"; "B"]; ["A"; "B"]] in
+    assert_bool "isolated element declared" (poset_mem iso "Solo");
+    assert_bool "repeated edges accepted" (poset_leq_term iso (c "A") (c "B"));
+
+    let relay = poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]] in
+    assert_bool "bowtie is not a lattice" (not (poset_is_lattice relay));
+
+    (match build_poset [["A"; "B"]; ["B"; "C"]; ["C"; "A"]] with
+     | Ok _ -> assert_failure "cycle should be rejected"
+     | Error _ -> ());
+
+    (* Repeated self-edge [A <= A] is reflexive, not a cycle between distinct names. *)
+    let self = poset_exn [["A"; "A"]] in
+    assert_bool "self-edge keeps element" (poset_mem self "A"));
+
+  "OrderClosure reachability, locations, and projection" >:: (fun () ->
+    let p = poset_exn [["Lo"; "Mid"; "Hi"]] in
+    let loc1 = { dummy_loc with
+                 beg_pos = { Lexing.dummy_pos with pos_lnum = 1; pos_cnum = 10 };
+                 end_pos = { Lexing.dummy_pos with pos_lnum = 1; pos_cnum = 15 } } in
+    let loc2 = { dummy_loc with
+                 beg_pos = { Lexing.dummy_pos with pos_lnum = 2; pos_cnum = 20 };
+                 end_pos = { Lexing.dummy_pos with pos_lnum = 2; pos_cnum = 25 } } in
+    let module Cl = OrderClosure.Make (struct
+      type t = OrderDefs.term
+      type poset = OrderDefs.poset
+      let compare = Stdlib.compare
+      let bot = OrderDefs.Bot
+      let top = OrderDefs.Top
+      let is_const = OrderDefs.poset_term_const_id
+      let const_leq = OrderDefs.poset_leq_id
+      let const_of_id = OrderDefs.poset_term_of_id
+      let const_count = OrderDefs.poset_size
+      let describe t = Format.asprintf "%a" OrderDefs.pr_term t
+    end) in
+    let st = match Cl.close p [(ov "o1", ov "q", loc1); (ov "q", ov "p1", loc2)] with
+      | Ok st -> st
+      | Error (msg, _) -> assert_failure msg in
+    assert_bool "transitivity implies o1 <= p1" (Cl.implies_leq st (ov "o1") (ov "p1"));
+    assert_bool "reverse not implied" (not (Cl.implies_leq st (ov "p1") (ov "o1")));
+    let path_loc = Cl.edge_loc st (ov "o1") (ov "p1") in
+    assert_equal 1 path_loc.beg_pos.Lexing.pos_lnum;
+    assert_equal 2 path_loc.end_pos.Lexing.pos_lnum;
+
+    (* Non-tautological variable elimination: o1, o2 <= q <= p1, p2 *)
+    let st2 = match Cl.close p [
+        (ov "o1", ov "q", loc); (ov "o2", ov "q", loc);
+        (ov "q", ov "p1", loc); (ov "q", ov "p2", loc)] with
+      | Ok st -> st
+      | Error (msg, _) -> assert_failure msg in
+    let eqs, leqs = Cl.project ~keep:(fun t -> t <> ov "q") st2 in
+    assert_equal [] eqs;
+    let pairs = List.map (fun (a, b, _) -> a, b) leqs in
+    List.iter (fun pair ->
+        assert_bool "cross-inequality preserved" (List.mem pair pairs))
+      [(ov "o1", ov "p1"); (ov "o1", ov "p2"); (ov "o2", ov "p1"); (ov "o2", ov "p2")];
+    assert_bool "reverse not generated" (not (List.mem (ov "p1", ov "o1") pairs));
+
+    (* Cycle between distinct constants is rejected. *)
+    match Cl.close p [(c "Hi", ov "o", loc); (ov "o", c "Lo", loc)] with
+    | Ok _ -> assert_failure "Hi <= o <= Lo should contradict"
+    | Error _ -> ());
+
+  "Relay gap: closure-only misses contradiction, finite search catches it" >:: (fun () ->
+    let relay = poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]] in
+    let shared = poset_exn [["A"; "M"; "C"]; ["A"; "M"; "D"]; ["B"; "M"; "C"]; ["B"; "M"; "D"]] in
+    let cnj = [leq (c "A") (ov "o"); leq (c "B") (ov "o");
+               leq (ov "o") (c "C"); leq (ov "o") (c "D")] in
+    assert_bool "closure-only accepts Relay premise"
+      (is_right (satisfiable ~poset:relay ~search:false cnj));
+    assert_bool "finite search rejects Relay premise"
+      (not (is_right (satisfiable ~poset:relay cnj)));
+    assert_bool "Shared twin is satisfiable"
+      (is_right (satisfiable ~poset:shared cnj)));
+
+  "exact finite-domain SAT matches brute-force oracle on generated constraints" >:: (fun () ->
+    let posets = [
+      poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]];
+      poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "E"]; ["F"; "D"]; ["F"; "E"]];
+      poset_exn [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]];
+      poset_exn [["X"; "Y"]; ["Z"]];
+    ] in
+    let rng = Random.State.make [| 28; 2026; 1207 |] in
+    List.iter (fun poset ->
+        let consts = List.init (poset_size poset) (poset_term_of_id poset) in
+        let vars = [ov "o1"; ov "o2"; ov "o3"] in
+        let terms = Array.of_list (vars @ consts) in
+        let m = Array.length terms in
+        for _ = 1 to 60 do
+          let k = 1 + Random.State.int rng 7 in
+          let cnj = List.init k (fun _ ->
+              let u = terms.(Random.State.int rng m) in
+              let w = terms.(Random.State.int rng m) in
+              if Random.State.int rng 5 = 0 then eq u w else leq u w) in
+          let expected = brute_force_sat poset cnj in
+          let actual_default = is_right (satisfiable ~poset cnj) in
+          let actual_forced = has_finite_model ~force_search:true poset cnj in
+          assert_equal ~msg:"SAT vs brute-force" expected actual_default;
+          assert_equal ~msg:"forced search vs brute-force" expected actual_forced
+        done) posets);
+
+  "diamond closure-incompleteness: implies_cnj stays with closure" >:: (fun () ->
+    let diamond = poset_exn [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]] in
+    let prem = [leq (c "Lo") (ov "o"); leq (ov "o") (c "A"); leq (ov "o") (c "B")] in
+    (* Every finite-domain assignment maps [o] to [Lo], yet closure does not derive [o <= Lo]. *)
+    assert_bool "premise is satisfiable" (is_right (satisfiable ~poset:diamond prem));
+    let st = satisfiable_exn ~poset:diamond prem in
+    assert_bool "closure implies Lo <= o" (implies_cnj ~poset:diamond st [leq (c "Lo") (ov "o")]);
+    assert_bool "closure declines o <= Lo" (not (implies_cnj ~poset:diamond st [leq (ov "o") (c "Lo")]));
+    assert_bool "closure declines o = Lo" (not (implies_cnj ~poset:diamond st [eq (ov "o") (c "Lo")])));
+
+  "separate_subst respects avoid, keep, keep_uni, and no_csts" >:: (fun () ->
+    let p = poset_exn [["Low"; "High"]] in
+    with_order p @@ fun () ->
+    let q_ord = make_q
+        ~cmp_v:(fun a b ->
+            if a = b then Same_quant
+            else if a = v "o1" && b = v "o2" then Left_of
+            else if a = v "o2" && b = v "o1" then Right_of
+            else Same_quant)
+        ~uni_v:(fun x -> x = v "o1") () in
+    (* When o1 is avoided/universal and o2 is existential, orient o2 -> o1. *)
+    let _, osb, res =
+      separate_subst q_ord ~avoid:(VarSet.singleton (v "o1")) ~apply:true
+        [eq (ov "o1") (ov "o2"); leq (c "Low") (ov "o2")] in
+    assert_equal (Some (ov "o1")) (VarMap.find_opt (v "o2") osb);
+    assert_equal None (VarMap.find_opt (v "o1") osb);
+    assert_bool "Low <= o1 in residual" (List.exists (eq_atom (leq (c "Low") (ov "o1"))) res);
+
+    (* When both variables are avoided, equality stays in residual. *)
+    let _, osb2, res2 =
+      separate_subst q_ord ~avoid:(VarSet.of_list [v "o1"; v "o2"]) ~apply:false
+        [eq (ov "o1") (ov "o2")] in
+    assert_bool "no substitution when both avoided" (VarMap.is_empty osb2);
+    assert_bool "forbidden equality retained" (List.exists (eq_atom (eq (ov "o1") (ov "o2"))) res2);
+
+    (* With no_csts=true, o2 = Low stays in residual instead of substituting Low. *)
+    let _, osb3, res3 =
+      separate_subst q_ord ~no_csts:true ~apply:true [eq (ov "o2") (c "Low")] in
+    assert_bool "no constant substitution with no_csts" (VarMap.is_empty osb3);
+    assert_bool "constant equation retained" (List.exists (eq_atom (eq (ov "o2") (c "Low"))) res3));
+
+  "holds and abductive_holds enforce quantifier order and extract bvs atoms" >:: (fun () ->
+    let p = poset_exn [["Low"; "Mid"; "High"]] in
+    with_order p @@ fun () ->
+    let o = v "o" and o1 = v "o1" in
+    let q_ord = make_q
+        ~cmp_v:(fun a b ->
+            if a = b then Same_quant
+            else if a = o && b = o1 then Left_of
+            else if a = o1 && b = o then Right_of
+            else Same_quant)
+        ~uni_v:(fun x -> x = o) () in
+    (* Quantifier violation: o1 = o and Mid <= o1 constrains universal o not in avs. *)
+    let st = holds q_ord VarSet.empty empty_state [eq (OVar o1) (OVar o)] in
+    (try
+       ignore (holds q_ord VarSet.empty st [leq (c "Mid") (OVar o1)]);
+       assert_failure "expected quantifier violation"
+     with Terms.Contradiction (Order_sort, _, _, _) -> ());
+    (* abductive_holds extracts Mid <= o when o is in bvs. *)
+    let st_a, more1 = abductive_holds q_ord ~bvs:(VarSet.singleton o) empty_state
+        [eq (OVar o1) (OVar o)] in
+    assert_equal [] more1;
+    let _, more2 = abductive_holds q_ord ~bvs:(VarSet.singleton o) st_a
+        [leq (c "Mid") (OVar o1)] in
+    assert_bool "extracted Mid <= o" (List.exists (eq_atom (leq (c "Mid") (OVar o))) more2));
+
+  "abduction, negation_elim, disjelim, converge, and find_witness" >:: (fun () ->
+    let p = poset_exn [
+        ["Public"; "Internal"; "Secret"; "HighA"];
+        ["Secret"; "HighB"];
+        ["Internal"; "Audit"; "HighA"];
+        ["Audit"; "HighB"]] in
+    with_order p @@ fun () ->
+    let o = v "o" and o1 = v "o1" and p_var = v "p" and p1 = v "p1" in
+    let q_ord = make_q ~uni_v:(fun x -> x = o || x = p_var) () in
+    let bvs = VarSet.of_list [o; p_var] in
+    (* Abduction across local equalities prefers bvs relation o <= p. *)
+    let _, ans = abd q_ord ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], [], [leq (OVar o1) (OVar p1); eq (OVar o1) (OVar o); eq (OVar p1) (OVar p_var)])] in
+    assert_bool "abduced o <= p" (List.exists (eq_atom (leq (OVar o) (OVar p_var))) ans);
+
+    (* Negation elimination excluding Secret and Audit yields o <= Internal. *)
+    let verif = [satisfiable_exn [eq (OVar o) (c "Public")];
+                 satisfiable_exn [eq (OVar o) (c "Internal")]] in
+    let neg_ans = negation_elim q_ord ~bvs:(VarSet.singleton o)
+        ~upward_of:(fun _ _ -> true) ~verif_cns:verif
+        [([eq (OVar o) (c "Secret")], loc); ([eq (OVar o) (c "Audit")], loc)] in
+    assert_bool "neg_elim excludes Secret and Audit"
+      (not (is_right (satisfiable (eq (OVar o) (c "Secret") :: neg_ans))) &&
+       not (is_right (satisfiable (eq (OVar o) (c "Audit") :: neg_ans))));
+    assert_bool "neg_elim admits Internal"
+      (is_right (satisfiable (eq (OVar o) (c "Internal") :: neg_ans)));
+
+    (* DisjElim over Secret and Audit preserves Internal <= o, o <= HighA, o <= HighB,
+       independently of branch order. *)
+    let target = VarSet.singleton o in
+    let _, _, d1, _ = disjelim q_ord ~target_vs:target ~preserve:target ~initstep:true
+        [([], [eq (OVar o) (c "Secret")]); ([], [eq (OVar o) (c "Audit")])] in
+    let _, _, d2, _ = disjelim q_ord ~target_vs:target ~preserve:target ~initstep:true
+        [([], [eq (OVar o) (c "Audit")]); ([], [eq (OVar o) (c "Secret")])] in
+    let st1 = satisfiable_exn d1 and st2 = satisfiable_exn d2 in
+    assert_bool "d1 implies Internal <= o" (implies_cnj st1 [leq (c "Internal") (OVar o)]);
+    assert_bool "d1 implies o <= HighA" (implies_cnj st1 [leq (OVar o) (c "HighA")]);
+    assert_bool "d1 implies o <= HighB" (implies_cnj st1 [leq (OVar o) (c "HighB")]);
+    assert_bool "branch-order equivalent" (implies_cnj st1 d2 && implies_cnj st2 d1);
+
+    (* Convergence keeps only facts implied by new_cnj. *)
+    let conv = converge q_ord ~initstep:false
+        [leq (c "Internal") (OVar o); leq (c "Secret") (OVar o)]
+        [leq (c "Internal") (OVar o)] in
+    assert_bool "converge keeps Internal <= o" (List.exists (eq_atom (leq (c "Internal") (OVar o))) conv);
+    assert_bool "converge drops Secret <= o" (not (List.exists (eq_atom (leq (c "Secret") (OVar o))) conv));
+
+    (* find_witness finds a constant witness when one exists, and returns None on
+       the finite-chain Between interpolation case where no single term works. *)
+    let chain = poset_exn [["Low"; "Mid"; "High"]] in
+    let w_ok = find_witness ~poset:chain ~premise:[] ~scope:VarSet.empty ~hidden:[o]
+        [leq (c "Low") (OVar o)] in
+    assert_bool "constant witness found" (w_ok <> None);
+    let w_none = find_witness ~poset:chain
+        ~premise:[leq (ov "o") (c "High"); leq (c "Low") (ov "p"); leq (ov "o") (ov "p")]
+        ~scope:(VarSet.of_list [v "o"; v "p"]) ~hidden:[v "q"]
+        [leq (c "Low") (ov "q"); leq (ov "o") (ov "q");
+         leq (ov "q") (ov "p"); leq (ov "q") (c "High")] in
+    assert_equal None w_none);
+
+]

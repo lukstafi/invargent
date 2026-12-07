@@ -111,8 +111,8 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
   let sb_num, _, cnj_num =
     NumS.separate_subst q ?keep ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
-  let sb_ord, cnj_ord = OrderS.separate_subst q cnj_ord in
-  let sb_ord = filter sb_ord in
+  let sb_ord, _, cnj_ord =
+    OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
   let more_sb = varmap_merge sb_num sb_ord in
   let sb = update_sb ~more_sb sb_ty in
   sb, {cnj_typ=VarMap.empty; cnj_num; cnj_ord;
@@ -280,7 +280,7 @@ let constructor_subst ~apply vs phi =
   with Failure msg when msg="int_of_big_int" -> VarMap.empty,phi
 
 let extract_phantom_enumerations = function
-  | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
+  | OrderDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
   | ValConstr (_, _, vs, phi, _, name, args, loc) ->
     let sb,_ = constructor_subst ~apply:false vs phi in
     let args =
@@ -369,7 +369,7 @@ let extract_phantom_enumerations = function
     | _ -> ()
 
 let normalize_item = function
-  | (TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
+  | (OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
       (Hashtbl.length phantom_enumeration) pr_struct_item item;
@@ -390,7 +390,9 @@ let normalize_item = function
     let extys, e = normalize_with_target ?target e in
     extys, LetVal (docu, p, e, ty, lc)
 
-let normalize_program = List.map normalize_item
+let normalize_program prog =
+  OrderDefs.with_order (order_of_struct_items prog) (fun () ->
+      List.map normalize_item prog)
 
 let rec flat_and = function
   | And cns -> concat_map flat_and cns
@@ -528,7 +530,9 @@ let guard_operand env = function
   | Num (n, _) -> Some (TCons (integertype, [num (NumDefs.Cst (n,1))]))
   | _ -> None
 
-let guard_atom = function Eqty _ | Terms.A (Num_atom _) -> true | _ -> false
+let guard_atom = function
+  | Eqty _ | Terms.A (Num_atom _) | Terms.A (Order_atom _) -> true
+  | _ -> false
 
 let rec refined_pattern = function
   | PCons (k, args, _) ->
@@ -833,8 +837,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                other renaming)
        | _ -> None)
     | _ -> None in
-  let rec aux_in scope ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
-    let aux = aux_in scope in
+  let rec aux_in scope ?(in_neg=false) ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
+    let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
     *]*)
@@ -948,8 +952,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let scope = match scrutinee with
         | None -> scope
         | Some (actual, facts) -> lazy (Evaluated (And [A [Eqty (t1, actual, loc)]; Lazy.force facts])) :: scope in
+      let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let _, checked = fold_map (fun shadowed cl ->
-          let checked = aux_cl_in scope ~shadowed 0 gamma t1 t2 cl in
+          let checked =
+            aux_cl_in scope ~in_neg ~shadowed ~constrain_scrutinee:(not in_neg && all_neg)
+              0 gamma t1 t2 cl in
           shadowed || catches_all cl, checked) false cls in
       let cns, cls = List.split checked in
       let cn = List.fold_left cn_and
@@ -1128,13 +1135,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Ex (vars_of_list [a0], cn_and cn_ex cn),
       e
 
-  and aux_cl_in scope ?(shadowed=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
     let scrutinee = if guarded_neg then t1 else t3 in
     let returns_function = match e with Lam _ -> not shadowed | _ -> false in
-    let pcns = constr_gen_pat p (if returns_function then t1 else scrutinee) in
+    let pcns =
+      constr_gen_pat p (if returns_function || constrain_scrutinee then t1 else scrutinee) in
     let bs, prem, env = envfrag_gen_pat count p scrutinee in
     let pcns,bs,prem = match (try Some (List.assq p value_patterns) with Not_found -> None) with
       | None -> pcns,bs,prem
@@ -1162,7 +1170,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let asserted_guard = match e with
       | AssertFalse _ -> guards <> []
       | _ -> false in
-    let concl, e = aux_in body_scope ?call gamma' t2 e in
+    let concl, e = aux_in body_scope ~in_neg:(in_neg || is_neg) ?call gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -1503,6 +1511,7 @@ let infer_prog_mockup (prog : program) =
   let erase_bodies = Keep_bodies in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
     match item with
+    | _, OrderDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, ValConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
@@ -1750,8 +1759,10 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
-  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))),
-    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))) when w = v -> Some []
+  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))
+     | Alien (Order_term (OrderDefs.OVar _))),
+    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))
+     | Alien (Order_term (OrderDefs.OVar w))) when w = v -> Some []
   | TCons (c1, o_args), TCons (c2, s_args)
     when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
@@ -1855,6 +1866,7 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   let written = hvsubst_formula nice_sb written in
   let extra = formula_diff written phi in
   let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) in
+  let ordered = map_some (function Terms.A (Order_atom a) -> Some a | _ -> None) in
   let extra =
     if not drop_implied_written || extra = [] then extra else
     (* Recursive inference already constrains the predicate by the written
@@ -1862,8 +1874,10 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
     try
       let max_rows = 4096 in
       let state = NumS.satisfiable_exn ~max_rows (numeric phi) in
+      let ord_state = OrderS.satisfiable_exn (ordered phi) in
       List.filter (function
           | Terms.A (Num_atom a) -> not (NumS.implies_cnj ~max_rows state [a])
+          | Terms.A (Order_atom a) -> not (OrderS.implies_cnj ord_state [a])
           | _ -> true) extra
     with Contradiction _ | NumS.Projection_limit -> extra
        | Failure msg when msg = "int_of_big_int" -> extra in
@@ -1874,9 +1888,11 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
       (* A satisfiable inferred guard can become empty when restricted
          by the written guard. Check their conjunction, including extrema. *)
       ignore (NumS.satisfiable_exn (numeric phi));
+      ignore (OrderS.satisfiable_exn (ordered phi));
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
           | Terms.A (Num_atom a) -> not (VarSet.is_empty (NumDefs.fvs_atom a))
+          | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
           | _ -> true) phi) in
   let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
@@ -1951,7 +1967,8 @@ let covers_numeric_alias actual written loc =
   | _ -> false
 
 let index_variable = function
-  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
+  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v)) -> Some v
   | _ -> None
 
 (* A first-order input with constructor heads and bare index variables
@@ -2720,6 +2737,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
 
 let program_declarations (prog : program) =
   List.filter_map (function
+      | _, OrderDecl (docu, chains, lc) -> Some (IOrderDecl (docu, chains, lc))
       | _, TypConstr (docu, n, sorts, lc) -> Some (ITypConstr (docu, n, sorts, lc))
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
         Some (IPrimTyp (docu, n, sorts, expansion, lc))
@@ -3058,9 +3076,75 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       ] in
   [layer1; layer2; layer3; layer4; layer5]
 
+(* Export single-term order witnesses for hidden order variables at [Var] and
+   [Cons] sites so the checker can discharge them without bare SMT existentials. *)
+let order_use_witnesses ~gamma ~scheme ~e =
+  let order_atoms phi = map_some (function
+      | Terms.A (Order_atom a) -> Some a
+      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
+        Some (OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc))
+      | _ -> None) phi in
+  let uses = ref [] in
+  let record key loc ~scope ~premise ~scheme_vs ~visible ~phi =
+    let hidden = List.filter (fun v ->
+        var_sort v = Order_sort && not (VarSet.mem v visible)) scheme_vs in
+    if hidden <> [] && not (List.mem_assoc (key, loc) !uses) then
+      let req = order_atoms phi in
+      let visible_ord = VarSet.filter (fun v -> var_sort v = Order_sort) visible in
+      let search_scope = VarSet.union scope visible_ord in
+      match OrderS.find_witness ~premise ~scope:search_scope ~hidden req with
+      | None -> ()
+      | Some defs ->
+        let refs = ref [] in
+        let refer v =
+          if not (List.mem_assoc v !refs) then
+            let r = if VarSet.mem v visible_ord then WScheme v else WScope v in
+            refs := (v, r) :: !refs in
+        let ws = List.map (fun (h, t) ->
+            let wdef = match t with
+              | OrderDefs.OVar v -> refer v; WEq (TVar v)
+              | c -> WEq (Alien (Order_term c)) in
+            { wvar = h; wdef }) defs in
+        uses := ((key, loc), (ws, !refs)) :: !uses in
+  let rec walk env scope premise = function
+    | Var (y, loc) ->
+      (match List.assoc_opt y env with
+       | Some (yvs, yphi, yty) ->
+         record y loc ~scope ~premise ~scheme_vs:yvs ~visible:(fvs_typ yty) ~phi:yphi
+       | None -> ())
+    | Cons (k, args, loc) ->
+      (match Hashtbl.find_opt sigma k with
+       | Some (cvs, cphi, cargtys, _, c_args) ->
+         let visible = VarSet.union (vars_of_list c_args) (fvs_typs cargtys) in
+         record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~visible ~phi:cphi
+       | None -> ());
+      List.iter (walk env scope premise) args
+    | App (a, b, _) | NumAdd (a, b, _) ->
+      walk env scope premise a; walk env scope premise b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk env scope premise a
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      walk env scope premise a; walk env scope premise b; walk env scope premise c
+    | Letin (_, _, e1, e2, _) ->
+      walk env scope premise e1; walk env scope premise e2
+    | Letrec (_, ((lvs, lphi, lty) as lsch, _), x, e1, e2, _) ->
+      let env' = (x, lsch) :: env in
+      let scope1 = VarSet.union scope (add_vars lvs (VarSet.union (fvs_formula lphi) (fvs_typ lty))) in
+      walk env' scope1 (order_atoms lphi @ premise) e1;
+      walk env' scope premise e2
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, guards, body) ->
+          List.iter (fun (a, b) -> walk env scope premise a; walk env scope premise b) guards;
+          walk env scope premise body) cls
+    | Num _ | String _ | AssertFalse _ -> () in
+  let vs, phi, ty = scheme in
+  let init_scope = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+  walk gamma init_scope (order_atoms phi) e;
+  !uses
+
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?(extra_layers = [])
     solver prog =
+  OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   let run_with accept on_commit =
     let value_families = lazy (try constructor_value_bounds prog with
         Failure msg when msg = "int_of_big_int" -> []) in
@@ -3127,8 +3211,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | LetRecVal (_, x, _, _, _, _) -> Trace.item x
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
         | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
-        | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
+        | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
+      | _, OrderDecl (docu, chains, lc) ->
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [];
+            items = [IOrderDecl (docu, chains, lc)];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, TypConstr (docu, n, sorts, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = Direct Proposer.{
@@ -3249,13 +3341,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
               let ex_items = update_new_ex_types q packages sb_res sb_chi in
               let prov = if defsig <> None then Written else Inferred in
+              let ord_uses = order_use_witnesses ~gamma:((x, typ_sch) :: p.ctx.gamma) ~scheme:typ_sch ~e in
               let annot_item = match pat_loc with
                 | Some lc ->
                   ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                           { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc)
+                           { opened = elim_extypes; packages = pkg_ws; uses = ord_uses }, prov, loc)
                 | None ->
                   ILetRecVal (docu, x, e, typ_sch, tests,
-                              { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc) in
+                              { opened = elim_extypes; packages = pkg_ws; uses = ord_uses }, prov, loc) in
               Proposer.{
                 bindings = [x, typ_sch];
                 items = ex_items @ [annot_item];
@@ -3553,12 +3646,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in
+              let ord_uses = order_use_witnesses ~gamma:p.ctx.gamma ~scheme:top_sch ~e in
               let prov = if defsig <> None then Written else Inferred in
               Proposer.{
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @
                         [ILetVal (docu, pat, e, top_sch, typ_schs,
-                                  { no_choices with opened = elim_extypes; packages = pkg_ws },
+                                  { opened = elim_extypes; packages = pkg_ws; uses = ord_uses },
                                   prov, loc)];
                 reusable_schemes = [];
               } in
@@ -3582,6 +3676,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
              | LetRecVal (_, x, _, _, _, loc)
              | PrimVal (_, x, _, _, loc) -> x, loc
              | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+             | OrderDecl (_, _, loc) -> "order", loc
              | TypConstr (_, tag, _, loc)
              | PrimTyp (_, tag, _, _, loc)
              | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
@@ -3767,7 +3862,7 @@ let normalize q cn =
              with Contradiction _ as e ->
                if !nodeadcode then (deadcode_flag := true; raise e)
                else true, VarMap.empty in
-           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_so=concl_so} =
+           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord; cnj_so=concl_so} =
              unify concl in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
@@ -3857,7 +3952,8 @@ let normalize q cn =
            prem,
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
-             NumS.formula_of_sort concl_num @ concl_so) in
+             NumS.formula_of_sort concl_num @
+             OrderS.formula_of_sort concl_ord @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list. *)
   let rec flat_and = function
@@ -4129,9 +4225,9 @@ let simplify preserve q brs =
   (* Roughly like [map_reduce (@) [] brs] *)
   let equiv cnj1 cnj2 =
     try
-      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_so=c1_so} =
+      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_so=c1_so} =
         unify ~use_quants:false q cnj1 in
-      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_so=c2_so} =
+      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_so=c2_so} =
         unify ~use_quants:false q cnj2 in
       (* TODO: use [Terms.subformula], [NumS.equivalent] etc. instead? *)
       let c1_ty = List.map
@@ -4140,12 +4236,15 @@ let simplify preserve q brs =
           (fun (v,(t,_)) -> v,t) (varmap_to_assoc c2_ty)
       and c1_num = NumDefs.replace_loc dummy_loc c1_num
       and c2_num = NumDefs.replace_loc dummy_loc c2_num
+      and c1_ord = OrderDefs.replace_loc dummy_loc c1_ord
+      and c2_ord = OrderDefs.replace_loc dummy_loc c2_ord
       and c1_so = replace_loc dummy_loc c1_so
       and c2_so = replace_loc dummy_loc c2_so in
       let res =
         List.sort compare c1_ty = List.sort compare c2_ty &&
         (* NumS.equivalent q c1_num c2_num && *)
         List.sort compare c1_num = List.sort compare c2_num &&
+        List.sort compare c1_ord = List.sort compare c2_ord &&
         List.sort compare c1_so = List.sort compare c2_so in
       (*[* Format.printf
         "simplify: equiv? res=%b ty=%b num=%b so=%b@\nc1=%a@\nc2=%a@\n%!"
