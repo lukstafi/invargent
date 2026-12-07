@@ -2138,7 +2138,13 @@ test (agree4 5)
             assert_rejects "reachable assert false behind let under -allow_dead_code" Reachable_assert
               (pick_seed ^ "let bad = function Pick n when n <= 0 -> let x = 0 in assert false | _ -> True"));
         assert_rejects "else n after j = min(i, n) is unreachable" Unreachable_arm
-          "let f n =\n  let rec loop i =\n    if 0 <= i then\n      let j = eif i <= n then i else n in\n      let k = eif j <= n then j else n in\n      loop (k - 1)\n    else () in\n  loop n");
+          "let f n =\n  let rec loop i =\n    if 0 <= i then\n      let j = eif i <= n then i else n in\n      let k = eif j <= n then j else n in\n      loop (k - 1)\n    else () in\n  loop n";
+        assert_rejects "unused lambda ending in assert false does not exempt real-code continuation"
+          Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = fun x -> assert false in True | _ -> False");
+        assert_rejects "nested let returning lambda ending in assert false does not exempt real-code continuation"
+          Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = (let _ = 0 in fun x -> assert false) in True | _ -> False"));
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));

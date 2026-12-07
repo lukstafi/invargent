@@ -508,12 +508,21 @@ let rec single_assert_false = function
     | Lam (_, [_, _, e], loc) -> single_assert_false e
     | _ -> false
 
-(* Arms that end in [assert false] (including behind local [let] or [let rec])
-   are governed by negative reachability rather than real-code dead-arm checks. *)
+(* [evals_to_assert_false e] holds when evaluating [e] unconditionally reaches
+   [assert false] without crossing a function abstraction. [ends_in_assert_false e]
+   also accepts single-arm curried [fun _ -> assert false] tails, matching
+   [single_assert_false]. *)
+let rec evals_to_assert_false = function
+    | AssertFalse _ -> true
+    | Letin (_, _, e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | Letrec (_, _, _, _, e, _) -> evals_to_assert_false e
+    | _ -> false
+
 let rec ends_in_assert_false = function
     | AssertFalse _ -> true
     | Letin (_, _, e1, e2, _) ->
-      ends_in_assert_false e1 || ends_in_assert_false e2
+      evals_to_assert_false e1 || ends_in_assert_false e2
     | Letrec (_, _, _, _, e, _) -> ends_in_assert_false e
     | Lam (_, [_, _, e], _) -> ends_in_assert_false e
     | _ -> false
