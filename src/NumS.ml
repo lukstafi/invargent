@@ -6736,6 +6736,9 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
     !cases in
   let forbidden_cones = concat_map (fun (cnj,_) -> match satisfiable cnj with
       | Left _ -> [] | Right state -> case_cones state) forbidden in
+  (* Without a satisfiable forbidden cell there is nothing to separate from;
+     solving over [live_cones] alone would synthesize an arbitrary bound. *)
+  if forbidden_cones = [] then None else
   let live_cones = List.map (fun state -> List.concat (case_cones state)) live in
   let names = List.sort compare (offset :: List.map snd (varmap_to_assoc normal)) in
   let model (eqs,bounds,_,_) =
@@ -7031,6 +7034,9 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
   try match choose verif_cns [] choices with
     | Some formula -> formula
     | None ->
+      (* Every forbidden branch is already unsatisfiable, so the empty guard
+         excludes all of them without falling back to an unvalidated [res]. *)
+      if excludes [] then [] else
       let variables = vars_of_map (fun (cnj,_) -> fvs_formula cnj) public in
       let loc = List.fold_left (fun lc (_,next) -> loc_union lc next) dummy_loc neg_cns in
       let accept forms =
