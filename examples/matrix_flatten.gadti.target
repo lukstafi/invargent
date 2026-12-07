@@ -1,0 +1,24 @@
+datatype Vec : type * int
+
+datacons VNil : ∀a. Vec (a, 0)
+
+datacons VCons : ∀n, a[0 ≤ n].a * Vec (a, n) ⟶ Vec (a, n + 1)
+
+datatype Mat : type * int * int
+
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+
+datacons MCons : ∀m, n, a[0 ≤ n ∧ 0 ≤ m].Vec (a, m) * Mat (a, n, m) ⟶
+   Mat (a, n + 1, m)
+
+val append : ∀k, n, a. Vec (a, k) → Vec (a, n) → Vec (a, n + k)
+
+val flatten : ∀i, k, n, a[i*k = n]. Mat (a, k, i) → Vec (a, n)
+
+val row1 : Vec (Bool, 3)
+
+val row2 : Vec (Bool, 3)
+
+val mat2x3 : Mat (Bool, 2, 3)
+
+val sample_flat : Vec (Bool, 6)

@@ -620,23 +620,28 @@ let sb_touches_mon sb m =
 let sb_touches_w sb (mons, _, _) =
   List.exists (fun (m, _) -> sb_touches_mon sb m) mons
 
-(* Reconstruct and normalize every equation in [eqs] touched by [sb] on
-   either side. Keep a binding at [m] only if [m] stays the strictly leading
-   column; otherwise remove [m] and return the full reconstructed row for
-   re-elimination. *)
+(* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
+   or turns its right-hand side into a row mentioning any key of [eqs] (such as
+   [m] itself under factor substitution). Otherwise update the right-hand side
+   in place so non-transitive quantifier orderings never cycle. *)
 let apply_sb_to_eqs ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
   MonMap.fold (fun m (_, _, rhs_loc as rhs) (kept, popped) ->
       if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
         MonMap.add m rhs kept, popped
-      else
+      else if sb_touches_mon sb m then
         let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
         let sub = subst_w ~cmp_v sb full in
-        match sub with
-        | (m', k) :: rest, c, lc when m' = m && not (MonMap.mem m sb) ->
-          MonMap.add m (mult (!/(-1) // k) (rest, c, lc)) kept, popped
-        | _ ->
-          kept, sub :: popped)
+        if zero_p sub then kept, popped
+        else kept, sub :: popped
+      else
+        let (mons', _, _ as rhs') = subst_w ~cmp_v sb rhs in
+        if List.exists (fun (m', _) -> MonMap.mem m' eqs) mons' then
+          let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
+          if zero_p sub then kept, popped
+          else kept, sub :: popped
+        else
+          MonMap.add m rhs' kept, popped)
     eqs (MonMap.empty, [])
 
 let subst_one ~cmp_v (m, w) (vars, cst, loc as arg) =
@@ -650,14 +655,19 @@ let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
     List.fold_left (fun (kept, popped) (m, (_, _, rhs_loc as rhs)) ->
         if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
           (m, rhs) :: kept, popped
-        else
+        else if sb_touches_mon sb m then
           let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
           let sub = subst_w ~cmp_v sb full in
-          match sub with
-          | (m', k) :: rest, c, lc when m' = m && m <> m_sb ->
-            (m, mult (!/(-1) // k) (rest, c, lc)) :: kept, popped
-          | _ ->
-            kept, sub :: popped)
+          if zero_p sub then kept, popped
+          else kept, sub :: popped
+        else
+          let (mons', _, _ as rhs') = subst_w ~cmp_v sb rhs in
+          if List.exists (fun (m', _) -> List.mem_assoc m' acc) mons' then
+            let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
+            if zero_p sub then kept, popped
+            else kept, sub :: popped
+          else
+            (m, rhs') :: kept, popped)
       ([], []) acc in
   List.rev kept, popped
 
@@ -1153,8 +1163,6 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let apply_sb_to_ineqs sb ineqs =
     if MonMap.is_empty sb || MonMap.is_empty ineqs then ineqs, [] else
     let cmp_m = cmp_mon cmp_v in
-    let strictly_after m (mons, _, _) =
-      List.for_all (fun (m', _) -> cmp_m m m' < 0) mons in
     MonMap.fold (fun m (wl, wr) (kept, popped) ->
         if sb_touches_mon sb m then
           let m_w = subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
@@ -1164,6 +1172,13 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
               diff ~cmp_v m_w (subst_w ~cmp_v sb rhs)) wr in
           kept, from_l @ from_r @ popped
         else
+          let needs_pop w w' =
+            let mons', _, _ = w' in
+            List.mem_assoc m mons' ||
+            ((Mon.degree m >= 2 || w_has_nonlinear w || w_has_nonlinear w') &&
+             List.exists (fun (m', _) ->
+                 MonMap.mem m' eqs ||
+                 (MonMap.mem m' ineqs && cmp_m m' m < 0)) mons') in
           let sub_side ~is_lhs ohs af popped =
             CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
                 let w = mons, cst, lc in
@@ -1171,7 +1186,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
                   affine_add ~is_lhs w acc_af, acc_pop
                 else
                   let w' = subst_w ~cmp_v sb w in
-                  if strictly_after m w' then (
+                  if not (needs_pop w w') then (
                     if affine_mem ~is_lhs:(not is_lhs) w' ohs then (
                       let mons', cst', lc' = w' in
                       eqs_implicits := ((m, !/(-1)) :: mons', cst', lc') :: !eqs_implicits);

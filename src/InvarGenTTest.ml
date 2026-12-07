@@ -98,7 +98,7 @@ let quantifier_free = [
 (** These quantified fixtures require a definite verdict. The checker uses
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
-let must_decide = ["moving_interval_guard"; "moving_native_menu"]
+let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
    mode. Display the single version reply as a label. When checker logging
@@ -2732,6 +2732,36 @@ test (agree4 5)
         (fun () ->
            skip_if !debug "debug";
            test_case "eval_alt_syntax" ());
+      "matrix_flatten" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "matrix_flatten" ());
+      "#149: recursive publication preserves nonlinear constraint against violating caller" >::
+        (fun () ->
+           let bad_caller = {|
+datatype Vec : type * int
+datacons VNil : ∀a. Vec (a, 0)
+datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+datatype Mat : type * int * int
+datacons MNil : ∀m, a[0 ≤ m]. Mat (a, 0, m)
+datacons MCons : ∀n, m, a[0 ≤ n ∧ 0 ≤ m]. Vec (a, m) * Mat (a, n, m) ⟶ Mat (a, n + 1, m)
+let rec append =
+  function VNil -> (fun ys -> ys)
+    | VCons (x, xs) -> (fun ys -> VCons (x, append xs ys))
+let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m) =
+  function MNil -> VNil
+    | MCons (row, rest) -> append row (flatten rest)
+let row1 = VCons (True, VCons (False, VCons (True, VNil)))
+let row2 = VCons (False, VCons (True, VCons (False, VNil)))
+let mat2x3 = MCons (row1, MCons (row2, MNil))
+let bad : Vec (Bool, 5) = flatten mat2x3
+|} in
+           Terms.reset_state ();
+           Infer.reset_state ();
+           let prog = Parser.program Lexer.token (Lexing.from_string bad_caller) in
+           match InvarGenT.infer (Infer.normalize_program prog) with
+           | _ -> assert_failure "expected caller violating n*m = 6 (claiming 5) to be rejected"
+           | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Checker.Rejected _) -> ());
     ]
 
 let () =

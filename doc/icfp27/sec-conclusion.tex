@@ -21,8 +21,9 @@ The largest benchmark has \NMaxLines{} lines.
 The search is exponential in places, and we have no evidence about modules of thousands of lines.
 The intended use is to infer the types of a few definitions at a time and to keep the inferred types in the source, where the checker alone can maintain them.
 
-\paragraph{Linear arithmetic over the rationals}
-Indices are linear, and multiplication of two indices is not expressible.
+\paragraph{Linear reasoning in monomials}
+Indices admit polynomial products of arbitrary degree, such as the $n \cdot m$ length of a flattened rectangular matrix, and the solver distributes linear substitutions through them while reasoning linearly in the monomials.
+It does not synthesize nonlinear invariants or multiply inequalities, so polynomial signatures are checked when written rather than discovered from scratch.
 The rational reading of integers is discussed in \S\ref{sec:threats}.
 
 \section{Conclusion}

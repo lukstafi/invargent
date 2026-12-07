@@ -616,4 +616,71 @@ let () =
         assert_header text "; Existential heads: 1.";
         assert_bool "the head chooses a rational index"
           (contains text "(exists ((|n_"));
+
+    "#149: integer-only nonlinear programs export with nonlinear header and check" >:: (fun () ->
+        let source = CheckerTest.fixture_source "matrix_flatten" in
+        let annot, _, text = export source in
+        assert_header text "; Arithmetic: nonlinear.";
+        check_answer annot;
+        (* A non-recursive integer-only nonlinear CHC program exports without
+           existential heads, Spacer solves it as sat, and the checker validates the model. *)
+        let core = {|
+datatype Box : int
+datacons Mk : ∀n[0 ≤ n]. Box n
+let id = function Mk -> Mk
+let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
+|} in
+        let core_annot, core_file, core_text = export core in
+        assert_header core_text "; Arithmetic: nonlinear.";
+        assert_header core_text "; Existential heads: 0.";
+        check_answer core_annot;
+        let verdict, model = spacer core_file in
+        assert_equal ~printer:Fun.id "sat" verdict;
+        check_model core_annot model;
+        (* Products that cancel to an affine form stay linear in the header. *)
+        let cancelled = {|
+datatype Box : int
+datacons Mk : ∀n, m[0 ≤ n]. Box (n * m + -n * m + n)
+let rec id = function Mk -> Mk
+|} in
+        let _, _, lin_text = export cancelled in
+        assert_bool ("cancelled product should not mark nonlinear:\n" ^ lin_text)
+          (not (contains lin_text "; Arithmetic: nonlinear.")));
+
+    "#149: Horn refuses nonlinear rational programs before touching output file" >:: (fun () ->
+        let src = {|
+datatype R : num
+datacons Mk : ∀x[x * x = 2]. R x
+let id : ∀x[x * x = 2]. R x → R x = fun r -> r
+|} in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = Parser.program Lexer.token (Lexing.from_string src) in
+        let _, annot = InvarGenT.infer ~check:false (Infer.normalize_program program) in
+        let sentinel = Filename.temp_file "invargent_sentinel_" ".smt2" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists sentinel then Sys.remove sentinel)
+          (fun () ->
+              Out_channel.with_open_text sentinel (fun ch -> output_string ch "UNTOUCHED");
+              (match with_settings ~output:sentinel (fun () -> Horn.export ~source:"test" annot) with
+               | () -> assert_failure "expected Horn.export to refuse nonlinear rational program"
+               | exception Defs.Report_toplevel (msg, Some _) ->
+                 assert_bool msg (contains msg "nonlinear rational")
+               | exception Defs.Report_toplevel (msg, None) ->
+                 assert_failure ("expected located error, got: " ^ msg));
+              assert_equal ~printer:Fun.id "UNTOUCHED" (InvarGenTTest.input_file sentinel);
+              (match check_answer annot with
+               | () -> assert_failure "expected Horn.check_answer to refuse nonlinear rational program"
+               | exception Defs.Report_toplevel (msg, Some _) ->
+                 assert_bool msg (contains msg "nonlinear rational")
+               | exception Defs.Report_toplevel (msg, None) ->
+                 assert_failure ("expected located error, got: " ^ msg));
+              let model = Filename.temp_file "invargent_empty_" ".model" in
+              Fun.protect ~finally:(fun () -> if Sys.file_exists model then Sys.remove model)
+                (fun () ->
+                    match check_model annot model with
+                    | () -> assert_failure "expected Horn.check_model to refuse nonlinear rational program"
+                    | exception Defs.Report_toplevel (msg, Some _) ->
+                      assert_bool msg (contains msg "nonlinear rational")
+                    | exception Defs.Report_toplevel (msg, None) ->
+                      assert_failure ("expected located error, got: " ^ msg))));
   ]
