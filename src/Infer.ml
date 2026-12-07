@@ -3340,63 +3340,81 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
       List.iter2 (fun arg (d, ety) ->
           walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
         args (List.combine arg_discarded arg_expected)
-    | App (Lam (_, cls, _), scrut, _) ->
-      walk ~discarded:false env scope premise scrut;
-      let scrut_ty, scrut_eqs = infer_expr_typ env scope scrut in
-      List.iter (fun (p, guards, body) ->
-          let env', pat_prem = bind_pat_env scope env p scrut_ty in
-          let prem' = pat_prem @ scrut_eqs @ premise in
-          List.iter (fun (a, b) ->
-              walk ~discarded:false env' scope prem' a;
-              walk ~discarded:false env' scope prem' b) guards;
-          walk ~discarded ~erased ?expected_ty env' scope prem' body) cls
     | App _ as app ->
       let head, args = unwind_app [] app in
-      let arg_discarded, arg_expected, arg_erased, arg_premise =
-        match head with
-        | Var (y, loc) ->
-          (match List.assoc_opt y env with
-           | Some (yvs, yphi, yty) ->
-             let fmap, rmap = freshen_vars scope yvs in
-             let yty_f = hvsubst_typ fmap yty in
-             let doms_f, ret_f = peel_arrows (List.length args) yty_f in
-             let doms_orig, ret_orig = peel_arrows (List.length args) yty in
-             let arg_eqs =
-               if List.length doms_f = List.length args then
-                 concat_map (fun (arg, expected) ->
-                     match infer_expr_typ env scope arg with
-                     | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
-                     | None, eqs -> eqs) (List.combine args doms_f)
-               else [] in
-             let ret_eqs = match expected_ty with
-               | Some exp -> match_order_eqs loc ret_f exp
-               | None -> [] in
-             let call_eqs = arg_eqs @ ret_eqs in
-             let extra_hidden =
-               if discarded && List.length doms_orig = List.length args then
-                 VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
-               else VarSet.empty in
-             record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
-               ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs;
-             let erased_y =
-               if List.length doms_f = List.length args then
-                 erased_vars_of ~discarded ~vs:yvs ~fmap ~phi:yphi
-                   ~arg_tys:doms_f ~ret_ty:ret_f
-               else VarSet.empty in
-             let exp =
-               if List.length doms_f = List.length args then
-                 List.map (fun t -> Some t) doms_f
-               else List.map (fun _ -> None) args in
-             let disc = List.map (is_erased_ty erased_y) exp in
-             disc, exp, erased_y, call_eqs @ premise
-           | None ->
-             List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise)
-        | other ->
-          walk ~discarded:false env scope premise other;
-          List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
-      List.iter2 (fun arg (d, ety) ->
-          walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
-        args (List.combine arg_discarded arg_expected)
+      let clause_ignores_arg (p, guards, body) =
+        match p with
+        | One _ -> true
+        | PVar (x, _) ->
+          not (List.exists (fun (a, b) -> expr_uses_var x a || expr_uses_var x b) guards)
+          && not (expr_uses_var x body)
+        | _ -> false in
+      let rec peel_direct_lams env prem expr rem_args =
+        match expr, rem_args with
+        | Lam (_, cls, _), scrut :: more ->
+          let scrut_discarded = List.for_all clause_ignores_arg cls in
+          walk ~discarded:scrut_discarded env scope prem scrut;
+          let scrut_ty, scrut_eqs = infer_expr_typ env scope scrut in
+          List.iter (fun (p, guards, body) ->
+              let env', pat_prem = bind_pat_env scope env p scrut_ty in
+              let prem' = pat_prem @ scrut_eqs @ prem in
+              List.iter (fun (a, b) ->
+                  walk ~discarded:false env' scope prem' a;
+                  walk ~discarded:false env' scope prem' b) guards;
+              peel_direct_lams env' prem' body more) cls
+        | body, [] ->
+          walk ~discarded ~erased ?expected_ty env scope prem body
+        | fn, more ->
+          walk ~discarded:false env scope prem fn;
+          List.iter (walk ~discarded:false env scope prem) more in
+      (match head with
+       | Lam _ -> peel_direct_lams env premise head args
+       | _ ->
+         let arg_discarded, arg_expected, arg_erased, arg_premise =
+           match head with
+           | Var (y, loc) ->
+             (match List.assoc_opt y env with
+              | Some (yvs, yphi, yty) ->
+                let fmap, rmap = freshen_vars scope yvs in
+                let yty_f = hvsubst_typ fmap yty in
+                let doms_f, ret_f = peel_arrows (List.length args) yty_f in
+                let doms_orig, ret_orig = peel_arrows (List.length args) yty in
+                let arg_eqs =
+                  if List.length doms_f = List.length args then
+                    concat_map (fun (arg, expected) ->
+                        match infer_expr_typ env scope arg with
+                        | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
+                        | None, eqs -> eqs) (List.combine args doms_f)
+                  else [] in
+                let ret_eqs = match expected_ty with
+                  | Some exp -> match_order_eqs loc ret_f exp
+                  | None -> [] in
+                let call_eqs = arg_eqs @ ret_eqs in
+                let extra_hidden =
+                  if discarded && List.length doms_orig = List.length args then
+                    VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
+                  else VarSet.empty in
+                record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
+                  ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs;
+                let erased_y =
+                  if List.length doms_f = List.length args then
+                    erased_vars_of ~discarded ~vs:yvs ~fmap ~phi:yphi
+                      ~arg_tys:doms_f ~ret_ty:ret_f
+                  else VarSet.empty in
+                let exp =
+                  if List.length doms_f = List.length args then
+                    List.map (fun t -> Some t) doms_f
+                  else List.map (fun _ -> None) args in
+                let disc = List.map (is_erased_ty erased_y) exp in
+                disc, exp, erased_y, call_eqs @ premise
+              | None ->
+                List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise)
+           | other ->
+             walk ~discarded:false env scope premise other;
+             List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
+         List.iter2 (fun arg (d, ety) ->
+             walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
+           args (List.combine arg_discarded arg_expected))
     | NumAdd (a, b, _) ->
       walk ~discarded:false env scope premise a; walk ~discarded:false env scope premise b
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk ~discarded:false env scope premise a

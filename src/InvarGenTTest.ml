@@ -2776,6 +2776,8 @@ let dropped_lvl = drop_lvl (make_lvl True)
 let erased_ctor = EraseBox (make_lvl True)
 let hidden_ctor = HideLvl (make_lvl True)
 let dropped_snd = fst_pair (LHigh, make_lvl True)
+let dropped_lam = (fun _ -> True) (make_lvl True)
+let dropped_lam2 = (fun _ _ -> True) (make_lvl True) (make_lvl False)
 let discarded = let _ = make_lvl True in True
 let discarded_tuple = let _ = (make_lvl True, True) in True
 let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False) in True
