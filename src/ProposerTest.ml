@@ -439,6 +439,8 @@ let tests = "Proposer" >::: [
                 "spectral_cyclic_value", InvarGenTTest.Num_abduction;
                 "caller_cyclic_value", InvarGenTTest.Num_abduction;
                 "folded_quadratic_cycle", InvarGenTTest.Num_abduction;
+                "inferred_folded_cycle", InvarGenTTest.Range;
+                "weighted_prefix_cycle", InvarGenTTest.Range;
                 "fixed_orbit", InvarGenTTest.Num_budget;
                 "folded_cyclic_value", InvarGenTTest.Num_budget;
               ];

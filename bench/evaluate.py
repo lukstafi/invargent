@@ -1415,25 +1415,22 @@ def render_ablation(out_dir, header):
             "changes no row.", "",
             "**Reached by no program:** " + (", ".join(unreached) if unreached else "none")
             + ".", ""]
+    prog_head = ["program", "tier", "default run", "time (s)", "strategies it needs"]
     if has_no_cycles:
-        out += ["## Programs that change", "",
-                "| program | tier | default run | time (s) | strategies it needs | no_cycles | all off |",
-                "|---|---|---|---|---|---|---|"]
-        for p in affected:
-            out.append("| %s | %s | %s | %.2f | %s | %s | %s |" % (
-                p, tier[p], base[p]["verdict"], base[p]["time"],
-                ", ".join("%s (%s)" % (s, cells[(p, s)]) for s in needs[p]) or "none",
-                cells.get((p, NO_CYCLES_VARIANT), ""),
-                cells.get((p, "all"), "same")))
-    else:
-        out += ["## Programs that change", "",
-                "| program | tier | default run | time (s) | strategies it needs | all off |",
-                "|---|---|---|---|---|---|"]
-        for p in affected:
-            out.append("| %s | %s | %s | %.2f | %s | %s |" % (
-                p, tier[p], base[p]["verdict"], base[p]["time"],
-                ", ".join("%s (%s)" % (s, cells[(p, s)]) for s in needs[p]) or "none",
-                cells.get((p, "all"), "same")))
+        prog_head.append(NO_CYCLES_VARIANT)
+    prog_head.append("all off")
+    out += ["## Programs that change", "",
+            "| " + " | ".join(prog_head) + " |",
+            "|" + "---|" * len(prog_head)]
+    for p in affected:
+        prog_cells = [
+            p, tier[p], base[p]["verdict"], "%.2f" % base[p]["time"],
+            ", ".join("%s (%s)" % (s, cells[(p, s)]) for s in needs[p]) or "none",
+        ]
+        if has_no_cycles:
+            prog_cells.append(cells.get((p, NO_CYCLES_VARIANT), ""))
+        prog_cells.append(cells.get((p, "all"), "same"))
+        out.append("| " + " | ".join(prog_cells) + " |")
     out += ["", "Programs not listed give the same verdict and type with every "
             "strategy off, one at a time"
             + (", with `-no_cycles` when tested," if has_no_cycles else "")
