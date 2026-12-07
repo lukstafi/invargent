@@ -69,6 +69,9 @@ let rec num_term = function
   | NumDefs.Add [] -> rat 0 1
   | NumDefs.Add [t] -> num_term t
   | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
+  | NumDefs.Mul [] -> rat 1 1
+  | NumDefs.Mul [t] -> num_term t
+  | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map num_term ts) ^ ")"
 
 let rec ord_term = function
   | OrderDefs.Zero -> "(OFin 0)"
@@ -84,9 +87,9 @@ exception Unprintable of atom
    once multiplied. *)
 let q j k = Num.(num_of_int j // num_of_int k)
 
-let rec coefficients = function
-  | NumDefs.Cst (j, k) | NumDefs.Lin (j, k, _) -> [q j k]
-  | NumDefs.Add ts -> List.concat_map coefficients ts
+let coefficients t =
+  let mons, cst = NumDefs.poly_of_term t in
+  cst :: List.map snd (NumDefs.MonMap.bindings mons)
 
 (** The least positive integer that makes every coefficient of [ts] an
     integer. *)
@@ -106,16 +109,30 @@ let int_lit x =
   let s = Num.string_of_num (Num.abs_num x) in
   if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
 
+(* The polynomial multiplied by [m], whose coefficients are then integers. *)
+let scaled_poly m (mons, cst) =
+  let mon_term vs c =
+    let vars = List.map var_sym vs in
+    let factors =
+      if Num.(c =/ num_of_int 1) then vars
+      else int_lit c :: vars in
+    match factors with
+    | [] -> "1"
+    | [x] -> x
+    | xs -> "(* " ^ String.concat " " xs ^ ")" in
+  let parts =
+    NumDefs.MonMap.fold (fun vs c acc ->
+        mon_term vs Num.(m */ c) :: acc)
+      mons
+      (let c = Num.(m */ cst) in
+       if Num.sign_num c = 0 then [] else [int_lit c]) in
+  match parts with
+  | [] -> "0"
+  | [x] -> x
+  | xs -> "(+ " ^ String.concat " " (List.rev xs) ^ ")"
+
 (* The term multiplied by [m], whose coefficients are then integers. *)
-let rec scaled_term m = function
-  | NumDefs.Cst (j, k) -> int_lit Num.(m */ q j k)
-  | NumDefs.Lin (j, k, v) ->
-    let c = Num.(m */ q j k) in
-    if Num.(c =/ num_of_int 1) then var_sym v
-    else "(* " ^ int_lit c ^ " " ^ var_sym v ^ ")"
-  | NumDefs.Add [] -> "0"
-  | NumDefs.Add [t] -> scaled_term m t
-  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map (scaled_term m) ts) ^ ")"
+let scaled_term m t = scaled_poly m (NumDefs.poly_of_term t)
 
 (* Terms compared with each other: scaled together in integer mode. *)
 let integer_vars t =
@@ -201,17 +218,10 @@ let with_types ctors k =
   Fun.protect ~finally:(fun () -> fields := saved) k
 
 let integer_term t =
-  let vars, cst as linear = NumDefs.affine t in
-  if not (NumDefs.integer_affine linear) then
+  let poly = NumDefs.poly_of_term t in
+  if not (NumDefs.integer_poly poly) then
     raise (Report_toplevel ("Checker: a non-integer term occupies an integer field", None));
-  let parts = VarMap.fold (fun v c acc ->
-      let symbol = var_sym v in
-      (if Num.(c =/ num_of_int 1) then symbol else "(* " ^ int_lit c ^ " " ^ symbol ^ ")")
-      :: acc) vars (if Num.sign_num cst = 0 then [] else [int_lit cst]) in
-  match parts with
-  | [] -> "0"
-  | [t] -> t
-  | _ -> "(+ " ^ String.concat " " (List.rev parts) ^ ")"
+  scaled_poly (Num.num_of_int 1) poly
 
 let rec typ t = at_sort (typ_sort t) t
 and at_sort expected t =

@@ -138,8 +138,42 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
         | a -> A (Num_atom a))*)
 
 let (!/) i = num_of_int i
-type w = (var_name * num) list * num * loc
-type w_subst = w VarMap.t
+type mon = NumDefs.Mon.t
+type w = (mon * num) list * num * loc
+type w_subst = w MonMap.t
+
+let mon_min_var cmp_v m = List.hd (List.sort cmp_v m)
+
+let cmp_mon cmp_v m1 m2 =
+  match m1, m2 with
+  | [v1], [v2] -> cmp_v v1 v2
+  | _ ->
+    let s1 = List.sort cmp_v m1 and s2 = List.sort cmp_v m2 in
+    let c = cmp_v (List.hd s1) (List.hd s2) in
+    if c <> 0 then c
+    else
+      let d = Stdlib.compare (List.length s2) (List.length s1) in
+      if d <> 0 then d
+      else
+        let rec lex = function
+          | [], [] -> 0
+          | v1 :: t1, v2 :: t2 ->
+            let c = cmp_v v1 v2 in
+            if c <> 0 then c else lex (t1, t2)
+          | _ -> assert false in
+        lex (s1, s2)
+
+let monmap_to_assoc m = MonMap.bindings m
+let monmap_of_assoc l =
+  List.fold_left (fun acc (k, v) -> MonMap.add k v acc) MonMap.empty l
+let monmap_merge sb1 sb2 = MonMap.union (fun _ v1 _ -> Some v1) sb1 sb2
+let concat_monmap f m =
+  MonMap.fold (fun k v acc -> f k v @ acc) m []
+
+let mon_has_any vars m = List.exists (fun v -> VarSet.mem v vars) m
+let mon_all_in vars m = List.for_all (fun v -> VarSet.mem v vars) m
+let w_has_nonlinear (mons, _, _) =
+  List.exists (fun (m, _) -> Mon.degree m >= 2) mons
 
 let w_size (vars, cst, _) =
   (if cst =/ !/0 then 0 else 1) +
@@ -157,8 +191,8 @@ let w_complexity1 bvs vars =
         else kk *. !complexity_penalty +. step in
   int_of_float
     (List.fold_left
-       (fun acc (v, k) ->
-          if VarSet.mem v bvs && k <>/ !/0 then
+       (fun acc (m, k) ->
+          if mon_has_any bvs m && k <>/ !/0 then
             let r = Ratio.float_of_ratio (Num.ratio_of_num k) in
             let r' =
               Ratio.float_of_ratio (Num.ratio_of_num (!/1 // k)) in
@@ -167,20 +201,22 @@ let w_complexity1 bvs vars =
           else acc)
        0. vars)
 
+let big_abs_int b =
+  try abs (Big_int.int_of_big_int b)
+  with Failure msg when msg = "int_of_big_int" -> max_int / 4
+
 let w_complexity2 bvs (vars, cst, _) =
   let rcst = Num.ratio_of_num cst in
   let cc =
-    abs (Big_int.int_of_big_int (Ratio.numerator_ratio rcst)) +
-      abs (Big_int.int_of_big_int
-             (Ratio.denominator_ratio rcst)) - 1 in
+    big_abs_int (Ratio.numerator_ratio rcst) +
+      big_abs_int (Ratio.denominator_ratio rcst) - 1 in
   List.fold_left
-    (fun acc (v, k) ->
-       if VarSet.mem v bvs then
+    (fun acc (m, k) ->
+       if mon_has_any bvs m then
          let r = Num.ratio_of_num k in
          let kk =
-           abs (Big_int.int_of_big_int (Ratio.numerator_ratio r)) +
-             abs (Big_int.int_of_big_int
-                    (Ratio.denominator_ratio r)) - 1 in
+           big_abs_int (Ratio.numerator_ratio r) +
+             big_abs_int (Ratio.denominator_ratio r) - 1 in
          acc - kk
        else acc + !opti_postcond_reward)
     cc vars
@@ -190,8 +226,8 @@ let compare_comb vars1 vars2 =
     | [], [] -> 0
     | [], _ -> -1
     | _, [] -> 1
-    | (v1, k1)::vars1, (v2, k2)::vars2 ->
-      let c = compare v1 v2 in
+    | (m1, k1)::vars1, (m2, k2)::vars2 ->
+      let c = Mon.compare m1 m2 in
       if c <> 0 then c
       else
         let c = compare_num k1 k2 in
@@ -221,7 +257,7 @@ let wset_partition_map f ws =
       | Right r -> wl, r::wr)
     ws ([], [])
 
-module CombMap = Map.Make (struct type t = (var_name * num) list
+module CombMap = Map.Make (struct type t = (mon * num) list
                            let compare = compare_comb end)
 type affine = (num * loc) CombMap.t
 let affine_to_ineqn af =
@@ -268,34 +304,34 @@ let add_to_affine ~is_lhs l af =
 let affine_exists f af =
   CombMap.exists (fun vars (cst, lc) -> f (vars, cst, lc)) af
 
-type ineqs = (affine * affine) VarMap.t
+type ineqs = (affine * affine) MonMap.t
 type optis = (w * w) list
 type suboptis = (w * w) list
 
-let pr_vnum ppf (v, n) =
-  Format.fprintf ppf "%s*%s" (string_of_num n) (var_str v)
+let pr_vnum ppf (m, n) =
+  Format.fprintf ppf "%s*%a" (string_of_num n) Mon.pr m
 
 let pr_w ppf (vs, cst, _ : w) =
   if vs = [] then Format.fprintf ppf "%s" (string_of_num cst)
   else Format.fprintf ppf "@[<2>%a@ +@ %s@]"
     (pr_sep_list "+" pr_vnum) vs (string_of_num cst)
 
-let pr_sw ppf (v, w) =
-  Format.fprintf ppf "@[<2>%s@ =@ %a@]" (var_str v) pr_w w
+let pr_sw ppf (m, w) =
+  Format.fprintf ppf "@[<2>%a@ =@ %a@]" Mon.pr m pr_w w
 
 let pr_w_subst ppf sb =
   Format.fprintf ppf "@[<2>%a@]" (pr_sep_list "," pr_sw)
-    (varmap_to_assoc sb)
+    (monmap_to_assoc sb)
 
-let pr_ineq ppf (v, (wl, wr)) =
+let pr_ineq ppf (m, (wl, wr)) =
   let wl = affine_to_ineqn wl
   and wr = affine_to_ineqn wr in
-  Format.fprintf ppf "@[<2>[%a]@ ≤@ %s@ ≤@ [%a]@]"
-    (pr_sep_list ";" pr_w) wl (var_str v)
+  Format.fprintf ppf "@[<2>[%a]@ ≤@ %a@ ≤@ [%a]@]"
+    (pr_sep_list ";" pr_w) wl Mon.pr m
     (pr_sep_list ";" pr_w) wr
 
 let pr_ineqs ppf (ineqs : ineqs) =
-  pr_sep_list "," pr_ineq ppf (varmap_to_assoc ineqs)
+  pr_sep_list "," pr_ineq ppf (monmap_to_assoc ineqs)
 
 let pr_hineqs ppf ineqs =
   pr_sep_list "," pr_ineq ppf (hashtbl_to_assoc ineqs)
@@ -358,11 +394,8 @@ let mult c (vars, cst, loc) =
 
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
-  (* Alternative in case arguments were not normalized:  *)
-  (* let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (vars1 @ vars2) in *)
-  (* We normalize [w] combinations prior to operating on them. *)
-  (* FIXME: recover normalization guarantee. *)
-  let cmp (x,_) (y,_) = cmp_v x y in
+  let cmp_m = cmp_mon cmp_v in
+  let cmp (x,_) (y,_) = cmp_m x y in
   let vars = union_merge cmp
       (fun (v1,k1) (v2,k2) ->
          if v1<>v2 then Format.printf
@@ -374,10 +407,20 @@ let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   vars, cst1 +/ cst2, loc
 
 let norm_w ~cmp_v (vars, cst, loc) =
-  let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) vars in
+  let cmp_m = cmp_mon cmp_v in
+  let vars = map_reduce ~cmp_k:cmp_m (+/) (!/0) vars in
   let vars =
     List.filter (fun (_,k) -> k <>/ !/0) vars in
   vars, cst, loc
+
+let mul_w ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
+  let loc = loc_union loc1 loc2 in
+  let terms =
+    (if cst2 =/ !/0 then [] else List.map (fun (m, k) -> m, k */ cst2) mons1)
+    @ (if cst1 =/ !/0 then [] else List.map (fun (m, k) -> m, cst1 */ k) mons2)
+    @ concat_map (fun (m1, k1) ->
+        List.map (fun (m2, k2) -> Mon.mul m1 m2, k1 */ k2) mons2) mons1 in
+  norm_w ~cmp_v (terms, cst1 */ cst2, loc)
 
 let diff ~cmp_v w1 w2 = sum_w ~cmp_v w1 (mult !/(-1) w2)
 
@@ -410,7 +453,7 @@ let norm_by_lcd (vars, cst, _ as w) =
   mult (num_of_big_int norm) w
 
 let integer_row (vars, _, _) =
-  vars <> [] && List.for_all (fun (v, _) -> var_sort v = Int_sort) vars
+  vars <> [] && List.for_all (fun (m, _) -> Mon.is_int m) vars
 
 let round_integer_row ~strict w =
   let vars, cst, loc = norm_by_gcd (norm_by_lcd w) in
@@ -425,15 +468,15 @@ let round_closed_row ((vars, cst, _) as row) =
   else row
 
 (* An affine bound omits the pivot, which also has to be integral. *)
-let round_bound ~is_lhs v (vars, cst, loc) =
-  if var_sort v <> Int_sort ||
-     not (List.for_all (fun (v, _) -> var_sort v = Int_sort) vars) ||
+let round_bound ~is_lhs m (vars, cst, loc) =
+  if not (Mon.is_int m) ||
+     not (List.for_all (fun (m', _) -> Mon.is_int m') vars) ||
      (is_integer_num cst && List.for_all (fun (_, k) -> is_integer_num k) vars)
   then vars, cst, loc
   else
     let sign = if is_lhs then !/1 else !/(-1) in
     let vars, cst, loc =
-      mult sign ((v, !/(-1)) :: vars, cst, loc) in
+      mult sign ((m, !/(-1)) :: vars, cst, loc) in
     match round_closed_row (vars, cst, loc) with
     | (_, k) :: vars, cst, loc -> mult (!/(-1) // k) (vars, cst, loc)
     | _ -> assert false
@@ -469,20 +512,20 @@ let nonq_cmp_w (vars1,cst1,_) (vars2,cst2,_) =
   aux (vars1, vars2)
 
 let unsubst sb =
-  VarMap.fold
-    (fun v (vars, cst, loc) acc -> ((v, !/(-1))::vars, cst, loc)::acc)
+  MonMap.fold
+    (fun m (vars, cst, loc) acc -> ((m, !/(-1))::vars, cst, loc)::acc)
     sb []
 
 (* FIXME: no need to sort the variables? *)
-let unsolve (ineqs : ineqs) : w list = concat_varmap
-  (fun v (left, right) ->
+let unsolve (ineqs : ineqs) : w list = concat_monmap
+  (fun m (left, right) ->
     let left = affine_to_ineqn left
     and right = affine_to_ineqn right in
-    List.map (fun (vars, cst, loc) -> (v, !/(-1))::vars, cst, loc)
+    List.map (fun (vars, cst, loc) -> (m, !/(-1))::vars, cst, loc)
       left @
       List.map (fun rhs ->
           let vars, cst, loc = mult !/(-1) rhs in
-          (v, !/1)::vars, cst, loc)
+          (m, !/1)::vars, cst, loc)
         right)
   ineqs
 
@@ -492,61 +535,71 @@ let w_atom_loc = function
   | Opti_w ((_, _, lc1), (_, _, lc2))
   | Subopti_w ((_, _, lc1), (_, _, lc2)) -> loc_union lc1 lc2
 
+let rec flatten_term ~cmp_v loc = function
+  | Cst (j, k) -> [], !/j // !/k, loc
+  | Lin (0, _, _) -> [], !/0, loc
+  | Lin (j, k, v) -> [[v], !/j // !/k], !/0, loc
+  | Add sum ->
+    List.fold_left (fun acc t -> sum_w ~cmp_v acc (flatten_term ~cmp_v loc t))
+      ([], !/0, loc) sum
+  | Mul factors ->
+    List.fold_left (fun acc t -> mul_w ~cmp_v acc (flatten_term ~cmp_v loc t))
+      ([], !/1, loc) factors
+
 let flatten ~cmp_v a : w_atom =
-  (* We no longer have min/max subterms *)
-  let rec flat (vars, cst, loc as acc) = function
-    | Add sum ->
-      List.fold_left flat acc sum
-    | Cst (j,k) -> (vars, cst +/ (!/j // !/k), loc)
-    | Lin (j,k,v) -> ((v, !/j // !/k)::vars, cst, loc) in
   let collect t1 t2 loc =
-    let zero = [], !/0, loc in
-    let w1 = flat zero t1 in
-    let w2 = flat zero t2 in
-    diff ~cmp_v (norm_w ~cmp_v w1) (norm_w ~cmp_v w2) in
+    diff ~cmp_v (flatten_term ~cmp_v loc t1) (flatten_term ~cmp_v loc t2) in
   match a with
   | Eq (t1, t2, loc) ->
     Eq_w (collect t1 t2 loc)
   | Leq (t1, t2, loc) ->
     Leq_w (collect t1 t2 loc)
   | Opti (t1, t2, loc) ->
-    let zero = [], !/0, loc in
-    let w1 = flat zero t1 in
-    let w2 = flat zero t2 in
-    Opti_w (norm_w ~cmp_v w1, norm_w ~cmp_v w2)
+    Opti_w (flatten_term ~cmp_v loc t1, flatten_term ~cmp_v loc t2)
   | Subopti (t1, t2, loc) ->
-    let zero = [], !/0, loc in
-    let w1 = flat zero t1 in
-    let w2 = flat zero t2 in
-    Subopti_w (norm_w ~cmp_v w1, norm_w ~cmp_v w2)
+    Subopti_w (flatten_term ~cmp_v loc t1, flatten_term ~cmp_v loc t2)
 
 let flatten_formula ~cmp_v cnj = List.map (flatten ~cmp_v) cnj
 
+let subst_mon_by_vars ~cmp_v loc eqs m =
+  List.fold_left (fun acc v ->
+      let factor =
+        match MonMap.find_opt [v] eqs with
+        | Some w_v -> w_v
+        | None -> [[v], !/1], !/0, loc in
+      mul_w ~cmp_v acc factor)
+    ([], !/1, loc) m
+
 let subst_w ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w =
-  let sums = List.map
-    (fun (v,k) ->
-      try let vars, cst, _ = mult k (VarMap.find v eqs) in vars, cst
-      with Not_found -> [v,k], !/0)
-    vars in
-  let vars, csts = List.split sums in
-  let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (List.concat vars) in
-  let vars =
-    List.filter (fun (_,k) -> k <>/ !/0) vars in
-  let cst = List.fold_left (+/) cst csts in
-  vars, cst, loc
+  if MonMap.is_empty eqs then vars, cst, loc else
+  let apply_exact (m, k) =
+    match MonMap.find_opt m eqs with
+    | Some w_m -> mult k w_m
+    | None -> [m, k], !/0, loc in
+  let expand_entry (m, k) =
+    match MonMap.find_opt m eqs with
+    | Some w_m -> mult k w_m
+    | None ->
+      if Mon.degree m >= 2 && List.exists (fun v -> MonMap.mem [v] eqs) m then
+        let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
+        let expanded =
+          List.fold_left (fun acc mk -> sum_w ~cmp_v acc (apply_exact mk))
+            ([], prod_cst, loc) prod_mons in
+        mult k expanded
+      else [m, k], !/0, loc in
+  List.fold_left (fun acc mk -> sum_w ~cmp_v acc (expand_entry mk))
+    ([], cst, loc) vars
 
 let subst_2w ~cmp_v (eqs : w_subst) (w1, w2) =
   subst_w ~cmp_v eqs w1, subst_w ~cmp_v eqs w2
 
-(* FIXME: can we assume normalized form, i.e. that the rightmost
-   variable is first? *)
 let subst_if_qv ~uni_v ~bvs ~cmp_v (eqs : w_subst) (vars, _, _ as w) =
   if vars=[] then w
   else
-    let v, _ = maximum
+    let all_vs = concat_map (fun (m, _) -> m) vars in
+    let v = maximum
         (* Order is increasing from right to left, we want the rightmost. *)
-        ~leq:(fun (v1, _) (v2, _) -> cmp_v v1 v2 >= 0) vars in
-    (* FIXME: [uni_v v] implies [mem v bvs], right? *)
+        ~leq:(fun v1 v2 -> cmp_v v1 v2 >= 0) all_vs in
     if uni_v v || VarSet.mem v bvs
     then subst_w ~cmp_v eqs w
     else w
@@ -556,27 +609,57 @@ let subst_if_qv_2w ~uni_v ~bvs ~cmp_v (eqs : w_subst) (w1, w2) =
   subst_if_qv ~uni_v ~bvs ~cmp_v eqs w2
 
 let subst_ineqs ~cmp_v eqs ineqs = List.map
-  (fun (v, (left, right)) ->
-    v, (wset_map (subst_w ~cmp_v eqs) left,
+  (fun (m, (left, right)) ->
+    m, (wset_map (subst_w ~cmp_v eqs) left,
         wset_map (subst_w ~cmp_v eqs) right))
   ineqs
 
-let subst_eqs ~cmp_v ~sb eqs = VarMap.map
-  (fun eq -> subst_w ~cmp_v sb eq) eqs
+let sb_touches_mon sb m =
+  MonMap.mem m sb || (Mon.degree m >= 2 && List.exists (fun v -> MonMap.mem [v] sb) m)
 
-let subst_one ~cmp_v (v, w) (vars, cst, loc as arg) =
-  try
-    let k, vars = pop_assoc v vars in
-    let w_vs, w_cst, w_loc = mult k w in
-    let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (w_vs @ vars) in
-    let vars =
-      List.filter (fun (_,k) -> k <>/ !/0) vars in
-    let cst = w_cst +/ cst in
-    vars, cst, loc
-  with Not_found -> arg
+let sb_touches_w sb (mons, _, _) =
+  List.exists (fun (m, _) -> sb_touches_mon sb m) mons
 
-let subst_one_sb ~cmp_v w_sb sb =
-  List.map (fun (v, w) -> v, subst_one ~cmp_v w_sb w) sb
+(* Reconstruct and normalize every equation in [eqs] touched by [sb] on
+   either side. Keep a binding at [m] only if [m] stays the strictly leading
+   column; otherwise remove [m] and return the full reconstructed row for
+   re-elimination. *)
+let apply_sb_to_eqs ~cmp_v ~sb eqs =
+  if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
+  MonMap.fold (fun m (_, _, rhs_loc as rhs) (kept, popped) ->
+      if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
+        MonMap.add m rhs kept, popped
+      else
+        let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
+        let sub = subst_w ~cmp_v sb full in
+        match sub with
+        | (m', k) :: rest, c, lc when m' = m && not (MonMap.mem m sb) ->
+          MonMap.add m (mult (!/(-1) // k) (rest, c, lc)) kept, popped
+        | _ ->
+          kept, sub :: popped)
+    eqs (MonMap.empty, [])
+
+let subst_one ~cmp_v (m, w) (vars, cst, loc as arg) =
+  let sb = MonMap.singleton m w in
+  if not (sb_touches_w sb arg) then arg
+  else subst_w ~cmp_v sb arg
+
+let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
+  let sb = MonMap.singleton m_sb w_sb in
+  let kept, popped =
+    List.fold_left (fun (kept, popped) (m, (_, _, rhs_loc as rhs)) ->
+        if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
+          (m, rhs) :: kept, popped
+        else
+          let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
+          let sub = subst_w ~cmp_v sb full in
+          match sub with
+          | (m', k) :: rest, c, lc when m' = m && m <> m_sb ->
+            (m, mult (!/(-1) // k) (rest, c, lc)) :: kept, popped
+          | _ ->
+            kept, sub :: popped)
+      ([], []) acc in
+  List.rev kept, popped
 
 let subst_w_atom ~cmp_v eqs =
   function
@@ -603,11 +686,18 @@ let denom_w (vars,cst,_) =
       (denom_of_num cst) vars in
   num_of_big_int k
 
+let expand_mon_term c m =
+  let j, k = frac_of_num c in
+  match m with
+  | [v] -> Lin (j, k, v)
+  | v :: vs ->
+    if j = 1 && k = 1 then Mul (List.map (fun u -> Lin (1, 1, u)) m)
+    else if j = -1 && k = 1 then Mul (Lin (-1, 1, v) :: List.map (fun u -> Lin (1, 1, u)) vs)
+    else Mul (Cst (j, k) :: List.map (fun u -> Lin (1, 1, u)) m)
+  | [] -> Cst (j, k)
+
 let expand_w (vars, cst, loc) =
-  let vars = List.map
-      (fun (v,c) ->
-         let j, k = frac_of_num c in
-         Lin (j, k, v)) vars in
+  let vars = List.map (fun (m, c) -> expand_mon_term c m) vars in
   let cst =
     let j, k = frac_of_num cst in
     if j=0 then [] else [Cst (j, k)] in
@@ -616,9 +706,8 @@ let expand_w (vars, cst, loc) =
   | [t] -> t
   | ts -> Add ts
 
-let split_signed_vars vars = partition_map (fun (v,c) ->
-    let j,k = frac_of_num (abs_num c) in
-    let term = Lin (j,k,v) in
+let split_signed_vars vars = partition_map (fun (m, c) ->
+    let term = expand_mon_term (abs_num c) m in
     if c >/ !/0 then Left term else Right term) vars
 
 let expand_sides_cst (vars, cst, loc) =
@@ -648,32 +737,13 @@ let expand_cst cst =
   let j, k = frac_of_num cst in Cst (j, k)
 
 let unexpand_sides_cst ~cmp_v ((lhs, rhs), cst, lc) =
-  let unlin = function
-    | Lin (i, j, v) -> v, !/i // !/j
-    | _ -> assert false in
-  let unpack = function
-    | Cst (i, j) -> [], !/i // !/j, lc
-    | Lin (i, j, v) -> [v, !/i // !/j], !/0, lc
-    | Add ts ->
-      match List.rev ts with
-      | Cst (i, j) :: vars -> List.map unlin vars, !/i // !/j, lc
-      | vars -> List.map unlin vars, !/0, lc in
-  let lhs_vars, lhs_cst, _ = unpack lhs in
-  diff ~cmp_v (norm_w ~cmp_v (lhs_vars, cst +/ lhs_cst, lc))
-    (norm_w ~cmp_v (unpack rhs))
+  let lhs_w = flatten_term ~cmp_v lc lhs in
+  let rhs_w = flatten_term ~cmp_v lc rhs in
+  let lhs_mons, lhs_cst, _ = lhs_w in
+  diff ~cmp_v (lhs_mons, cst +/ lhs_cst, lc) rhs_w
 
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
-  let unlin = function
-    | Lin (i, j, v) -> v, !/i // !/j
-    | _ -> assert false in
-  let unpack = function
-    | Cst (i, j) -> [], !/i // !/j, lc
-    | Lin (i, j, v) -> [v, !/i // !/j], !/0, lc
-    | Add ts ->
-      match List.rev ts with
-      | Cst (i, j) :: vars -> List.map unlin vars, !/i // !/j, lc
-      | vars -> List.map unlin vars, !/0, lc in
-  diff ~cmp_v (norm_w ~cmp_v (unpack lhs)) (norm_w ~cmp_v (unpack rhs))
+  diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
 
 let expand_atom equ (_,_,loc as w) =
   let row = norm_by_gcd w in
@@ -699,29 +769,32 @@ let expand_subopti ((_,_,lc1) as w1, (_,_,lc2 as w2)) =
   Subopti (expand_w (norm_by_gcd w1), expand_w (norm_by_gcd w2),
            loc_union lc1 lc2)
 
-let extract_v_subst v (vars, cst, loc) =
-  let j, vars = pop_assoc v vars in
-  v, mult (!/(-1) // j) (vars, cst, loc)
+let extract_v_subst m (vars, cst, loc) =
+  let j, vars = pop_assoc m vars in
+  m, mult (!/(-1) // j) (vars, cst, loc)
 
 (* Prefer a single variable on a positive side, e.g. [height = child+1].
-   A change of pivot is a row operation on the whole solved system. *)
+   A change of pivot is a row operation on the whole solved system.
+   Only degree-1 variable pivots are published into the returned substitution. *)
 let expand_subst ~cmp_v ~keep ~bvs eqs =
   let change_pivot pivot (vars, cst, loc) current =
     (* Equal names already have the representative selected by the solver.
        Flipping an alias can rename a repeated result index on every pass. *)
     let alias = match vars with
-      | [_, coef] -> coef =/ !/1 && cst =/ !/0
+      | [[_], coef] -> coef =/ !/1 && cst =/ !/0
       | _ -> false in
     if alias || not (VarSet.mem pivot bvs) then current else
-    let equation = (pivot, !/(-1)) :: vars, cst, loc in
-    let free v = not (VarMap.mem v current || VarSet.mem v keep) in
+    let equation = ([pivot], !/(-1)) :: vars, cst, loc in
+    let free v =
+      not (VarMap.mem v current || VarSet.mem v keep) &&
+      not (List.exists (fun (m, _) -> m <> [v] && Mon.has_var v m) vars) in
     let repivot v =
       let terms, constant, loc = VarMap.find pivot current in
-      if not (List.mem_assoc v terms) then current else
-      let row = (pivot, !/(-1)) :: terms, constant, loc in
-      let _, rhs = extract_v_subst v row in
+      if not (List.mem_assoc [v] terms) then current else
+      let row = ([pivot], !/(-1)) :: terms, constant, loc in
+      let _, rhs = extract_v_subst [v] row in
       let rhs = norm_w ~cmp_v rhs in
-      let others = VarMap.map (subst_one ~cmp_v (v, rhs))
+      let others = VarMap.map (subst_one ~cmp_v ([v], rhs))
           (VarMap.remove pivot current) in
       VarMap.add v rhs others in
     match expand_sides (norm_by_lcd equation) with
@@ -763,8 +836,8 @@ let cnj_to_w_formula (eqn, ineqn, optis, suboptis) =
 let num_to_formula phi = List.map (fun a -> Terms.A (Terms.Num_atom a)) phi
 
 let eqn_of_eqs eqs =
-  VarMap.fold
-    (fun v (vars,cst,loc) acc -> ((v,!/(-1))::vars,cst,loc)::acc) eqs []
+  MonMap.fold
+    (fun m (vars,cst,loc) acc -> ((m,!/(-1))::vars,cst,loc)::acc) eqs []
 
 let eqineq_loc_union (eqn, ineqn) =
   List.fold_left loc_union dummy_loc
@@ -776,7 +849,7 @@ let un_ans (eqs, ineqs) = unsubst eqs, unsolve ineqs
 let clean_ws preserve iseq eqs = List.filter
     (fun (vars,_,_ as w) ->
        let res =
-         List.for_all (fun (v,_) -> VarSet.mem v preserve) vars &&
+         List.for_all (fun (m,_) -> mon_all_in preserve m) vars &&
          not (taut_w iseq w) in
        (*[* if not (taut_w iseq w) && not res then
          Format.printf "clean_ws: dropping w=%a@\n%!"
@@ -889,24 +962,18 @@ let merge_one_nonredund ~cmp_w l1 l2 =
 
 (* FIXME: should we assume order? *)
 let no_scope_viol ~cmp_v ~upward_of ~bvs (vars, _, _) =
-  let vs = map_some
-      (fun (v, _) -> if VarSet.mem v bvs then Some v else None) vars in
+  let all_vs = concat_map (fun (m, _) -> m) vars in
+  let vs = List.filter (fun v -> VarSet.mem v bvs) all_vs in
   let leq v1 v2 = cmp_v v1 v2 <> Right_of in
   if vs = [] then true
   else
     let v = maximum ~leq vs in
-    (*[* Format.printf "no_scope_viol: v=%s@ " (var_str v);
-    let res = *]*)
     List.for_all
-      (fun (u, _) ->
-         (*[* Format.printf "u=%s bvs=%b cmp=%s up=%b@ " (var_str u)
-           (VarSet.mem u bvs) (var_scope_str (cmp_v v u))
-           (upward_of u v); *]*)
+      (fun u ->
          (* Case of a parameter candidate. *)
          not (VarSet.mem u bvs) && cmp_v v u = Left_of ||
          u == v || upward_of u v || cmp_v v u = Same_params)
-      vars
-      (*[* in Format.printf "@\n%!"; res *]*)
+      all_vs
 
 let no_scope_viol_atom ~cmp_v ~upward_of ~bvs = function
   | Leq_w w -> no_scope_viol ~cmp_v ~upward_of ~bvs w
@@ -916,25 +983,14 @@ let no_scope_viol_atom ~cmp_v ~upward_of ~bvs = function
   | Subopti_w ((vars1, cst1, lc1), (vars2, _, _)) ->
     no_scope_viol ~cmp_v ~upward_of ~bvs (vars1 @ vars2, cst1, lc1)
 
-(* Assumption: [v] is downstream of all [vars] *)
-(* TODO: understand why the equivalent of [Terms.quant_viol] utterly
-   fails here. *)
-(* FIXME: fail on out-of-scope parameters. *)
-let quant_viol uni_v cmp_v ~storeable bvs v0 vars =
-  (* FIXME: v should already be to the right of vars. *)
+(* Assumption: [m0] is downstream of all [vars] *)
+let quant_viol uni_v cmp_v ~storeable bvs m0 vars =
   let leq v1 v2 = cmp_v v1 v2 >= 0 in
-  let v = maximum ~leq (v0::List.map fst vars) in
+  let all_vs = m0 @ concat_map (fun (m, _) -> m) vars in
+  let v = maximum ~leq all_vs in
   let res = uni_v v &&
             if storeable then VarSet.mem v bvs
             else not (VarSet.mem v bvs) in
-  (*[* let v1 = match vars with (v1,_)::_ -> v1 | _ -> v0 in
-  if res then
-   Format.printf
-     "NumS.quant_viol: v=%s; v0=%s; v1=%s; cmp0=%d; cmp1=%d; \
-      uni(v)=%b; bvs(v)=%b@\n%!"
-    (var_str v) (var_str v0) (var_str v1) (cmp_v v v0) (cmp_v v v1)
-    (uni_v v) (VarSet.mem v bvs);
-  *]*)
   res
 
 let split_formula cnj =
@@ -949,17 +1005,25 @@ let split_formula cnj =
 let split_flatten ~cmp_v cnj = split_formula (flatten_formula ~cmp_v cnj)
 
 (* Note: w1 and w2 are just passed without change, unlike what
-   [NumDefs.direct_opti] does. *)
+   [NumDefs.direct_opti] does. Only degree-1 variables that do not also
+   occur inside higher-degree monomials of [w1] or [w2] are candidates. *)
 let direct_opti ((vars1,cst1,lc1 as w1), (vars2,cst2,lc2 as w2)) =
-  let vs1 = vars_of_list (List.map fst vars1)
-  and vs2 = vars_of_list (List.map fst vars2) in
-  let cand = VarSet.inter vs1 vs2 in
+  let lin_vars vars =
+    List.fold_left (fun acc (m, _) ->
+        match Mon.as_var m with Some v -> VarSet.add v acc | None -> acc)
+      VarSet.empty vars in
+  let nonlin_vars vars =
+    List.fold_left (fun acc (m, _) ->
+        if Mon.degree m >= 2 then VarSet.union (Mon.vars m) acc else acc)
+      VarSet.empty vars in
+  let cand = VarSet.diff (VarSet.inter (lin_vars vars1) (lin_vars vars2))
+      (VarSet.union (nonlin_vars vars1) (nonlin_vars vars2)) in
   let cand = VarSet.filter
-      (fun v -> Num.sign_num (List.assoc v vars1) =
-                Num.sign_num (List.assoc v vars2)) cand in
+      (fun v -> Num.sign_num (List.assoc [v] vars1) =
+                Num.sign_num (List.assoc [v] vars2)) cand in
   try
     let v = VarSet.choose cand in
-    let s = Num.sign_num (List.assoc v vars1) in
+    let s = Num.sign_num (List.assoc [v] vars1) in
     Some (v, cand, s>0, w1, w2)
   with Not_found -> None
 
@@ -989,6 +1053,7 @@ let trans_wset ~cmp_v ineqs is_left wn =
    kept or not, and one per row the closure of bounds derives. It is not a
    verdict: the formula may be satisfiable or not. *)
 exception Projection_limit
+exception Nonlinear_elimination
 exception Guard_search_limit of string
 
 let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
@@ -1048,9 +1113,9 @@ let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
     match wn with
     | [] -> acc
     | ([], _, _ as w)::wn -> proj (affine_add ~is_lhs w acc) wn
-    | ((v,k)::vars, cst, loc as w)::wn ->
+    | ((m,k)::vars, cst, loc as w)::wn ->
       let left, right =
-        try VarMap.find v ineqs
+        try MonMap.find m ineqs
         with Not_found -> affine_empty, affine_empty in
       let is_left = if k </ !/0 then not is_lhs else is_lhs in
       let more = if is_left then left else right in
@@ -1072,145 +1137,137 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     | Ignore_viol -> false, false, VarSet.empty
     | Store_viol bvs -> true, true, bvs
     | Fail_viol bvs -> false, true, bvs in
-  let eqs =
-    if VarMap.is_empty eqs' then eqs
-    else varmap_merge (subst_eqs ~cmp_v ~sb:eqs' eqs) eqs' in
+  let eqs, eqs'_popped =
+    if MonMap.is_empty eqs' then eqs, []
+    else
+      let kept, popped = apply_sb_to_eqs ~cmp_v ~sb:eqs' eqs in
+      monmap_merge kept eqs', popped in
   (* A substitution can round both sides of an old pivot inward. Pair
      the updated sides, including bounds from a rational premise state. *)
   let ineqs, ineqn =
-    if round_int then VarMap.empty, unsolve ineqs @ ineqn
+    if round_int then MonMap.empty, unsolve ineqs @ ineqn
     else ineqs, ineqn in
   let eqs_implicits = ref [] in
   let round_rows rows =
     if round_int then List.map round_closed_row rows else rows in
-  let subst_side_ineq ~is_lhs v sb ohs w =
-    let vars, cst, lc as w' = subst_w ~cmp_v sb w in
-    if affine_mem ~is_lhs:(not is_lhs) w' ohs
-    then eqs_implicits := ((v,!/(-1))::vars,cst,lc) :: !eqs_implicits;
-    w' in
-  let ineqs = if VarMap.is_empty eqs' then ineqs else VarMap.mapi
-      (fun v (wl,wr) ->
-        affine_map ~is_lhs:true
-          (subst_side_ineq ~is_lhs:true v eqs' wr) wl,
-        affine_map ~is_lhs:false
-          (subst_side_ineq ~is_lhs:false v eqs' wl) wr)
-      ineqs in
+  let apply_sb_to_ineqs sb ineqs =
+    if MonMap.is_empty sb || MonMap.is_empty ineqs then ineqs, [] else
+    let cmp_m = cmp_mon cmp_v in
+    let strictly_after m (mons, _, _) =
+      List.for_all (fun (m', _) -> cmp_m m m' < 0) mons in
+    MonMap.fold (fun m (wl, wr) (kept, popped) ->
+        if sb_touches_mon sb m then
+          let m_w = subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
+          let from_l = affine_map_to_list (fun lhs ->
+              diff ~cmp_v (subst_w ~cmp_v sb lhs) m_w) wl in
+          let from_r = affine_map_to_list (fun rhs ->
+              diff ~cmp_v m_w (subst_w ~cmp_v sb rhs)) wr in
+          kept, from_l @ from_r @ popped
+        else
+          let sub_side ~is_lhs ohs af popped =
+            CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
+                let w = mons, cst, lc in
+                if not (sb_touches_w sb w) then
+                  affine_add ~is_lhs w acc_af, acc_pop
+                else
+                  let w' = subst_w ~cmp_v sb w in
+                  if strictly_after m w' then (
+                    if affine_mem ~is_lhs:(not is_lhs) w' ohs then (
+                      let mons', cst', lc' = w' in
+                      eqs_implicits := ((m, !/(-1)) :: mons', cst', lc') :: !eqs_implicits);
+                    affine_add ~is_lhs w' acc_af, acc_pop)
+                  else
+                    let row =
+                      if is_lhs then sum_w ~cmp_v ([m, !/(-1)], !/0, lc) w'
+                      else diff ~cmp_v ([m, !/1], !/0, lc) w' in
+                    acc_af, row :: acc_pop)
+              af (affine_empty, popped) in
+          let wl', popped = sub_side ~is_lhs:true wr wl popped in
+          let wr', popped = sub_side ~is_lhs:false wl' wr popped in
+          if CombMap.is_empty wl' && CombMap.is_empty wr' then kept, popped
+          else MonMap.add m (wl', wr') kept, popped)
+      ineqs (MonMap.empty, []) in
+  let ineqs, ineqs'_popped = apply_sb_to_ineqs eqs' ineqs in
   let more_eqn, more_ineqn, more_optis, more_suboptis =
     split_flatten ~cmp_v cnj in
   let more_eqn', more_ineqn', more_optis', more_suboptis' =
     split_formula cnj' in
-  let more_eqn = more_eqn' @ more_eqn
-  and more_ineqn = more_ineqn' @ more_ineqn
+  let more_eqn = eqs'_popped @ more_eqn' @ more_eqn
+  and more_ineqn = ineqs'_popped @ more_ineqn' @ more_ineqn
   and more_optis = more_optis' @ more_optis
   and more_suboptis = more_suboptis' @ more_suboptis in
   let eqn = eqn @ more_eqn in
   let optis = optis @ more_optis in
   let suboptis = suboptis @ more_suboptis in
   let ineqn0 = if more_ineqn = [] then ineqn else ineqn @ more_ineqn in
-  (*[* Format.printf "NumS.solve: start ineqn0=@ %a@\n%!"
-    pr_ineqn ineqn0; *]*)
   assert (not strict || eqn = []);
   let eqn =
-    if VarMap.is_empty eqs then eqn
+    if MonMap.is_empty eqs then eqn
     else List.map (subst_w ~cmp_v eqs) eqn in
   let ineqn0 =
-    if VarMap.is_empty eqs then ineqn0
+    if MonMap.is_empty eqs then ineqn0
     else List.map (subst_w ~cmp_v eqs) ineqn0 in
   let optis1 = List.map (subst_w ~cmp_v eqs) (flat2 optis) in
   let ineqn = ineqn0 @ optis1 in
-  (*[* Format.printf "NumS.solve: subst1 ineqn0=@ %a@\n%!"
-    pr_ineqn ineqn0; *]*)
   let eqn = List.map
     (fun (vars, cst, loc) ->
-      List.filter (fun (v,k)->k <>/ !/0) vars, cst, loc) eqn in
+      List.filter (fun (_,k)->k <>/ !/0) vars, cst, loc) eqn in
   let eqn = List.sort cmp_w eqn in
-  (*[* Format.printf "NumS.solve: start@ eqn=@ %a@ ineqn=@ %a@\n%!"
-    pr_eqn eqn pr_ineqn ineqn; *]*)
   let quant_viol_cnj = ref [] in
   let rec elim acc = function
     | [] -> List.rev acc
-    | ((v, k)::vars, cst, loc as w)::eqn
-        when storeable && quant_viol uni_v cmp_v ~storeable bvs v vars ->
+    | ((m, k)::vars, cst, loc as w)::eqn
+        when storeable && quant_viol uni_v cmp_v ~storeable bvs m vars ->
       quant_viol_cnj := Eq_w w :: !quant_viol_cnj;
-      let w_sb = v, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc = subst_one_sb ~cmp_v w_sb acc in
+      let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
+      let acc, popped = apply_one_sb ~cmp_v w_sb acc in
       let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
+      let eqn = if popped = [] && Mon.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn
-    | ((v, k)::vars, cst, loc)::eqn
+    | ((m, k)::vars, cst, loc)::eqn
         when use_quants &&
-             quant_viol uni_v cmp_v ~storeable:false bvs v vars ->
-      (*[* Format.printf "NumS.solve: fail--quant viol eq=@ %a@\n%!"
-        pr_w ((v, k)::vars, cst, loc); *]*)
-      fail_row "Quantifier violation (numeric equation)" ((v,k)::vars,cst,loc)
-    | ((v, k)::vars, cst, loc)::eqn ->
-      let w_sb = v, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc = subst_one_sb ~cmp_v w_sb acc in
+             quant_viol uni_v cmp_v ~storeable:false bvs m vars ->
+      fail_row "Quantifier violation (numeric equation)" ((m,k)::vars,cst,loc)
+    | ((m, k)::vars, cst, loc)::eqn ->
+      let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
+      let acc, popped = apply_one_sb ~cmp_v w_sb acc in
       let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
+      let eqn = if popped = [] && Mon.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn
     | ([], cst, loc)::eqn when cst =/ !/0 -> elim acc eqn
     | ([], cst, loc)::eqn ->
-      (*[* Format.printf "NumS.solve: fail-- eq=@ %a@\n%!"
-        pr_w ([], cst, loc); *]*)
       let msg =
         "Failed numeric equation ("^Num.string_of_num cst^"=0)" in
       raise (Terms.Contradiction (Num_sort, msg, None, loc)) in
-  (*[* Format.printf "NumS.solve: solving eqs...@\n%!"; *]*)
   (* [eqn0] and [ineqn0] store the unprocessed but substituted new
      equations and inequalities. *)
   let eqn0 = eqn in
-  let eqn = varmap_of_assoc (elim [] eqn) in
-  let new_eqvars =
-    VarSet.union (varmap_domain eqn) (varmap_domain eqs') in
-  (*[* Format.printf "NumS.solve: solved eqn=@ %a@\n%!"
-    pr_w_subst eqn; *]*)
-  let ineqn = if VarMap.is_empty eqn then ineqn
+  let eqn = monmap_of_assoc (elim [] eqn) in
+  let ineqn = if MonMap.is_empty eqn then ineqn
     else List.map (subst_w ~cmp_v eqn) ineqn in
-  (*[* Format.printf "NumS.solve: subst2 ineqn=@ %a@\n%!"
-    pr_ineqn ineqn; *]*)
-  let eqs = if VarMap.is_empty eqn then eqs
-    else subst_eqs ~cmp_v ~sb:eqn eqs in
-  (* inequalities [left <= v] and [v <= right] *)
-  let ineqs = if VarMap.is_empty eqn then ineqs else
-      VarMap.mapi (fun v (wl, wr) ->
-        affine_map ~is_lhs:true
-          (subst_side_ineq ~is_lhs:true v eqn wr) wl,
-        affine_map ~is_lhs:false
-          (subst_side_ineq ~is_lhs:false v eqn wl) wr) ineqs in
-  (*[* Format.printf "NumS.solve: simplified eqn=@ %a@\n%!"
-    pr_w_subst eqn; *]*)
-  let more_ineqn =
-    concat_varmap
-      (fun v w ->
-        try
-          let left, right = VarMap.find v ineqs in
-          affine_map_to_list (fun lhs -> diff ~cmp_v lhs w) left @
-            affine_map_to_list (fun rhs -> diff ~cmp_v w rhs) right
-        with Not_found -> [])
-      eqn in
-  let ineqs = VarMap.filter
-      (fun v _ -> not (VarSet.mem v new_eqvars)) ineqs in
+  let eqs, eqs_popped =
+    if MonMap.is_empty eqn then eqs, []
+    else apply_sb_to_eqs ~cmp_v ~sb:eqn eqs in
+  eqs_implicits := eqs_popped @ !eqs_implicits;
+  (* inequalities [left <= m] and [m <= right] *)
+  let ineqs, more_ineqn = apply_sb_to_ineqs eqn ineqs in
   let ineqn = List.sort cmp_w (more_ineqn @ ineqn) in
-  (*[* Format.printf "NumS.solve:@\neqs=%a@\nsimplified ineqn=@ %a@\n%!"
-    pr_w_subst (varmap_merge eqn eqs) pr_ineqn ineqn; *]*)
-  let project v (vars, cst, loc as lhs) rhs =
+  let project m (vars, cst, loc as lhs) rhs =
     if equal_w ~cmp_v lhs rhs
     then
-      let w = (v, !/(-1))::vars, cst, loc in
+      let w = (m, !/(-1))::vars, cst, loc in
       if strict then
         fail_row "Failed numeric strict inequality" w
       else Right (norm_w ~cmp_v w)
     else Left (diff ~cmp_v lhs rhs) in
   let rec proj (ineqs : ineqs) implicits ineqn0 =
-    (*[* Format.printf
-      "NumS.solve-project:@\nineqs=%a@\nimplicits=%a@\nineqn0=@ %a@\n%!"
-      pr_ineqs ineqs pr_eqn implicits pr_ineqn ineqn0; *]*)  
-    let handle_proj v k vars cst loc ineqn =
+    let handle_proj m k vars cst loc ineqn =
       let trans_affine = trans_affine ~charge ~cmp_v ineqs in
       let left, right =
-        try VarMap.find v ineqs
+        try MonMap.find m ineqs
         with Not_found -> affine_empty, affine_empty in
       let ineq_l, ineq_r, (more_ineqn, more_implicits) =
-        (* Change sides wrt. to variable [v]. *)
+        (* Change sides wrt. to monomial [m]. *)
         let ohs = mult (!/(-1) // k) (vars, cst, loc) in
         if k >/ !/0
         then
@@ -1218,23 +1275,20 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
            then [], [], ([], [])
            else (charge (CombMap.cardinal left);
                  [], [ohs],
-                 affine_partition_map (fun lhs -> project v lhs ohs) left))
+                 affine_partition_map (fun lhs -> project m lhs ohs) left))
         else
           (if not strict && affine_mem ~is_lhs:true ohs left
            then [], [], ([], [])
            else (charge (CombMap.cardinal right);
                  [ohs], [],
-                 affine_partition_map (fun rhs -> project v ohs rhs) right)) in
-      (*[* Format.printf
-        "NumS.solve-project: try v=%s@\nmore_ineqn=@ %a@\nmore_impl=@ %a@\n%!"
-        (var_str v) pr_ineqn more_ineqn pr_eqn more_implicits; *]*)  
+                 affine_partition_map (fun rhs -> project m ohs rhs) right)) in
       let more_ineqn = List.filter
         (function
         | [], cst, _
           when (strict && cst </ !/0) || (not strict && cst <=/ !/0) ->
           false
         | [], cst, loc ->
-          fail_row "Failed numeric inequality" ([v,!/(-1)],cst,loc)
+          fail_row "Failed numeric inequality" ([m,!/(-1)],cst,loc)
         | _ -> true)
         (round_rows more_ineqn) in
       let ineqn =
@@ -1242,18 +1296,14 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       let trans_affine ~is_lhs rows =
         let bounds = trans_affine ~is_lhs rows in
         if round_int then
-          affine_map ~is_lhs (round_bound ~is_lhs v) bounds
+          affine_map ~is_lhs (round_bound ~is_lhs m) bounds
         else bounds in
       let more_ineqs =
         affine_union ~is_lhs:true
           (trans_affine ~is_lhs:true ineq_l) left,
         affine_union ~is_lhs:false
           (trans_affine ~is_lhs:false ineq_r) right in
-      (*[* Format.printf
-        "NumS.solve-project: res v=%s@\nmore_ineqn=@ %a@\nineqs_v=@ %a@\n%!"
-        (var_str v) pr_ineqn more_ineqn
-        pr_ineqs (VarMap.singleton v more_ineqs); *]*)  
-      let ineqs = VarMap.add v more_ineqs ineqs in
+      let ineqs = MonMap.add m more_ineqs ineqs in
       proj ineqs (more_implicits @ implicits) ineqn in
     match ineqn0 with
     | [] -> ineqs, implicits
@@ -1261,34 +1311,30 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
         when (strict && cst </ !/0) || (not strict && cst <=/ !/0) ->
       proj ineqs implicits ineqn
     | ([], cst, loc)::_ ->
-        (*[* Format.printf "NumS.solve: fail-- ineq=@ %a@\n%!"
-          pr_w ([], cst, loc); *]*)
       raise (Terms.Contradiction
                (Num_sort,
                 "Failed numeric inequality (cst="^
                   Num.string_of_num cst^")",
                 None, loc))
-    | ((v, k)::vars, cst, loc as w)::ineqn
-        when storeable && quant_viol uni_v cmp_v ~storeable bvs v vars ->
+    | ((m, k)::vars, cst, loc as w)::ineqn
+        when storeable && quant_viol uni_v cmp_v ~storeable bvs m vars ->
       let old_ineq =
         try
-          let lhs, rhs = VarMap.find v ineqs in
+          let lhs, rhs = MonMap.find m ineqs in
           let ohs = mult (!/(-1) // k) (vars, cst, loc) in
           if k >/ !/0 then affine_mem ~is_lhs:false ohs rhs
           else affine_mem ~is_lhs:true ohs lhs
         with Not_found -> false in
       if not old_ineq then
         quant_viol_cnj := Leq_w w :: !quant_viol_cnj;
-      handle_proj v k vars cst loc ineqn
-    | ((v, k)::vars, cst, loc)::ineqn
+      handle_proj m k vars cst loc ineqn
+    | ((m, k)::vars, cst, loc)::ineqn
         when use_quants &&
-             quant_viol uni_v cmp_v ~storeable:false bvs v vars ->
-        (*[* Format.printf "NumS.solve: fail--quant viol ineq=@ %a@\n%!"
-          pr_w ((v, k)::vars, cst, loc); *]*)
-      fail_row "Quantifier violation (numeric inequality)" ((v,k)::vars,cst,loc)
-    | ((v,k)::vars, cst, loc)::ineqn ->
-      handle_proj v k vars cst loc ineqn in
-  let solved_eqs = varmap_merge eqn eqs in
+             quant_viol uni_v cmp_v ~storeable:false bvs m vars ->
+      fail_row "Quantifier violation (numeric inequality)" ((m,k)::vars,cst,loc)
+    | ((m,k)::vars, cst, loc)::ineqn ->
+      handle_proj m k vars cst loc ineqn in
+  let solved_eqs = monmap_merge eqn eqs in
   let propagate holds prefer_first (m, n) =
     let m_vars, m_cst, _ as m = subst_w ~cmp_v solved_eqs m
     and n_vars, n_cst, _ as n = subst_w ~cmp_v solved_eqs n in
@@ -1310,12 +1356,8 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       | (((x,a)::_,_,_ as left),((y,b)::_,_,_ as right)) when x=y && a */ b </ !/0 ->
         not (taut_w false (sum_w ~cmp_v (mult (minus_num b // a) left) right))
       | _ -> true) suboptis in
-  (*[* Format.printf "NumS.solve: solving ineqs...@\nineqn=%a@\n%!"
-    pr_ineqn ineqn; *]*)
   let ineqs, implicits = proj ineqs (more_implicits @ !eqs_implicits)
       (keep_one_nonredund ~index:affine_empty (round_rows (more_ineqn @ ineqn))) in
-  (*[* Format.printf "NumS.solve: done@\nineqs=@ %a@\n%!"
-    pr_ineqs ineqs; *]*)
   
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
   !quant_viol_cnj, optis1 @ more_ineqn
@@ -1323,14 +1365,9 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
 type num_solution = w_subst * ineqs * optis * suboptis
 
 let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
-    ?(eqs=VarMap.empty) ?(ineqs=VarMap.empty) ?(eqs'=VarMap.empty)
+    ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
-  (*[* Format.printf
-    "NumS.main-solve: start@\ninit_st=@ %a@\neqn=%a@\nineqn=%a@\n\
-     cnj=%a@\ncnj'=%a@\n%!"
-    pr_state (eqs, ineqs, optis, suboptis) pr_eqn eqn pr_ineqn ineqn
-    pr_formula cnj pr_w_formula cnj'; *]*)
   let all_implicit = ref [] in
   let all_eqn = ref [] in
   let all_ineqn = ref [] in
@@ -1343,8 +1380,6 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
       all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
       (eqs, ineqs, optis, suboptis))
     else (
-      (*[* Format.printf "solve: implicits=%a@\n%!"
-        pr_eqn implicits; *]*)
       all_implicit := implicits @ !all_implicit;
       all_eqn := eqn0 @ !all_eqn;
       all_ineqn := ineqn0 @ !all_ineqn;
@@ -1352,18 +1387,16 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
       loop
         (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
-           ~eqs':VarMap.empty
+           ~eqs':MonMap.empty
            ~ineqn:[] ~cnj:[] ~cnj':[] ~cmp_v ~cmp_w uni_v)) in
-  if eqn=[] && (VarMap.is_empty eqs || VarMap.is_empty eqs') &&
+  if eqn=[] && (MonMap.is_empty eqs' || (MonMap.is_empty eqs && MonMap.is_empty ineqs)) &&
      ineqn=[] && optis=[] &&
      suboptis=[] && cnj=[] && cnj'=[]
-  then (varmap_merge eqs eqs', ineqs, [], []), [], [], [], []
+  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], []
   else
     let (eqs,ineqs,optis,suboptis as res) =
       loop (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
               ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
-    (*[* Format.printf "NumS.main-solve: done@\n%a@\n@\n%!"
-      pr_state res; *]*)
     res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
 
 let solve ?round_int ?strict ?charge
@@ -1373,12 +1406,10 @@ let solve ?round_int ?strict ?charge
     solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
-  (*[* if implicits <> []
-  then Format.printf "NumS.main-solve: implicits=@ %a@\n%!"
-      pr_ineqn implicits; *]*)
   res
 
-let fvs_w (vars, _, _) = vars_of_list (List.map fst vars)
+let fvs_w (vars, _, _) =
+  List.fold_left (fun acc (m, _) -> VarSet.union (Mon.vars m) acc) VarSet.empty vars
 let fvs_2w (w1, w2) = VarSet.union (fvs_w w1) (fvs_w w2)
 let fvs_w_atom = function
   | Eq_w w
@@ -1421,14 +1452,15 @@ let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn 
      Once their forced equalities are known, matching bounds pin this
      variable to an affine form. Compute them only for unsolved equations. *)
   let implicit_eqs = lazy (
-    let bounds = List.sort (fun (v, _) (u, _) -> cmp_v u v) (varmap_to_assoc ineqs) in
-    List.fold_left (fun sb (v, (lower, upper)) ->
+    let cmp_m = cmp_mon cmp_v in
+    let bounds = List.sort (fun (m1, _) (m2, _) -> cmp_m m2 m1) (monmap_to_assoc ineqs) in
+    List.fold_left (fun sb (m, (lower, upper)) ->
       if CombMap.is_empty lower || CombMap.is_empty upper then sb
       else
         let forms bounds = List.map (subst_w ~cmp_v sb) (affine_to_ineqn bounds) in
         let lows = wset_of_list (forms lower) in
-        try VarMap.add v (List.find (fun w -> WSet.mem w lows) (forms upper)) sb
-        with Not_found -> sb) VarMap.empty bounds) in
+        try MonMap.add m (List.find (fun w -> WSet.mem w lows) (forms upper)) sb
+        with Not_found -> sb) MonMap.empty bounds) in
   let zero w =
     match subst_w ~cmp_v eqs w with
     | [], cst, _ -> cst =/ !/0
@@ -1527,24 +1559,24 @@ let implies_discard ~cmp_v ~cmp_w uni_v ~bvs (eqs, ineqs, optis, suboptis)
     (c_eqn, c_ineqn, c_optis, c_suboptis) =
   let eqs' =
     if !abd_discard_param_only
-    then VarMap.filter (fun v _ -> VarSet.mem v bvs) eqs
+    then MonMap.filter (fun m _ -> mon_all_in bvs m) eqs
     else eqs in
   let ineqs' =
     if !abd_discard_param_only
-    then VarMap.filter (fun v _ -> VarSet.mem v bvs) ineqs
+    then MonMap.filter (fun m _ -> mon_all_in bvs m) ineqs
     else ineqs in
   let c_eqn' =
     if !abd_discard_param_only
     then List.filter
         (function
-          | (v, _)::_, _, _ -> VarSet.mem v bvs
+          | (m, _)::_, _, _ -> mon_all_in bvs m
           | _ -> false) c_eqn
     else c_eqn in
   let c_ineqn' =
     if !abd_discard_param_only
     then List.filter
         (function
-          | (v, _)::_, _, _ -> VarSet.mem v bvs
+          | (m, _)::_, _, _ -> mon_all_in bvs m
           | _ -> false) c_ineqn
     else c_ineqn in
   (* TODO: also for optis, suboptis *)
@@ -1579,34 +1611,29 @@ let implies_ineq ~charge ~cmp_v ~cmp_w ineqs ineq =
                 None, loc))
     else diff ~cmp_v lhs rhs in
   let rec proj (ineqs : ineqs) ineqn0 =
-    let handle_proj v k vars cst loc ineqn =
+    let handle_proj m k vars cst loc ineqn =
       let trans_affine = trans_affine ~charge ~cmp_v ineqs in
       let left, right =
-        try VarMap.find v ineqs
+        try MonMap.find m ineqs
         with Not_found -> affine_empty, affine_empty in
       let ineq_l, ineq_r, more_ineqn =
-        (* Change sides wrt. to variable [v]. *)
+        (* Change sides wrt. to monomial [m]. *)
         let ohs = mult (!/(-1) // k) (vars, cst, loc) in
         if k >/ !/0
         then (
           charge (CombMap.cardinal left);
           [], [ohs], affine_map ~is_lhs:true
-            (fun lhs -> project v lhs ohs) left)
+            (fun lhs -> project m lhs ohs) left)
         else (
           charge (CombMap.cardinal right);
           [ohs], [], affine_map ~is_lhs:false
-            (fun rhs -> project v ohs rhs) right) in
+            (fun rhs -> project m ohs rhs) right) in
       let more_ineqn = affine_to_ineqn more_ineqn in
-      (*[* Format.printf
-        "NumS.impl-project: try v=%s@\nmore_ineqn=@ %a@\n%!"
-        (var_str v) pr_ineqn more_ineqn; *]*)  
       let more_ineqn = List.filter
           (function
             | [], cst, _ when cst </ !/0 ->
               false
             | [], cst, loc ->
-              (*[* Format.printf "NumS.implies_ineq: fail-- ineq.2=@ %a@\n%!"
-                pr_w ([], cst, loc); *]*)
               raise (Terms.Contradiction
                        (Num_sort, "Failed numeric inequality",
                         None, loc))
@@ -1619,11 +1646,7 @@ let implies_ineq ~charge ~cmp_v ~cmp_w ineqs ineq =
           (trans_affine ~is_lhs:true ineq_l) left,
         affine_union ~is_lhs:false
           (trans_affine ~is_lhs:false ineq_r) right in
-      (*[* Format.printf
-        "NumS.impl-project: res v=%s@\nmore_ineqn=@ %a@\nineqs_v=@ %a@\n%!"
-        (var_str v) pr_ineqn more_ineqn
-        pr_ineqs (VarMap.singleton v more_ineqs); *]*)  
-      let ineqs = VarMap.add v more_ineqs ineqs in
+      let ineqs = MonMap.add m more_ineqs ineqs in
       proj ineqs ineqn in
     match ineqn0 with
     | [] -> ()
@@ -1683,20 +1706,20 @@ let trans_w_atom ~cmp_v tr = function
    [c]], output [[] <= a <= [b]; [a] <= b <= [c]; [b] <= c <= []]. *)
 let complete_ineqs ~cmp_v ineqs =
   let ineqn = unsolve ineqs in
-  let res = Hashtbl.create (VarMap.cardinal ineqs) in
-  VarMap.iter (fun v v_ineqs -> Hashtbl.add res v v_ineqs) ineqs;
+  let res = Hashtbl.create (MonMap.cardinal ineqs) in
+  MonMap.iter (fun m m_ineqs -> Hashtbl.add res m m_ineqs) ineqs;
   List.iter
     (fun (vars, cst, lc) ->
        List.iter
-         (fun ((v, coef), vars1) ->
+         (fun ((m, coef), vars1) ->
             let c = mult (!/(-1) // coef) (vars1, cst, lc) in
             let lhs, rhs =
-              try Hashtbl.find res v
+              try Hashtbl.find res m
               with Not_found -> affine_empty, affine_empty in
             if coef </ !/0 then
-              Hashtbl.replace res v (affine_add ~is_lhs:true c lhs, rhs)
+              Hashtbl.replace res m (affine_add ~is_lhs:true c lhs, rhs)
             else
-              Hashtbl.replace res v (lhs, affine_add ~is_lhs:false c rhs))
+              Hashtbl.replace res m (lhs, affine_add ~is_lhs:false c rhs))
          (one_out vars))
     ineqn;
   res
@@ -1709,19 +1732,23 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs eqn =
     else if c1 then -1
     else if c2 then 1
     else cmp_v v1 v2 in
+  let cmp_w (vars1, _, _) (vars2, _, _) =
+    match vars1, vars2 with
+    | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
+    | (m1, _) :: _, (m2, _) :: _ -> cmp_mon cmp_v m1 m2 in
   let eqn = List.map (norm_w ~cmp_v) eqn in
   let rev_sb, _, _, _ =
     (* Do not use quantifiers. *)
     solve ~eqn ~cmp_v ~cmp_w uni_v in
-  VarMap.filter (fun v (vars, _, _) ->
-      uni_v v && not (VarSet.mem v bvs) &&
-      not (List.exists (fun (v', _) ->
-          uni_v v' && not (VarSet.mem v' bvs)) vars)) rev_sb
+  MonMap.filter (fun m (vars, _, _) ->
+      List.exists (fun v -> uni_v v && not (VarSet.mem v bvs)) m &&
+      not (List.exists (fun (m', _) ->
+          List.exists (fun v' -> uni_v v' && not (VarSet.mem v' bvs)) m') vars)) rev_sb
 
 let revert_cst cmp_v uni_v eqn =
   let c_eqn, eqn = partition_map
       (function
-        | [v, coef], cst, lc -> Left (cst // coef, (v, lc))
+        | [[v], coef], cst, lc -> Left (cst // coef, (v, lc))
         | eq -> Right eq)
       eqn in
   let c_eqn =
@@ -1731,10 +1758,10 @@ let revert_cst cmp_v uni_v eqn =
     concat_map
       (fun (cst, vars) ->
          let ov, olc = maximum ~leq vars in
-         let o = [ov, !/1] in
+         let o = [[ov], !/1] in
          map_some
            (fun (cv, lc) ->
-              if cv=ov then None else Some ((cv, !/(-1))::o, !/0, lc))
+              if cv=ov then None else Some (([cv], !/(-1))::o, !/0, lc))
            vars
          @ [(o, cst, olc)]) c_eqn in
   c_eqn @ eqn
@@ -1856,9 +1883,9 @@ let abd_cands ~spend_first ~spend_candidate
   let prem_vars = vars_of_map fvs_w d_ineqn in
   let down_v, skip_uplevel =
     match vars with
-    | [v, _; v2, _] -> v, upward_of v2 v &&
+    | [[v], _; [v2], _] -> Some v, upward_of v2 v &&
                           (not !only_off_by_1 || cst =/ !/1)
-    | (v, _)::_ -> v, false
+    | (m, _)::_ -> Some (mon_min_var cmp_v m), false
     | _ -> assert false in
   (*[* if !more_general
     then Format.printf "abd_cands: minimal@ %a@\n%!"
@@ -1886,8 +1913,11 @@ let abd_cands ~spend_first ~spend_candidate
       else
         match vars with
         | [] -> 0
-        | (v, _)::tl ->
-          if List.for_all (fun (v2, _) -> qcmp_v v v2 = Same_params) tl
+        | (m, _)::tl ->
+          let v = mon_min_var cmp_v m in
+          let tl_vs = concat_map (fun (m2, k2) -> List.map (fun v2 -> v2, k2) m2) tl in
+          if List.for_all (fun (v2, _) -> qcmp_v v v2 = Same_params) tl_vs
+             && List.for_all (fun v2 -> qcmp_v v v2 = Same_params) m
           then !reward_locality
           else
             let v_orig =
@@ -1895,25 +1925,14 @@ let abd_cands ~spend_first ~spend_candidate
             (if List.exists
                 (fun (v2, _) ->
                    upward_of v2 v && List.exists
-                     (fun (v3, _) -> upward_of v3 v2) tl) tl
+                     (fun (v3, _) -> upward_of v3 v2) tl_vs) tl_vs
              then ~- !multi_levels_penalty
              else 0) +
               (if List.exists
                   (* Here we use the "original" of v *)
                   (fun (v2, _) ->
-                     (*[*
-                       let b1 = try b_of_v v_orig
-                       with Not_found -> v_orig in
-                       let b2 = try b_of_v v2 with Not_found -> v2 in
-                       Format.printf
-                       "w_val_cmp: v=%s o=%s p=%s -- v2=%s p2=%s is upw=%b \
-                        cmp(v2,v)=%s@\n%!"
-                       (var_str v) (var_str v_orig) (var_str b1)
-                       (var_str v2) (var_str b2)
-                       (upward_of v2 v_orig)
-                       (var_scope_str (qcmp_v v2 v_orig)); *]*)
                      not (upward_of v2 v_orig) &&
-                     qcmp_v v2 v_orig <> Same_params) tl
+                     qcmp_v v2 v_orig <> Same_params) tl_vs
                then ~- !escaping_var_penalty
                else 0) +
               !locality_vars_penalty *
@@ -1921,20 +1940,20 @@ let abd_cands ~spend_first ~spend_candidate
                   (fun acc (v2, _) ->
                      if qcmp_v v v2 <> Same_params then acc - 1
                      else acc)
-                  1 tl +
+                  1 tl_vs +
               !upper_bound_outer_penalty *
                 List.fold_left
                   (fun acc (v2, k2) ->
                      if upward_of v2 v_orig && k2 >/ !/0 then acc - 1
                      else acc)
-                  0 tl +
+                  0 tl_vs +
               !nonparam_vars_penalty *
                 List.fold_left
                   (fun acc (v2, _) ->
                      if VarSet.mem v2 nonparam_vars then acc - 1
                      else acc)
                   (* We exclude the head variable from contributing. *)
-                  0 tl in
+                  0 tl_vs in
     let bound =
       match vars with
       | [v, k] ->
@@ -1967,10 +1986,10 @@ let abd_cands ~spend_first ~spend_candidate
     let complexity = w_complexity1 bvs vars in
     let constraining =
       List.fold_left
-        (fun acc (v, k) ->
+        (fun acc (m, k) ->
            try
-             let lhs, rhs = Hashtbl.find bh_ineqs v in
-             if VarSet.mem v bvs &&
+             let lhs, rhs = Hashtbl.find bh_ineqs m in
+             if List.exists (fun v -> VarSet.mem v bvs) m &&
                 (k >/ !/0 && CombMap.is_empty rhs ||
                  k </ !/0 && CombMap.is_empty lhs)
              then acc + !reward_constrn
@@ -2033,7 +2052,7 @@ let abd_cands ~spend_first ~spend_candidate
                 List.tl score_ineqn = [] then
                let nonlocal_pair =
                  match vars with
-                 | (v, _)::(v2, _)::[] -> upward_of v2 v
+                 | ([v], _)::([v2], _)::[] -> upward_of v2 v
                  | _ -> false in
                if nonlocal_pair then !special_source_bonus else 0
              else 0 in
@@ -2042,12 +2061,10 @@ let abd_cands ~spend_first ~spend_candidate
                (List.length score_ineqn - 1) in
            let uplevel_score =
              if !prefer_bound_to_outer && skip_uplevel
-             then match vars with
-               | [v, _; _] ->
-                 (*[* Format.printf "uplevel: down_v=%s v=%s up=%b@\n%!"
-                   (var_str down_v) (var_str v) (upward_of v down_v); *]*)
+             then match down_v, vars with
+               | Some down_v, [[v], _; _] ->
                  if upward_of v down_v then ~- !uplevel_penalty else 0
-               | [] -> ~- !uplevel_penalty
+               | _, [] -> ~- !uplevel_penalty
                (* Three variables or more: interestingness bonus. *)
                | _ -> 0
              else 0 in
@@ -2066,7 +2083,7 @@ let abd_cands ~spend_first ~spend_candidate
              if !no_prem_penalty_derived_only && prem_abduced = None
              then 0
              else if
-               List.exists (fun (v, _) -> VarSet.mem v prem_vars) vars
+               List.exists (fun (m, _) -> List.exists (fun v -> VarSet.mem v prem_vars) m) vars
              then 0 else ~- !no_prem_var_penalty in
            let bound_vs_local =
              if !prefer_bound_to_local then special_bonus () else 0 in
@@ -2117,19 +2134,14 @@ let abd_cands ~spend_first ~spend_candidate
     List.map snd
       (List.sort (fun (x, _) (y, _) -> compare y x) cands)
 
-let rename_w sb (vars, cst, lc) =
-  List.map
-    (fun (v, k as sv) ->
-       try VarMap.find v sb, k
-       with Not_found -> sv)
-    vars,
-  cst, lc
+let rename_w ~cmp_v sb (vars, cst, lc) =
+  norm_w ~cmp_v (List.map (fun (m, k) -> Mon.hvsubst sb m, k) vars, cst, lc)
 
-let rename_w_atom sb = function
-  | Eq_w w -> Eq_w (rename_w sb w)
-  | Leq_w w -> Leq_w (rename_w sb w)
-  | Opti_w (w1, w2) -> Opti_w (rename_w sb w1, rename_w sb w2)
-  | Subopti_w (w1, w2) -> Subopti_w (rename_w sb w1, rename_w sb w2)
+let rename_w_atom ~cmp_v sb = function
+  | Eq_w w -> Eq_w (rename_w ~cmp_v sb w)
+  | Leq_w w -> Leq_w (rename_w ~cmp_v sb w)
+  | Opti_w (w1, w2) -> Opti_w (rename_w ~cmp_v sb w1, rename_w ~cmp_v sb w2)
+  | Subopti_w (w1, w2) -> Subopti_w (rename_w ~cmp_v sb w1, rename_w ~cmp_v sb w2)
 
 let local_split ~cmp_v ~bvs ~xbvs eqn ineqn optis suboptis =
   let leq x y =
@@ -2161,20 +2173,20 @@ let local_split ~cmp_v ~bvs ~xbvs eqn ineqn optis suboptis =
        x, (x_eqn, x_ineqn, split xvs optis, split xvs suboptis))
     xbvs
 
-let subst_chi chi_sb pos_chi =
+let subst_chi ~cmp_v chi_sb pos_chi =
   List.fold_left
     (fun (acc_eqn, acc_ineqn, acc_optis, acc_suboptis)
       (i, renaming) ->
       let (eqn, ineqn, optis, suboptis) =
         try List.assoc i chi_sb
         with Not_found -> [], [], [], [] in
-      let eqn = List.map (rename_w renaming) eqn
-      and ineqn = List.map (rename_w renaming) ineqn
+      let eqn = List.map (rename_w ~cmp_v renaming) eqn
+      and ineqn = List.map (rename_w ~cmp_v renaming) ineqn
       and optis = List.map
-          (fun (w1, w2) -> rename_w renaming w1, rename_w renaming w2)
+          (fun (w1, w2) -> rename_w ~cmp_v renaming w1, rename_w ~cmp_v renaming w2)
           optis
       and suboptis = List.map
-          (fun (w1, w2) -> rename_w renaming w1, rename_w renaming w2)
+          (fun (w1, w2) -> rename_w ~cmp_v renaming w1, rename_w ~cmp_v renaming w2)
           suboptis in
       eqn @ acc_eqn, ineqn @ acc_ineqn,
       optis @ acc_optis, suboptis @ acc_suboptis)
@@ -2182,20 +2194,12 @@ let subst_chi chi_sb pos_chi =
 
 let subst_chi_incr ~cmp_v ~bvs ~xbvs pos_chi a =
   let leq x y =
-    (* let c = cmp_v x y in
-       if c = Same_quant then VarSet.mem x bvs else c <> Right_of *)
     cmp_v x y >= 0 in
   let v = maximum ~leq (VarSet.elements (fvs_w_atom a)) in
-  (*[* Format.printf
-    "subst_chi: v=%s pos_chi=%a@ xbvs=@ %a@\n%!" (var_str v)
-    pr_ints (ints_of_list (List.map fst pos_chi))
-    (pr_sep_list
-       "| " (fun ppf (i, vs) -> Format.fprintf ppf "%d->%a" i pr_vars vs))
-    xbvs; *]*)
   List.fold_left
     (fun acc (i, renaming) ->
        if List.exists (fun (j, xvs) -> i=j && VarSet.mem v xvs) xbvs
-       then rename_w_atom renaming a::acc
+       then rename_w_atom ~cmp_v renaming a::acc
        else acc)
     [] pos_chi
 
@@ -2325,12 +2329,12 @@ let sample_rotations ~spend_first ~cmp_v samples premises goals =
     spend_first ();
     match subst_w ~cmp_v sample goal with
     | [], y, _ when y <>/ !/0 ->
-      VarMap.fold (fun v binding acc ->
+      MonMap.fold (fun m binding acc ->
           spend_first ();
-          try match binding, VarMap.find v sample with
+          try match binding, MonMap.find m sample with
             | ([], x, loc), ([], x', _) when x <>/ x' ->
               let k = y // (x -/ x') in
-              WSet.add ([v, k], minus_num (k */ x), loc) acc
+              WSet.add ([m, k], minus_num (k */ x), loc) acc
             | _ -> acc
           with Not_found -> acc) premises rotations
     | _ -> rotations in
@@ -2342,7 +2346,7 @@ let order_rows order (vars1,_,_) (vars2,_,_) =
     | [], [] -> 0
     | _, [] -> -1
     | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> order v1 v2
+    | (m1,_)::_, (m2,_)::_ -> cmp_mon order m1 m2
 
 (* Lower a fresh margin below the left side of the required inequality.
    Eliminating private coordinates first gives public upper bounds on the
@@ -2353,12 +2357,12 @@ let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
   let order x y =
     let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
   let reorder = List.map (norm_w ~cmp_v:order) in
-  let below = diff ~cmp_v ([margin,!/1],!/0,loc) goal in
+  let below = diff ~cmp_v:order ([[margin],!/1],!/0,loc) (norm_w ~cmp_v:order goal) in
   let _,bounds,_,_ =
     solve ~charge:(search_row_charge "abd_simple.solve")
       ~eqn:(reorder eqn) ~ineqn:(reorder (below::ineqn))
       ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
-  try let _, upper = VarMap.find margin bounds in
+  try let _, upper = MonMap.find [margin] bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
 
@@ -2423,7 +2427,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     let (d_eqs0, d_ineqs0, _, _), _, _, d_implicits, _ =
       (* TODO: could we speed up abduction by using Store_viol? *)
       solve_get_eqn ~use_quants:Ignore_viol
-        ~charge:(search_row_charge "abd_simple.solve") ~eqs:eqs_i ~eqs':VarMap.empty
+        ~charge:(search_row_charge "abd_simple.solve") ~eqs:eqs_i ~eqs':MonMap.empty
         ~ineqs:ineqs_i ~eqn:d_eqn' ~ineqn:d_ineqn'
         ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
     (*[* Format.printf
@@ -2798,8 +2802,9 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
            pr_ineqn (List.map (fun (_, _, row) -> row) cands) pr_w_atom a
            pr_w_subst eqs_acc0 pr_w_subst rev_sb; *]*)
          let hidden v = uni_v v && not (VarSet.mem v bvs) in
+         let w_fvs = fvs_w w in
          (match cands with
-          | [_,_,left; _,_,right] when List.exists (fun (v,_) -> hidden v) vars
+          | [_,_,left; _,_,right] when VarSet.exists hidden w_fvs
               && not (equal_w ~cmp_v left right) && use_fit guard_choice ->
             (* Both rows independently discharge this goal. Replay their
                disjunction against the same scope and branch obligations. *)
@@ -2820,12 +2825,12 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
          let key_v v = uni_v v || VarSet.mem v bvs in
          let shares_witness pair =
            let vs = fvs_2w (subst_2w ~cmp_v eqs_acc0 pair) in
-           List.exists (fun (v, _) -> not (key_v v) && VarSet.mem v vs) vars in
+           VarSet.exists (fun v -> not (key_v v) && VarSet.mem v vs) w_fvs in
          let cands =
            match cands with
            | _ :: _ :: _
-             when List.exists (fun (v, _) -> key_v v) vars &&
-                  List.exists (fun (v, _) -> not (key_v v)) vars &&
+             when VarSet.exists key_v w_fvs &&
+                  VarSet.exists (fun v -> not (key_v v)) w_fvs &&
                   (List.exists shares_witness c0optis || List.exists shares_witness c0suboptis) ->
              let source, derived = List.partition (fun (source, _, _) -> source) cands in
              if Trace.enabled () then (
@@ -2839,7 +2844,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
              source @ derived
            | _ -> cands in
          List.iter (fun (_, acc, row) -> try_trans_ineq (acc, row)) cands;
-         if List.exists (fun (v,_) -> hidden v) vars
+         if VarSet.exists hidden w_fvs
             && use_fit joint_search then
            let upper = projected_goal_bounds ~cmp_v ~hidden ~eqn:d_eqn' ~ineqn:d_ineqn' w in
            (* Either upper bound suffices. Keeping both alternatives can
@@ -2907,7 +2912,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
           ()
       done;
       if !abd_rotations > 0 && !abd_prune_at > 1 && c_eqn0 <> [] &&
-         not (VarMap.is_empty d_eqs0) && use_affine_fit () then (
+         not (MonMap.is_empty d_eqs0) && use_affine_fit () then (
         let try_fits fit =
           let fitted = fit ~spend_first ~cmp_v samples d_eqs0 c_eqn0 in
           if not (WSet.is_empty fitted) then
@@ -2997,7 +3002,7 @@ module NumAbd = struct
     num_to_formula (cnj_to_num_formula concl)
 
   let is_taut (eqs, ineqs, optis, suboptis) =
-    VarMap.is_empty eqs && VarMap.is_empty ineqs && optis=[] && suboptis=[]
+    MonMap.is_empty eqs && MonMap.is_empty ineqs && optis=[] && suboptis=[]
 
   let pr_branch pp (_, (d_eqn, d_ineqn),
                     (c_eqn, c_ineqn, c_optis, c_suboptis)) =
@@ -3086,7 +3091,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     map_some (fun (rn, sb) ->
         let inputs = varmap_domain rn in
         if not (VarSet.subset (fvs_2w pair) inputs) then None else
-        let change w = diff ~cmp_v (subst_w ~cmp_v sb (rename_w rn w))
+        let change w = diff ~cmp_v (subst_w ~cmp_v sb (rename_w ~cmp_v rn w))
             (subst_w ~cmp_v sb w) in
         let da = change a and db = change b in
         let fixed w = not (zero_p w) && VarSet.subset (fvs_w w) inputs &&
@@ -3201,28 +3206,15 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
   abd_timeout_flag := false;
   abd_candidates_flag := false;
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,cst1,_) (vars2,cst2,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
-  (*[* Format.printf "NumS.abd: iter_no=%d@ bvs=%s@\n%!"
-    iter_no
-    (String.concat "," (List.map var_str (VarSet.elements bvs))); *]*)
-  (*[* Format.printf "NumS.abd: brs=@\n| %a@\n%!"
-    (pr_line_list "| " pr_br4) brs;
-   *]*)
+  let cmp_w = order_rows cmp_v in
   let brs = List.map
       (fun (nonrecursive_branch, chi_pos, prem, concl) ->
-         (*[* Format.printf "NumS.abd: splitting premise=@\n%a@\n%!"
-           pr_formula prem; *]*)
          let d_eqn, d_ineqn, d_optis, d_suboptis =
            split_flatten ~cmp_v prem in
          let fixed = fixed_for prem in
-         let d_eqn = if VarMap.is_empty fixed then d_eqn else
+         let d_eqn = if MonMap.is_empty fixed then d_eqn else
              let used = fvs_formula prem in
-             unsubst (VarMap.filter (fun v _ -> VarSet.mem v used) fixed) @ d_eqn in
+             unsubst (MonMap.filter (fun m _ -> mon_all_in used m) fixed) @ d_eqn in
          (* We normalize to reduce the number of opti and subopti
             disjunctions. Also recovers implicit equalities
             due to optis. *)
@@ -3231,8 +3223,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                d_extremum_bounds =
              solve_aux ~charge:(search_row_charge "abd_branches.prepare")
                ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
-               ~eqs:VarMap.empty ~ineqs:VarMap.empty
-               ~eqs':VarMap.empty ~cnj:[] ~cnj':[]
+               ~eqs:MonMap.empty ~ineqs:MonMap.empty
+               ~eqs':MonMap.empty ~cnj:[] ~cnj':[]
                ~eqn:d_eqn ~ineqn:d_ineqn
                ~optis:d_optis ~suboptis:d_suboptis in
            (*[* Format.printf
@@ -3407,7 +3399,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                   pr_w_subst eqs pr_ineqs ineqs pr_optis optis
                   pr_suboptis suboptis; *]*)
               let u_eqn, u_ineqn, u_optis, u_suboptis as u =
-                subst_chi chi_sb chi_pos in
+                subst_chi ~cmp_v chi_sb chi_pos in
               (*[* Format.printf
                 "brc_eqn=%a@\nbrc_ineqn=%a@\nbrc_optis=%a@\n\
                  brc_suboptis=%a@\n%!"
@@ -3461,7 +3453,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
            | exception Terms.Contradiction _ -> ()
            | eqs, ineqs, optis, suboptis ->
              let u_eqn, u_ineqn, u_optis, u_suboptis =
-               subst_chi chi_sb chi_pos in
+               subst_chi ~cmp_v chi_sb chi_pos in
              let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
              if not (search_implies ~round_int "abd_branches.discarded_implies" ~cmp_v ~cmp_w q.uni_v
                        eqs ineqs optis suboptis
@@ -3543,10 +3535,10 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
              | Eq (Lin (_,_,v), Lin (_,_,w), lc)
                when q.uni_v v && q.uni_v w -> false
              | Eq (Lin (_,_,b), t, lc)
-               when q.uni_v b &&
+               when q.uni_v b && not (has_var_term b t) &&
                     Terms.var_not_left_of q b (Terms.num t) -> true
              | Eq (t, Lin (_,_,b), lc)
-               when q.uni_v b &&
+               when q.uni_v b && not (has_var_term b t) &&
                     Terms.var_not_left_of q b (Terms.num t) -> true
              | _ -> false)
            (List.map (expand_atom true) concl_eqs))
@@ -3555,7 +3547,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
        upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars}
       ~discard validation ~validate ~neg_validate
-      (VarMap.empty, VarMap.empty, [], []) brs in
+      (MonMap.empty, MonMap.empty, [], []) brs in
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
@@ -3676,10 +3668,10 @@ let project ~cmp_v ~cmp_w ineqs ineqn =
   let rec proj ineqs ineqn =
     match ineqn with
     | [] -> ineqs
-    | ([], cst, _)::ineqn (* when cst <=/ !/0 *) -> proj ineqs ineqn
-    | ((v,k)::vars, cst, loc)::ineqn ->
+    | ([], cst, _)::ineqn -> proj ineqs ineqn
+    | ((m,k)::vars, cst, loc)::ineqn ->
       let left, right =
-        try VarMap.find v ineqs
+        try MonMap.find m ineqs
         with Not_found -> affine_empty, affine_empty in
       let ineq_l, ineq_r, more_ineqn = 
         let ohs = mult (!/(-1) // k) (vars, cst, loc) in
@@ -3693,16 +3685,13 @@ let project ~cmp_v ~cmp_w ineqs ineqn =
       in
       let more_ineqn = List.filter
         (function
-        | [], cst, _ (* when cst <=/ !/0 *) -> false
+        | [], cst, _ -> false
         | _ -> true)
         more_ineqn in
-      (*[* Format.printf
-        "NumS.project: v=%s@\nmore_ineqn=@ %a@\n%!"
-        (var_str v) pr_ineqn more_ineqn; *]*)  
       let ineqn =
         merge cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let ineqs =
-        VarMap.add v
+        MonMap.add m
           (add_to_affine ~is_lhs:true ineq_l left,
            add_to_affine ~is_lhs:false ineq_r right) ineqs in
       proj ineqs ineqn in
@@ -3711,9 +3700,6 @@ let project ~cmp_v ~cmp_w ineqs ineqn =
 exception Not_satisfiable
 
 let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
-  (*[* Format.printf
-    "NumS.strict-sat: test strict=%a@\nineqs=@ %a@\nineqn=@ %a@\n%!"
-     pr_ineq ineq pr_ineqs ineqs pr_ineqn ineqn; *]*)  
   let rec proj strict ineqs ineqn =
     match ineqn with
     | [] -> ineqs
@@ -3723,9 +3709,9 @@ let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
       proj false ineqs ineqn
     | ([], cst, loc)::_ ->
       raise Not_satisfiable
-    | ((v,k)::vars, cst, loc)::ineqn ->
+    | ((m,k)::vars, cst, loc)::ineqn ->
       let left, right =
-        try VarMap.find v ineqs
+        try MonMap.find m ineqs
         with Not_found -> affine_empty, affine_empty in
       let ohs = mult (!/(-1) // k) (vars, cst, loc) in
       let ineq_l, ineq_r, more_ineqn = 
@@ -3741,25 +3727,17 @@ let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
            else [ohs], [],
                 affine_map_to_list (fun rhs -> diff ~cmp_v ohs rhs) right)
       in
-      (*[* Format.printf
-        "NumS.strict-sat-proj: v=%s k=%s@ ohs=%a@\nleft=@ \
-         %a@\nright=@ %a@\nmore_ineqn=@ %a@\nrem_ineqn=@ %a@\n%!"
-        (var_str v) (string_of_num k) pr_w ohs pr_eqn
-        (affine_to_ineqn left) pr_eqn (affine_to_ineqn right)
-        pr_ineqn more_ineqn pr_ineqn ineqn; *]*)  
       let more_ineqn = List.filter
         (function
-          | ([], cst, _) when strict && cst </ !/0 ->
-            false
-          | ([], cst, _) when not strict && cst <=/ !/0 ->
-            false
+          | ([], cst, _) when strict && cst </ !/0 -> false
+          | ([], cst, _) when not strict && cst <=/ !/0 -> false
           | [], cst, loc -> raise Not_satisfiable
           | w -> true)
         more_ineqn in
       let ineqn =
         merge cmp_w (List.sort cmp_w more_ineqn) ineqn in
       let ineqs =
-        VarMap.add v
+        MonMap.add m
           (add_to_affine ~is_lhs:true ineq_l left,
            add_to_affine ~is_lhs:false ineq_r right)
           ineqs in
@@ -3769,15 +3747,13 @@ let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
       ignore (proj true (proj false ineqs ineqn) [ineq]);
       true
     with Not_satisfiable -> false in
-  (*[* Format.printf
-    "NumS.strict-sat: result %b@\n%!" res; *]*)
   res
 
 let sorted_strict_sat ~cmp_v ~cmp_w ineqs ~strict:((vars,_,_) as row) ineqn =
   (* The rational search can still use bounds that integer pruning would
      discard. Only the explicit weakening heuristic takes a unit step. *)
   let row =
-    if !strong_int_pruning && List.for_all (fun (v,_) -> var_sort v = Int_sort) vars then
+    if !strong_int_pruning && List.for_all (fun (m,_) -> Mon.is_int m) vars then
       let vars,cst,loc = norm_by_lcd row in
       vars,cst +/ !/1,loc
     else row in
@@ -3992,7 +3968,7 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
          [g_ineqn]) in
   (*[* Format.printf "NumS.prune_redund:@\ninit_ineqn=@ %a@\n%!"
     pr_ineqn init_ineqn; *]*)
-  let init_ineqs = project ~cmp_v ~cmp_w VarMap.empty
+  let init_ineqs = project ~cmp_v ~cmp_w MonMap.empty
       (List.sort cmp_w init_ineqn) in
   let init_ineqs_for_subopti = project ~cmp_v ~cmp_w init_ineqs
       (List.sort cmp_w ineqn) in
@@ -4051,17 +4027,8 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
   then candidate else formula
 
 let prune_redundant q ?(allow_weakening=false) ?localvs ?(guard=[]) ~initstep cnj =
-  (*[* Format.printf
-    "NumS.prune_redundant: initstep=%b localvs=%a@\ncnj=@ %a@\n%!"
-    initstep pr_vars (match localvs with Some vs->vs|None->VarSet.empty)
-    pr_formula cnj; *]*)
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let more_guard, cnj =
     match localvs with
       | Some localvs when not initstep ->
@@ -4088,9 +4055,9 @@ let aggregate_result_caps ~cmp_v ~uni_v ~result_indices ~param_bvs polytopes fac
   if VarSet.cardinal result_indices < 2 then [] else
   let distance v =
     let bounds = map_some (fun (vars,_,_ as row) ->
-        if not (VarSet.subset (VarSet.remove v (fvs_w row)) param_bvs) then None
+        if w_has_nonlinear row || not (VarSet.subset (VarSet.remove v (fvs_w row)) param_bvs) then None
         else try
-          let a = List.assoc v vars in
+          let a = List.assoc [v] vars in
           Some (mult (minus_num (!/1 // abs_num a)) row)
         with Not_found -> None) faces in
     match bounds with
@@ -4113,15 +4080,15 @@ let aggregate_result_caps ~cmp_v ~uni_v ~result_indices ~param_bvs polytopes fac
     let last a b = match a=value, b=value with
       | true,false -> 1 | false,true -> -1 | _ -> cmp_v a b in
     let maximum direction =
-      let definition = diff ~cmp_v:last ([value,!/1],!/0,dummy_loc) direction in
+      let definition = diff ~cmp_v:last ([[value],!/1],!/0,dummy_loc) (norm_w ~cmp_v:last direction) in
       let upper (eqs,ineqs) = match subst_w ~cmp_v eqs direction with
         | [],c,_ -> c
         | _ ->
           let solved,bounds,_,_ = solve ~eqn:(definition :: unsubst eqs)
               ~ineqn:(unsolve ineqs) ~cmp_v:last ~cmp_w:(order_rows last) uni_v in
-          if VarMap.mem value solved then
-            match VarMap.find value solved with [],c,_ -> c | _ -> raise Not_found
-          else fst (CombMap.find [] (snd (VarMap.find value bounds))) in
+          if MonMap.mem [value] solved then
+            match MonMap.find [value] solved with [],c,_ -> c | _ -> raise Not_found
+          else fst (CombMap.find [] (snd (MonMap.find [value] bounds))) in
       try match List.map upper polytopes with
         | [] -> None | u::us -> Some (List.fold_left max_num u us)
       with Not_found -> None in
@@ -4215,14 +4182,14 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                     "NumS.disjelim: substituted p_ineqs=@\n%a@\n%!"
                     pr_ineqs p_ineqs; *]*)
                   (* Simplify downto preserved variables. *)
-                  let eqs = VarMap.filter
-                      (fun v _ -> VarSet.mem v preserved) eqs in
-                  let ineqs = VarMap.filter
-                      (fun v _ -> VarSet.mem v preserved) ineqs in
-                  let p_eqs = VarMap.filter
-                      (fun v _ -> VarSet.mem v preserved) p_eqs in
-                  let p_ineqs = VarMap.filter
-                      (fun v _ -> VarSet.mem v preserved) p_ineqs in
+                  let eqs = MonMap.filter
+                      (fun m _ -> mon_all_in preserved m) eqs in
+                  let ineqs = MonMap.filter
+                      (fun m _ -> mon_all_in preserved m) ineqs in
+                  let p_eqs = MonMap.filter
+                      (fun m _ -> mon_all_in preserved m) p_eqs in
+                  let p_ineqs = MonMap.filter
+                      (fun m _ -> mon_all_in preserved m) p_ineqs in
                   (*[* Format.printf
                     "NumS.disjelim: success opti_choice=@\n%a@\n%!"
                     pr_w_formula opti_subopti; *]*)
@@ -4316,27 +4283,26 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
   let faces, equations = split_map
       (fun (eqs, ineqs) ->
          let eq_classes = collect ~cmp_k:(compare_w ~cmp_v)
-             (List.map (fun (v, rhs) -> rhs, v)
-                (varmap_to_assoc eqs)) in
+             (List.map (fun (m, rhs) -> rhs, m)
+                (monmap_to_assoc eqs)) in
          let eq_sides = concat_map
              (fun (rhs, lvs) ->
                 let ws =
                   rhs::List.map
-                      (fun v -> [v, !/1], !/0, dummy_loc) lvs in
-                (*[* Format.printf "eq_class:@ %a@\n%!" pr_eqn ws; *]*)
+                      (fun m -> [m, !/1], !/0, dummy_loc) lvs in
                 let pairs = triangle ws in
                 map_some (fun (w1, w2) ->
                     let w = diff ~cmp_v w1 w2 in
                     match w with
                     | [], _, _ -> None
-                    | (v, k)::_, _, _ when k </ !/0 -> Some (mult !/(-1) w)
+                    | (m, k)::_, _, _ when k </ !/0 -> Some (mult !/(-1) w)
                     | _ -> Some w)
                   pairs)
              eq_classes in
          let ineqs = unsolve ineqs in
          let faces =
            ineqs @ eq_sides @ List.map (mult !/(-1)) eq_sides in
-         let _, res, _ = keep_nonredund ~cmp_v ~cmp_w ~check:(strict_sat ~cmp_v ~cmp_w) VarMap.empty faces in
+         let _, res, _ = keep_nonredund ~cmp_v ~cmp_w ~check:(strict_sat ~cmp_v ~cmp_w) MonMap.empty faces in
          (*[* Format.printf
            "ptop-ineqs=%a@\nptop-faces=%a@\nptop-res=%a@\n%!"
            pr_ineqn ineqs pr_ineqn faces pr_ineqn res; *]*)
@@ -4470,7 +4436,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
          with Not_found -> None) cands
                @ result in (* *)
   let sort_w (vars, cst, loc) =
-    let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) vars in
+    let vars = map_reduce ~cmp_k:(cmp_mon cmp_v) (+/) (!/0) vars in
     let vars =
       List.filter (fun (_,k) -> k <>/ !/0) vars in
     vars, cst, loc in
@@ -4826,11 +4792,12 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
       let affine_faces = WSet.elements (wset_of_list (List.concat faces)) in
       concat_map (fun (vars, _, lc as face) -> match vars with
         | [] | [_] -> []
-        | _ -> concat_map (fun (v, k) ->
-            if not (VarSet.mem v target_vs) then [] else
-            map_some (fun (sign, c) ->
-              if sign_num k = sign then Some (([v, k], abs_num k */ c, lc), face)
-              else None) thresholds) vars) affine_faces in
+        | _ -> concat_map (function
+            | [v], k when VarSet.mem v target_vs ->
+              map_some (fun (sign, c) ->
+                if sign_num k = sign then Some (([[v], k], abs_num k */ c, lc), face)
+                else None) thresholds
+            | _ -> []) vars) affine_faces in
   (* A bound deferred by the face search can also occur verbatim in a
      constructor. Use the same interface preference before filling a slot. *)
   let known = if guess then with_params suboptis else [] in
@@ -4870,22 +4837,15 @@ let disjelim q ?(previous=[]) ~target_vs ~preserve ~bvs ~param_bvs ~guess ~inits
     [], abd_cnj, cleanup ~preserve cnj, dsj_brs
 
 let simplify q ?(keepvs=VarSet.empty) ?localvs ?(guard=[]) elimvs cnj =
-  (*[* Format.printf "NumS.simplify: elimvs=%s;@\ncnj=@ %a@\n%!"
-    (String.concat "," (List.map var_str (VarSet.elements elimvs)))
-    pr_formula cnj; *]*)
-  (* FIXME: does [elimvs] give correct order of vars? Write test. *)
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let eqs, ineqs, optis, suboptis =
     solve ~cnj ~cmp_v ~cmp_w q.uni_v in
   let eqs =
-    VarMap.filter (fun v _ ->
-        VarSet.mem v keepvs || not (VarSet.mem v elimvs)) eqs in
+    MonMap.filter (fun m _ ->
+        match Mon.as_var m with
+        | Some v -> VarSet.mem v keepvs || not (VarSet.mem v elimvs)
+        | None -> true) eqs in
   (*let ineqs =
     List.filter (fun (v,_) ->
     VarSet.mem v keepvs || not (VarSet.mem v elimvs)) ineqs in*)
@@ -4903,17 +4863,8 @@ let simplify q ?(keepvs=VarSet.empty) ?localvs ?(guard=[]) elimvs cnj =
   VarSet.elements vs, ans
 
 let converge q ?(recover_caps=false) ?localvs ?(guard=[]) ?suppliers ~initstep cnj1 cnj2 =
-  (*[* Format.printf
-    "NumS.converge: initstep=%b localvs=%a@\ncnj1=@ %a@\ncnj2=@ %a@\n%!"
-    initstep pr_vars (match localvs with Some vs->vs|None->VarSet.empty)
-    pr_formula cnj1 pr_formula cnj2; *]*)
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   (*let params = map_opt params
     (List.fold_left
     (fun acc (_,ps) -> VarSet.union acc ps) VarSet.empty) in*)
@@ -4977,7 +4928,15 @@ let converge q ?(recover_caps=false) ?localvs ?(guard=[]) ?suppliers ~initstep c
 
 
 type state = w_subst * ineqs * optis * suboptis
-let empty_state = VarMap.empty, VarMap.empty, [], []
+let empty_state = MonMap.empty, MonMap.empty, [], []
+
+let state_has_nonlinear (eqs, ineqs, optis, suboptis) =
+  MonMap.exists (fun m w -> Mon.degree m >= 2 || w_has_nonlinear w) eqs ||
+  MonMap.exists (fun m (wl, wr) ->
+      Mon.degree m >= 2 || affine_exists w_has_nonlinear wl ||
+      affine_exists w_has_nonlinear wr) ineqs ||
+  List.exists (fun (w1, w2) -> w_has_nonlinear w1 || w_has_nonlinear w2) optis ||
+  List.exists (fun (w1, w2) -> w_has_nonlinear w1 || w_has_nonlinear w2) suboptis
 
 let formula_of_state (eqs, ineqs, optis, suboptis) =
   let cnj = expand_eqineqs eqs ineqs in
@@ -4991,9 +4950,7 @@ let formula_of_state (eqs, ineqs, optis, suboptis) =
 
 (* Solved numeric states use the unrestricted variable order of make_cmp. *)
 let state_cmp_v v1 v2 = compare v2 v1
-let state_cmp_w (xs,_,_) (ys,_,_) = match xs, ys with
-  | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
-  | (x,_)::_, (y,_)::_ -> state_cmp_v x y
+let state_cmp_w = order_rows state_cmp_v
 
 let state_has_case ?round_int ?charge ?charge_branch accepts (eqs, bounds, optis, suboptis) =
   exists_linear_case ?round_int ?charge ?charge_branch ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
@@ -5078,7 +5035,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
         ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead;
       ans in
-  match (try run Trace.Direct (fun _ -> VarMap.empty) with Terms.Suspect _ as first ->
+  match (try run Trace.Direct (fun _ -> MonMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
        candidates; the ones that fail could check a million. When the
@@ -5123,10 +5080,13 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       attempt (fun () ->
           let eqs,_,_,_ = satisfiable_case_charged
               ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
-          VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs) in
+          MonMap.filter (fun m (vs,_,_) ->
+              match Mon.as_var m with
+              | Some v -> vs=[] && VarSet.mem v vars
+              | None -> false) eqs) in
     let global = match constants used given with
       | None -> give_up () | Some fixed -> fixed in
-    let result = if VarMap.is_empty global then None else
+    let result = if MonMap.is_empty global then None else
         attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
     match result with Some answer -> answer | None ->
       if providers=[] then give_up ();
@@ -5136,7 +5096,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
               if n < size && subformula p d then c else []) providers in
           if supplied=[] then None else
             match constants (fvs_formula d) (given @ d @ supplied) with
-            | Some fixed when not (VarMap.for_all (fun v _ -> VarMap.mem v global) fixed) ->
+            | Some fixed when not (MonMap.for_all (fun m _ -> MonMap.mem m global) fixed) ->
               Some (d,fixed)
             | _ -> None) (Lazy.force guards) in
       if local=[] then give_up ();
@@ -5167,8 +5127,8 @@ let interval_rows phi =
 
 let two_variable_bounds x y phi =
   map_some (fun (vars, c, _) ->
-      if List.exists (fun (v, _) -> v <> x && v <> y) vars then None else
-      let coef v = try List.assoc v vars with Not_found -> !/0 in
+      if List.exists (fun (m, _) -> m <> [x] && m <> [y]) vars then None else
+      let coef v = try List.assoc [v] vars with Not_found -> !/0 in
       Some (coef x, coef y, minus_num c)) (interval_rows phi)
 
 let finite_integer_bounds rows =
@@ -5205,7 +5165,7 @@ let sample_interval_keys ~piecewise ~index ~key ~samples ~bands ~package pre loc
      the arms of a written min/max can still name its observations. *)
   let samples = if samples <> [] || not piecewise then samples else
       let endpoints = function
-        | [(v,a)], b, _ when v = index ->
+        | [([v],a)], b, _ when v = index ->
           let root = minus_num b // a in
           map_some (fun n -> try Some (int_of_num n) with
               Failure msg when msg = "int_of_big_int" -> None) [floor_num root; ceiling_num root]
@@ -5318,14 +5278,17 @@ let fit_interval_call ~index ~key ~samples ~bands ~package pre loc =
 let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
   let cmp_v = compare in
   let const x = [], x, loc in
-  let var v = [v,!/1], !/0, loc in
+  let var v = [[v],!/1], !/0, loc in
   let fresh () = var (Terms.fresh_num_var ()) in
   let rows = interval_rows pre in
   let graph first last sign =
     let cap (vars,c,_) =
-      let coef = try List.assoc key vars with Not_found -> !/0 in
-      let vars = List.remove_assoc key vars in
-      if coef */ sign <=/ !/0 || List.exists (fun (v,_) -> not (VarSet.mem v inputs)) vars
+      let coef = try List.assoc [key] vars with Not_found -> !/0 in
+      let vars = List.remove_assoc [key] vars in
+      if coef */ sign <=/ !/0 ||
+         List.exists (fun (m,_) -> match Mon.as_var m with
+             | Some v -> not (VarSet.mem v inputs)
+             | None -> true) vars
       then None else
       let vars,c,_ = mult (minus_num sign // coef) (vars,c,loc) in
       if List.for_all (fun (_,a) -> is_integer_num a) vars
@@ -5388,16 +5351,25 @@ let implies_cnj ?max_rows ?round_int state cnj =
    remaining bounds for a pivot mention only later variables, so a valuation
    of the retained rows extends in reverse pivot order over the rationals.
    With rounding, the rows still contain the integer projection. *)
-let project_exists_charged ~charge ?round_int ?(charge_cases=false) ~vars phi =
+let project_exists_charged ~charge ?round_int ?(charge_cases=false) ?(exact=true) ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
   let cmp_v x y = match VarSet.mem x vars, VarSet.mem y vars with
     | true,false -> -1 | false,true -> 1 | _ -> compare x y in
-  let cmp_w (xs,_,_) (ys,_,_) = match xs,ys with
-    | [],[] -> 0 | [],_ -> -1 | _,[] -> 1
-    | (x,_)::_,(y,_)::_ -> cmp_v x y in
-  let visible x _ = not (VarSet.mem x vars) in
+  let cmp_w = order_rows cmp_v in
+  let visible m _ = not (mon_has_any vars m) in
+  let hidden_nonlinear_w (mons, _, _) =
+    List.exists (fun (m, _) -> Mon.degree m >= 2 && mon_has_any vars m) mons in
+  let check_exact eqs bounds =
+    if exact &&
+       (MonMap.exists (fun m w ->
+            (Mon.degree m >= 2 && mon_has_any vars m) || hidden_nonlinear_w w) eqs ||
+        MonMap.exists (fun m (wl, wr) ->
+            (Mon.degree m >= 2 && mon_has_any vars m) ||
+            affine_exists hidden_nonlinear_w wl ||
+            affine_exists hidden_nonlinear_w wr) bounds)
+    then raise Nonlinear_elimination in
   let independent pair = VarSet.is_empty (VarSet.inter vars (fvs_2w pair)) in
   let unrestricted _ = false in
   try
@@ -5407,17 +5379,18 @@ let project_exists_charged ~charge ?round_int ?(charge_cases=false) ~vars phi =
        that atom intact so the projected domain still fits a single scheme. *)
     let common_o,branch_o = List.partition independent optis
     and common_s,branch_s = List.partition independent suboptis in
-    let shared = shared @ formula_of_state (VarMap.empty,VarMap.empty,common_o,common_s) in
+    let shared = shared @ formula_of_state (MonMap.empty,MonMap.empty,common_o,common_s) in
     let rec visit eqs bounds public cells = function
       | [] ->
-        let linear = expand_eqineqs (VarMap.filter visible eqs) (VarMap.filter visible bounds) in
+        check_exact eqs bounds;
+        let linear = expand_eqineqs (MonMap.filter visible eqs) (MonMap.filter visible bounds) in
         List.rev_append public linear :: cells
-      | (exact,pair)::rest ->
+      | (exact_ext,pair)::rest ->
         (* An earlier arm may have determined the last private coordinate.
            The residual extremum can then travel intact with this cell. *)
         let pair = subst_2w ~cmp_v eqs pair in
         if independent pair then
-          let atom = if exact then expand_opti pair else expand_subopti pair in
+          let atom = if exact_ext then expand_opti pair else expand_subopti pair in
           visit eqs bounds (atom::public) cells rest
         else
           List.fold_left (fun cells arm -> match cells with
@@ -5429,7 +5402,7 @@ let project_exists_charged ~charge ?round_int ?(charge_cases=false) ~vars phi =
                     solve ~charge ?round_int ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
                   visit eqs bounds public cells rest
                 with Terms.Contradiction _ -> cells) cells
-            (extremum_arms ~cmp_v ~intro_cho_ineq:false ~exact pair) in
+            (extremum_arms ~cmp_v ~intro_cho_ineq:false ~exact:exact_ext pair) in
     let pending = List.map (fun pair -> true,pair) branch_o @
                   List.map (fun pair -> false,pair) branch_s in
     let cells = visit eqs bounds [] [] pending in
@@ -5438,10 +5411,78 @@ let project_exists_charged ~charge ?round_int ?(charge_cases=false) ~vars phi =
     | _ -> List.map (fun cell -> shared @ cell) (unique_sorted cells)
   with Terms.Contradiction _ -> []
 
-let project_exists ?max_rows ?round_int ?charge_cases ~vars phi =
-  project_exists_charged ~charge:(row_charge max_rows) ?round_int ?charge_cases ~vars phi
+let project_exists ?max_rows ?round_int ?charge_cases ?exact ~vars phi =
+  project_exists_charged ~charge:(row_charge max_rows) ?round_int ?charge_cases ?exact ~vars phi
+
+(* Linear-only helpers for cyclic-value routines ([Cycles]). Any row with a
+   degree >= 2 monomial raises [Not_found], so linear point/polyhedron checks
+   never accept spurious monomial-relaxed solutions. *)
+module CycleLinear = struct
+  type lin_w = (var_name * num) list * num * loc
+  type w = lin_w
+  type w_subst = w VarMap.t
+  type w_atom =
+    | Eq_w of w | Leq_w of w | Opti_w of (w * w) | Subopti_w of (w * w)
+
+  let lin_of_w (mons, c, lc) : lin_w =
+    List.map (function [v], k -> v, k | _ -> raise Not_found) mons, c, lc
+
+  let w_of_lin (vs, c, lc) : (mon * num) list * num * loc =
+    List.map (fun (v, k) -> [v], k) vs, c, lc
+
+  let compare_comb vars1 vars2 =
+    let rec loop = function
+      | [], [] -> 0
+      | [], _ -> -1
+      | _, [] -> 1
+      | (v1, k1)::vars1, (v2, k2)::vars2 ->
+        let c = compare v1 v2 in
+        if c <> 0 then c
+        else
+          let c = compare_num k1 k2 in
+          if c <> 0 then c
+          else loop (vars1, vars2) in
+    loop (vars1, vars2)
+
+  module CombMap = Map.Make (struct
+      type t = (var_name * num) list
+      let compare = compare_comb
+    end)
+
+  let state_cmp_v = state_cmp_v
+  let zero_p (vs, c, _) = vs = [] && c =/ !/0
+  let fvs_w (vs, _, _) = vars_of_list (List.map fst vs)
+  let mult c (vs, cst, lc) = List.map (fun (v, k) -> v, c */ k) vs, c */ cst, lc
+  let norm_w ~cmp_v w = lin_of_w (norm_w ~cmp_v (w_of_lin w))
+  let sum_w ~cmp_v w1 w2 = lin_of_w (sum_w ~cmp_v (w_of_lin w1) (w_of_lin w2))
+  let diff ~cmp_v w1 w2 = lin_of_w (diff ~cmp_v (w_of_lin w1) (w_of_lin w2))
+  let equal_w ~cmp_v w1 w2 = zero_p (diff ~cmp_v w1 w2)
+  let compare_w ~cmp_v w1 w2 =
+    match diff ~cmp_v w1 w2 with
+    | [], cst, _ -> Num.compare_num cst !/0
+    | (_, k)::_, _, _ -> Num.compare_num k !/0
+  let subst_w ~cmp_v sb w =
+    let sb = VarMap.fold (fun v rhs acc -> MonMap.add [v] (w_of_lin rhs) acc) sb MonMap.empty in
+    lin_of_w (subst_w ~cmp_v sb (w_of_lin w))
+  let flatten ~cmp_v a =
+    match flatten ~cmp_v a with
+    | Eq_w w -> Eq_w (lin_of_w w)
+    | Leq_w w -> Leq_w (lin_of_w w)
+    | Opti_w (w1, w2) -> Opti_w (lin_of_w w1, lin_of_w w2)
+    | Subopti_w (w1, w2) -> Subopti_w (lin_of_w w1, lin_of_w w2)
+  let split_flatten ~cmp_v phi =
+    let eq, leq, opt, subopt = split_flatten ~cmp_v phi in
+    List.map lin_of_w eq, List.map lin_of_w leq,
+    List.map (fun (a, b) -> lin_of_w a, lin_of_w b) opt,
+    List.map (fun (a, b) -> lin_of_w a, lin_of_w b) subopt
+  let expand_cst = expand_cst
+  let expand_w w = expand_w (w_of_lin w)
+  let expand_atom equ w = expand_atom equ (w_of_lin w)
+  let taut_ineq (vs, c, _) = vs = [] && c <=/ !/0
+end
 
 let cycle_rows phi =
+  let open CycleLinear in
   let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v phi in
   if opt<>[] || subopt<>[] then raise Not_found;
   eq @ List.map (mult !/(-1)) eq @ leq
@@ -5454,6 +5495,7 @@ let eval_w point (vs,c,_) = List.fold_left (fun r (v,k) ->
    intersection is feasible exactly when its boundary contains a feasible
    point. Substitution on that boundary removes a coordinate. *)
 let cycle_point ?(pivot=(fun () -> ())) rows =
+  let open CycleLinear in
   let rec solve rows =
     let rec add point kept = function
       | [] -> Some point
@@ -5473,7 +5515,7 @@ let cycle_point ?(pivot=(fun () -> ())) rows =
    scalar multiples share a direction while keeping their sign. *)
 let normalize_cycle_row ((vs,c,_) as w) =
   let lead = match vs with (_,k)::_ -> k | [] -> c in
-  if lead =/ !/0 then w else mult (!/1 // abs_num lead) w
+  if lead =/ !/0 then w else CycleLinear.mult (!/1 // abs_num lead) w
 
 (* Same normalized linear part with a smaller or equal constant is implied
    without calling the LP solver. *)
@@ -5486,6 +5528,7 @@ let row_dominated (vs1,c1,_) (vs2,c2,_) =
    any feasible base point. Keep all intermediate coefficients rational.
    Returns [None] on entailment or [Some (q, scale)] violating [row]. *)
 let cycle_entails_counterexample ?lp_count ?pivot parent loc =
+  let open CycleLinear in
   let cmp_v = state_cmp_v and scale = Terms.fresh_num_var () in
   let lift (vs,c,lc) = norm_w ~cmp_v ((scale,c)::vs,!/0,lc) in
   let cone = ([scale,!/(-1)],!/0,loc)::List.map lift parent in
@@ -5525,11 +5568,12 @@ let witness_point pt (q, s) row =
    inequality gives a lower bound on this index. *)
 let cycle_bound v (vs,c,lc) =
   let k = List.assoc v vs in
-  k,mult (!/(-1) // k) (List.remove_assoc v vs,c,lc)
+  k,CycleLinear.mult (!/(-1) // k) (List.remove_assoc v vs,c,lc)
 
 (* Two lower bounds can compute |u| at a fresh witness. Keep the original
    rows as evidence, including their orientation, regardless of row order. *)
 let cycle_abs v allowed rows =
+  let open CycleLinear in
   let bounds = map_some (fun row -> try
       let k,rhs = cycle_bound v row in
       if k </ !/0 && VarSet.subset (fvs_w rhs) allowed then Some (rhs,row) else None
@@ -5547,6 +5591,7 @@ let cycle_abs v allowed rows =
    indices. Choose a tight absolute value when the caller settles its sign.
    The remaining rows are verified on the full caller after substitution. *)
 let cycle_opening parent hidden eq leq loc =
+  let open CycleLinear in
   let cmp_v = state_cmp_v and entails = cycle_entails parent loc in
   let known = VarSet.diff (List.fold_left (fun vs w -> VarSet.union vs (fvs_w w))
       VarSet.empty (eq @ leq)) hidden in
@@ -5576,6 +5621,7 @@ let cycle_coefficient v vs = try List.assoc v vs with Not_found -> !/0
    directions into the recession cone. Recurse on endpoint hyperplanes. This
    checks whole caller families even when a tight witness changes sign. *)
 let cycle_fibres parent hidden eq leq loc =
+  let open CycleLinear in
   let cmp_v = state_cmp_v and budget = ref !abd_timeout_count in
   let vars rows = List.fold_left (fun vs w -> VarSet.union vs (fvs_w w)) VarSet.empty rows in
   let feasible = function [] -> true | rows -> cycle_point rows<>None in
@@ -5610,20 +5656,19 @@ let cycle_fibres parent hidden eq leq loc =
             (List.map replace eq) (List.map replace leq)) ends) in
   cover parent eq leq
 
-(* sqrt(n/d) = sqrt(n*d)/d. Return an exact rational root when it exists,
-   or a rational upper bound for use in a sufficient implication. *)
 (* A definition of a hidden index: a linear term, or the absolute value of
    one. Each term mentions only known indices and earlier definitions. *)
 type opening_def = Opening_eq of term | Opening_abs of term
 
 let expand_opening_defs defs =
   List.map (function
-      | v, `Eq w -> v, Opening_eq (expand_w w)
-      | v, `Abs u -> v, Opening_abs (expand_w u)) defs
+      | v, `Eq w -> v, Opening_eq (CycleLinear.expand_w w)
+      | v, `Abs u -> v, Opening_abs (CycleLinear.expand_w u)) defs
 
 (* Fourier-Motzkin projection, choosing the pivot with the fewest output
    rows and merging parallel half-spaces at every stage. *)
 let project_cycle_rows ?(reduce=false) vars initial loc =
+  let open CycleLinear in
   let cmp_v = state_cmp_v in
   let limit = List.length initial * List.length initial in
   let constraints rows =
@@ -5665,6 +5710,7 @@ let project_cycle_rows ?(reduce=false) vars initial loc =
   eliminate (constraints initial) vars
 
 let project_cycle_domain hidden domain loc =
+  let open CycleLinear in
   let cmp_v = state_cmp_v in
   let eq,leq,opt,subopt = split_flatten ~cmp_v domain in
   if opt<>[] || subopt<>[] then raise Not_found;
@@ -5687,6 +5733,7 @@ let project_cycle_domain hidden domain loc =
    Substitute those arguments before discarding the source scheme's private
    coordinates. Equality pivots can remove most of the local variables. *)
 let cycle_alias ~premise ~hidden opening loc =
+  let open CycleLinear in
   try
     let parent = cycle_rows premise in
     cycle_point parent<>None &&
@@ -5696,16 +5743,8 @@ let cycle_alias ~premise ~hidden opening loc =
   with Not_found | Terms.Contradiction _ -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
-(* The tight opening of the hidden indices of [opening] under [premise],
-   validated on the whole premise: on each cell where the absolute values
-   have fixed signs the definitions are affine, and every residual row of
-   the opening must follow. Defining rows hold identically by construction;
-   rows independent of every absolute value are checked once at the root;
-   signs entailed by the current cell do not branch. Coverage proved by
-   fibres or projection does not give a term, so it gives no opening here. *)
 let instance_opening ?lp_count ~premise ~hidden opening loc =
-  (* Cap feasible sign cells rather than the static count of absolute values
-     so premises that settle early signs still validate. *)
+  let open CycleLinear in
   let cmp_v = state_cmp_v and max_cells = 64 in
   let count_point rows =
     (match lp_count with Some r -> incr r | None -> ());
@@ -5813,8 +5852,12 @@ let atom_violations positive =
    candidate slope, but only the original formulas can certify a key. *)
 let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
   let cmp_v = compare and zero = Cst (0,1) in
-  let coeff v (vs,_,_) = Option.value (List.assoc_opt v vs) ~default:!/0 in
-  let without v (vs,c,lc) = List.remove_assoc v vs,c,lc in
+  let has_in_composite v vs =
+    List.exists (fun (m, _) -> List.length m > 1 && List.mem v m) vs in
+  let coeff v (vs,_,_) =
+    if has_in_composite v vs then !/0
+    else Option.value (List.assoc_opt [v] vs) ~default:!/0 in
+  let without v (vs,c,lc) = List.remove_assoc [v] vs,c,lc in
   let upper phi =
     let rows = concat_map (function
         | Leq_w w -> [w]
@@ -5875,7 +5918,7 @@ let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
           | Some yes ->
             Option.map (fun no -> Terms.WIfLt (zero,g,yes,no))
               (List.find_opt (valid [Leq (g,zero,loc)] ~strict:false) candidates)) guards
-  with Projection_limit | Terms.Contradiction _ -> None
+  with Projection_limit | Nonlinear_elimination | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
 (* A countermodel either satisfies an opening's postcondition or violates
@@ -5949,11 +5992,12 @@ let project_single_cell ?max_rows ~vars ~admission phi =
    In a row a*r + b*d + c <= 0, the endpoint a*r+c=0 survives iff b<=0. *)
 let integer_observation_possible ~slack ~result vars facts =
   let hidden = VarSet.remove slack (VarSet.remove result vars) in
-  let tighten bounds (vs,c,lc) =
-    let strict = try List.assoc slack vs >/ !/0 with Not_found -> false in
-    let row = List.remove_assoc slack vs,c,lc in
+  let tighten bounds (vs,c,lc as w) =
+    if w_has_nonlinear w then raise Nonlinear_elimination;
+    let strict = try List.assoc [slack] vs >/ !/0 with Not_found -> false in
+    let row = List.remove_assoc [slack] vs,c,lc in
     let vs,c,_ = if strict then norm_by_lcd row else row in
-    let a = try List.assoc result vs with Not_found -> !/0 in
+    let a = try List.assoc [result] vs with Not_found -> !/0 in
     (* After clearing denominators a*r+c is integral. *)
     let upper = if strict then minus_num c -/ !/1 else minus_num c in
     match intersect_integer_bound bounds (a,upper) with
@@ -5977,6 +6021,7 @@ let integer_observation_possible ~slack ~result vars facts =
    span. At each row one pivot remains and its coefficient is forced. *)
 let integer_equalities_possible eqs =
   let equations = unsubst eqs and zero = !/0 in
+  if List.exists w_has_nonlinear equations then raise Nonlinear_elimination;
   List.for_all (fun (_,c,_) -> c =/ zero) equations ||
   let rows = Array.of_list (List.map norm_by_lcd equations) in
   let target = Array.map (fun (_,c,_) -> minus_num c) rows in
@@ -5998,7 +6043,7 @@ let integer_equalities_possible eqs =
       is_integer_num q && spans (row+1) free (subtract target q pivot) in
   let vars = Array.fold_left (fun vars row -> VarSet.union vars (fvs_w row)) VarSet.empty rows in
   let column v = Array.map (fun (terms,_,_) ->
-      try List.assoc v terms with Not_found -> zero) rows in
+      try List.assoc [v] terms with Not_found -> zero) rows in
   spans 0 (List.map column (VarSet.elements vars)) target
 
 (* Project onto integer coordinates before rounding. In a primitive row
@@ -6008,9 +6053,10 @@ let integer_equalities_possible eqs =
 let integer_tuple_possible ~slack ~coordinates vars facts =
   let visible = VarSet.add slack coordinates in
   let hidden = VarSet.diff vars visible in
-  let rounded (vs,c,lc) =
-    let strict = try List.assoc slack vs >/ !/0 with Not_found -> false in
-    expand_w (round_integer_row ~strict (List.remove_assoc slack vs,c,lc)) in
+  let rounded (vs,c,lc as w) =
+    if w_has_nonlinear w then raise Nonlinear_elimination;
+    let strict = try List.assoc [slack] vs >/ !/0 with Not_found -> false in
+    expand_w (round_integer_row ~strict (List.remove_assoc [slack] vs,c,lc)) in
   let leq w = Leq (rounded w,Cst (0,1),dummy_loc) in
   let neg w = mult !/(-1) w in
   let sides = function
@@ -6028,6 +6074,7 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
 let int_coordinates = VarSet.filter (fun v -> var_sort v = Int_sort)
 
 let sorted_point_possible ~slack state =
+  if state_has_nonlinear state then raise Nonlinear_elimination;
   let facts = formula_of_state state in
   let vars = fvs_formula facts in
   let coordinates = int_coordinates vars in
@@ -6075,8 +6122,8 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
   let positive_near_zero lc a b =
     match flatten ~cmp_v:compare (Leq (a,b,lc)) with
     | Leq_w (vs,c,lc) ->
-      let slope = try List.assoc d vs with Not_found -> !/0 in
-      let bound = expand_w (List.remove_assoc d vs,c,lc) in
+      let slope = try List.assoc [d] vs with Not_found -> !/0 in
+      let bound = expand_w (List.remove_assoc [d] vs,c,lc) in
       Leq ((if slope >/ !/0 then zero else gap),bound,lc)
     | _ -> assert false in
   let complements positive = concat_map (atom_violations positive) in
@@ -6103,6 +6150,7 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
        retain the cells for the final joint coverage test. *)
     let exact = ref true in
     let realized state =
+      if state_has_nonlinear state then raise Nonlinear_elimination;
       try realized ~slack:d state
       with Failure msg when msg = "int_of_big_int" ->
         exact := false; true in
@@ -6176,9 +6224,9 @@ let decode_cell d phi =
     | (Leq (_, _, _) as atom) :: rest ->
       (match flatten ~cmp_v:compare atom with
        | Leq_w (vs, c, lc) ->
-         let slope = match List.assoc_opt d vs with Some s -> s | None -> !/0 in
+         let slope = match List.assoc_opt [d] vs with Some s -> s | None -> !/0 in
          assert (slope >=/ !/0);
-         let vs = List.remove_assoc d vs in
+         let vs = List.remove_assoc [d] vs in
          if slope =/ !/0 then
            if vs = [] then
              if c >/ !/0 then None else aux closed strict rest
@@ -6197,13 +6245,17 @@ let cell_satisfiable_charged ~charge cell =
   charge 1;
   if cell.strict = [] then
     match satisfiable_charged ~charge cell.closed with
-    | Left _ -> false | Right _ -> true
+    | Left _ -> false
+    | Right st ->
+      if state_has_nonlinear st then raise Nonlinear_elimination else true
   else
     let d = Terms.fresh_num_var () in
     let zero = Cst (0, 1) in
     match satisfiable_charged ~charge (encode_cell d cell) with
     | Left _ -> false
-    | Right st -> not (implies_cnj_charged ~charge st [Leq (Lin (1, 1, d), zero, dummy_loc)])
+    | Right st ->
+      if state_has_nonlinear st then raise Nonlinear_elimination
+      else not (implies_cnj_charged ~charge st [Leq (Lin (1, 1, d), zero, dummy_loc)])
 
 let cell_violations { closed; strict } =
   let closed_viols = concat_map (fun atom ->
@@ -6446,7 +6498,8 @@ let quantified_clauses_valid ?max_rows ~prefix clauses =
    still benefit from the ordinary component probes. *)
 let has_conditional_key_bound ~keys phi =
   let direction key (vars,_,_) =
-    try sign_num (List.assoc key vars) with Not_found -> 0 in
+    if List.exists (fun (m, _) -> List.length m > 1 && List.mem key m) vars then 0
+    else try sign_num (List.assoc [key] vars) with Not_found -> 0 in
   let linear = lazy (satisfiable (List.filter (function Eq _ | Leq _ -> true | _ -> false) phi)) in
   let boundary t loc = match Lazy.force linear with
     | Left _ -> false
@@ -6466,18 +6519,19 @@ let has_conditional_key_bound ~keys phi =
    change of package width. Keep the key inside the call's permitted interval
    even where no choice avoids the guard. Such calls still have to be checked. *)
 let guarded_interval_call ?(checks=[]) ~inputs ~key ~result ~bands ~post pre loc =
-  let var v = [v,!/1], !/0, loc in
+  let var v = [[v],!/1], !/0, loc in
   let const c = [],c,loc in
   let sub a b = diff ~cmp_v:compare a b in
   let integral (vars,c,_) =
     is_integer_num c && List.for_all (fun (_,a) -> is_integer_num a) vars in
   let bounds v shift phi =
-    let row (vars,c,_) =
-      let coef = try List.assoc v vars with Not_found -> !/0 in
+    let row (vars,c,_ as w) =
+      if w_has_nonlinear w then None else
+      let coef = try List.assoc [v] vars with Not_found -> !/0 in
       if coef =/ !/0 then None else
-      let rest = List.remove_assoc v vars,c,loc in
+      let rest = List.remove_assoc [v] vars,c,loc in
       let vs,c,_ = sub (mult (minus_num !/1 // coef) rest) shift in
-      if List.for_all (fun (v,_) -> VarSet.mem v inputs) vs
+      if List.for_all (function ([v],_) -> VarSet.mem v inputs | _ -> false) vs
       then begin
         (* A fractional endpoint could discard the only integer witness. *)
         let bound = vs,c,loc in
@@ -6505,7 +6559,7 @@ let guarded_interval_call ?(checks=[]) ~inputs ~key ~result ~bands ~post pre loc
     let lower = combine false lows and upper = combine true highs in
     let first = combine false firsts and last = combine true lasts in
     let linear t = match flatten ~cmp_v:compare (Leq (t,Cst (0,1),loc)) with
-      | Leq_w w when integral w -> w | _ -> raise Not_found in
+      | Leq_w w when not (w_has_nonlinear w) && integral w -> w | _ -> raise Not_found in
     let bands = List.map (fun (l,u) -> linear l,linear u) bands in
     let half = !/1 // !/2 in
     let threshold u = sub (sum_w ~cmp_v:compare u (const half)) first in
@@ -6570,29 +6624,19 @@ let guarded_interval_call ?(checks=[]) ~inputs ~key ~result ~bands ~post pre loc
     let r = Lin (1,1,result) in
     if List.for_all (fun (l,u) -> match satisfiable ~state [Leq (l,r,loc); Leq (r,u,loc)] with
         | Left _ -> true | Right _ -> false) checks then [graph] else []
-  with Not_found | Terms.Contradiction _ -> []
+  with Not_found | Nonlinear_elimination | Terms.Contradiction _ -> []
      | Failure msg when msg = "int_of_big_int" -> []
 
 let holds q avs (eqs, ineqs, optis, suboptis : state) cnj : state =
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let state, _, _, _, _ = solve_scoped ~use_quants:(Fail_viol avs)
       ~eqs ~ineqs ~optis ~suboptis ~cnj ~cmp_v ~cmp_w q.uni_v in
   state
 
 let abductive_holds q ~bvs (eqs, ineqs, optis, suboptis : state) cnj =
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let state, _, _, _, quant_viol_cnj =
     solve_scoped ~use_quants:(Store_viol bvs)
       ~eqs ~ineqs ~optis ~suboptis ~cnj ~cmp_v ~cmp_w q.uni_v in
@@ -6601,17 +6645,22 @@ let abductive_holds q ~bvs (eqs, ineqs, optis, suboptis : state) cnj =
 (* For an affine template with the given coefficient columns and constant,
    eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
 let affine_validity ~charge loc columns constant eqs bounds =
-  let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_) =
+  let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_ as w) =
+    if w_has_nonlinear w then raise Not_found;
     let u = Terms.fresh_num_var () in
-    let cols = List.fold_left (fun map (v,k) ->
-        let xs,b = try VarMap.find v map with Not_found -> [],!/0 in
-        VarMap.add v ((u,minus_num k)::xs,b) map) cols vs in
+    let cols = List.fold_left (fun map (m,k) ->
+        match m with
+        | [v] ->
+          let xs,b = try VarMap.find v map with Not_found -> [],!/0 in
+          VarMap.add v ((u,minus_num k)::xs,b) map
+        | _ -> raise Not_found) cols vs in
     let signs = if nonnegative then Leq (Cst (0,1), Lin (1,1,u),loc)::signs else signs in
     VarSet.add u private_vars, cols, (u,minus_num c)::constant, signs in
   let initial = VarSet.empty, columns, constant, [] in
   let private_vars, cols, constant, signs = List.fold_left (add_row true)
       (List.fold_left (add_row false) initial (unsubst eqs)) (unsolve bounds) in
-  let row (xs,b) = expand_w (norm_w ~cmp_v:compare (xs,b,loc)) in
+  let row (xs,b) =
+    expand_w (norm_w ~cmp_v:compare (List.map (fun (v, k) -> [v], k) xs, b, loc)) in
   let zero = Cst (0,1) in
   let dual = VarMap.fold (fun _ col facts -> Eq (row col,zero,loc)::facts)
       cols (Leq (row (constant,!/0),zero,loc)::signs) in
@@ -6624,11 +6673,13 @@ let affine_validity ~charge loc columns constant eqs bounds =
    value nearest zero in the feasible interval of each coefficient. *)
 let coordinate_interval eqs bounds values v =
   let eval (vars,c,_) =
-    List.fold_left (fun n (u,k) -> n +/ k */ VarMap.find u values) c vars in
-  if VarMap.mem v eqs then
-    let n = Some (eval (VarMap.find v eqs)) in n,n
+    List.fold_left (fun n (m,k) ->
+        let prod = List.fold_left (fun acc u -> acc */ VarMap.find u values) !/1 m in
+        n +/ k */ prod) c vars in
+  if MonMap.mem [v] eqs then
+    let n = Some (eval (MonMap.find [v] eqs)) in n,n
   else
-    let lo,hi = try VarMap.find v bounds with Not_found -> affine_empty,affine_empty in
+    let lo,hi = try MonMap.find [v] bounds with Not_found -> affine_empty,affine_empty in
     let endpoint combine sides = match affine_map_to_list eval sides with
       | [] -> None | x::xs -> Some (List.fold_left combine x xs) in
     endpoint max_num lo, endpoint min_num hi
@@ -6645,6 +6696,7 @@ let constant_witness ~max_rows ~integer value phi loc =
   let found = ref None in
   let sample eqs bounds =
     charge 1;
+    if state_has_nonlinear (eqs, bounds, [], []) then false else
     let rec assign values = function
     | [] ->
       found := Some (expand_cst (VarMap.find coordinate values));
@@ -6685,6 +6737,7 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
       add hi (n +/ !/1)) in
   let collect eqs bounds =
     charge 1;
+    if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
     (match coordinate_interval eqs bounds VarMap.empty coordinate with
      | Some lo,Some hi -> add (floor_num hi) (ceiling_num lo)
      | _ -> raise Projection_limit);
@@ -6742,7 +6795,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
     let assign values v =
       VarMap.add v (nearest_in_interval (coordinate_interval eqs bounds values v) (!/0)) values in
     let values = List.fold_left assign VarMap.empty names in
-    let vs = List.map (fun (v,a) -> v,VarMap.find a values) (varmap_to_assoc normal) in
+    let vs = List.map (fun (v,a) -> [v],VarMap.find a values) (varmap_to_assoc normal) in
     expand_w (norm_w ~cmp_v:compare (vs,VarMap.find offset values,loc)) in
   (* All projected rows are homogeneous. A common rescaling turns finitely
      many strict violations into weak inequalities with unit margins. *)
@@ -6757,7 +6810,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
           (atom_violations violation atom)) cone in
   let full = !fuel in
   let attempt f = fuel := full;
-    try f () with Not_found | Projection_limit -> None in
+    try f () with Not_found | Projection_limit | Nonlinear_elimination -> None in
   let single cone = select (satisfiable_exn cone) live_cones in
   match attempt (fun () -> match single (List.concat forbidden_cones) with
       | None -> None | Some w -> accept [w]) with
@@ -6815,7 +6868,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
       | [] -> accept (List.map model states)
       | cells::rest ->
         let at_point point =
-          let vs = VarMap.fold (fun v a xs -> (a,VarMap.find v point)::xs) normal [offset,!/1] in
+          let vs = VarMap.fold (fun v a xs -> ([a],VarMap.find v point)::xs) normal [[offset],!/1] in
           let face = Leq (Cst (1,1),expand_w (norm_w ~cmp_v:compare (vs,!/0,loc)),loc) in
           try fit grid (List.map (fun st -> satisfiable_exn ~state:st [face]) states) rest
           with Terms.Contradiction _ -> None in
@@ -6838,7 +6891,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
             | Some form -> form | None -> raise Not_found) forbidden_cones in
         match accept faces with Some _ as guard -> guard | None ->
         let degrees cells = List.fold_left (fun n (eqs,_) ->
-            max n (VarSet.fold (fun v count -> if VarMap.mem v eqs then count else count+1)
+            max n (VarSet.fold (fun v count -> if MonMap.mem [v] eqs then count else count+1)
                      variables 0)) 0 cells in
         (* Any point retained in a smaller live region also witnesses a
            containing one. Apply this only after private indices are projected. *)
@@ -6867,7 +6920,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
                 add (k+1) (a :: b :: minus_num a :: minus_num b :: grid) in
             refine n (unique_sorted ~cmp:compare_num (add 1 grid)) in
         refine 0 [!/0])
-  with Projection_limit -> None
+  with Projection_limit | Nonlinear_elimination -> None
 
 (* The fuel of [separating_guard] bounds the number of satisfiability
    checks, and [separating_guard_max_rows] the rows one check may create.
@@ -6907,12 +6960,7 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
          with Terms.Contradiction _ -> count + 1)
       0 verif_cns in
   let cmp_v = make_cmp q in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let cmp_v v1 v2 =
     let c1 = q.uni_v v1 && not (VarSet.mem v1 bvs)
     and c2 = q.uni_v v2 && not (VarSet.mem v2 bvs) in
@@ -6925,8 +6973,10 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
     let rev_sb, _, _, _ =
       (* Do not use quantifiers. *)
       solve ~cnj ~cmp_v ~cmp_w q.uni_v in
-    VarMap.map expand_w
-      (VarMap.filter (fun v _ -> uni_v v) rev_sb) in
+    MonMap.fold (fun m w acc ->
+        match m with
+        | [v] when uni_v v -> VarMap.add v (expand_w w) acc
+        | _ -> acc) rev_sb VarMap.empty in
   (* The formula will be conjoined to the branches. Note that the
           branch will be non-recursive.  *)
   let public = List.map
@@ -7067,22 +7117,23 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
     else if c1 then 1
     else if c2 then -1
     else cmp_v v1 v2 in
-  let cmp_w (vars1,_,_) (vars2,_,_) =
-    match vars1, vars2 with
-    | [], [] -> 0
-    | _, [] -> -1
-    | [], _ -> 1
-    | (v1,_)::_, (v2,_)::_ -> cmp_v v1 v2 in
+  let cmp_w = order_rows cmp_v in
   let eqs, _, _, _ =
     solve ~cnj ~cmp_v ~cmp_w q.uni_v in
-  let c_eqn, eqs =
+  let single_eqs, comp_eqs =
+    partition_map
+      (function
+        | [v], w -> Left (v, w)
+        | m, w -> Right (m, w))
+      (MonMap.bindings eqs) in
+  let c_eqn, single_eqs =
     if no_csts
     then partition_map
         (function
           | v, ([], cst, lc) -> Left (cst, (v, lc))
           | eq -> Right eq)
-        (varmap_to_assoc eqs)
-    else [], varmap_to_assoc eqs in
+        single_eqs
+    else [], single_eqs in
   let c_eqn =
     collect ~cmp_k:Num.compare_num c_eqn in
   let leq (v1, _) (v2, _) =
@@ -7092,14 +7143,14 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
     concat_map
       (fun (cst, vars) ->
          let ov, olc = maximum ~leq vars in
-         let o = [ov, !/1] in
+         let o = [[ov], !/1] in
          map_some
            (fun (cv, lc) ->
               if cv=ov then None else Some (cv, (o, !/0, lc)))
            vars
          @ [ov, ([], cst, olc)])
       c_eqn in
-  let rows = c_eqs @ eqs in
+  let rows = c_eqs @ single_eqs in
   let eqs, retained = List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
   let sb, eqs = expand_subst ~cmp_v ~keep ~bvs (varmap_of_assoc eqs) in
   (* The rational pivot is useful for elimination, but it may erase an
@@ -7109,8 +7160,19 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
   let retained = retained @ VarSet.fold (fun v rows ->
       (v, VarMap.find v eqs) :: rows) (varmap_domain held) [] in
   let eqs = VarMap.filter (fun v _ -> not (VarMap.mem v held)) eqs in
-  let more = List.map (fun (v, (_, _, lc as w)) ->
+  let eqs_mon = VarMap.fold (fun v w acc -> MonMap.add [v] w acc) eqs MonMap.empty in
+  let more_single = List.map (fun (v, (_, _, lc as w)) ->
       Eq (Lin (1, 1, v), expand_w w, lc)) retained in
+  let more_comp = map_some (fun (m, (_, _, lc as w)) ->
+      if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
+        Some (Eq (expand_w ([m, !/1], !/0, lc), expand_w (subst_w ~cmp_v eqs_mon w), lc))
+      else
+        let row = norm_w ~cmp_v (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
+        if zero_p row then None
+        else
+          let lhs, rhs = expand_sides (norm_by_lcd row) in
+          Some (Eq (lhs, rhs, lc))) comp_eqs in
+  let more = more_single @ more_comp in
   (*[* Format.printf
     "NumS.separate_subst: no_csts=%b@ eq-keys=%a@ sb=%a@\n%!"
     no_csts pr_vars (varmap_domain eqs)
@@ -7121,9 +7183,9 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
   else
     let _, ineqn, optis, suboptis = split_flatten ~cmp_v cnj in
     (* FIXME: drop [keep] variables before substituting? *)
-    let ineqn = List.map (norm_by_lcd % subst_w ~cmp_v eqs) ineqn in
-    let optis = List.map (subst_2w ~cmp_v eqs) optis in
-    let suboptis = List.map (subst_2w ~cmp_v eqs) suboptis in
+    let ineqn = List.map (norm_by_lcd % subst_w ~cmp_v eqs_mon) ineqn in
+    let optis = List.map (subst_2w ~cmp_v eqs_mon) optis in
+    let suboptis = List.map (subst_2w ~cmp_v eqs_mon) suboptis in
     let ineqn = List.filter
         (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
         ineqn in
@@ -7148,7 +7210,7 @@ let separate_subst q ?(no_csts=false)
 let unexpand_cst lhs rhs loc =
   let unpack = function
     | Cst (i, j) -> [], !/i // !/j
-    | Lin _ as t -> [t], !/0
+    | (Lin _ | Mul _) as t -> [t], !/0
     | Add ts ->
       match List.rev ts with
       | Cst (i, j) :: vars -> vars, !/i // !/j
@@ -7213,13 +7275,17 @@ let residual_premise_guards ~protected phi =
   let rec eliminate acc = function
     | [] -> List.rev acc
     | Eq_w (vars, _, _ as w) :: rest ->
-      (match List.find_opt (fun (v, _) -> not (VarSet.mem v protected)) vars with
-       | Some (v, _) ->
-         let _, rhs = extract_v_subst v w in
-         let sb = VarMap.singleton v (norm_w ~cmp_v rhs) in
+      (match List.find_opt (function
+           | [v], _ ->
+             not (VarSet.mem v protected) &&
+             not (List.exists (fun (m, _) -> List.length m > 1 && List.mem v m) vars)
+           | _ -> false) vars with
+       | Some ([v], _) ->
+         let _, rhs = extract_v_subst [v] w in
+         let sb = MonMap.singleton [v] (norm_w ~cmp_v rhs) in
          let subst = subst_w_formula ~cmp_v sb in
          eliminate [] (subst (List.rev_append acc rest))
-       | None -> eliminate (Eq_w w :: acc) rest)
+       | _ -> eliminate (Eq_w w :: acc) rest)
     | atom :: rest -> eliminate (atom :: acc) rest in
   try expand_formula (eliminate [] (flatten_formula ~cmp_v phi))
   with Failure msg when msg = "int_of_big_int" -> phi
@@ -7233,11 +7299,13 @@ let residual_premise_guards ~protected phi =
 let refutes_recursive_step ?max_rows ~params ~guard step =
   Terms.preserving_fresh_ids @@ fun () ->
   let linear = List.filter (function
-      | Eq _ | Leq _ -> true
+      | (Eq _ | Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
       | Opti _ | Subopti _ -> false) in
   let guard = linear guard in
   if guard = [] || params = [] then None else
-  let step = linear step in
+  let step = List.filter (function
+      | Eq _ | Leq _ -> true
+      | Opti _ | Subopti _ -> false) step in
   let base = guard @ step in
   try
     match satisfiable ?max_rows base with
@@ -7259,31 +7327,11 @@ let refutes_recursive_step ?max_rows ~params ~guard step =
       | Left (Terms.Contradiction (_, _, _, lc)) -> Some lc
       | Left _ -> Some dummy_loc
       | Right _ -> None
-  with Projection_limit -> None
+  with Projection_limit | Nonlinear_elimination -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
 module Linear = struct
-  type nonrec w = w
-  type nonrec w_subst = w_subst
-  type nonrec w_atom = w_atom =
-    | Eq_w of w | Leq_w of w | Opti_w of (w * w) | Subopti_w of (w * w)
-  module CombMap = CombMap
-  let state_cmp_v = state_cmp_v
-  let compare_comb = compare_comb
-  let compare_w = compare_w
-  let equal_w = equal_w
-  let zero_p = zero_p
-  let fvs_w = fvs_w
-  let norm_w = norm_w
-  let mult = mult
-  let sum_w = sum_w
-  let diff = diff
-  let subst_w = subst_w
-  let flatten = flatten
-  let split_flatten = split_flatten
-  let expand_cst = expand_cst
-  let expand_w = expand_w
-  let expand_atom = expand_atom
+  include CycleLinear
   let implies_cnj_charged = implies_cnj_charged
   let search_row_charge = search_row_charge
   let cycle_rows = cycle_rows

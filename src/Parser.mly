@@ -233,6 +233,11 @@ alien_term:
   | order_term { Order_term $1 }
 ;
 
+alien_term_nostar:
+  | num_term_nostar { Num_term $1 }
+  | order_term { Order_term $1 }
+;
+
 alien_atom:
   | num_atom { Num_atom $1 }
   | order_atom { Order_atom $1 }
@@ -275,7 +280,7 @@ num_var:
   | LIDENT_NUMERIC { VNam (name_sort 1 $1, $1) }
 ;
 
-num_term:
+num_factor:
   | num_coef
     { let j,k = $1 in NumDefs.Cst (j,k) }
   | num_coef num_var
@@ -284,10 +289,31 @@ num_term:
     { NumDefs.Lin (-1,1,$2) }
   | num_var
     { NumDefs.Lin (1,1,$1) }
-  | num_term PLUS num_term
-    { NumDefs.add $1 $3 }
+  | MINUS LPAREN num_term RPAREN
+    { NumDefs.scale_term (-1) 1 $3 }
   | LPAREN num_term RPAREN
     { $2 }
+;
+
+num_prod:
+  | num_factor
+    { $1 }
+  | num_prod STAR num_factor
+    { NumDefs.mul $1 $3 }
+;
+
+num_term:
+  | num_prod
+    { $1 }
+  | num_term PLUS num_prod
+    { NumDefs.add $1 $3 }
+;
+
+num_term_nostar:
+  | num_factor
+    { $1 }
+  | num_term_nostar PLUS num_factor
+    { NumDefs.add $1 $3 }
 ;
 
 num_atom:
@@ -561,19 +587,58 @@ typ_comma_list:
 simple_typ:
   | LIDENT_ABCRST   { TVar (VNam (Type_sort, $1)) }
   | UIDENT          { TCons (CNam $1, []) }
+  | alien_term_nostar { Alien $1 }
+  | LPAREN RPAREN
+      { TCons (tuple, []) }
+  | LPAREN typ_with_star RPAREN
+      { $2 }
+  | LPAREN typ_with_star error
+      { unclosed "(" 1 ")" 3 }
+;
+
+typ_with_star:
+  | EX ex_binders DOT typ_with_star
+      { existential $2 [] $4 (get_loc ()) }
+  | EX ex_binders LBRACKET formula RBRACKET DOT typ_with_star
+      { existential $2 $4 $7 (get_loc ()) }
+  | simple_typ_with_star
+      { $1 }
+  | typ_with_star ARROW typ_with_star
+      { Fun ($1, $3) }
+  | typ_with_star_comma_list %prec below_COMMA
+      { TCons (tuple, List.rev $1) }
+  | UIDENT simple_typ_with_star
+      { match $2 with
+	| TCons (CNam "Tuple", args)
+	    (* syntax... *)
+	    when not (Hashtbl.mem unary_typs $1) ->
+	    TCons (CNam $1, args)
+	| _ -> TCons (CNam $1, [ $2 ]) }
+;
+
+typ_with_star_comma_list:
+  | typ_with_star COMMA typ_with_star
+      { [ $3 ; $1 ] }
+  | typ_with_star_comma_list COMMA typ_with_star
+      { $3 :: $1 }
+;
+
+simple_typ_with_star:
+  | LIDENT_ABCRST   { TVar (VNam (Type_sort, $1)) }
+  | UIDENT          { TCons (CNam $1, []) }
   | alien_term      { Alien $1 }
   | LPAREN RPAREN
       { TCons (tuple, []) }
-  | LPAREN typ RPAREN
+  | LPAREN typ_with_star RPAREN
       { $2 }
-  | LPAREN typ error
+  | LPAREN typ_with_star error
       { unclosed "(" 1 ")" 3 }
 ;
 
 formula:
   | formula_logand_list %prec below_LOGAND
       { List.rev $1 }
-  | typ EQUAL typ
+  | typ_with_star EQUAL typ_with_star
       { [Eqty ($1, $3, get_loc ())] }
   | alien_atom
       { [A $1] }

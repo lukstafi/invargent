@@ -10,17 +10,43 @@ val sort : Defs.sort
 
 type term =
   | Cst of int * int                  (** [Cst (i,j)] = $(i/j)$ *)
-  | Lin of int * int * Defs.var_name  (** [Lin [i,j,n]] = $(i/j)*n$ *)
+  | Lin of int * int * Defs.var_name  (** [Lin (i,j,n)] = $(i/j)*n$ *)
   | Add of term list
+  | Mul of term list
 
-val affine : term -> Num.num Defs.VarMap.t * Num.num
-val add_affine :
-  Num.num Defs.VarMap.t * Num.num -> Num.num Defs.VarMap.t * Num.num ->
-  Num.num Defs.VarMap.t * Num.num
-val integer_affine : Num.num Defs.VarMap.t * Num.num -> bool
+(** Canonically sorted non-empty product of numeric variables. A singleton
+    [[v]] is a linear coordinate; repeated variables represent powers. *)
+module Mon : sig
+  type t = Defs.var_name list
+  val compare : t -> t -> int
+  val of_var : Defs.var_name -> t
+  val as_var : t -> Defs.var_name option
+  val mul : t -> t -> t
+  val vars : t -> Defs.VarSet.t
+  val has_var : Defs.var_name -> t -> bool
+  val degree : t -> int
+  val is_int : t -> bool
+  val hvsubst : Defs.var_name Defs.VarMap.t -> t -> t
+  val pr : Format.formatter -> t -> unit
+end
+
+module MonMap : Map.S with type key = Mon.t
+
+type poly = Num.num MonMap.t * Num.num
+
+val poly_of_term : term -> poly
+val add_poly : poly -> poly -> poly
+val scale_poly : Num.num -> poly -> poly
+val mul_poly : poly -> poly -> poly
+val integer_poly : poly -> bool
+val is_nonlinear_poly : poly -> bool
+val is_nonlinear_term : term -> bool
+val is_nonlinear_rational_poly : poly -> bool
+val is_nonlinear_rational_term : term -> bool
 val term_sort : term -> Defs.sort
 
 val add : term -> term -> term
+val mul : term -> term -> term
 val diff : term -> term -> term
 
 type atom =
@@ -29,6 +55,9 @@ type atom =
   | Opti of term * term * Defs.loc
   | Subopti of term * term * Defs.loc
 type formula = atom list
+
+val is_nonlinear_atom : atom -> bool
+val is_nonlinear_formula : formula -> bool
 
 (** The complement of a weak inequality between integer terms. *)
 val int_complement : atom -> atom option
