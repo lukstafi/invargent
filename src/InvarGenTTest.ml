@@ -1361,6 +1361,25 @@ let pick = efunction
           Strategy.without ["value_patterns"] (fun () ->
               assert_rejected "without value_patterns failure recovery rejects" Num_contradiction
                 (fun () -> ignore (infer_source ~check:false source))));
+        "disabling value_patterns skips constructor-bound analysis in both layers" >:: (fun () ->
+          let weird =
+            "datatype Weird : int\n" ^
+            "datacons W : ∀n[Bool = Bool]. Integer n ⟶ Weird n\n" in
+          let on_answer_src =
+            weird ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          let on_failure_src =
+            weird ^
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          Strategy.without ["value_patterns"] (fun () ->
+              let schemes, annot = infer_source on_answer_src in
+              InvarGenT.check_annotated annot;
+              assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
+              assert_rejected "disabled value_patterns skips constructor bounds on failure"
+                Num_contradiction
+                (fun () -> ignore (infer_source ~check:false on_failure_src))));
       ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
