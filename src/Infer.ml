@@ -24,9 +24,11 @@ type cnstrnt =
           (VarSet.t * cnstrnt * formula * (unit -> unit)) list * cnstrnt
 | All of VarSet.t * cnstrnt
 | Ex of VarSet.t * cnstrnt
+| ArmCheck of loc
 
 let rec atoms_of_cnstrnt k = function
 | A cnj -> k cnj
+| ArmCheck _ -> k []
 | And [] -> k []
 | And [cn] -> atoms_of_cnstrnt k cn
 | And (cn::cns) ->
@@ -60,6 +62,7 @@ let rec pr_cnstrnt ppf = function
   | Ex (vs, cn) ->
     fprintf ppf "@[<0>∃%a.@ %a@]"
       (pr_sep_list "," pr_tyvar) (VarSet.elements vs) pr_cnstrnt cn
+  | ArmCheck lc -> fprintf ppf "arm(%a)" pr_loc lc
 
 and pr_disj_cnstrnt v ppf (vs, c, d, _) =
      fprintf ppf "@[<0>%a ∧@ (∀%a,%s.%a@ ⟹@ Φ)@]" pr_cnstrnt c
@@ -507,6 +510,44 @@ let rec single_assert_false = function
     | Lam (_, [_, _, e], loc) -> single_assert_false e
     | _ -> false
 
+(* [evals_to_assert_false e] holds when evaluating [e] unconditionally reaches
+   [assert false] without crossing a function abstraction or branch.
+   [ends_in_assert_false e] holds when every tail path of an arm ends in
+   [assert false] (including single- or multi-arm functions/matches whose arms
+   all end in [assert false]). Both match exhaustively over [Terms.expr]. *)
+let rec evals_to_assert_false = function
+    | AssertFalse _ -> true
+    | Var _ | Num _ | String _ | Lam _ | ExLam _ -> false
+    | NumAdd (e1, e2, _) | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | NumCoef (_, e, _) | RuntimeFailure (e, _) | Letrec (_, _, _, _, e, _) ->
+      evals_to_assert_false e
+    | Cons (_, args, _) -> List.exists evals_to_assert_false args
+    | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+      || evals_to_assert_false e3
+
+let rec ends_in_assert_false = function
+    | AssertFalse _ -> true
+    | Var _ | Num _ | String _ -> false
+    | NumAdd (e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | NumCoef (_, e, _) | RuntimeFailure (e, _) -> evals_to_assert_false e
+    | Cons (_, args, _) -> List.exists evals_to_assert_false args
+    | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
+      evals_to_assert_false arg
+      || (cls <> [] && List.for_all (fun (_, _, e) -> ends_in_assert_false e) cls)
+    | App (e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      cls <> [] && List.for_all (fun (_, _, e) -> ends_in_assert_false e) cls
+    | Letrec (_, _, _, _, e, _) -> ends_in_assert_false e
+    | Letin (_, _, e1, e2, _) ->
+      evals_to_assert_false e1 || ends_in_assert_false e2
+    | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+      || ends_in_assert_false e3
+
 let impl prem concl =
   if prem=[] || concl = A [] || concl = And []
   then concl else Impl (prem, concl)
@@ -590,7 +631,7 @@ let necessary_contract gamma anchor body =
     | Ex (_, part) | Impl ([], part) -> collect acc part
     | Impl (prem, part) when List.for_all (function Eqty _ -> true | _ -> false) prem ->
       facts, (prem, part) :: pending
-    | All _ | Or _ | Impl _ -> acc in
+    | All _ | Or _ | Impl _ | ArmCheck _ -> acc in
   let rec close (facts, pending) =
     let solved = unify ~use_quants:false empty_q facts in
     let apply = subst_typ solved.cnj_typ in
@@ -629,7 +670,7 @@ let guard_context contracts observations =
     | Ex (_, part) | Impl ([], part) -> collect acc part
     | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
       when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
-    | All _ | Or _ | Impl _ -> acc in
+    | All _ | Or _ | Impl _ | ArmCheck _ -> acc in
   let observe acc = function
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -955,8 +996,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let _, checked = fold_map (fun shadowed cl ->
           let checked =
-            aux_cl_in scope ~in_neg ~shadowed ~constrain_scrutinee:(not in_neg && all_neg)
-              0 gamma t1 t2 cl in
+            aux_cl_in scope ~is_arm:true ~in_neg ~shadowed
+              ~constrain_scrutinee:(not in_neg && all_neg) 0 gamma t1 t2 cl in
           shadowed || catches_all cl, checked) false cls in
       let cns, cls = List.split checked in
       let cn = List.fold_left cn_and
@@ -1135,7 +1176,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Ex (vars_of_list [a0], cn_and cn_ex cn),
       e
 
-  and aux_cl_in scope ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
@@ -1205,7 +1246,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          else Keep_arm in
        pending := (arm, check) :: !pending
      | _ -> ());
-    let checked = impl (neg_prem @ g_cond) concl in
+    let arm_concl =
+      if is_arm && not (ends_in_assert_false e) && (prem <> [] || guards <> [])
+      then cn_and (ArmCheck (clause_loc arm)) concl
+      else concl in
+    let checked = impl (neg_prem @ g_cond) arm_concl in
     let checked = match erase_bodies with
       | Certified_guards (_, bounds) when List.mem_assq arm bounds ->
         (* Make the failed comparison a conclusion at this opening. All uses
@@ -1390,6 +1435,18 @@ let interval_call_key samples signature arrow body bands loc =
 
 let hidden_extremum_msg =
   "A min/max requirement constrains an index beyond its precondition or branch premise"
+
+let unreachable_arm_msg = "Unreachable match arm"
+
+let is_unreachable_arm = function
+  | Contradiction (_, msg, _, _) -> msg = unreachable_arm_msg
+  | _ -> false
+
+(* A dead-arm rejection discovered by a recovery retry outranks a stale
+   non-dead-arm failure from the earlier attempt. *)
+let prefer_unreachable ~fail retry =
+  if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
+  then retry else fail
 
 let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
@@ -2936,7 +2993,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     let p' = { fail.last with expr = e'; tests = tests' } in
                     Problem (p', function
                         | Ok ans -> Keep ans
-                        | Error _ -> Fail { fail with last = p' }))
+                        | Error retry_fail ->
+                          Fail { (prefer_unreachable ~fail retry_fail) with last = p' }))
             | _ -> None);
       };
       {
@@ -2950,7 +3008,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     let p' = { fail.last with expr = e'; tests = tests' } in
                     Problem (p', function
                         | Ok ans -> Keep ans
-                        | Error _ -> Fail fail))
+                        | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
             else None);
       };
     ] in
@@ -2970,7 +3028,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
               | NumS.Observe seen when !seen && retryable fail ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
-                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+                             function
+                             | Ok ans -> Keep ans
+                             | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
               | _ -> None);
         };
       ] in
@@ -3070,7 +3130,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with joint = NumS.Recover;
                                                            affine = NumS.Recover } },
-                             function Ok ans -> Keep ans | Error _ -> Fail fail))
+                             function
+                             | Ok ans -> Keep ans
+                             | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
               | _ -> None);
         };
       ] in
@@ -3710,21 +3772,26 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               {
                 switch = Some Strategy.value_patterns;
                 ask = On_failure (fun p fail ->
+                    (* Check [enabled] without marking reached so [-disable value_patterns]
+                       skips forcing [value_families]. *)
                     match defsig, fail.exn with
-                    | Some (_, _, ty), (NoAnswer _ | Contradiction _) ->
-                      Some (fun () ->
-                          let patterns = value_patterns (Lazy.force p.ctx.value_families)
-                              (fvs_typ ty) p.expr ty in
-                          if patterns = [] then Nothing
-                          else
-                            Problem ({ p with value_patterns = patterns }, function
-                                | Ok ans -> Keep ans
-                                | Error retry_fail ->
-                                  let flags = match fail.exn with
-                                    | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
-                                      NumS.{ timeout = false; candidates = false; fail = false }
-                                    | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
-                                  Fail { fail with flags }))
+                    | Some (_, _, ty), (NoAnswer _ | Contradiction _)
+                      when enabled Strategy.value_patterns ->
+                      (match value_patterns (Lazy.force p.ctx.value_families)
+                               (fvs_typ ty) p.expr ty with
+                       | [] -> None
+                       | patterns ->
+                         Some (fun () ->
+                             Problem ({ p with value_patterns = patterns }, function
+                                 | Ok ans -> Keep ans
+                                 | Error retry_fail ->
+                                   let chosen = prefer_unreachable ~fail retry_fail in
+                                   if chosen == retry_fail then Fail retry_fail else
+                                   let flags = match fail.exn with
+                                     | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
+                                       NumS.{ timeout = false; candidates = false; fail = false }
+                                     | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
+                                   Fail { fail with flags })))
                     | _ -> None);
               };
             ];
@@ -3768,34 +3835,36 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 {
                   switch = Some Strategy.value_patterns;
                   ask = On_answer (fun p incumbent ->
-                      let ans = found_value incumbent in
-                      match answer_packages ans, answer_scheme ans with
-                      | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
-                        let covered = match defsig with
-                          | Some ((_, _ :: _, _) as written_scheme) ->
-                            covers_written_domain written_scheme best_scheme loc
-                          | _ -> false in
-                        if covered then None
-                        else
-                          Some (fun () ->
-                              let patterns = value_patterns (Lazy.force p.ctx.value_families)
-                                  (fvs_formula guard) p.expr ty in
-                              if patterns = [] then Keep incumbent
-                              else
-                                let guard_mode =
-                                  if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
-                                let trial_p = { p with value_patterns = patterns;
-                                                       fits = { p.fits with guard = guard_mode } } in
-                                Tentative (trial_p, function
-                                    | Ok cand ->
-                                      let cand_ans = found_value cand in
-                                      (match answer_packages cand_ans, safe_scheme cand_ans with
-                                       | [], Some new_scheme
-                                         when strictly_broader_guard best_scheme new_scheme ->
-                                         Keep cand
-                                       | _ -> Keep incumbent)
-                                    | Error _ -> Keep incumbent))
-                      | _ -> None);
+                      if not (enabled Strategy.value_patterns) then None
+                      else
+                        let ans = found_value incumbent in
+                        match answer_packages ans, answer_scheme ans with
+                        | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
+                          let covered = match defsig with
+                            | Some ((_, _ :: _, _) as written_scheme) ->
+                              covers_written_domain written_scheme best_scheme loc
+                            | _ -> false in
+                          if covered then None
+                          else
+                            (match value_patterns (Lazy.force p.ctx.value_families)
+                                     (fvs_formula guard) p.expr ty with
+                             | [] -> None
+                             | patterns ->
+                               Some (fun () ->
+                                   let guard_mode =
+                                     if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
+                                   let trial_p = { p with value_patterns = patterns;
+                                                          fits = { p.fits with guard = guard_mode } } in
+                                   Tentative (trial_p, function
+                                       | Ok cand ->
+                                         let cand_ans = found_value cand in
+                                         (match answer_packages cand_ans, safe_scheme cand_ans with
+                                          | [], Some new_scheme
+                                            when strictly_broader_guard best_scheme new_scheme ->
+                                            Keep cand
+                                          | _ -> Keep incumbent)
+                                       | Error _ -> Keep incumbent)))
+                        | _ -> None);
                 };
               ];
           ] in
@@ -4021,10 +4090,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
 (** {2 Normalization} *)
 
 type branch = Terms.formula * Terms.formula
+type arm_premise = Terms.formula * Terms.formula * Defs.loc
 
 let rec remove_qns = function
   | All (_, cn) | Ex (_, cn) -> remove_qns cn
-  | A _ as cn -> cn
+  | (A _ | ArmCheck _) as cn -> cn
   | And cns -> And (List.map remove_qns cns)
   | Or (b0, disjs, cn) ->
     Or (b0, List.map
@@ -4114,7 +4184,7 @@ let prenexize cn =
     | All (vs, cn) when !at_uni ->
       q_add_vars upvs vs; aux upvs cn
     | Ex (vs, cn) when not !at_uni -> q_add_vars upvs vs; aux upvs cn
-    | (All _ | Ex _ | A _) -> ()
+    | (All _ | Ex _ | A _ | ArmCheck _) -> ()
     | And cns -> List.iter (aux upvs) cns
     | Or (v, disjs, subcn) ->
       let skip = Hashtbl.mem allvars v in
@@ -4142,7 +4212,7 @@ type 'a guarded_br = {
 }
 
 (* FIXME: needs a rewrite or better description. *)
-let normalize q cn =
+let normalize_with_arms q cn =
   let unify ?sb cnj = solve ~use_quants:false ?sb q cnj in
   (* Predicate variables for invariants of recursive definitions (some
      positive occs of unary pred vars are for postconditions). *)
@@ -4273,34 +4343,34 @@ let normalize q cn =
              NumS.formula_of_sort concl_num @
              OrderS.formula_of_sort concl_ord @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
-     disjuncts list list. *)
+     disjuncts list list, and real-code arm locations at this entry. *)
   let rec flat_and = function
-    | A cns -> cns, [], []
+    | A cns -> cns, [], [], []
+    | ArmCheck lc -> [], [], [], [lc]
     | And cns ->
-      let cnj, impls, dsjs = split3 (List.map flat_and cns) in
-      let cnj = List.concat cnj
-      and impls = List.concat impls
-      and dsjs = List.concat dsjs in
-      cnj, impls, dsjs
+      let cnj, impls, dsjs, arm_locs =
+        List.fold_right (fun cn (c, i, d, a) ->
+            let c', i', d', a' = flat_and cn in
+            c' @ c, i' @ i, d' @ d, a' @ a)
+          cns ([], [], [], []) in
+      cnj, impls, dsjs, arm_locs
     | Impl ([], concl) -> flat_and concl
     | Impl (prem, concl) ->
-      collect_chi_rec prem; [], [prem, concl], []
+      collect_chi_rec prem; [], [prem, concl], [], []
     | Or (_, disjs, cn) ->
-      [], [], [disjs, cn]      
+      [], [], [disjs, cn], []
     | All _ | Ex _ -> assert false in
-  (* Produces: normal branches and disjunction branches.
-     Normal branch: guard formula (conclusions sharing the premise),
-     premise formula, local conclusion formula.
-     Disjunction branch: premise formula, guard formula,
-     constraint-trigger pairs. *)
+  (* Produces: normal branches, disjunction branches, and unsplit source-arm
+     entry checks (captured before adding each arm's own body [cnj]). *)
   let rec flat_cn prem guard_cnj cn =
-    let cnj, impls, dsjs = flat_and cn in
+    let cnj, impls, dsjs, arm_locs = flat_and cn in
+    let arms0 = List.map (fun lc -> prem, guard_cnj, lc) arm_locs in
     let guard_cnj = cnj @ guard_cnj in
     let br0 = {guard_cnj; prem; concl=cnj} in
     let dsj_brs1 = List.map
         (fun dsjs ->
-           {prem; guard_cnj; concl=dsjs}) dsjs in
-    let brs, dsj_brs2 = List.split
+           {prem; guard_cnj; concl=dsjs}, []) dsjs in
+    let brs, dsj_brs2, arms_sub = split3
         (List.map
            (fun (more_prem, concl) ->
               let more_prem = List.filter
@@ -4312,18 +4382,20 @@ let normalize q cn =
               flat_cn
                 (more_prem @ prem) guard_cnj concl)
            impls) in
-    br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2) in
-  (* Produces: guard formula, and a list of: a disjunct constraint,
-     flat_cn result of the constraint (the [sol] part), a trigger. *)
-  let flat_dsj {prem=more_prem; guard_cnj; concl=(disjs, e_dsj)} =
-    let e_impls, e_disjs = flat_cn more_prem guard_cnj e_dsj in
-    guard_cnj, List.map
+    br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2),
+    arms0 @ List.concat arms_sub in
+  (* Produces: guard formula, arm extra guard, disjuncts, body branches,
+     body disjunctions, and body source-arm checks. *)
+  let flat_dsj ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj)}, arm_extra) =
+    let e_impls, e_disjs, e_arms = flat_cn more_prem guard_cnj e_dsj in
+    guard_cnj, arm_extra, List.map
       (fun (bs, cn, prem, trigger) ->
-         let c_impls, c_disj = flat_cn more_prem guard_cnj cn in
+         let c_impls, c_disj, c_arms = flat_cn more_prem guard_cnj cn in
          assert (c_disj = []);
+         assert (c_arms = []);
          cn, c_impls, prem, trigger)
       disjs,
-    e_impls, e_disjs in
+    e_impls, e_disjs, e_arms in
   let check_chi_exty =
     VarMap.for_all
       (fun v -> function
@@ -4335,7 +4407,7 @@ let normalize q cn =
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
      disjuncts as Right. *)
-  let solve_dsj forced (guard_cnj, dsjs, e_impls, e_disjs) =
+  let solve_dsj forced (guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) =
     let sb =
       (* TODO: optimize by precomputing unifiers for guard_cnj and
          e_cnj separately, before calling [solve_dsj]. *)
@@ -4408,31 +4480,41 @@ let normalize q cn =
       (*[* Format.printf "dsj-test: selected\n%a@\n%!"
         pr_cnstrnt cn; *]*)
       forced := false; trigger ();
-      Left (guard_cnj, c_impls, prem, e_impls, e_disjs)
+      Left (guard_cnj, arm_extra, c_impls, prem, e_impls, e_disjs, e_arms)
     | (cn, c_impls, prem, trigger)::_ when !forced ->
       (*[* Format.printf "dsj-test: forced selected\n%a@\n%!"
         pr_cnstrnt cn; *]*)
       forced := false; trigger ();
-      Left (guard_cnj, c_impls, prem, e_impls, e_disjs)
+      Left (guard_cnj, arm_extra, c_impls, prem, e_impls, e_disjs, e_arms)
     | _ ->
-      Right (guard_cnj, dsjs, e_impls, e_disjs) in
+      Right (guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) in
   let concat_brs more_brs =
     List.fold_left
-      (fun (brs, dsj_brs) (guard_cnj, c_impls, more_prem, e_impls, e_disjs) ->
+      (fun (brs, dsj_brs, arms)
+           (guard_cnj, arm_extra, c_impls, more_prem, e_impls, e_disjs, e_arms) ->
+         (* Root equations of the selected disjunct link the scrutinee type to
+            the opened package parameters for arms inside the body. *)
+         let c_root = match c_impls with {concl; _} :: _ -> concl | [] -> [] in
+         let arm_extra = c_root @ arm_extra in
          let more_brs =
            c_impls @ List.map
                (fun {guard_cnj; prem; concl} ->
                   {guard_cnj; prem = more_prem @ prem; concl}) e_impls in
+         let more_arms = List.map
+             (fun (arm_prem, arm_guard, arm_loc) ->
+                more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
+             e_arms in
          more_brs @ brs,
-         List.map (fun ({prem; guard_cnj; concl}) ->
-             {prem = more_prem @ prem; guard_cnj; concl})
-           e_disjs @ dsj_brs)
-      ([], []) more_brs in
-  let prepare_brs (brs, dsjs) =
+         List.map (fun ({prem; guard_cnj; concl}, inner_extra) ->
+             {prem = more_prem @ prem; guard_cnj; concl}, arm_extra @ inner_extra)
+           e_disjs @ dsj_brs,
+         arms @ more_arms)
+      ([], [], []) more_brs in
+  let prepare_brs (brs, dsjs, arms) =
     let dsjs = List.map flat_dsj dsjs in
     let brs = simplify_brs brs in
-    brs, dsjs in
-  let rec loop (brs, dsj_brs) =
+    brs, dsjs, arms in
+  let rec loop (brs, dsj_brs, arms) =
     (*[* Format.printf
       "normalize-loop: init #brs=%d #dsj_brs=%d@\n%!"
       (List.length brs) (List.length dsj_brs);
@@ -4444,20 +4526,25 @@ let normalize q cn =
     let more_brs, dsj_brs =
       if more_brs = [] then partition_map (solve_dsj (ref true)) dsj_brs
       else more_brs, dsj_brs in
-    let more_brs, more_dsj = prepare_brs (concat_brs more_brs) in
+    let more_brs, more_dsj, more_arms = prepare_brs (concat_brs more_brs) in
     let dsj_brs =
       more_dsj @ dsj_brs in
+    let arms = arms @ more_arms in
     (*[* Format.printf
       "normalize-loop: completed #brs=%d #dsj_brs=%d \
        brs=@\n%a@\nmore_brs=@\n%a@\n%!"
       (List.length brs) (List.length dsj_brs) pr_brs brs pr_brs more_brs;
     *]*)
-    if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs
-    else loop (more_brs @ brs, dsj_brs) in
+    if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, arms
+    else loop (more_brs @ brs, dsj_brs, arms) in
   let sol0 = flat_cn [] [] cn in
-  let brs, dsj_brs = loop (prepare_brs sol0) in
+  let brs, dsj_brs, arms = loop (prepare_brs sol0) in
   assert (dsj_brs = []);
   (*[* Format.printf "normalize: done@\n%!"; *]*)
+  exty_res_chi, brs, arms
+
+let normalize q cn =
+  let exty_res_chi, brs, _ = normalize_with_arms q cn in
   exty_res_chi, brs
 
 let vs_hist_alien_term increase = function

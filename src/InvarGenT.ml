@@ -14,13 +14,15 @@ open Defs
 open Terms
 open Aux
 
-let solve_checked check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+let solve_checked_with ?on_unreachable_arm check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
-  let exty_res_of_chi, brs = Infer.normalize q_ops cn in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
   (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
-  Invariants.solve ~check_only ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+  Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+
+let solve_checked check_only = solve_checked_with check_only
 
 let solver = solve_checked []
 

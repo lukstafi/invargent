@@ -320,8 +320,8 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Invariants.timeout_count := old_iterations_timeout
 
-let run_example ?test_annot ?cmp_sig ?full_annot name () =
-  test_case ?test_annot ?cmp_sig ?full_annot
+let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode name () =
+  test_case ?test_annot ?cmp_sig ?full_annot ?nodeadcode
     ~after:(fun out ->
       assert_equal ~printer:string_of_int 0
         (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
@@ -361,6 +361,7 @@ type rejection =
   | Not_converging  (** the main loop runs out of iterations: a budget stop, not a refutation *)
   | Hidden_extremum  (** a min/max requirement constrains an index beyond its precondition or branch premise (#7, #76) *)
   | Unavailable_key  (** no single admitted call key avoids every guarded band (#98) *)
+  | Unreachable_arm  (** a real-code source arm's premise is unsatisfiable (#205) *)
   | Type_abduction  (** term abduction finds no type answer *)
   | Source of string  (** a lexer, parser or scope error whose message contains the string *)
 
@@ -379,6 +380,7 @@ let pr_rejection = function
   | Not_converging -> "non-converging answers"
   | Hidden_extremum -> "a min/max requirement beyond the precondition or branch premise"
   | Unavailable_key -> "no admitted call key avoids every guarded band"
+  | Unreachable_arm -> "an unreachable real-code match arm"
   | Type_abduction -> "a failed term abduction"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
 
@@ -406,6 +408,8 @@ let rejection_of = function
     when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
+  | Terms.Contradiction (_, msg, _, _)
+    when msg = Invariants.unreachable_arm_msg -> Some Unreachable_arm
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
@@ -505,18 +509,22 @@ let real_code_originals = [
   "moving_native_menu", ["1 <= r", "True"], Type_mismatch;
   "narrowed_guard_key", ["1 <= r && r <= flag", "True"], Type_mismatch;
   "narrowed_result_band", ["1 <= r && r <= size", "True"; "r <= (-1)", "True"], Type_mismatch;
+  "observed_coordinate", ["r when r <= 0", "2"], Unreachable_arm;
   "opposite_result_bands", ["1 <= r && r <= width", "True"], Type_mismatch;
   "private_result_key", ["1 <= r && r <= flag", "True"], Type_mismatch;
   "public_interval_bound", ["2 <= r && r <= 4", "True"], Type_mismatch;
   "punctured_two_keys", ["1 <= r && r <= size", "True"], Type_mismatch;
   "reflected_result_key", ["1 <= r && r <= size", "True"], Type_mismatch;
   "result_dependent_key", ["1 <= r && r <= size", "True"], Type_mismatch;
+  "scaled_coordinate", ["r when r <= 0", "5"], Unreachable_arm;
   "scaled_result_key", ["1 <= r && r <= flag", "True"], Type_mismatch;
   "separated_result_keys", ["1 <= r && r <= size", "True"; "r <= (-1)", "True"], Type_mismatch;
   "staged_result_keys", ["1 <= r && r <= size", "True"], Type_mismatch;
+  "state_coordinate", ["r when r <= 0", "2"], Unreachable_arm;
   "state_dependent_interval", ["2 <= r && r <= 4", "True"], Type_mismatch;
   "switched_result_band", ["1 <= r && r <= flag", "True"], Type_mismatch;
   "tied_result_keys", ["1 <= r && r <= flag", "True"], Type_mismatch;
+  "translated_coordinate", ["r when r <= 1", "3"], Unreachable_arm;
   "two_input_interval", ["2 <= r && r <= 4", "True"], Type_mismatch;
   "unavailable_interval_key", ["0 <= r && r <= 0", "True"; "(-2) <= q && q <= (-2)", "True"], Type_mismatch;
   "unreachable_payload", ["tick n <= n && 1 <= n", " let unused = efunction x -> x in let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in let (x,y) = f (First Box) (S Z) in same x Box"], Type_abduction;
@@ -664,7 +672,7 @@ let tests = "InvarGenT" >::: [
         (* Running the program applies [only] to [Pick 0], which its only
            arm's guard rejects. The toplevel may break its report of the
            uncaught exception across lines. *)
-        test_case ~test_annot:true ~after:(fun out ->
+        test_case ~test_annot:true ~nodeadcode:false ~after:(fun out ->
             assert_equal ~printer:string_of_int 0
               (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
                             " 2>&1 | tr '\\n' ' ' | grep -q 'Exception: *Match_failure'")))
@@ -935,14 +943,67 @@ external let limit : Num 1 = "1."
                 Checker.check_program annot;
                 assert_equal ~printer:(fun s -> s) "Bool"
                   (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)))));
+      "premise-only numeric dead code is rejected under nodeadcode" >:: (fun () ->
+        let header =
+          "datatype Positive : int\n\
+           datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+           datatype Choice : int\n\
+           datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+           datacons High : ∀n, m [0 ≤ m]. Integer n * Integer m ⟶ Choice n\n" in
+        let dead_prog = header ^
+          "let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High (x, _), _ -> let _ = Pos (x + -1) in 0" in
+        let live_prog = header ^
+          "let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High (x, _), _ -> let _ = Pos x in 0\n\
+           let main = f (Low 0, 1) + f (High (0, 2), 3)" in
+        let avoid_prog =
+          "datatype Positive : int\n\
+           datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+           datatype Choice : int * int\n\
+           datacons Low : ∀n, m [n ≤ 0]. Integer m ⟶ Choice (n, m)\n\
+           datacons High : ∀n, m [m ≤ n]. Integer n ⟶ Choice (n, m)\n\
+           let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High x, _ -> let _ = Pos (x + -1) in 0\n\
+           let main = f (Low 1, 0) + f (High 2, 1)" in
+        let saved_nodeadcode = !Defs.nodeadcode
+        and saved_deadcode = !Defs.deadcode_flag in
+        Fun.protect ~finally:(fun () ->
+            Defs.nodeadcode := saved_nodeadcode;
+            Defs.deadcode_flag := saved_deadcode) (fun () ->
+            Defs.nodeadcode := true;
+            Defs.deadcode_flag := false;
+            assert_rejects "1<=n kills Low arm even when n is premise-only"
+              Num_budget dead_prog;
+            assert_bool "deadcode_flag is set on premise-only dead-code rejection"
+              !Defs.deadcode_flag;
+            let gamma, annot = infer_source live_prog in
+            Checker.check_program annot;
+            assert_bool "neighbouring live program infers f and calls both arms"
+              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
+            let avoid_gamma, avoid_annot = infer_source avoid_prog in
+            Checker.check_program avoid_annot;
+            assert_bool "avoidable dead branch keeps Low callable"
+              (List.mem_assoc "f" avoid_gamma && List.mem_assoc "main" avoid_gamma);
+            Defs.nodeadcode := false;
+            let dead_gamma, dead_annot = infer_source dead_prog in
+            Checker.check_program dead_annot;
+            assert_bool "dead_prog is accepted under -allow_dead_code"
+              (List.mem_assoc "f" dead_gamma)));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
-        let gamma, annot = infer_source
-            "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
-             let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0" in
-        Checker.check_program annot;
-        assert_equal ~printer:(fun s -> s) "Integer 0"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)));
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let gamma, annot = infer_source
+                "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+                 let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0" in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Integer 0"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma))));
       "lookup audit: Invariants.solve registers chiK_anchor from negative branch" >:: (fun () ->
         assert_rejects "efunction paired with assert false" Reachable_assert
           "let f = (efunction | x -> 0, assert false)");
@@ -1204,7 +1265,7 @@ let pick = efunction
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
       "#192: recursive written precondition reaches separate_precondition" >::
-        run_example "separate_precondition";
+        run_example ~nodeadcode:false "separate_precondition";
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
         assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
@@ -1321,6 +1382,74 @@ let pick = efunction
           "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
         check_kept "recursive narrowed"
           "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p");
+      "#182: value_patterns is reached only when a pattern trial runs" >::: [
+        "on-answer layer stays unreached without applicable constructor bounds" >:: (fun () ->
+          let need = "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" in
+          let box =
+            "datatype Box : int\n" ^
+            "datacons Mk : ∀n. Integer n ⟶ Box n\n" ^
+            "external let use_box : ∀n[0 ≤ n]. Box n → Bool = \"fun _ -> true\"\n" in
+          let check_unreached label source expected =
+            let (schemes, annot), reached =
+              Strategy.without [] (fun () ->
+                  let res = infer_source source in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_bool (label ^ ": value_patterns must stay unreached when no pattern applies")
+              (not reached);
+            InvarGenT.check_annotated annot;
+            assert_equal ~msg:label ~printer:(fun s -> s) expected
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)) in
+          check_unreached "integer parameter" (need ^ "let f = fun x -> need x")
+            "∀n[0 ≤ n]. Integer n → Bool";
+          check_unreached "unbounded datatype parameter" (box ^ "let f = fun b -> use_box b")
+            "∀n[0 ≤ n]. Box n → Bool");
+        "on-failure layer stays unreached without applicable constructor bounds" >:: (fun () ->
+          let source =
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          let reached =
+            Strategy.without [] (fun () ->
+                assert_rejected "written signature without constructor bounds" Num_contradiction
+                  (fun () -> ignore (infer_source ~check:false source));
+                List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "value_patterns must stay unreached on failure when no pattern applies"
+            (not reached));
+        "on-failure layer marks reached and runs trial when constructor bounds apply" >:: (fun () ->
+          let source =
+            "datatype Packet : int\n" ^
+            "datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n" ^
+            "let f : ∀n[n ≤ -1]. Packet n → Bool = fun p -> assert false" in
+          let (schemes, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source source in
+                res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "value_patterns should be reached when failure recovery runs a trial"
+            reached;
+          InvarGenT.check_annotated annot;
+          assert_equal ~printer:(fun s -> s) "∀n[n + 1 ≤ 0]. Packet n → Bool"
+            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
+          Strategy.without ["value_patterns"] (fun () ->
+              assert_rejected "without value_patterns failure recovery rejects" Num_contradiction
+                (fun () -> ignore (infer_source ~check:false source))));
+        "disabling value_patterns skips constructor-bound analysis in both layers" >:: (fun () ->
+          let weird =
+            "datatype Weird : int\n" ^
+            "datacons W : ∀n[Bool = Bool]. Integer n ⟶ Weird n\n" in
+          let on_answer_src =
+            weird ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          let on_failure_src =
+            weird ^
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          Strategy.without ["value_patterns"] (fun () ->
+              let schemes, annot = infer_source on_answer_src in
+              InvarGenT.check_annotated annot;
+              assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
+              assert_rejected "disabled value_patterns skips constructor bounds on failure"
+                Num_contradiction
+                (fun () -> ignore (infer_source ~check:false on_failure_src))));
+      ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
@@ -1711,10 +1840,13 @@ let pick = efunction
       "an impossible maximum excludes a failing branch" >:: test_case "impossible_maximum";
       "preserve guard evaluation and erase impossible payload clients" >::
         run_example "unreachable_payload";
-      "an opaque guard admits a type valid on either outcome" >:: run_example "opaque_guard";
+      "an opaque guard admits a type valid on either outcome" >::
+        run_example ~nodeadcode:false "opaque_guard";
       "a guard inside an opened package excludes both marked calls" >:: run_example "guard_contract";
-      "arithmetic can wrap before a constructor match" >:: run_example "guard_overflow";
-      "a local guard helper can keep its inferred index" >:: run_example "local_guard_helper";
+      "arithmetic can wrap before a constructor match" >::
+        run_example ~nodeadcode:false "guard_overflow";
+      "a local guard helper can keep its inferred index" >::
+        run_example ~nodeadcode:false "local_guard_helper";
       "a local recursive definition supplies a necessary guard contract" >:: run_example "local_guard_pair";
       "one package relation excludes two arms and preserves the live arm" >::
         run_example "local_packed_guards";
@@ -1853,6 +1985,54 @@ test (agree4 5)
               (signature_tokens actual = signature_tokens "∀n. Integer n → Bool"))
           ["agree2"; "agree4"];
         check_and_run annot);
+      "rounded integer retry uses the shared retry candidate budget" >:: (fun () ->
+        let source = {|
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
+external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
+let rec agree2 : ∀n. Integer n → Bool =
+  fun n ->
+    if n <= 0 then (let k = div2 n in let j = div2 n in same k j)
+    else if n <= 5 then (let k = div2 n in let j = div2 n in same k j)
+    else (let k = div2 n in let j = div2 n in same k j)
+|} in
+        let saved_timeout = !NumS.abd_timeout_count
+        and saved_cands = !NumS.abd_candidates_count
+        and saved_tflag = !NumS.abd_timeout_flag
+        and saved_cflag = !NumS.abd_candidates_flag in
+        let restore () =
+          NumS.abd_timeout_count := saved_timeout;
+          NumS.abd_candidates_count := saved_cands;
+          NumS.abd_timeout_flag := saved_tflag;
+          NumS.abd_candidates_flag := saved_cflag in
+        (* With a retry pool of twenty candidates, the three branches exhaust
+           the rounded retry instead of running unboundedly, and the original
+           rational failure stands. *)
+        Fun.protect ~finally:restore (fun () ->
+            NumS.abd_timeout_count := 20;
+            let (), lines = Trace.capture (fun () ->
+                assert_rejects "rounded retry stops at the retry pool" Num_budget source) in
+            assert_bool "rounded retry records its budget stop"
+              (List.exists (fun l ->
+                   contains l "TRACE num_limit check=abd.rounded_retry used=20 limit=20")
+                 lines));
+        (* Exhausting the candidate budget also caps the rounded retry at zero
+           without setting the step-timeout flag. *)
+        Fun.protect ~finally:restore (fun () ->
+            NumS.abd_candidates_count := 0;
+            let (), lines = Trace.capture (fun () ->
+                assert_rejects "zero candidate budget stops the rounded retry" Num_budget source) in
+            assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
+            assert_bool "the step budget stays separate" (not !NumS.abd_timeout_flag);
+            assert_bool "rounded retry respects the candidate cap"
+              (List.exists (fun l ->
+                   contains l "TRACE num_limit check=abd.rounded_retry used=0 limit=0")
+                 lines));
+        let sigs, annot = infer_source source in
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "agree2" sigs) in
+        assert_bool actual
+          (signature_tokens actual = signature_tokens "∀n. Integer n → Bool");
+        check_and_run annot);
       "a guarded search reports exhaustion before exporting a typing" >::
         (fun () ->
           let source = input_file (example_path "joint_native_guard" ^ ".gadt") in
@@ -1947,6 +2127,136 @@ test (agree4 5)
       "a pattern can refute the guard of an assertion" >:: (fun () ->
         assert_scheme "Seed → Bool" "f"
           (pick_seed ^ "let f = function Pick n when 1 <= n -> assert false | Pick n -> True"));
+      "#205: unreachable numeric real-code arm is rejected by default and accepted under -allow_dead_code" >:: (fun () ->
+        let source =
+          pick_seed ^ "let g = function Pick n when 1 <= n -> True | _ -> False" in
+        let check_rejected ?check label =
+          let saved_flag = !Defs.deadcode_flag in
+          Defs.deadcode_flag := false;
+          Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag) (fun () ->
+              match infer_source ?check source with
+              | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
+              | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
+                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
+                assert_equal ~printer:string_of_int 3 loc.Defs.beg_pos.Lexing.pos_lnum;
+                assert_equal ~printer:string_of_int 17
+                  (loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol)
+              | exception exn ->
+                assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
+        check_rejected "default";
+        check_rejected ~check:false "with -no_check";
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let run_source = source ^ "\nexternal let check : Bool → Bool = \"fun b -> assert (not b); b\"\nlet ok = check (g (Pick 0))" in
+            let sigs, annot = infer_source run_source in
+            let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "g" sigs) in
+            assert_bool actual (signature_tokens "Seed → Bool" = signature_tokens actual);
+            check_and_run annot);
+        (* Rewriting the dead arm to assert false is accepted by default and runs. *)
+        let fixed =
+          pick_seed ^
+          "let g = function Pick n when 1 <= n -> assert false | _ -> False\n" ^
+          "external let check : Bool → Bool = \"fun b -> assert (not b); b\"\n" ^
+          "let ok = check (g (Pick 0))" in
+        let sigs, annot = infer_source fixed in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "g" sigs) in
+        assert_bool actual (signature_tokens "Seed → Bool" = signature_tokens actual);
+        check_and_run annot);
+      "#205: fixtures kept under -allow_dead_code are rejected under default flags" >:::
+        List.map (fun name ->
+            name >:: (fun () ->
+                assert_rejects "unreachable numeric real-code arm under default flags"
+                  Unreachable_arm (input_file (example_path name ^ ".gadt"))))
+          ["guard_overflow"; "local_guard_helper"; "only_guarded_arm"; "opaque_guard";
+           "separate_precondition"];
+      "#205: extremum split rejects when a guard excludes the surviving case" >:: (fun () ->
+        let source =
+          "datatype Pair : int * int\n" ^
+          "datacons P : ∀i, j, n [n = min (i, j) ∧ i + 1 ≤ j]. Integer n * Integer j ⟶ Pair (i, j)\n" ^
+          "let f = function P (x, a) when a <= x -> True | _ -> False" in
+        assert_rejects "guard a <= x contradicts n = min(i,j) and i + 1 <= j"
+          Unreachable_arm source;
+        let seen = ref [] in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = InvarGenT.parse (Lexing.from_string source) in
+        let solver = InvarGenT.solve_checked_with
+            ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
+        ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+        assert_equal ~printer:string_of_int 1 (List.length !seen));
+      "#205: arm unreachable only under final precondition and nested opened package" >:: (fun () ->
+        let inferred_pre =
+          "external let need_nonpos : ∀i[i ≤ 0]. Integer i → Bool = \"fun _ -> true\"\n" ^
+          "let f x = let _ = need_nonpos x in match x with n when 1 <= n -> True | _ -> False" in
+        assert_rejects "inferred precondition i <= 0 kills 1 <= n" Unreachable_arm inferred_pre;
+        let written_pre =
+          "let f : ∀i[i ≤ 0]. Integer i → Bool = function x when 1 <= x -> True | _ -> False" in
+        assert_rejects "written precondition i <= 0 kills 1 <= x" Unreachable_arm written_pre;
+        let opened_pkg =
+          "external let produce : Integer 0 → ∃i[i ≤ 0]. Integer i = \"fun _ -> 0\"\n" ^
+          "let f x = let y = produce x in match y with n when 1 <= n -> True | _ -> False" in
+        assert_rejects "opened package i <= 0 kills 1 <= n" Unreachable_arm opened_pkg;
+        (* Reachable assert false stays rejected even under -allow_dead_code. *)
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_rejects "reachable assert false under -allow_dead_code" Reachable_assert
+              (pick_seed ^ "let bad = function Pick n when n <= 0 -> assert false | _ -> True")));
+      "#205: two distinct dead arms with equivalent premises report two locations" >:: (fun () ->
+        let source =
+          pick_seed ^
+          "let g = function\n" ^
+          "  | Pick n when 1 <= n -> True\n" ^
+          "  | Pick m when 1 <= m -> False\n" ^
+          "  | _ -> False" in
+        let seen = ref [] in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = InvarGenT.parse (Lexing.from_string source) in
+        let solver = InvarGenT.solve_checked_with
+            ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
+        ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+        let lines = List.sort compare
+            (List.map (fun l -> l.Defs.beg_pos.Lexing.pos_lnum) !seen) in
+        assert_equal ~printer:(fun xs -> String.concat "," (List.map string_of_int xs))
+          [4; 5] lines);
+      "#205: arm check bounds extremum search and fails open on Projection_limit" >:: (fun () ->
+        let source =
+          "datatype Pair : int * int\n" ^
+          "datacons P : ∀i, j, n, m [n = min (i, j) ∧ m = max (i, j) ∧ i + 1 ≤ j]. Integer n * Integer m ⟶ Pair (i, j)\n" ^
+          "let f = function P (x, a) when a <= x -> True | _ -> False" in
+        assert_rejects "with default row budget the dead extremum arm is rejected"
+          Unreachable_arm source;
+        let saved = !NumS.search_max_rows in
+        NumS.search_max_rows := 1;
+        Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+            ignore (infer_source ~check:false source)));
+      "#205: assert-false tail behind nonrecursive let stays exempt; redundant nested eif else is rejected" >:: (fun () ->
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let x = 0 in assert false | _ -> False");
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_rejects "reachable assert false behind let under -allow_dead_code" Reachable_assert
+              (pick_seed ^ "let bad = function Pick n when n <= 0 -> let x = 0 in assert false | _ -> True"));
+        assert_rejects "else n after j = min(i, n) is unreachable" Unreachable_arm
+          "let f n =\n  let rec loop i =\n    if 0 <= i then\n      let j = eif i <= n then i else n in\n      let k = eif j <= n then j else n in\n      loop (k - 1)\n    else () in\n  loop n";
+        assert_rejects "unused lambda ending in assert false does not exempt real-code continuation"
+          Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = fun x -> assert false in True | _ -> False");
+        assert_rejects "nested let returning lambda ending in assert false does not exempt real-code continuation"
+          Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = (let _ = 0 in fun x -> assert false) in True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; assert false | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert type n = n; assert false | _ -> False");
+        assert_rejects "positive assertion before real code is still rejected" Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));
