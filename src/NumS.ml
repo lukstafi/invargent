@@ -3023,6 +3023,9 @@ let fvs_br_concl (_, _, _, _,
     (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
     (vars_of_map (vars_of_map fvs_2w) [c_optis; c_suboptis])
 
+let fvs_br_prem (_, _, _, (d_eqn, d_ineqn), _) =
+  vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
+
 let fvs_sep_w_formula (c_eqn, c_ineqn, c_optis, c_suboptis) =
   VarSet.union
     (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
@@ -3367,14 +3370,23 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            List.map (fun (br, sample) ->
-               br, (fvs_br_concl br, brs_r, brs_n, br), sample) res)
+               br, (fvs_br_concl br, fvs_br_prem br, brs_r, brs_n, br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
   let validate added_vs (eqs, ineqs, optis, suboptis) =
+    let cand_eqn = unsubst eqs and cand_ineqn = unsolve ineqs in
     let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
-        (unsubst eqs) (unsolve ineqs) optis suboptis in
+        cand_eqn cand_ineqn optis suboptis in
+    (* Under [nodeadcode], check every branch whose premise shares a variable
+       with the whole candidate, not only [added_vs]: accumulated constraints
+       can kill a premise transitively or via extrema while a variable-disjoint
+       premise stays satisfiable. *)
+    let cand_vs =
+      if !nodeadcode then
+        fvs_sep_w_formula (cand_eqn, cand_ineqn, optis, suboptis)
+      else VarSet.empty in
     (*[* Format.printf
       "NumS.abd-validate:@ eqs=%a@ ineqs=%a@ optis=%a@ suboptis=%a@ \
        @\n%!"
@@ -3382,11 +3394,14 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
     (* TODO: introduce use-site substitutions *)
     try
       List.iter
-        (fun (br_vs, brs_r, (_ (*[* as brs_n *]*)),
+        (fun (br_vs, br_prem_vs, brs_r, (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
-          if !verif_all_brs || chi_pos <> [] ||
-             VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs
+          let touches_concl =
+            VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs in
+          if !verif_all_brs || chi_pos <> [] || touches_concl ||
+             (!nodeadcode &&
+              VarSet.exists (fun v -> VarSet.mem v br_prem_vs) cand_vs)
           then
             let prem_state =
               (*[* Format.printf
@@ -3414,8 +3429,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                 pr_eqn (u_eqn @ c_eqn) pr_ineqn (u_ineqn @ c_ineqn)
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
-              if !verif_all_brs ||
-                 VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs ||
+              if !verif_all_brs || touches_concl ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs)
                    (fvs_sep_w_formula u)
               then
@@ -3436,9 +3450,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                 if !brs_r <= 0 then (deadcode_flag := true; raise e)))
         validate_brs;
       (*[* Format.printf "NumS.abd-validate: passed@\n%!"; *]*)
-      List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs
+      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs
     with e ->
-      List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
+      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
       raise e in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
@@ -3474,7 +3488,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       (List.rev !discarded) in
   let validation =
     map_some
-      (fun (br_vs, brs_r, brs_n,
+      (fun (br_vs, _, brs_r, brs_n,
             (_, chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->

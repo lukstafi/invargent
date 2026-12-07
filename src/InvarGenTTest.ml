@@ -929,6 +929,56 @@ external let limit : Num 1 = "1."
                 Checker.check_program annot;
                 assert_equal ~printer:(fun s -> s) "Bool"
                   (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)))));
+      "premise-only numeric dead code is rejected under nodeadcode" >:: (fun () ->
+        let header =
+          "datatype Positive : int\n\
+           datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+           datatype Choice : int\n\
+           datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+           datacons High : ∀n, m [0 ≤ m]. Integer n * Integer m ⟶ Choice n\n" in
+        let dead_prog = header ^
+          "let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High (x, _), _ -> let _ = Pos (x + -1) in 0" in
+        let live_prog = header ^
+          "let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High (x, _), _ -> let _ = Pos x in 0\n\
+           let main = f (Low 0, 1) + f (High (0, 2), 3)" in
+        let avoid_prog =
+          "datatype Positive : int\n\
+           datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+           datatype Choice : int * int\n\
+           datacons Low : ∀n, m [n ≤ 0]. Integer m ⟶ Choice (n, m)\n\
+           datacons High : ∀n, m [m ≤ n]. Integer n ⟶ Choice (n, m)\n\
+           let f = function\n\
+           | Low _, y -> let _ = Pos y in 0\n\
+           | High x, _ -> let _ = Pos (x + -1) in 0\n\
+           let main = f (Low 1, 0) + f (High 2, 1)" in
+        let saved_nodeadcode = !Defs.nodeadcode
+        and saved_deadcode = !Defs.deadcode_flag in
+        Fun.protect ~finally:(fun () ->
+            Defs.nodeadcode := saved_nodeadcode;
+            Defs.deadcode_flag := saved_deadcode) (fun () ->
+            Defs.nodeadcode := true;
+            Defs.deadcode_flag := false;
+            assert_rejects "1<=n kills Low arm even when n is premise-only"
+              Num_budget dead_prog;
+            assert_bool "deadcode_flag is set on premise-only dead-code rejection"
+              !Defs.deadcode_flag;
+            let gamma, annot = infer_source live_prog in
+            Checker.check_program annot;
+            assert_bool "neighbouring live program infers f and calls both arms"
+              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
+            let avoid_gamma, avoid_annot = infer_source avoid_prog in
+            Checker.check_program avoid_annot;
+            assert_bool "avoidable dead branch keeps Low callable"
+              (List.mem_assoc "f" avoid_gamma && List.mem_assoc "main" avoid_gamma);
+            Defs.nodeadcode := false;
+            let dead_gamma, dead_annot = infer_source dead_prog in
+            Checker.check_program dead_annot;
+            assert_bool "dead_prog is accepted under -allow_dead_code"
+              (List.mem_assoc "f" dead_gamma)));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         let gamma, annot = infer_source
