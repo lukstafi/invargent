@@ -852,7 +852,17 @@ let rec run : ∀i,y,x[2 y=i ∧ 0≤i ∧ y≤2 ∧ 0≤x ∧ x≤1]. Integer i
 test (let p = run 3 (S (S Z)) in observe p)
 |} in
         let _, annot = infer_source (source_with "hit r") in
-        check_and_run annot;
+        InvarGenT.check_annotated annot;
+        let path, chan = Filename.open_temp_file "invargent_affine_2y" ".ml" in
+        Fun.protect ~finally:(fun () -> close_out_noerr chan; Sys.remove path) (fun () ->
+            Format.fprintf (Format.formatter_of_out_channel chan)
+              "%a@." (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
+            close_out chan;
+            let ic = Unix.open_process_in ("ocaml -noinit " ^ Filename.quote path) in
+            let output = In_channel.input_all ic in
+            let status = Unix.close_process_in ic in
+            assert_equal (Unix.WEXITED 0) status;
+            assert_equal ~printer:Fun.id "1\n0\n" output);
         assert_rejects "odd input reaches guarded assert false"
           Unavailable_key (source_with "assert false"));
       "export_defs refuses fractional witnesses for integer variables" >:: (fun () ->

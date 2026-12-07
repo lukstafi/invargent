@@ -5735,7 +5735,7 @@ let project_cycle_domain ?(preserve_int=false) hidden domain loc =
           | Some k when k </ !/0 -> p, true
           | _ -> p, n) (false, false) rows in
       not (has_pos && has_neg) in
-    match VarSet.find_first_opt (fun v -> var_sort v = Int_sort && one_sided v) hidden with
+    match Seq.find (fun v -> var_sort v = Int_sort && one_sided v) (VarSet.to_seq hidden) with
     | None -> hidden, rows
     | Some v ->
       let rows = List.filter (fun (vs, _, _) -> not (List.mem_assoc v vs)) rows in

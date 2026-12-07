@@ -965,7 +965,16 @@ let tests = "NumS" >::: [
     let domain = numeric_formula
         "0<=i ∧ l=65536 i ∧ m=65536 l ∧ n=65536 m ∧ k=65536 n ∧ j<=k ∧ i<=i2" in
     assert_bool "one-sided integer slack projects without overflowing machine ints"
-      (Cycles.replay_cycle ~params:[i; j] ~guard ~fields:[step] domain dummy_loc));
+      (Cycles.replay_cycle ~params:[i; j] ~guard ~fields:[step] domain dummy_loc);
+    (* Non-monotonic VarSet order still finds one-sided integer slacks across a chain. *)
+    let l = VNam (Int_sort, "l") and m = VNam (Int_sort, "m") in
+    let chain_hidden = vars_of_list [i; j; k; l; m] in
+    assert_bool "non-monotonic lower-bounded integer chain projects to cover every n"
+      (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
+         (numeric_formula "i<=j ∧ j<=k ∧ k<=l ∧ l<=m ∧ m<=n") dummy_loc);
+    assert_bool "reversed non-monotonic integer chain projects to cover every n"
+      (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
+         (numeric_formula "m<=l ∧ l<=k ∧ k<=j ∧ j<=i ∧ i<=n") dummy_loc));
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in
