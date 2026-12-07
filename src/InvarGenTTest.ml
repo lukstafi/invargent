@@ -1264,8 +1264,75 @@ let pick = efunction
             assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
-      "#192: recursive written precondition reaches separate_precondition" >::
+      "#192/#181: recursive written precondition fixture passes" >::
         run_example ~nodeadcode:false "separate_precondition";
+      "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
+        let with_nodeadcode flag f =
+          let saved = !Defs.nodeadcode in
+          Defs.nodeadcode := flag;
+          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) f in
+        let check_single_solve ?(nodeadcode=true) source =
+          let written_calls = ref 0 in
+          let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+            (match written with Some _ -> incr written_calls | None -> ());
+            InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          with_nodeadcode nodeadcode (fun () ->
+              Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  let program = InvarGenT.parse (Lexing.from_string source) in
+                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  check_and_run annot;
+                  assert_equal ~msg:"expected one solver call for the written recursive item"
+                    ~printer:string_of_int 1 !written_calls;
+                  assert_bool "separate_precondition should not be reached"
+                    (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
+              (* Default strategies should also solve in one call without reaching either fallback. *)
+              written_calls := 0;
+              Strategy.without [] (fun () ->
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  let program = InvarGenT.parse (Lexing.from_string source) in
+                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  InvarGenT.check_annotated annot;
+                  assert_equal ~msg:"expected one solver call under default strategies"
+                    ~printer:string_of_int 1 !written_calls;
+                  assert_bool "separate_precondition should not be reached by default"
+                    (not (List.memq Strategy.separate_precondition (Strategy.reached ())));
+                  assert_bool "export_precondition should not be reached by default"
+                    (not (List.memq Strategy.export_precondition (Strategy.reached ()))))) in
+        check_single_solve ~nodeadcode:false
+          (input_file (example_path "separate_precondition" ^ ".gadt"));
+        check_single_solve
+          (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
+           "let at_boundary = f 0");
+        check_single_solve
+          ("external let need2 : ∀i,j,k[min(k, i + j) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer j → Bool = " ^
+           "\"fun i j -> assert (i + j <= 0); true\"\n" ^
+           "let rec f : ∀n,m[n ≤ 0]. Integer n → Integer m → Bool = fun x y -> " ^
+           "if y <= 0 then need2 x y else True\nlet ok = f -1 0");
+        check_single_solve ~nodeadcode:false
+          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> " ^
+           "let _ = if s <= -1 then f (s + 1) else if s <= 0 then True else False in need s\n" ^
+           "let at_boundary = f -1");
+        check_single_solve ~nodeadcode:false
+          (need_min ^ "let rec f : ∀n[min(n, 1) ≤ 0]. Integer n → Bool = fun s -> " ^
+           "let _ = if s <= -1 then f (s + 1) else if s <= 0 then True else False in need s\n" ^
+           "let at_boundary = f -1"));
+      "#181: partial written extremum still strengthens and rejects without export" >:: (fun () ->
+        let source =
+          need_min ^ "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s -> " ^
+          "let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n" ^
+          "let at_boundary = f -1" in
+        let saved = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
+            Strategy.without ["separate_precondition"] (fun () ->
+                assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source;
+                assert_bool "separate_precondition should not be reached"
+                  (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
+            Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
         assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^

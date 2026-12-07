@@ -1497,15 +1497,13 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             _, _, rows = evaluate.read_csv_with_header(csv_path)
             by_key = {(r["program"], r["strategy"]): r for r in rows}
 
-            # separate_precondition is reached and needed without disabling other switches.
+            # Since #181, separate_precondition passes on the first attempt without
+            # reaching Strategy.separate_precondition or needing any strategy switch.
             sep_base = by_key[("separate_precondition", "none")]
             self.assertEqual(sep_base["outcome"], "accepts")
-            self.assertIn("separate_precondition", sep_base["detail"])
-            self.assertEqual(
-                by_key[("separate_precondition", "separate_precondition")]["outcome"],
-                "rejects",
-            )
-            self.assertEqual(by_key[("separate_precondition", "all")]["outcome"], "rejects")
+            self.assertNotIn("separate_precondition", sep_base["detail"])
+            self.assertNotIn(("separate_precondition", "separate_precondition"), by_key)
+            self.assertEqual(by_key[("separate_precondition", "all")]["outcome"], "same")
             self.assertNotIn(("separate_precondition", "no_cycles"), by_key)
             self.assertNotIn(("broader_guard", "no_cycles"), by_key)
 
@@ -1520,9 +1518,11 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
 
             md = read_text(md_path)
             self.assertIn(
-                "| separate_precondition |", md
+                "| separate_precondition | retry a recursive written signature with "
+                "separated precondition clauses | 0 | 0 |  |",
+                md,
             )
-            self.assertIn("separate_precondition (rejects)", md)
+            self.assertNotIn("| separate_precondition | sprint |", md)
             self.assertIn(
                 "| no_cycles | disable the Cycles plugin (-no_cycles) | 2 | 2 | "
                 "fixed_orbit (rejects), folded_cyclic_value (rejects) |",

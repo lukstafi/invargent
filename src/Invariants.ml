@@ -479,11 +479,48 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
         (joined @ post) rest in
   let instance b = sb_atom_pred q false rol sol (owner_predicate q b) in
   let invariant_of bs = (solve ~use_quants:false q.op (concat_map instance bs)).cnj_num in
-  let owner_invariant keys = invariant_of (List.filter
-      (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners) in
   let solved_residual = solve ~use_quants:false q.op residual in
   let ty_res = to_formula solved_residual.cnj_typ in
   let residual = solved_residual.cnj_num in
+  (* Carry the definition's written precondition in the owner's coordinates so
+     the hidden-index check sees bounds that normalization or abduction did not
+     copy into [sol], including written extrema. *)
+  let written_bounds_of =
+    let table = Hashtbl.create 2 in
+    fun b ->
+      match Hashtbl.find_opt table b with
+      | Some pre -> pre
+      | None ->
+        let pre = match written with
+          | Some (id, ty, pre) when id = q.find_chi b ->
+            (try
+               let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
+               let shape = subst_typ solved.cnj_typ (TVar b) in
+               let keep = VarSet.inter (fvs_typ shape) (owned b) in
+               let pre = (solve ~use_quants:false q.op
+                            (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
+               let _, _, pre = NumS.separate_subst q.op ~keep ~apply:true pre in
+               if pre = [] then []
+               else
+                 let extra_vs = VarSet.diff (NumDefs.fvs_formula pre) keep in
+                 let pre =
+                   if VarSet.is_empty extra_vs then pre
+                   else
+                     let sb = VarSet.fold (fun v m ->
+                         VarMap.add v (freshen_var v) m) extra_vs VarMap.empty in
+                     List.map (NumDefs.hvsubst_atom sb) pre in
+                 (match NumS.satisfiable (invariant_of [b] @ pre) with
+                  | Left _ -> []
+                  | Right _ -> pre)
+             with Contradiction _ | Not_found | NumS.Projection_limit -> []
+                | Failure msg when msg = "int_of_big_int" -> [])
+          | _ -> [] in
+        Hashtbl.add table b pre;
+        pre in
+  let owner_invariant keys =
+    let matching = List.filter
+        (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
+    invariant_of matching @ concat_map written_bounds_of matching in
   let num_eqs = List.filter (function NumDefs.Eq _ -> true | _ -> false) in
   (* The residual's equations name a branch's local indices by the
      parameters they stand for. *)
@@ -830,9 +867,12 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
         match prem_num_of rows raw_prem prem with
         | None -> true
         | Some prem_num ->
+          let owner_written = concat_map (fun b ->
+              if List.exists (function PredVarU (_, TVar b', _) -> b' = b | _ -> false) raw_prem
+              then written_bounds_of b else []) owners in
           let sb = outer_eq_subst rows raw_prem prem in
           let subst = List.map (NumDefs.nsubst_atom sb) in
-          match NumS.satisfiable (subst prem_num) with
+          match NumS.satisfiable (owner_written @ subst prem_num) with
           | Left _ -> true
           | Right state ->
             match NumS.satisfiable ~state (subst cell) with
