@@ -590,10 +590,7 @@ let frac_of_num k =
   Big_int.int_of_big_int (Ratio.numerator_ratio k),
   Big_int.int_of_big_int (Ratio.denominator_ratio k)
 
-let num_fits_int k =
-  let r = ratio_of_num k in
-  Big_int.is_int_big_int (Ratio.numerator_ratio r) &&
-  Big_int.is_int_big_int (Ratio.denominator_ratio r)
+let num_fits_int k = source_fraction_opt k <> None
 
 let can_expand_w w =
   let vars, cst, _ = norm_by_gcd w in

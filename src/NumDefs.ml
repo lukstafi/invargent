@@ -75,6 +75,13 @@ let small_component =
   let limit = 1 lsl ((Sys.word_size-3)/2) in
   fun n -> -limit <= n && n <= limit
 
+let source_fraction_opt q =
+  let r = Num.ratio_of_num q in
+  let n = Ratio.numerator_ratio r and d = Ratio.denominator_ratio r in
+  if Big_int.is_int_big_int n && Big_int.is_int_big_int d then
+    Some (Big_int.int_of_big_int n, Big_int.int_of_big_int d)
+  else None
+
 let source_fraction q =
   let r = Num.ratio_of_num q in
   Big_int.int_of_big_int (Ratio.numerator_ratio r),
@@ -150,11 +157,9 @@ let scale_term_big_int k t =
       match small_j with
       | Some j when small_component m && small_component n -> m * j, n
       | _ ->
-        let r = Num.ratio_of_num (Num.mult_num k_num (rational m n)) in
-        let num = Ratio.numerator_ratio r and den = Ratio.denominator_ratio r in
-        if is_int_big_int num && is_int_big_int den then
-          int_of_big_int num, int_of_big_int den
-        else raise Overflow in
+        match source_fraction_opt (Num.mult_num k_num (rational m n)) with
+        | Some p -> p
+        | None -> raise Overflow in
     let rec aux = function
       | Cst (m, n) -> let a, b = times m n in Cst (a, b)
       | Lin (m, n, v) -> let a, b = times m n in Lin (a, b, v)

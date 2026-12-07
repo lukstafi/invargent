@@ -63,6 +63,8 @@ val atom_size : atom -> int
 val formula_size : formula -> int
 val iter_terms : (term -> unit) -> atom -> unit
 val scale_term : int -> int -> term -> term
+(** Convert a rational to a reduced [(num, den)] pair when both fit in OCaml [int]. *)
+val source_fraction_opt : Num.num -> (int * int) option
 (** Scale a term by an arbitrary-precision integer, returning [None] if any
     scaled coefficient falls outside OCaml [int]. *)
 val scale_term_big_int : Big_int.big_int -> term -> term option

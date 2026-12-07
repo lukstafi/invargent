@@ -146,21 +146,30 @@ let tests = "NumS" >::: [
     assert_equal ~printer:string_of_int !max_subopti_postcond
       (List.length (List.filter (function Subopti _ -> true | _ -> false) ans));
     (* With bvs empty, an unrepresentable derived bound (denominator M*(M-1))
-       outranks five simpler bounds; disjelim skips it before list_take so the
-       five representable bounds fill the slots. *)
+       outranks the simpler bounds; disjelim skips it before list_take so the
+       representable k and n1..n4 bounds fill all five slots. *)
     let ms1 = string_of_int (max_int - 1) in
-    let ns = [v "n1"; v "n2"; v "n3"; v "n4"; v "n5"] in
+    let k = v "k" and l1 = v "l1" and l2 = v "l2" in
+    let ns = [v "n1"; v "n2"; v "n3"; v "n4"] in
     let brs2 = [
       [], numeric_formula
         ("i + 1/" ^ ms ^ " j ≤ k ∧ k ≤ l1 + l2 + 1/" ^ ms1 ^ " j + " ^ ms ^
-         " ∧ i ≤ n1 ∧ i ≤ n2 ∧ i ≤ n3 ∧ i ≤ n4 ∧ i ≤ n5");
+         " ∧ i ≤ n1 ∧ i ≤ n2 ∧ i ≤ n3 ∧ i ≤ n4");
       [], numeric_formula "i ≤ m";
     ] in
-    let preserve2 = vars_of_list (i :: j :: m :: v "k" :: v "l1" :: v "l2" :: ns) in
+    let preserve2 = vars_of_list (i :: j :: m :: k :: l1 :: l2 :: ns) in
     let _, _, ans2, _ = disjelim q ~target_vs:(VarSet.singleton i) ~preserve:preserve2
         ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false brs2 in
-    assert_equal ~printer:string_of_int !max_subopti_postcond
-      (List.length (List.filter (function Subopti _ -> true | _ -> false) ans2)));
+    let subs2 = List.filter (function Subopti _ -> true | _ -> false) ans2 in
+    assert_equal ~printer:string_of_int !max_subopti_postcond (List.length subs2);
+    let has_var v = List.exists (fun a -> VarSet.mem v (fvs_atom a)) subs2 in
+    List.iter (fun v ->
+        assert_bool ("expected representable bound mentioning " ^ var_str v) (has_var v))
+      (k :: ns);
+    List.iter (fun v ->
+        assert_bool ("unrepresentable bound mentioning " ^ var_str v ^ " must be skipped")
+          (not (has_var v)))
+      [l1; l2]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with
