@@ -3140,7 +3140,33 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
 
 (* Export single-term order witnesses for hidden order variables (and discarded
    result order indices) at [Var] and [Cons] sites so the checker can discharge
-   them without bare SMT existentials. *)
+   them without bare SMT existentials.
+
+   Recognised forms (closed):
+   - Use sites: [Var], [Cons] (against normalized [IValConstr] schemes from
+     [cns_table]), and [App] whose head is a [Var] (peeling arrows matching the
+     applied argument count). Actual argument types are synthesized only for
+     [Var], [Tuple], [Cons], and [Var]-headed [App] ([infer_expr_typ]); return
+     types are matched against [expected_ty] when present.
+   - Discard and erasure propagation: [Letin] marks [e1] discarded when no
+     pattern-bound name occurs in [e2]; direct [Lam] applications (curried,
+     including desugared [if]/[match]) mark each scrutinee discarded when every
+     clause ignores its parameter; [Cons], [Var]-headed [App], and [Tuple] mark
+     argument positions whose type variable or order index is unconstrained and
+     absent from the callee's return type ([erased_vars_of] / [is_erased_ty]).
+   - Scope and type threading: [Letin] and [Lam]/[ExLam] clauses bind pattern
+     variables from synthesized or expected [Fun] domain types ([bind_pat_env])
+     and shadow pattern-bound names; [Letrec] threads its scheme type and
+     premises into [e1]; [AssertLeq]/[AssertEqty] forward [discarded] and
+     [expected_ty] to their continuation; definition [tests] walk under empty
+     scope and empty premise.
+   - Fallback (fail closed and loud): any other expression form (for instance,
+     a [Letin]-wrapped argument or an erased call forwarded through a local
+     binding) or an exhausted [OrderS.find_witness] search emits no witness.
+     The independent [Checker] then leaves the [Order_sort] existential in [Ex]
+     and [Checker.check_order_witness] rejects the program with
+     [Checker.Rejected { refuted = true; _ }], naming the offending item and
+     location; an unwitnessed order existential is never silently accepted. *)
 let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
   let order_atoms phi = map_some (function
       | Terms.A (Order_atom a) -> Some a

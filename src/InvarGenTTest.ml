@@ -3093,7 +3093,29 @@ let discarded_tuple = let _ = (make_lvl True, True) in True
 let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False) in True
 let rec with_test = fun b -> b test (ok True)
 |} in
-        InvarGenT.check_annotated annot);
+        InvarGenT.check_annotated annot;
+        let out_of_boundary_prelude = {|
+order Low ≤ Mid ≤ High
+datatype Level : order
+datacons LLow : Level Low
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+|} in
+        let assert_witness_rejected item_name defn =
+          match infer_source (out_of_boundary_prelude ^ defn) with
+          | _ -> assert_failure ("expected fail-closed witness rejection for " ^ item_name)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool ("expected term-witness rejection naming " ^ item_name ^ ", got:\n" ^ msg)
+              (contains msg "order existential requires a term witness" &&
+               contains msg ("the definition of " ^ item_name))
+          | exception exn ->
+            assert_failure ("expected Checker.Rejected for " ^ item_name ^ ", got " ^
+                            Printexc.to_string exn) in
+        assert_witness_rejected "out_of_boundary_let"
+          "let out_of_boundary_let = let x = make_lvl True in drop_poly x\n";
+        assert_witness_rejected "out_of_boundary_arg"
+          "let out_of_boundary_arg = use_between (let y = LLow in y)\n");
     ]
 
 let () =

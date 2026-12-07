@@ -1556,12 +1556,23 @@ let check_order_witness solver ob =
     match query solver ob (reject_unwitnessed_order_ex ob.goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
-      let loc = match ls with l :: _ -> atom_loc l.atom | [] -> dummy_loc in
-      Some (answer, loc)
+      let ls = if ls <> [] then ls else leaves_of ob.goal in
+      let loc, where = match ls with
+        | l :: _ ->
+          let w = match l.ctx.arm with
+            | None -> l.ctx.item
+            | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm l.ctx.item in
+          atom_loc l.atom, Some w
+        | [] -> dummy_loc, None in
+      Some (answer, loc, where)
 
-let unwitnessed_order_failure loc answer =
+let unwitnessed_order_failure loc where answer =
+  let place = match where with
+    | None -> ""
+    | Some w -> ", in " ^ w in
   let msg =
     "order existential requires a term witness (variable in scope or declared constant)"
+    ^ place
     ^ failure_reason answer in
   msg, loc, (answer = Smt.Sat)
 
@@ -1570,7 +1581,7 @@ let diagnose ?(budget = new_diag_budget !timeout_ms) solver ob =
   | Smt.Unsat ->
     (match check_order_witness solver ob with
      | None -> None
-     | Some (answer, loc) -> Some (unwitnessed_order_failure loc answer))
+     | Some (answer, loc, where) -> Some (unwitnessed_order_failure loc where answer))
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget solver ob answer)
 
@@ -1691,7 +1702,7 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
             | Smt.Unsat ->
               (match check_order_witness solver ob with
                | None -> None
-               | Some (answer, loc) -> Some (`OrderWitness (ob, answer, loc)))
+               | Some (answer, loc, where) -> Some (`OrderWitness (ob, answer, loc, where)))
             | (Smt.Sat | Smt.Unknown _) as answer -> Some (`Query (ob, answer)) in
           match fail_opt with
           | None -> go acc rest
@@ -1712,8 +1723,8 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
       | [] -> List.rev acc
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget solver ob answer :: acc) rest
-      | `OrderWitness (_, answer, loc) :: rest ->
-        take (n - 1) (unwitnessed_order_failure loc answer :: acc) rest in
+      | `OrderWitness (_, answer, loc, where) :: rest ->
+        take (n - 1) (unwitnessed_order_failure loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->
@@ -1726,7 +1737,7 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
           i, obligations_of [x, f]) again in
       let all = List.concat_map snd per_item in
       let deferred = List.concat_map (fun (raw, _) ->
-          List.map (function `Query (ob, _) | `OrderWitness (ob, _, _) -> ob) raw) first in
+          List.map (function `Query (ob, _) | `OrderWitness (ob, _, _, _) -> ob) raw) first in
       stats.obligations <- stats.obligations + List.length all;
       (* The session starts again, so that it declares the type
          constructors of these obligations and any deferred failures, in

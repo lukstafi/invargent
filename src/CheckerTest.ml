@@ -1356,8 +1356,9 @@ let rec mk : ∀o, p[o <= High && Low <= p && o <= p]. L o → L p → Between (
         (match Checker.check_program between_annot with
          | () -> assert_failure "Between interpolation must be rejected without a term witness"
          | exception Checker.Rejected { refuted = true; msg; _ } ->
-           assert_bool ("expected term-witness message, got:\n" ^ msg)
-             (contains msg "order existential requires a term witness")
+           assert_bool ("expected term-witness message naming mk, got:\n" ^ msg)
+             (contains msg "order existential requires a term witness" &&
+              contains msg "the definition of mk")
          | exception Checker.Rejected { refuted = false; msg; _ } ->
            assert_failure ("expected refuted, got undecided:\n" ^ msg));
 
