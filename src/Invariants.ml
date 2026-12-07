@@ -482,6 +482,21 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
   let solved_residual = solve ~use_quants:false q.op residual in
   let ty_res = to_formula solved_residual.cnj_typ in
   let residual = solved_residual.cnj_num in
+  let align_written b =
+    let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
+    let shape = subst_typ solved.cnj_typ (TVar b) in
+    let interface = fvs_typ shape in
+    let keep = VarSet.inter interface (owned b) in
+    let pre = match written with
+      | Some (id, ty, pre) when id = q.find_chi b ->
+        (* Align the two types before reading the written bounds in
+           the owner's coordinates. Branch-local facts play no part. *)
+        let pre = (solve ~use_quants:false q.op
+                     (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
+        let _, _, pre = NumS.separate_subst q.op ~keep ~apply:true pre in
+        pre
+      | _ -> [] in
+    keep, pre in
   (* Carry the definition's written precondition in the owner's coordinates so
      the hidden-index check sees bounds that normalization or abduction did not
      copy into [sol], including written extrema. *)
@@ -491,31 +506,26 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       match Hashtbl.find_opt table b with
       | Some pre -> pre
       | None ->
-        let pre = match written with
-          | Some (id, ty, pre) when id = q.find_chi b ->
-            (try
-               let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
-               let shape = subst_typ solved.cnj_typ (TVar b) in
-               let keep = VarSet.inter (fvs_typ shape) (owned b) in
-               let pre = (solve ~use_quants:false q.op
-                            (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
-               let _, _, pre = NumS.separate_subst q.op ~keep ~apply:true pre in
-               if pre = [] then []
-               else
-                 let extra_vs = VarSet.diff (NumDefs.fvs_formula pre) keep in
-                 let pre =
-                   if VarSet.is_empty extra_vs then pre
-                   else
-                     let sb = VarSet.fold (fun v m ->
-                         VarMap.add v (freshen_var v) m) extra_vs VarMap.empty in
-                     List.map (NumDefs.hvsubst_atom sb) pre in
-                 (match NumS.satisfiable ~max_rows:(hidden_extremum_row_budget ())
-                          (invariant_of [b] @ pre) with
-                  | Left _ -> []
-                  | Right _ -> pre)
-             with Contradiction _ | Not_found | NumS.Projection_limit -> []
-                | Failure msg when msg = "int_of_big_int" -> [])
-          | _ -> [] in
+        let pre =
+          if written = None then []
+          else
+            try
+              let keep, pre = align_written b in
+              if pre = [] then []
+              else
+                let extra_vs = VarSet.diff (NumDefs.fvs_formula pre) keep in
+                let pre =
+                  if VarSet.is_empty extra_vs then pre
+                  else
+                    let sb = VarSet.fold (fun v m ->
+                        VarMap.add v (freshen_var v) m) extra_vs VarMap.empty in
+                    List.map (NumDefs.hvsubst_atom sb) pre in
+                (match NumS.satisfiable ~max_rows:(hidden_extremum_row_budget ())
+                         (invariant_of [b] @ pre) with
+                 | Left _ -> []
+                 | Right _ -> pre)
+            with Contradiction _ | Not_found | NumS.Projection_limit -> []
+               | Failure msg when msg = "int_of_big_int" -> [] in
         Hashtbl.add table b pre;
         pre in
   (* Drop satisfiable written components disconnected from [seeds], and fall back
@@ -904,22 +914,11 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     match List.filter (fun b -> VarSet.subset keys (owned b)) owners with
     | [b] ->
       (try
-         let solved = solve ~use_quants:false q.op (ty_res @ instance b) in
-         let shape = subst_typ solved.cnj_typ (TVar b) in
-         let interface = fvs_typ shape in
-         let written = match written with
-           | Some (id, ty, pre) when id = q.find_chi b ->
-             (* Align the two types before reading the written bounds in
-                the owner's coordinates. Branch-local facts play no part. *)
-             let pre = (solve ~use_quants:false q.op
-                          (Eqty (shape, ty, formula_loc pre) :: pre)).cnj_num in
-             let _, _, pre = NumS.separate_subst q.op ~keep:interface ~apply:true pre in
-             pre
-           | _ -> [] in
+         let keep, written = align_written b in
          let base = invariant_of [b] in
          let admission = base @ written in
          let admitted_keys = VarSet.union keys (NumDefs.fvs_formula admission) in
-         if not (VarSet.subset admitted_keys (VarSet.inter interface (owned b))) ||
+         if not (VarSet.subset admitted_keys keep) ||
             not (VarSet.is_empty (VarSet.inter admitted_keys witnesses)) ||
             VarSet.exists (fun w ->
                 VarSet.exists (fun u -> q.cmp_v w u = Left_of) admitted_keys) witnesses

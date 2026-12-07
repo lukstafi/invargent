@@ -79,8 +79,8 @@ let witnesses : (Strategy.t * string * change) list =
 (* The strategies with no witness fixture in examples/: the three proposal
    strategies that bench/results/ablation.md (#87) found unneeded by any
    program (the finding for #18), plus [separate_precondition], whose
-   reproducer passes on the first attempt once written premises survive
-   normalization and hidden-extremum checking (#181). *)
+   reproducer passes on the first attempt now that [Invariants.check_hidden_extrema]
+   reads the written precondition (#181). *)
 let no_witness : Strategy.t list =
   Strategy.[sampled_calls; symbolic_calls; guarded_calls; separate_precondition]
 

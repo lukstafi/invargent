@@ -1342,6 +1342,48 @@ let pick = efunction
                   (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
             Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
                 assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
+      "#181: written-guard component drop and extremum budget fallback" >:: (fun () ->
+        (* Solve an unannotated body against a synthetic written guard so
+           [relevant_written] is exercised past [hidden_extremum_budget = 12]
+           without abduction first hitting its own row limit on those atoms. *)
+        let run_with_written pre =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let source = need_min ^ "let rec f = fun s -> need s" in
+          let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+          let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
+          let q_ops, cn = Infer.prenexize cn in
+          let exty_res, brs = Infer.normalize q_ops cn in
+          let brs = Infer.simplify preserve q_ops brs in
+          let n = Defs.VNam (Defs.Int_sort, "wn") in
+          let ty = Terms.Fun (Terms.TCons (Terms.CNam "Integer", [Terms.num (NumDefs.Lin (1, 1, n))]),
+                              Terms.TCons (Terms.CNam "Bool", [])) in
+          let chi_id = 1 in
+          Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+              ignore (Invariants.solve ~written:(chi_id, ty, pre)
+                        ~uses_pos_assertions:false q_ops new_ex_types exty_res brs)) in
+        let loc = Defs.dummy_loc in
+        let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "wn")) in
+        let kv i = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, Printf.sprintf "wk%d" i)) in
+        let mv i = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, Printf.sprintf "wm%d" i)) in
+        let c0 = NumDefs.Cst (0, 1) and c1 = NumDefs.Cst (1, 1) in
+        let atom a = Terms.A (Terms.Num_atom a) in
+        let leq a b = atom (NumDefs.Leq (a, b, loc)) in
+        let min_le0 a b = atom (NumDefs.Subopti (a, b, loc)) in
+        (* 2 connected extrema (<= 12) cover need s without a linear n <= 0 atom. *)
+        run_with_written [leq c1 (kv 0); min_le0 n (kv 0); min_le0 n (kv 1)];
+        (* 13 connected extrema (> 12) trigger the linear fallback, so without n <= 0
+           the hidden-index check conservatively refuses. *)
+        let conn13 = List.init 13 (fun i -> min_le0 n (kv i)) in
+        assert_rejected "13 connected written extrema fall back to linear bounds"
+          Hidden_extremum (fun () -> run_with_written (leq c1 (kv 0) :: conn13));
+        (* With linear n <= 0 alongside the 13 connected extrema, the linear fallback
+           keeps n <= 0 and still accepts. *)
+        run_with_written (leq n c0 :: conn13);
+        (* 15 disconnected guard-only extrema are dropped before the budget check
+           and before projection, leaving only n <= 0. *)
+        let disc15 = List.init 15 (fun i -> min_le0 (kv i) (mv i)) in
+        run_with_written (leq n c0 :: disc15));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
         assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
