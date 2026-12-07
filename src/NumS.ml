@@ -1759,16 +1759,19 @@ let spend_retry_fuel () =
   | Some fuel when fuel <= 0 -> raise Retry_exhausted
   | Some fuel -> retry_fuel := Some (fuel - 1)
 
-let with_retry_budget ?(check="abd.retry_fuel") f =
+let with_retry_budget ?check ?limit f =
   match !retry_fuel with
   | Some _ -> Some (f ())
   | None ->
-    let limit = max 0 (min !abd_timeout_count !abd_candidates_count) in
+    let limit =
+      match limit with
+      | Some n -> max 0 n
+      | None -> max 0 (min !abd_timeout_count !abd_candidates_count) in
     retry_fuel := Some limit;
     Fun.protect ~finally:(fun () -> retry_fuel := None) (fun () ->
         try Some (f ())
         with Retry_exhausted ->
-          Trace.num_limit check limit limit;
+          Option.iter (fun check -> Trace.num_limit check limit limit) check;
           None)
 
 let abd_cands ~spend_first ~spend_candidate
@@ -3584,10 +3587,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
        search fails too. *)
     let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
     and failed = !abd_fail_flag in
-    let owned_pool = !retry_fuel = None in
-    if owned_pool then retry_fuel := Some !abd_timeout_count;
-    try
-      Fun.protect ~finally:(fun () -> if owned_pool then retry_fuel := None) (fun () ->
+    let restore () =
+      abd_timeout_flag := timed_out;
+      abd_candidates_flag := exhausted;
+      abd_fail_flag := failed in
+    match
+      with_retry_budget ~limit:!abd_timeout_count (fun () ->
           let inner_split = ref want_split in
           let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
@@ -3596,17 +3601,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
           kept_dead := true;
           ans)
     with
-    | Retry_exhausted when not owned_pool ->
-      abd_timeout_flag := timed_out;
-      abd_candidates_flag := exhausted;
-      abd_fail_flag := failed;
-      raise Retry_exhausted
-    | Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
-    | Retry_exhausted | Projection_limit ->
-      abd_timeout_flag := timed_out;
-      abd_candidates_flag := exhausted;
-      abd_fail_flag := failed;
-      raise e
+    | Some ans -> ans
+    | None -> restore (); raise e
+    | exception Retry_exhausted -> restore (); raise Retry_exhausted
+    | exception (Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
+                 | Projection_limit) ->
+      restore (); raise e
 
 
 let i2f = float_of_int
@@ -5084,10 +5084,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
         run_split ~kept_dead:unsplit_kept_dead (ref false) fixed_for in
       let ans =
         try
-          if !retry_fuel <> None then unsplit () else (
-            retry_fuel := Some !abd_timeout_count;
-            Fun.protect ~finally:(fun () -> retry_fuel := None)
-              (fun () -> try unsplit () with Retry_exhausted -> raise e))
+          match with_retry_budget ~limit:!abd_timeout_count unsplit with
+          | Some ans -> ans
+          | None -> raise e
         with
         | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
           keep_split_failure (); raise e
@@ -5102,19 +5101,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
        candidates; the ones that fail could check a million. When the
        budget runs out, the retry has failed and the original failure
        stands, with the hint that a larger budget might help. *)
-    let owned_pool = !retry_fuel = None in
-    let retry retry_kind fixed_for =
-      if not owned_pool then run retry_kind fixed_for else (
-        retry_fuel := Some !abd_timeout_count;
-        Fun.protect ~finally:(fun () -> retry_fuel := None)
-          (fun () -> run retry_kind fixed_for)) in
     let exhausted = ref false in
     let first_timed_out = !abd_timeout_flag and first_failed = !abd_fail_flag
     and first_exhausted = !abd_candidates_flag in
-    let attempt f = try Some (f ()) with
+    let attempt f = try f () with
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit -> None
-      | Retry_exhausted when owned_pool -> exhausted := true; None
       | Failure msg when msg = "int_of_big_int" -> None in
+    let retry retry_kind fixed_for =
+      attempt (fun () ->
+          match with_retry_budget ~limit:!abd_timeout_count (fun () ->
+              run retry_kind fixed_for) with
+          | Some answer -> Some answer
+          | None -> exhausted := true; None) in
     let give_up () =
       abd_timeout_flag := first_timed_out || !exhausted;
       abd_fail_flag := first_failed;
@@ -5141,11 +5139,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       attempt (fun () ->
           let eqs,_,_,_ = satisfiable_case_charged
               ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
-          VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs) in
+          Some (VarMap.filter (fun v (vs,_,_) -> vs=[] && VarSet.mem v vars) eqs)) in
     let global = match constants used given with
       | None -> give_up () | Some fixed -> fixed in
     let result = if VarMap.is_empty global then None else
-        attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
+        retry Trace.Const_global (fun _ -> global) in
     match result with Some answer -> answer | None ->
       if providers=[] then give_up ();
       let local = map_some (fun d ->
@@ -5159,7 +5157,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
             | _ -> None) (Lazy.force guards) in
       if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
-      match attempt (fun () -> retry Trace.Const_local fixed_for) with
+      match retry Trace.Const_local fixed_for with
       | Some answer -> answer | None -> give_up ()) with
   | answer -> answer
   | exception Projection_limit ->

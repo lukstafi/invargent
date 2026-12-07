@@ -165,10 +165,11 @@ val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
     re-raises [exn]. *)
 val keep_abd_failure : exn -> unit -> 'a
 (** Bound a retry of numeric abduction by the shared retry candidate pool,
-    capped at {!abd_candidates_count}. Returns [None] and emits a trace
-    limit line when the pool runs out; an already active retry pool is
-    shared without replenishing it. *)
-val with_retry_budget : ?check:string -> (unit -> 'a) -> 'a option
+    defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
+    [None] (and emits a trace limit line when [check] is given) when the
+    pool runs out; an already active retry pool is shared without
+    replenishing it. *)
+val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
 (** One budget for candidates, projected rows and required projection
     failures across guarded replays. Exhaustion leaves inference undecided. *)
