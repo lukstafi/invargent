@@ -12,8 +12,11 @@ malformed inputs). Also covers the pinned pre-witness diagnostic reader.
 Temporary outputs go to $RUNNER_TEMP when set.
 
 Also covers row comparison across CSV schemas, export-only runs with a
-supplied compiler, and the main table's independently recorded verdicts.
-Outside scope: the full benchmark manifest and live Eldarica and Golem runs.
+supplied compiler, the main table's independently recorded verdicts, and the
+manifest rule that no dsolve or gadt row carries a type annotation on a
+definition.
+Outside scope: running the full benchmark manifest and live Eldarica and
+Golem runs.
 """
 import csv
 import json
@@ -84,6 +87,127 @@ def run_floor(cli_args, env=None):
         text=True,
         timeout=180,
     )
+
+
+class ManifestAnnotationTest(unittest.TestCase):
+    def test_dsolve_and_gadt_rows_carry_no_annotations(self):
+        rows = evaluate.load_programs()
+        self.assertTrue(any(tier == "dsolve" for _, tier, _, _ in rows))
+        self.assertTrue(any(tier == "gadt" for _, tier, _, _ in rows))
+        offenders = evaluate.annotated_in_unannotated_tiers(rows)
+        self.assertEqual(
+            offenders,
+            [],
+            "dsolve/gadt rows must carry no definition type annotations: "
+            + ", ".join(
+                f"{name} ({tier}: {count})" for name, tier, count in offenders
+            ),
+        )
+
+    def test_planted_annotation_in_dsolve_or_gadt_fails(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-annot-check-", dir=temp_parent()
+        ) as examples_dir:
+            fixtures = {
+                "clean_dsolve": (
+                    "datatype T : type\n"
+                    "datacons C : T\n"
+                    'external let ext : Int -> Int = "id"\n'
+                    "(* let commented : Int = 0 *)\n"
+                    'let s = "let quoted : Int = 0"\n'
+                    "let id x = x\n"
+                ),
+                "planted_dsolve": (
+                    "let rec loop : ∀n. Integer n -> Integer n = fun x -> loop x\n"
+                ),
+                "planted_gadt": (
+                    "let f x : Int -> Int = x\n"
+                ),
+                "allowed_sprint": (
+                    "let f : Int -> Int = fun x -> x\n"
+                ),
+            }
+            for name, src in fixtures.items():
+                with open(
+                    os.path.join(examples_dir, name + ".gadt"),
+                    "w",
+                    encoding="utf-8",
+                ) as f:
+                    f.write(src)
+            rows = [
+                ["clean_dsolve", "dsolve", "", ""],
+                ["planted_dsolve", "dsolve", "", ""],
+                ["planted_gadt", "gadt", "", ""],
+                ["allowed_sprint", "sprint", "", ""],
+            ]
+            self.assertEqual(
+                evaluate.annotated_in_unannotated_tiers(rows, examples_dir=examples_dir),
+                [("planted_dsolve", "dsolve", 1), ("planted_gadt", "gadt", 1)],
+            )
+
+    def test_unknown_tier_and_missing_fixture_fail_closed(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-annot-closed-", dir=temp_parent()
+        ) as examples_dir:
+            with self.assertRaisesRegex(ValueError, "unknown tier"):
+                evaluate.annotated_in_unannotated_tiers(
+                    [["p", "GADT", "", ""]], examples_dir=examples_dir
+                )
+            with self.assertRaisesRegex(ValueError, "empty program name"):
+                evaluate.annotated_in_unannotated_tiers(
+                    [["", "gadt", "", ""]], examples_dir=examples_dir
+                )
+            with self.assertRaises(FileNotFoundError):
+                evaluate.annotated_in_unannotated_tiers(
+                    [["missing_prog", "gadt", "", ""]], examples_dir=examples_dir
+                )
+            with self.assertRaises(FileNotFoundError):
+                evaluate.annotated_in_unannotated_tiers(
+                    [["missing_sprint", "sprint", "", ""]], examples_dir=examples_dir
+                )
+
+    def test_annotation_scanner_forms_and_exclusions(self):
+        cases = [
+            ("let f : Int = 0", 1),
+            ("let rec f : ∀n. Integer n -> Integer n = fun x -> x", 1),
+            ("let f x : Int -> Int = x", 1),
+            ("let rec f (x, y) : (Int, Int) -> Int = x", 1),
+            ("let (x, y) : (Int, Int) = (1, 2)", 1),
+            ("let _ : Int = 0", 1),
+            ("let ! : Void = x", 1),
+            ("let(x,y): (Int, Int) = (1, 2)", 1),
+            ("let\n  f\n  :\n  Int = 0", 1),
+            ("(** doc *) let f : Int = 0", 1),
+            ("let (* c *) rec (* c *) f (* c *) : Int = 0", 1),
+            ("let g = 1 let f : Int = 0", 1),
+            ("let f = my_external\nlet g : Int = 0", 1),
+            ("let x = 0let f : Integer 1 = 1", 1),
+            ("let x0let : Int = 0", 1),
+            ("x0let : Int = 0", 0),
+            ("let f' : Int = 0", 1),
+            ('external let f : Int = "0"', 0),
+            ('let x = 0external let f : Int = "0"', 0),
+            ('external\n  let f : Int = "0"', 0),
+            ('external (* c *) let f : Int = "0"', 0),
+            ('external f : Int = "0"', 0),
+            ('external type T : type = "t"', 0),
+            ("datatype T : type", 0),
+            ("datacons C : T", 0),
+            ("type T = .. : type", 0),
+            ("(* let f : Int = 0 *)", 0),
+            ("(* outer (* let f : Int = 0 *) *)", 0),
+            ("(**) Example: let f : Integer 0 = 0 *) let x = 0", 0),
+            ("(* outer (**) let f : Int = 0 *) let x = 0", 0),
+            ('let s = "let f : Int = 0"', 0),
+            ("let f x = x\ndatatype T : type", 0),
+            ("let outlet = 1", 0),
+            ("let_x : Int = 0", 0),
+            ("outlet : Int = 0", 0),
+            ("let : Int = 0", 0),
+        ]
+        for src, expected in cases:
+            with self.subTest(src=src):
+                self.assertEqual(evaluate.annotations(src), expected)
 
 
 class PreWitnessTest(unittest.TestCase):
