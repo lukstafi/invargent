@@ -2719,6 +2719,31 @@ let pick = efunction True -> Left | False -> Right
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed (contains printed "Choice (o, p)"));
+      "#28: order witness edge cases (normalized ctor, arg eqs, shadowing, freshening, discard, test)" >:: (fun () ->
+        let _, annot = infer_source {|
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+datacons LBot : Level ⊥
+datacons LLow : Level Low
+datacons LHigh : Level High
+
+datatype Box
+datacons Pack : ∀o[o = Low]. Bool ⟶ Box
+
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let ok : ∀o[Low ≤ o]. Bool → Bool = "fun b -> b"
+external let callee : ∀o, p[o ≤ p ∧ Low ≤ p ∧ p ≤ High]. Level o → Bool = "fun _ -> true"
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+
+let packed = Pack True
+let arg_eq_ok = use_between LLow
+let shadowed = fun ok -> ok True
+let rec caller : ∀o[Low ≤ o ∧ o ≤ High]. Level o → Bool = fun _ -> callee LBot
+let discarded = let _ = make_lvl True in True
+let rec with_test = fun b -> b test (ok True)
+|} in
+        InvarGenT.check_annotated annot);
     ]
 
 let () =

@@ -264,24 +264,33 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     | WEq t -> (match num_term_of t with Some n -> Smt.integral n | None -> true)
     | WAbs u -> Smt.integral u in
   match List.assoc_opt (x, loc) st.choices.uses with
-  | Some (ws, _) when !Smt.int_mode && not (List.for_all integral ws) -> [], []
+  | Some (ws, _) when !Smt.int_mode && not (List.for_all integral ws) -> ([], []), ([], [])
   | Some (ws, _) when List.exists (fun {wvar; wdef} ->
         var_sort wvar = Int_sort && match wdef with
         | WEq t -> typ_sort t <> Int_sort
-        | WAbs t -> NumDefs.term_sort t <> Int_sort) ws -> [], []
-  | None -> [], []
+        | WAbs t -> NumDefs.term_sort t <> Int_sort) ws -> ([], []), ([], [])
+  | None -> ([], []), ([], [])
   | Some (ws, refs) ->
     let what = "for " ^ x in
     let ph = resolve_refs st ~scheme:sb what loc refs in
     let params = fvs_typ ty in
+    let witnessed_params = VarSet.of_list (List.filter_map (fun {wvar; _} ->
+        if var_sort wvar = Order_sort && VarSet.mem wvar params
+        then VarMap.find_opt wvar sb else None) ws) in
     let allowed = ref (VarSet.of_list (List.filter_map (fun v ->
-        if VarSet.mem v params then VarMap.find_opt v sb else None) vs)) in
+        if VarSet.mem v params then
+          match VarMap.find_opt v sb with
+          | Some v' when not (VarSet.mem v' witnessed_params) -> Some v'
+          | _ -> None
+        else None) vs)) in
     let outer = VarSet.of_list (List.filter_map (function
         | ph_v, (WScope _ | WOpened _) -> VarMap.find_opt ph_v ph
         | _ -> None) refs) in
     let defs = List.map (fun {wvar; wdef} ->
+        let is_param = VarSet.mem wvar params in
         let v = match VarMap.find_opt wvar sb with
-          | Some v when not (VarSet.mem wvar params) && not (VarSet.mem v !allowed) -> v
+          | Some v when (not is_param || var_sort wvar = Order_sort)
+                        && not (VarSet.mem v !allowed) -> v
           | _ -> malformed what loc in
         let check fvs =
           if not (VarSet.subset fvs (VarSet.union !allowed outer)) then malformed what loc in
@@ -307,8 +316,10 @@ let instance_witnesses st x loc (vs, _, ty) sb =
                                        NumDefs.Add [NumDefs.scale_term (-1) 1 u; minus_v],
                                        loc))) in
         allowed := VarSet.add v !allowed;
-        v, atom) ws in
-    List.map fst defs, List.map snd defs
+        is_param, v, atom) ws in
+    let pdefs, hdefs = List.partition (fun (ip, _, _) -> ip) defs in
+    (List.map (fun (_, v, _) -> v) pdefs, List.map (fun (_, _, a) -> a) pdefs),
+    (List.map (fun (_, v, _) -> v) hdefs, List.map (fun (_, _, a) -> a) hdefs)
 
 (* A fresh instance of a constructor. *)
 let constructor_with_sb st k loc =
@@ -403,12 +414,14 @@ let rec gen st env e t : f =
        let phi = hvsubst_formula sb phi and ty = hvsubst_typ sb ty in
        (* The type equation stays beside the requirements, where the
           one-point rule sees it. *)
-       let defined, defs = instance_witnesses st x loc sch sb in
-       let what = if defined = [] then "requirement of " ^ x
+       let (pdefined, pdefs), (defined, defs) = instance_witnesses st x loc sch sb in
+       let what = if defined = [] && pdefined = [] then "requirement of " ^ x
          else "requirement of " ^ x ^ ", at the search's witness" in
-       ex (List.filter (fun w -> not (List.mem w defined)) ws)
-         (Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
-                all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))]))
+       let body =
+         Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
+               all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))] in
+       ex (List.filter (fun w -> not (List.mem w defined) && not (List.mem w pdefined)) ws)
+         (all pdefined (imp pdefs body)))
   | Num (i, loc) ->
     leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
   | NumAdd (e1, e2, loc) ->
@@ -431,13 +444,15 @@ let rec gen st env e t : f =
   | Cons (k, args, loc) ->
     let ws, phi, argtys, c_n, c_args, sch, sb = constructor_with_sb st k loc in
     check_arity k (List.length argtys) (List.length args) loc;
-    let defined, defs = instance_witnesses st (cns_str k) loc sch sb in
-    let what = if defined = [] then "requirement of " ^ cns_str k
+    let (pdefined, pdefs), (defined, defs) = instance_witnesses st (cns_str k) loc sch sb in
+    let what = if defined = [] && pdefined = [] then "requirement of " ^ cns_str k
       else "requirement of " ^ cns_str k ^ ", at the search's witness" in
-    ex (List.filter (fun w -> not (List.mem w defined)) ws)
-      (Conj (leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
-             :: all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))
-             :: List.map2 (gen st env) args argtys))
+    let body =
+      Conj (leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
+            :: all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))
+            :: List.map2 (gen st env) args argtys) in
+    ex (List.filter (fun w -> not (List.mem w defined) && not (List.mem w pdefined)) ws)
+      (all pdefined (imp pdefs body))
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
     ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])

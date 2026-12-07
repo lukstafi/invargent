@@ -489,6 +489,13 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
           (fun (prem, a) b -> prem, residuum_num @ a @ b) brs_num eqs_num in
       let ord_brs = List.map2
           (fun (prem, a) b -> prem, residuum_ord @ a @ b) brs_ord eqs_ord in
+      let live_pairs = List.filter (fun ((np, nb), (op, ob)) ->
+          Aux.is_right (OrderS.satisfiable (op @ ob)) &&
+          Aux.is_right (NumS.satisfiable (np @ nb)))
+          (List.combine num_brs ord_brs) in
+      let num_brs, ord_brs =
+        if live_pairs <> [] then List.split live_pairs
+        else num_brs, ord_brs in
       let num_avs, num_abd, num_ans, num_dsj_brs =
         NumS.disjelim_indexed q ~previous ~target_vs
           ~preserve:keep_for_simpl ~bvs ~param_bvs

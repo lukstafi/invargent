@@ -171,22 +171,19 @@ type parsed_item =
 
 let builtin_type_names = ["Int"; "Num"; "Integer"; "Bool"; "String"; "Tuple"]
 
-let parsed_item_uses_order = function
-  | Ready (OrderDecl _) -> false
-  | Ready (TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _)) ->
+let struct_item_uses_order = function
+  | OrderDecl _ -> false
+  | TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _) ->
     List.mem Order_sort sorts
-  | Ready (ValConstr (_, _, vs, phi, args, _, ps, _)) ->
+  | ValConstr (_, _, vs, phi, args, _, ps, _) ->
     List.exists (fun v -> var_sort v = Order_sort) (vs @ ps)
     || formula_uses_order phi || List.exists typ_uses_order args
-  | Ready (PrimVal (_, _, (vs, phi, ty), _, _)
-          | LetVal (_, _, _, Some (vs, phi, ty), _)
-          | LetRecVal (_, _, _, Some (vs, phi, ty), _, _)) ->
+  | PrimVal (_, _, (vs, phi, ty), _, _)
+  | LetVal (_, _, _, Some (vs, phi, ty), _)
+  | LetRecVal (_, _, _, Some (vs, phi, ty), _, _) ->
     List.exists (fun v -> var_sort v = Order_sort) vs
     || formula_uses_order phi || typ_uses_order ty
-  | Ready (LetVal (_, _, _, None, _) | LetRecVal (_, _, _, None, _, _)) -> false
-  | RawValConstr (_, _, vs, phi, args, res, _, _, _) ->
-    List.exists (fun v -> var_sort v = Order_sort) vs
-    || formula_uses_order phi || List.exists typ_uses_order (res :: args)
+  | LetVal (_, _, _, None, _) | LetRecVal (_, _, _, None, _, _) -> false
 
 let finalize_program raw_items =
   let order_decls = List.filter_map (function
@@ -200,21 +197,6 @@ let finalize_program raw_items =
        | Error msg -> raise (Report_toplevel (msg, Some loc)))
     | _ :: (_, loc) :: _ ->
       raise (Report_toplevel ("Duplicate order declaration", Some loc)) in
-  (* An order declaration may follow unrelated items, but must precede any
-     item that already uses the order sort. *)
-  (match decl_loc with
-   | None -> ()
-   | Some loc ->
-     let seen_order_use = ref false in
-     List.iter (function
-         | Ready (OrderDecl _) ->
-           if !seen_order_use then
-             raise (Report_toplevel
-                      ("Order declaration must precede items that use the order sort",
-                       Some loc))
-         | item ->
-           if parsed_item_uses_order item then seen_order_use := true)
-       raw_items);
   (* Declared element names must not collide with type constructors. *)
   List.iter (fun name ->
       if OrderDefs.poset_mem poset name then
@@ -267,6 +249,21 @@ let finalize_program raw_items =
         Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
         ValConstr (doc, n, vs, phi, args, c_n, c_args, loc))
       raw_items in
+  (* An order declaration may follow unrelated items, but must precede any
+     item that uses the order sort or any declared order constant. *)
+  (match decl_loc with
+   | None -> ()
+   | Some loc ->
+     let seen_order_use = ref false in
+     List.iter (function
+         | OrderDecl _ ->
+           if !seen_order_use then
+             raise (Report_toplevel
+                      ("Order declaration must precede items that use the order sort",
+                       Some loc))
+         | item ->
+           if struct_item_uses_order item then seen_order_use := true)
+       items);
   check_source_sorts items
 
 %}

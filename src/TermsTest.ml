@@ -240,6 +240,8 @@ external check_ext : ∀o[\bot <= o && o <= \top && o <= top && ⊥ ≤ o ∧ o 
       parse_err "cyclic order" "order A <= B, B <= C, C <= A";
       parse_err "duplicate order" "order A <= B\norder C <= D";
       parse_err "order after Order_sort use" "datatype L : order\norder A <= B";
+      parse_err "order after named order constant use"
+        "external id : ∀a[Low = Low]. a → a\norder Low";
       parse_err "element collides with datatype" "order Foo <= Bar\ndatatype Foo";
       parse_err "element collides with built-in Int" "order Int <= High";
       parse_err "undeclared element in <=" "order Low <= High\nexternal f : ∀o[o <= Missing]. Bool";
