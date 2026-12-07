@@ -3299,21 +3299,24 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               {
                 switch = Some Strategy.value_patterns;
                 ask = On_failure (fun p fail ->
+                    (* Check [enabled] without marking reached so [-disable value_patterns]
+                       skips forcing [value_families]. *)
                     match defsig, fail.exn with
-                    | Some (_, _, ty), (NoAnswer _ | Contradiction _) ->
-                      Some (fun () ->
-                          let patterns = value_patterns (Lazy.force p.ctx.value_families)
-                              (fvs_typ ty) p.expr ty in
-                          if patterns = [] then Nothing
-                          else
-                            Problem ({ p with value_patterns = patterns }, function
-                                | Ok ans -> Keep ans
-                                | Error retry_fail ->
-                                  let flags = match fail.exn with
-                                    | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
-                                      NumS.{ timeout = false; candidates = false; fail = false }
-                                    | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
-                                  Fail { fail with flags }))
+                    | Some (_, _, ty), (NoAnswer _ | Contradiction _)
+                      when enabled Strategy.value_patterns ->
+                      (match value_patterns (Lazy.force p.ctx.value_families)
+                               (fvs_typ ty) p.expr ty with
+                       | [] -> None
+                       | patterns ->
+                         Some (fun () ->
+                             Problem ({ p with value_patterns = patterns }, function
+                                 | Ok ans -> Keep ans
+                                 | Error retry_fail ->
+                                   let flags = match fail.exn with
+                                     | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
+                                       NumS.{ timeout = false; candidates = false; fail = false }
+                                     | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
+                                   Fail { fail with flags })))
                     | _ -> None);
               };
             ];
@@ -3357,34 +3360,36 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 {
                   switch = Some Strategy.value_patterns;
                   ask = On_answer (fun p incumbent ->
-                      let ans = found_value incumbent in
-                      match answer_packages ans, answer_scheme ans with
-                      | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
-                        let covered = match defsig with
-                          | Some ((_, _ :: _, _) as written_scheme) ->
-                            covers_written_domain written_scheme best_scheme loc
-                          | _ -> false in
-                        if covered then None
-                        else
-                          Some (fun () ->
-                              let patterns = value_patterns (Lazy.force p.ctx.value_families)
-                                  (fvs_formula guard) p.expr ty in
-                              if patterns = [] then Keep incumbent
-                              else
-                                let guard_mode =
-                                  if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
-                                let trial_p = { p with value_patterns = patterns;
-                                                       fits = { p.fits with guard = guard_mode } } in
-                                Tentative (trial_p, function
-                                    | Ok cand ->
-                                      let cand_ans = found_value cand in
-                                      (match answer_packages cand_ans, safe_scheme cand_ans with
-                                       | [], Some new_scheme
-                                         when strictly_broader_guard best_scheme new_scheme ->
-                                         Keep cand
-                                       | _ -> Keep incumbent)
-                                    | Error _ -> Keep incumbent))
-                      | _ -> None);
+                      if not (enabled Strategy.value_patterns) then None
+                      else
+                        let ans = found_value incumbent in
+                        match answer_packages ans, answer_scheme ans with
+                        | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
+                          let covered = match defsig with
+                            | Some ((_, _ :: _, _) as written_scheme) ->
+                              covers_written_domain written_scheme best_scheme loc
+                            | _ -> false in
+                          if covered then None
+                          else
+                            (match value_patterns (Lazy.force p.ctx.value_families)
+                                     (fvs_formula guard) p.expr ty with
+                             | [] -> None
+                             | patterns ->
+                               Some (fun () ->
+                                   let guard_mode =
+                                     if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
+                                   let trial_p = { p with value_patterns = patterns;
+                                                          fits = { p.fits with guard = guard_mode } } in
+                                   Tentative (trial_p, function
+                                       | Ok cand ->
+                                         let cand_ans = found_value cand in
+                                         (match answer_packages cand_ans, safe_scheme cand_ans with
+                                          | [], Some new_scheme
+                                            when strictly_broader_guard best_scheme new_scheme ->
+                                            Keep cand
+                                          | _ -> Keep incumbent)
+                                       | Error _ -> Keep incumbent)))
+                        | _ -> None);
                 };
               ];
           ] in
