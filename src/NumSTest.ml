@@ -84,11 +84,92 @@ let tests = "NumS" >::: [
     let v = VNam (Int_sort, "i") and m = max_int in
     assert_equal (Lin (1,1,v)) (scale_term m 2 (Lin (2,m,v)));
     assert_equal (Lin (1,1,v)) (add (Lin (m-1,m,v)) (Lin (1,m,v)));
-    assert_equal m (denom (Add [Cst (1,m);Cst (1,m)]));
+    assert_equal ~cmp:Big_int.eq_big_int ~printer:Big_int.string_of_big_int
+      (Big_int.big_int_of_int m) (denom (Add [Cst (1,m);Cst (1,m)]));
+    let expected_lcm = Big_int.(mult_big_int (big_int_of_int m) (big_int_of_int (m - 1))) in
+    assert_equal ~cmp:Big_int.eq_big_int ~printer:Big_int.string_of_big_int
+      expected_lcm (denom (Add [Cst (1,m);Cst (1,m-1)]));
     let oversized = add (Lin (m,1,v)) (Lin (m,1,v)) in
     let at_one = satisfiable_exn [Eq (Lin (1,1,v),Cst (1,1),dummy_loc)] in
     assert_bool "a sum too large for one literal stays positive"
       (implies_cnj at_one [Leq (Cst (1,1),oversized,dummy_loc)]));
+  "denom and negation_elim stay in big numbers past max_int (#187)" >:: (fun () ->
+    let m = max_int and ms = string_of_int max_int and ms1 = string_of_int (max_int - 1) in
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") and n = VNam (Int_sort, "n") in
+    let two_fracs = Add [Lin (1, m, i); Lin (1, m - 1, j)] in
+    let k = denom two_fracs in
+    assert_equal ~cmp:Big_int.eq_big_int ~printer:Big_int.string_of_big_int
+      Big_int.(mult_big_int (big_int_of_int m) (big_int_of_int (m - 1))) k;
+    assert_equal
+      (Some (Add [Lin (-(m - 1), 1, i); Lin (-m, 1, j)]))
+      (scale_term_big_int (Big_int.minus_big_int k) two_fracs);
+    assert_equal None
+      (scale_term_big_int (Big_int.minus_big_int k) (Add [Lin (1, 1, n); two_fracs]));
+    (* Exact cleared-denominator separation when lcm > max_int but scaled terms fit:
+       at i = -1, j = 1 the gap 1/(m*(m-1)) is smaller than 1/max_int. *)
+    let check_neg required forbidden =
+      let live = List.map (fun s -> satisfiable_exn (numeric_formula s)) required in
+      let bad = List.map (fun s -> numeric_formula s, dummy_loc) forbidden in
+      let answer = negation_elim q ~bvs:VarSet.empty ~verif_cns:live bad in
+      assert_bool "negation_elim produced a nonempty guard" (answer <> []);
+      List.iter (fun state -> assert_bool "a positive witness survives the guard"
+          (match satisfiable ~state answer with Right _ -> true | Left _ -> false)) live;
+      List.iter (fun (cnj, _) -> assert_bool "the guard excludes the forbidden cell"
+          (match satisfiable (answer @ cnj) with Left _ -> true | Right _ -> false)) bad in
+    check_neg ["i= -1 ∧ j=1"] ["1/" ^ ms ^ " i + 1/" ^ ms1 ^ " j ≤ 0"];
+    check_neg ["i= -1 ∧ j=1"] ["1/" ^ ms ^ " i + 1/" ^ ms1 ^ " j = 0"];
+    check_neg ["i= -1 ∧ j=1 ∧ n=1"]
+      ["min(1/" ^ ms ^ " i + 1/" ^ ms1 ^ " j, n) ≤ 0"];
+    (* Overflow fallback when a scaled term genuinely exceeds max_int. *)
+    check_neg ["n=1 ∧ i=0 ∧ j=0"] ["n + 1/" ^ ms ^ " i + 1/" ^ ms1 ^ " j ≤ 0"]);
+  "disjelim w_complexity2 stays in big numbers past max_int (#187)" >:: (fun () ->
+    let ms = string_of_int max_int in
+    let v s = VNam (Int_sort, s) in
+    let i = v "i" and j = v "j" and m = v "m" in
+    let ks = [v "k0"; v "k1"; v "k2"; v "k3"] in
+    let ls = [v "l1"; v "l2"; v "l3"; v "l4"; v "l5"] in
+    (* Keeping j in preserve leaves every polytope face within max_int, while
+       ineq_transitive_cl sums the two max_int offsets across j into 2*max_int
+       on i <= max_int*(k0+k1+k2) + k3 + 2*max_int (unit pivot on k3 keeps j's
+       coefficient at 1). w_complexity2 scores it in Big_int behind the five
+       simpler bounds before list_take. *)
+    let brs = [
+      [], numeric_formula
+        ("i ≤ j + " ^ ms ^ " ∧ j ≤ " ^ ms ^ " k0 + " ^ ms ^ " k1 + " ^ ms ^ " k2 + k3 + " ^ ms ^
+         " ∧ i ≤ l1 ∧ i ≤ l2 ∧ i ≤ l3 ∧ i ≤ l4 ∧ i ≤ l5");
+      [], numeric_formula "i ≤ m";
+    ] in
+    let bvs = vars_of_list (j :: m :: ks @ ls) in
+    let preserve = VarSet.add i bvs in
+    let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i) ~preserve
+        ~bvs ~param_bvs:bvs ~guess:false ~initstep:false brs in
+    assert_equal ~printer:string_of_int !max_subopti_postcond
+      (List.length (List.filter (function Subopti _ -> true | _ -> false) ans));
+    (* With bvs empty, an unrepresentable derived bound (denominator M*(M-1))
+       outranks the simpler bounds; disjelim skips it before list_take so the
+       representable k and n1..n4 bounds fill all five slots. *)
+    let ms1 = string_of_int (max_int - 1) in
+    let k = v "k" and l1 = v "l1" and l2 = v "l2" in
+    let ns = [v "n1"; v "n2"; v "n3"; v "n4"] in
+    let brs2 = [
+      [], numeric_formula
+        ("i + 1/" ^ ms ^ " j ≤ k ∧ k ≤ l1 + l2 + 1/" ^ ms1 ^ " j + " ^ ms ^
+         " ∧ i ≤ n1 ∧ i ≤ n2 ∧ i ≤ n3 ∧ i ≤ n4");
+      [], numeric_formula "i ≤ m";
+    ] in
+    let preserve2 = vars_of_list (i :: j :: m :: k :: l1 :: l2 :: ns) in
+    let _, _, ans2, _ = disjelim q ~target_vs:(VarSet.singleton i) ~preserve:preserve2
+        ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false brs2 in
+    let subs2 = List.filter (function Subopti _ -> true | _ -> false) ans2 in
+    assert_equal ~printer:string_of_int !max_subopti_postcond (List.length subs2);
+    let has_var v = List.exists (fun a -> VarSet.mem v (fvs_atom a)) subs2 in
+    List.iter (fun v ->
+        assert_bool ("expected representable bound mentioning " ^ var_str v) (has_var v))
+      (k :: ns);
+    List.iter (fun v ->
+        assert_bool ("unrepresentable bound mentioning " ^ var_str v ^ " must be skipped")
+          (not (has_var v)))
+      [l1; l2]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with
