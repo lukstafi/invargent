@@ -1313,6 +1313,55 @@ let pick = efunction
           "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
         check_kept "recursive narrowed"
           "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p");
+      "#182: value_patterns is reached only when a pattern trial runs" >::: [
+        "on-answer layer stays unreached without applicable constructor bounds" >:: (fun () ->
+          let need = "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" in
+          let box =
+            "datatype Box : int\n" ^
+            "datacons Mk : ∀n. Integer n ⟶ Box n\n" ^
+            "external let use_box : ∀n[0 ≤ n]. Box n → Bool = \"fun _ -> true\"\n" in
+          let check_unreached label source expected =
+            let (schemes, annot), reached =
+              Strategy.without [] (fun () ->
+                  let res = infer_source source in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_bool (label ^ ": value_patterns must stay unreached when no pattern applies")
+              (not reached);
+            InvarGenT.check_annotated annot;
+            assert_equal ~msg:label ~printer:(fun s -> s) expected
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)) in
+          check_unreached "integer parameter" (need ^ "let f = fun x -> need x")
+            "∀n[0 ≤ n]. Integer n → Bool";
+          check_unreached "unbounded datatype parameter" (box ^ "let f = fun b -> use_box b")
+            "∀n[0 ≤ n]. Box n → Bool");
+        "on-failure layer stays unreached without applicable constructor bounds" >:: (fun () ->
+          let source =
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          let reached =
+            Strategy.without [] (fun () ->
+                assert_rejected "written signature without constructor bounds" Num_contradiction
+                  (fun () -> ignore (infer_source ~check:false source));
+                List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "value_patterns must stay unreached on failure when no pattern applies"
+            (not reached));
+        "on-failure layer marks reached and runs trial when constructor bounds apply" >:: (fun () ->
+          let source =
+            "datatype Packet : int\n" ^
+            "datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n" ^
+            "let f : ∀n[n ≤ -1]. Packet n → Bool = fun p -> assert false" in
+          let (schemes, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source source in
+                res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "value_patterns should be reached when failure recovery runs a trial"
+            reached;
+          InvarGenT.check_annotated annot;
+          assert_equal ~printer:(fun s -> s) "∀n[n + 1 ≤ 0]. Packet n → Bool"
+            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
+          Strategy.without ["value_patterns"] (fun () ->
+              assert_rejected "without value_patterns failure recovery rejects" Num_contradiction
+                (fun () -> ignore (infer_source ~check:false source))));
+      ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
