@@ -2144,7 +2144,15 @@ test (agree4 5)
           (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = fun x -> assert false in True | _ -> False");
         assert_rejects "nested let returning lambda ending in assert false does not exempt real-code continuation"
           Unreachable_arm
-          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = (let _ = 0 in fun x -> assert false) in True | _ -> False"));
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let unused = (let _ = 0 in fun x -> assert false) in True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; assert false | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert type n = n; assert false | _ -> False");
+        assert_rejects "positive assertion before real code is still rejected" Unreachable_arm
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));

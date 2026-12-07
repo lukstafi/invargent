@@ -509,23 +509,42 @@ let rec single_assert_false = function
     | _ -> false
 
 (* [evals_to_assert_false e] holds when evaluating [e] unconditionally reaches
-   [assert false] without crossing a function abstraction. [ends_in_assert_false e]
-   also accepts single-arm curried [fun _ -> assert false] tails, matching
-   [single_assert_false]. *)
+   [assert false] without crossing a function abstraction or branch.
+   [ends_in_assert_false e] holds when every tail path of an arm ends in
+   [assert false] (including single- or multi-arm functions/matches whose arms
+   all end in [assert false]). Both match exhaustively over [Terms.expr]. *)
 let rec evals_to_assert_false = function
     | AssertFalse _ -> true
-    | Letin (_, _, e1, e2, _) ->
+    | Var _ | Num _ | String _ | Lam _ | ExLam _ -> false
+    | NumAdd (e1, e2, _) | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
       evals_to_assert_false e1 || evals_to_assert_false e2
-    | Letrec (_, _, _, _, e, _) -> evals_to_assert_false e
-    | _ -> false
+    | NumCoef (_, e, _) | RuntimeFailure (e, _) | Letrec (_, _, _, _, e, _) ->
+      evals_to_assert_false e
+    | Cons (_, args, _) -> List.exists evals_to_assert_false args
+    | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+      || evals_to_assert_false e3
 
 let rec ends_in_assert_false = function
     | AssertFalse _ -> true
+    | Var _ | Num _ | String _ -> false
+    | NumAdd (e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | NumCoef (_, e, _) | RuntimeFailure (e, _) -> evals_to_assert_false e
+    | Cons (_, args, _) -> List.exists evals_to_assert_false args
+    | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
+      evals_to_assert_false arg
+      || (cls <> [] && List.for_all (fun (_, _, e) -> ends_in_assert_false e) cls)
+    | App (e1, e2, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      cls <> [] && List.for_all (fun (_, _, e) -> ends_in_assert_false e) cls
+    | Letrec (_, _, _, _, e, _) -> ends_in_assert_false e
     | Letin (_, _, e1, e2, _) ->
       evals_to_assert_false e1 || ends_in_assert_false e2
-    | Letrec (_, _, _, _, e, _) -> ends_in_assert_false e
-    | Lam (_, [_, _, e], _) -> ends_in_assert_false e
-    | _ -> false
+    | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
+      evals_to_assert_false e1 || evals_to_assert_false e2
+      || ends_in_assert_false e3
 
 let impl prem concl =
   if prem=[] || concl = A [] || concl = And []
