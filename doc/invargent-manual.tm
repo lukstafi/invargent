@@ -23,10 +23,9 @@
 
   The InvarGenT type system for GADTs differs from more pragmatic approaches
   in mainstream functional languages in that we do not require any type
-  annotations on expressions, even on recursive functions. The implementation
-  also includes linear equations and inequalities over rational numbers in
-  the language of types, with the possibility to introduce more domains in
-  the future.
+  annotations on expressions, even on recursive functions. The language of
+  types includes linear equations and inequalities over integers and rational
+  numbers, and finite partial orders over declared elements.
 
   <section|Tutorial>
 
@@ -592,6 +591,90 @@
   <verbatim|k<math|\<leq\>>i> cannot be inferred from <verbatim|k<math|=>0>
   and <verbatim|n<math|=>i> without knowing that <verbatim|0<math|\<leq\>>n>.
 
+  <subsection|Order sort>
+
+  A program can declare one finite partial order with an <verbatim|order>
+  item before any declaration or definition uses the <verbatim|order> sort.
+  The declaration lists comma-separated chains of upper-case element names
+  connected by <verbatim|\<less\>=> (or <math|\<leq\>>); a single name
+  declares an isolated element, and the reflexive-transitive closure forms
+  the poset. Every poset implicitly includes a least element
+  <verbatim|\\bot> (<math|\<bot\>>) and a greatest element <verbatim|\\top> or
+  <verbatim|top> (<math|\<top\>>). Cycles between distinct names and
+  collisions with datatype names are rejected. Order variables begin with
+  <verbatim|o>, <verbatim|p>, or <verbatim|q>, and atomic order constraints
+  use only <verbatim|\<less\>=> (<math|\<leq\>>) and <verbatim|=>.
+
+  <\code>
+    order Public <math|\<leq\>> Internal <math|\<leq\>> Secret, Internal
+    <math|\<leq\>> Audit
+
+    datatype Level : order
+
+    datacons LPublic : Level Public
+
+    datacons LInternal : Level Internal
+
+    datacons LSecret : Level Secret
+
+    datacons LAudit : Level Audit
+
+    datatype Sink : order
+
+    datacons MkSink : <math|\<forall\>>o. Level o <math|\<longrightarrow\>>
+    Sink o
+
+    datatype Log
+
+    datacons Write : <math|\<forall\>>o, p[o <math|\<leq\>> p]. Level o *
+    Sink p <math|\<longrightarrow\>> Log
+
+    let write_to = fun lvl sink -\<gtr\> Write (lvl, sink)
+
+    let publish = function
+
+    \ \ \| LPublic -\<gtr\> True \| LInternal -\<gtr\> True
+
+    \ \ \| LSecret -\<gtr\> assert false \| LAudit -\<gtr\> assert false
+  </code>
+
+  InvarGenT infers <verbatim|write_to : <math|\<forall\>>o, p[p
+  <math|\<leq\>> o]. Level p <math|\<rightarrow\>> Sink o
+  <math|\<rightarrow\>> Log> and <verbatim|publish : <math|\<forall\>>o[o
+  <math|\<leq\>> Internal]. Level o <math|\<rightarrow\>> Bool>.
+
+  Satisfiability checks finite-domain existence over the declared elements
+  and <math|\<bot\>>, <math|\<top\>>, so non-lattice gaps are detected even
+  when transitivity finds no cycle:
+
+  <\code>
+    order Dev <math|\<leq\>> Lead, Dev <math|\<leq\>> Sre, Ops
+    <math|\<leq\>> Lead, Ops <math|\<leq\>> Sre
+
+    datatype Level : order
+
+    datacons LDev : Level Dev
+
+    datacons LOps : Level Ops
+
+    datacons LLead : Level Lead
+
+    datacons LSre : Level Sre
+
+    datatype Relay
+
+    datacons Relay : <math|\<forall\>>q[Dev <math|\<leq\>> q <math|\<wedge\>>
+    Ops <math|\<leq\>> q <math|\<wedge\>> q <math|\<leq\>> Lead
+    <math|\<wedge\>> q <math|\<leq\>> Sre]. Level q <math|\<longrightarrow\>>
+    Relay
+
+    let no_relay = function Relay _ -\<gtr\> assert false
+  </code>
+
+  Because no element lies above both <verbatim|Dev> and <verbatim|Ops> while
+  staying below both <verbatim|Lead> and <verbatim|Sre>, InvarGenT infers
+  <verbatim|no_relay : <math|\<forall\>>a. Relay <math|\<rightarrow\>> a>.
+
   Besides displaying types of toplevel definitions, InvarGenT can also export
   an OCaml source file with all the required GADT definitions and type
   annotations.
@@ -605,6 +688,11 @@
   <block|<tformat|<cwith|1|1|2|2|cell-halign|c>|<cwith|1|1|1|1|cell-halign|l>|<cwith|2|2|2|2|cell-halign|c>|<cwith|2|2|1|1|cell-halign|l>|<cwith|3|3|2|2|cell-halign|l>|<table|<row|<cell|type
   variable: types>|<cell|<math|\<alpha\>,\<beta\>,\<gamma\>,\<tau\>>>|<cell|<verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...>|<cell|>>|<row|<cell|type
   variable: integers>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|>>|<row|<cell|type
+  variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|>>|<row|<cell|type
+  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|>>|<row|<cell|order
+  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\\bot>,
+  <verbatim|\\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
+  <math|\<top\>>>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|>>|<row|<cell|type constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>>|<row|<cell|number
   (type)>|<cell|<math|7>>|<cell|<verbatim|7>>|<cell|>>|<row|<cell|numerical
@@ -613,7 +701,8 @@
   k, n [k\<less\>=n].t>>|<cell|<verbatim|<math|\<exists\>>k,n[k<math|\<leq\>>n].t>>>|<row|<cell|type
   sort>|<cell|<math|s<rsub|ty>>>|<cell|<verbatim|type>>|<cell|>>|<row|<cell|number
   sort>|<cell|<math|s<rsub|Z>>>|<cell|<verbatim|int>>|<cell|>>|<row|<cell|rational
-  sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>>|<row|<cell|function
+  sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>>|<row|<cell|order
+  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>>|<row|<cell|function
   type>|<cell|<math|\<tau\><rsub|1>\<rightarrow\>\<tau\><rsub|2>>>|<cell|<verbatim|t1
   -\<gtr\> t2>>|<cell|<verbatim|t1 <math|\<rightarrow\>><verbatim|
   t2>>>>|<row|<cell|equation>|<cell|<math|a<wide|=|\<dot\>>b>>|<cell|<verbatim|a
@@ -679,7 +768,9 @@
   types, type and value constructors, global variables with given type
   \ (external names) or inferred type (definitions).
 
-  <block|<tformat|<cwith|1|1|2|2|cell-halign|l>|<cwith|1|1|1|1|cell-halign|l>|<cwith|1|1|1|1|cell-row-span|2>|<cwith|3|3|1|1|cell-row-span|3>|<cwith|6|6|1|1|cell-row-span|2>|<table|<row|<cell|type
+  <block|<tformat|<cwith|1|1|2|2|cell-halign|l>|<cwith|1|1|1|1|cell-halign|l>|<cwith|2|2|1|1|cell-row-span|2>|<cwith|4|4|1|1|cell-row-span|3>|<cwith|7|7|1|1|cell-row-span|2>|<table|<row|<cell|finite
+  partial order>|<cell|<verbatim|order Public \<less\>= Internal \<less\>=
+  Secret, Internal \<less\>= Audit>>>|<row|<cell|type
   constructor>|<cell|<verbatim|datatype List : type *
   int>>>|<row|<cell|>|<cell|<verbatim|type List = .. : type *
   int>>>|<row|<cell|value constructor>|<cell|<verbatim|datacons Cons : all n

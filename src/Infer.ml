@@ -114,8 +114,8 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
   let sb_num, _, cnj_num =
     NumS.separate_subst q ?keep ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
-  let sb_ord, cnj_ord = OrderS.separate_subst q cnj_ord in
-  let sb_ord = filter sb_ord in
+  let sb_ord, _, cnj_ord =
+    OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
   let more_sb = varmap_merge sb_num sb_ord in
   let sb = update_sb ~more_sb sb_ty in
   sb, {cnj_typ=VarMap.empty; cnj_num; cnj_ord;
@@ -283,7 +283,7 @@ let constructor_subst ~apply vs phi =
   with Failure msg when msg="int_of_big_int" -> VarMap.empty,phi
 
 let extract_phantom_enumerations = function
-  | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
+  | OrderDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
   | ValConstr (_, _, vs, phi, _, name, args, loc) ->
     let sb,_ = constructor_subst ~apply:false vs phi in
     let args =
@@ -372,7 +372,7 @@ let extract_phantom_enumerations = function
     | _ -> ()
 
 let normalize_item = function
-  | (TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
+  | (OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
       (Hashtbl.length phantom_enumeration) pr_struct_item item;
@@ -393,7 +393,9 @@ let normalize_item = function
     let extys, e = normalize_with_target ?target e in
     extys, LetVal (docu, p, e, ty, lc)
 
-let normalize_program = List.map normalize_item
+let normalize_program prog =
+  OrderDefs.with_order (order_of_struct_items prog) (fun () ->
+      List.map normalize_item prog)
 
 let rec flat_and = function
   | And cns -> concat_map flat_and cns
@@ -569,7 +571,9 @@ let guard_operand env = function
   | Num (n, _) -> Some (TCons (integertype, [num (NumDefs.Cst (n,1))]))
   | _ -> None
 
-let guard_atom = function Eqty _ | Terms.A (Num_atom _) -> true | _ -> false
+let guard_atom = function
+  | Eqty _ | Terms.A (Num_atom _) | Terms.A (Order_atom _) -> true
+  | _ -> false
 
 let rec refined_pattern = function
   | PCons (k, args, _) ->
@@ -874,8 +878,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                other renaming)
        | _ -> None)
     | _ -> None in
-  let rec aux_in scope ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
-    let aux = aux_in scope in
+  let rec aux_in scope ?(in_neg=false) ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
+    let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
     *]*)
@@ -989,8 +993,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let scope = match scrutinee with
         | None -> scope
         | Some (actual, facts) -> lazy (Evaluated (And [A [Eqty (t1, actual, loc)]; Lazy.force facts])) :: scope in
+      let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let _, checked = fold_map (fun shadowed cl ->
-          let checked = aux_cl_in scope ~is_arm:true ~shadowed 0 gamma t1 t2 cl in
+          let checked =
+            aux_cl_in scope ~is_arm:true ~in_neg ~shadowed
+              ~constrain_scrutinee:(not in_neg && all_neg) 0 gamma t1 t2 cl in
           shadowed || catches_all cl, checked) false cls in
       let cns, cls = List.split checked in
       let cn = List.fold_left cn_and
@@ -1169,13 +1176,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Ex (vars_of_list [a0], cn_and cn_ex cn),
       e
 
-  and aux_cl_in scope ?(is_arm=false) ?(shadowed=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
     let scrutinee = if guarded_neg then t1 else t3 in
     let returns_function = match e with Lam _ -> not shadowed | _ -> false in
-    let pcns = constr_gen_pat p (if returns_function then t1 else scrutinee) in
+    let pcns =
+      constr_gen_pat p (if returns_function || constrain_scrutinee then t1 else scrutinee) in
     let bs, prem, env = envfrag_gen_pat count p scrutinee in
     let pcns,bs,prem = match (try Some (List.assq p value_patterns) with Not_found -> None) with
       | None -> pcns,bs,prem
@@ -1203,7 +1211,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let asserted_guard = match e with
       | AssertFalse _ -> guards <> []
       | _ -> false in
-    let concl, e = aux_in body_scope ?call gamma' t2 e in
+    let concl, e = aux_in body_scope ~in_neg:(in_neg || is_neg) ?call gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -1560,6 +1568,7 @@ let infer_prog_mockup (prog : program) =
   let erase_bodies = Keep_bodies in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
     match item with
+    | _, OrderDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, ValConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
@@ -1807,8 +1816,10 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
-  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))),
-    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))) when w = v -> Some []
+  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))
+     | Alien (Order_term (OrderDefs.OVar _))),
+    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))
+     | Alien (Order_term (OrderDefs.OVar w))) when w = v -> Some []
   | TCons (c1, o_args), TCons (c2, s_args)
     when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
@@ -1918,6 +1929,7 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
   let written = hvsubst_formula nice_sb written in
   let extra = formula_diff written phi in
   let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) in
+  let ordered = map_some (function Terms.A (Order_atom a) -> Some a | _ -> None) in
   let extra =
     if not drop_implied_written || extra = [] then extra else
     (* Recursive inference already constrains the predicate by the written
@@ -1925,8 +1937,10 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
     try
       let max_rows = 4096 in
       let state = NumS.satisfiable_exn ~max_rows (numeric phi) in
+      let ord_state = OrderS.satisfiable_exn (ordered phi) in
       List.filter (function
           | Terms.A (Num_atom a) -> not (NumS.implies_cnj ~max_rows state [a])
+          | Terms.A (Order_atom a) -> not (OrderS.implies_cnj ord_state [a])
           | _ -> true) extra
     with Contradiction _ | NumS.Projection_limit -> extra
        | Failure msg when msg = "int_of_big_int" -> extra in
@@ -1937,9 +1951,11 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
       (* A satisfiable inferred guard can become empty when restricted
          by the written guard. Check their conjunction, including extrema. *)
       ignore (NumS.satisfiable_exn (numeric phi));
+      ignore (OrderS.satisfiable_exn (ordered phi));
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
           | Terms.A (Num_atom a) -> not (VarSet.is_empty (NumDefs.fvs_atom a))
+          | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
           | _ -> true) phi) in
   let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
@@ -2014,7 +2030,8 @@ let covers_numeric_alias actual written loc =
   | _ -> false
 
 let index_variable = function
-  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v))) -> Some v
+  | TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v)) -> Some v
   | _ -> None
 
 (* A first-order input with constructor heads and bare index variables
@@ -2783,6 +2800,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
 
 let program_declarations (prog : program) =
   List.filter_map (function
+      | _, OrderDecl (docu, chains, lc) -> Some (IOrderDecl (docu, chains, lc))
       | _, TypConstr (docu, n, sorts, lc) -> Some (ITypConstr (docu, n, sorts, lc))
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
         Some (IPrimTyp (docu, n, sorts, expansion, lc))
@@ -3126,10 +3144,419 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       ] in
   [layer1; layer2; layer3; layer4; layer5]
 
+(* Export single-term order witnesses for hidden order variables (and discarded
+   result order indices) at [Var] and [Cons] sites so the checker can discharge
+   them without bare SMT existentials.
+
+   Recognised forms (closed):
+   - Use sites: [Var], [Cons] (against normalized [IValConstr] schemes from
+     [cns_table]), and [App] whose head is a [Var] (peeling arrows matching the
+     applied argument count). Actual argument types are synthesized only for
+     [Var], [Tuple], [Cons], and [Var]-headed [App] ([infer_expr_typ]); return
+     types are matched against [expected_ty] when present.
+   - Discard and erasure propagation: [Letin] marks [e1] discarded when no
+     pattern-bound name occurs in [e2]; direct [Lam] applications (curried,
+     including desugared [if]/[match]) mark each scrutinee discarded when every
+     clause ignores its parameter; [Cons], [Var]-headed [App], and [Tuple] mark
+     argument positions whose type variable or order index is unconstrained and
+     absent from the callee's return type ([erased_vars_of] / [is_erased_ty]).
+   - Scope and type threading: [Letin] and [Lam]/[ExLam] clauses bind pattern
+     variables from synthesized or expected [Fun] domain types ([bind_pat_env])
+     and shadow pattern-bound names; [Letrec] threads its scheme type and
+     premises into [e1]; [AssertLeq]/[AssertEqty] forward [discarded] and
+     [expected_ty] to their continuation; definition [tests] walk under empty
+     scope and empty premise.
+   - Fallback (fail closed and loud): any other expression form (for instance,
+     a [Letin]-wrapped argument or an erased call forwarded through a local
+     binding) or an exhausted [OrderS.find_witness] search emits no witness.
+     The independent [Checker] then leaves the [Order_sort] existential in [Ex]
+     and [Checker.check_order_witness] rejects the program with
+     [Checker.Rejected { refuted = true; _ }], naming the offending item and
+     location; an unwitnessed order existential is never silently accepted. *)
+let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
+  let order_atoms phi = map_some (function
+      | Terms.A (Order_atom a) -> Some a
+      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
+        Some (OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc))
+      | _ -> None) phi in
+  let rec pat_bound_names = function
+    | PVar (x, _) -> [x]
+    | PAnd (p1, p2, _) -> pat_bound_names p1 @ pat_bound_names p2
+    | PCons (_, ps, _) -> concat_map pat_bound_names ps
+    | Zero | One _ -> [] in
+  let shadow_env env p =
+    let names = pat_bound_names p in
+    if names = [] then env
+    else List.filter (fun (x, _) -> not (List.mem x names)) env in
+  let rec expr_uses_var name = function
+    | Var (x, _) -> x = name
+    | Num _ | String _ | AssertFalse _ -> false
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_var name a
+    | App (a, b, _) | NumAdd (a, b, _) -> expr_uses_var name a || expr_uses_var name b
+    | Cons (_, args, _) -> List.exists (expr_uses_var name) args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      expr_uses_var name a || expr_uses_var name b || expr_uses_var name c
+    | Letin (_, p, e1, e2, _) ->
+      expr_uses_var name e1 ||
+      (not (List.mem name (pat_bound_names p)) && expr_uses_var name e2)
+    | Letrec (_, _, x, e1, e2, _) ->
+      x <> name && (expr_uses_var name e1 || expr_uses_var name e2)
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.exists (fun (p, guards, body) ->
+          not (List.mem name (pat_bound_names p)) &&
+          (List.exists (fun (a, b) -> expr_uses_var name a || expr_uses_var name b) guards
+           || expr_uses_var name body)) cls in
+  let fresh_counter = ref 0 in
+  let freshen_vars avoid vs =
+    let used = ref avoid in
+    let fmap = ref VarMap.empty and rmap = ref VarMap.empty in
+    List.iter (fun v ->
+        incr fresh_counter;
+        let rec pick n =
+          let cand = VNam (var_sort v, "_ow" ^ string_of_int n) in
+          if VarSet.mem cand !used then pick (n + 1)
+          else (used := VarSet.add cand !used; cand) in
+        let vf = pick !fresh_counter in
+        fmap := VarMap.add v vf !fmap;
+        rmap := VarMap.add vf v !rmap) vs;
+    !fmap, !rmap in
+  let rec match_order_eqs loc t1 t2 =
+    match t1, t2 with
+    | _ when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
+      [OrderDefs.Eq (order_unbox ~t2 loc t1, order_unbox ~t2:t1 loc t2, loc)]
+    | TCons (c1, a1), TCons (c2, a2) when c1 = c2 && List.length a1 = List.length a2 ->
+      concat_map (fun (x, y) -> match_order_eqs loc x y) (List.combine a1 a2)
+    | Fun (a1, r1), Fun (a2, r2) ->
+      match_order_eqs loc a1 a2 @ match_order_eqs loc r1 r2
+    | _ -> [] in
+  let rec peel_arrows n ty =
+    if n <= 0 then [], ty
+    else match ty with
+      | Fun (a, r) ->
+        let args, ret = peel_arrows (n - 1) r in
+        a :: args, ret
+      | _ -> [], ty in
+  let rec unwind_app acc = function
+    | App (fn, arg, _) -> unwind_app (arg :: acc) fn
+    | head -> head, acc in
+  let rec infer_expr_typ env avoid = function
+    | Var (z, _) ->
+      (match List.assoc_opt z env with
+       | Some (zvs, zphi, zty) ->
+         let fmap, _ = freshen_vars avoid zvs in
+         Some (hvsubst_typ fmap zty), order_atoms (hvsubst_formula fmap zphi)
+       | None -> None, [])
+    | Cons (CNam "Tuple", args, _) ->
+      let parts = List.map (infer_expr_typ env avoid) args in
+      let eqs = concat_map snd parts in
+      if List.for_all (fun (t, _) -> t <> None) parts then
+        Some (TCons (tuple, List.filter_map fst parts)), eqs
+      else None, eqs
+    | Cons (k, args, lc) ->
+      (match Hashtbl.find_opt cns_table k with
+       | Some (cvs, cphi, cargtys, c_n, c_args) when List.length cargtys = List.length args ->
+         let fmap, _ = freshen_vars avoid cvs in
+         let cargtys = List.map (hvsubst_typ fmap) cargtys in
+         let c_args = List.map (hvsubst_typ fmap) c_args in
+         let cphi = order_atoms (hvsubst_formula fmap cphi) in
+         let arg_eqs = concat_map (fun (arg, expected) ->
+             match infer_expr_typ env avoid arg with
+             | Some actual, eqs -> match_order_eqs lc actual expected @ eqs
+             | None, eqs -> eqs) (List.combine args cargtys) in
+         Some (TCons (c_n, c_args)), cphi @ arg_eqs
+       | _ -> None, [])
+    | App _ as app ->
+      let head, args = unwind_app [] app in
+      (match head with
+       | Var (z, lc) ->
+         (match List.assoc_opt z env with
+          | Some (zvs, zphi, zty) ->
+            let fmap, _ = freshen_vars avoid zvs in
+            let zty = hvsubst_typ fmap zty in
+            let zphi = order_atoms (hvsubst_formula fmap zphi) in
+            let doms, ret = peel_arrows (List.length args) zty in
+            if List.length doms = List.length args then
+              let arg_eqs = concat_map (fun (arg, expected) ->
+                  match infer_expr_typ env avoid arg with
+                  | Some actual, eqs -> match_order_eqs lc actual expected @ eqs
+                  | None, eqs -> eqs) (List.combine args doms) in
+              Some ret, zphi @ arg_eqs
+            else None, []
+          | None -> None, [])
+       | _ -> None, [])
+    | _ -> None, [] in
+  let rec bind_pat_env avoid env p ty_opt =
+    let rec collect p ty_opt =
+      match p with
+      | Zero | One _ -> [], []
+      | PVar (x, _) ->
+        (match ty_opt with Some ty -> [x, ([], [], ty)], [] | None -> [], [])
+      | PAnd (p1, p2, _) ->
+        let b1, prem1 = collect p1 ty_opt in
+        let b2, prem2 = collect p2 ty_opt in
+        b1 @ b2, prem1 @ prem2
+      | PCons (CNam "Tuple", ps, _) ->
+        let arg_tys = match ty_opt with
+          | Some (TCons (c, ts)) when c = tuple && List.length ts = List.length ps ->
+            List.map (fun t -> Some t) ts
+          | _ -> List.map (fun _ -> None) ps in
+        List.fold_left2 (fun (bs, prems) pi ti ->
+            let b, pr = collect pi ti in
+            bs @ b, prems @ pr) ([], []) ps arg_tys
+      | PCons (k, ps, lc) ->
+        match Hashtbl.find_opt cns_table k with
+        | Some (cvs, cphi, cargtys, c_n, c_args) when List.length ps = List.length cargtys ->
+          let fmap, _ = freshen_vars avoid cvs in
+          let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
+          let c_args_f = List.map (hvsubst_typ fmap) c_args in
+          let cphi_f = order_atoms (hvsubst_formula fmap cphi) in
+          let res_eqs = match ty_opt with
+            | Some actual -> match_order_eqs lc actual (TCons (c_n, c_args_f))
+            | None -> [] in
+          let bs, sub_prems = List.fold_left2 (fun (bs, prems) pi ti ->
+              let b, pr = collect pi (Some ti) in
+              bs @ b, prems @ pr) ([], []) ps cargtys_f in
+          bs, cphi_f @ res_eqs @ sub_prems
+        | _ -> [], [] in
+    let bs, prems = collect p ty_opt in
+    bs @ shadow_env env p, prems in
+  let uses = ref [] in
+  let record key loc ~scope ~premise ~scheme_vs ~fmap ~rmap ~visible ~extra_hidden ~phi ~call_eqs =
+    let hidden_orig = List.filter (fun v ->
+        var_sort v = Order_sort &&
+        (not (VarSet.mem v visible) || VarSet.mem v extra_hidden)) scheme_vs in
+    if hidden_orig <> [] && not (List.mem_assoc (key, loc) !uses) then
+      let hidden_set = VarSet.of_list hidden_orig in
+      let hidden_f = List.map (fun v -> VarMap.find v fmap) hidden_orig in
+      let req = order_atoms (hvsubst_formula fmap phi) in
+      let visible_ord_f =
+        VarSet.fold (fun v acc ->
+            if var_sort v = Order_sort && not (VarSet.mem v hidden_set) then
+              match VarMap.find_opt v fmap with
+              | Some vf -> VarSet.add vf acc
+              | None -> acc
+            else acc) visible VarSet.empty in
+      let search_scope = VarSet.union scope visible_ord_f in
+      match OrderS.find_witness ~premise:(call_eqs @ premise) ~scope:search_scope ~hidden:hidden_f req with
+      | None -> ()
+      | Some defs ->
+        let refs = ref [] in
+        let refer v =
+          if not (List.mem_assoc v !refs) then
+            let r = match VarMap.find_opt v rmap with
+              | Some v_orig -> WScheme v_orig
+              | None -> WScope v in
+            refs := (v, r) :: !refs in
+        let ws = List.map (fun (hf, t) ->
+            let h_orig = VarMap.find hf rmap in
+            let wdef = match t with
+              | OrderDefs.OVar v -> refer v; WEq (TVar v)
+              | c -> WEq (Alien (Order_term c)) in
+            { wvar = h_orig; wdef }) defs in
+        uses := ((key, loc), (ws, !refs)) :: !uses in
+  let erased_vars_of ~discarded ~vs ~fmap ~phi ~arg_tys ~ret_ty =
+    let vs_f = List.fold_left (fun acc v ->
+        match VarMap.find_opt v fmap with
+        | Some vf -> VarSet.add vf acc
+        | None -> acc) VarSet.empty vs in
+    let phi_vs = fvs_formula (hvsubst_formula fmap phi) in
+    let ret_vs = if discarded then VarSet.empty else fvs_typ ret_ty in
+    let counts = Hashtbl.create 8 in
+    List.iter (fun ty ->
+        VarSet.iter (fun v ->
+            let c = Option.value ~default:0 (Hashtbl.find_opt counts v) in
+            Hashtbl.replace counts v (c + 1)) (fvs_typ ty)) arg_tys;
+    VarSet.filter (fun v ->
+        not (VarSet.mem v phi_vs) &&
+        not (VarSet.mem v ret_vs) &&
+        Option.value ~default:0 (Hashtbl.find_opt counts v) <= 1) vs_f in
+  let is_erased_ty erased = function
+    | Some (TVar a) when var_sort a = Type_sort -> VarSet.mem a erased
+    | Some (TCons (c, _) as ty) when c <> tuple ->
+      let ord_vs = VarSet.filter (fun v -> var_sort v = Order_sort) (fvs_typ ty) in
+      not (VarSet.is_empty ord_vs) && VarSet.for_all (fun v -> VarSet.mem v erased) ord_vs
+    | _ -> false in
+  let rec walk ~discarded ?(erased = VarSet.empty) ?expected_ty env scope premise = function
+    | Var (y, loc) ->
+      (match List.assoc_opt y env with
+       | Some (yvs, yphi, yty) ->
+         let fmap, rmap = freshen_vars scope yvs in
+         let ret_eqs = match expected_ty with
+           | Some exp -> match_order_eqs loc (hvsubst_typ fmap yty) exp
+           | None -> [] in
+         let extra_hidden = if discarded then fvs_typ yty else VarSet.empty in
+         record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
+           ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs:ret_eqs
+       | None -> ())
+    | Cons (CNam "Tuple", args, _) ->
+      let elem_tys = match expected_ty with
+        | Some (TCons (c, ts)) when c = tuple && List.length ts = List.length args ->
+          List.map (fun t -> Some t) ts
+        | _ -> List.map (fun _ -> None) args in
+      List.iter2 (fun arg ety ->
+          let d = discarded || is_erased_ty erased ety in
+          walk ~discarded:d ~erased ?expected_ty:ety env scope premise arg) args elem_tys
+    | Cons (k, args, loc) ->
+      let arg_discarded, arg_expected, arg_erased, arg_premise =
+        match Hashtbl.find_opt cns_table k with
+        | Some (cvs, cphi, cargtys, c_n, c_args) ->
+          let fmap, rmap = freshen_vars scope cvs in
+          let cargtys_f = List.map (hvsubst_typ fmap) cargtys in
+          let c_args_f = List.map (hvsubst_typ fmap) c_args in
+          let arg_eqs =
+            if List.length cargtys_f = List.length args then
+              concat_map (fun (arg, expected) ->
+                  match infer_expr_typ env scope arg with
+                  | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
+                  | None, eqs -> eqs) (List.combine args cargtys_f)
+            else [] in
+          let ret_eqs = match expected_ty with
+            | Some exp -> match_order_eqs loc (TCons (c_n, c_args_f)) exp
+            | None -> [] in
+          let call_eqs = arg_eqs @ ret_eqs in
+          let arg_fvs = fvs_typs cargtys in
+          let res_fvs = fvs_typs c_args in
+          let visible = VarSet.union res_fvs arg_fvs in
+          let extra_hidden = if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty in
+          record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~fmap ~rmap
+            ~visible ~extra_hidden ~phi:cphi ~call_eqs;
+          let erased_k =
+            erased_vars_of ~discarded ~vs:cvs ~fmap ~phi:cphi
+              ~arg_tys:cargtys_f ~ret_ty:(TCons (c_n, c_args_f)) in
+          let exp =
+            if List.length cargtys_f = List.length args then
+              List.map (fun t -> Some t) cargtys_f
+            else List.map (fun _ -> None) args in
+          let disc = List.map (is_erased_ty erased_k) exp in
+          disc, exp, erased_k, call_eqs @ premise
+        | None ->
+          List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
+      List.iter2 (fun arg (d, ety) ->
+          walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
+        args (List.combine arg_discarded arg_expected)
+    | App _ as app ->
+      let head, args = unwind_app [] app in
+      let clause_ignores_arg (p, guards, body) =
+        match p with
+        | One _ -> true
+        | PVar (x, _) ->
+          not (List.exists (fun (a, b) -> expr_uses_var x a || expr_uses_var x b) guards)
+          && not (expr_uses_var x body)
+        | _ -> false in
+      let rec peel_direct_lams env prem expr rem_args =
+        match expr, rem_args with
+        | Lam (_, cls, _), scrut :: more ->
+          let scrut_discarded = List.for_all clause_ignores_arg cls in
+          walk ~discarded:scrut_discarded env scope prem scrut;
+          let scrut_ty, scrut_eqs = infer_expr_typ env scope scrut in
+          List.iter (fun (p, guards, body) ->
+              let env', pat_prem = bind_pat_env scope env p scrut_ty in
+              let prem' = pat_prem @ scrut_eqs @ prem in
+              List.iter (fun (a, b) ->
+                  walk ~discarded:false env' scope prem' a;
+                  walk ~discarded:false env' scope prem' b) guards;
+              peel_direct_lams env' prem' body more) cls
+        | body, [] ->
+          walk ~discarded ~erased ?expected_ty env scope prem body
+        | fn, more ->
+          walk ~discarded:false env scope prem fn;
+          List.iter (walk ~discarded:false env scope prem) more in
+      (match head with
+       | Lam _ -> peel_direct_lams env premise head args
+       | _ ->
+         let arg_discarded, arg_expected, arg_erased, arg_premise =
+           match head with
+           | Var (y, loc) ->
+             (match List.assoc_opt y env with
+              | Some (yvs, yphi, yty) ->
+                let fmap, rmap = freshen_vars scope yvs in
+                let yty_f = hvsubst_typ fmap yty in
+                let doms_f, ret_f = peel_arrows (List.length args) yty_f in
+                let doms_orig, ret_orig = peel_arrows (List.length args) yty in
+                let arg_eqs =
+                  if List.length doms_f = List.length args then
+                    concat_map (fun (arg, expected) ->
+                        match infer_expr_typ env scope arg with
+                        | Some actual, eqs -> match_order_eqs loc actual expected @ eqs
+                        | None, eqs -> eqs) (List.combine args doms_f)
+                  else [] in
+                let ret_eqs = match expected_ty with
+                  | Some exp -> match_order_eqs loc ret_f exp
+                  | None -> [] in
+                let call_eqs = arg_eqs @ ret_eqs in
+                let extra_hidden =
+                  if discarded && List.length doms_orig = List.length args then
+                    VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
+                  else VarSet.empty in
+                record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
+                  ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs;
+                let erased_y =
+                  if List.length doms_f = List.length args then
+                    erased_vars_of ~discarded ~vs:yvs ~fmap ~phi:yphi
+                      ~arg_tys:doms_f ~ret_ty:ret_f
+                  else VarSet.empty in
+                let exp =
+                  if List.length doms_f = List.length args then
+                    List.map (fun t -> Some t) doms_f
+                  else List.map (fun _ -> None) args in
+                let disc = List.map (is_erased_ty erased_y) exp in
+                disc, exp, erased_y, call_eqs @ premise
+              | None ->
+                List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise)
+           | other ->
+             walk ~discarded:false env scope premise other;
+             List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
+         List.iter2 (fun arg (d, ety) ->
+             walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
+           args (List.combine arg_discarded arg_expected))
+    | NumAdd (a, b, _) ->
+      walk ~discarded:false env scope premise a; walk ~discarded:false env scope premise b
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk ~discarded:false env scope premise a
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      walk ~discarded:false env scope premise a;
+      walk ~discarded:false env scope premise b;
+      walk ~discarded ?expected_ty env scope premise c
+    | Letin (_, p, e1, e2, _) ->
+      let bound = pat_bound_names p in
+      let e1_discarded =
+        bound = [] || not (List.exists (fun x -> expr_uses_var x e2) bound) in
+      walk ~discarded:e1_discarded env scope premise e1;
+      let t1_opt, e1_eqs = infer_expr_typ env scope e1 in
+      let env2, pat_prem = bind_pat_env scope env p t1_opt in
+      walk ~discarded ?expected_ty env2 scope (pat_prem @ e1_eqs @ premise) e2
+    | Letrec (_, ((lvs, lphi, lty) as lsch, _), x, e1, e2, _) ->
+      let env' = (x, lsch) :: List.filter (fun (n, _) -> n <> x) env in
+      let scope1 = VarSet.union scope (add_vars lvs (VarSet.union (fvs_formula lphi) (fvs_typ lty))) in
+      walk ~discarded:false ~expected_ty:lty env' scope1 (order_atoms lphi @ premise) e1;
+      walk ~discarded ?expected_ty env' scope premise e2
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      let dom_ty, ret_ty = match expected_ty with
+        | Some (Fun (a, r)) -> Some a, Some r
+        | _ -> None, None in
+      List.iter (fun (p, guards, body) ->
+          let env', pat_prem = bind_pat_env scope env p dom_ty in
+          let prem' = pat_prem @ premise in
+          List.iter (fun (a, b) ->
+              walk ~discarded:false env' scope prem' a;
+              walk ~discarded:false env' scope prem' b) guards;
+          walk ~discarded:false ?expected_ty:ret_ty env' scope prem' body) cls
+    | Num _ | String _ | AssertFalse _ -> () in
+  let vs, phi, ty = scheme in
+  let init_scope = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+  walk ~discarded:false ~expected_ty:ty gamma init_scope (order_atoms phi) e;
+  List.iter (walk ~discarded:false ~expected_ty:(TCons (booltype, [])) gamma VarSet.empty []) tests;
+  !uses
+
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?(extra_layers = [])
     solver prog =
+  OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   let run_with accept on_commit =
+    let cns_table = Hashtbl.create 32 in
+    List.iter (function
+        | IValConstr (_, name, vs, phi, args, c_n, c_args, _, _) ->
+          Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
+        | _ -> ()) (program_declarations prog);
     let value_families = lazy (try constructor_value_bounds prog with
         Failure msg when msg = "int_of_big_int" -> []) in
     let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
@@ -3195,8 +3622,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | LetRecVal (_, x, _, _, _, _) -> Trace.item x
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
         | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
-        | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
+        | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
+      | _, OrderDecl (docu, chains, lc) ->
+        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let leaf _ = Direct Proposer.{
+            bindings = [];
+            items = [IOrderDecl (docu, chains, lc)];
+            reusable_schemes = [];
+          } in
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, TypConstr (docu, n, sorts, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = Direct Proposer.{
@@ -3317,13 +3752,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let tests = List.map (annotate_expr q sb sb_chi nice_sb) tests in
               let ex_items = update_new_ex_types q packages sb_res sb_chi in
               let prov = if defsig <> None then Written else Inferred in
+              let ord_uses = order_use_witnesses ~cns_table ~gamma:((x, typ_sch) :: p.ctx.gamma)
+                  ~scheme:typ_sch ~e ~tests () in
               let annot_item = match pat_loc with
                 | Some lc ->
                   ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
-                           { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc)
+                           { opened = elim_extypes; packages = pkg_ws; uses = ord_uses }, prov, loc)
                 | None ->
                   ILetRecVal (docu, x, e, typ_sch, tests,
-                              { no_choices with opened = elim_extypes; packages = pkg_ws }, prov, loc) in
+                              { opened = elim_extypes; packages = pkg_ws; uses = ord_uses }, prov, loc) in
               Proposer.{
                 bindings = [x, typ_sch];
                 items = ex_items @ [annot_item];
@@ -3628,12 +4065,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in
+              let ord_uses = order_use_witnesses ~cns_table ~gamma:p.ctx.gamma ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
               Proposer.{
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @
                         [ILetVal (docu, pat, e, top_sch, typ_schs,
-                                  { no_choices with opened = elim_extypes; packages = pkg_ws },
+                                  { opened = elim_extypes; packages = pkg_ws; uses = ord_uses },
                                   prov, loc)];
                 reusable_schemes = [];
               } in
@@ -3657,6 +4095,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
              | LetRecVal (_, x, _, _, _, loc)
              | PrimVal (_, x, _, _, loc) -> x, loc
              | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+             | OrderDecl (_, _, loc) -> "order", loc
              | TypConstr (_, tag, _, loc)
              | PrimTyp (_, tag, _, _, loc)
              | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
@@ -3843,7 +4282,7 @@ let normalize_with_arms q cn =
              with Contradiction _ as e ->
                if !nodeadcode then (deadcode_flag := true; raise e)
                else true, VarMap.empty in
-           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_so=concl_so} =
+           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord; cnj_so=concl_so} =
              unify concl in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
@@ -3933,7 +4372,8 @@ let normalize_with_arms q cn =
            prem,
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
-             NumS.formula_of_sort concl_num @ concl_so) in
+             NumS.formula_of_sort concl_num @
+             OrderS.formula_of_sort concl_ord @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list, and real-code arm locations at this entry. *)
   let rec flat_and = function
@@ -4222,9 +4662,9 @@ let simplify preserve q brs =
   (* Roughly like [map_reduce (@) [] brs] *)
   let equiv cnj1 cnj2 =
     try
-      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_so=c1_so} =
+      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_so=c1_so} =
         unify ~use_quants:false q cnj1 in
-      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_so=c2_so} =
+      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_so=c2_so} =
         unify ~use_quants:false q cnj2 in
       (* TODO: use [Terms.subformula], [NumS.equivalent] etc. instead? *)
       let c1_ty = List.map
@@ -4233,12 +4673,15 @@ let simplify preserve q brs =
           (fun (v,(t,_)) -> v,t) (varmap_to_assoc c2_ty)
       and c1_num = NumDefs.replace_loc dummy_loc c1_num
       and c2_num = NumDefs.replace_loc dummy_loc c2_num
+      and c1_ord = OrderDefs.replace_loc dummy_loc c1_ord
+      and c2_ord = OrderDefs.replace_loc dummy_loc c2_ord
       and c1_so = replace_loc dummy_loc c1_so
       and c2_so = replace_loc dummy_loc c2_so in
       let res =
         List.sort compare c1_ty = List.sort compare c2_ty &&
         (* NumS.equivalent q c1_num c2_num && *)
         List.sort compare c1_num = List.sort compare c2_num &&
+        List.sort compare c1_ord = List.sort compare c2_ord &&
         List.sort compare c1_so = List.sort compare c2_so in
       (*[* Format.printf
         "simplify: equiv? res=%b ty=%b num=%b so=%b@\nc1=%a@\nc2=%a@\n%!"

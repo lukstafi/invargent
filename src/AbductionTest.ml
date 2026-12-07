@@ -68,7 +68,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let sb = (unify ~use_quants:false q (p_formula "ta = (Box tb)")).cnj_typ in
-    let validation = [fvs_sb sb, (sb, NumS.empty_state)] in
+    let validation = [fvs_sb sb, (sb, NumS.empty_state, OrderS.empty_state)] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
   "an impossible interval yields no local restriction" >:: (fun () ->
@@ -395,6 +395,60 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
         assert_failure (Format.flush_str_formatter ())
     );
 
+  "order abduction across local equalities and negative guard exclusion" >:: (fun () ->
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let poset = match OrderDefs.build_poset [
+        ["Public"; "Internal"; "Secret"]; ["Internal"; "Audit"]] with
+      | Ok p -> p | Error m -> assert_failure m in
+    OrderDefs.with_order poset @@ fun () ->
+    let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p")
+    and o1 = VNam (Order_sort, "o1") and p1 = VNam (Order_sort, "p1") in
+    let lc = Defs.dummy_loc in
+    let q_ord = {
+      cmp_v = (fun a b ->
+          if a = b then Same_quant
+          else if (a = o || a = p) && (b = o1 || b = p1) then Left_of
+          else if (b = o || b = p) && (a = o1 || a = p1) then Right_of
+          else Same_quant);
+      uni_v = (fun x -> x = o || x = p);
+      same_as = (fun _ _ -> ());
+      upward_of = (fun _ _ -> true);
+      b_renaming = (fun _ -> VarMap.empty);
+    } in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let br_concl = [
+      A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o1, OrderDefs.OVar p1, lc)));
+      Eqty (TVar o1, TVar o, lc);
+      Eqty (TVar p1, TVar p, lc);
+    ] in
+    let _, _, (_, ans) =
+      abd q_ord ~bvs:(VarSet.of_list [o; p]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        [(true, [], [], br_concl)] [] in
+    let sep = sep_formulas ans in
+    assert_bool "abduced o <= p"
+      (List.exists (OrderDefs.eq_atom (OrderDefs.Leq (OrderDefs.OVar o, OrderDefs.OVar p, lc)))
+         sep.cnj_ord);
+    (* Negative guard exclusion on incomparable Secret and Audit. *)
+    let _, _, (_, neg_ans) =
+      abd q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        [(true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Public")), lc)], []);
+         (true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Internal")), lc)], [])]
+        [([Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Secret")), lc)], lc);
+         ([Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Audit")), lc)], lc)] in
+    let sep_neg = sep_formulas neg_ans in
+    let st = OrderS.satisfiable_exn sep_neg.cnj_ord in
+    assert_bool "excludes Secret"
+      (not (Aux.is_right (OrderS.satisfiable ~state:st
+                        [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Secret", lc)])));
+    assert_bool "excludes Audit"
+      (not (Aux.is_right (OrderS.satisfiable ~state:st
+                        [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Audit", lc)])));
+    assert_bool "admits Internal"
+      (Aux.is_right (OrderS.satisfiable ~state:st
+                   [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Internal", lc)])));
 
 ]
 

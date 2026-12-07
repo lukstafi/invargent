@@ -351,6 +351,8 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
+  | Order_contradiction  (** order constraints have no finite-domain solution *)
+  | Order_abduction  (** order abduction finds no guard that admits the program *)
   | Num_budget  (** numeric abduction exhausts its budget and leaves the obligation undecided *)
   | Guard_budget  (** cumulative work in a guarded search exhausts its budget *)
   | Guard_projection_budget  (** required projections repeatedly reach their row limits *)
@@ -368,6 +370,8 @@ let pr_rejection = function
   | Quantifier_violation -> "a quantifier violation"
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
+  | Order_contradiction -> "an order contradiction"
+  | Order_abduction -> "a failed order abduction"
   | Num_budget -> "an exhausted numeric abduction"
   | Guard_budget -> "an exhausted guarded numeric search"
   | Guard_projection_budget -> "repeated projection row limits in a guarded numeric search"
@@ -407,6 +411,8 @@ let rejection_of = function
   | Terms.Contradiction (_, msg, _, _)
     when msg = Invariants.unreachable_arm_msg -> Some Unreachable_arm
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
+  | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
+  | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
     Some Num_budget
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
@@ -3021,6 +3027,142 @@ let mat2x3 = MCons (row1, MCons (row2, MNil))" in
               and full checked inference must reject at the [let bad] line. *)
            assert_bad_line ~check:false;
            assert_bad_line ~check:true);
+      "#28: Relay non-lattice exact satisfiability example" >::
+        run_example "order_relay";
+      "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->
+        let shared_base = {|
+order Dev ≤ Shared, Ops ≤ Shared, Shared ≤ Lead, Shared ≤ Sre
+
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LShared : Level Shared
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+
+datatype Relay
+datacons Relay : ∀q[Dev ≤ q ∧ Ops ≤ q ∧ q ≤ Lead ∧ q ≤ Sre]. Level q ⟶ Relay
+
+let x = Relay LShared
+|} in
+        let _, annot = infer_source shared_base in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val x : Relay");
+        let shared = shared_base ^ "\nlet no_relay = function Relay _ -> assert false\n" in
+        assert_rejects "Shared twin rejected with default checking" Reachable_assert shared;
+        let saved_check = !Checker.enabled in
+        Checker.enabled := false;
+        Fun.protect ~finally:(fun () -> Checker.enabled := saved_check) (fun () ->
+            assert_rejects "Shared twin rejected with -no_check" Reachable_assert shared));
+      "#28: security levels singleton over incomparable elements" >::
+        run_example "order_security";
+      "#28: existential generalization and recursive convergence over incomparable elements" >::
+        run_example "order_existential";
+      "#28: mixed order and integer indices with negative controls" >:: (fun () ->
+        run_example "order_mixed" ();
+        let src = input_file (example_path "order_mixed" ^ ".gadt") in
+        assert_rejects "order violation rejected" Order_abduction
+          (src ^ "\nlet bad_ord = forward LLow 2");
+        assert_rejects "numeric violation rejected" Num_abduction
+          (src ^ "\nlet bad_num = forward LHigh 0"));
+      "#28: 2014 stub crash #48 concrete singleton toplevel pattern" >:: (fun () ->
+        let _, annot = infer_source {|
+order Low ≤ High
+datatype Order : order
+datacons Zero : Order Low
+datatype Rank
+datacons Rank : ∀o. Order o ⟶ Rank
+let Rank r = Rank Zero
+|} in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val r : ∃o.Order o"));
+      "#28: 2014 stub crash #119 two-arg order efunction" >:: (fun () ->
+        let _, annot = infer_source {|
+datatype Order : order
+datatype Choice : order * order
+datacons Left : ∀o1, o2. Order o1 ⟶ Choice (o1, o2)
+datacons Right : ∀o1, o2. Order o2 ⟶ Choice (o1, o2)
+let pick = efunction Left x -> x | Right y -> y
+|} in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "Choice (o, p) → ∃o.Order o"));
+      "#28: order witness edge cases (normalized ctor, arg eqs, shadowing, freshening, discard, test)" >:: (fun () ->
+        let _, annot = infer_source {|
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+datacons LBot : Level ⊥
+datacons LLow : Level Low
+datacons LHigh : Level High
+
+datatype Box
+datacons Pack : ∀o[o = Low]. Bool ⟶ Box
+
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let ok : ∀o[Low ≤ o]. Bool → Bool = "fun b -> b"
+external let callee : ∀o, p[o ≤ p ∧ Low ≤ p ∧ p ≤ High]. Level o → Bool = "fun _ -> true"
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let make_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let const_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o = "assert false"
+external let id_lvl : ∀o. Level o → Level o = "fun x -> x"
+external let apply_high : (Level High → Bool) → Bool = "fun _ -> true"
+external let apply_poly : ∀o. Level o → (Level o → Bool) → Bool = "fun _ _ -> true"
+external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+external let drop_lvl : ∀o. Level o → Bool = "fun _ -> true"
+external let fst_pair : ∀a, b. (a, b) → a = "fst"
+datacons MkBetweenLvl : ∀o, p[Low ≤ p ∧ p ≤ o]. Bool ⟶ Level o
+datacons EraseBox : ∀a. a ⟶ Box
+datacons HideLvl : ∀o. Level o ⟶ Box
+
+let packed = Pack True
+let arg_eq_ok = use_between LLow
+let shadowed = fun ok -> ok True
+let rec caller : ∀o[Low ≤ o ∧ o ≤ High]. Level o → Bool = fun _ -> callee LBot
+let rec forward_high : Level High → Bool = fun x -> use_between x
+let ho_high = apply_high (fun x -> use_between x)
+let ho_poly = apply_poly LHigh (fun x -> use_between x)
+let rec ret_app : Bool → Level High = fun b -> make_between b
+let rec ret_nested : Bool → Level High = fun b -> id_lvl (make_between b)
+let rec ret_var : Level High = const_between
+let rec ret_cons : Bool → Level High = fun b -> MkBetweenLvl b
+let dropped_arg = drop_poly (make_lvl True)
+let dropped_lvl = drop_lvl (make_lvl True)
+let erased_ctor = EraseBox (make_lvl True)
+let hidden_ctor = HideLvl (make_lvl True)
+let dropped_snd = fst_pair (LHigh, make_lvl True)
+let dropped_lam = (fun _ -> True) (make_lvl True)
+let dropped_lam2 = (fun _ _ -> True) (make_lvl True) (make_lvl False)
+let discarded = let _ = make_lvl True in True
+let discarded_tuple = let _ = (make_lvl True, True) in True
+let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False) in True
+let rec with_test = fun b -> b test (ok True)
+|} in
+        InvarGenT.check_annotated annot;
+        let out_of_boundary_prelude = {|
+order Low ≤ Mid ≤ High
+datatype Level : order
+datacons LLow : Level Low
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+|} in
+        let assert_witness_rejected item_name defn =
+          match infer_source (out_of_boundary_prelude ^ defn) with
+          | _ -> assert_failure ("expected fail-closed witness rejection for " ^ item_name)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool ("expected term-witness rejection naming " ^ item_name ^ ", got:\n" ^ msg)
+              (contains msg "order existential requires a term witness" &&
+               contains msg ("the definition of " ^ item_name))
+          | exception exn ->
+            assert_failure ("expected Checker.Rejected for " ^ item_name ^ ", got " ^
+                            Printexc.to_string exn) in
+        assert_witness_rejected "out_of_boundary_let"
+          "let out_of_boundary_let = let x = make_lvl True in drop_poly x\n";
+        assert_witness_rejected "out_of_boundary_arg"
+          "let out_of_boundary_arg = use_between (let y = LLow in y)\n");
     ]
 
 let () =

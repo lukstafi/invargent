@@ -3,7 +3,8 @@
 
     The type sort is one algebraic datatype [Ty] with a constructor per
     type constructor and arity in use, the numeric sort is [Real], and the
-    order sort is a datatype [Ord] of naturals with a top element.
+    order sort is a finite enumeration datatype [Ord] of the program's
+    declared elements plus [O_Bot] and [O_Top].
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
@@ -73,11 +74,13 @@ let rec num_term = function
   | NumDefs.Mul [t] -> num_term t
   | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map num_term ts) ^ ")"
 
-let rec ord_term = function
-  | OrderDefs.Zero -> "(OFin 0)"
-  | OrderDefs.Top -> "OTop"
+let ord_const_sym name = "|OC_" ^ escape name ^ "|"
+
+let ord_term = function
+  | OrderDefs.Bot -> "O_Bot"
+  | OrderDefs.Top -> "O_Top"
+  | OrderDefs.Const s -> ord_const_sym s
   | OrderDefs.OVar v -> var_sym v
-  | OrderDefs.Succ t -> "(osucc " ^ ord_term t ^ ")"
 
 exception Unprintable of atom
 
@@ -166,14 +169,6 @@ let num_atom = function
 let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
   | OrderDefs.Leq (a, b, _) -> "(oleq " ^ ord_term a ^ " " ^ ord_term b ^ ")"
-  | OrderDefs.EqMin (a, b, c, _) ->
-    "(= " ^ ord_term a ^ " (omin " ^ ord_term b ^ " " ^ ord_term c ^ "))"
-  | OrderDefs.MinLeq (a, b, c, _) ->
-    "(oleq (omin " ^ ord_term a ^ " " ^ ord_term b ^ ") " ^ ord_term c ^ ")"
-  | OrderDefs.EqMax (a, b, c, _) ->
-    "(= " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
-  | OrderDefs.LeqMax (a, b, c, _) ->
-    "(oleq " ^ ord_term a ^ " (omax " ^ ord_term b ^ " " ^ ord_term c ^ "))"
 
 (* The graph of a real-valued package witness. Its arguments are numeric
    types so the checker's ordinary formula substitution also reaches them. *)
@@ -269,12 +264,9 @@ let conj = function
 
 let formula phi = conj (List.map atom phi)
 
-(** Order-sort values are naturals or top; a quantified [Ord] variable
-    must be restricted to them. *)
-let valid_var v =
-  match var_sort v with
-  | Order_sort -> Some ("(ovalid " ^ var_sym v ^ ")")
-  | _ -> None
+(** Every [Ord] constructor denotes a valid element of the declared poset,
+    so no sort validity guard is required. *)
+let valid_var _ = None
 
 let binders vs =
   "(" ^ String.concat " "
@@ -295,8 +287,9 @@ let exists vs body =
 (** {2 Declarations} *)
 
 (** The constructors of [Ty]: for each one its name and the sorts of its
-    arguments. [Fun] is always present. *)
-let declare_types ctors =
+    arguments. [Fun] is always present. [order] supplies the finite
+    declared poset for [Ord] and [oleq]. *)
+let declare_types ?(order = OrderDefs.empty_poset) ctors =
   (* A field symbol extends the quoted constructor symbol. *)
   let field sym i s =
     "(" ^ String.sub sym 0 (String.length sym - 1) ^ "." ^ string_of_int i
@@ -306,14 +299,32 @@ let declare_types ctors =
     if sorts = [] then "(" ^ sym ^ ")" else
       "(" ^ sym ^ " "
       ^ String.concat " " (List.mapi (field sym) sorts) ^ ")" in
+  let elements = OrderDefs.poset_elements order in
+  let ord_ctors =
+    "(O_Bot) (O_Top)"
+    ^ String.concat "" (List.map (fun e -> " (" ^ ord_const_sym e ^ ")") elements) in
+  let n_elems = List.length elements in
+  let elem_pairs =
+    let clauses = ref [] in
+    for i = 1 to n_elems do
+      let ci = ord_const_sym (List.nth elements (i - 1)) in
+      let uppers = ref [] in
+      for j = 1 to n_elems do
+        if i <> j && OrderDefs.poset_leq_id order i j then
+          uppers := ("(= y " ^ ord_const_sym (List.nth elements (j - 1)) ^ ")") :: !uppers
+      done;
+      match List.rev !uppers with
+      | [] -> ()
+      | [u] -> clauses := ("(and (= x " ^ ci ^ ") " ^ u ^ ")") :: !clauses
+      | us -> clauses := ("(and (= x " ^ ci ^ ") (or " ^ String.concat " " us ^ "))") :: !clauses
+    done;
+    List.rev !clauses in
+  let oleq_body =
+    let base = ["(= x y)"; "(= x O_Bot)"; "(= y O_Top)"] @ elem_pairs in
+    "(or " ^ String.concat " " base ^ ")" in
   let ord =
-    "(declare-datatypes ((Ord 0)) (((OFin (ofin Int)) (OTop))))\n\
-     (define-fun ovalid ((x Ord)) Bool (or ((_ is OTop) x) (>= (ofin x) 0)))\n\
-     (define-fun osucc ((x Ord)) Ord (ite ((_ is OTop) x) OTop (OFin (+ (ofin x) 1))))\n\
-     (define-fun oleq ((x Ord) (y Ord)) Bool\n  \
-       (or ((_ is OTop) y) (and ((_ is OFin) x) (<= (ofin x) (ofin y)))))\n\
-     (define-fun omin ((x Ord) (y Ord)) Ord (ite (oleq x y) x y))\n\
-     (define-fun omax ((x Ord) (y Ord)) Ord (ite (oleq x y) y x))\n" in
+    "(declare-datatypes ((Ord 0)) ((" ^ ord_ctors ^ ")))\n\
+     (define-fun oleq ((x Ord) (y Ord)) Bool " ^ oleq_body ^ ")\n" in
   ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
   ^ String.concat " " (List.map ctor ctors) ^ ")))"
 
@@ -321,9 +332,10 @@ let declare_types ctors =
     constructors, fields and functions of [Ty] and [Ord]. Kept beside
     [declare_types] so that the two change together. *)
 let datatype_symbol tok =
-  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "OFin"; "ofin"; "OTop";
-                "ovalid"; "osucc"; "oleq"; "omin"; "omax"]
-  || String.starts_with ~prefix:"|T_" tok || String.starts_with ~prefix:"|Ex" tok
+  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "O_Bot"; "O_Top"; "oleq"]
+  || String.starts_with ~prefix:"|T_" tok
+  || String.starts_with ~prefix:"|Ex" tok
+  || String.starts_with ~prefix:"|OC_" tok
 
 (** Whether SMT-LIB text names a symbol [declare_types] defines. *)
 let mentions_datatypes text =
