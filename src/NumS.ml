@@ -1759,6 +1759,18 @@ let spend_retry_fuel () =
   | Some fuel when fuel <= 0 -> raise Retry_exhausted
   | Some fuel -> retry_fuel := Some (fuel - 1)
 
+let with_retry_budget ?(check="abd.retry_fuel") f =
+  match !retry_fuel with
+  | Some _ -> Some (f ())
+  | None ->
+    let limit = max 0 (min !abd_timeout_count !abd_candidates_count) in
+    retry_fuel := Some limit;
+    Fun.protect ~finally:(fun () -> retry_fuel := None) (fun () ->
+        try Some (f ())
+        with Retry_exhausted ->
+          Trace.num_limit check limit limit;
+          None)
+
 let abd_cands ~spend_first ~spend_candidate
     ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     ~bvs ~nonparam_vars ~discard_ineqs
@@ -2394,16 +2406,16 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
   let counter = ref 0 in
   let limit = !abd_candidates_count in
   let candidates = ref 0 in
-  (* A first search also spends budget before scoring or pruning candidates.
-     A retry shares its existing pool with other calls to simple abduction. *)
+  (* A first search spends budget before scoring or pruning candidates.
+     A retry shares its existing pool for candidate checks while keeping
+     preparation capped by [abd_candidates_count]. *)
+  let spend_prep () =
+    if !candidates >= limit then raise Candidates_exhausted;
+    incr candidates in
   let spend_first, spend_candidate =
     match !retry_fuel with
-    | Some _ -> ignore, spend_retry_fuel
-    | None ->
-      let spend () =
-        if !candidates >= limit then raise Candidates_exhausted;
-        incr candidates in
-      spend, spend in
+    | Some _ -> spend_prep, spend_retry_fuel
+    | None -> spend_prep, spend_prep in
   let charge_guard spend = match !active_guard_budget with
     | None -> spend
     | Some budget -> fun () -> spend (); budget.spend_work 1 in
@@ -3572,10 +3584,10 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
        search fails too. *)
     let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
     and failed = !abd_fail_flag in
-    let outer = !retry_fuel in
-    if outer = None then retry_fuel := Some !abd_timeout_count;
+    let owned_pool = !retry_fuel = None in
+    if owned_pool then retry_fuel := Some !abd_timeout_count;
     try
-      Fun.protect ~finally:(fun () -> retry_fuel := outer) (fun () ->
+      Fun.protect ~finally:(fun () -> if owned_pool then retry_fuel := None) (fun () ->
           let inner_split = ref want_split in
           let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
@@ -3583,8 +3595,14 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
           split := !inner_split;
           kept_dead := true;
           ans)
-    with Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
-       | Retry_exhausted | Projection_limit ->
+    with
+    | Retry_exhausted when not owned_pool ->
+      abd_timeout_flag := timed_out;
+      abd_candidates_flag := exhausted;
+      abd_fail_flag := failed;
+      raise Retry_exhausted
+    | Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
+    | Retry_exhausted | Projection_limit ->
       abd_timeout_flag := timed_out;
       abd_candidates_flag := exhausted;
       abd_fail_flag := failed;
@@ -5084,18 +5102,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
        candidates; the ones that fail could check a million. When the
        budget runs out, the retry has failed and the original failure
        stands, with the hint that a larger budget might help. *)
+    let owned_pool = !retry_fuel = None in
     let retry retry_kind fixed_for =
-      let outer = !retry_fuel in
-      if outer = None then
+      if not owned_pool then run retry_kind fixed_for else (
         retry_fuel := Some !abd_timeout_count;
-      Fun.protect ~finally:(fun () -> retry_fuel := outer)
-        (fun () -> run retry_kind fixed_for) in
+        Fun.protect ~finally:(fun () -> retry_fuel := None)
+          (fun () -> run retry_kind fixed_for)) in
     let exhausted = ref false in
     let first_timed_out = !abd_timeout_flag and first_failed = !abd_fail_flag
     and first_exhausted = !abd_candidates_flag in
     let attempt f = try Some (f ()) with
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit -> None
-      | Retry_exhausted -> exhausted := true; None
+      | Retry_exhausted when owned_pool -> exhausted := true; None
       | Failure msg when msg = "int_of_big_int" -> None in
     let give_up () =
       abd_timeout_flag := first_timed_out || !exhausted;

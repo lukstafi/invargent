@@ -1259,9 +1259,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           let keep = NumS.keep_abd_failure first in
           let failed_deadcode = !deadcode_flag in
           deadcode_flag := saved_deadcode;
-          (try choose true with Suspect _ | Contradiction _ | NoAnswer _ ->
-             deadcode_flag := failed_deadcode;
-             keep ())
+          let fallback () =
+            deadcode_flag := failed_deadcode;
+            keep () in
+          (match NumS.with_retry_budget ~check:"abd.rounded_retry" (fun () ->
+               try Some (choose true)
+               with Suspect _ | Contradiction _ | NoAnswer _ -> None) with
+           | Some (Some res) -> res
+           | Some None | None -> fallback ())
       with
       | Contradiction _ as e ->
         (*[* Format.printf "abd: num dead code@\n%!"; *]*)

@@ -1915,6 +1915,54 @@ test (agree4 5)
               (signature_tokens actual = signature_tokens "∀n. Integer n → Bool"))
           ["agree2"; "agree4"];
         check_and_run annot);
+      "rounded integer retry uses the shared retry candidate budget" >:: (fun () ->
+        let source = {|
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
+external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
+let rec agree2 : ∀n. Integer n → Bool =
+  fun n ->
+    if n <= 0 then (let k = div2 n in let j = div2 n in same k j)
+    else if n <= 5 then (let k = div2 n in let j = div2 n in same k j)
+    else (let k = div2 n in let j = div2 n in same k j)
+|} in
+        let saved_timeout = !NumS.abd_timeout_count
+        and saved_cands = !NumS.abd_candidates_count
+        and saved_tflag = !NumS.abd_timeout_flag
+        and saved_cflag = !NumS.abd_candidates_flag in
+        let restore () =
+          NumS.abd_timeout_count := saved_timeout;
+          NumS.abd_candidates_count := saved_cands;
+          NumS.abd_timeout_flag := saved_tflag;
+          NumS.abd_candidates_flag := saved_cflag in
+        (* With a retry pool of twenty candidates, the three branches exhaust
+           the rounded retry instead of running unboundedly, and the original
+           rational failure stands. *)
+        Fun.protect ~finally:restore (fun () ->
+            NumS.abd_timeout_count := 20;
+            let (), lines = Trace.capture (fun () ->
+                assert_rejects "rounded retry stops at the retry pool" Num_budget source) in
+            assert_bool "rounded retry records its budget stop"
+              (List.exists (fun l ->
+                   contains l "TRACE num_limit check=abd.rounded_retry used=20 limit=20")
+                 lines));
+        (* Exhausting the candidate budget also caps the rounded retry at zero
+           without setting the step-timeout flag. *)
+        Fun.protect ~finally:restore (fun () ->
+            NumS.abd_candidates_count := 0;
+            let (), lines = Trace.capture (fun () ->
+                assert_rejects "zero candidate budget stops the rounded retry" Num_budget source) in
+            assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
+            assert_bool "the step budget stays separate" (not !NumS.abd_timeout_flag);
+            assert_bool "rounded retry respects the candidate cap"
+              (List.exists (fun l ->
+                   contains l "TRACE num_limit check=abd.rounded_retry used=0 limit=0")
+                 lines));
+        let sigs, annot = infer_source source in
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "agree2" sigs) in
+        assert_bool actual
+          (signature_tokens actual = signature_tokens "∀n. Integer n → Bool");
+        check_and_run annot);
       "a guarded search reports exhaustion before exporting a typing" >::
         (fun () ->
           let source = input_file (example_path "joint_native_guard" ^ ".gadt") in
