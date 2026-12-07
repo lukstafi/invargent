@@ -417,11 +417,11 @@ let rec gen st env e t : f =
        let (pdefined, pdefs), (defined, defs) = instance_witnesses st x loc sch sb in
        let what = if defined = [] && pdefined = [] then "requirement of " ^ x
          else "requirement of " ^ x ^ ", at the search's witness" in
-       let body =
-         Conj [leaves st.ctx "type" [Eqty (ty, t, loc)];
-               all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))] in
-       ex (List.filter (fun w -> not (List.mem w defined) && not (List.mem w pdefined)) ws)
-         (all pdefined (imp pdefs body)))
+       let p_atoms = if pdefs = [] then [] else [leaves st.ctx what pdefs] in
+       ex (List.filter (fun w -> not (List.mem w defined)) ws)
+         (Conj (p_atoms @
+                [leaves st.ctx "type" [Eqty (ty, t, loc)];
+                 all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))])))
   | Num (i, loc) ->
     leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
   | NumAdd (e1, e2, loc) ->
@@ -447,12 +447,12 @@ let rec gen st env e t : f =
     let (pdefined, pdefs), (defined, defs) = instance_witnesses st (cns_str k) loc sch sb in
     let what = if defined = [] && pdefined = [] then "requirement of " ^ cns_str k
       else "requirement of " ^ cns_str k ^ ", at the search's witness" in
-    let body =
-      Conj (leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
-            :: all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))
-            :: List.map2 (gen st env) args argtys) in
-    ex (List.filter (fun w -> not (List.mem w defined) && not (List.mem w pdefined)) ws)
-      (all pdefined (imp pdefs body))
+    let p_atoms = if pdefs = [] then [] else [leaves st.ctx what pdefs] in
+    ex (List.filter (fun w -> not (List.mem w defined)) ws)
+      (Conj (p_atoms @
+             leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
+             :: all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))
+             :: List.map2 (gen st env) args argtys))
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
     ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])

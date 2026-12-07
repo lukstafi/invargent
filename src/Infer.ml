@@ -3260,7 +3260,29 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
               | c -> WEq (Alien (Order_term c)) in
             { wvar = h_orig; wdef }) defs in
         uses := ((key, loc), (ws, !refs)) :: !uses in
-  let rec walk ~discarded ?expected_ty env scope premise = function
+  let erased_vars_of ~discarded ~vs ~fmap ~phi ~arg_tys ~ret_ty =
+    let vs_f = List.fold_left (fun acc v ->
+        match VarMap.find_opt v fmap with
+        | Some vf -> VarSet.add vf acc
+        | None -> acc) VarSet.empty vs in
+    let phi_vs = fvs_formula (hvsubst_formula fmap phi) in
+    let ret_vs = if discarded then VarSet.empty else fvs_typ ret_ty in
+    let counts = Hashtbl.create 8 in
+    List.iter (fun ty ->
+        VarSet.iter (fun v ->
+            let c = Option.value ~default:0 (Hashtbl.find_opt counts v) in
+            Hashtbl.replace counts v (c + 1)) (fvs_typ ty)) arg_tys;
+    VarSet.filter (fun v ->
+        not (VarSet.mem v phi_vs) &&
+        not (VarSet.mem v ret_vs) &&
+        Option.value ~default:0 (Hashtbl.find_opt counts v) <= 1) vs_f in
+  let is_erased_ty erased = function
+    | Some (TVar a) when var_sort a = Type_sort -> VarSet.mem a erased
+    | Some (TCons (c, _) as ty) when c <> tuple ->
+      let ord_vs = VarSet.filter (fun v -> var_sort v = Order_sort) (fvs_typ ty) in
+      not (VarSet.is_empty ord_vs) && VarSet.for_all (fun v -> VarSet.mem v erased) ord_vs
+    | _ -> false in
+  let rec walk ~discarded ?(erased = VarSet.empty) ?expected_ty env scope premise = function
     | Var (y, loc) ->
       (match List.assoc_opt y env with
        | Some (yvs, yphi, yty) ->
@@ -3278,9 +3300,10 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
           List.map (fun t -> Some t) ts
         | _ -> List.map (fun _ -> None) args in
       List.iter2 (fun arg ety ->
-          walk ~discarded ?expected_ty:ety env scope premise arg) args elem_tys
+          let d = discarded || is_erased_ty erased ety in
+          walk ~discarded:d ~erased ?expected_ty:ety env scope premise arg) args elem_tys
     | Cons (k, args, loc) ->
-      let arg_discarded, arg_expected, arg_premise =
+      let arg_discarded, arg_expected, arg_erased, arg_premise =
         match Hashtbl.find_opt cns_table k with
         | Some (cvs, cphi, cargtys, c_n, c_args) ->
           let fmap, rmap = freshen_vars scope cvs in
@@ -3303,27 +3326,19 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
           let extra_hidden = if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty in
           record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~fmap ~rmap
             ~visible ~extra_hidden ~phi:cphi ~call_eqs;
-          let disc =
-            if discarded && List.length cargtys = List.length args then
-              let phi_vs = fvs_formula cphi in
-              List.mapi (fun i ty ->
-                  match ty with
-                  | TVar a when var_sort a = Type_sort && not (VarSet.mem a phi_vs) ->
-                    let other_vs = List.fold_left (fun acc (j, t) ->
-                        if j = i then acc else VarSet.union acc (fvs_typ t))
-                        VarSet.empty (List.mapi (fun j t -> j, t) cargtys) in
-                    not (VarSet.mem a other_vs)
-                  | _ -> false) cargtys
-            else List.map (fun _ -> false) args in
+          let erased_k =
+            erased_vars_of ~discarded ~vs:cvs ~fmap ~phi:cphi
+              ~arg_tys:cargtys_f ~ret_ty:(TCons (c_n, c_args_f)) in
           let exp =
             if List.length cargtys_f = List.length args then
               List.map (fun t -> Some t) cargtys_f
             else List.map (fun _ -> None) args in
-          disc, exp, call_eqs @ premise
+          let disc = List.map (is_erased_ty erased_k) exp in
+          disc, exp, erased_k, call_eqs @ premise
         | None ->
-          List.map (fun _ -> false) args, List.map (fun _ -> None) args, premise in
+          List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
       List.iter2 (fun arg (d, ety) ->
-          walk ~discarded:d ?expected_ty:ety env scope arg_premise arg)
+          walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
         args (List.combine arg_discarded arg_expected)
     | App (Lam (_, cls, _), scrut, _) ->
       walk ~discarded:false env scope premise scrut;
@@ -3334,10 +3349,10 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
           List.iter (fun (a, b) ->
               walk ~discarded:false env' scope prem' a;
               walk ~discarded:false env' scope prem' b) guards;
-          walk ~discarded ?expected_ty env' scope prem' body) cls
+          walk ~discarded ~erased ?expected_ty env' scope prem' body) cls
     | App _ as app ->
       let head, args = unwind_app [] app in
-      let arg_expected, arg_premise =
+      let arg_discarded, arg_expected, arg_erased, arg_premise =
         match head with
         | Var (y, loc) ->
           (match List.assoc_opt y env with
@@ -3363,18 +3378,25 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
                else VarSet.empty in
              record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
                ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs;
+             let erased_y =
+               if List.length doms_f = List.length args then
+                 erased_vars_of ~discarded ~vs:yvs ~fmap ~phi:yphi
+                   ~arg_tys:doms_f ~ret_ty:ret_f
+               else VarSet.empty in
              let exp =
                if List.length doms_f = List.length args then
                  List.map (fun t -> Some t) doms_f
                else List.map (fun _ -> None) args in
-             exp, call_eqs @ premise
-           | None -> List.map (fun _ -> None) args, premise)
+             let disc = List.map (is_erased_ty erased_y) exp in
+             disc, exp, erased_y, call_eqs @ premise
+           | None ->
+             List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise)
         | other ->
           walk ~discarded:false env scope premise other;
-          List.map (fun _ -> None) args, premise in
-      List.iter2 (fun arg ety ->
-          walk ~discarded:false ?expected_ty:ety env scope arg_premise arg)
-        args arg_expected
+          List.map (fun _ -> false) args, List.map (fun _ -> None) args, VarSet.empty, premise in
+      List.iter2 (fun arg (d, ety) ->
+          walk ~discarded:d ~erased:arg_erased ?expected_ty:ety env scope arg_premise arg)
+        args (List.combine arg_discarded arg_expected)
     | NumAdd (a, b, _) ->
       walk ~discarded:false env scope premise a; walk ~discarded:false env scope premise b
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> walk ~discarded:false env scope premise a
