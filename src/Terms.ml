@@ -467,8 +467,10 @@ let revert_renaming sb =
   varmap_of_assoc
     (List.map
        (function
-         | v1, (TVar v2, lc) -> v2, (TVar v1, lc)
-         | v1, (Alien (Num_term (NumDefs.Lin (j,k,v2))), lc) ->
+         | v1, (TVar v2, lc) when subsort (var_sort v1) (var_sort v2) ->
+           v2, (TVar v1, lc)
+         | v1, (Alien (Num_term (NumDefs.Lin (j,k,v2))), lc)
+           when j <> 0 && subsort (NumDefs.term_sort (NumDefs.Lin (k, j, v1))) (var_sort v2) ->
            v2, (Alien (Num_term (NumDefs.Lin (k,j,v1))), lc)
          | _ -> assert false)
        (varmap_to_assoc sb))
@@ -1882,11 +1884,13 @@ let subst_of_cnj ?(elim_uni=false) q cnj =
       (function
         | Eqty (TVar v, t, lc)
           when (elim_uni || not (q.uni_v v))
+            && subsort (typ_sort t) (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))
         | Eqty (t, TVar v, lc)
           when (elim_uni || not (q.uni_v v))
+            && subsort (typ_sort t) (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))

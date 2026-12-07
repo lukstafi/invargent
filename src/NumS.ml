@@ -709,6 +709,13 @@ let extract_v_subst v (vars, cst, loc) =
   let j, vars = pop_assoc v vars in
   v, mult (!/(-1) // j) (vars, cst, loc)
 
+let integer_w (vars, cst, _) =
+  Num.is_integer_num cst &&
+  List.for_all (fun (v, c) -> var_sort v = Int_sort && Num.is_integer_num c) vars
+
+let subsort_w v w =
+  var_sort v <> Int_sort || integer_w w
+
 (* Prefer a single variable on a positive side, e.g. [height = child+1].
    A change of pivot is a row operation on the whole solved system. *)
 let expand_subst ~cmp_v ~keep ~bvs eqs =
@@ -727,6 +734,9 @@ let expand_subst ~cmp_v ~keep ~bvs eqs =
       let row = (pivot, !/(-1)) :: terms, constant, loc in
       let _, rhs = extract_v_subst v row in
       let rhs = norm_w ~cmp_v rhs in
+      (* Never repivot an integer variable onto a rational or fractional term:
+         substituting that binding would corrupt every other integer row. *)
+      if not (subsort_w v rhs) then current else
       let others = VarMap.map (subst_one ~cmp_v (v, rhs))
           (VarMap.remove pivot current) in
       VarMap.add v rhs others in
@@ -5596,10 +5606,14 @@ let cycle_opening parent hidden eq leq loc =
       List.for_all entails (eq @ List.map (mult !/(-1)) eq @ leq)
     else
       let from_eq = map_some (fun row -> match VarSet.elements (VarSet.inter pending (fvs_w row)) with
-          | [v] -> Some (v,snd (cycle_bound v row)) | _ -> None) eq in
+          | [v] ->
+            let w = snd (cycle_bound v row) in
+            if subsort_w v w then Some (v, w) else None
+          | _ -> None) eq in
       let choices = if from_eq<>[] then from_eq else
           map_some (fun v -> try
               let u,_ = cycle_abs v known leq in
+              if not (subsort_w v u) then None else
               let neg = mult !/(-1) u in
               if entails neg then Some (v,u) else if entails u then Some (v,neg) else None
             with Not_found -> None) (VarSet.elements pending) in
@@ -5624,6 +5638,7 @@ let cycle_fibres parent hidden eq leq loc =
     if !budget<=0 then false else (
       decr budget;
       not (feasible parent) || cycle_opening parent hidden eq leq loc ||
+      if VarSet.exists (fun v -> var_sort v = Int_sort) hidden then false else
       let public = VarSet.diff (vars (parent @ eq @ leq)) hidden in
       if VarSet.is_empty public then false else
       let pivot v =
@@ -5705,7 +5720,7 @@ let project_cycle_rows ?(reduce=false) vars initial loc =
       eliminate (constraints (List.rev_append next keep)) (List.filter ((<>) v) vars) in
   eliminate (constraints initial) vars
 
-let project_cycle_domain hidden domain loc =
+let project_cycle_domain ?(preserve_int=false) hidden domain loc =
   let cmp_v = state_cmp_v in
   let eq,leq,opt,subopt = split_flatten ~cmp_v domain in
   if opt<>[] || subopt<>[] then raise Not_found;
@@ -5713,12 +5728,17 @@ let project_cycle_domain hidden domain loc =
     let private_term (vs,_,_) = List.exists (fun (v,_) -> VarSet.mem v hidden) vs in
     match List.partition private_term equations with
     | [],public ->
+      (* Rational Fourier-Motzkin projection is not exact for integer witnesses. *)
+      if preserve_int && VarSet.exists (fun v -> var_sort v = Int_sort) hidden then raise Not_found;
       project_cycle_rows ~reduce:true (VarSet.elements hidden) (public @ List.map (mult !/(-1)) public @ inequalities) loc
     | (vs,c,lc)::others,public ->
-      let candidates = List.filter (fun (v,_) -> VarSet.mem v hidden) vs in
-      let v,k = try List.find (fun (_,k) -> abs_num k =/ !/1) candidates
-        with Not_found -> List.hd candidates in
-      let value = mult (!/(-1) // k) (List.remove_assoc v vs,c,lc) in
+      let candidates = List.filter_map (fun (v,k) ->
+          if not (VarSet.mem v hidden) then None else
+          let value = mult (!/(-1) // k) (List.remove_assoc v vs,c,lc) in
+          if not preserve_int || subsort_w v value then Some (v,k,value) else None) vs in
+      let v,_,value = match List.find_opt (fun (_,k,_) -> abs_num k =/ !/1) candidates with
+        | Some hit -> hit
+        | None -> (match candidates with hit::_ -> hit | [] -> raise Not_found) in
       let replace = subst_w ~cmp_v (VarMap.singleton v value) in
       substitute (VarSet.remove v hidden) (List.rev_append (List.map replace others) public)
         (List.map replace inequalities) in
@@ -5733,7 +5753,8 @@ let cycle_alias ~premise ~hidden opening loc =
     cycle_point parent<>None &&
     let eq,leq,opt,subopt = split_flatten ~cmp_v:state_cmp_v opening in
     (opt=[] && subopt=[] && cycle_fibres parent hidden eq leq loc ||
-     List.for_all (cycle_entails parent loc) (project_cycle_domain hidden opening loc))
+     List.for_all (cycle_entails parent loc)
+       (project_cycle_domain ~preserve_int:true hidden opening loc))
   with Not_found | Terms.Contradiction _ -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
@@ -5766,10 +5787,14 @@ let instance_opening ?lp_count ~premise ~hidden opening loc =
       if VarSet.is_empty pending then Some (List.rev defs, eq_rem, leq_rem) else
       let from_eq = List.find_map (fun row ->
           match VarSet.elements (VarSet.inter pending (fvs_w row)) with
-          | [v] -> Some (v,`Eq (snd (cycle_bound v row)),[row],[]) | _ -> None) eq_rem in
+          | [v] ->
+            let w = snd (cycle_bound v row) in
+            if subsort_w v w then Some (v,`Eq w,[row],[]) else None
+          | _ -> None) eq_rem in
       let choice = match from_eq with Some c -> Some c | None ->
         List.find_map (fun v -> try
-            let u,used = cycle_abs v known leq_rem in Some (v,`Abs u,[],used)
+            let u,used = cycle_abs v known leq_rem in
+            if subsort_w v u then Some (v,`Abs u,[],used) else None
           with Not_found -> None) (VarSet.elements pending) in
       match choice with
       | None -> None
@@ -5898,7 +5923,8 @@ let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
         List.filter_map (fun bound ->
             charge 1;
             let w = mult (!/1 // c) (diff ~cmp_v bound (without key cap)) in
-            if VarSet.subset (fvs_w w) scope then Some (expand_w w) else None)
+            if VarSet.subset (fvs_w w) scope && subsort_w key w
+            then Some (expand_w w) else None)
           bounds) (upper post) |> unique_sorted in
     match List.find_opt (valid [] ~strict:false) candidates with
     | Some t -> Some (Terms.WParams [Terms.Alien (Terms.Num_term t)])
@@ -7115,13 +7141,21 @@ let subst_formula sb phi =
   | Same_quant -> compare v2 v1
  *)
 let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
-  let cmp_v = make_cmp q in
+  let base_cmp = make_cmp q in
   let cmp_v v1 v2 =
     let c1 = VarSet.mem v1 keep and c2 = VarSet.mem v2 keep in
-    if c1 && c2 then cmp_v v1 v2
-    else if c1 then 1
-    else if c2 then -1
-    else cmp_v v1 v2 in
+    if c1 <> c2 then (if c1 then 1 else -1)
+    else
+      (* Within one quantifier block, eliminate rational variables before
+         integer ones so mixed equations like [2 y = n] stay sort-valid. *)
+      match q.cmp_v v1 v2 with
+      | Left_of -> 1
+      | Right_of -> -1
+      | Same_params | Same_quant ->
+        (match var_sort v1, var_sort v2 with
+         | Num_sort, Int_sort -> -1
+         | Int_sort, Num_sort -> 1
+         | _ -> base_cmp v1 v2) in
   let cmp_w (vars1,_,_) (vars2,_,_) =
     match vars1, vars2 with
     | [], [] -> 0
@@ -7156,14 +7190,33 @@ let separate_subst_aux q ~no_csts ~keep ~bvs ~apply cnj =
       c_eqn in
   let rows = c_eqs @ eqs in
   let eqs, retained = List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
-  let sb, eqs = expand_subst ~cmp_v ~keep ~bvs (varmap_of_assoc eqs) in
-  (* The rational pivot is useful for elimination, but it may erase an
-     integer variable whose equation constrains the published type. *)
-  let sb, held = VarMap.partition (fun v (t, _) ->
-      subsort (NumDefs.term_sort t) (var_sort v)) sb in
-  let retained = retained @ VarSet.fold (fun v rows ->
-      (v, VarMap.find v eqs) :: rows) (varmap_domain held) [] in
-  let eqs = VarMap.filter (fun v _ -> not (VarMap.mem v held)) eqs in
+  let _, eqs = expand_subst ~cmp_v ~keep ~bvs (varmap_of_assoc eqs) in
+  (* An integer variable cannot take a rational or fractional binding.
+     When several integer variables share the same non-integer RHS (for
+     instance through a kept or outer rational variable), eliminate the
+     later ones in terms of the earliest retained representative. *)
+  let eqs_ok, held = VarMap.partition subsort_w eqs in
+  let held_sorted =
+    List.sort (fun (v1, _) (v2, _) -> cmp_v v2 v1) (varmap_to_assoc held) in
+  let retained_held, recovered, _ =
+    List.fold_left (fun (kept_rows, rec_sb, pivot_sb) (v, w) ->
+        let (vars', cst', loc' as w') = subst_w ~cmp_v pivot_sb w in
+        if integer_w w' then kept_rows, VarMap.add v w' rec_sb, pivot_sb
+        else
+          let pivot_sb =
+            match List.find_opt (fun (u, c) ->
+                var_sort u <> Int_sort || not (Num.is_integer_num c)) vars' with
+            | None -> pivot_sb
+            | Some (u, _) ->
+              let row = (v, !/(-1)) :: vars', cst', loc' in
+              let _, rhs_u = extract_v_subst u row in
+              let rhs_u = norm_w ~cmp_v rhs_u in
+              VarMap.add u rhs_u (VarMap.map (subst_one ~cmp_v (u, rhs_u)) pivot_sb) in
+          (v, w) :: kept_rows, rec_sb, pivot_sb)
+      ([], VarMap.empty, VarMap.empty) held_sorted in
+  let eqs = varmap_merge eqs_ok recovered in
+  let sb = VarMap.map (fun (_, _, lc as w) -> expand_w w, lc) eqs in
+  let retained = retained @ List.rev retained_held in
   let more = List.map (fun (v, (_, _, lc as w)) ->
       Eq (Lin (1, 1, v), expand_w w, lc)) retained in
   (*[* Format.printf

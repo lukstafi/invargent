@@ -448,5 +448,5 @@ module Linear : sig
   val expand_opening_defs :
     (Defs.var_name * [`Eq of w | `Abs of w]) list -> (Defs.var_name * opening_def) list
   val project_cycle_rows : ?reduce:bool -> Defs.var_name list -> w list -> Defs.loc -> w list
-  val project_cycle_domain : Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
+  val project_cycle_domain : ?preserve_int:bool -> Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
 end
