@@ -9,5 +9,5 @@ external let small : ∀i[i≤4]. Integer i → Bool = "fun r -> assert (r <= 4)
 let rec run state = efunction
   | Z -> (let t = (match state with A -> 0 | B -> 4) in obs t)
   | S d -> (match state with A -> 0 | B -> let prior = run B d in
-               (match prior with r when r <= 0 -> 5 | _ -> 4))
+               (match prior with r when r <= 0 -> assert false | _ -> 4))
 test (let ok = (let a = run A (S Z) in small a) in let b = run B (S (S Z)) in small b)

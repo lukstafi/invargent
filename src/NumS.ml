@@ -5046,11 +5046,13 @@ let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cn
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
-let satisfiable_case_exn ?max_rows ?round_int ?state accepts cnj =
-  satisfiable_case_charged ~charge:(row_charge max_rows) ?round_int ?state accepts cnj
+let satisfiable_case_exn ?max_rows ?(charge_branch=false) ?round_int ?state accepts cnj =
+  let charge = row_charge max_rows in
+  let charge_branch = if charge_branch then Some charge else None in
+  satisfiable_case_charged ~charge ?charge_branch ?round_int ?state accepts cnj
 
-let satisfiable_exn ?max_rows ?round_int ?state cnj =
-  satisfiable_case_exn ?max_rows ?round_int ?state (fun _ _ -> true) cnj
+let satisfiable_exn ?max_rows ?charge_branch ?round_int ?state cnj =
+  satisfiable_case_exn ?max_rows ?charge_branch ?round_int ?state (fun _ _ -> true) cnj
 
 (* [Projection_limit] passes through: running out of rows is not a
    contradiction. *)
