@@ -144,7 +144,23 @@ let tests = "NumS" >::: [
     let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i) ~preserve
         ~bvs ~param_bvs:bvs ~guess:false ~initstep:false brs in
     assert_equal ~printer:string_of_int !max_subopti_postcond
-      (List.length (List.filter (function Subopti _ -> true | _ -> false) ans)));
+      (List.length (List.filter (function Subopti _ -> true | _ -> false) ans));
+    (* With bvs empty, an unrepresentable derived bound (denominator M*(M-1))
+       outranks five simpler bounds; disjelim skips it before list_take so the
+       five representable bounds fill the slots. *)
+    let ms1 = string_of_int (max_int - 1) in
+    let ns = [v "n1"; v "n2"; v "n3"; v "n4"; v "n5"] in
+    let brs2 = [
+      [], numeric_formula
+        ("i + 1/" ^ ms ^ " j ≤ k ∧ k ≤ l1 + l2 + 1/" ^ ms1 ^ " j + " ^ ms ^
+         " ∧ i ≤ n1 ∧ i ≤ n2 ∧ i ≤ n3 ∧ i ≤ n4 ∧ i ≤ n5");
+      [], numeric_formula "i ≤ m";
+    ] in
+    let preserve2 = vars_of_list (i :: j :: m :: v "k" :: v "l1" :: v "l2" :: ns) in
+    let _, _, ans2, _ = disjelim q ~target_vs:(VarSet.singleton i) ~preserve:preserve2
+        ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~guess:false ~initstep:false brs2 in
+    assert_equal ~printer:string_of_int !max_subopti_postcond
+      (List.length (List.filter (function Subopti _ -> true | _ -> false) ans2)));
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with

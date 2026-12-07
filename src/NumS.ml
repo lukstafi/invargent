@@ -590,6 +590,17 @@ let frac_of_num k =
   Big_int.int_of_big_int (Ratio.numerator_ratio k),
   Big_int.int_of_big_int (Ratio.denominator_ratio k)
 
+let num_fits_int k =
+  let r = ratio_of_num k in
+  Big_int.is_int_big_int (Ratio.numerator_ratio r) &&
+  Big_int.is_int_big_int (Ratio.denominator_ratio r)
+
+let can_expand_w w =
+  let vars, cst, _ = norm_by_gcd w in
+  num_fits_int cst && List.for_all (fun (_, c) -> num_fits_int c) vars
+
+let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
+
 let denom_of_num k =
   let k = ratio_of_num k in
   Ratio.denominator_ratio k
@@ -4623,12 +4634,13 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
   (*[* Format.printf "NumS.disjelim: case-filtered optis=@\n%a@\n%!"
     pr_optis optis; *]*)
   let optis =
-    List.map snd
-      (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
-         (List.map
-            (fun (w1, w2 as c) ->
-               Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
-            optis)) in
+    List.filter can_expand_pair
+      (List.map snd
+         (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
+            (List.map
+               (fun (w1, w2 as c) ->
+                  Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
+               optis))) in
   let optis = list_take !max_opti_postcond optis in
   (*[* Format.printf "NumS.disjelim: filtered optis=@\n%a@\n%!"
     pr_optis optis; *]*)
@@ -4787,12 +4799,13 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     pr_suboptis suboptis; *]*)  
   let ineq_guards, more_ineqn = List.split opt_ineqn in
   let suboptis =
-    List.map snd
-      (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
-         (List.map
-            (fun (w1, w2 as c) ->
-               Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
-            suboptis)) in
+    List.filter can_expand_pair
+      (List.map snd
+         (List.sort (fun (x, _) (y, _) -> Big_int.compare_big_int y x)
+            (List.map
+               (fun (w1, w2 as c) ->
+                  Big_int.add_big_int (w_complexity2 bvs w1) (w_complexity2 bvs w2), c)
+               suboptis))) in
   (* While choosing the package parameters, prefer a bound with the same
      arm that captures fewer indices. Later passes can use both bounds. *)
   let with_params pairs = List.map (fun pair ->
@@ -4820,6 +4833,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
       | [] -> []
       | _ when room <= 0 -> []
       | pair :: rest ->
+          if not (can_expand_pair pair) then select room seen rest else
           let vs = fvs_2w pair in
           let atom = make_atom pair in
           if not (VarSet.subset vs preserved) || VarSet.is_empty (VarSet.inter vs target_vs)
