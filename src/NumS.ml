@@ -400,6 +400,10 @@ let mult c (vars, cst, loc) =
 
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
+  (* Alternative in case arguments were not normalized:  *)
+  (* let vars = map_reduce ~cmp_k:cmp_v (+/) (!/0) (vars1 @ vars2) in *)
+  (* We normalize [w] combinations prior to operating on them. *)
+  (* FIXME: recover normalization guarantee. *)
   let cmp_m = cmp_mon cmp_v in
   let cmp (x,_) (y,_) = cmp_m x y in
   let vars = union_merge cmp
@@ -616,6 +620,7 @@ let subst_if_qv ~uni_v ~bvs ~cmp_v (eqs : w_subst) (vars, _, _ as w) =
     let v = maximum
         (* Order is increasing from right to left, we want the rightmost. *)
         ~leq:(fun v1 v2 -> cmp_v v1 v2 >= 0) all_vs in
+    (* FIXME: [uni_v v] implies [mem v bvs], right? *)
     if uni_v v || VarSet.mem v bvs
     then subst_w ~cmp_v eqs w
     else w
@@ -5886,7 +5891,7 @@ let atom_violations positive =
 let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
   let cmp_v = compare and zero = Cst (0,1) in
   let has_in_composite v vs =
-    List.exists (fun (m, _) -> List.length m > 1 && List.mem v m) vs in
+    List.exists (fun (m, _) -> Mon.degree m >= 2 && Mon.has_var v m) vs in
   let coeff v (vs,_,_) =
     if has_in_composite v vs then !/0
     else Option.value (List.assoc_opt [v] vs) ~default:!/0 in
@@ -6531,7 +6536,7 @@ let quantified_clauses_valid ?max_rows ~prefix clauses =
    still benefit from the ordinary component probes. *)
 let has_conditional_key_bound ~keys phi =
   let direction key (vars,_,_) =
-    if List.exists (fun (m, _) -> List.length m > 1 && List.mem key m) vars then 0
+    if List.exists (fun (m, _) -> Mon.degree m >= 2 && Mon.has_var key m) vars then 0
     else try sign_num (List.assoc [key] vars) with Not_found -> 0 in
   let linear = lazy (satisfiable (List.filter (function Eq _ | Leq _ -> true | _ -> false) phi)) in
   let boundary t loc = match Lazy.force linear with
@@ -7311,7 +7316,7 @@ let residual_premise_guards ~protected phi =
       (match List.find_opt (function
            | [v], _ ->
              not (VarSet.mem v protected) &&
-             not (List.exists (fun (m, _) -> List.length m > 1 && List.mem v m) vars)
+             not (List.exists (fun (m, _) -> Mon.degree m >= 2 && Mon.has_var v m) vars)
            | _ -> false) vars with
        | Some ([v], _) ->
          let _, rhs = extract_v_subst [v] w in

@@ -1214,10 +1214,7 @@ let atom_has_nonlinear = function
   | A (Num_atom a) -> NumDefs.is_nonlinear_atom a
   | Eqty (t1, t2, _) ->
     (match num_term_of t1, num_term_of t2 with
-     | Some a, Some b ->
-       NumDefs.is_nonlinear_poly
-         (NumDefs.add_poly (NumDefs.poly_of_term a)
-            (NumDefs.scale_poly (Num.num_of_int (-1)) (NumDefs.poly_of_term b)))
+     | Some a, Some b -> NumDefs.is_nonlinear_diff a b
      | _ -> typ_has_nonlinear t1 || typ_has_nonlinear t2)
   | PredVarU (_, t, _) | NotEx (t, _) -> typ_has_nonlinear t
   | PredVarB (_, t1, t2, _) | RetType (t1, t2, _) ->

@@ -597,10 +597,8 @@ let reject_nonlinear_rational annot =
     raise (Report_toplevel
              ("Horn: nonlinear rational arithmetic is not supported (" ^ msg ^ ")",
               Some loc)) in
-  let has_num_var vs = VarSet.exists (fun v -> var_sort v = Num_sort) vs in
   let check_term loc t =
-    if NumDefs.is_nonlinear_term t &&
-       (has_num_var (NumDefs.fvs_term t) || NumDefs.term_sort t <> Int_sort)
+    if NumDefs.is_nonlinear_rational_term t
     then fail loc (pr_to_str NumDefs.pr_term t) in
   let rec check_typ loc = function
     | TVar _ -> ()
@@ -613,19 +611,14 @@ let reject_nonlinear_rational annot =
       let loc =
         let lc = NumDefs.atom_loc a in
         if lc = dummy_loc then fallback_loc else lc in
-      if NumDefs.is_nonlinear_atom a && has_num_var (NumDefs.fvs_atom a) then
+      if NumDefs.is_nonlinear_rational_atom a then
         fail loc (pr_to_str NumDefs.pr_atom a)
     | Eqty (t1, t2, lc) ->
       let loc = if lc = dummy_loc then fallback_loc else lc in
       (match Checker.num_term_of t1, Checker.num_term_of t2 with
        | Some a, Some b ->
-         let diff =
-           NumDefs.add_poly (NumDefs.poly_of_term a)
-             (NumDefs.scale_poly (Num.num_of_int (-1)) (NumDefs.poly_of_term b)) in
-         if NumDefs.is_nonlinear_poly diff &&
-            (has_num_var (VarSet.union (NumDefs.fvs_term a) (NumDefs.fvs_term b))
-             || not (NumDefs.integer_poly diff))
-         then fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
+         if NumDefs.is_nonlinear_rational_diff a b then
+           fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
        | _ -> check_typ loc t1; check_typ loc t2)
     | PredVarU (_, t, lc) | NotEx (t, lc) ->
       check_typ (if lc = dummy_loc then fallback_loc else lc) t

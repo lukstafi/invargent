@@ -44,8 +44,9 @@ val mul_poly : poly -> poly -> poly
 val integer_poly : poly -> bool
 val is_nonlinear_poly : poly -> bool
 val is_nonlinear_term : term -> bool
-val is_nonlinear_rational_poly : poly -> bool
+val is_nonlinear_diff : term -> term -> bool
 val is_nonlinear_rational_term : term -> bool
+val is_nonlinear_rational_diff : term -> term -> bool
 val term_sort : term -> Defs.sort
 
 val add : term -> term -> term
@@ -60,7 +61,7 @@ type atom =
 type formula = atom list
 
 val is_nonlinear_atom : atom -> bool
-val is_nonlinear_formula : formula -> bool
+val is_nonlinear_rational_atom : atom -> bool
 
 (** The complement of a weak inequality between integer terms. *)
 val int_complement : atom -> atom option

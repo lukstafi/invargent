@@ -658,29 +658,32 @@ let id : ∀x[x * x = 2]. R x → R x = fun r -> r
         let program = Parser.program Lexer.token (Lexing.from_string src) in
         let _, annot = InvarGenT.infer ~check:false (Infer.normalize_program program) in
         let sentinel = Filename.temp_file "invargent_sentinel_" ".smt2" in
-        Fun.protect ~finally:(fun () -> if Sys.file_exists sentinel then Sys.remove sentinel)
+        let model = Filename.temp_file "invargent_empty_" ".model" in
+        Fun.protect ~finally:(fun () ->
+            if Sys.file_exists sentinel then Sys.remove sentinel;
+            if Sys.file_exists model then Sys.remove model)
           (fun () ->
-              Out_channel.with_open_text sentinel (fun ch -> output_string ch "UNTOUCHED");
-              (match with_settings ~output:sentinel (fun () -> Horn.export ~source:"test" annot) with
-               | () -> assert_failure "expected Horn.export to refuse nonlinear rational program"
-               | exception Defs.Report_toplevel (msg, Some _) ->
-                 assert_bool msg (contains msg "nonlinear rational")
-               | exception Defs.Report_toplevel (msg, None) ->
-                 assert_failure ("expected located error, got: " ^ msg));
-              assert_equal ~printer:Fun.id "UNTOUCHED" (InvarGenTTest.input_file sentinel);
-              (match check_answer annot with
-               | () -> assert_failure "expected Horn.check_answer to refuse nonlinear rational program"
-               | exception Defs.Report_toplevel (msg, Some _) ->
-                 assert_bool msg (contains msg "nonlinear rational")
-               | exception Defs.Report_toplevel (msg, None) ->
-                 assert_failure ("expected located error, got: " ^ msg));
-              let model = Filename.temp_file "invargent_empty_" ".model" in
-              Fun.protect ~finally:(fun () -> if Sys.file_exists model then Sys.remove model)
-                (fun () ->
-                    match check_model annot model with
-                    | () -> assert_failure "expected Horn.check_model to refuse nonlinear rational program"
-                    | exception Defs.Report_toplevel (msg, Some _) ->
-                      assert_bool msg (contains msg "nonlinear rational")
-                    | exception Defs.Report_toplevel (msg, None) ->
-                      assert_failure ("expected located error, got: " ^ msg))));
+              List.iter (fun int ->
+                  let mode = if int then "-horn_int" else "default" in
+                  Out_channel.with_open_text sentinel (fun ch -> output_string ch "UNTOUCHED");
+                  (match with_settings ~int ~output:sentinel (fun () -> Horn.export ~source:"test" annot) with
+                   | () -> assert_failure ("expected Horn.export to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg));
+                  assert_equal ~printer:Fun.id "UNTOUCHED" (InvarGenTTest.input_file sentinel);
+                  (match check_answer ~int annot with
+                   | () -> assert_failure ("expected Horn.check_answer to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg));
+                  (match check_model ~int annot model with
+                   | () -> assert_failure ("expected Horn.check_model to refuse nonlinear rational program in " ^ mode)
+                   | exception Defs.Report_toplevel (msg, Some _) ->
+                     assert_bool msg (contains msg "nonlinear rational")
+                   | exception Defs.Report_toplevel (msg, None) ->
+                     assert_failure ("expected located error, got: " ^ msg)))
+                [false; true]));
   ]

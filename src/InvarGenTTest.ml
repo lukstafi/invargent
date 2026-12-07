@@ -2738,8 +2738,8 @@ test (agree4 5)
            test_case "matrix_flatten" ());
       "#149: recursive publication preserves nonlinear constraint against violating caller" >::
         (fun () ->
-           let bad_caller = {|
-datatype Vec : type * int
+           let prefix =
+"datatype Vec : type * int
 datacons VNil : ∀a. Vec (a, 0)
 datacons VCons : ∀n, a[0 ≤ n]. a * Vec (a, n) ⟶ Vec (a, n + 1)
 datatype Mat : type * int * int
@@ -2753,15 +2753,32 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m) =
     | MCons (row, rest) -> append row (flatten rest)
 let row1 = VCons (True, VCons (False, VCons (True, VNil)))
 let row2 = VCons (False, VCons (True, VCons (False, VNil)))
-let mat2x3 = MCons (row1, MCons (row2, MNil))
-let bad : Vec (Bool, 5) = flatten mat2x3
-|} in
+let mat2x3 = MCons (row1, MCons (row2, MNil))" in
+           let bad_line = 16 in
+           let bad_caller = prefix ^ "\nlet bad : Vec (Bool, 5) = flatten mat2x3\n" in
+           let assert_bad_line ~check =
+             Terms.reset_state ();
+             Infer.reset_state ();
+             let prog = Parser.program Lexer.token (Lexing.from_string bad_caller) in
+             let check_loc label loc =
+               let end_line = loc.Defs.end_pos.Lexing.pos_lnum in
+               assert_equal ~msg:(label ^ " should reach the violating caller line")
+                 ~printer:string_of_int bad_line end_line in
+             match InvarGenT.infer ~check (Infer.normalize_program prog) with
+             | _ -> assert_failure "expected caller violating n*m = 6 (claiming 5) to be rejected"
+             | exception Terms.Contradiction (_, _, _, loc) -> check_loc "Contradiction" loc
+             | exception Terms.NoAnswer (_, _, _, loc) -> check_loc "NoAnswer" loc
+             | exception Checker.Rejected { loc; msg; _ } ->
+               check_loc ("Checker.Rejected: " ^ msg) loc in
+           (* First confirm the prefix without [bad] succeeds with the checker enabled. *)
            Terms.reset_state ();
            Infer.reset_state ();
-           let prog = Parser.program Lexer.token (Lexing.from_string bad_caller) in
-           match InvarGenT.infer (Infer.normalize_program prog) with
-           | _ -> assert_failure "expected caller violating n*m = 6 (claiming 5) to be rejected"
-           | exception (Terms.Contradiction _ | Terms.NoAnswer _ | Checker.Rejected _) -> ());
+           let ok_prog = Parser.program Lexer.token (Lexing.from_string (prefix ^ "\n")) in
+           ignore (InvarGenT.infer ~check:true (Infer.normalize_program ok_prog));
+           (* Both unchecked inference (which sees flatten's published nonlinear constraint)
+              and full checked inference must reject at the [let bad] line. *)
+           assert_bad_line ~check:false;
+           assert_bad_line ~check:true);
     ]
 
 let () =

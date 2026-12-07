@@ -161,23 +161,32 @@ let integer_poly (mons, cst) =
   Num.is_integer_num cst &&
   MonMap.for_all (fun m c -> Mon.is_int m && Num.is_integer_num c) mons
 
+let diff_poly t1 t2 =
+  add_poly (poly_of_term t1) (scale_poly (Num.num_of_int (-1)) (poly_of_term t2))
+
 let is_nonlinear_poly (mons, _) =
   MonMap.exists (fun m _ -> Mon.degree m >= 2) mons
 
 let is_nonlinear_term t = is_nonlinear_poly (poly_of_term t)
+
+let is_nonlinear_diff t1 t2 = is_nonlinear_poly (diff_poly t1 t2)
 
 let is_nonlinear_rational_poly p =
   is_nonlinear_poly p && not (integer_poly p)
 
 let is_nonlinear_rational_term t = is_nonlinear_rational_poly (poly_of_term t)
 
+let is_nonlinear_rational_diff t1 t2 = is_nonlinear_rational_poly (diff_poly t1 t2)
+
 let is_nonlinear_atom = function
-  | Eq (t1, t2, _) | Leq (t1, t2, _) ->
-    is_nonlinear_poly (add_poly (poly_of_term t1) (scale_poly (Num.num_of_int (-1)) (poly_of_term t2)))
+  | Eq (t1, t2, _) | Leq (t1, t2, _) -> is_nonlinear_diff t1 t2
   | Opti (t1, t2, _) | Subopti (t1, t2, _) ->
     is_nonlinear_term t1 || is_nonlinear_term t2
 
-let is_nonlinear_formula = List.exists is_nonlinear_atom
+let is_nonlinear_rational_atom = function
+  | Eq (t1, t2, _) | Leq (t1, t2, _) -> is_nonlinear_rational_diff t1 t2
+  | Opti (t1, t2, _) | Subopti (t1, t2, _) ->
+    is_nonlinear_rational_term t1 || is_nonlinear_rational_term t2
 
 let rec integer_summands = function
   | Cst (_, 1) -> true

@@ -61,6 +61,10 @@ val infer_prog_mockup :
 
 (** Exported only for testing purposes. *)
 val uses_pos_assertions : bool ref
+val recursive_answer :
+  ?written:Terms.formula -> ?drop_implied_written:bool ->
+  Defs.var_name list -> Defs.loc -> int -> solution ->
+  Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)

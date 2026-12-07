@@ -1230,7 +1230,6 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
         let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m")
         and k = VNam (Int_sort, "k") in
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
-        let nm = Mul [Lin (1, 1, n); Lin (1, 1, m)] in
         let xx = Mul [Lin (1, 1, x); Lin (1, 1, x)] in
         let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
         (* Lin.solve isolates a degree-1 variable from k = n * m, not n from n * m = k. *)
@@ -1301,6 +1300,5 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
          | () -> assert_failure "corrupted flatten must be rejected"
          | exception Checker.Rejected { refuted = true; _ } -> ()
          | exception Checker.Rejected { refuted = false; msg; _ } ->
-           assert_failure ("expected refuted, got undecided:\n" ^ msg));
-        ignore nm);
+           assert_failure ("expected refuted, got undecided:\n" ^ msg)));
   ]
