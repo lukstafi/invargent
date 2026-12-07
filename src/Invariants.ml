@@ -344,6 +344,34 @@ let check_neg_clause q ans (cnj, loc) =
       raise (NoAnswer (sort, "negative clause", None, loc))
   with Contradiction _ -> ()
 
+let discard_of_sep ~empty_disc sort s_discard =
+  (* The complication is because we do not always do alien subterm dissociation. *)
+  let disc =
+    match sort with
+    | Type_sort ->
+      (* Abduction answer variables do not have an effect on checking the
+         discard list anyway. *)
+      {empty_disc with at_typ = [], s_discard.cnj_typ}
+    | Int_sort | Num_sort ->
+      {empty_disc with at_num = s_discard.cnj_num}
+    | Order_sort ->
+      {empty_disc with at_ord = s_discard.cnj_ord} in
+  if disc <> empty_disc || sort <> Type_sort then sort, disc
+  else if s_discard.cnj_num <> [] then
+    Num_sort, {empty_disc with at_num = s_discard.cnj_num}
+  else if s_discard.cnj_ord <> [] then
+    Order_sort, {empty_disc with at_ord = s_discard.cnj_ord}
+  else sort, empty_disc
+
+let add_discard sort s_discard discard =
+  match sort with
+  | Type_sort ->
+    {discard with at_typ = s_discard.at_typ :: discard.at_typ}
+  | Int_sort | Num_sort ->
+    {discard with at_num = s_discard.at_num :: discard.at_num}
+  | Order_sort ->
+    {discard with at_ord = s_discard.at_ord :: discard.at_ord}
+
 let hidden_extremum_msg = Infer.hidden_extremum_msg
 
 let hidden_extremum_budget = 12
@@ -2375,30 +2403,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                "solve-finish: fallback call iter_no=%d sort=%s@\ndisc=%a@\n%!"
                iter_no (sort_str sort) pr_formula more_discard; *]*)
              let sort, s_discard =
-               let s_discard = sep_formulas more_discard in
-               (* The complication is because we do not always do
-                  alien subterm dissociation. *)
-               let disc =
-                 match sort with
-                 | Type_sort ->
-                   (* Abduction answer variables do not have an
-                      effect on checking the discard list anyway. *)
-                   {empty_disc with at_typ=[],s_discard.cnj_typ}
-                 | Int_sort | Num_sort ->
-                   {empty_disc with at_num=s_discard.cnj_num}
-                 | Order_sort ->
-                   {empty_disc with at_ord=s_discard.cnj_ord} in
-               (*[* Format.printf
-                 "solve-finish: sep_disc.typ=%a@ \
-                  sep_disc.num=%a@\n%!" pr_subst s_discard.cnj_typ
-                 NumDefs.pr_formula s_discard.cnj_num; *]*)
-               if disc <> empty_disc || sort <> Type_sort
-               then sort, disc
-               else if s_discard.cnj_num <> []
-               then Num_sort, {empty_disc with at_num=s_discard.cnj_num}
-               else if s_discard.cnj_ord <> []
-               then Order_sort, {empty_disc with at_ord=s_discard.cnj_ord}
-               else sort, empty_disc in
+               discard_of_sep ~empty_disc sort (sep_formulas more_discard) in
              if s_discard = empty_disc then (
                (*[* Format.printf
                  "solve-finish: fallback has no discard@\ndisc.typ=%a@ \
@@ -2409,14 +2414,7 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
                "solve-finish: ultimately sort=%s@ disc_ty=%a@ disc_num=%a@\n%!"
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
-             let discard =
-               match sort with
-               | Type_sort ->
-                 {discard with at_typ=s_discard.at_typ::discard.at_typ}
-               | Int_sort | Num_sort ->
-                 {discard with at_num=s_discard.at_num::discard.at_num}
-               | Order_sort ->
-                 {discard with at_ord=s_discard.at_ord::discard.at_ord} in
+             let discard = add_discard sort s_discard discard in
              loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans_res in
       (* 7-8 *)
       (* Avoid substituting [bvs] -- treat them like leftmost. *)

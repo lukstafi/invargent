@@ -1260,10 +1260,16 @@ let rec bad : Level Secret → Level Audit = fun x -> x
 
         (* 3. Erased reachable assert false arm on Shared twin (bypassing inference). *)
         expect_refuted "erased reachable arm on Shared twin" (annotated {|
-order A <= M <= C, A <= M <= D, B <= M <= C, B <= M <= D
+order Dev <= Shared, Ops <= Shared, Shared <= Lead, Shared <= Sre
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LShared : Level Shared
+datacons LLead : Level Lead
+datacons LSre : Level Sre
 datatype Relay
-datacons Relay : ∀o[A <= o && B <= o && o <= C && o <= D]. Relay
-let rec no_relay : ∀a. Relay → a = function Relay -> assert false
+datacons Relay : ∀q[Dev <= q && Ops <= q && q <= Lead && q <= Sre]. Level q ⟶ Relay
+let rec no_relay : ∀a. Relay → a = function Relay _ -> assert false
 |});
 
         (* 4. Uninhabited published scheme. *)

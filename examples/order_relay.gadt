@@ -1,7 +1,13 @@
-order A ≤ C, A ≤ D, B ≤ C, B ≤ D
+order Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
 
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+
+(** A relay level takes input from both teams, and both seniors read it. *)
 datatype Relay
-datacons Relay : ∀o[A ≤ o ∧ B ≤ o ∧ o ≤ C ∧ o ≤ D]. Relay
+datacons Relay : ∀q[Dev ≤ q ∧ Ops ≤ q ∧ q ≤ Lead ∧ q ≤ Sre]. Level q ⟶ Relay
 
-let no_relay = function
-  | Relay -> assert false
+let no_relay = function Relay _ -> assert false

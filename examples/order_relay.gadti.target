@@ -1,7 +1,18 @@
-order A ≤ C, A ≤ D, B ≤ C, B ≤ D
+order Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
 
+datatype Level : order
+
+datacons LDev : Level Dev
+
+datacons LOps : Level Ops
+
+datacons LLead : Level Lead
+
+datacons LSre : Level Sre
+
+(** A relay level takes input from both teams, and both seniors read it. *)
 datatype Relay
 
-datacons Relay : ∀o[o ≤ D ∧ o ≤ C ∧ B ≤ o ∧ A ≤ o]. Relay
+datacons Relay : ∀q[q ≤ Sre ∧ q ≤ Lead ∧ Ops ≤ q ∧ Dev ≤ q].Level q ⟶ Relay
 
 val no_relay : ∀a. Relay → a

@@ -123,8 +123,8 @@
   variable: nums>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|<verbatim|TVar(VNam(Int_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
   variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|<verbatim|TVar(VNam(Num_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
   variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|<verbatim|TVar(VNam(Order_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|order
-  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\bot>,
-  <verbatim|\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
+  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\\bot>,
+  <verbatim|\\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
   <math|\<top\>>>>|<cell|<verbatim|Alien(Order_term(Bot\|Top))>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|<small|<verbatim|Alien(Lin(1,3,VNam(Num_sort,"n")))>>>|<cell|>>|<row|<cell|type

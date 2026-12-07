@@ -599,7 +599,7 @@
   connected by <verbatim|\<less\>=> (or <math|\<leq\>>); a single name
   declares an isolated element, and the reflexive-transitive closure forms
   the poset. Every poset implicitly includes a least element
-  <verbatim|\bot> (<math|\<bot\>>) and a greatest element <verbatim|\top> or
+  <verbatim|\\bot> (<math|\<bot\>>) and a greatest element <verbatim|\\top> or
   <verbatim|top> (<math|\<top\>>). Cycles between distinct names and
   collisions with datatype names are rejected. Order variables begin with
   <verbatim|o>, <verbatim|p>, or <verbatim|q>, and atomic order constraints
@@ -648,20 +648,31 @@
   when transitivity finds no cycle:
 
   <\code>
-    order A <math|\<leq\>> C, A <math|\<leq\>> D, B <math|\<leq\>> C, B
-    <math|\<leq\>> D
+    order Dev <math|\<leq\>> Lead, Dev <math|\<leq\>> Sre, Ops
+    <math|\<leq\>> Lead, Ops <math|\<leq\>> Sre
+
+    datatype Level : order
+
+    datacons LDev : Level Dev
+
+    datacons LOps : Level Ops
+
+    datacons LLead : Level Lead
+
+    datacons LSre : Level Sre
 
     datatype Relay
 
-    datacons Relay : <math|\<forall\>>o[A <math|\<leq\>> o <math|\<wedge\>>
-    B <math|\<leq\>> o <math|\<wedge\>> o <math|\<leq\>> C <math|\<wedge\>> o
-    <math|\<leq\>> D]. Relay
+    datacons Relay : <math|\<forall\>>q[Dev <math|\<leq\>> q <math|\<wedge\>>
+    Ops <math|\<leq\>> q <math|\<wedge\>> q <math|\<leq\>> Lead
+    <math|\<wedge\>> q <math|\<leq\>> Sre]. Level q <math|\<longrightarrow\>>
+    Relay
 
-    let no_relay = function Relay -\<gtr\> assert false
+    let no_relay = function Relay _ -\<gtr\> assert false
   </code>
 
-  Because no element lies above both <verbatim|A> and <verbatim|B> while
-  staying below both <verbatim|C> and <verbatim|D>, InvarGenT infers
+  Because no element lies above both <verbatim|Dev> and <verbatim|Ops> while
+  staying below both <verbatim|Lead> and <verbatim|Sre>, InvarGenT infers
   <verbatim|no_relay : <math|\<forall\>>a. Relay <math|\<rightarrow\>> a>.
 
   Besides displaying types of toplevel definitions, InvarGenT can also export
@@ -679,8 +690,8 @@
   variable: integers>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|>>|<row|<cell|type
   variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|>>|<row|<cell|type
   variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|>>|<row|<cell|order
-  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\bot>,
-  <verbatim|\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
+  extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\\bot>,
+  <verbatim|\\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
   <math|\<top\>>>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|>>|<row|<cell|type constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>>|<row|<cell|number

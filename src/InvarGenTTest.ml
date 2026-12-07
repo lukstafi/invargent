@@ -2673,13 +2673,26 @@ test (agree4 5)
       "#28: Relay non-lattice exact satisfiability example" >::
         run_example "order_relay";
       "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->
-        let shared = {|
-order A ≤ M ≤ C, A ≤ M ≤ D, B ≤ M ≤ C, B ≤ M ≤ D
+        let shared_base = {|
+order Dev ≤ Shared, Ops ≤ Shared, Shared ≤ Lead, Shared ≤ Sre
+
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LShared : Level Shared
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+
 datatype Relay
-datacons Relay : ∀o[A ≤ o ∧ B ≤ o ∧ o ≤ C ∧ o ≤ D]. Relay
-let no_relay = function
-  | Relay -> assert false
+datacons Relay : ∀q[Dev ≤ q ∧ Ops ≤ q ∧ q ≤ Lead ∧ q ≤ Sre]. Level q ⟶ Relay
+
+let x = Relay LShared
 |} in
+        let _, annot = infer_source shared_base in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val x : Relay");
+        let shared = shared_base ^ "\nlet no_relay = function Relay _ -> assert false\n" in
         assert_rejects "Shared twin rejected with default checking" Reachable_assert shared;
         let saved_check = !Checker.enabled in
         Checker.enabled := false;
@@ -2701,24 +2714,24 @@ let no_relay = function
 order Low ≤ High
 datatype Order : order
 datacons Zero : Order Low
-datatype Rank : order
-datacons Rank : ∀o. Order o ⟶ Rank o
+datatype Rank
+datacons Rank : ∀o. Order o ⟶ Rank
 let Rank r = Rank Zero
 |} in
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
-        assert_bool printed (contains printed "val r : Order Low"));
+        assert_bool printed (contains printed "val r : ∃o.Order o"));
       "#28: 2014 stub crash #119 two-arg order efunction" >:: (fun () ->
         let _, annot = infer_source {|
-order Low ≤ High
+datatype Order : order
 datatype Choice : order * order
-datacons Left : Choice (Low, High)
-datacons Right : Choice (High, Low)
-let pick = efunction True -> Left | False -> Right
+datacons Left : ∀o1, o2. Order o1 ⟶ Choice (o1, o2)
+datacons Right : ∀o1, o2. Order o2 ⟶ Choice (o1, o2)
+let pick = efunction Left x -> x | Right y -> y
 |} in
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
-        assert_bool printed (contains printed "Choice (o, p)"));
+        assert_bool printed (contains printed "Choice (o, p) → ∃o.Order o"));
       "#28: order witness edge cases (normalized ctor, arg eqs, shadowing, freshening, discard, test)" >:: (fun () ->
         let _, annot = infer_source {|
 order Low ≤ Mid ≤ High
