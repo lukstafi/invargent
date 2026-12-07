@@ -437,14 +437,78 @@ let contains s sub =
   let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
   at 0
 
-(** The solver ran out of its resource or time limit. *)
-let exhausted reason =
-  List.exists (contains reason) ["resource"; "canceled"; "timeout"; "resourceout"]
+(** Classification of a solver's [unknown] reason. *)
+type unknown_kind =
+  | Resource_limit
+  | Timeout
+  | Ambiguous
+  | Other
+
+(* Unwrap a single-line SMT-LIB [(get-info :reason-unknown)] response to its
+   string or symbol payload. Any other shape, or a blank payload, stays
+   verbatim as the raw trimmed line. *)
+let parse_reason_unknown raw =
+  let s = String.trim raw in
+  let len = String.length s in
+  if len < 2 || s.[0] <> '(' || s.[len - 1] <> ')' then s
+  else
+    let body = String.trim (String.sub s 1 (len - 2)) in
+    let key = ":reason-unknown" in
+    let klen = String.length key and blen = String.length body in
+    if blen <= klen || not (String.starts_with ~prefix:key body) then s
+    else
+      match body.[klen] with
+      | ' ' | '\t' | '\n' | '\r' ->
+        let inner = String.trim (String.sub body klen (blen - klen)) in
+        let ilen = String.length inner in
+        if ilen >= 2 && inner.[0] = '"' && inner.[ilen - 1] = '"' then
+          let b = Buffer.create ilen in
+          let rec scan i =
+            if i = ilen - 1 then Some (Buffer.contents b)
+            else if inner.[i] = '"' then
+              if i + 1 < ilen - 1 && inner.[i + 1] = '"' then (
+                Buffer.add_char b '"';
+                scan (i + 2))
+              else None
+            else (
+              Buffer.add_char b inner.[i];
+              scan (i + 1)) in
+          (match scan 1 with
+           | Some text when String.trim text <> "" -> text
+           | _ -> s)
+        else if ilen >= 2 && inner.[0] = '|' && inner.[ilen - 1] = '|' then
+          let text = String.sub inner 1 (ilen - 2) in
+          if String.trim text <> ""
+             && not (String.contains text '|') && not (String.contains text '\\')
+          then text
+          else s
+        else if ilen > 0
+                && not (String.exists (function
+                    | ' ' | '\t' | '\n' | '\r' | '(' | ')' | '"' | '|' -> true
+                    | _ -> false) inner)
+        then inner
+        else s
+      | _ -> s
+
+(** Classify a decoded [unknown] reason. Generic cancellation reasons such as
+    Z3's [canceled] are marked [Ambiguous] because solvers emit them for both
+    resource exhaustion and wall-clock timeouts. *)
+let classify_reason reason =
+  let r = String.lowercase_ascii reason in
+  let has words = List.exists (contains r) words in
+  let resource = has ["resource"; "rlimit"] in
+  let timeout = has ["timeout"; "time limit"; "tlimit"] in
+  let canceled = has ["canceled"; "cancelled"; "interrupted"] in
+  if resource && timeout then Ambiguous
+  else if resource then Resource_limit
+  else if timeout then Timeout
+  else if canceled then Ambiguous
+  else Other
 
 let reason_unknown s =
   send s "(get-info :reason-unknown)";
   flush s.oc;
-  read_line s
+  parse_reason_unknown (read_line s)
 
 (* When [deadline] is given (a Unix timestamp in seconds), bound this check
    and every step of its portfolio to finish by [deadline]. Per-query

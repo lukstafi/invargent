@@ -1430,9 +1430,18 @@ let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
 let failure_reason = function
   | Smt.Sat -> ""
   | Smt.Unknown reason ->
-    if Smt.exhausted reason
-    then " [the solver ran out of its limit; see -check_rlimit]"
-    else " [the solver answered unknown: " ^ reason ^ "]"
+    let reason = String.trim reason in
+    (match Smt.classify_reason reason with
+     | Smt.Resource_limit ->
+       " [the solver ran out of its resource limit: " ^ reason ^ "; see -check_rlimit]"
+     | Smt.Timeout ->
+       " [the solver timed out: " ^ reason ^ "; see -check_timeout]"
+     | Smt.Ambiguous ->
+       " [the solver stopped with an ambiguous reason: " ^ reason
+       ^ "; see -check_rlimit and -check_timeout]"
+     | Smt.Other ->
+       if reason = "" then " [the solver answered unknown]"
+       else " [the solver answered unknown: " ^ reason ^ "]")
   | Smt.Unsat -> assert false
 
 (* Wall-clock time in milliseconds shared by the diagnosis queries of one
