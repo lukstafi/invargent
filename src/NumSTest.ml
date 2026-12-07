@@ -924,7 +924,27 @@ let tests = "NumS" >::: [
       separate_subst q_uni_n ~keep_uni:false ~apply:true input5 in
     assert_well_sorted sb;
     assert_bool "universal n is not dropped into sb" (not (VarMap.mem n sb));
-    assert_equivalent input5 sb residual);
+    assert_equivalent input5 sb residual;
+    (* 6. Excluded sort-valid bindings (avoid or universal with keep_uni=false)
+       keep their defining equations in the residual instead of vanishing. *)
+    let input6 = numeric_formula "2 y = n" in
+    List.iter (fun apply ->
+        let _, sb, residual =
+          separate_subst q ~avoid:(VarSet.singleton y) ~bvs:(VarSet.singleton y)
+            ~apply input6 in
+        assert_well_sorted sb;
+        assert_bool "avoided y is not bound in sb" (not (VarMap.mem y sb));
+        assert_equivalent input6 sb residual)
+      [false; true];
+    let q_uni_y = { q with uni_v = (fun v -> v = y) } in
+    List.iter (fun apply ->
+        let _, sb, residual =
+          separate_subst q_uni_y ~keep_uni:false ~bvs:(VarSet.singleton y)
+            ~apply input6 in
+        assert_well_sorted sb;
+        assert_bool "universal y is not bound in sb" (not (VarMap.mem y sb));
+        assert_equivalent input6 sb residual)
+      [false; true]);
   "instance_opening and cycle_alias refuse fractional integer witnesses" >:: (fun () ->
     let k = VNam (Int_sort, "k") and y = VNam (Num_sort, "y") in
     let open_with hidden s =
@@ -951,8 +971,22 @@ let tests = "NumS" >::: [
         (numeric_formula s) dummy_loc in
     assert_bool "integer alias refuses 2 k = n" (not (alias k "2 k = n"));
     assert_bool "integer alias refuses 2 k <= n ∧ n <= 2 k" (not (alias k "2 k <= n ∧ n <= 2 k"));
+    assert_bool "integer alias refuses 2 k <= 1 ∧ 1 <= 2 k" (not (alias k "2 k <= 1 ∧ 1 <= 2 k"));
     assert_bool "rational alias accepts 2 y = n" (alias y "2 y = n");
     assert_bool "integer alias accepts k = n + 1" (alias k "k = n + 1");
+    (* Two-sided integer bounds with an all-integer lower or upper side project exactly. *)
+    assert_bool "integer alias accepts bounded affine k in [n, n + 1]"
+      (alias k "n <= k ∧ k <= n + 1");
+    assert_bool "integer alias accepts multi-lower bounded k in [max(0, n), n + 1]"
+      (alias k "0 <= k ∧ n <= k ∧ k <= n + 1");
+    assert_bool "integer alias accepts rational lower bound with integer upper bound"
+      (cycle_alias ~premise:(numeric_formula "0<=x ∧ x<=n")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "x <= k ∧ k <= n") dummy_loc);
+    assert_bool "integer alias refuses rational squeeze x <= k <= x"
+      (not (cycle_alias ~premise:(numeric_formula "0<=x ∧ x<=1")
+              ~hidden:(VarSet.singleton k)
+              (numeric_formula "x <= k ∧ k <= x") dummy_loc));
     (* Piecewise integral witness k = |n| on [-1, 1] stays accepted. *)
     assert_bool "integer alias accepts piecewise k = |n| on [-1, 1]"
       (cycle_alias ~premise:(numeric_formula "-1<=n ∧ n<=1")
@@ -966,15 +1000,16 @@ let tests = "NumS" >::: [
         "0<=i ∧ l=65536 i ∧ m=65536 l ∧ n=65536 m ∧ k=65536 n ∧ j<=k ∧ i<=i2" in
     assert_bool "one-sided integer slack projects without overflowing machine ints"
       (Cycles.replay_cycle ~params:[i; j] ~guard ~fields:[step] domain dummy_loc);
-    (* Non-monotonic VarSet order still finds one-sided integer slacks across a chain. *)
+    (* Non-monotonic VarSet order still finds one-sided integer slacks across a chain,
+       even with fractional coefficients that prevent two-sided integer elimination. *)
     let l = VNam (Int_sort, "l") and m = VNam (Int_sort, "m") in
     let chain_hidden = vars_of_list [i; j; k; l; m] in
     assert_bool "non-monotonic lower-bounded integer chain projects to cover every n"
       (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
-         (numeric_formula "i<=j ∧ j<=k ∧ k<=l ∧ l<=m ∧ m<=n") dummy_loc);
+         (numeric_formula "2 i<=3 j ∧ 2 j<=3 k ∧ 2 k<=3 l ∧ 2 l<=3 m ∧ 2 m<=3 n") dummy_loc);
     assert_bool "reversed non-monotonic integer chain projects to cover every n"
       (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
-         (numeric_formula "m<=l ∧ l<=k ∧ k<=j ∧ j<=i ∧ i<=n") dummy_loc));
+         (numeric_formula "2 m<=3 l ∧ 2 l<=3 k ∧ 2 k<=3 j ∧ 2 j<=3 i ∧ 2 i<=3 n") dummy_loc));
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in

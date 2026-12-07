@@ -818,7 +818,7 @@ let subsort_w v w =
 (* Prefer a single variable on a positive side, e.g. [height = child+1].
    A change of pivot is a row operation on the whole solved system.
    Only degree-1 variable pivots are published into the returned substitution. *)
-let expand_subst ~cmp_v ~keep ~bvs eqs =
+let expand_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
   let change_pivot pivot (vars, cst, loc) current =
     (* Equal names already have the representative selected by the solver.
        Flipping an alias can rename a repeated result index on every pass. *)
@@ -828,6 +828,7 @@ let expand_subst ~cmp_v ~keep ~bvs eqs =
     if alias || not (VarSet.mem pivot bvs) then current else
     let equation = ([pivot], !/(-1)) :: vars, cst, loc in
     let free v =
+      can_subst v &&
       not (VarMap.mem v current || VarSet.mem v keep) &&
       not (List.exists (fun (m, _) -> m <> [v] && Mon.has_var v m) vars) in
     let repivot v =
@@ -5820,28 +5821,48 @@ let project_cycle_domain ?(preserve_int=false) hidden domain loc =
   if opt<>[] || subopt<>[] then raise Not_found;
   (* A hidden integer variable bounded on only one side (all positive or all
      negative coefficients) always has an integer witness by taking a
-     sufficiently large or small integer, so its bounds drop exactly. *)
-  let rec drop_one_sided hidden rows =
-    let one_sided v =
-      let has_pos, has_neg = List.fold_left (fun (p, n) (vs, _, _) ->
+     sufficiently large or small integer, so its bounds drop exactly.
+     When bounded on both sides, Fourier-Motzkin elimination is still exact
+     over the integers if every lower bound or every upper bound is an
+     integer-sorted affine form ([subsort_w v rhs]): the maximum of the lower
+     bounds or minimum of the upper bounds supplies an integral witness. *)
+  let rec eliminate_int hidden rows =
+    let split_bounds v =
+      List.fold_left (fun (lo, hi) ((vs, _, _) as row) ->
           match List.assoc_opt v vs with
-          | Some k when k >/ !/0 -> true, n
-          | Some k when k </ !/0 -> p, true
-          | _ -> p, n) (false, false) rows in
-      not (has_pos && has_neg) in
-    match Seq.find (fun v -> var_sort v = Int_sort && one_sided v) (VarSet.to_seq hidden) with
-    | None -> hidden, rows
+          | Some k when k </ !/0 -> snd (cycle_bound v row) :: lo, hi
+          | Some k when k >/ !/0 -> lo, snd (cycle_bound v row) :: hi
+          | _ -> lo, hi) ([], []) rows in
+    let int_vars =
+      VarSet.to_seq hidden |> Seq.filter (fun v -> var_sort v = Int_sort) in
+    match Seq.find (fun v ->
+        let lo, hi = split_bounds v in lo = [] || hi = []) int_vars with
     | Some v ->
       let rows = List.filter (fun (vs, _, _) -> not (List.mem_assoc v vs)) rows in
-      drop_one_sided (VarSet.remove v hidden) rows in
+      eliminate_int (VarSet.remove v hidden) rows
+    | None ->
+      let exact_two_sided =
+        Seq.filter_map (fun v ->
+            let lo, hi = split_bounds v in
+            if List.for_all (subsort_w v) lo || List.for_all (subsort_w v) hi then
+              Some (List.length lo * List.length hi, v)
+            else None) int_vars
+        |> List.of_seq
+        |> List.sort (fun (a, _) (b, _) -> compare a b) in
+      match exact_two_sided with
+      | [] -> hidden, rows
+      | (_, v) :: _ ->
+        let rows = project_cycle_rows ~reduce:true [v] rows loc in
+        eliminate_int (VarSet.remove v hidden) rows in
   let rec substitute hidden equations inequalities =
     let private_term (vs,_,_) = List.exists (fun (v,_) -> VarSet.mem v hidden) vs in
     match List.partition private_term equations with
     | [],public ->
       let rows = public @ List.map (mult !/(-1)) public @ inequalities in
       let hidden, rows =
-        if preserve_int then drop_one_sided hidden rows else hidden, rows in
-      (* Rational Fourier-Motzkin projection is not exact for two-sided integer witnesses. *)
+        if preserve_int then eliminate_int hidden rows else hidden, rows in
+      (* Rational Fourier-Motzkin projection is not exact for remaining
+         two-sided integer witnesses with non-integer bounds on both sides. *)
       if preserve_int && VarSet.exists (fun v -> var_sort v = Int_sort) hidden then raise Not_found;
       project_cycle_rows ~reduce:true (VarSet.elements hidden) rows loc
     | (vs,c,lc)::others,public ->
@@ -7324,21 +7345,23 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
       c_eqn in
   let rows = c_eqs @ single_eqs in
   let eqs, retained = List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
-  let _, eqs = expand_subst ~cmp_v ~keep ~bvs (varmap_of_assoc eqs) in
-  (* An integer variable cannot take a rational or fractional binding.
+  let can_subst v =
+    not (VarSet.mem v avoid) && (keep_uni || not (q.uni_v v)) in
+  let _, eqs = expand_subst ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
+  (* An integer variable cannot take a rational or fractional binding, and a
+     variable excluded by [avoid] or [uni_v] keeps its defining equation
+     rather than being dropped by the caller's substitution filter.
      When several integer variables share the same non-integer RHS (for
      instance through a kept or outer rational variable), eliminate the
-     later substitutable ones in terms of the earliest retained representative.
-     A variable excluded by [avoid] or [uni_v] keeps its defining equation. *)
-  let can_recover v =
-    not (VarSet.mem v avoid) && (keep_uni || not (q.uni_v v)) in
+     later substitutable ones in terms of the earliest retained representative. *)
   let eqs_ok, held = VarMap.partition subsort_w eqs in
+  let eqs_ok, excluded_ok = VarMap.partition (fun v _ -> can_subst v) eqs_ok in
   let held_sorted =
     List.sort (fun (v1, _) (v2, _) -> cmp_v v2 v1) (varmap_to_assoc held) in
   let retained_held, recovered, _ =
     List.fold_left (fun (kept_rows, rec_sb, pivot_sb) (v, w) ->
         let (vars', cst', loc' as w') = subst_w ~cmp_v pivot_sb w in
-        if integer_w w' && can_recover v then
+        if integer_w w' && can_subst v then
           kept_rows, VarMap.add v w' rec_sb, pivot_sb
         else
           let pivot_sb =
@@ -7359,7 +7382,7 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
       ([], VarMap.empty, MonMap.empty) held_sorted in
   let eqs = varmap_merge eqs_ok recovered in
   let sb = VarMap.map (fun (_, _, lc as w) -> expand_w w, lc) eqs in
-  let retained = retained @ List.rev retained_held in
+  let retained = retained @ varmap_to_assoc excluded_ok @ List.rev retained_held in
   let eqs_mon = VarMap.fold (fun v w acc -> MonMap.add [v] w acc) eqs MonMap.empty in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
       Eq (Lin (1, 1, v), expand_w w, lc)) retained in
