@@ -1669,7 +1669,9 @@ class SelectionValidationTest(unittest.TestCase):
             evaluate.select_programs(rows, tiers=["dsolve"]),
             [rows[0]],
         )
-        with self.assertRaisesRegex(ValueError, r"unknown tier\(s\): 'bogus'"):
+        with self.assertRaisesRegex(
+            ValueError, r"selection matches no programs: tier\(s\) 'bogus'"
+        ):
             evaluate.select_programs(rows, tiers=["bogus"])
         with self.assertRaisesRegex(ValueError, r"unknown program\(s\): 'missing'"):
             evaluate.select_programs(rows, programs=["p_dsolve", "missing"])

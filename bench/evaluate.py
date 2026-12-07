@@ -227,16 +227,9 @@ def load_programs(path=None):
 
 def select_programs(all_rows, programs=None, tiers=None):
     """Filter manifest rows by requested programs and tiers, failing closed on
-    unknown names or an empty selection."""
+    unknown program names or an empty selection."""
     programs = list(programs or [])
     tiers = list(tiers or [])
-    unknown_tiers = list(dict.fromkeys(t for t in tiers if t not in KNOWN_TIERS))
-    if unknown_tiers:
-        raise ValueError(
-            "unknown tier(s): %s (known: %s)"
-            % (", ".join(repr(t) for t in unknown_tiers),
-               ", ".join(sorted(KNOWN_TIERS)))
-        )
     known_programs = {fields[0] for fields in all_rows}
     unknown_programs = list(dict.fromkeys(p for p in programs if p not in known_programs))
     if unknown_programs:
