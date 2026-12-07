@@ -4,15 +4,34 @@
     higher), NO WARRANTY of correctness etc. *)
 open OUnit
 
-(* Fixtures whose manifest row passes [-allow_dead_code]. *)
-let allow_dead_code_witnesses = ["local_guard_helper"; "separate_precondition"]
+(* Read fixture flags from bench/programs.tsv so witness runs stay aligned
+   with the manifest without duplicating its -allow_dead_code list. *)
+let manifest_flags = lazy (
+  let path =
+    if Sys.file_exists "./bench/programs.tsv" then "./bench/programs.tsv"
+    else "../bench/programs.tsv" in
+  let tbl = Hashtbl.create 256 in
+  In_channel.with_open_text path (fun input ->
+      In_channel.input_lines input |> List.iter (fun line ->
+          if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
+            match String.split_on_char '\t' line with
+            | name :: _ :: flags :: _ when name <> "" ->
+              let words = String.split_on_char ' ' (String.trim flags)
+                          |> List.filter ((<>) "") in
+              Hashtbl.replace tbl name words
+            | _ -> failwith ("malformed row in " ^ path ^ ": " ^ line)));
+  tbl)
 
 (* The signature the command line would print for a fixture, run unchecked
    as [bench/evaluate.py --ablation] runs it, or the rejection it raises. *)
 let infer_fixture file =
   let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+  let flags =
+    match Hashtbl.find_opt (Lazy.force manifest_flags) file with
+    | Some flags -> flags
+    | None -> failwith ("witness fixture missing from bench/programs.tsv: " ^ file) in
   let saved = !Defs.nodeadcode in
-  if List.mem file allow_dead_code_witnesses then Defs.nodeadcode := false;
+  if List.mem "-allow_dead_code" flags then Defs.nodeadcode := false;
   Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
       match InvarGenTTest.infer_source ~check:false source with
       | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)

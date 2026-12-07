@@ -352,10 +352,10 @@ let abductive_holds q ~avs ~bvs (ty_st, num_st) cnj =
       (fun c -> List.exists (NumDefs.eq_atom c) cnj_num) more in
   (ty_st, num_st), NumS.num_to_formula old, NumS.num_to_formula more
 
-let satisfiable ?max_rows q (ty_st, num_st) cnj =
+let satisfiable ?max_rows ?charge_branch q (ty_st, num_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
-  ty_st, NumS.satisfiable_exn ?max_rows ~state:num_st cnj_num
+  ty_st, NumS.satisfiable_exn ?max_rows ?charge_branch ~state:num_st cnj_num
 
 let hidden_extremum_msg = Infer.hidden_extremum_msg
 let unreachable_arm_msg = Infer.unreachable_arm_msg
@@ -2847,7 +2847,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       concat_map (sb_arm_atom q false rol sol) arm_prem @
       concat_map (sb_arm_atom q true rol sol) arm_guard in
     try
-      ignore (satisfiable ~max_rows:!NumS.search_max_rows q residual_state cnj);
+      ignore (satisfiable ~max_rows:!NumS.search_max_rows ~charge_branch:true q residual_state cnj);
       None
     with
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)

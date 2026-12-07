@@ -260,7 +260,7 @@ exception Projection_limit
 val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :
-  ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
+  ?max_rows:int -> ?charge_branch:bool -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool

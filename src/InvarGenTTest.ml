@@ -2129,6 +2129,16 @@ test (agree4 5)
         NumS.search_max_rows := 1;
         Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
             ignore (infer_source ~check:false source)));
+      "#205: assert-false tail behind nonrecursive let stays exempt; redundant nested eif else is rejected" >:: (fun () ->
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let x = 0 in assert false | _ -> False");
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_rejects "reachable assert false behind let under -allow_dead_code" Reachable_assert
+              (pick_seed ^ "let bad = function Pick n when n <= 0 -> let x = 0 in assert false | _ -> True"));
+        assert_rejects "else n after j = min(i, n) is unreachable" Unreachable_arm
+          "let f n =\n  let rec loop i =\n    if 0 <= i then\n      let j = eif i <= n then i else n in\n      let k = eif j <= n then j else n in\n      loop (k - 1)\n    else () in\n  loop n");
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));

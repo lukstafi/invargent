@@ -508,11 +508,12 @@ let rec single_assert_false = function
     | Lam (_, [_, _, e], loc) -> single_assert_false e
     | _ -> false
 
-(* Arms that end in [assert false] (including behind a local [let rec]) are
-   governed by negative reachability rather than real-code dead-arm checks. *)
+(* Arms that end in [assert false] (including behind local [let] or [let rec])
+   are governed by negative reachability rather than real-code dead-arm checks. *)
 let rec ends_in_assert_false = function
     | AssertFalse _ -> true
-    | Letin (_, _, AssertFalse _, _, _) -> true
+    | Letin (_, _, e1, e2, _) ->
+      ends_in_assert_false e1 || ends_in_assert_false e2
     | Letrec (_, _, _, _, e, _) -> ends_in_assert_false e
     | Lam (_, [_, _, e], _) -> ends_in_assert_false e
     | _ -> false
@@ -1404,6 +1405,12 @@ let unreachable_arm_msg = "Unreachable match arm"
 let is_unreachable_arm = function
   | Contradiction (_, msg, _, _) -> msg = unreachable_arm_msg
   | _ -> false
+
+(* A dead-arm rejection discovered by a recovery retry outranks a stale
+   non-dead-arm failure from the earlier attempt. *)
+let prefer_unreachable ~fail retry =
+  if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
+  then retry else fail
 
 let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
@@ -2940,10 +2947,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     let p' = { fail.last with expr = e'; tests = tests' } in
                     Problem (p', function
                         | Ok ans -> Keep ans
-                        | Error retry_fail
-                          when is_unreachable_arm retry_fail.exn && not (is_unreachable_arm fail.exn) ->
-                          Fail { retry_fail with last = p' }
-                        | Error _ -> Fail { fail with last = p' }))
+                        | Error retry_fail ->
+                          Fail { (prefer_unreachable ~fail retry_fail) with last = p' }))
             | _ -> None);
       };
       {
@@ -2957,10 +2962,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     let p' = { fail.last with expr = e'; tests = tests' } in
                     Problem (p', function
                         | Ok ans -> Keep ans
-                        | Error retry_fail
-                          when is_unreachable_arm retry_fail.exn && not (is_unreachable_arm fail.exn) ->
-                          Fail retry_fail
-                        | Error _ -> Fail fail))
+                        | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
             else None);
       };
     ] in
@@ -2982,10 +2984,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                     Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
                              function
                              | Ok ans -> Keep ans
-                             | Error retry_fail
-                               when is_unreachable_arm retry_fail.exn && not (is_unreachable_arm fail.exn) ->
-                               Fail retry_fail
-                             | Error _ -> Fail fail))
+                             | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
               | _ -> None);
         };
       ] in
@@ -3087,10 +3086,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                                            affine = NumS.Recover } },
                              function
                              | Ok ans -> Keep ans
-                             | Error retry_fail
-                               when is_unreachable_arm retry_fail.exn && not (is_unreachable_arm fail.exn) ->
-                               Fail retry_fail
-                             | Error _ -> Fail fail))
+                             | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
               | _ -> None);
         };
       ] in
@@ -3349,10 +3345,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                          Some (fun () ->
                              Problem ({ p with value_patterns = patterns }, function
                                  | Ok ans -> Keep ans
-                                 | Error retry_fail
-                                   when is_unreachable_arm retry_fail.exn && not (is_unreachable_arm fail.exn) ->
-                                   Fail retry_fail
                                  | Error retry_fail ->
+                                   let chosen = prefer_unreachable ~fail retry_fail in
+                                   if chosen == retry_fail then Fail retry_fail else
                                    let flags = match fail.exn with
                                      | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
                                        NumS.{ timeout = false; candidates = false; fail = false }
