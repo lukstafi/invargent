@@ -104,17 +104,28 @@ let source_fraction q =
 
 let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
+let max_poly_monomials = 4096
+
+let poly_limit_exn () =
+  Report_toplevel ("Polynomial expansion exceeded term limit", None)
+
 let add_poly (left, left_cst) (right, right_cst) =
-  MonMap.union (fun _ a b ->
-      let sum = Num.add_num a b in
-      if Num.sign_num sum = 0 then None else Some sum) left right,
-  Num.add_num left_cst right_cst
+  let mons =
+    MonMap.union (fun _ a b ->
+        let sum = Num.add_num a b in
+        if Num.sign_num sum = 0 then None else Some sum) left right in
+  if MonMap.cardinal mons > max_poly_monomials then raise (poly_limit_exn ());
+  mons, Num.add_num left_cst right_cst
 
 let scale_poly c (mons, cst) =
   if Num.sign_num c = 0 then MonMap.empty, Num.num_of_int 0
   else MonMap.map (Num.mult_num c) mons, Num.mult_num c cst
 
 let mul_poly (m1, c1) (m2, c2) =
+  let n1 = MonMap.cardinal m1 + (if Num.sign_num c1 = 0 then 0 else 1) in
+  let n2 = MonMap.cardinal m2 + (if Num.sign_num c2 = 0 then 0 else 1) in
+  if n1 > 0 && n2 > 0 && n1 > max_poly_monomials / n2 then
+    raise (poly_limit_exn ());
   let acc = ref (add_poly (scale_poly c2 (m1, c1)) (scale_poly c1 (m2, Num.num_of_int 0))) in
   MonMap.iter (fun k1 a1 ->
       MonMap.iter (fun k2 a2 ->
@@ -123,7 +134,11 @@ let mul_poly (m1, c1) (m2, c2) =
           let mons, cst = !acc in
           let mons =
             match MonMap.find_opt k mons with
-            | None -> if Num.sign_num p = 0 then mons else MonMap.add k p mons
+            | None ->
+              if Num.sign_num p = 0 then mons else (
+                if MonMap.cardinal mons >= max_poly_monomials then
+                  raise (poly_limit_exn ());
+                MonMap.add k p mons)
             | Some prev ->
               let sum = Num.add_num prev p in
               if Num.sign_num sum = 0 then MonMap.remove k mons

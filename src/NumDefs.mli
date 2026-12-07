@@ -34,6 +34,9 @@ module MonMap : Map.S with type key = Mon.t
 
 type poly = Num.num MonMap.t * Num.num
 
+(** Maximum number of monomials allowed during polynomial expansion. *)
+val max_poly_monomials : int
+
 val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
 val scale_poly : Num.num -> poly -> poly

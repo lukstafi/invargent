@@ -137,6 +137,12 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
           Eqty (Alien (Num_term t1), Alien (Num_term t2), loc)
         | a -> A (Num_atom a))*)
 
+(* Raised by a check given [max_rows] once its projection steps or polynomial
+   expansions exceed their budget. It is not a verdict: the formula may be
+   satisfiable or not. *)
+exception Projection_limit
+exception Nonlinear_elimination
+
 let (!/) i = num_of_int i
 type mon = NumDefs.Mon.t
 type w = (mon * num) list * num * loc
@@ -413,14 +419,22 @@ let norm_w ~cmp_v (vars, cst, loc) =
     List.filter (fun (_,k) -> k <>/ !/0) vars in
   vars, cst, loc
 
-let mul_w ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
+let mul_w ?(charge=ignore) ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
+  let n1 = List.length mons1 + (if cst1 =/ !/0 then 0 else 1) in
+  let n2 = List.length mons2 + (if cst2 =/ !/0 then 0 else 1) in
+  if n1 > 0 && n2 > 0 && n1 > NumDefs.max_poly_monomials / n2 then
+    raise Projection_limit;
+  if n1 > 1 && n2 > 1 then charge (n1 * n2);
   let loc = loc_union loc1 loc2 in
   let terms =
     (if cst2 =/ !/0 then [] else List.map (fun (m, k) -> m, k */ cst2) mons1)
     @ (if cst1 =/ !/0 then [] else List.map (fun (m, k) -> m, cst1 */ k) mons2)
     @ concat_map (fun (m1, k1) ->
         List.map (fun (m2, k2) -> Mon.mul m1 m2, k1 */ k2) mons2) mons1 in
-  norm_w ~cmp_v (terms, cst1 */ cst2, loc)
+  let res_mons, _, _ as res = norm_w ~cmp_v (terms, cst1 */ cst2, loc) in
+  if List.length res_mons > NumDefs.max_poly_monomials then
+    raise Projection_limit;
+  res
 
 let diff ~cmp_v w1 w2 = sum_w ~cmp_v w1 (mult !/(-1) w2)
 
@@ -535,31 +549,31 @@ let w_atom_loc = function
   | Opti_w ((_, _, lc1), (_, _, lc2))
   | Subopti_w ((_, _, lc1), (_, _, lc2)) -> loc_union lc1 lc2
 
-let rec flatten_term ~cmp_v loc = function
+let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Cst (j, k) -> [], !/j // !/k, loc
   | Lin (0, _, _) -> [], !/0, loc
   | Lin (j, k, v) -> [[v], !/j // !/k], !/0, loc
   | Add sum ->
-    List.fold_left (fun acc t -> sum_w ~cmp_v acc (flatten_term ~cmp_v loc t))
+    List.fold_left (fun acc t -> sum_w ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
       ([], !/0, loc) sum
   | Mul factors ->
-    List.fold_left (fun acc t -> mul_w ~cmp_v acc (flatten_term ~cmp_v loc t))
+    List.fold_left (fun acc t -> mul_w ~charge ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
       ([], !/1, loc) factors
 
-let flatten ~cmp_v a : w_atom =
+let flatten ?(charge=ignore) ~cmp_v a : w_atom =
   let collect t1 t2 loc =
-    diff ~cmp_v (flatten_term ~cmp_v loc t1) (flatten_term ~cmp_v loc t2) in
+    diff ~cmp_v (flatten_term ~charge ~cmp_v loc t1) (flatten_term ~charge ~cmp_v loc t2) in
   match a with
   | Eq (t1, t2, loc) ->
     Eq_w (collect t1 t2 loc)
   | Leq (t1, t2, loc) ->
     Leq_w (collect t1 t2 loc)
   | Opti (t1, t2, loc) ->
-    Opti_w (flatten_term ~cmp_v loc t1, flatten_term ~cmp_v loc t2)
+    Opti_w (flatten_term ~charge ~cmp_v loc t1, flatten_term ~charge ~cmp_v loc t2)
   | Subopti (t1, t2, loc) ->
-    Subopti_w (flatten_term ~cmp_v loc t1, flatten_term ~cmp_v loc t2)
+    Subopti_w (flatten_term ~charge ~cmp_v loc t1, flatten_term ~charge ~cmp_v loc t2)
 
-let flatten_formula ~cmp_v cnj = List.map (flatten ~cmp_v) cnj
+let flatten_formula ?(charge=ignore) ~cmp_v cnj = List.map (flatten ~charge ~cmp_v) cnj
 
 let subst_mon_by_vars ~cmp_v loc eqs m =
   List.fold_left (fun acc v ->
@@ -1014,7 +1028,8 @@ let split_formula cnj =
       | Subopti_w w12 -> eqn, ineqn, optis, w12::suboptis)
     ([],[],[],[]) cnj
 
-let split_flatten ~cmp_v cnj = split_formula (flatten_formula ~cmp_v cnj)
+let split_flatten ?(charge=ignore) ~cmp_v cnj =
+  split_formula (flatten_formula ~charge ~cmp_v cnj)
 
 (* Note: w1 and w2 are just passed without change, unlike what
    [NumDefs.direct_opti] does. Only degree-1 variables that do not also
@@ -1060,12 +1075,6 @@ let trans_wset ~cmp_v ineqs is_left wn =
       proj (WSet.add w acc) (more @ wn) in
   proj WSet.empty wn
 
-(* Raised by a check given [max_rows] once its projection steps have
-   derived more rows than that: one per pair of opposite bounds combined,
-   kept or not, and one per row the closure of bounds derives. It is not a
-   verdict: the formula may be satisfiable or not. *)
-exception Projection_limit
-exception Nonlinear_elimination
 exception Guard_search_limit of string
 
 let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
@@ -1181,9 +1190,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
             let mons', _, _ = w' in
             List.mem_assoc m mons' ||
             ((Mon.degree m >= 2 || w_has_nonlinear w || w_has_nonlinear w') &&
-             List.exists (fun (m', _) ->
-                 MonMap.mem m' eqs ||
-                 (MonMap.mem m' ineqs && cmp_m m' m < 0)) mons') in
+             List.exists (fun (m', _) -> MonMap.mem m' eqs || cmp_m m' m < 0) mons') in
           let sub_side ~is_lhs ohs af popped =
             CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
                 let w = mons, cst, lc in
@@ -1209,7 +1216,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       ineqs (MonMap.empty, []) in
   let ineqs, ineqs'_popped = apply_sb_to_ineqs eqs' ineqs in
   let more_eqn, more_ineqn, more_optis, more_suboptis =
-    split_flatten ~cmp_v cnj in
+    split_flatten ~charge ~cmp_v cnj in
   let more_eqn', more_ineqn', more_optis', more_suboptis' =
     split_formula cnj' in
   let more_eqn = eqs'_popped @ more_eqn' @ more_eqn
@@ -1234,6 +1241,10 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       List.filter (fun (_,k)->k <>/ !/0) vars, cst, loc) eqn in
   let eqn = List.sort cmp_w eqn in
   let quant_viol_cnj = ref [] in
+  let reduce_popped acc popped =
+    if popped = [] || acc = [] then popped else
+    let acc_sb = monmap_of_assoc acc in
+    List.map (subst_w ~cmp_v acc_sb) popped in
   let rec elim acc = function
     | [] -> List.rev acc
     | ((m, k)::vars, cst, loc as w)::eqn
@@ -1241,6 +1252,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       quant_viol_cnj := Eq_w w :: !quant_viol_cnj;
       let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
       let acc, popped = apply_one_sb ~cmp_v w_sb acc in
+      let popped = reduce_popped acc popped in
       let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
       let eqn = if popped = [] && Mon.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn
@@ -1251,6 +1263,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     | ((m, k)::vars, cst, loc)::eqn ->
       let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
       let acc, popped = apply_one_sb ~cmp_v w_sb acc in
+      let popped = reduce_popped acc popped in
       let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
       let eqn = if popped = [] && Mon.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn

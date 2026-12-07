@@ -1523,7 +1523,34 @@ let tests = "NumS" >::: [
     let _, _, residual =
       separate_subst q ~keep:VarSet.empty ~apply:true (numeric_formula "n * m = 1") in
     assert_bool "purely composite equation n * m = 1 stays in residual"
-      (implies_cnj (satisfiable_exn residual) (numeric_formula "n * m = 1")));
+      (implies_cnj (satisfiable_exn residual) (numeric_formula "n * m = 1"));
+    (* Re-pivoting a nonlinear bound whose rewritten RHS sorts ahead of its old
+       pivot avoids cyclic bounds in trans_affine. *)
+    let st_ord = satisfiable_exn (numeric_formula "m * k ≤ m * j") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "j = i * i") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "m * i * i ≤ m * k") in
+    let st_ord = satisfiable_exn ~state:st_ord (numeric_formula "m * i * i * i ≤ m * i * i") in
+    assert_bool "cyclic bound avoided and equality derived"
+      (implies_cnj st_ord (numeric_formula "m * i * i = m * k"));
+    (* Reconstructed equations in elim are reduced against retained pivots. *)
+    let st_red = satisfiable_exn (numeric_formula "m * l = 1 ∧ m * i = 0 ∧ l = k + i") in
+    assert_bool "m*l = 1 ∧ m*i = 0 ∧ l = k + i implies m*k = 1"
+      (implies_cnj st_red (numeric_formula "m * k = 1"));
+    (* Exponential binomial expansion hits the cap before allocating huge polynomials. *)
+    let rec mk_binomials idx acc =
+      if idx = 0 then acc else
+      let v = VNam (Int_sort, "n" ^ string_of_int idx) in
+      mk_binomials (idx - 1) (NumDefs.Add [NumDefs.Lin (1, 1, v); NumDefs.Cst (1, 1)] :: acc) in
+    let blowup = NumDefs.Mul (mk_binomials 30 []) in
+    (match satisfiable ~max_rows:1 [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
+     | _ -> assert_failure "expected Projection_limit on 30-binomial expansion with max_rows=1"
+     | exception Projection_limit -> ());
+    (match satisfiable [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
+     | _ -> assert_failure "expected Projection_limit on uncapped 30-binomial expansion"
+     | exception Projection_limit -> ());
+    (match NumDefs.poly_of_term blowup with
+     | _ -> assert_failure "expected Report_toplevel on 30-binomial poly_of_term"
+     | exception Defs.Report_toplevel _ -> ()));
 
   "#149: projection exact vs necessary consequence, and nonlinear observation guard" >:: (fun () ->
     let n = VNam (Int_sort, "n") in
