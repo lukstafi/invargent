@@ -78,4 +78,66 @@ let tests = "DisjElim" >::: [
         "∃. ta = (Term te → td)"
     );
 
+  "order generalization over incomparable upper bounds" >::
+    (fun () ->
+       Terms.reset_state ();
+       Infer.reset_state ();
+       let poset = match OrderDefs.build_poset [
+           ["Public"; "Internal"; "Secret"; "HighA"];
+           ["Secret"; "HighB"];
+           ["Internal"; "Audit"; "HighA"];
+           ["Audit"; "HighB"]] with
+         | Ok p -> p | Error m -> assert_failure m in
+       OrderDefs.with_order poset @@ fun () ->
+       let target = VNam (Type_sort, "ta") in
+       let lc = dummy_loc in
+       let br1 = [Eqty (TVar target,
+                        TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Secret"))]),
+                        lc)] in
+       let br2 = [Eqty (TVar target,
+                        TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Audit"))]),
+                        lc)] in
+       let _, _, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:true
+           ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+           ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
+           [([], br1); ([], br2)] in
+       let ord_var = match List.find_opt (fun v -> var_sort v = Order_sort) vs with
+         | Some v -> v
+         | None -> assert_failure ("expected generalized order variable in: " ^ pr_to_str pr_formula ans) in
+       let sep = sep_formulas ans in
+       let st = OrderS.satisfiable_exn sep.cnj_ord in
+       assert_bool "Internal <= o"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.Const "Internal", OrderDefs.OVar ord_var, lc)]);
+       assert_bool "o <= HighA"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighA", lc)]);
+       assert_bool "o <= HighB"
+         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighB", lc)]);
+
+       (* Mixed order+numeric: an order-unsatisfiable branch does not weaken numeric summary. *)
+       let n = VNam (Int_sort, "n") in
+       let dead_br = [
+         Eqty (TVar target, TCons (integertype, [Alien (Num_term (NumDefs.Cst (1, 1)))]), lc);
+         A (Order_atom (OrderDefs.Leq (OrderDefs.Const "HighA", OrderDefs.Const "Public", lc)));
+       ] in
+       let live_br = [
+         Eqty (TVar target, TCons (integertype, [Alien (Num_term (NumDefs.Cst (0, 1)))]), lc);
+         A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "HighA", lc)));
+       ] in
+       let _, _, (_, mixed_ans), _ = DisjElim.disjelim q ~target ~initstep:true
+           ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+           ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
+           [([], dead_br); ([], live_br)] in
+       let expected_zero =
+         Eqty (TVar target, TCons (integertype, [Alien (Num_term (NumDefs.Cst (0, 1)))]), lc) in
+       let sep_m = sep_formulas mixed_ans in
+       ignore n;
+       assert_bool ("expected exact Integer 0, got: " ^ pr_to_str pr_formula mixed_ans)
+         (List.exists (fun a -> eq_atom a expected_zero) mixed_ans
+          || (match VarMap.find_opt target sep_m.cnj_typ with
+              | Some (TCons (c, [Alien (Num_term (NumDefs.Cst (0, 1)))]), _) when c = integertype -> true
+              | Some (TCons (c, [TVar nv]), _) when c = integertype ->
+                NumS.implies_cnj (NumS.satisfiable_exn sep_m.cnj_num)
+                  [NumDefs.Eq (NumDefs.Lin (1, 1, nv), NumDefs.Cst (0, 1), lc)]
+              | _ -> false)));
+
 ]

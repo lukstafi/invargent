@@ -83,14 +83,12 @@ For a recursive definition with a `test` and a guarded `assert false` arm, the n
 
 `-trace` prints each search pass (its number and elapsed CPU time) and each answering numeric abduction call (its site, `main` or `postcond`, and attempt: `split`, `unsplit`, `unsplit-fallback`, or a constant retry) to stderr, flushing each line as it runs so a stopped run still shows where it was. It also prints each negative numeric proposal at `Abduction.neg_num`, showing the atoms sent to search and the atoms kept or dropped in the answer.
 
-The order domain is postponed to v2.1. The v2.0 release is focused on improving coverage (i.e. inferring the intended invariants for some cases where before InvarGenT would fail to infer anything).
-
-I decided to implement a new domain / sort. It will be an order domain, with bottom aka. zero element, top element, and successor. $p <= succ p, succ p <= p ==> p = top, p <= q && q <= p ==> p = q$. The subset of named elements (corresponding to the Herbrand model) is a linear order ($zero, succ zero, succ (succ zero), ..., top$), but the domain does not assume linearity. Thus it can be extended with incomparable constants in a future version.
+The order sort models finite partial orders declared once per program with `order A <= B <= C, ...`, with implicit least element `⊥` (`\bot`) and greatest element `⊤` (`\top`, `top`). Order variables start with `o`, `p`, or `q`, and atomic order constraints use `≤` (`<=`) and `=`. Satisfiability checks exact finite-domain existence over the declared elements and `{⊥, ⊤}`, while implication uses reflexive-transitive closure; the independent checker encodes the declared poset as a finite SMT-LIB enumeration and enforces a single-term witness rule for order existentials.
 
 Milestones: [x] - completed, [#] - finishing (75%-95%), [+] - in the middle (25%-75%), [-] - just started (5%-25%), [_] - not started.
 
 Goals -- version targets may be reassigned:
-- [-] New sort: order. (v2.1)
+- [x] New sort: order. (v2.1)
 - [#] Order sort example: binomial heap. (v2.1)
 - [ ] Datatype-level invariants shared by all constructors of a datatype. (v2.1) The checker already derives and uses such invariants (#37).
 - [ ] Solver directives in .gadt source code -- exposing the options available from the command-line interface. (v2.1)

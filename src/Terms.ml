@@ -717,6 +717,10 @@ let sep_formulas cnj =
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_so
+      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
+        cnj_typ, cnj_num,
+        OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
+        ::cnj_ord, cnj_so
       | Eqty _ -> assert false
       | A (Num_atom a) -> cnj_typ, a::cnj_num, cnj_ord, cnj_so
       | A (Order_atom a) -> cnj_typ, cnj_num, a::cnj_ord, cnj_so
@@ -755,8 +759,10 @@ let assoc_to_formula sb =
 let to_formula sb =
   VarMap.fold (fun v (t,loc) acc -> Eqty (TVar v, t, loc)::acc) sb []
 
-let unsep_formulas {cnj_typ; cnj_so; cnj_num} =
-  cnj_so @ to_formula cnj_typ @ List.map (fun a -> A (Num_atom a)) cnj_num
+let unsep_formulas {cnj_typ; cnj_so; cnj_num; cnj_ord} =
+  cnj_so @ to_formula cnj_typ
+  @ List.map (fun a -> A (Num_atom a)) cnj_num
+  @ List.map (fun a -> A (Order_atom a)) cnj_ord
 
 let replace_loc loc phi =
   List.map (replace_loc_atom loc) phi
@@ -784,6 +790,7 @@ let extype_id = ref 0
 let predvar_id = ref 0
 
 type struct_item =
+| OrderDecl of string option * string list list * loc
 | TypConstr of string option * cns_name * sort list * loc
 | PrimTyp of string option * cns_name * sort list * string * loc
 | ValConstr of
@@ -851,6 +858,7 @@ type provenance =
   | Inferred
 
 type annot_item =
+| IOrderDecl of string option * string list list * loc
 | ITypConstr of string option * cns_name * sort list * loc
 | IPrimTyp of string option * cns_name * sort list * string * loc
 | IValConstr of
@@ -875,6 +883,7 @@ let rec enc_funtype res = function
   | arg::args -> Fun (arg, enc_funtype res args)
 
 let typ_scheme_of_item ?(env=[]) = function
+| OrderDecl _ -> raise Not_found
 | TypConstr _ -> raise Not_found
 | PrimTyp _ -> raise Not_found
 | ValConstr (_, _, vs, phi, args, c_n, c_args, _) ->
@@ -1396,10 +1405,119 @@ let rec check_type_sorts lookup loc = function
 let check_scheme_sorts lookup loc (_, phi, t) =
   check_type_sorts lookup loc t;
   List.iter (function
-      | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
+      | Eqty (a, b, lc) ->
+        check_type_sorts lookup loc a; check_type_sorts lookup loc b;
+        let sa = typ_sort a and sb = typ_sort b in
+        if not (sa = sb || (is_numeric_sort sa && is_numeric_sort sb)) then
+          raise (Report_toplevel
+                   (Printf.sprintf "Sort mismatch in equality: %s vs %s"
+                      (sort_str sa) (sort_str sb), Some lc))
+      | PredVarB (_, a, b, _) | RetType (a, b, _) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b
       | PredVarU (_, t, _) | NotEx (t, _) -> check_type_sorts lookup loc t
       | A _ | CFalse _ -> ()) phi
+
+let check_order_term poset loc = function
+  | OrderDefs.Const name when not (OrderDefs.poset_mem poset name) ->
+    raise (Report_toplevel ("Undeclared order element " ^ name, Some loc))
+  | _ -> ()
+
+let rec check_order_consts_typ poset loc = function
+  | TVar _ -> ()
+  | Fun (a, b) -> check_order_consts_typ poset loc a; check_order_consts_typ poset loc b
+  | TCons (_, args) -> List.iter (check_order_consts_typ poset loc) args
+  | Alien (Num_term _) -> ()
+  | Alien (Order_term t) -> check_order_term poset loc t
+
+let check_order_consts_atom poset loc = function
+  | Eqty (a, b, lc) | PredVarB (_, a, b, lc) | RetType (a, b, lc) ->
+    let lc = if lc = dummy_loc then loc else lc in
+    check_order_consts_typ poset lc a; check_order_consts_typ poset lc b
+  | PredVarU (_, t, lc) | NotEx (t, lc) ->
+    check_order_consts_typ poset (if lc = dummy_loc then loc else lc) t
+  | A (Order_atom (OrderDefs.Eq (a, b, lc) | OrderDefs.Leq (a, b, lc))) ->
+    let lc = if lc = dummy_loc then loc else lc in
+    check_order_term poset lc a; check_order_term poset lc b
+  | A (Num_atom _) | CFalse _ -> ()
+
+let check_order_consts_scheme poset loc (_, phi, t) =
+  check_order_consts_typ poset loc t;
+  List.iter (check_order_consts_atom poset loc) phi
+
+let rec typ_uses_order = function
+  | TVar v -> var_sort v = Order_sort
+  | Fun (a, b) -> typ_uses_order a || typ_uses_order b
+  | TCons (_, args) -> List.exists typ_uses_order args
+  | Alien (Order_term _) -> true
+  | Alien (Num_term _) -> false
+
+let atom_uses_order = function
+  | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
+    typ_uses_order a || typ_uses_order b
+  | PredVarU (_, t, _) | NotEx (t, _) -> typ_uses_order t
+  | A (Order_atom _) -> true
+  | A (Num_atom _) | CFalse _ -> false
+
+let formula_uses_order phi = List.exists atom_uses_order phi
+
+let rec resolve_order_typ poset loc = function
+  | TCons (CNam name, []) when OrderDefs.poset_mem poset name ->
+    Alien (Order_term (OrderDefs.Const name))
+  | TCons (CNam name, _ :: _) when OrderDefs.poset_mem poset name ->
+    raise (Report_toplevel ("Order element " ^ name ^ " takes no type arguments", Some loc))
+  | TCons (c, args) ->
+    TCons (c, List.map (resolve_order_typ poset loc) args)
+  | Fun (a, b) ->
+    Fun (resolve_order_typ poset loc a, resolve_order_typ poset loc b)
+  | Alien (Order_term t) as ty ->
+    check_order_term poset loc t;
+    ty
+  | (TVar _ | Alien (Num_term _)) as ty -> ty
+
+let resolve_order_atom poset loc = function
+  | Eqty (a, b, lc) ->
+    let use_lc = if lc = dummy_loc then loc else lc in
+    let a = resolve_order_typ poset use_lc a
+    and b = resolve_order_typ poset use_lc b in
+    if typ_sort a = Order_sort && typ_sort b = Order_sort then
+      A (Order_atom (OrderDefs.Eq (order_unbox ~t2:b lc a, order_unbox ~t2:a lc b, lc)))
+    else Eqty (a, b, lc)
+  | PredVarB (i, a, b, lc) ->
+    PredVarB (i, resolve_order_typ poset loc a, resolve_order_typ poset loc b, lc)
+  | RetType (a, b, lc) ->
+    RetType (resolve_order_typ poset loc a, resolve_order_typ poset loc b, lc)
+  | PredVarU (i, t, lc) ->
+    PredVarU (i, resolve_order_typ poset loc t, lc)
+  | NotEx (t, lc) ->
+    NotEx (resolve_order_typ poset loc t, lc)
+  | A (Order_atom (OrderDefs.Eq (a, b, lc) | OrderDefs.Leq (a, b, lc))) as atom ->
+    let use_lc = if lc = dummy_loc then loc else lc in
+    check_order_term poset use_lc a; check_order_term poset use_lc b;
+    atom
+  | (A (Num_atom _) | CFalse _) as atom -> atom
+
+let resolve_order_formula poset loc phi =
+  List.map (resolve_order_atom poset loc) phi
+
+let order_of_chains decls =
+  match decls with
+  | [] -> OrderDefs.empty_poset
+  | [chains, loc] ->
+    (match OrderDefs.build_poset chains with
+     | Ok p -> p
+     | Error msg -> raise (Report_toplevel (msg, Some loc)))
+  | _ :: (_, loc) :: _ ->
+    raise (Report_toplevel ("Duplicate order declaration", Some loc))
+
+let order_of_struct_items items =
+  order_of_chains (List.filter_map (function
+      | OrderDecl (_, chains, loc) -> Some (chains, loc)
+      | _ -> None) items)
+
+let order_of_annot_items items =
+  order_of_chains (List.filter_map (function
+      | IOrderDecl (_, chains, loc) -> Some (chains, loc)
+      | _ -> None) items)
 
 let constructor_parameters lookup fresh name params loc =
   let sorts = match lookup name with
@@ -1448,6 +1566,11 @@ let pr_sig_item_with pr_conj ppf item =
   let pr_formula = pr_formula_with pr_conj in
   let pr_typscheme = pr_typscheme_with pr_conj in
   match item with
+  | IOrderDecl (docu, chains, _) ->
+    (match docu with
+     | None -> ()
+     | Some doc -> fprintf ppf "(**%s*)@\n" doc);
+    fprintf ppf "@[<2>order@ %a@]" OrderDefs.pr_chains chains
   | ITypConstr (_, Extype _, _, _) when not !show_extypes -> ()
   | ITypConstr (docu, name, [], _) ->
     (match docu with
@@ -1585,6 +1708,8 @@ let pr_signature ppf p =
   pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
 
 let pr_struct_item ppf = function
+  | OrderDecl (docu, chains, lc) ->
+    pr_sig_item ppf (IOrderDecl (docu, chains, lc))
   | TypConstr (docu, name, sorts, lc) ->
     pr_sig_item ppf (ITypConstr (docu, name, sorts, lc))
   | PrimTyp (docu, name, sorts, expansion, lc) ->
@@ -1912,11 +2037,12 @@ let cleanup q vs ans =
     else if c2 then Left_of
     else q.cmp_v v1 v2 in
   (* TODO: could use [unify] by treating [vs] as [Downstream] in [q.cmp_v] *)
-  let {cnj_typ=clean; cnj_num; cnj_so} =
+  let {cnj_typ=clean; cnj_num; cnj_ord; cnj_so} =
     unify ~use_quants:false {q with cmp_v} (to_formula ans) in
   let sb, ans = VarMap.partition
     (fun x _ -> List.mem x vs) clean in
   assert (cnj_num = []);
+  assert (cnj_ord = []);
   assert (cnj_so = []);
   let ansvs = fvs_sb ans in
   List.filter (flip VarSet.mem ansvs) vs, ans
@@ -2037,4 +2163,5 @@ let reset_state () =
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;
   parser_last_num := 0;
+  OrderDefs.reset_order ();
   setup_builtins ()

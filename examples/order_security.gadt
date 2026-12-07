@@ -1,0 +1,26 @@
+order Public ≤ Internal ≤ Secret, Internal ≤ Audit
+
+datatype Level : order
+datacons LPublic : Level Public
+datacons LInternal : Level Internal
+datacons LSecret : Level Secret
+datacons LAudit : Level Audit
+
+datatype Sink : order
+datacons MkSink : ∀o. Level o ⟶ Sink o
+
+datatype Log
+datacons Write : ∀o, p[o ≤ p]. Level o * Sink p ⟶ Log
+
+let write_to = fun lvl sink -> Write (lvl, sink)
+
+let emit_public = fun sink -> Write (LPublic, sink)
+
+let publish = function
+  | LPublic -> True
+  | LInternal -> True
+  | LSecret -> assert false
+  | LAudit -> assert false
+
+let ok_write = write_to LPublic (MkSink LSecret)
+let ok_pub = publish LInternal

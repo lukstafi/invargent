@@ -268,7 +268,7 @@ let disjelim_typ q ~bvs ~target (* ~preserve *) brs =
       let eqs = {
         at_typ = ty_eqs;
         at_num = List.map NumS.sort_of_assoc num_eqs;
-        at_ord = List.map OrderS.sort_of_subst ord_eqs;
+        at_ord = List.map OrderS.sort_of_assoc ord_eqs;
         at_so = ()} in
       usb, avs, ty_ans @ eqv_ans, eqs
 
@@ -350,6 +350,8 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
     | _ -> keep in
   let num_sb, num_nsb, num_ans =
     NumS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false num_ans in
+  let ord_sb, ord_osb, ord_ans =
+    OrderS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false ans.at_ord in
   let non_sb_vs = NumDefs.fvs_formula num_ans in
   (*[* Format.printf "disjelim-simplify:@ non_sb_vs=%a@ num_sb=%a@ \
                        num_ans=%a@\n%!"
@@ -367,14 +369,19 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
          not (VarSet.mem v non_sb_vs))
       num_nsb in
   let num_ans = List.map (NumDefs.nsubst_atom num_nsb) num_ans in
+  let ord_osb_loc = VarMap.map (fun t -> t, dummy_loc) ord_osb in
+  let ord_ans = List.map (OrderDefs.osubst_atom ord_osb_loc) ord_ans in
   let ty_sb = varmap_of_assoc ty_sb in
-  let sb = update_sb ~more_sb:num_sb ty_sb in
+  let sb = update_sb ~more_sb:(varmap_merge num_sb ord_sb) ty_sb in
   let target_vs =
     VarSet.add target
       (vars_of_map (fvs_typ % subst_typ sb) target_rhs) in
   let num_ans = List.filter
       (fun a -> not (NumDefs.taut_atom_or_undir_opti a))
       num_ans in
+  let ord_ans = List.filter
+      (fun a -> not (OrderDefs.taut_atom a))
+      ord_ans in
   let ty_ans =
     List.filter
       (function Eqty (t1, t2, _) when t1 = t2 -> false | _ -> true)
@@ -388,7 +395,7 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
          (*[* Format.printf
            "dsj-simpl: c=%a@ cvs=%a@\n%!" pr_atom c pr_vars cvs; *]*)
          VarSet.exists (fun v -> VarSet.mem v cvs) target_vs)
-      (ty_ans @ NumS.formula_of_sort num_ans) in
+      (ty_ans @ NumS.formula_of_sort num_ans @ OrderS.formula_of_sort ord_ans) in
   let ans_vs = fvs_formula ans in
   let vs = List.filter
       (fun v -> VarSet.mem v ans_vs && not (VarMap.mem v ty_sb))
@@ -482,13 +489,32 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
           (fun (prem, a) b -> prem, residuum_num @ a @ b) brs_num eqs_num in
       let ord_brs = List.map2
           (fun (prem, a) b -> prem, residuum_ord @ a @ b) brs_ord eqs_ord in
+      let live_pairs = List.filter (fun ((np, nb), (op, ob)) ->
+          Aux.is_right (OrderS.satisfiable (op @ ob)) &&
+          Aux.is_right (NumS.satisfiable (np @ nb)))
+          (List.combine num_brs ord_brs) in
+      let num_brs, ord_brs =
+        if live_pairs <> [] then List.split live_pairs
+        else num_brs, ord_brs in
       let num_avs, num_abd, num_ans, num_dsj_brs =
-        NumS.disjelim q ~previous ~target_vs
+        NumS.disjelim_indexed q ~previous ~target_vs
           ~preserve:keep_for_simpl ~bvs ~param_bvs
           ~guess ~initstep num_brs in
       let ord_avs, ord_abd, ord_ans, ord_dsj_brs =
         OrderS.disjelim q ~target_vs
           ~preserve:keep_for_simpl ~initstep ord_brs in
+      let ord_arr = Array.of_list ord_dsj_brs in
+      let dsj_brs =
+        match num_dsj_brs with
+        | [] ->
+          List.filter_map (Option.map OrderS.formula_of_sort) ord_dsj_brs
+        | _ ->
+          List.filter_map (fun (idx, nf) ->
+              match ord_arr.(idx) with
+              | None -> None
+              | Some of_ ->
+                Some (NumS.formula_of_sort nf @ OrderS.formula_of_sort of_))
+            num_dsj_brs in
       (*[* Format.printf
         "disjelim: before simpl@ vs=%a@ ty_ans=%a@ num_ans=%a@\n\
          initstep=%b num_abd=@ %a@\n%!"
@@ -496,15 +522,13 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
         pr_subst ty_ans NumDefs.pr_formula num_ans
         initstep NumDefs.pr_formula num_abd; *]*)
       (* (4) *)
-      (* Dooes not simplify redundancy. *)
+      (* Does not simplify redundancy. *)
       dissoc_vs <> [],
-      to_formula usb @ NumS.formula_of_sort num_abd,
+      to_formula usb @ NumS.formula_of_sort num_abd @ OrderS.formula_of_sort ord_abd,
       simplify_dsjelim q ?previous_type initstep ~target ~param_bvs
-        (dissoc_vs @ num_avs @ avs)
+        (dissoc_vs @ num_avs @ ord_avs @ avs)
         {at_typ=ty_ans; at_num=num_ans; at_ord=ord_ans; at_so=()},
-      (* TODO: when need arises, number the origianl branches and
-         multiply-out branches with the same key in Num and in Order. *)
-      List.map NumS.formula_of_sort num_dsj_brs
+      dsj_brs
     else
       dissoc_vs <> [],
       to_formula usb,

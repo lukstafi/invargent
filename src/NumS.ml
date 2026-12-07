@@ -4210,8 +4210,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     else preserve in
   (* Case-split on [optis]. *)
   (* Discard empty disjuncts. *)
-  let branches = map_some
-      (fun (prem, br) ->
+  let branches = List.filter_map (fun x -> x)
+      (List.mapi (fun idx (prem, br) ->
          try
            let prem = flatten_formula ~cmp_v prem in
            (*[* Format.printf
@@ -4264,7 +4264,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                   (*[* Format.printf
                     "NumS.disjelim: success opti_choice=@\n%a@\n%!"
                     pr_w_formula opti_subopti; *]*)
-                  Some ((p_eqs, p_ineqs, p_optis, p_suboptis), (eqs, ineqs))
+                  Some (idx, ((p_eqs, p_ineqs, p_optis, p_suboptis), (eqs, ineqs)))
                 with Terms.Contradiction _ ->
                   (*[* Format.printf
                     "NumS.disjelim: failed opti_choice=@\n%a@\n%!"
@@ -4273,9 +4273,10 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
              (choices ~cmp_v ~intro_cho_ineq:true optis suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)
          with Terms.Contradiction _ -> None)
-      brs in
+      brs) in
   let regions, input_optis, input_suboptis = split3 branches in
-  let verif_polytopes, polytopes = List.split (List.concat regions) in
+  let region_idxs, region_pairs = List.split (List.concat regions) in
+  let verif_polytopes, polytopes = List.split region_pairs in
   let validate ~equation common_eqn common_ineqn (w1, w2 as o) =
     (* let g = !guess_from_postcond && guess in *)
     let ineq = diff ~cmp_v w1 w2 in
@@ -4884,7 +4885,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     List.map expand_subopti suboptis @
     List.map (expand_atom true) (more_eqn @ common_equations)
   @ List.map (expand_atom false) (more_ineqn @ ineqn),
-  List.map (eqineq_to_num_formula % un_ans) polytopes
+  List.combine region_idxs (List.map (eqineq_to_num_formula % un_ans) polytopes)
 
 let cleanup ~preserve cnj =
   List.filter
@@ -4892,7 +4893,7 @@ let cleanup ~preserve cnj =
        VarSet.exists (fun p -> VarSet.mem p preserve) (fvs_atom c))
     cnj
 
-let disjelim q ?(previous=[]) ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs =
+let disjelim_indexed q ?(previous=[]) ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs =
   (*[* Format.printf "NumS.disjelim: preserve=%a #brs=%d@ params=%a@ bvs=%a\
                        @\ninit brs=@\n%a@\n%!"
     pr_vars preserve (List.length brs) pr_vars param_bvs pr_vars bvs
@@ -4903,12 +4904,18 @@ let disjelim q ?(previous=[]) ~target_vs ~preserve ~bvs ~param_bvs ~guess ~inits
     let abd_cnj, cnj, dsj_brs =
       disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
          ~guess ~initstep [br; br] in
+    let dsj_brs = List.map (fun (_, f) -> 0, f) dsj_brs in
     [], abd_cnj, cleanup ~preserve cnj, dsj_brs
   | _ ->
     let abd_cnj, cnj, dsj_brs =
       disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
          ~guess ~initstep brs in
     [], abd_cnj, cleanup ~preserve cnj, dsj_brs
+
+let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs =
+  let avs, abd_cnj, cnj, dsj_brs =
+    disjelim_indexed q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs in
+  avs, abd_cnj, cnj, List.map snd dsj_brs
 
 let simplify q ?(keepvs=VarSet.empty) ?localvs ?(guard=[]) elimvs cnj =
   (*[* Format.printf "NumS.simplify: elimvs=%s;@\ncnj=@ %a@\n%!"

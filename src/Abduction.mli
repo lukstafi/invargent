@@ -44,7 +44,8 @@ val num_neg_since : int ref
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 
-type t_validation = (Defs.VarSet.t * (Terms.subst * NumS.state)) list
+type t_validation =
+  (Defs.VarSet.t * (Terms.subst * NumS.state * OrderS.state)) list
 
 val abd_simple :
   Defs.quant_ops ->
@@ -89,7 +90,7 @@ val abd :
   ?iter_no:int ->
   ?trace_site:string ->
   ?recover_caller:bool ->
-  ?call_inputs:Terms.subst list ->
+  ?call_inputs:Terms.sep_formula list ->
   discard:discarded ->
   (bool * (int * Terms.hvsubst) list *
      Terms.formula * Terms.formula) list ->

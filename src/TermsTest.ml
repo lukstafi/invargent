@@ -197,6 +197,66 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
         loc1;
     );
 
+  "order separation, declaration grammar, and elaboration errors" >::
+    (fun () ->
+      let parse_ok src =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string src) in
+      let parse_err label src =
+        reset_state ();
+        match Parser.program Lexer.token (Lexing.from_string src) with
+        | _ -> assert_failure ("expected error for: " ^ label)
+        | exception (Defs.Report_toplevel _ | Parsing.Parse_error) -> () in
+
+      (* Separation / reassembly round-trip with Order_sort Eqty and Order_atom. *)
+      let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p") in
+      let lc = dummy_loc in
+      let atoms = [
+        Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Public")), lc);
+        A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o, OrderDefs.OVar p, lc)));
+      ] in
+      let sep = sep_formulas atoms in
+      assert_equal 2 (List.length sep.cnj_ord);
+      let back = unsep_formulas sep in
+      assert_equal 2 (List.length back);
+
+      (* Valid declarations: chains, isolated elements, repeated edges, ASCII/Unicode extrema,
+         `bot` usable as a variable/binder, and `order` after unrelated items. *)
+      let prog = parse_ok {|
+datatype Unrelated
+let bot = fun x -> x
+order Solo, Low <= Mid <= High, Low ≤ High
+datatype Level : order
+datacons LLow : Level Low
+external check_ext : ∀o[\bot <= o && o <= \top && o <= top && ⊥ ≤ o ∧ o ≤ ⊤]. Level o → Bool
+|} in
+      let poset = order_of_struct_items prog in
+      assert_bool "Solo declared" (OrderDefs.poset_mem poset "Solo");
+      assert_bool "Low <= High" (OrderDefs.poset_leq_term poset (OrderDefs.Const "Low") (OrderDefs.Const "High"));
+      (* Numeric min/max still parses while legacy order zero/succ/min/max are rejected. *)
+      ignore (parse_ok "external f : ∀n, m[m = min(n, 0) ∧ n = max(m, 1)]. Integer n → Integer m");
+
+      (* Elaboration and parser rejection classes. *)
+      parse_err "cyclic order" "order A <= B, B <= C, C <= A";
+      parse_err "duplicate order" "order A <= B\norder C <= D";
+      parse_err "order after Order_sort use" "datatype L : order\norder A <= B";
+      parse_err "order after named order constant use"
+        "external id : ∀a[Low = Low]. a → a\norder Low";
+      parse_err "element collides with datatype" "order Foo <= Bar\ndatatype Foo";
+      parse_err "element collides with built-in Int" "order Int <= High";
+      parse_err "element collides with built-in Float" "order Float <= High";
+      parse_err "element collides with built-in Array" "order Array <= High";
+      parse_err "undeclared element in <=" "order Low <= High\nexternal f : ∀o[o <= Missing]. Bool";
+      parse_err "applied element" "order Low <= High\ndatatype L : order\nexternal f : L (Low Int) → Bool";
+      parse_err "explicit type variable equated to order element"
+        "order Public <= Secret\ndatatype Level : order\nexternal f : ∀a[a = Public]. Level a → Bool";
+      parse_err "legacy order zero"
+        "datatype O : order\ndatacons Z : O zero";
+      parse_err "legacy order succ"
+        "datatype O : order\ndatacons S : ∀o. O o ⟶ O (succ o)";
+      parse_err "legacy order min"
+        "order A <= B\nexternal f : ∀o, p, q[o = min(p, q)]. Bool";
+      reset_state ());
 
 ]
 
