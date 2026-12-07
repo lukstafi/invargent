@@ -62,7 +62,7 @@ four_state_interval	sprint			assert false form (#74)
 fractional_guard_result	sprint			assert false form (#74)
 function_alias	sprint			
 guard_contract	sprint			assert false form (#74)
-guard_overflow	sprint			
+guard_overflow	sprint	-allow_dead_code		
 guarded_client_key	sprint			
 guarded_interval_bands	sprint			assert false form (#74)
 guarded_payload	sprint			
@@ -147,7 +147,7 @@ liquid_tower_simpler	dsolve
 liquid_vecswap	dsolve			
 liquid_vecswap_simpler	dsolve			
 list_head	gadt			
-local_guard_helper	sprint			
+local_guard_helper	sprint	-allow_dead_code		
 local_guard_pair	sprint			assert false form (#74)
 local_packed_guards	sprint			assert false form (#74)
 marked_calls	sprint			
@@ -184,8 +184,8 @@ non_pointwise_zip1_simpler2	gadt	-prefer_guess
 oblique_guard	sprint			
 observed_coordinate	sprint			
 observed_tag	sprint			
-only_guarded_arm	sprint	-full_annot		
-opaque_guard	sprint			
+only_guarded_arm	sprint	-allow_dead_code -full_annot		
+opaque_guard	sprint	-allow_dead_code		
 opposite_result_bands	sprint			assert false form (#74)
 ordered_calls	sprint			
 packed_closure	sprint	-full_annot		
@@ -215,7 +215,7 @@ reflected_result_key	sprint			assert false form (#74). Inference rejects: no key
 result_dependent_key	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
 scaled_coordinate	sprint			
 scaled_result_key	sprint			assert false form (#74)
-separate_precondition	sprint			
+separate_precondition	sprint	-allow_dead_code		
 separated_result_keys	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
 separating_pair	sprint			
 shared_result_allowance	sprint			

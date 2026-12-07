@@ -709,7 +709,7 @@ let f n =
   let rec loop i =
     if 0 <= i then
       let j = eif i <= n then i else n in
-      let k = eif j <= n then j else n in
+      let k = eif j <= n - 1 then j else n - 1 in
       loop (k - 1)
     else () in
   loop n

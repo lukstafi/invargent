@@ -12,6 +12,7 @@ val inform_toplevel : bool ref
 val time_toplevel : bool ref
 val unavailable_key_msg : string
 val hidden_extremum_msg : string
+val unreachable_arm_msg : string
 
 (** Each disjunct stores a trigger to be called when other disjuncts
     are eliminated during normalization-simplification. *)
@@ -24,6 +25,7 @@ type cnstrnt =
           cnstrnt
 | All of Defs.VarSet.t * cnstrnt
 | Ex of Defs.VarSet.t * cnstrnt
+| ArmCheck of Defs.loc
 
 val cn_and : cnstrnt -> cnstrnt -> cnstrnt
 
@@ -131,12 +133,18 @@ val normalize_program :
   Terms.struct_item list -> ((int * Defs.loc) list * Terms.struct_item) list
 
 type branch = Terms.formula * Terms.formula
+type arm_premise = Terms.formula * Terms.formula * Defs.loc
 
 val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :
   Defs.quant_ops -> cnstrnt -> (int, int) Hashtbl.t * branch list
+(** Like {!normalize}, also returning the unsplit entry premises of real-code
+    source arms as [(prem, guard_cnj, loc)]. *)
+val normalize_with_arms :
+  Defs.quant_ops -> cnstrnt ->
+  (int, int) Hashtbl.t * branch list * arm_premise list
 
 (** Contains information about phantom enumerations,
     i.e. alternatives to a datatype parameter's nullary concrete type

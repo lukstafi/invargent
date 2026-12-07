@@ -164,6 +164,12 @@ val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
     numeric budget flags and returns a function that restores them and
     re-raises [exn]. *)
 val keep_abd_failure : exn -> unit -> 'a
+(** Bound a retry of numeric abduction by the shared retry candidate pool,
+    defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
+    [None] (and emits a trace limit line when [check] is given) when the
+    pool runs out; an already active retry pool is shared without
+    replenishing it. *)
+val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
 (** One budget for candidates, projected rows and required projection
     failures across guarded replays. Exhaustion leaves inference undecided. *)
@@ -182,7 +188,8 @@ val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
     Optional [caller_checks] are the
     unsplit positive obligations used to validate a recovered input bound.
     With [round_int], implication checks can use closed integer bounds.
-    Inference enables it on a retry after an unresolved goal. Every branch
+    Inference enables it on a retry after an unresolved goal, bounded by
+    {!with_retry_budget}. Every branch
     and guard proposal in that retry must consist of linear atoms over
     integer variables. The gate preserves the search for rational keys
     and package choices involving extrema. *)
@@ -265,7 +272,7 @@ exception Nonlinear_elimination
 val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :
-  ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
+  ?max_rows:int -> ?charge_branch:bool -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
@@ -365,6 +372,21 @@ val holds :
 val abductive_holds :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   state -> NumDefs.formula -> state * NumDefs.formula
+(** Search over [variables] for affine forms that jointly separate [live] from
+    the satisfiable [forbidden] cells: every satisfiable forbidden cell makes at
+    least one form nonpositive, while each [live] state keeps a point where
+    every form is strictly positive. Return the first candidate accepted by
+    [accept], or [None] when no [forbidden] guard is satisfiable, when a check
+    exceeds the row cap, or when no guard is found. May raise [Not_found] if
+    [fuel] runs out while building cell cones. *)
+val separating_guard :
+  variables:Defs.VarSet.t ->
+  live:state list ->
+  forbidden:(NumDefs.formula * Defs.loc) list ->
+  fuel:int ref ->
+  accept:(NumDefs.term list -> 'a option) ->
+  Defs.loc ->
+  'a option
 val negation_elim :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:state list ->

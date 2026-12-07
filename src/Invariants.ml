@@ -268,6 +268,36 @@ let sb_atom_pred q posi rol sol = function
      with Not_found -> [a])
   | a -> [a]
 
+let matchup_vars_readonly ~self_owned q b vs =
+  let orvs = Hashtbl.find q.b_renaming b in
+  let nvs = List.filter (fun v->not (VarMap.mem v orvs)) vs in
+  let nrvs =
+    if self_owned
+    then List.map (fun v->v, v) nvs
+    else List.map (fun v->v, freshen_var v) nvs in
+  varmap_merge (varmap_of_assoc nrvs) orvs
+
+let sb_arm_atom q posi rol sol = function
+  | PredVarU (i, (TVar b as t), loc) as a ->
+    if not (Hashtbl.mem q.b_renaming b) then [a] else
+    (try
+       let vs, phi = List.assoc i sol in
+       let renaming =
+         renaming_sb (matchup_vars_readonly ~self_owned:(not posi) q b vs) in
+       replace_loc loc
+         (sb_phi_unary t (subst_formula renaming phi))
+     with Not_found -> [a])
+  | PredVarB (i, (TVar b as t1), t2, loc) as a ->
+    if not (Hashtbl.mem q.b_renaming b) then [a] else
+    (try
+       let vs, phi = List.assoc i rol in
+       let renaming =
+         renaming_sb (matchup_vars_readonly ~self_owned:posi q b vs) in
+       replace_loc loc
+         (sb_phi_binary t1 t2 (subst_formula renaming phi))
+     with Not_found -> [a])
+  | a -> [a]
+
 let sb_formula_pred q posi rol sol phi =
   concat_map (sb_atom_pred q posi rol sol) phi
 
@@ -322,12 +352,13 @@ let abductive_holds q ~avs ~bvs (ty_st, num_st) cnj =
       (fun c -> List.exists (NumDefs.eq_atom c) cnj_num) more in
   (ty_st, num_st), NumS.num_to_formula old, NumS.num_to_formula more
 
-let satisfiable q (ty_st, num_st) cnj =
+let satisfiable ?max_rows ?charge_branch q (ty_st, num_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
-  ty_st, NumS.satisfiable_exn ~state:num_st cnj_num
+  ty_st, NumS.satisfiable_exn ?max_rows ?charge_branch ~state:num_st cnj_num
 
 let hidden_extremum_msg = Infer.hidden_extremum_msg
+let unreachable_arm_msg = Infer.unreachable_arm_msg
 
 let hidden_extremum_budget = 12
 let hidden_extremum_row_budget () = max 20000 !NumS.search_max_rows
@@ -1628,7 +1659,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
       try check_chi chi_id
       with Exit | NumS.Projection_limit -> ()) chi_ids
 
-let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
+let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
   (*[* List.iter
     (fun (prem,concl) ->
@@ -2812,6 +2843,17 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
       let bt = Printexc.get_raw_backtrace () in
       Trace.solve_end (if !timeout_flag then "timeout" else "failed") !last_pass;
       Printexc.raise_with_backtrace exn bt in
+  let check_arm residual_state rol sol (arm_prem, arm_guard, arm_loc) =
+    let cnj =
+      concat_map (sb_arm_atom q false rol sol) arm_prem @
+      concat_map (sb_arm_atom q true rol sol) arm_guard in
+    try
+      ignore (satisfiable ~max_rows:!NumS.search_max_rows ~charge_branch:true q residual_state cnj);
+      None
+    with
+    | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
+    | NumS.Projection_limit -> None
+    | Failure msg when msg = "int_of_big_int" -> None in
   try
     let rec settle ((pass, ans_res, rol, sol) as answer) =
       (* An inconsistent residual would make every assert-false guard
@@ -2833,7 +2875,17 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
             if reachable then raise (Contradiction
                 (Type_sort, "A branch with \"assert false\" is possible", None, loc)))
           neg_cns;
-        answer
+        (match on_unreachable_arm with
+         | None when !nodeadcode ->
+           List.iter (fun arm ->
+               match check_arm residual_state rol sol arm with
+               | None -> ()
+               | Some (sort, arm_loc) ->
+                 deadcode_flag := true;
+                 raise (Contradiction (sort, unreachable_arm_msg, None, arm_loc)))
+             arms
+         | _ -> ());
+        answer, residual_state
       | Export {owner; guard; instantiated; refusal} ->
         let saved_timeout = !timeout_flag in
         let fail () = timeout_flag := saved_timeout; raise refusal in
@@ -2853,11 +2905,19 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
            match loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [] with
            | Aux.Left _ -> fail ()
            | Aux.Right replay ->
-             let _, _, rol, sol as replayed = settle replay in
+             let ((_, _, rol, sol), _) as replayed = settle replay in
              if keeps_guard rol sol then replayed else fail ()
          with NoAnswer _ | Contradiction _ -> fail ()
             | Failure msg when msg = "int_of_big_int" -> fail ()) in
-    let final_pass, ans_res, rol, sol = settle answer in
+    let (final_pass, ans_res, rol, sol), final_residual_state = settle answer in
+    (match on_unreachable_arm with
+     | Some report ->
+       List.iter (fun arm ->
+           match check_arm final_residual_state rol sol arm with
+           | None -> ()
+           | Some (sort, arm_loc) -> report sort arm_loc)
+         arms
+     | None -> ());
     let bvs = bparams !timeout_count in
     (* Push parameters to the right so that they are kept in answers. *)
     let q_op =
@@ -2958,9 +3018,9 @@ let solve_constraints check_only written q_ops new_ex_types exty_res_chi brs =
     Trace.solve_end "failed-after-convergence" !last_pass;
     Printexc.raise_with_backtrace exn bt
 
-let solve ?(check_only=[]) ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
+let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;
-  let run () = solve_constraints check_only written q_ops new_ex_types exty_res_chi brs in
+  let run () = solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs in
   if not uses_pos_assertions || !same_with_assertions then run () else
   let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
   let restore () =

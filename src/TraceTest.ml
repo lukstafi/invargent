@@ -121,12 +121,30 @@ let tests = "Trace" >::: [
 
     "negative abduction trace reports selected proposals and drop outcomes" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "state_dependent_interval") in
-        assert_has_line ~msg:"expected dropped local proposal on pass 2"
+        assert_has_line ~msg:"expected no spurious proposal on pass 2"
           (fun l -> starts_with "TRACE neg_num pass=2 " l &&
                     InvarGenTTest.contains l "stage=search " &&
                     InvarGenTTest.contains l "live=0 dead=1 " &&
                     InvarGenTTest.contains l "kept=[] " &&
-                    InvarGenTTest.contains l "dropped=[1 ≤ " &&
+                    InvarGenTTest.contains l "dropped=[] " &&
+                    has_time l) lines;
+        assert_bool
+          ("state_dependent_interval must not emit spurious 1 ≤ ... proposals:\n" ^
+           String.concat "\n" lines)
+          (not (List.exists (fun l ->
+               starts_with "TRACE neg_num " l &&
+               InvarGenTTest.contains l "live=0 dead=1 " &&
+               InvarGenTTest.contains l "dropped=[1 ≤ ") lines));
+        let drop_source =
+          "let f = fun s -> match s with x when x <= 0 -> assert false | x when x <= 1 -> assert false | _ -> 0\n" in
+        let _, lines = Trace.capture (fun () ->
+            InvarGenTTest.infer_source drop_source) in
+        assert_has_line ~msg:"expected dropped redundant proposal at search stage"
+          (fun l -> starts_with "TRACE neg_num pass=1 " l &&
+                    InvarGenTTest.contains l "stage=search " &&
+                    InvarGenTTest.contains l "live=2 dead=0 " &&
+                    InvarGenTTest.contains l "dropped=[" &&
+                    not (InvarGenTTest.contains l "dropped=[] ") &&
                     has_time l) lines;
         let source =
           "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^

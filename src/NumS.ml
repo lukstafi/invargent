@@ -1824,6 +1824,21 @@ let spend_retry_fuel () =
   | Some fuel when fuel <= 0 -> raise Retry_exhausted
   | Some fuel -> retry_fuel := Some (fuel - 1)
 
+let with_retry_budget ?check ?limit f =
+  match !retry_fuel with
+  | Some _ -> Some (f ())
+  | None ->
+    let limit =
+      match limit with
+      | Some n -> max 0 n
+      | None -> max 0 (min !abd_timeout_count !abd_candidates_count) in
+    retry_fuel := Some limit;
+    Fun.protect ~finally:(fun () -> retry_fuel := None) (fun () ->
+        try Some (f ())
+        with Retry_exhausted ->
+          Option.iter (fun check -> Trace.num_limit check limit limit) check;
+          None)
+
 let abd_cands ~spend_first ~spend_candidate
     ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
     ~bvs ~nonparam_vars ~discard_ineqs
@@ -2436,16 +2451,16 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
   let counter = ref 0 in
   let limit = !abd_candidates_count in
   let candidates = ref 0 in
-  (* A first search also spends budget before scoring or pruning candidates.
-     A retry shares its existing pool with other calls to simple abduction. *)
+  (* A first search spends budget before scoring or pruning candidates.
+     A retry shares its existing pool for candidate checks while keeping
+     preparation capped by [abd_candidates_count]. *)
+  let spend_prep () =
+    if !candidates >= limit then raise Candidates_exhausted;
+    incr candidates in
   let spend_first, spend_candidate =
     match !retry_fuel with
-    | Some _ -> ignore, spend_retry_fuel
-    | None ->
-      let spend () =
-        if !candidates >= limit then raise Candidates_exhausted;
-        incr candidates in
-      spend, spend in
+    | Some _ -> spend_prep, spend_retry_fuel
+    | None -> spend_prep, spend_prep in
   let charge_guard spend = match !active_guard_budget with
     | None -> spend
     | Some budget -> fun () -> spend (); budget.spend_work 1 in
@@ -3066,6 +3081,9 @@ let fvs_br_concl (_, _, _, _,
     (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
     (vars_of_map (vars_of_map fvs_2w) [c_optis; c_suboptis])
 
+let fvs_br_prem (_, _, _, (d_eqn, d_ineqn), _) =
+  vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
+
 let fvs_sep_w_formula (c_eqn, c_ineqn, c_optis, c_suboptis) =
   VarSet.union
     (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
@@ -3397,14 +3415,23 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            List.map (fun (br, sample) ->
-               br, (fvs_br_concl br, brs_r, brs_n, br), sample) res)
+               br, (fvs_br_concl br, fvs_br_prem br, brs_r, brs_n, br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
   let validate added_vs (eqs, ineqs, optis, suboptis) =
+    let cand_eqn = unsubst eqs and cand_ineqn = unsolve ineqs in
     let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
-        (unsubst eqs) (unsolve ineqs) optis suboptis in
+        cand_eqn cand_ineqn optis suboptis in
+    (* Under [nodeadcode], check every branch whose premise shares a variable
+       with the whole candidate, not only [added_vs]: accumulated constraints
+       can kill a premise transitively or via extrema while a variable-disjoint
+       premise stays satisfiable. *)
+    let cand_vs =
+      if !nodeadcode then
+        fvs_sep_w_formula (cand_eqn, cand_ineqn, optis, suboptis)
+      else VarSet.empty in
     (*[* Format.printf
       "NumS.abd-validate:@ eqs=%a@ ineqs=%a@ optis=%a@ suboptis=%a@ \
        @\n%!"
@@ -3412,11 +3439,14 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
     (* TODO: introduce use-site substitutions *)
     try
       List.iter
-        (fun (br_vs, brs_r, (_ (*[* as brs_n *]*)),
+        (fun (br_vs, br_prem_vs, brs_r, (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
-          if !verif_all_brs || chi_pos <> [] ||
-             VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs
+          let touches_concl =
+            VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs in
+          if !verif_all_brs || chi_pos <> [] || touches_concl ||
+             (!nodeadcode &&
+              VarSet.exists (fun v -> VarSet.mem v br_prem_vs) cand_vs)
           then
             let prem_state =
               (*[* Format.printf
@@ -3444,8 +3474,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                 pr_eqn (u_eqn @ c_eqn) pr_ineqn (u_ineqn @ c_ineqn)
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
-              if !verif_all_brs ||
-                 VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs ||
+              if !verif_all_brs || touches_concl ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs)
                    (fvs_sep_w_formula u)
               then
@@ -3466,9 +3495,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
                 if !brs_r <= 0 then (deadcode_flag := true; raise e)))
         validate_brs;
       (*[* Format.printf "NumS.abd-validate: passed@\n%!"; *]*)
-      List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs
+      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs
     with e ->
-      List.iter (fun (_, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
+      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
       raise e in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
@@ -3504,7 +3533,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       (List.rev !discarded) in
   let validation =
     map_some
-      (fun (br_vs, brs_r, brs_n,
+      (fun (br_vs, _, brs_r, brs_n,
             (_, chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
@@ -3602,10 +3631,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
        search fails too. *)
     let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
     and failed = !abd_fail_flag in
-    let outer = !retry_fuel in
-    if outer = None then retry_fuel := Some !abd_timeout_count;
-    try
-      Fun.protect ~finally:(fun () -> retry_fuel := outer) (fun () ->
+    let restore () =
+      abd_timeout_flag := timed_out;
+      abd_candidates_flag := exhausted;
+      abd_fail_flag := failed in
+    match
+      with_retry_budget ~limit:!abd_timeout_count (fun () ->
           let inner_split = ref want_split in
           let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
@@ -3613,12 +3644,13 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
           split := !inner_split;
           kept_dead := true;
           ans)
-    with Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
-       | Retry_exhausted | Projection_limit ->
-      abd_timeout_flag := timed_out;
-      abd_candidates_flag := exhausted;
-      abd_fail_flag := failed;
-      raise e
+    with
+    | Some ans -> ans
+    | None -> restore (); raise e
+    | exception Retry_exhausted -> restore (); raise Retry_exhausted
+    | exception (Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
+                 | Projection_limit) ->
+      restore (); raise e
 
 
 let i2f = float_of_int
@@ -5009,11 +5041,13 @@ let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cn
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
-let satisfiable_case_exn ?max_rows ?round_int ?state accepts cnj =
-  satisfiable_case_charged ~charge:(row_charge max_rows) ?round_int ?state accepts cnj
+let satisfiable_case_exn ?max_rows ?(charge_branch=false) ?round_int ?state accepts cnj =
+  let charge = row_charge max_rows in
+  let charge_branch = if charge_branch then Some charge else None in
+  satisfiable_case_charged ~charge ?charge_branch ?round_int ?state accepts cnj
 
-let satisfiable_exn ?max_rows ?round_int ?state cnj =
-  satisfiable_case_exn ?max_rows ?round_int ?state (fun _ _ -> true) cnj
+let satisfiable_exn ?max_rows ?charge_branch ?round_int ?state cnj =
+  satisfiable_case_exn ?max_rows ?charge_branch ?round_int ?state (fun _ _ -> true) cnj
 
 (* [Projection_limit] passes through: running out of rows is not a
    contradiction. *)
@@ -5061,10 +5095,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
         run_split ~kept_dead:unsplit_kept_dead (ref false) fixed_for in
       let ans =
         try
-          if !retry_fuel <> None then unsplit () else (
-            retry_fuel := Some !abd_timeout_count;
-            Fun.protect ~finally:(fun () -> retry_fuel := None)
-              (fun () -> try unsplit () with Retry_exhausted -> raise e))
+          match with_retry_budget ~limit:!abd_timeout_count unsplit with
+          | Some ans -> ans
+          | None -> raise e
         with
         | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
           keep_split_failure (); raise e
@@ -5079,19 +5112,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
        candidates; the ones that fail could check a million. When the
        budget runs out, the retry has failed and the original failure
        stands, with the hint that a larger budget might help. *)
-    let retry retry_kind fixed_for =
-      let outer = !retry_fuel in
-      if outer = None then
-        retry_fuel := Some !abd_timeout_count;
-      Fun.protect ~finally:(fun () -> retry_fuel := outer)
-        (fun () -> run retry_kind fixed_for) in
     let exhausted = ref false in
     let first_timed_out = !abd_timeout_flag and first_failed = !abd_fail_flag
     and first_exhausted = !abd_candidates_flag in
-    let attempt f = try Some (f ()) with
+    let attempt f = try f () with
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit -> None
-      | Retry_exhausted -> exhausted := true; None
       | Failure msg when msg = "int_of_big_int" -> None in
+    let retry retry_kind fixed_for =
+      attempt (fun () ->
+          match with_retry_budget ~limit:!abd_timeout_count (fun () ->
+              run retry_kind fixed_for) with
+          | Some answer -> Some answer
+          | None -> exhausted := true; None) in
     let give_up () =
       abd_timeout_flag := first_timed_out || !exhausted;
       abd_fail_flag := first_failed;
@@ -5118,14 +5150,14 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       attempt (fun () ->
           let eqs,_,_,_ = satisfiable_case_charged
               ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
-          MonMap.filter (fun m (vs,_,_) ->
+          Some (MonMap.filter (fun m (vs,_,_) ->
               match Mon.as_var m with
               | Some v -> vs=[] && VarSet.mem v vars
-              | None -> false) eqs) in
+              | None -> false) eqs)) in
     let global = match constants used given with
       | None -> give_up () | Some fixed -> fixed in
     let result = if MonMap.is_empty global then None else
-        attempt (fun () -> retry Trace.Const_global (fun _ -> global)) in
+        retry Trace.Const_global (fun _ -> global) in
     match result with Some answer -> answer | None ->
       if providers=[] then give_up ();
       let local = map_some (fun d ->
@@ -5139,7 +5171,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
             | _ -> None) (Lazy.force guards) in
       if local=[] then give_up ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
-      match attempt (fun () -> retry Trace.Const_local fixed_for) with
+      match retry Trace.Const_local fixed_for with
       | Some answer -> answer | None -> give_up ()) with
   | answer -> answer
   | exception Projection_limit ->
@@ -6796,6 +6828,9 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
    to 16 s each kept over 2,000. *)
 let separating_guard_max_rows = 1000
 
+let separating_guard_charge () =
+  charge_guard_rows (row_charge (Some separating_guard_max_rows))
+
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
    description. Project them away before comparing the forbidden and live
@@ -6803,7 +6838,7 @@ let separating_guard_max_rows = 1000
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
   (* Every solve here is capped. Running out of rows ends the search like
      running out of fuel: no guard is found. *)
-  let charge () = charge_guard_rows (row_charge (Some separating_guard_max_rows)) in
+  let charge = separating_guard_charge in
   let satisfiable ?state cnj = satisfiable_charged ~charge:(charge ()) ?state cnj
   and satisfiable_exn ?state cnj =
     satisfiable_case_charged ~charge:(charge ()) ?state (fun _ _ -> true) cnj
@@ -6827,6 +6862,9 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
     !cases in
   let forbidden_cones = concat_map (fun (cnj,_) -> match satisfiable cnj with
       | Left _ -> [] | Right state -> case_cones state) forbidden in
+  (* Without a satisfiable forbidden cell there is nothing to separate from;
+     solving over [live_cones] alone would synthesize an arbitrary bound. *)
+  if forbidden_cones = [] then None else
   let live_cones = List.map (fun state -> List.concat (case_cones state)) live in
   let names = List.sort compare (offset :: List.map snd (varmap_to_assoc normal)) in
   let model (eqs,bounds,_,_) =
@@ -7119,16 +7157,31 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
   try match choose verif_cns [] choices with
     | Some formula -> formula
     | None ->
-      let variables = vars_of_map (fun (cnj,_) -> fvs_formula cnj) public in
-      let loc = List.fold_left (fun lc (_,next) -> loc_union lc next) dummy_loc neg_cns in
-      let accept forms =
-        let chosen = List.map (fun w -> Leq (epsilon,w,loc)) forms in
-        let has_margin state = match satisfiable ~state chosen with
-          | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-        if List.for_all has_margin verif_cns then specialize chosen 1 else None in
-      (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden:neg_cns
-               ~fuel:(ref !abd_timeout_count) ~accept loc with
-       | Some guard -> guard | None -> res)
+      (* Reuse the separator's row-capped check: when every forbidden branch is
+         proved unsatisfiable, the empty guard excludes them without falling
+         back to an unvalidated [res], while budget exhaustion stays [res]. *)
+      let check_forbidden () =
+        try
+          if List.exists (fun (bad,_) ->
+              match satisfiable_charged ~charge:(separating_guard_charge ()) bad with
+              | Left _ -> false | Right _ -> true) neg_cns
+          then `Has_sat
+          else `All_unsat
+        with Projection_limit -> `Limit in
+      (match check_forbidden () with
+       | `All_unsat -> []
+       | `Limit -> res
+       | `Has_sat ->
+         let variables = vars_of_map (fun (cnj,_) -> fvs_formula cnj) public in
+         let loc = List.fold_left (fun lc (_,next) -> loc_union lc next) dummy_loc neg_cns in
+         let accept forms =
+           let chosen = List.map (fun w -> Leq (epsilon,w,loc)) forms in
+           let has_margin state = match satisfiable ~state chosen with
+             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
+           if List.for_all has_margin verif_cns then specialize chosen 1 else None in
+         (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden:neg_cns
+                  ~fuel:(ref !abd_timeout_count) ~accept loc with
+          | Some guard -> guard | None -> res))
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
 type subst = (term * loc) VarMap.t

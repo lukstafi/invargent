@@ -56,7 +56,8 @@
  (libraries invargent_lib ounit2 unix)
  (deps
   (source_tree ../examples)
-  (glob_files ../jca/agent-collab/*.gadt)))
+  (glob_files ../jca/agent-collab/*.gadt)
+  ../bench/programs.tsv))
 
 (test
  (name CheckProgramFlags)

@@ -382,6 +382,38 @@ let tests = "NumS" >::: [
     check ["i=3 ∧ j= -4"; "i= -2 ∧ j=3"] ["i≤0 ∧ j≤0"];
     check ["2 i= -1 ∧ 3 j= -1"] ["min|max(i,j)"];
     check ["3 i=1 ∧ 4 j=1"] ["min||max(i,j)"]);
+  "separating_guard returns None when no forbidden guard is satisfiable (#177)" >:: (fun () ->
+    let i = VNam (Int_sort, "i") in
+    let variables = VarSet.singleton i in
+    let live = List.map (fun s -> satisfiable_exn (numeric_formula s)) ["i= -1"; "i=2"] in
+    let assert_no_guard label forbidden =
+      let accepted = ref false in
+      let accept forms = accepted := true; Some forms in
+      let fuel = ref 100 in
+      let result = separating_guard ~variables ~live ~forbidden ~fuel ~accept dummy_loc in
+      assert_equal ~msg:label None result;
+      assert_bool (label ^ " must not invoke accept") (not !accepted) in
+    assert_no_guard "empty forbidden list" [];
+    assert_no_guard "linearly unsatisfiable forbidden guard"
+      [numeric_formula "i≤0 ∧ 1≤i", dummy_loc];
+    let unsat_split = numeric_formula "0≤i ∧ i≤1 ∧ min(i+1,2 + -i)≤0" in
+    assert_no_guard "extremum-unsatisfiable forbidden guard"
+      [unsat_split, dummy_loc];
+    (* A satisfiable forbidden entry alongside an unsatisfiable one still yields a guard. *)
+    let live_pos = [satisfiable_exn (numeric_formula "i=1")] in
+    let mixed = [unsat_split, dummy_loc; numeric_formula "i≤0", dummy_loc] in
+    (match separating_guard ~variables ~live:live_pos ~forbidden:mixed
+             ~fuel:(ref 100) ~accept:(fun forms -> Some forms) dummy_loc with
+     | Some (_ :: _ as forms) ->
+       let guard = List.map (fun w -> Leq (Cst (1,1), w, dummy_loc)) forms in
+       assert_bool "mixed guard preserves the live state"
+         (match satisfiable ~state:(List.hd live_pos) guard with Right _ -> true | Left _ -> false);
+       assert_bool "mixed guard excludes the satisfiable forbidden cell"
+         (match satisfiable (guard @ numeric_formula "i≤0") with Left _ -> true | Right _ -> false)
+     | _ -> assert_failure "expected a separating guard for the satisfiable forbidden entry");
+    let answer = negation_elim q ~bvs:VarSet.empty ~verif_cns:live [unsat_split, dummy_loc] in
+    assert_equal ~msg:"negation_elim must return [] when all forbidden guards are unsatisfiable"
+      ~printer:(Format.asprintf "%a" pr_formula) [] answer);
   "native equations must have a simultaneous integral solution" >:: (fun () ->
     let possible pre =
       sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
@@ -950,6 +982,96 @@ let tests = "NumS" >::: [
           (implies_cnj (satisfiable_exn (numeric_formula "0<=k" @ answer))
              (numeric_formula "0<=i"))));
 
+  "validation checks dead code on premise-only variables under nodeadcode" >:: (fun () ->
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        (* Direct premise-only kill: i appears only in b1's premise, not in 0<=j. *)
+        let prem1 = numeric_formula "min(1,i)<=0"
+        and concl1 = numeric_formula "0<=j"
+        and prem2 = numeric_formula "0<=k" in
+        let local_vs = fvs_formula prem2 in
+        let qk = {q with uni_v = (fun v -> VarSet.mem v local_vs)} in
+        let run req =
+          let concl2 = numeric_formula req in
+          let bvs = fvs_formula (concl1 @ concl2) in
+          abd qk ~bvs ~xbvs:[] ~upward_of:qk.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[] [true, [], prem1, concl1; true, [], prem2, concl2] in
+        nodeadcode := true;
+        deadcode_flag := false;
+        let rejected =
+          try
+            let _, answer = run "1<=i" in
+            assert_failure
+              (Printf.sprintf
+                 "expected dead-code rejection, got answer (%s) killing prem1=%b"
+                 (Format.asprintf "%a" pr_formula answer)
+                 (not (Aux.is_right (satisfiable (prem1 @ answer)))))
+          with Terms.Suspect _ -> !deadcode_flag in
+        assert_bool "1<=i kills min(1,i)<=0 under nodeadcode even when i is premise-only" rejected;
+        let _, answer = run "0<=i" in
+        assert_bool "0<=i keeps min(1,i)<=0 live and satisfies 0<=j"
+          (implies_cnj (satisfiable_exn (prem1 @ answer)) concl1);
+        assert_bool "0<=i satisfies the second branch"
+          (implies_cnj (satisfiable_exn (prem2 @ answer)) (numeric_formula "0<=i"));
+        (* Under -allow_dead_code, 1<=i is allowed even though it kills prem1. *)
+        nodeadcode := false;
+        let _, dead_ans = run "1<=i" in
+        assert_bool "1<=i makes prem1 unsatisfiable under -allow_dead_code"
+          (not (Aux.is_right (satisfiable (prem1 @ dead_ans))));
+        assert_bool "1<=i satisfies the second branch under -allow_dead_code"
+          (implies_cnj (satisfiable_exn (prem2 @ dead_ans)) (numeric_formula "1<=i"));
+        (* Transitive multi-step kill: k<=i keeps i<=0 live, then 1<=k kills i<=0
+           without naming i in the newly added atom. *)
+        let t_prem1 = numeric_formula "i<=0"
+        and t_prem2 = numeric_formula "0<=m"
+        and t_concl2 = numeric_formula "k<=i"
+        and t_prem3 = numeric_formula "0<=l" in
+        let t_local = fvs_formula (t_prem2 @ t_prem3) in
+        let qt = {q with cmp_v = (fun _ _ -> Same_params);
+                         uni_v = (fun v -> VarSet.mem v t_local)} in
+        let run_trans req =
+          let t_concl3 = numeric_formula req in
+          let bvs = fvs_formula (concl1 @ t_concl2 @ t_concl3) in
+          abd qt ~bvs ~xbvs:[] ~upward_of:qt.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[]
+            [true, [], t_prem1, concl1;
+             true, [], t_prem2, t_concl2;
+             true, [], t_prem3, t_concl3] in
+        nodeadcode := true;
+        deadcode_flag := false;
+        let rejected_trans =
+          try
+            let _, answer = run_trans "1<=k" in
+            assert_failure
+              (Printf.sprintf
+                 "expected transitive dead-code rejection, got answer (%s) killing i<=0=%b"
+                 (Format.asprintf "%a" pr_formula answer)
+                 (not (Aux.is_right (satisfiable (t_prem1 @ answer)))))
+          with Terms.Suspect _ -> !deadcode_flag in
+        assert_bool "k<=i and 1<=k transitively kill i<=0 under nodeadcode" rejected_trans;
+        let _, ok_trans = run_trans "0<=k" in
+        assert_bool "0<=k keeps i<=0 live and satisfies 0<=j"
+          (implies_cnj (satisfiable_exn (t_prem1 @ ok_trans)) concl1);
+        assert_bool "0<=k satisfies k<=i"
+          (implies_cnj (satisfiable_exn (t_prem2 @ ok_trans)) t_concl2);
+        assert_bool "0<=k satisfies 0<=k"
+          (implies_cnj (satisfiable_exn (t_prem3 @ ok_trans)) (numeric_formula "0<=k"));
+        (* Avoidable dead branch: 1<=i would kill i<=0, so abduction keeps i<=0 live
+           by constraining k instead. *)
+        let a_prem2 = numeric_formula "k<=i"
+        and a_concl2 = numeric_formula "1<=i" in
+        let a_bvs = fvs_formula (t_prem1 @ concl1 @ a_prem2 @ a_concl2) in
+        let qa = {q with cmp_v = (fun _ _ -> Same_params)} in
+        let _, avoid_ans = abd qa ~bvs:a_bvs ~xbvs:[] ~upward_of:qa.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[]
+            [true, [], t_prem1, concl1; true, [], a_prem2, a_concl2] in
+        assert_bool "avoidable dead branch stays live and satisfies 0<=j"
+          (implies_cnj (satisfiable_exn (t_prem1 @ avoid_ans)) concl1);
+        assert_bool "live alternative satisfies k<=i ==> 1<=i"
+          (implies_cnj (satisfiable_exn (a_prem2 @ avoid_ans)) a_concl2)));
+
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
       let guard = numeric_formula premise and goal = numeric_formula conclusion in
@@ -1234,10 +1356,13 @@ let tests = "NumS" >::: [
       ["0 <= k", "m = 2 ∧ min(2 k,m) <= 0"; "n+1 <= 2", "1 <= -1"]);
 
   "row limit in the constant retry preserves the first rejection" >:: (fun () ->
-    (* Fixing n at zero turns the middle premise into opposite bounds on m. *)
+    (* Fixing n at zero turns the middle premise into opposite bounds on m.
+       The contradictory equation on j and l lets guard pruning drop that
+       branch before validation on the direct pass without adding j or l to
+       the constant map. *)
     assert_retry_row_stop ~retry:"fixed_for_retry" ~disabled:["unsplit_retry"; "keep_discarded_retry"]
       ~check:"abd_branches.prepare" ~limit:0 ~used:0
-      ["", "n = min(0,0)"; "m + n <= k ∧ 0 <= m + -n", "";
+      ["", "n = min(0,0) ∧ j = l"; "j = l + 1 ∧ m + n <= k ∧ 0 <= m + -n", "";
        "k = -k", "m = 2 ∧ m = min(n+1,n)"]);
 
   "row limit stops ranking more general candidates" >:: (fun () ->
