@@ -14,8 +14,9 @@ Temporary outputs go to $RUNNER_TEMP when set.
 Also covers row comparison across CSV schemas, export-only runs with a
 supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
-definition, manifest tag validation, `separate_precondition` ablation, and
-`-no_cycles` ablation over tagged written direct cycles.
+definition, manifest tag validation, `separate_precondition` ablation,
+`-no_cycles` ablation over tagged written direct cycles, and CLI selection
+validation for programs, tiers, and solvers.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
@@ -584,6 +585,30 @@ class EvaluateSmokeTest(unittest.TestCase):
             for prog in SMOKE_PROGRAMS:
                 self.assertIn(prog, md)
 
+    def test_empty_solvers_flag_runs_invargent_alone(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-empty-solvers-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--jobs", "1",
+                "--solvers", "",
+                "--out", out,
+                "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            header, fields, csv_rows = evaluate.read_csv_with_header(
+                os.path.join(out, "results.csv")
+            )
+            self.assertEqual([r["program"] for r in csv_rows], ["broader_guard"])
+            self.assertEqual(csv_rows[0]["invargent"], "accepts")
+            for solver in evaluate.SOLVERS:
+                self.assertNotIn(solver, fields)
+                status = (
+                    "not run" if shutil.which(evaluate.SOLVERS[solver]["exe"])
+                    else "not installed"
+                )
+                self.assertIn(f"{solver}: {status}", header)
+
     def test_ablation_smoke_and_render(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-ablation-", dir=temp_parent()
@@ -1008,6 +1033,19 @@ class EntryAnyControlsTest(unittest.TestCase):
                 "--entry any requires at least one installed requested CHC solver",
                 proc.stderr,
             )
+            self.assertIn("eldarica", proc.stderr)
+
+            empty = run_evaluate([
+                "--no-build", "--entry", "any",
+                "--solvers", "",
+                "--out", out,
+                "liquid_bsearch",
+            ])
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn(
+                "--entry any requires at least one installed requested CHC solver",
+                empty.stderr,
+            )
 
             unknown = run_evaluate([
                 "--no-build", "--entry", "any",
@@ -1016,10 +1054,8 @@ class EntryAnyControlsTest(unittest.TestCase):
                 "liquid_bsearch",
             ])
             self.assertNotEqual(unknown.returncode, 0)
-            self.assertIn(
-                "--entry any requires at least one installed requested CHC solver",
-                unknown.stderr,
-            )
+            self.assertIn("unknown solver(s)", unknown.stderr)
+            self.assertIn("no_such_solver", unknown.stderr)
 
     def test_entry_any_rejects_ablation_combination(self):
         proc = run_evaluate(["--no-build", "--entry", "any", "--ablation"])
@@ -1617,6 +1653,107 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["first_outcome"], "not run")
             self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
             self.assertEqual(len(rec_rows), len(rows))
+
+
+class SelectionValidationTest(unittest.TestCase):
+    def test_select_programs_and_parse_solvers_helpers(self):
+        rows = [
+            ["p_dsolve", "dsolve", "", "", ""],
+            ["p_sprint", "sprint", "", "", ""],
+        ]
+        self.assertEqual(
+            evaluate.select_programs(rows, programs=["p_sprint", "p_sprint"]),
+            [rows[1]],
+        )
+        self.assertEqual(
+            evaluate.select_programs(rows, tiers=["dsolve"]),
+            [rows[0]],
+        )
+        with self.assertRaisesRegex(
+            ValueError, r"selection matches no programs: tier\(s\) 'bogus'"
+        ):
+            evaluate.select_programs(rows, tiers=["bogus"])
+        with self.assertRaisesRegex(ValueError, r"unknown program\(s\): 'missing'"):
+            evaluate.select_programs(rows, programs=["p_dsolve", "missing"])
+        with self.assertRaisesRegex(
+            ValueError,
+            r"selection matches no programs: program\(s\) 'p_sprint' and tier\(s\) 'dsolve'",
+        ):
+            evaluate.select_programs(rows, programs=["p_sprint"], tiers=["dsolve"])
+        with self.assertRaisesRegex(
+            ValueError, r"selection matches no programs: tier\(s\) 'gadt'"
+        ):
+            evaluate.select_programs(rows, tiers=["gadt"])
+        with self.assertRaisesRegex(
+            ValueError, r"selection matches no programs: manifest"
+        ):
+            evaluate.select_programs([])
+
+        self.assertEqual(evaluate.parse_solvers(""), [])
+        self.assertEqual(
+            evaluate.parse_solvers("spacer,golem,spacer"), ["spacer", "golem"]
+        )
+        with self.assertRaisesRegex(ValueError, r"unknown solver\(s\): 'spcer'"):
+            evaluate.parse_solvers("spacer,spcer")
+
+    def test_cli_rejects_empty_or_unknown_selections_before_writing(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-bad-select-", dir=temp_parent()
+        ) as scratch:
+            cases = [
+                ("unknown_program", ["no_such_program"], ["unknown program(s)", "no_such_program"], None),
+                ("mixed_program", ["broader_guard", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
+                ("ablation_unknown_program", ["--ablation", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
+                ("export_only_unknown_program", ["--export-only", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
+                ("unknown_tier", ["--tier", "no_such_tier"], ["invalid choice", "no_such_tier"], None),
+                ("mixed_tier", ["--tier", "dsolve", "--tier", "no_such_tier"], ["invalid choice", "no_such_tier"], None),
+                (
+                    "empty_intersection",
+                    ["--tier", "dsolve", "broader_guard"],
+                    ["selection matches no programs", "broader_guard", "dsolve"],
+                    None,
+                ),
+                (
+                    "ablation_empty_intersection",
+                    ["--ablation", "--tier", "dsolve", "broader_guard"],
+                    ["selection matches no programs", "broader_guard", "dsolve"],
+                    None,
+                ),
+                ("unknown_solver", ["--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
+                ("mixed_solver", ["--solvers", "spacer,spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
+                ("trailing_comma_solver", ["--solvers", "spacer,", "broader_guard"], ["unknown solver(s)", "''"], None),
+                ("padded_solver", ["--solvers", " spacer", "broader_guard"], ["unknown solver(s)", "' spacer'"], None),
+                ("ablation_unknown_solver", ["--ablation", "--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
+                ("export_only_unknown_solver", ["--export-only", "--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
+                (
+                    "uninstalled_solver_default",
+                    ["--solvers", "eldarica", "broader_guard"],
+                    ["no requested CHC solver is installed", "eldarica"],
+                    dict(os.environ, PATH=scratch),
+                ),
+            ]
+            for label, extra_args, expected_fragments, env in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_evaluate(["--out", out] + extra_args, env=env)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    for fragment in expected_fragments:
+                        self.assertIn(fragment, proc.stderr, label)
+                    self.assertFalse(
+                        os.path.exists(out),
+                        f"{label} created output directory {out}",
+                    )
+
+            # Existing CSV in --out stays untouched on a rejected selection.
+            existing_out = os.path.join(scratch, "existing_out")
+            os.makedirs(existing_out)
+            existing_csv = os.path.join(existing_out, "results.csv")
+            with open(existing_csv, "w", encoding="utf-8") as f:
+                f.write("sentinel\n")
+            proc = run_evaluate(["--out", existing_out, "no_such_program"])
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("no_such_program", proc.stderr)
+            self.assertEqual(read_text(existing_csv), "sentinel\n")
 
 
 if __name__ == "__main__":

@@ -225,6 +225,42 @@ def load_programs(path=None):
     return rows
 
 
+def select_programs(all_rows, programs=None, tiers=None):
+    """Filter manifest rows by requested programs and tiers, failing closed on
+    unknown program names or an empty selection."""
+    programs = list(programs or [])
+    tiers = list(tiers or [])
+    known_programs = {fields[0] for fields in all_rows}
+    unknown_programs = list(dict.fromkeys(p for p in programs if p not in known_programs))
+    if unknown_programs:
+        raise ValueError(
+            "unknown program(s): %s"
+            % ", ".join(repr(p) for p in unknown_programs)
+        )
+    program_set = set(programs)
+    tier_set = set(tiers)
+    rows = [
+        fields for fields in all_rows
+        if (not program_set or fields[0] in program_set)
+        and (not tier_set or fields[1] in tier_set)
+    ]
+    if not rows:
+        parts = []
+        if programs:
+            parts.append(
+                "program(s) %s"
+                % ", ".join(repr(p) for p in dict.fromkeys(programs))
+            )
+        if tiers:
+            parts.append(
+                "tier(s) %s"
+                % ", ".join(repr(t) for t in dict.fromkeys(tiers))
+            )
+        desc = " and ".join(parts) if parts else "manifest"
+        raise ValueError("selection matches no programs: %s" % desc)
+    return rows
+
+
 def read_csv_with_header(path, *, strict=False):
     """Read leading `#` metadata lines, CSV fieldnames, and DictReader rows."""
     header = []
@@ -308,6 +344,24 @@ SOLVERS = {
         "stdin": lambda path: None,
     },
 }
+
+
+def parse_solvers(raw):
+    """Parse a comma-separated --solvers value against SOLVERS.
+
+    An empty string requests no CHC solvers; any other value must name only
+    entries in SOLVERS, with duplicates removed in order.
+    """
+    if raw == "":
+        return []
+    parts = raw.split(",")
+    unknown = list(dict.fromkeys(s for s in parts if s not in SOLVERS))
+    if unknown:
+        raise ValueError(
+            "unknown solver(s): %s (known: %s)"
+            % (", ".join(repr(s) for s in unknown), ", ".join(SOLVERS))
+        )
+    return list(dict.fromkeys(parts))
 
 
 def verdict(out, status):
@@ -1947,7 +2001,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("programs", nargs="*", help="only these programs")
-    ap.add_argument("--tier", action="append", help="only programs of this tier")
+    ap.add_argument("--tier", action="append", choices=sorted(KNOWN_TIERS),
+                    help="only programs of this tier")
     ap.add_argument("--jobs", type=int, default=4,
                     help="programs evaluated in parallel (default 4); the checker's "
                     "time limits are wall-clock, so a loaded machine can turn a "
@@ -1957,7 +2012,8 @@ def main():
     ap.add_argument("--chc-timeout", type=int, default=60,
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
-                    help="CHC solvers to run if installed (default: all known)")
+                    help="comma-separated CHC solvers to run if installed, or '' "
+                    "for none (default: all known)")
     ap.add_argument("--entry", choices=["inferred", "any"], default="inferred",
                     help="'any' also exports each ordinary CHC problem with "
                     "-horn_entry any, runs the solvers on it, and writes "
@@ -2002,6 +2058,10 @@ def main():
         ap.error("--entry any cannot be combined with an ablation mode")
     if args.entry_any_render and ablation_mode:
         ap.error("--entry-any-render cannot be combined with an ablation mode")
+    try:
+        requested_solvers = parse_solvers(args.solvers)
+    except ValueError as e:
+        ap.error(str(e))
     if args.entry_any_render:
         render_entry_any(args.out)
         return
@@ -2016,21 +2076,30 @@ def main():
 
     solvers = []
     if not args.ablation and not args.export_only:
-        solvers = [s for s in args.solvers.split(",")
-                   if s in SOLVERS and shutil.which(SOLVERS[s]["exe"])]
+        solvers = [s for s in requested_solvers if shutil.which(SOLVERS[s]["exe"])]
         if args.entry == "any" and not solvers:
+            if requested_solvers:
+                ap.error(
+                    "--entry any requires at least one installed requested CHC solver "
+                    "(none installed from: %s)" % ", ".join(requested_solvers)
+                )
             ap.error("--entry any requires at least one installed requested CHC solver")
+        if requested_solvers and not solvers:
+            ap.error(
+                "no requested CHC solver is installed: %s "
+                "(pass --solvers '' to run without CHC solvers)"
+                % ", ".join(requested_solvers)
+            )
+
+    all_rows = load_programs()
+    try:
+        rows = select_programs(all_rows, args.programs, args.tier)
+    except ValueError as e:
+        ap.error(str(e))
 
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    rows = []
-    for fields in load_programs():
-        if args.programs and fields[0] not in args.programs:
-            continue
-        if args.tier and fields[1] not in args.tier:
-            continue
-        rows.append(fields)
     if args.ablation:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
         tc = toolchain()
