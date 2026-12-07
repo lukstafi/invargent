@@ -253,21 +253,34 @@ let answer_body args num_phi tbl =
   Smt.exists others (Smt.formula atoms)
 
 (** Replace the numeric atoms of a scheme by a predicate over the index
-    variables of its generalized type. A toplevel scheme is closed. A
-    nested one also takes [outer], the index variables of the enclosing
-    definitions, whether or not InvarGenT's answer mentions them, and any
-    other numeric variable of the enclosing scope that it mentions.
-    Returns the scheme unchanged when it has no numeric content. *)
+    variables that remain in its generalized type and non-numeric constraint.
+    A toplevel scheme is closed. A nested one also takes the unshadowed
+    variables of [outer] (the index variables of enclosing definitions not
+    bound in [vs]), whether or not InvarGenT's answer mentions them, together
+    with any other free numeric variable of the enclosing scope that the
+    scheme mentions. Returns the scheme unchanged when it has no numeric
+    content. *)
 let abstract_scheme ?(outer=[]) ~toplevel ~name ~kind (vs, phi, ty) =
   let ty = rewrite_ex ty in
   let vs = if toplevel then Checker.closed_vars vs phi [ty] else vs in
   let tbl = ref [] in
   let ty' = generalize tbl ty in
-  let pos = num_vars_in_order [ty'] in
   let num_phi, rest = List.partition numeric_atom phi in
+  let keep = VarSet.union (fvs_typ ty') (fvs_formula rest) in
+  let pos = num_vars_in_order [ty'] in
+  (* Include numeric variables that survive inside [rest] or inside an
+     unrewritten existential parameter in [ty'], so [answer_body] does not
+     existentially quantify away constraints on a surviving binder. *)
+  let pos =
+    pos @ VarSet.elements (VarSet.filter (fun v ->
+        is_numeric_sort (var_sort v) && not (List.mem v pos)) keep) in
   let outer =
     if toplevel then [] else
-      let enclosing = List.filter (fun v -> not (List.mem v pos)) outer in
+      (* Variables in [vs] shadow [outer]: keeping them in [args] would bind
+         local occurrences in [answer_body] to the enclosing parameter instead
+         of quantifying them existentially. *)
+      let enclosing =
+        List.filter (fun v -> not (List.mem v pos) && not (List.mem v vs)) outer in
       enclosing
       @ VarSet.elements (VarSet.filter (fun v ->
           is_numeric_sort (var_sort v) && not (List.mem v vs) && not (List.mem v pos)
@@ -277,7 +290,6 @@ let abstract_scheme ?(outer=[]) ~toplevel ~name ~kind (vs, phi, ty) =
   if args = [] && num_phi = [] then vs, phi, ty else
     let id = register (kind ^ "_" ^ name) args (answer_body args num_phi !tbl)
         (describe name ty' args) in
-    let keep = VarSet.union (fvs_typ ty') (fvs_formula rest) in
     let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
     vs', rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) args) dummy_loc], ty'
 

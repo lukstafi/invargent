@@ -463,6 +463,126 @@ let () =
         run ~shadow_outer:true h 1;
         run ~shadow_outer:false k 0);
 
+    "a local let rec's shadowed index variable is not captured by outer" >:: (fun () ->
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let h = Defs.VNam (Defs.Int_sort, "h") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let num_t t = TCons (integertype, [t]) in
+        let num_v v = num_t (TVar v) in
+        let unit_t = TCons (tuple, []) in
+        let unit_e = Cons (tuple, [], loc) in
+        let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
+        let lin v = NumDefs.Lin (1, 1, v) in
+        let cst i = NumDefs.Cst (i, 1) in
+        let export_and_check ?header annot =
+          Checker.check_program annot;
+          let file = Filename.temp_file "invargent" ".smt2" in
+          with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
+          let text = InvarGenTTest.input_file file in
+          check_answer annot;
+          Option.iter (assert_header text) header;
+          assert_equal ~printer:Fun.id "sat" (fst (spacer file)) in
+        (* Reproducer from #186: [loop] shadows [f]'s [h] in its constraint. *)
+        let reproducer =
+          let local_sch = [k; h], [leq (cst 0) (lin h); leq (lin k) (lin h)],
+                          Fun (num_v k, unit_t) in
+          let loop_body = Lam (None, [PVar ("x", loc), [], unit_e], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (local_sch, false), "loop", loop_body,
+                          App (Var ("loop", loc), Num (0, loc), loc), loc)], loc) in
+          let f_sch = [h], [], Fun (num_v h, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_and_check
+          ~header:"; inv_f_loop: f_loop : Integer k → (), over k\n"
+          reproducer;
+        (* A shadowed [h] stays existential while a non-shadowed outer [n] stays a
+           parameter, and [loop]'s body relies on the implied bound [0 <= k]. *)
+        let with_non_shadowed_outer =
+          let local_sch = [k; h], [leq (cst 0) (lin h); leq (lin h) (lin k)],
+                          Fun (num_v k, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  AssertLeq (Num (0, loc), Var ("x", loc), unit_e, loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("z", loc), [],
+                  Lam (None,
+                       [PVar ("y", loc), [],
+                        Letrec (None, (local_sch, false), "loop", loop_body,
+                                App (Var ("loop", loc), Num (0, loc), loc), loc)], loc)], loc) in
+          let f_sch = [n; h], [], Fun (num_v n, Fun (num_v h, unit_t)) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_and_check
+          ~header:"; inv_f_loop: f_loop : Integer k → (), over k, n\n"
+          with_non_shadowed_outer;
+        (* Shadowed [h] inside a generalized index term [h + 1] in [loop]'s type. *)
+        let generalized_shadow =
+          let h_plus_1 = num (NumDefs.Add [lin h; cst 1]) in
+          let local_sch = [h], [leq (cst 0) (lin h)], Fun (num_t h_plus_1, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  AssertLeq (Num (1, loc), Var ("x", loc), unit_e, loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (local_sch, false), "loop", loop_body,
+                          App (Var ("loop", loc), Num (1, loc), loc), loc)], loc) in
+          let f_sch = [h], [], Fun (num_v h, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_and_check generalized_shadow;
+        (* Shadowed [h] that survives abstraction inside an unrewritten
+           existential parameter [Ex1 (2 h)] keeps its constraint [1 <= h]. *)
+        let surviving_ex_shadow =
+          let ex1 = Extype 1 in
+          let m = Defs.VNam (Defs.Int_sort, "m") in
+          let two_h = num (NumDefs.Lin (2, 1, h)) in
+          let ex1_t t = TCons (ex1, [t]) in
+          let need_pos_sch = [m], [leq (cst 2) (lin m)], Fun (ex1_t (TVar m), unit_t) in
+          let local_sch = [h], [leq (cst 1) (lin h)], Fun (ex1_t two_h, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("p", loc), [],
+                  App (Var ("need_pos", loc), Var ("p", loc), loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (local_sch, false), "loop", loop_body,
+                          App (Var ("loop", loc), Cons (ex1, [Num (2, loc)], loc), loc), loc)],
+                 loc) in
+          let f_sch = [h], [], Fun (num_v h, unit_t) in
+          [ITypConstr (None, ex1, [Defs.Int_sort], loc);
+           IValConstr (None, ex1, [m], [], [num_v m], ex1, [TVar m], Written, loc);
+           IPrimVal (None, "need_pos", need_pos_sch, Aux.Left "ignore", loc);
+           ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_and_check
+          ~header:"; inv_f_loop: f_loop : Ex1 (2 h) → (), over h\n"
+          surviving_ex_shadow;
+        (* Neighbouring program without shadowing: [loop] refers to [f]'s [h],
+           so [h] must stay in [inv_f_loop]'s parameters. *)
+        let without_shadowing =
+          let local_sch = [k], [leq (cst 0) (lin k); leq (lin k) (lin h)],
+                          Fun (num_v k, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  AssertLeq (Var ("x", loc), Var ("y", loc), unit_e, loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (local_sch, false), "loop", loop_body,
+                          App (Var ("loop", loc), Var ("y", loc), loc), loc)], loc) in
+          let f_sch = [h], [leq (cst 0) (lin h)], Fun (num_v h, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_and_check
+          ~header:"; inv_f_loop: f_loop : Integer k → (), over k, h\n"
+          without_shadowing);
+
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
         let annot, _, _ = export source in
