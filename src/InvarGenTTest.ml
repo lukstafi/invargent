@@ -1318,7 +1318,16 @@ let pick = efunction
         check_single_solve ~nodeadcode:false
           (need_min ^ "let rec f : ∀n[min(n, 1) ≤ 0]. Integer n → Bool = fun s -> " ^
            "let _ = if s <= -1 then f (s + 1) else if s <= 0 then True else False in need s\n" ^
-           "let at_boundary = f -1"));
+           "let at_boundary = f -1");
+        (* Disconnected guard-only extrema are dropped from admission so
+           independent written min/max constraints do not expand projection. *)
+        let many_extrema =
+          let vars = List.init 6 (fun i -> Printf.sprintf "k%d, m%d" i i) in
+          let atoms = List.init 6 (fun i -> Printf.sprintf "min(k%d, m%d) ≤ 0" i i) in
+          need_min ^ "let rec f : ∀n, " ^ String.concat ", " vars ^
+          "[n ≤ 0 ∧ " ^ String.concat " ∧ " atoms ^ "]. Integer n → Bool = fun s -> need s\n" ^
+          "let at_boundary = f 0" in
+        check_single_solve many_extrema);
       "#181: partial written extremum still strengthens and rejects without export" >:: (fun () ->
         let source =
           need_min ^ "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s -> " ^
