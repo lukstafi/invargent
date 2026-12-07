@@ -168,7 +168,7 @@ let monmap_of_assoc l =
   List.fold_left (fun acc (k, v) -> MonMap.add k v acc) MonMap.empty l
 let monmap_merge sb1 sb2 = MonMap.union (fun _ v1 _ -> Some v1) sb1 sb2
 let concat_monmap f m =
-  MonMap.fold (fun k v acc -> f k v @ acc) m []
+  MonMap.fold (fun k v acc -> List.rev_append (f k v) acc) m []
 
 let mon_has_any vars m = List.exists (fun v -> VarSet.mem v vars) m
 let mon_all_in vars m = List.for_all (fun v -> VarSet.mem v vars) m
@@ -587,8 +587,10 @@ let subst_w ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w =
             ([], prod_cst, loc) prod_mons in
         mult k expanded
       else [m, k], !/0, loc in
-  List.fold_left (fun acc mk -> sum_w ~cmp_v acc (expand_entry mk))
-    ([], cst, loc) vars
+  let res_vars, res_cst, _ =
+    List.fold_left (fun acc mk -> sum_w ~cmp_v acc (expand_entry mk))
+      ([], cst, loc) vars in
+  res_vars, res_cst, loc
 
 let subst_2w ~cmp_v (eqs : w_subst) (w1, w2) =
   subst_w ~cmp_v eqs w1, subst_w ~cmp_v eqs w2
@@ -1165,7 +1167,10 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     let cmp_m = cmp_mon cmp_v in
     MonMap.fold (fun m (wl, wr) (kept, popped) ->
         if sb_touches_mon sb m then
-          let m_w = subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
+          let m_w =
+            match MonMap.find_opt m sb with
+            | Some w_m -> w_m
+            | None -> subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
           let from_l = affine_map_to_list (fun lhs ->
               diff ~cmp_v (subst_w ~cmp_v sb lhs) m_w) wl in
           let from_r = affine_map_to_list (fun rhs ->
