@@ -1,0 +1,5 @@
+external val need : ∀i, k[min||max (k, i) ∧ 1 ≤ k]. Integer i → Bool
+
+val f : ∀n[n ≤ 0]. Integer n → Bool
+
+val at_boundary : Bool

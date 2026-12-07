@@ -439,6 +439,8 @@ let tests = "Proposer" >::: [
                 "spectral_cyclic_value", InvarGenTTest.Num_abduction;
                 "caller_cyclic_value", InvarGenTTest.Num_abduction;
                 "folded_quadratic_cycle", InvarGenTTest.Num_abduction;
+                "fixed_orbit", InvarGenTTest.Num_budget;
+                "folded_cyclic_value", InvarGenTTest.Num_budget;
               ];
             (* General acyclic written numeric alias opening remains available. *)
             let acyclic_alias = {|
