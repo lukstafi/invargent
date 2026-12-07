@@ -6,7 +6,10 @@ is true only of even arguments. This script rewrites each such declaration to
 a floor-division type and runs InvarGenT on the result, with the flags the
 example has in bench/programs.tsv and the checker on.
 
-The source scan is for the checked-in DSolve fixtures. It rewrites only
+The source scan is for the checked-in DSolve fixtures. For a migrated row
+whose exact-division control `<name>_exact.gadt` exists beside `<name>.gadt`,
+the script reads `<name>_exact.gadt` as the exact baseline while keeping the
+row's name and flags from `bench/programs.tsv`. It rewrites only
 column-one div2/div4 declarations with the exact type spelling below and
 counts textual name occurrences outside their declaration prefixes. It does
 not parse GADT syntax or distinguish calls from mentions in comments, strings
@@ -69,6 +72,14 @@ FORMS = {
 }
 
 EDIT = re.compile(r"\A\(\* floor: (.*?) \*\)\n")
+
+
+def baseline_source_path(name, examples_dir=ev.EXAMPLES):
+    """Return the exact-division control when present, otherwise the fixture."""
+    exact = os.path.join(examples_dir, name + "_exact.gadt")
+    if os.path.exists(exact):
+        return exact
+    return os.path.join(examples_dir, name + ".gadt")
 
 
 def variant(source, form):
@@ -369,7 +380,8 @@ def main():
         # The whole programs first, then the tier's other programs.
         rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
         for name, flags in rows:
-            source = open(os.path.join(ev.EXAMPLES, name + ".gadt")).read()
+            with open(baseline_source_path(name), encoding="utf-8") as f:
+                source = f.read()
             prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
             if not prims and name not in whole:
                 continue

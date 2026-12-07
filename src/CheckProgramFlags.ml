@@ -5,10 +5,11 @@
    note. Recognised tags (comma-separated, no whitespace or duplicates):
    "cyclic". Any other column count, empty tag segment, duplicate tag, or
    unknown tag fails closed.
-   Exact-division controls named [<base>_exact] stay outside the manifest;
-   each must pair with an existing [<base>] row in bench/programs.tsv and
-   use the same compiler flags as that row (an unpaired [*_exact] fixture or
-   a flag mismatch fails closed).
+   Exact-division controls named [<base>_exact] stay outside the manifest
+   (a [*_exact] row in bench/programs.tsv is rejected); each must pair with
+   an existing [<base>] row in bench/programs.tsv and use the same compiler
+   flags as that row (an unpaired [*_exact] fixture or a flag mismatch fails
+   closed).
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
@@ -149,11 +150,15 @@ let () =
   let report format = Printf.ksprintf (fun message ->
       incr failures;
       Printf.eprintf "%s: %s\n" table message) format in
+  let exact_suffix = "_exact" in
+  let exact_len = String.length exact_suffix in
   In_channel.with_open_text table (fun input ->
       In_channel.input_lines input |> List.iteri (fun i line ->
           if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
             match String.split_on_char '\t' line with
             | [name; _; flags; tags; _] when name <> "" ->
+              if String.ends_with ~suffix:exact_suffix name then
+                report "%s: exact control must stay outside the manifest" name;
               if Hashtbl.mem rows name then report "duplicate row for %s" name;
               validate_tags (report "%s") name tags;
               let expected = expected_flags name (Hashtbl.find_all fixtures name) in
@@ -164,8 +169,6 @@ let () =
                 report "%s: expected \"%s\", found \"%s\"" name
                   (show_flags expected) (String.concat " " actual)
             | _ -> report "line %d must have five tab-separated columns" (i + 1)));
-  let exact_suffix = "_exact" in
-  let exact_len = String.length exact_suffix in
   Hashtbl.to_seq_keys fixtures |> List.of_seq |> List.sort_uniq String.compare
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then

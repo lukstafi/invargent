@@ -24,7 +24,6 @@ import csv
 import glob
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -1626,12 +1625,6 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
 
 
 class FloorDivisionControlsTest(unittest.TestCase):
-    FLOOR_DECL = re.compile(
-        r"^external let (div([24])) : ∀n\. Integer n → "
-        r"∃k\[\2 k ≤ n ∧ n ≤ \2 k \+ [13]\]\. Integer k(?= = )",
-        re.M,
-    )
-
     def test_exact_controls_stay_outside_manifest_and_pair_with_dsolve_floor_rows(self):
         rows = evaluate.load_programs()
         by_name = {r[0]: r for r in rows}
@@ -1663,18 +1656,35 @@ class FloorDivisionControlsTest(unittest.TestCase):
             self.assertEqual(by_name[base][1], "dsolve", base)
             exact_src = read_text(os.path.join(evaluate.EXAMPLES, exact_name + ".gadt"))
             floor_src = read_text(os.path.join(evaluate.EXAMPLES, base + ".gadt"))
+            exact_prims = [
+                (m.group(1), int(m.group(2)))
+                for m in floor_division.EXACT.finditer(exact_src)
+            ]
             self.assertTrue(
-                floor_division.EXACT.search(exact_src),
+                exact_prims,
                 f"{exact_name}.gadt must declare exact div2/div4",
             )
             self.assertFalse(
                 floor_division.EXACT.search(floor_src),
                 f"{base}.gadt must not declare exact div2/div4",
             )
-            self.assertTrue(
-                self.FLOOR_DECL.search(floor_src),
-                f"{base}.gadt must declare existential floor div2/div4",
+            floor_lines = floor_src.splitlines()
+            for prim, divisor in exact_prims:
+                expected_prefix = (
+                    floor_division.FORMS["existential"](prim, divisor) + " = "
+                )
+                self.assertTrue(
+                    any(line.startswith(expected_prefix) for line in floor_lines),
+                    f"{base}.gadt must declare {expected_prefix!r}",
+                )
+            self.assertEqual(
+                floor_division.baseline_source_path(base),
+                os.path.join(evaluate.EXAMPLES, exact_name + ".gadt"),
             )
+        self.assertEqual(
+            floor_division.baseline_source_path("liquid_bcopy"),
+            os.path.join(evaluate.EXAMPLES, "liquid_bcopy.gadt"),
+        )
 
     def test_check_program_flags_enforces_exact_control_pairing_and_flags(self):
         if not os.path.exists(CHECK_FLAGS_EXE):
@@ -1731,6 +1741,14 @@ class FloorDivisionControlsTest(unittest.TestCase):
             self.assertIn(
                 'exact control flags "" disagree with "-full_annot" in row prog',
                 res_mismatch.stderr,
+            )
+
+            listed_exact_tsv = ok_tsv + "prog_exact\tdsolve\t-full_annot\t\t\n"
+            res_listed = run_check(ok_ml, listed_exact_tsv)
+            self.assertNotEqual(res_listed.returncode, 0)
+            self.assertIn(
+                "prog_exact: exact control must stay outside the manifest",
+                res_listed.stderr,
             )
 
 
