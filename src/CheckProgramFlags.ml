@@ -5,6 +5,10 @@
    note. Recognised tags (comma-separated, no whitespace or duplicates):
    "cyclic". Any other column count, empty tag segment, duplicate tag, or
    unknown tag fails closed.
+   Exact-division controls named [<base>_exact] stay outside the manifest;
+   each must pair with an existing [<base>] row in bench/programs.tsv and
+   use the same compiler flags as that row (an unpaired [*_exact] fixture or
+   a flag mismatch fails closed).
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
@@ -151,19 +155,32 @@ let () =
             match String.split_on_char '\t' line with
             | [name; _; flags; tags; _] when name <> "" ->
               if Hashtbl.mem rows name then report "duplicate row for %s" name;
-              Hashtbl.replace rows name ();
               validate_tags (report "%s") name tags;
               let expected = expected_flags name (Hashtbl.find_all fixtures name) in
               let actual = String.split_on_char ' ' (String.trim flags)
                            |> List.filter ((<>) "") in
+              Hashtbl.replace rows name actual;
               if not (flags_match expected actual) then
                 report "%s: expected \"%s\", found \"%s\"" name
                   (show_flags expected) (String.concat " " actual)
             | _ -> report "line %d must have five tab-separated columns" (i + 1)));
+  let exact_suffix = "_exact" in
+  let exact_len = String.length exact_suffix in
   Hashtbl.to_seq_keys fixtures |> List.of_seq |> List.sort_uniq String.compare
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then
-        match expected_flags name (Hashtbl.find_all fixtures name) with
-        | [] -> ()
-        | flags -> report "%s: missing row for flags \"%s\"" name (show_flags flags));
+        let expected = expected_flags name (Hashtbl.find_all fixtures name) in
+        if String.ends_with ~suffix:exact_suffix name then (
+          let base = String.sub name 0 (String.length name - exact_len) in
+          match Hashtbl.find_opt rows base with
+          | None ->
+            report "%s: exact control has no matching row %s" name base
+          | Some base_actual ->
+            if not (flags_match expected base_actual) then
+              report "%s: exact control flags \"%s\" disagree with \"%s\" in row %s"
+                name (show_flags expected) (String.concat " " base_actual) base)
+        else
+          match expected with
+          | [] -> ()
+          | flags -> report "%s: missing row for flags \"%s\"" name (show_flags flags));
   if !failures <> 0 then exit 1

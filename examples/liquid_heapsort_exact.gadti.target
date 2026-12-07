@@ -1,0 +1,49 @@
+datatype Array : type * int
+
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
+
+external val array_get :
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
+
+external val array_set :
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
+
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
+
+external val div2 : ∀n. Integer (2 n) → Integer n
+
+external val n2i : ∀n. Integer n → Int
+
+external val equal : ∀a. a → a → Bool
+
+external val leq : ∀a. a → a → Bool
+
+external val less : ∀a. a → a → Bool
+
+external val print : String → ()
+
+external val string_make : Int → String → String
+
+external val string_of_int : Int → String
+
+external val abs : Int → Int
+
+external val minus : Int → Int → Int
+
+external val plus : Int → Int → Int
+
+external val int0 : Int
+
+val heapify :
+   ∀i, k, n, a[i ≤ k ∧ 0 ≤ n].
+   Integer i → Array (a, k) → Integer n → ()
+
+val buildheap : ∀k, n, a[k ≤ n]. Integer k → Array (a, n) → ()
+
+val heapsort :
+   ∀i, k, n, a[i ≤ k ∧ k ≤ n].
+   Integer i → Integer k → Array (a, n) → ()
+
+val print_array :
+   ∀i, k, n[0 ≤ n ∧ k ≤ i].
+   Array (String, i) → Integer n → Integer k → ()

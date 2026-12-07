@@ -19,7 +19,7 @@ external let compare : ∀a. a → a → LinOrder =
               if c < 0 then LE else if c > 0 then GT else EQ"
 external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
 
-external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k = "fun x -> x / 2"
 
 let rec look key vec lo hi =
   assert num -1 <= hi;

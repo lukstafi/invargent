@@ -9,7 +9,7 @@ external let array_set :
 external let array_length :
   ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
-external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k = "fun x -> x / 2"
 
 external let n2i : ∀n. Integer n → Int = "fun i -> i"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
@@ -55,7 +55,8 @@ let buildheap size data =
       heapify size data i;
       loop (i - 1))
     else () in
-  loop (div2 size - 1)
+  let half = div2 size in
+  loop (half - 1)
 
 let heapsort maxx size data =
   buildheap size data;
