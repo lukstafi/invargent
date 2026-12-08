@@ -2124,7 +2124,25 @@ let pick = efunction
                   (fun () -> ignore (infer_source ~check:false obs_src));
                 Strategy.reached ()) in
           assert_bool "disabled name_consumed_matches should still report reached when a rewrite applies"
-            (List.memq Strategy.name_consumed_matches reached_obs_off));
+            (List.memq Strategy.name_consumed_matches reached_obs_off);
+          let ncm_only_src =
+            "datatype State : int\n" ^
+            "datacons A : State 0\n" ^
+            "datacons B : State 1\n" ^
+            "external let need_neg : ∀i[i ≤ -1]. Integer i → Bool = \"fun _ -> true\"\n" ^
+            "let f : ∀i[0 ≤ i]. State i → Bool = fun s -> " ^
+            "let t = (match s with A -> 0 | B -> 1) in need_neg t" in
+          List.iter (fun (label, disabled) ->
+              let reached =
+                Strategy.without disabled (fun () ->
+                    assert_rejected label Num_budget
+                      (fun () -> ignore (infer_source ~check:false ncm_only_src));
+                    Strategy.reached ()) in
+              assert_bool (label ^ ": branch_packages must stay unreached without existential packages")
+                (not (List.memq Strategy.branch_packages reached));
+              assert_bool (label ^ ": name_consumed_matches should be reached when a consumed GADT match rewrites")
+                (List.memq Strategy.name_consumed_matches reached))
+            ["ncm-only default", []; "ncm-only disabled", ["name_consumed_matches"]]);
       ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
