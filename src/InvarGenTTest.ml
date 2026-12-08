@@ -1254,6 +1254,19 @@ test (let p = run 3 (S (S Z)) in observe p)
           (not (contains rendered_phantom "-> ."));
         assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
           (contains rendered_phantom "Refl");
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let _, annot_phantom_cycle = infer_source
+                "external type Phantom : type = \"unit\"\n\
+                 datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+                 datatype Box : type\ndatacons Wrap : ∀a. a ⟶ Box a\n\
+                 datatype Pack\ndatacons Mk : ∀a. Eq (a, Phantom a) * a ⟶ Pack\n\
+                 let f = function\n  | Mk (Refl, x) -> (match Wrap x with Wrap _ -> True)\n  | _ -> False" in
+            Checker.check_program annot_phantom_cycle;
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (f (Mk (Refl, ())))"
+                      annot_phantom_cycle));
         let _, annot_two_cns = infer_source
             "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
              datatype Box\n\

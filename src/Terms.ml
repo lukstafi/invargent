@@ -1135,13 +1135,15 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         aux def
         aux body
     | App (Lam (ann, [], _), def, _) when export_refutation ann <> None ->
+      let pr_refut_pat = unsome (export_refutation ann) in
       let per_branch = branch_result_type ann in
       let outer ppf node = if not per_branch then pr_ann ppf node in
-      fprintf ppf "@[<0>%a(match@ @[<4>%a%a%a@] with@ _ -> .)%a@]"
+      fprintf ppf "@[<0>%a(match@ @[<4>%a%a%a@] with@ %t@ ->@ .)%a@]"
         outer (MatchResOpen ann)
         pr_ann (MatchValOpen ann)
         aux def
         pr_ann (MatchVal ann)
+        pr_refut_pat
         outer (MatchRes ann)
     | App (Lam (ann, cls, _), def, _) ->
       let per_branch = branch_result_type ann in

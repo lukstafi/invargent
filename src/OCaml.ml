@@ -203,31 +203,34 @@ let bind_scheme_vars ctx scope_tvars id_names vs =
       else ids, st, names)
     ([], scope_tvars, id_names) vs
 
-let scheme_to_oscheme ctx (vs, _, ty) =
-  let vs_ids, scope_tvars, _ =
-    bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
+let scheme_with_scope ctx scope_tvars id_names (vs, _, ty) =
+  let vs_ids, scope_tvars, id_names =
+    bind_scheme_vars ctx scope_tvars id_names vs in
   let local_tvars = Hashtbl.create 4 in
   let oty = typ_to_oty ctx scope_tvars local_tvars ty in
-  let extra_ids = Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
-  extra_ids, oty
+  let all_ids = Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
+  all_ids, vs_ids, scope_tvars, id_names, oty
+
+let scheme_to_oscheme ctx sch =
+  let all_ids, _, _, _, oty =
+    scheme_with_scope ctx VarMap.empty IntMap.empty sch in
+  all_ids, oty
 
 let rec subst_oty sb = function
   | OVar id as t -> Option.value (IntMap.find_opt id sb) ~default:t
   | OCons (c, args) -> OCons (c, List.map (subst_oty sb) args)
   | OFun (a, b) -> OFun (subst_oty sb a, subst_oty sb b)
 
+let fresh_subst ctx vs =
+  List.fold_left (fun sb id -> IntMap.add id (OVar (fresh_ovar ctx)) sb)
+    IntMap.empty vs
+
 let instantiate_oscheme ctx (vs, ty) =
   if vs = [] then ty
-  else
-    let sb =
-      List.fold_left (fun sb id -> IntMap.add id (OVar (fresh_ovar ctx)) sb)
-        IntMap.empty vs in
-    subst_oty sb ty
+  else subst_oty (fresh_subst ctx vs) ty
 
 let instantiate_constr ctx ci =
-  let sb =
-    List.fold_left (fun sb id -> IntMap.add id (OVar (fresh_ovar ctx)) sb)
-      IntMap.empty ci.c_vs in
+  let sb = fresh_subst ctx ci.c_vs in
   List.map (subst_oty sb) ci.c_args, subst_oty sb ci.c_res
 
 let rec deref eqs = function
@@ -237,19 +240,37 @@ let rec deref eqs = function
      | None -> t)
   | t -> t
 
-let rec occurs ~prim_typs eqs id t =
+type occur_kind = No_occur | Under_prim | Direct
+
+let join_occur a b =
+  match a, b with
+  | Direct, _ | _, Direct -> Direct
+  | Under_prim, _ | _, Under_prim -> Under_prim
+  | No_occur, No_occur -> No_occur
+
+let rec occurs_kind ~prim_typs eqs id t =
   match deref eqs t with
-  | OVar id' -> id = id'
-  | OCons (c, _) when CNames.mem c prim_typs -> false
-  | OCons (_, args) -> List.exists (occurs ~prim_typs eqs id) args
-  | OFun (a, b) -> occurs ~prim_typs eqs id a || occurs ~prim_typs eqs id b
+  | OVar id' -> if id = id' then Direct else No_occur
+  | OCons (c, args) ->
+    let in_args =
+      List.fold_left (fun acc a -> join_occur acc (occurs_kind ~prim_typs eqs id a))
+        No_occur args in
+    if CNames.mem c prim_typs then
+      match in_args with No_occur -> No_occur | Under_prim | Direct -> Under_prim
+    else in_args
+  | OFun (a, b) ->
+    join_occur (occurs_kind ~prim_typs eqs id a) (occurs_kind ~prim_typs eqs id b)
 
 let rec unify_oty ~prim_typs eqs t1 t2 =
   match deref eqs t1, deref eqs t2 with
   | OVar id1, OVar id2 when id1 = id2 -> eqs
   | OVar id, t | t, OVar id ->
-    if occurs ~prim_typs eqs id t then raise Ocaml_type_clash
-    else IntMap.add id t eqs
+    (* Keep [eqs] acyclic: an occurrence only beneath an external alias stays
+       opaque without recording a cyclic substitution. *)
+    (match occurs_kind ~prim_typs eqs id t with
+     | Direct -> raise Ocaml_type_clash
+     | Under_prim -> eqs
+     | No_occur -> IntMap.add id t eqs)
   (* External type aliases may be non-injective or alias any OCaml type,
      so treat them as opaque before comparing constructor arguments. *)
   | OCons (c1, _), _ when CNames.mem c1 prim_typs -> eqs
@@ -401,9 +422,9 @@ let rec infer_oty ctx env eqs scope_tvars = function
      | None -> None)
   | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
     infer_oty ctx env eqs scope_tvars e
-  | Letrec (_, ((vs, _, ty), _), x, _, e2, _) ->
-    let vs_ids, scope1, _ = bind_scheme_vars ctx scope_tvars IntMap.empty vs in
-    let oty = typ_to_oty ctx scope1 (Hashtbl.create 4) ty in
+  | Letrec (_, (sch, _), x, _, e2, _) ->
+    let _, vs_ids, _, _, oty =
+      scheme_with_scope ctx scope_tvars IntMap.empty sch in
     infer_oty ctx ((x, (vs_ids, oty)) :: env) eqs scope_tvars e2
   | Letin (_, p, e1, e2, _) ->
     let e1_ty =
@@ -455,6 +476,14 @@ let ann_to_otys ctx scope_tvars = function
     Some (typ_to_oty ctx scope_tvars local_tvars arg_ty,
           typ_to_oty ctx scope_tvars local_tvars ret_ty)
 
+let lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann =
+  match Option.map (deref eqs) expected with
+  | Some (OFun (a, r)) -> a, Some r, anchored
+  | _ ->
+    match ann_to_otys ctx scope_tvars ann with
+    | Some (a, r) -> a, Some r, false
+    | None -> OVar (fresh_ovar ctx), None, false
+
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
   let rec aux ~anchored ~expected env eqs scope_tvars id_names = function
     | (Var _ | Num _ | String _) as e -> e
@@ -470,11 +499,14 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     | App (Lam (ann, cls, lam_loc), scrut, loc) ->
       let scrut' = aux ~anchored:false ~expected:None env eqs scope_tvars id_names scrut in
       let ann_otys = ann_to_otys ctx scope_tvars ann in
+      let inferred_scrut = infer_oty ctx env eqs scope_tvars scrut' in
+      let scrut_anchored = inferred_scrut <> None in
       let scrut_oty =
-        match infer_oty ctx env eqs scope_tvars scrut', ann_otys with
+        match inferred_scrut, ann_otys with
         | Some st, Some (at, _) ->
-          (try ignore (unify_oty ~prim_typs:ctx.prim_typs eqs st at); st
-           with Ocaml_type_clash -> st)
+          (match unify_oty ~prim_typs:ctx.prim_typs eqs st at with
+           | eqs' -> apply_eqs eqs' st
+           | exception Ocaml_type_clash -> st)
         | Some st, None -> st
         | None, Some (at, _) -> at
         | None, None -> OVar (fresh_ovar ctx) in
@@ -484,7 +516,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         | None, Some (_, rt) -> Some rt
         | None, None -> None in
       let lam' =
-        postprocess_lam ~anchored:true env eqs scope_tvars id_names
+        postprocess_lam ~anchored:scrut_anchored env eqs scope_tvars id_names
           ann cls lam_loc scrut_oty body_expected in
       App (lam', scrut', loc)
     | App (e1, e2, loc) ->
@@ -501,18 +533,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       App (e1', e2', loc)
     | Lam (ann, cls, loc) ->
       let scrut_oty, body_expected, is_anchored =
-        match expected with
-        | Some exp_ty ->
-          (match deref eqs exp_ty with
-           | OFun (a, r) -> a, Some r, anchored
-           | _ ->
-             match ann_to_otys ctx scope_tvars ann with
-             | Some (a, r) -> a, Some r, false
-             | None -> OVar (fresh_ovar ctx), None, false)
-        | None ->
-          match ann_to_otys ctx scope_tvars ann with
-          | Some (a, r) -> a, Some r, false
-          | None -> OVar (fresh_ovar ctx), None, false in
+        lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann in
       postprocess_lam ~anchored:is_anchored env eqs scope_tvars id_names
         ann cls loc scrut_oty body_expected
     | AssertFalse _ as e -> e
@@ -521,10 +542,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     (* Assertions are statically guaranteed to hold. *)
     | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
       aux ~anchored ~expected env eqs scope_tvars id_names e
-    | Letrec (docu, (((vs, _, ty), _) as ann), x, e1, e2, loc) ->
-      let vs_ids, scope1, names1 =
-        bind_scheme_vars ctx scope_tvars id_names vs in
-      let oty = typ_to_oty ctx scope1 (Hashtbl.create 4) ty in
+    | Letrec (docu, (sch, _ as ann), x, e1, e2, loc) ->
+      let _, vs_ids, scope1, names1, oty =
+        scheme_with_scope ctx scope_tvars id_names sch in
       let env' = (x, (vs_ids, oty)) :: env in
       let e1' = aux ~anchored:true ~expected:(Some oty) env' eqs scope1 names1 e1 in
       let e2' = aux ~anchored ~expected env' eqs scope_tvars id_names e2 in
@@ -553,12 +573,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       Letin (docu, p', e1', e2', loc)
     | ExLam (ety_id, cls, loc) ->
       let scrut_oty, body_expected, is_anchored =
-        match expected with
-        | Some exp_ty ->
-          (match deref eqs exp_ty with
-           | OFun (a, r) -> a, Some r, anchored
-           | _ -> OVar (fresh_ovar ctx), None, false)
-        | None -> OVar (fresh_ovar ctx), None, false in
+        lam_target_otys ctx ~anchored ~expected eqs scope_tvars None in
       postprocess_clauses ~anchored:is_anchored ~wrap:(fun cls' -> ExLam (ety_id, cls', loc))
         env eqs scope_tvars id_names None cls loc scrut_oty body_expected
 
@@ -849,10 +864,9 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     altsyn := false;
     let env = (name, scheme_to_oscheme ctx tysch) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | ILetRecVal (docu, name, expr, ((vs, _, ty) as tysch), [], elim_extypes, _, _)::prog ->
-    let vs_ids, scope_tvars, id_names =
-      bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
-    let oty = typ_to_oty ctx scope_tvars (Hashtbl.create 4) ty in
+  | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
+    let _, vs_ids, scope_tvars, id_names, oty =
+      scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, (vs_ids, oty)) :: env in
     let expr =
       postprocess ctx ~anchored:true ~expected:(Some oty) env scope_tvars id_names
@@ -864,13 +878,12 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
       name pr_typscheme (tysch, false) (pr_expr funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | ILetVal (docu, p, e, ((vs, _, ty) as tysch), bound_schs, elim_extypes, _, _)::prog ->
+  | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
     let vdef = match p with
       | One _ | PVar _ -> true
       | Zero | PAnd _ | PCons _ -> false in
-    let vs_ids, scope_tvars, id_names =
-      bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
-    let oty = typ_to_oty ctx scope_tvars (Hashtbl.create 4) ty in
+    let _, vs_ids, scope_tvars, id_names, oty =
+      scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let e =
       postprocess ctx ~anchored:vdef ~expected:(Some oty) env scope_tvars id_names
         elim_extypes.opened e in
@@ -895,10 +908,9 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
           | _, bindings -> bindings @ env
           | exception Ocaml_type_clash -> env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | ILetRecVal (docu, name, expr, ((vs, _, ty) as tysch), tests, elim_extypes, _, _)::prog ->
-    let vs_ids, scope_tvars, id_names =
-      bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
-    let oty = typ_to_oty ctx scope_tvars (Hashtbl.create 4) ty in
+  | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
+    let _, vs_ids, scope_tvars, id_names, oty =
+      scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, (vs_ids, oty)) :: env in
     let expr =
       postprocess ctx ~anchored:true ~expected:(Some oty) env scope_tvars id_names
