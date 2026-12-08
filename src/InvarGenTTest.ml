@@ -1848,20 +1848,23 @@ let pick = efunction
           (hetero_sibling_box "m ≤ 5");
         assert_rejects "heterogeneous Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
           (hetero_sibling_box "m ≤ 6");
-        let disjoint_int_box bound =
+        let multi_int_box bound =
           "datatype Box : int * type\n" ^
           "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
-          "datacons BHigh : ∀m, n[10 ≤ n]. Box (m, Integer n)\n" ^
+          "datacons BHigh : ∀m, n[10 ≤ n ∧ n ≤ 20]. Box (m, Integer n)\n" ^
+          "datacons BMid : ∀m, n[30 ≤ n ∧ n ≤ 40]. Box (m, Integer n)\n" ^
           "datatype Flag : type\ndatacons Left : Flag Int\ndatacons Right : Flag Bool\n" ^
-          "external let use_high : ∀j[10 ≤ j]. Integer j → Bool = \"fun _ -> true\"\n" ^
+          "external let use_high : ∀j[10 ≤ j ∧ j ≤ 20]. Integer j → Bool = \"fun _ -> true\"\n" ^
+          "external let use_mid : ∀j[30 ≤ j ∧ j ≤ 40]. Integer j → Bool = \"fun _ -> true\"\n" ^
           phantom_max5 ^
           "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → Bool = fun b y fl -> match b with\n" ^
           "  | BWrap -> let t = mk 0 in (match fl with Left -> use y t | Right -> use y t)\n" ^
-          "  | BHigh -> use_high y" in
+          "  | BHigh -> use_high y\n" ^
+          "  | BMid -> use_mid y" in
         assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" "f"
-          (disjoint_int_box "m ≤ 5");
-        assert_rejects "disjoint integer Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
-          (disjoint_int_box "m ≤ 6"));
+          (multi_int_box "m ≤ 5");
+        assert_rejects "multi-arm integer Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
+          (multi_int_box "m ≤ 6"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in
