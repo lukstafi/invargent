@@ -66,6 +66,9 @@ and ('a, 'b) clause =
 
 val expr_loc : ('a, 'b) expr -> lc
 val clause_loc : ('a, 'b) clause -> lc
+(** Whether [name] occurs free in the expression, respecting shadowing by
+    patterns and local bindings. *)
+val expr_uses_var : string -> ('a, 'b) expr -> bool
 
 type alien_subterm =
   | Num_term of NumDefs.term
@@ -458,6 +461,7 @@ val pr_expr :
   ?export_progseq:(string * string * string) ->
   ?export_runtime_failure:string ->
   ?branch_result_type:('b -> bool) ->
+  ?export_refutation:('b -> (Format.formatter -> unit) option) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit
 val pr_uexpr : Format.formatter -> uexpr -> unit
