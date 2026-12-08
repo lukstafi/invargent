@@ -145,12 +145,13 @@ let renaming_sb = VarMap.map (fun w -> TVar w, dummy_loc)
 let renaming_assoc sb = varmap_of_assoc
     (List.map (fun (v, w) -> v, (TVar w, dummy_loc)) sb)
 
-(* Return renaming of [vs], creating fresh [rvs] pairs when
-   needed and adding them as locals of [b] in [q].
+(* Return renaming of [vs], creating fresh [rvs] pairs when needed and,
+   unless [readonly], adding them as locals of [b] in [q].
    [self_owned] means [vs] will be reused as new [b] parameters. *)
-let matchup_vars ~self_owned q b vs =
+let matchup_vars ?(readonly=false) ~self_owned q b vs =
   let orvs =
-    try Hashtbl.find q.b_renaming b with Not_found -> assert false in
+    if readonly then Hashtbl.find q.b_renaming b
+    else try Hashtbl.find q.b_renaming b with Not_found -> assert false in
   let nvs = List.filter (fun v->not (VarMap.mem v orvs)) vs in
   let nrvs =
     if self_owned
@@ -166,7 +167,7 @@ let matchup_vars ~self_owned q b vs =
     (String.concat ", "
        (List.map (fun (v,w)->var_str v^":="^var_str w)
           (varmap_to_assoc nrvs))); *]*)
-  q.add_b_vs_of b nrvs;
+  if not readonly then q.add_b_vs_of b nrvs;
   (* [orvs] stores a [delta] substitution, [delta] is absent from [vs] *)
   varmap_merge nrvs orvs
 
@@ -245,63 +246,35 @@ let sb_brs_PredB q rol par brs = List.map
       concl)
   brs
 
-let sb_atom_pred q posi rol sol = function
+let sb_atom_pred ?(readonly=false) q posi rol sol = function
   | PredVarU (i, (TVar b as t), loc) as a ->
+    if readonly && not (Hashtbl.mem q.b_renaming b) then [a] else
     (try
        let vs, phi = List.assoc i sol in
        (*[* Format.printf
          "sb_atom_pred: U posi=%b@ chi%d(%s)=@ %a@\n%!"
          posi i (var_str b) pr_ans (vs,phi); *]*)
        let renaming =
-         renaming_sb (matchup_vars (not posi) q b vs) in
+         renaming_sb (matchup_vars ~readonly ~self_owned:(not posi) q b vs) in
        replace_loc loc
          (sb_phi_unary t (subst_formula renaming phi))
      with Not_found -> [a])  
   | PredVarB (i, (TVar b as t1), t2, loc) as a ->
+    if readonly && not (Hashtbl.mem q.b_renaming b) then [a] else
     (try
        let vs, phi = List.assoc i rol in
        (*[* Format.printf
          "sb_atom_pred: B posi=%b@ chi%d(%s,%a)=@ %a@\n%!"
          posi i (var_str b) pr_ty t2 pr_ans (vs,phi); *]*)
        let renaming =
-         renaming_sb (matchup_vars posi q b vs) in
+         renaming_sb (matchup_vars ~readonly ~self_owned:posi q b vs) in
        replace_loc loc
          (sb_phi_binary t1 t2 (subst_formula renaming phi))
      with Not_found -> [a])
   | a -> [a]
 
-let matchup_vars_readonly ~self_owned q b vs =
-  let orvs = Hashtbl.find q.b_renaming b in
-  let nvs = List.filter (fun v->not (VarMap.mem v orvs)) vs in
-  let nrvs =
-    if self_owned
-    then List.map (fun v->v, v) nvs
-    else List.map (fun v->v, freshen_var v) nvs in
-  varmap_merge (varmap_of_assoc nrvs) orvs
-
-let sb_arm_atom q posi rol sol = function
-  | PredVarU (i, (TVar b as t), loc) as a ->
-    if not (Hashtbl.mem q.b_renaming b) then [a] else
-    (try
-       let vs, phi = List.assoc i sol in
-       let renaming =
-         renaming_sb (matchup_vars_readonly ~self_owned:(not posi) q b vs) in
-       replace_loc loc
-         (sb_phi_unary t (subst_formula renaming phi))
-     with Not_found -> [a])
-  | PredVarB (i, (TVar b as t1), t2, loc) as a ->
-    if not (Hashtbl.mem q.b_renaming b) then [a] else
-    (try
-       let vs, phi = List.assoc i rol in
-       let renaming =
-         renaming_sb (matchup_vars_readonly ~self_owned:posi q b vs) in
-       replace_loc loc
-         (sb_phi_binary t1 t2 (subst_formula renaming phi))
-     with Not_found -> [a])
-  | a -> [a]
-
-let sb_formula_pred q posi rol sol phi =
-  concat_map (sb_atom_pred q posi rol sol) phi
+let sb_formula_pred ?readonly q posi rol sol phi =
+  concat_map (sb_atom_pred ?readonly q posi rol sol) phi
 
 (* Using "script kappa" because "script chi" is not available. *)
 let pr_chi_subst ppf chi_sb =
@@ -645,6 +618,9 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     let base = invariant_of matching in
     let seeds = VarSet.union keys (NumDefs.fvs_formula base) in
     base @ concat_map (fun b -> relevant_written seeds (written_bounds_of b)) matching in
+  let is_num_live prem_num =
+    let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
+    Aux.is_right (NumS.satisfiable adm) in
   let num_eqs = List.filter (function NumDefs.Eq _ -> true | _ -> false) in
   (* The residual's equations name a branch's local indices by the
      parameters they stand for. *)
@@ -773,9 +749,6 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                   Some (full.cnj_num, concl_num, new_ty) in
             Some (raw_prem, prem, solved_prem.cnj_num, concl, concl_solved))
         rows in
-      let is_num_live (_, _, prem_num, _, _) =
-        let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
-        match NumS.satisfiable adm with Left _ -> false | Right _ -> true in
       let build_with rows_used =
         let public_vars = public_vars_of (fun (_, _, _, _, cs) ->
             match cs with None -> [] | Some (full_num, _, _) -> full_num) rows_used in
@@ -805,7 +778,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       | None ->
         (* A numerically unreachable arm can disagree on an unrefined type
            variable without invalidating live arms; retry on live arms only. *)
-        build_with (List.filter is_num_live live_rows)) in
+        build_with (List.filter (fun (_, _, prem_num, _, _) -> is_num_live prem_num) live_rows)) in
   (* Build quantifier blocks from outermost to innermost by grouping witnesses
      by the set of public keys each precedes under [q.cmp_v]. If those sets
      do not form a nested chain (e.g. a non-preorder test [cmp_v]), fall back
@@ -949,9 +922,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           List.exists (fun a ->
               not (VarSet.is_empty (VarSet.inter required (hidden a)))) nums)
       branch_obligs in
-    let relevant_live = List.filter (fun (_, _, prem_num, _, _) ->
-        let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
-        match NumS.satisfiable adm with Left _ -> false | Right _ -> true) relevant in
+    let relevant_live = List.filter
+        (fun (_, _, prem_num, _, _) -> is_num_live prem_num) relevant in
     if relevant_live = [] then Some true
     else
       let required =
@@ -3169,8 +3141,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       Printexc.raise_with_backtrace exn bt in
   let check_arm residual_state rol sol (arm_prem, arm_guard, arm_loc) =
     let cnj =
-      concat_map (sb_arm_atom q false rol sol) arm_prem @
-      concat_map (sb_arm_atom q true rol sol) arm_guard in
+      sb_formula_pred ~readonly:true q false rol sol arm_prem @
+      sb_formula_pred ~readonly:true q true rol sol arm_guard in
     try
       ignore (satisfiable ~max_rows:!NumS.search_max_rows q residual_state cnj);
       None

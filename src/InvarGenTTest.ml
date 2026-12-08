@@ -26,6 +26,9 @@ let signature_tokens text =
     | token -> read (token :: acc) in
   read []
 
+let equal_signature_tokens a b =
+  signature_tokens a = signature_tokens b
+
 let example_path name =
   let path = "./examples/" ^ name in
   if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
@@ -173,7 +176,7 @@ let run_fixture ~do_ml ~full_annot file out =
       Infer.reset_state ();
       InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
 
-let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=Aux.equal_modulo_layout)
+let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false
     ?richer_answers ?more_general_num
     ?prefer_guess ?ty_abd_timeout
@@ -717,50 +720,38 @@ let tests = "InvarGenT" >::: [
                             " 2>&1 | tr '\\n' ' ' | grep -q 'Exception: *Match_failure'")))
           "only_guarded_arm";
       "arithmetic abduction combines independent premise rows" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "joint_affine_abduction";
+        run_example "joint_affine_abduction";
       "a verified broader guard preserves both caller alternatives" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "broader_guard";
+        run_example "broader_guard";
       "an identity view exposes a constructor invariant to append" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "constructor_value_view";
+        run_example "constructor_value_view";
       "finite constructor observations broaden ordinary value bindings" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "constructor_value_bounds";
+        run_example ~full_annot:true "constructor_value_bounds";
       "affine constructor cycles recover their limiting guards" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "affine_cyclic_values";
+        run_example ~full_annot:true "affine_cyclic_values";
       "spectral bounds admit the sharp caller of a cyclic value" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "spectral_cyclic_value";
+        run_example ~full_annot:true "spectral_cyclic_value";
       "the written octagon covers every field of a fixed-root cycle" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "fixed_orbit";
+        run_example ~full_annot:true "fixed_orbit";
       "the next unfolding excludes a smaller scale" >:: (fun () ->
         let code = input_file (example_path "spectral_cyclic_value" ^ ".gadt") in
         assert_rejects "the first tile requires at least eight thirds" Num_abduction
           (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring"));
       "later caller families can select a deeper common cyclic scheme" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "caller_cyclic_value";
+        run_example ~full_annot:true "caller_cyclic_value";
       "private folds can open afresh at the rotating child" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "folded_cyclic_value";
+        run_example ~full_annot:true "folded_cyclic_value";
       "a plain alias preserves the deep inferred cyclic scheme" >:: (fun () ->
         let source = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀x,y,z[x≤1+z]. Probe (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) ⟶ Probe (x,y,z)\n" ^
           "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀w[1/4096≤w]. Probe (1,0,w) = alias" in
         ignore (infer_source source));
       "folded witnesses cover a point, a box and an unbounded ray through an alias" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "inferred_folded_cycle";
+        run_example ~full_annot:true "inferred_folded_cycle";
       "recursive guards can require a weighted prefix and a zero-slack face" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "weighted_prefix_cycle";
+        run_example ~full_annot:true "weighted_prefix_cycle";
       "recursive values admit the finite word domain and the limiting shear face" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "word_guard_cycle";
+        run_example ~full_annot:true "word_guard_cycle";
       "a caller can violate only the last layer of a recursive guard" >:: (fun () ->
         let source = input_file (example_path "word_guard_cycle" ^ ".gadt") in
         assert_rejects "the fifth layer excludes the caller" Num_abduction
@@ -768,8 +759,7 @@ let tests = "InvarGenT" >::: [
         assert_rejects "the shear fails after three steps" Num_abduction
           (source ^ "\nlet wrong : Shear (-7,6,1) = shear"));
       "ten private folds admit a thousand-step quadratic caller" >::
-        run_example ~full_annot:true ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "folded_quadratic_cycle";
+        run_example ~full_annot:true "folded_quadratic_cycle";
       "the quadratic guard can first fail at step 1024" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
         assert_rejects "one less than the square violates the guard at step 1024" Num_abduction
@@ -1338,12 +1328,10 @@ test (let p = run 3 (S (S Z)) in observe p)
       "GADT match result indices refine inside the branches" >::
         run_example ~full_annot:true "compare_term_indices";
       "repeating a supplier preserves the other upper bound" >::
-        test_case "choice_arms"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "choice_arms";
       "one witness for three equal result indices" >:: test_case "equal_triple";
       "separate existential indices after the first unequal pair" >::
-        test_case "separating_pair"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "separating_pair";
       "an equality client needs a shared result index" >:: (fun () ->
         let program step =
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
@@ -1529,8 +1517,7 @@ let pick = efunction
         assert_rejects "zero does not inhabit the annotated package" Num_abduction
           (code ^ "0"));
       "partial annotation for both symbolic floor shifts" >::
-        test_case "symbolic_floor_hint"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "symbolic_floor_hint";
       "#93: a min requirement projects onto the parameter" >::
         run_example "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
@@ -2339,8 +2326,7 @@ let pick = efunction
          with e -> restore (); raise e);
         restore ());
       "the restarted pair inference gets a fresh widening window" >::
-        test_case ~iterations_timeout:24 "capped_pair"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case ~iterations_timeout:24 "capped_pair";
       "a guarded assertion constrains the matched argument" >:: (fun () ->
         let guard = "let rec f = function x when x <= 0 -> assert false | x -> x\n" in
         ignore (infer_source (guard ^ "let safe = f 1"));
@@ -2385,37 +2371,26 @@ let pick = efunction
            test_case "equal_assert" ());
       "capped climb" >:: test_case "capped_climb";
       "two admissible cap increments at the floor boundary" >::
-        test_case "moving_cap_interval"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "moving floor with an inferred cap increment" >:: test_case "unit_floor_shift"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "moving_cap_interval";
+      "moving floor with an inferred cap increment" >:: test_case "unit_floor_shift";
       "two recursive calls require a nonconvex floor guard" >::
-        test_case "moving_floor_calls"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "moving_floor_calls";
       (* The rising test call alone yields the whole rising region, which
          admits the later stationary call (issue #11). *)
       "a rising test call keeps the later stationary call" >::
-        test_case "moving_floor_rising_test"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "moving_floor_rising_test";
       "reversing the sign of the floor increment" >::
-        test_case "reflected_floor"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "reflected_floor";
       "shared floor indices survive endpoint projection" >::
-        test_case "skew_floor"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "recover a recursive payload from its affine tag" >:: test_case "tagged_floor"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "keep the payload index across signed tag updates" >:: test_case "signed_tag"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "skew_floor";
+      "recover a recursive payload from its affine tag" >:: test_case "tagged_floor";
+      "keep the payload index across signed tag updates" >:: test_case "signed_tag";
       "a redundant constructor arm preserves recursive inference" >::
-        test_case "redundant_supplier"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "redundant_supplier";
       "a supplier cap lowers with the rising floor" >::
-        test_case "tighter_supplier"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "tighter_supplier";
       "recursive callers can use either supplier cap" >::
-        test_case "crossing_caps"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "crossing_caps";
       "restore caller checks after inferring a recursive package" >:: (fun () ->
         let body =
           "datatype Marker\ndatacons Mark : Marker\ndatatype Cargo\ndatacons Box : Cargo\n" ^
@@ -2450,28 +2425,28 @@ let pick = efunction
       "a failed abduction can fit a scalar index from two branches" >:: run_example "scaled_coordinate";
       "a scalar package keeps the common affine equation after an offset" >:: run_example "translated_coordinate";
       "two excluded guards need the same interior package parameter" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "interior_interval";
+        run_example "interior_interval";
       "two interior forbidden bands constrain one recursive call" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_interval_bands";
+        run_example "guarded_interval_bands";
       "a recursive package chooses its key from the input state" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "state_dependent_interval";
+        run_example "state_dependent_interval";
       "private witnesses preserve the public interval bound" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "public_interval_bound";
+        run_example "public_interval_bound";
       "a public package cannot promise a negative result at state zero" >:: (fun () ->
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
         let client = "\nexternal let negative : ∀i[i≤0]. Integer i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
         assert_rejects "the base result is one" Num_abduction (source ^ client));
       "four states choose a recursive interval across two forbidden bands" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "four_state_interval";
+        run_example "four_state_interval";
       "#69: a two-input child key reaches repeated projection row limits" >::
         (fun () ->
           assert_rejects "the guarded search exhausts required projections"
             Guard_projection_budget (input_file (example_path "two_input_interval" ^ ".gadt")));
       "a child interval chooses opposite endpoints at unbounded widths" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "variable_width_interval";
+        run_example "variable_width_interval";
       "a guard can move with an observed input" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "moving_interval_guard";
+        run_example "moving_interval_guard";
       "one recursive opening cannot take a different key for each guard" >:: (fun () ->
         assert_rejects
           "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
@@ -2498,7 +2473,7 @@ let pick = efunction
             (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
         check_and_run annot);
       "one fractional key excludes both possible positive results" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "punctured_two_keys";
+        run_example "punctured_two_keys";
       "a recursive result cannot supply its own refuting key" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
@@ -2544,20 +2519,19 @@ let pick = efunction
         assert_rejects "minus two reaches the second guard" Unavailable_key
           source);
       "a recursive key can be admitted under the consumer guard" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "switched_result_band";
+        run_example "switched_result_band";
       "a fresh admission witness can follow the recursive key" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "private_result_key";
+        run_example "private_result_key";
       "visible package indices may have to move together" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "tied_result_keys";
+        run_example "tied_result_keys";
       "only a fractional payload could reach the native guard" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "fractional_guard_result";
+        run_example "fractional_guard_result";
       "recursive suppliers share an allowance across three result indices" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "shared_result_allowance";
+        run_example "shared_result_allowance";
       "a native argument keeps a separating key available after doubling" >::
-        test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "moving_native_menu";
+        test_case ~num_abd_timeout:40 "moving_native_menu";
       "the argument and recursive result are jointly integral" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "joint_native_guard";
+        run_example "joint_native_guard";
       "independent integer floor results agree at every input" >:: (fun () ->
         let source = {|
 external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
@@ -2636,13 +2610,11 @@ let rec agree2 : ∀n. Integer n → Bool =
               assert_rejects "no candidate or projection work is allowed"
                 Guard_budget source));
       "one affine guard separates both live constructors" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "oblique_guard";
+        run_example "oblique_guard";
       "negative guards share their choices across the live branches" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "coherent_negative_guards";
+        run_example "coherent_negative_guards";
       "an integer package excludes a fractional intersection of two bands" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "lattice_guard";
+        run_example "lattice_guard";
       "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
         let make_source hi_i test_i lower = Printf.sprintf {|
 datatype Nat
@@ -2680,8 +2652,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
           Num_abduction (make_source 1 0 4));
       "the input admits a triangle of indices and one isolated key" >::
-        test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-          "limit_result_keys";
+        test_case ~num_abd_timeout:40 "limit_result_keys";
       "concrete tests choose an admitted key when zero is excluded" >:: (fun () ->
         let source = input_file (example_path "limit_result_keys" ^ ".gadt") in
         (* Translate the phantom key by one, keeping the runtime arguments. *)
@@ -2703,17 +2674,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
       "an odd width requires a fractional phantom index" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "scaled_result_key";
+        run_example "scaled_result_key";
       "all typings keep the actual recursive argument fixed" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
         assert_rejects "flag one fixes the result at one, inside the guard"
           Unavailable_key source);
       "opposite keys cover the same guard in different states" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "opposite_result_bands";
+        run_example "opposite_result_bands";
       "a forced client key exposes the interior guard certificate" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "interior_result_key";
+        run_example "interior_result_key";
       "the second client fixes its key under the first opening" >::
-        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b) "guarded_client_key";
+        run_example "guarded_client_key";
       "conditional admission must respect the exported key domain" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
         assert_rejects "the base returns one and the upper key is unavailable" Num_budget
@@ -3264,22 +3235,15 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         test_case "written_callback";
       "instantiate each required call separately" >:: test_case "marked_calls";
       "empty existential binders and OCaml type names" >:: test_case "packed_payload";
-      "an affine tag survives a reflected recursive input" >:: test_case "affine_tag"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+      "an affine tag survives a reflected recursive input" >:: test_case "affine_tag";
       "written caller cap at crossing rates" >::
-        test_case "crossing_caps_annotated"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "crossing_caps_annotated";
       "a supplier cap depending on twice the rate" >::
-        test_case "double_rate_supplier"
-          ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "moving floor and cap" >:: test_case "moving_floor"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "cap across two result constructors" >:: test_case "split_shifted_climb"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "shifted cap with a symbolic argument" >:: test_case "shifted_capped_climb"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
-      "max-capped climb" >:: test_case "max_capped_climb"
-        ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b);
+        test_case "double_rate_supplier";
+      "moving floor and cap" >:: test_case "moving_floor";
+      "cap across two result constructors" >:: test_case "split_shifted_climb";
+      "shifted cap with a symbolic argument" >:: test_case "shifted_capped_climb";
+      "max-capped climb" >:: test_case "max_capped_climb";
       "binary_plus" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3292,8 +3256,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "binary_plus-harder-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "binary_plus_harder_annotated" ());
+           test_case "binary_plus_harder_annotated" ());
       "flatten_pairs" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3498,8 +3461,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "non_pointwise-fd_comp-harder-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "non_pointwise_fd_comp_harder_annotated" ());
+           test_case "non_pointwise_fd_comp_harder_annotated" ());
       "non_pointwise-zip1-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3535,8 +3497,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "avl_tree_merge3_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "avl_tree_merge3_annotated" ());
+           test_case "avl_tree_merge3_annotated" ());
       "binomial_heap" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3677,8 +3638,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_bsearch2-harder4-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "liquid_bsearch2_harder4_annotated" ());
+           test_case "liquid_bsearch2_harder4_annotated" ());
       "liquid_queen-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3797,8 +3757,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_simplex_step_3_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "liquid_simplex_step_3_annotated" ());
+           test_case "liquid_simplex_step_3_annotated" ());
       "liquid_simplex_step_3a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3814,8 +3773,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_simplex_step_4_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "liquid_simplex_step_4_annotated" ());
+           test_case "liquid_simplex_step_4_annotated" ());
       "liquid_simplex_step_4a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3879,8 +3837,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_rowMax_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "liquid_gauss_rowMax_annotated" ());
+           test_case "liquid_gauss_rowMax_annotated" ());
       "liquid_gauss_rowMax_2" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3917,8 +3874,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_harder_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-             "liquid_gauss_harder_annotated" ());
+           test_case "liquid_gauss_harder_annotated" ());
       "liquid_fft_ffor" >::
         (fun () ->
            skip_if !debug "debug";
