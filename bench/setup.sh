@@ -32,8 +32,12 @@ sha256() {
 # z3 runs the checker and Spacer. CI uses 5.4.1 for the resource-limited
 # moving_interval_guard and moving_native_menu checker tests. On x86_64 Linux
 # the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
-if command -v z3 >/dev/null && z3 --version | grep -q "version $Z3_VERSION "; then
-  say "z3: $(z3 --version) at $(command -v z3)"
+z3_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | grep -q "version $Z3_VERSION "; }
+z3_path="$(command -v z3 || true)"
+if z3_ok "$z3_path"; then
+  say "z3: $("$z3_path" --version) at $z3_path"
+elif z3_ok "$PREFIX/z3"; then
+  say "z3: $("$PREFIX/z3" --version) at $PREFIX/z3"
 elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   z3_dir=z3-$Z3_VERSION-x64-glibc-2.39
   z3_sha=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
@@ -44,17 +48,20 @@ elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   [ "$(sha256 "$ztmp/$z3_dir.zip")" = "$z3_sha" ] \
     || die "z3: checksum mismatch for $z3_dir.zip"
   unzip -q "$ztmp/$z3_dir.zip" "$z3_dir/bin/z3" -d "$ztmp"
+  # The release needs glibc 2.39 or later; try it before it replaces anything.
+  z3_ok "$ztmp/$z3_dir/bin/z3" \
+    || die "z3: the $z3_dir build does not run here; install z3 $Z3_VERSION by hand"
   mkdir -p "$PREFIX"
   install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
   rm -rf "$ztmp"
   say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
-  if command -v z3 >/dev/null && [ "$(command -v z3)" != "$PREFIX/z3" ]; then
-    say "z3: $(command -v z3) comes first on PATH; put $PREFIX ahead of it."
-  fi
-elif command -v z3 >/dev/null; then
-  say "z3: $(z3 --version), not $Z3_VERSION; resource-limited verdicts may differ."
+elif [ -n "$z3_path" ]; then
+  say "z3: $("$z3_path" --version), not $Z3_VERSION; resource-limited verdicts may differ."
 else
   die "z3 is not on PATH: brew install z3, or apt-get install z3"
+fi
+if z3_ok "$PREFIX/z3" && [ -n "$z3_path" ] && ! z3_ok "$z3_path"; then
+  say "z3: $z3_path comes first on PATH; put $PREFIX ahead of it."
 fi
 
 # Eldarica: the native build of the release, which needs no Java.
@@ -140,8 +147,9 @@ if [ "${1:-}" = "--liquid" ]; then
   # those of cabal.project.freeze.
   cd "$HERE/liquid"
   rm -rf dist-newstyle
-  PATH="$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" update
-  PATH="$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" build 2>&1 \
+  # LiquidHaskell runs the z3 it finds on PATH: put the one installed above first.
+  PATH="$PREFIX:$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" update
+  PATH="$PREFIX:$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" build 2>&1 \
     | sed $'s/\x1b\\[[0-9;]*m//g' | grep -a "LIQUID\|rror" || true
 fi
 
