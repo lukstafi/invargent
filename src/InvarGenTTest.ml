@@ -605,6 +605,11 @@ let bounded_wrap guard =
 
 let phantom_max5 = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)"
 
+let choice_decls b1 b2 =
+  "datatype Choice\n" ^
+  "datacons A : ∀n[" ^ b1 ^ "]. Integer n ⟶ Choice\n" ^
+  "datacons B : ∀n[" ^ b2 ^ "]. Integer n ⟶ Choice\n"
+
 let two_sibling_box bound =
   "datatype Box : int * type\n" ^
   "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
@@ -1867,10 +1872,6 @@ let pick = efunction
           (shape1_mka_decls "m + 1 ≤ k" "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
         (* Shape 2: sibling arms with distinct guards sharing an outer mk 0 witness. *)
-        let choice_decls b1 b2 =
-          "datatype Choice\n" ^
-          "datacons A : ∀n[" ^ b1 ^ "]. Integer n ⟶ Choice\n" ^
-          "datacons B : ∀n[" ^ b2 ^ "]. Integer n ⟶ Choice\n" in
         let shape2_use =
           "datatype Phantom : int\n" ^
           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
@@ -1953,6 +1954,78 @@ let pick = efunction
           (hetero_return_a "m ≤ 5");
         assert_rejects "heterogeneous returning-a Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
           (hetero_return_a "m ≤ 6"));
+      "#179: outer witness k before pattern index for i <= max(k, 3)" >:: (fun () ->
+        let choice5 = choice_decls "n ≤ 5" "n ≤ 5" in
+        (* Both witness orders infer the same checked public scheme. *)
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> match c with A x -> let t = mk 0 in use x t | B x -> let t = mk 0 in use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B _ -> True");
+        (* Argument and quantifier order variants in use keep the same answer. *)
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (3, k)" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^
+           "datatype Phantom : int\n" ^
+           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+           "external let use : ∀k, i[i ≤ max (k, 3)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        (* Parameter k in bvs infers 5 <= k directly. *)
+        assert_scheme ~check:true "∀n[5 ≤ n]. Choice → Phantom n → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c t -> match c with A x -> use x t | B x -> use x t");
+        (* Guarded alias and parametric Box m with outer witness k. *)
+        assert_scheme ~check:true "Hidden → Bool" "f"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in\n" ^
+           "  match y with m when m <= 5 -> use m t | _ -> False");
+        assert_scheme ~check:true "∀n[n ≤ 5]. Box n → Bool" "f"
+          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
+           phantom_max5 ^
+           "let f : ∀m[m ≤ 5]. Box m → Bool = fun b -> let t = mk 0 in match b with BWrap x -> use x t");
+        (* Alternating ∀m. ∃k. ∀n without a dummy inner witness. *)
+        let alt_decls n_guard =
+          "datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
+          bounded_wrap n_guard ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+          "external let use : ∀m, i, k[m ≤ k ∧ k ≤ max (m + i, m + -1)]. Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" ^
+          "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
+        (* Unsound outer-witness controls fail in Joint abduction (abd_fail_flag),
+           not by exhausting the step or candidate budgets. *)
+        let assert_rejects_abd_fail msg source =
+          assert_rejects msg Num_budget source;
+          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
+          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
+        assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
+        assert_rejects_abd_fail "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+          (alt_decls "-1 ≤ n ∧ n ≤ 2");
+        assert_rejects_abd_fail "second sibling arm with n <= 6 exceeds k <= 5"
+          (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_rejects_abd_fail "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
+        assert_rejects_abd_fail "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
+        assert_rejects_abd_fail "incompatible sibling arms sharing outer k must be refused"
+          (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
+           "datatype Phantom : int\n" ^
+           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+           "external let use1 : ∀i, k[i ≤ max (k, 3)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "external let use2 : ∀i, k[k ≤ max (i, 4)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use1 x t | B x -> use2 x t"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in
