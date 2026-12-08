@@ -33,6 +33,10 @@ let example_path name =
   let path = "./examples/" ^ name in
   if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
 
+let floor_path name =
+  let path = "./bench/floor/" ^ name in
+  if Sys.file_exists (path ^ ".gadt") then path else "../bench/floor/" ^ name
+
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
     next to it. Tests run in parallel and several share an example, so
@@ -3076,6 +3080,57 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
         assert_scheme ~check:true "Seed → Bool" "g"
           (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
+      "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false" >:: (fun () ->
+        let tested_annotated_src =
+          input_file (floor_path "liquid_bsearch.existential.tested_annotated" ^ ".gadt") in
+        let sigs, annot = infer_source ~check:true tested_annotated_src in
+        Checker.check_program annot;
+        let check_sig name expected =
+          let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool (Printf.sprintf "%s: expected %s, got %s" name expected actual)
+            (signature_tokens expected = signature_tokens actual) in
+        check_sig "look"
+          "∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Integer k → Integer n → Answer a";
+        check_sig "bsearch"
+          "∀n, a[0 ≤ n]. a → Array (a, n) → Answer a";
+        ignore (compile_exported_ml
+          ~run_suffix:(
+            "let () =\n" ^
+            "  assert (bsearch 3 [||] = NotFound);\n" ^
+            "  assert (bsearch 3 [|3|] = Found 3);\n" ^
+            "  assert (bsearch 2 [|3|] = NotFound);\n" ^
+            "  assert (bsearch 4 [|1; 3; 4; 7|] = Found 4);\n" ^
+            "  assert (bsearch 5 [|1; 3; 4; 7|] = NotFound)")
+          annot);
+        (* Reversing the repair reproduces the pre-#254 source, which #205
+           rejects on the unreachable [else NotFound] arm of [if lo <= m]. *)
+        let dead_arm = "      else assert false" in
+        let orig_annotated =
+          replace_all tested_annotated_src ~sub:dead_arm ~by:"      else NotFound" in
+        let saved_flag = !Defs.deadcode_flag in
+        Defs.deadcode_flag := false;
+        Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag) (fun () ->
+            match infer_source orig_annotated with
+            | _ -> assert_failure "original tested_annotated: expected unreachable arm rejection"
+            | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
+              assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+              assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
+              assert_equal ~printer:string_of_int 39 loc.Defs.beg_pos.Lexing.pos_lnum
+            | exception exn ->
+              assert_failure ("original tested_annotated: unexpected " ^
+                              Terms.pr_to_str Terms.pr_exception exn));
+        (* The unannotated twin carries [else assert false] on the same dead
+           arm so the pair differs only by [look]'s type annotation. Without
+           that annotation the rational loop stops before convergence, so #205's
+           post-convergence arm check is not reached on either version. *)
+        let tested_src =
+          input_file (floor_path "liquid_bsearch.existential.tested" ^ ".gadt") in
+        let orig_tested =
+          replace_all tested_src ~sub:dead_arm ~by:"      else NotFound" in
+        assert_rejects "repaired tested variant still stops before convergence"
+          Not_converging tested_src;
+        assert_rejects "original tested variant stops before convergence"
+          Not_converging orig_tested);
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name

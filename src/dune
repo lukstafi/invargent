@@ -61,6 +61,7 @@
  (deps
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)
+  (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
   (env_var INVARGENT_TEST_SLICE)))
 
