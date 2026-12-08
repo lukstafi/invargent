@@ -1213,8 +1213,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          impossible guard from injecting local restrictions or skewing the
          separator search. *)
       let sorted_live cnj =
-        try is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows ~round_int:true cnj)
-        with NumS.Projection_limit -> true in
+        NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows cnj in
       let live_neg, dead_neg =
         List.partition
           (fun (orig, guard, _) ->

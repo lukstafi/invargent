@@ -517,7 +517,57 @@ let tests = "NumS" >::: [
       "2 i+i1=0 ∧ 1≤2 l+i1 ∧ 2 l+i1≤" ^ top ^
       " ∧ min(2 l+i1 + -1," ^ top ^ " + -2 l + -1 i1)≤0" in
     assert_bool "each alternative has its own equality system" (not (possible (endpoints "3")));
-    assert_bool "one attainable alternative suffices" (possible (endpoints "2")));
+    assert_bool "one attainable alternative suffices" (possible (endpoints "2"));
+    (* Bounded inequality-only empty lattice intersections without implied equalities. *)
+    assert_bool "bounded tilted diamond without equalities has no integer point"
+      (not (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "unbounded bystander coordinate does not block bounded cover"
+      (not (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ l≤j ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "lowering the tilted bound admits integer (0, 1)"
+      (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0");
+    assert_bool "lowering the lattice_guard bound admits integer (1, 1)"
+      (possible "0≤i ∧ i≤2 ∧ 1≤l ∧ 10≤5 i+5 l ∧ 5 i+5 l≤19 ∧ -4≤5 i + -5 l ∧ 5 i + -5 l≤4");
+    assert_bool "rational companion coordinate preserves fractional witness (3/2, 1)"
+      (possible "0≤x ∧ x≤2 ∧ 1≤l ∧ 11≤5 x+5 l ∧ 5 x+5 l≤19 ∧ -4≤5 x + -5 l ∧ 5 x + -5 l≤4");
+    assert_bool "rational key stays projected before the bounded integer cover"
+      (not (possible "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "thesis-review-47 inequality pair has a 6-point l projection and no integer point"
+      (not (possible "0≤8 i+7 l ∧ 8 i+7 l≤1 ∧ 2≤12 i+11 l ∧ 12 i+11 l≤3"));
+    assert_bool "thin strip within the 32-point cover is excluded"
+      (not (possible "0≤i ∧ i≤10 ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60"));
+    assert_bool "thin strip wider than the 32-point cap fails closed"
+      (possible "0≤i ∧ i≤40 ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60");
+    assert_bool "unbounded strip fails closed (and admits (61, 60))"
+      (possible "0≤i ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60");
+    assert_bool "single unpinned variable with fractional equality checks integer image"
+      (not (possible "2 i=l ∧ 1≤l ∧ l≤1"));
+    assert_bool "single unpinned variable with fractional equality admits even value"
+      (possible "2 i=l ∧ 1≤l ∧ l≤2");
+    (* Direct checks on satisfiable_sorted and its point-budget boundary. *)
+    let tilted = numeric_formula
+        "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0" in
+    assert_bool "satisfiable_sorted refutes bounded tilted diamond with rational key"
+      (not (satisfiable_sorted ~max_rows:8192 ~max_points:2 tilted));
+    assert_bool "satisfiable_sorted fails closed when max_points is below cover size"
+      (satisfiable_sorted ~max_rows:8192 ~max_points:1 tilted);
+    assert_bool "satisfiable_sorted keeps inhabited neighbor satisfiable"
+      (satisfiable_sorted ~max_rows:8192
+         (numeric_formula "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "satisfiable_sorted refutes all-integer equations without exporting huge ratios"
+      (not (satisfiable_sorted ~max_rows:8192
+              (numeric_formula "i=10000000000 j ∧ j=10000000000 l ∧ 2 k=1")));
+    (* Row-budget exhaustion during bounded cover branching marks Uncovered as inexact. *)
+    with_search_rows 0 (fun () ->
+        assert_equal Covered
+          (common_result_check ~keys:VarSet.empty ~witnesses:VarSet.empty
+             ~admissions:[[]] ~post:[] (numeric_formula "2 i=1 ∧ 0≤j ∧ j≤1"));
+        match common_result_check ~keys:VarSet.empty ~witnesses:VarSet.empty
+                ~admissions:[[]] ~post:[]
+                (numeric_formula "0≤i ∧ i≤1 ∧ 1≤l ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0") with
+        | Uncovered { exact = false; _ } -> ()
+        | Covered -> assert_failure "expected row-budget exhaustion to fail closed"
+        | Uncovered { exact = true; _ } ->
+          assert_failure "row-budget exhaustion must not yield an exact Uncovered verdict"));
   "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
     let keys = VarSet.singleton (VNam (Num_sort, "x"))
     and witnesses = VarSet.singleton (VNam (Int_sort, "l")) in
@@ -1997,6 +2047,136 @@ let tests = "NumS" >::: [
     (match separate_subst q ~keep:VarSet.empty ~apply:true big with
      | _ -> assert_failure "expected int_of_big_int overflow on oversized polynomial term"
      | exception Failure msg when msg = "int_of_big_int" -> ()));
+
+  "#179: abd projects rigid pattern indices out of Subopti goals" >:: (fun () ->
+    let v name = VNam (Int_sort, name) in
+    let make_q ~unis order =
+      let pos x =
+        let rec find idx = function
+          | [] -> None
+          | y :: rest -> if x = y then Some idx else find (idx + 1) rest in
+        find 0 order in
+      let cmp_v v1 v2 = match pos v1, pos v2 with
+        | Some i, Some j when i < j -> Left_of
+        | Some i, Some j when i > j -> Right_of
+        | _ -> Same_quant in
+      let uni_v x = List.mem x unis in
+      {q with cmp_v; uni_v} in
+    let run_abd q ~bvs branches =
+      let branches = List.map (fun (prem, concl) ->
+          true, [],
+          (if prem = "" then [] else numeric_formula prem),
+          (if concl = "" then [] else numeric_formula concl))
+          branches in
+      snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+             ~nonparam_vars:VarSet.empty ~discard:[] branches) in
+    let assert_abd_fails msg q ~bvs branches =
+      match run_abd q ~bvs branches with
+      | ans ->
+        assert_failure (msg ^ ": unexpectedly returned " ^
+                        Format.asprintf "%a" pr_formula ans)
+      | exception (Terms.Suspect _ | Terms.NoAnswer _ | Terms.Contradiction _) -> () in
+    (* Outer witness k before rigid pattern index n: projects n <= 5 into 5 <= k,
+       combining with k <= 5 to fix k = 5. *)
+    let q_outer = make_q ~unis:[v "n"] [v "k"; v "n"] in
+    let ans_outer = run_abd q_outer ~bvs:VarSet.empty
+        ["", "k ≤ 5"; "n ≤ 5", "n ≤ max(k, 3)"] in
+    let st_outer = satisfiable_exn ans_outer in
+    assert_bool "outer-first answer implies k = 5"
+      (implies_cnj st_outer (numeric_formula "k = 5"));
+    assert_bool "k = 5 implies outer-first answer"
+      (implies_cnj (satisfiable_exn (numeric_formula "k = 5")) ans_outer);
+    assert_bool "outer-first answer and premise entail goal"
+      (implies_cnj (satisfiable_exn (ans_outer @ numeric_formula "n ≤ 5"))
+         (numeric_formula "n ≤ max(k, 3)"));
+    (* Two sibling branches sharing the outer witness k. *)
+    let q_two = make_q ~unis:[v "n1"; v "n2"] [v "k"; v "n1"; v "n2"] in
+    let ans_two = run_abd q_two ~bvs:VarSet.empty
+        ["", "k ≤ 5"; "n1 ≤ 5", "n1 ≤ max(k, 3)"; "n2 ≤ 5", "n2 ≤ max(k, 3)"] in
+    let st_two = satisfiable_exn ans_two in
+    assert_bool "two-branch outer-first answer implies k = 5"
+      (implies_cnj st_two (numeric_formula "k = 5"));
+    assert_bool "two-branch answer entails both arms"
+      (implies_cnj (satisfiable_exn (ans_two @ numeric_formula "n1 ≤ 5"))
+         (numeric_formula "n1 ≤ max(k, 3)") &&
+       implies_cnj (satisfiable_exn (ans_two @ numeric_formula "n2 ≤ 5"))
+         (numeric_formula "n2 ≤ max(k, 3)"));
+    (* Reversed order: inner witness k after pattern index n keeps k <= 5 and
+       the unresolved extremum n <= max(k, 3) so k may still vary with n
+       (checked downstream by Invariants.check_hidden_extrema). *)
+    let q_inner = make_q ~unis:[v "n"] [v "n"; v "k"] in
+    let ans_inner = run_abd q_inner ~bvs:VarSet.empty
+        ["", "k ≤ 5"; "n ≤ 5", "n ≤ max(k, 3)"] in
+    let expected_inner = numeric_formula "k ≤ 5 ∧ n ≤ max(k, 3)" in
+    assert_bool "inner-first answer implies k <= 5 and n <= max(k, 3)"
+      (implies_cnj (satisfiable_exn ans_inner) expected_inner);
+    assert_bool "k <= 5 and n <= max(k, 3) imply inner-first answer"
+      (implies_cnj (satisfiable_exn expected_inner) ans_inner);
+    assert_bool "inner-first answer and premise entail goal"
+      (implies_cnj (satisfiable_exn (ans_inner @ numeric_formula "n ≤ 5"))
+         (numeric_formula "n ≤ max(k, 3)"));
+    (* Reflected decreasing-arm case: 5 <= n and 5 <= k with min(k, 7) <= n
+       projects 5 <= n into k <= 5, fixing k = 5. *)
+    let ans_decr = run_abd q_outer ~bvs:VarSet.empty
+        ["", "5 ≤ k"; "5 ≤ n", "min(k, 7) ≤ n"] in
+    let st_decr = satisfiable_exn ans_decr in
+    assert_bool "decreasing-arm answer implies k = 5"
+      (implies_cnj st_decr (numeric_formula "k = 5"));
+    assert_bool "k = 5 implies decreasing-arm answer"
+      (implies_cnj (satisfiable_exn (numeric_formula "k = 5")) ans_decr);
+    assert_bool "decreasing-arm answer and premise entail goal"
+      (implies_cnj (satisfiable_exn (ans_decr @ numeric_formula "5 ≤ n"))
+         (numeric_formula "min(k, 7) ≤ n"));
+    assert_abd_fails "decreasing-arm rejects 6 <= k with 5 <= n"
+      q_outer ~bvs:VarSet.empty ["", "6 ≤ k"; "5 ≤ n", "min(k, 7) ≤ n"];
+    assert_abd_fails "upper bound n <= 5 cannot justify min(k, 7) <= n"
+      q_outer ~bvs:VarSet.empty ["", "5 ≤ k"; "n ≤ 5", "min(k, 7) ≤ n"];
+    (* Negative controls: wrong-direction lower bound, n <= 6 conflict, and unbounded n. *)
+    assert_abd_fails "lower bound 5 <= n cannot justify n <= max(k, 3)"
+      q_outer ~bvs:VarSet.empty ["", "k ≤ 5"; "5 ≤ n", "n ≤ max(k, 3)"];
+    assert_abd_fails "n <= 6 conflicts with k <= 5"
+      q_outer ~bvs:VarSet.empty ["", "k ≤ 5"; "n ≤ 6", "n ≤ max(k, 3)"];
+    assert_abd_fails "unbounded n cannot justify n <= max(k, 3)"
+      q_outer ~bvs:VarSet.empty ["", "k ≤ 5"; "", "n ≤ max(k, 3)"];
+    (* Parametric bound n <= m projects to m <= max(k, 3) when m is in bvs. *)
+    let q_param = make_q ~unis:[v "m"; v "n"] [v "m"; v "k"; v "n"] in
+    let ans_param = run_abd q_param ~bvs:(VarSet.singleton (v "m"))
+        ["", "k ≤ 5"; "n ≤ m", "n ≤ max(k, 3)"] in
+    assert_bool "parametric projection implies m <= max(k, 3)"
+      (implies_cnj (satisfiable_exn ans_param) (numeric_formula "m ≤ max(k, 3)"));
+    assert_bool "parametric answer and premise entail goal"
+      (implies_cnj (satisfiable_exn (ans_param @ numeric_formula "n ≤ m"))
+         (numeric_formula "n ≤ max(k, 3)"));
+    (* Alternating ∀m. ∃k. ∀n preserves m (Left_of k) and eliminates only n. *)
+    let ans_alt = run_abd q_param ~bvs:VarSet.empty
+        ["0 ≤ n ∧ n ≤ 2", "m ≤ k ∧ k ≤ max(m + n, m + -1)"] in
+    assert_bool "alternating prefix solves k = m"
+      (implies_cnj (satisfiable_exn ans_alt) (numeric_formula "k = m"));
+    assert_abd_fails "alternating prefix rejects -1 <= n <= 2"
+      q_param ~bvs:VarSet.empty
+      ["-1 ≤ n ∧ n ≤ 2", "m ≤ k ∧ k ≤ max(m + n, m + -1)"];
+    (* Opposite-sign piecewise disjunction 0 <= n <= 10 => (n <= k \/ 6 <= n) yields k = 6. *)
+    let ans_pw = run_abd q_outer ~bvs:VarSet.empty
+        ["", "k ≤ 6"; "0 ≤ n ∧ n ≤ 10", "min(n + -k, 6 + -n) ≤ 0"] in
+    assert_bool "piecewise disjunction fixes k = 6"
+      (implies_cnj (satisfiable_exn ans_pw) (numeric_formula "k = 6"));
+    assert_abd_fails "piecewise disjunction rejects k <= 5 over rationals"
+      q_outer ~bvs:VarSet.empty
+      ["", "k ≤ 5"; "0 ≤ n ∧ n ≤ 10", "min(n + -k, 6 + -n) ≤ 0"];
+    (* Many unrelated parameter bounds do not exhaust the candidate budget
+       before trying a sufficient witness-only bound 5 <= k. *)
+    let params = List.init 160 (fun i -> v ("m" ^ string_of_int i)) in
+    let q_many = make_q ~unis:(v "n" :: params) (v "k" :: params @ [v "n"]) in
+    let bvs_many = vars_of_list params in
+    let many_prem =
+      Leq (Lin (1, 1, v "n"), Cst (5, 1), dummy_loc) ::
+      List.map (fun m -> Leq (Lin (1, 1, v "n"), Lin (1, 1, m), dummy_loc)) params in
+    let _, ans_many = abd q_many ~bvs:bvs_many ~xbvs:[] ~upward_of:q_many.upward_of
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], [], numeric_formula "k ≤ 5";
+         true, [], many_prem, numeric_formula "n ≤ max(k, 3)"] in
+    assert_bool "witness-only bound 5 <= k is found ahead of 160 parameter bounds"
+      (implies_cnj (satisfiable_exn ans_many) (numeric_formula "k = 5")));
 
   "#183: project_exists charges extremum branch visits against max_rows" >:: (fun () ->
     let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in

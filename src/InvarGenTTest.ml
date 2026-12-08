@@ -98,7 +98,7 @@ let quantifier_free = [
 (** These quantified fixtures require a definite verdict. The checker uses
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
-let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"]
+let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard"]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
    mode. Display the single version reply as a label. When checker logging
@@ -342,6 +342,30 @@ let check_and_run annot =
       close_out ch;
       assert_equal ~printer:string_of_int 0
         (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
+
+let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
+    ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
+  let saved_drop = !OCaml.drop_assert_false in
+  OCaml.drop_assert_false := drop_assert_false;
+  let ml = Filename.temp_file "invargent_export_" ".ml" in
+  let base = Filename.chop_suffix ml ".ml" in
+  Fun.protect ~finally:(fun () ->
+      OCaml.drop_assert_false := saved_drop;
+      List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
+        [".ml"; ".cmi"; ".cmo"]) (fun () ->
+      let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot in
+      let ch = open_out ml in
+      Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+          output_string ch rendered;
+          if run_suffix <> "" then (output_char ch '\n'; output_string ch run_suffix);
+          output_char ch '\n');
+      let cmd = Printf.sprintf "ocamlc %s -c %s" ocamlc_flags (Filename.quote ml) in
+      assert_equal ~msg:("ocamlc failed:\n" ^ rendered) ~printer:string_of_int 0
+        (Sys.command cmd);
+      if run_suffix <> "" then
+        assert_equal ~msg:("ocaml -noinit failed:\n" ^ rendered) ~printer:string_of_int 0
+          (Sys.command ("ocaml -noinit " ^ Filename.quote ml));
+      rendered)
 
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
@@ -610,6 +634,11 @@ let bounded_wrap guard =
   "datatype Bounded\ndatacons BWrap : ∀n[" ^ guard ^ "]. Integer n ⟶ Bounded\n"
 
 let phantom_max5 = phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (k, 3)"
+
+let choice_decls b1 b2 =
+  "datatype Choice\n" ^
+  "datacons A : ∀n[" ^ b1 ^ "]. Integer n ⟶ Choice\n" ^
+  "datacons B : ∀n[" ^ b2 ^ "]. Integer n ⟶ Choice\n"
 
 let two_sibling_box bound =
   "datatype Box : int * type\n" ^
@@ -974,7 +1003,14 @@ test (let p = run 3 (S (S Z)) in observe p)
              let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0" in
         Checker.check_program annot;
         assert_equal ~printer:(fun s -> s) "Integer 0"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)));
+          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
+        List.iter (fun (drop_assert_false, funtys, lettys) ->
+            let rendered =
+              compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                ~run_suffix:"let () = assert (f = 0)" annot in
+            assert_bool ("dead let rec g should be erased:\n" ^ rendered)
+              (not (contains rendered "let rec g")))
+          [true, false, false; false, false, false; false, true, true]);
       "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;
@@ -997,7 +1033,14 @@ test (let p = run 3 (S (S Z)) in observe p)
                      let f = let y = match Both (A, A) with\n  | _ -> True\n  | Both (A, B) -> packaged True in y" in
                 Checker.check_program annot;
                 assert_equal ~printer:(fun s -> s) "Bool"
-                  (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma)))));
+                  (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
+                List.iter (fun (drop_assert_false, funtys, lettys) ->
+                    let rendered =
+                      compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                        ~run_suffix:"let () = assert f" annot in
+                    assert_bool ("incompatible pattern Both (A, B) should be dropped:\n" ^ rendered)
+                      (not (contains rendered "Both (A, B)")))
+                  [true, false, false; false, false, false; false, true, true])));
       "premise-only numeric dead code is rejected under nodeadcode" >:: (fun () ->
         let header =
           "datatype Positive : int\n\
@@ -1058,7 +1101,14 @@ test (let p = run 3 (S (S Z)) in observe p)
                  let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0" in
             Checker.check_program annot;
             assert_equal ~printer:(fun s -> s) "Integer 0"
-              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma))));
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
+            List.iter (fun drop_assert_false ->
+                let rendered =
+                  compile_exported_ml ~drop_assert_false
+                    ~run_suffix:"let () = assert (f = 0)" annot in
+                assert_bool ("dead let rec g should be erased:\n" ^ rendered)
+                  (not (contains rendered "let rec g")))
+              [true; false]));
       "lookup audit: Invariants.solve registers chiK_anchor from negative branch" >:: (fun () ->
         assert_rejects "efunction paired with assert false" Reachable_assert
           "let f = (efunction | x -> 0, assert false)");
@@ -1075,7 +1125,183 @@ test (let p = run 3 (S (S Z)) in observe p)
         let gamma, annot = infer_source
             "let f = function x -> let rec g = runtime_failure \"boom\" in 0" in
         Checker.check_program annot;
-        assert_bool "f inferred" (List.mem_assoc "f" gamma));
+        assert_bool "f inferred" (List.mem_assoc "f" gamma);
+        let rendered =
+          compile_exported_ml
+            ~run_suffix:"let () = match f 0 with exception Failure \"boom\" -> () | _ -> assert false"
+            annot in
+        assert_bool ("live diverging let rec g should drop binder:\n" ^ rendered)
+          (not (contains rendered "let rec g"));
+        assert_bool ("live diverging let rec must keep failwith:\n" ^ rendered)
+          (contains rendered "failwith"));
+      "#188: self-referential dead local let rec before assert false exports valid OCaml" >:: (fun () ->
+        List.iter (fun rhs ->
+            let source =
+              Printf.sprintf
+                "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+                 let f = match A with\n  | B -> let rec g = %s in assert false\n  | A -> 0"
+                rhs in
+            let gamma, annot = infer_source source in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Integer 0"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
+            List.iter (fun (drop_assert_false, funtys, lettys) ->
+                let rendered =
+                  compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                    ~run_suffix:"let () = assert (f = 0)" annot in
+                assert_bool ("self-referential dead let rec g should be erased:\n" ^ rendered)
+                  (not (contains rendered "let rec g")))
+              [true, false, false; false, false, false; false, true, true])
+          ["let _ = g in runtime_failure \"boom\""; "g"; "g + 1"]);
+      "#188: type-impossible GADT arms drop regardless of order and preserve live arms" >:: (fun () ->
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let prefix =
+              "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+               datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
+               let packaged = efunction | True -> 0 | False -> 1\n" in
+            let _, annot_first = infer_source (prefix ^
+                "let f = let y = match Both (A, A) with\n  \
+                 | Both (A, B) -> packaged True\n  | _ -> True in y") in
+            Checker.check_program annot_first;
+            List.iter (fun (funtys, lettys) ->
+                let rendered =
+                  compile_exported_ml ~funtys ~lettys
+                    ~run_suffix:"let () = assert f" annot_first in
+                assert_bool ("Both (A, B) before wildcard should be dropped:\n" ^ rendered)
+                  (not (contains rendered "Both (A, B)")))
+              [false, false; true, true];
+            let _, annot_mid = infer_source (prefix ^
+                "let f = let y = match Both (A, A) with\n  \
+                 | Both (A, A) -> True\n  | Both (A, B) -> packaged True\n  | _ -> False in y") in
+            Checker.check_program annot_mid;
+            let rendered_mid =
+              compile_exported_ml ~run_suffix:"let () = assert f" annot_mid in
+            assert_bool ("Both (A, B) between live arms should be dropped:\n" ^ rendered_mid)
+              (not (contains rendered_mid "Both (A, B)"));
+            let _, annot_fn = infer_source (prefix ^
+                "let f = function\n  | Both (A, A) -> True\n  | Both (B, B) -> False\n  \
+                 | Both (A, B) -> packaged True\n  | Both (B, A) -> packaged False") in
+            Checker.check_program annot_fn;
+            let rendered_fn =
+              compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (f (Both (A, A))); assert (not (f (Both (B, B))))"
+                annot_fn in
+            assert_bool ("Both (A, B) should be dropped from exhaustive function:\n" ^ rendered_fn)
+              (not (contains rendered_fn "Both (A, B)"));
+            assert_bool ("Both (B, A) should be dropped from exhaustive function:\n" ^ rendered_fn)
+              (not (contains rendered_fn "Both (B, A)"))));
+      "#188: all-impossible uninhabited GADT match emits refutation case" >:: (fun () ->
+        let eq_header =
+          "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n" in
+        let _, annot_absurd = infer_source (eq_header ^
+            "let absurd : ∀a. Eq (Int, Bool) → a = function Refl -> assert false") in
+        Checker.check_program annot_absurd;
+        List.iter (fun (drop_assert_false, funtys, lettys) ->
+            let rendered =
+              compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                ~ocamlc_flags:"-w +8-25 -warn-error +8" annot_absurd in
+            assert_bool ("absurd should emit refutation -> .:\n" ^ rendered)
+              (contains rendered "-> ."))
+          [true, false, false; false, false, false; false, true, true];
+        let _, annot_match = infer_source (eq_header ^
+            "let f : ∀a. Eq (Int, Bool) → a = fun x -> match x with Refl -> assert false") in
+        Checker.check_program annot_match;
+        List.iter (fun (funtys, lettys) ->
+            let rendered =
+              compile_exported_ml ~funtys ~lettys
+                ~ocamlc_flags:"-w +8-25 -warn-error +8" annot_match in
+            assert_bool ("match absurd should emit refutation -> .:\n" ^ rendered)
+              (contains rendered "-> ."))
+          [false, false; true, true];
+        let _, annot_apply = infer_source (eq_header ^
+            "let apply : (Eq (Int, Bool) → Bool) → Eq (Int, Bool) → Bool = fun g x -> g x\n\
+             let f : Eq (Int, Bool) → Bool = fun x -> apply (function Refl -> assert false) x") in
+        Checker.check_program annot_apply;
+        let rendered_apply =
+          compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" annot_apply in
+        assert_bool ("unanchored refutation should emit -> .:\n" ^ rendered_apply)
+          (contains rendered_apply "-> .");
+        let _, annot_nested = infer_source (eq_header ^
+            "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+             let f : ∀a. Eq (a, Bool) → Tag a → Bool = fun eq t ->\n  \
+             match eq with\n  | Refl -> (match t with | B -> assert false | A -> True)") in
+        Checker.check_program annot_nested;
+        let rendered_nested =
+          compile_exported_ml ~drop_assert_false:false
+            ~ocamlc_flags:"-w +8-25 -warn-error +8"
+            ~run_suffix:"let () = assert (f Refl A)" annot_nested in
+        assert_bool ("outer-Refl-refined dead arm B should be dropped:\n" ^ rendered_nested)
+          (not (contains rendered_nested "B ->")));
+      "#188: export boundaries preserve inhabited matches, type aliases, and equal_assert" >:: (fun () ->
+        let _, annot_pair = infer_source
+            "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+             datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
+             let f : Pair → Bool = function Both (A, B) -> assert false" in
+        Checker.check_program annot_pair;
+        let rendered_pair =
+          compile_exported_ml
+            ~run_suffix:"let () = match f (Both (A, A)) with exception Assert_failure _ -> () | _ -> assert false"
+            annot_pair in
+        assert_bool ("inhabited Pair match must not emit -> .:\n" ^ rendered_pair)
+          (not (contains rendered_pair "-> ."));
+        let _, annot_alias = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : Eq (Int, Integer 0) → Bool = function Refl -> assert false" in
+        Checker.check_program annot_alias;
+        let rendered_alias = compile_exported_ml annot_alias in
+        assert_bool ("Int/Integer alias must not emit unrefutable -> .:\n" ^ rendered_alias)
+          (not (contains rendered_alias "-> ."));
+        assert_bool ("Int/Integer alias should retain Refl:\n" ^ rendered_alias)
+          (contains rendered_alias "Refl");
+        let _, annot_phantom = infer_source
+            "external type Phantom : type = \"unit\"\n\
+             datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : Eq (Phantom Int, Phantom Bool) → Bool = function Refl -> assert false" in
+        Checker.check_program annot_phantom;
+        let rendered_phantom = compile_exported_ml annot_phantom in
+        assert_bool ("non-injective external alias must not emit -> .:\n" ^ rendered_phantom)
+          (not (contains rendered_phantom "-> ."));
+        assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
+          (contains rendered_phantom "Refl");
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let _, annot_phantom_cycle = infer_source
+                "external type Phantom : type = \"unit\"\n\
+                 datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+                 datatype Box : type\ndatacons Wrap : ∀a. a ⟶ Box a\n\
+                 datatype Pack\ndatacons Mk : ∀a. Eq (a, Phantom a) * a ⟶ Pack\n\
+                 let f = function\n  | Mk (Refl, x) -> (match Wrap x with Wrap _ -> True)\n  | _ -> False" in
+            Checker.check_program annot_phantom_cycle;
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (f (Mk (Refl, ())))"
+                      annot_phantom_cycle));
+        let _, annot_two_cns = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             datatype Box\n\
+             datacons L : Eq (Int, Bool) ⟶ Box\n\
+             datacons R : Eq (Int, Bool) ⟶ Box\n\
+             let f : Box → Bool = function L Refl -> assert false | R Refl -> assert false" in
+        Checker.check_program annot_two_cns;
+        let rendered_two_cns = compile_exported_ml annot_two_cns in
+        assert_bool ("multi-constructor empty payload must fall back instead of _ -> .:\n" ^ rendered_two_cns)
+          (not (contains rendered_two_cns "-> ."));
+        let _, annot_gbox = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             datatype GBox : type\n\
+             datacons L : Eq (Int, Bool) ⟶ GBox Int\n\
+             datacons R : String ⟶ GBox String\n\
+             let f : GBox Int → Bool = function L Refl -> assert false" in
+        Checker.check_program annot_gbox;
+        let rendered_gbox = compile_exported_ml annot_gbox in
+        assert_bool ("multi-constructor GADT with matching constructor must not emit _ -> .:\n" ^ rendered_gbox)
+          (not (contains rendered_gbox "-> ."));
+        let equal_src = input_file (example_path "equal_assert" ^ ".gadt") in
+        let _, annot_eq = infer_source equal_src in
+        Checker.check_program annot_eq;
+        ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
@@ -1873,10 +2099,6 @@ let pick = efunction
           (shape1_mka_decls "m + 1 ≤ k" "0 ≤ n ∧ n ≤ 2" ^
            "let f = fun a -> let t = mk a in function BWrap x -> use t a x");
         (* Shape 2: sibling arms with distinct guards sharing an outer mk 0 witness. *)
-        let choice_decls b1 b2 =
-          "datatype Choice\n" ^
-          "datacons A : ∀n[" ^ b1 ^ "]. Integer n ⟶ Choice\n" ^
-          "datacons B : ∀n[" ^ b2 ^ "]. Integer n ⟶ Choice\n" in
         let shape2_use =
           "datatype Phantom : int\n" ^
           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
@@ -1959,6 +2181,78 @@ let pick = efunction
           (hetero_return_a "m ≤ 5");
         assert_rejects "heterogeneous returning-a Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
           (hetero_return_a "m ≤ 6"));
+      "#179: outer witness k before pattern index for i <= max(k, 3)" >:: (fun () ->
+        let choice5 = choice_decls "n ≤ 5" "n ≤ 5" in
+        (* Both witness orders infer the same checked public scheme. *)
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> match c with A x -> let t = mk 0 in use x t | B x -> let t = mk 0 in use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = let t = mk 0 in function A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B _ -> True");
+        (* Argument and quantifier order variants in use keep the same answer. *)
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^ phantom_use ~mk:"k ≤ 5" ~use:"i ≤ max (3, k)" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_scheme ~check:true "Choice → Bool" "f"
+          (choice5 ^
+           "datatype Phantom : int\n" ^
+           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+           "external let use : ∀k, i[i ≤ max (k, 3)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        (* Parameter k in bvs infers 5 <= k directly. *)
+        assert_scheme ~check:true "∀n[5 ≤ n]. Choice → Phantom n → Bool" "f"
+          (choice5 ^ phantom_max5 ^
+           "let f = fun c t -> match c with A x -> use x t | B x -> use x t");
+        (* Guarded alias and parametric Box m with outer witness k. *)
+        assert_scheme ~check:true "Hidden → Bool" "f"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in\n" ^
+           "  match y with m when m <= 5 -> use m t | _ -> False");
+        assert_scheme ~check:true "∀n[n ≤ 5]. Box n → Bool" "f"
+          ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
+           phantom_max5 ^
+           "let f : ∀m[m ≤ 5]. Box m → Bool = fun b -> let t = mk 0 in match b with BWrap x -> use x t");
+        (* Alternating ∀m. ∃k. ∀n without a dummy inner witness. *)
+        let alt_decls n_guard =
+          "datatype Outer\ndatacons OWrap : ∀m. Integer m ⟶ Outer\n" ^
+          bounded_wrap n_guard ^
+          "datatype T : int\ndatacons MkT : ∀k. T k\n" ^
+          "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
+          "external let use : ∀m, i, k[m ≤ k ∧ k ≤ max (m + i, m + -1)]. Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" ^
+          "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
+        (* Unsound outer-witness controls fail in Joint abduction (abd_fail_flag),
+           not by exhausting the step or candidate budgets. *)
+        let assert_rejects_abd_fail msg source =
+          assert_rejects msg Num_budget source;
+          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
+          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
+        assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
+        assert_rejects_abd_fail "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+          (alt_decls "-1 ≤ n ∧ n ≤ 2");
+        assert_rejects_abd_fail "second sibling arm with n <= 6 exceeds k <= 5"
+          (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
+        assert_rejects_abd_fail "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
+        assert_rejects_abd_fail "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
+          (hidden_wrap ^ phantom_max5 ^
+           "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
+        assert_rejects_abd_fail "incompatible sibling arms sharing outer k must be refused"
+          (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
+           "datatype Phantom : int\n" ^
+           "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
+           "external let use1 : ∀i, k[i ≤ max (k, 3)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "external let use2 : ∀i, k[k ≤ max (i, 4)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
+           "let f = fun c -> let t = mk 0 in match c with A x -> use1 x t | B x -> use2 x t"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in
@@ -2291,10 +2585,44 @@ let rec agree2 : ∀n. Integer n → Bool =
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "coherent_negative_guards";
       "an integer package excludes a fractional intersection of two bands" >::
-        (fun () ->
-          todo "The fractional intersection needs a joint integer feasibility proof (follow-up to #170)";
-          test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-            "lattice_guard" ());
+        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+          "lattice_guard";
+      "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
+        let make_source hi_i test_i lower = Printf.sprintf {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+external let observe : ∀i. Integer i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+external let seed : ∀i[0≤i ∧ i≤%d]. Integer i →
+  ∃l[0≤l ∧ min(l,%d + -3 i + -4 l)≤0 ∧ min(l,3 i + 4 l + -10)≤0
+         ∧ min(l,-5 + -4 i + 3 l)≤0 ∧ min(l,4 i + -3 l)≤0]. Integer l = "fun _ -> 0"
+let rec run : ∀i,j,x[0≤i ∧ i≤%d ∧ 0≤x ∧ x≤1]. (Integer i, Integer j) → Nat →
+  ∃l[0≤l ∧ min(l,%d + -3 i + -4 l)≤0 ∧ min(l,3 i + 4 l + -10)≤0
+         ∧ min(l,-5 + -4 i + 3 l)≤0 ∧ min(l,4 i + -3 l)≤0 ∧ l≤x+3]. Integer l =
+  fun (flag,hi) -> efunction
+  | Z -> let seed_value = seed flag in seed_value
+  | S d -> let prior = run (flag,hi) d in
+           (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
+test (let p = run (%d,2) (S (S Z)) in observe p)
+|} hi_i lower hi_i lower test_i in
+        (* With 0 <= i <= 1, no implied equalities arise; bounded integer cover
+           in common_result_check admits Exclude_bands with the written domain. *)
+        let sigs1, annot1 = infer_source (make_source 1 1 6) in
+        let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
+        assert_bool actual1 (contains actual1 "n ≤ 1 ∧ 0 ≤ n");
+        assert_bool actual1 (contains actual1 "x ≤ 1 ∧ 0 ≤ x");
+        check_and_run annot1;
+        (* With 0 <= i <= 2 and test (run (2,2)), bounded integer feasibility in
+           Abduction.sorted_live prevents narrowing the written domain to 8/5 <= n. *)
+        let sigs2, annot2 = infer_source (make_source 2 2 6) in
+        let actual2 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs2) in
+        assert_bool actual2 (contains actual2 "n ≤ 2 ∧ 0 ≤ n");
+        assert_bool ("domain narrowed unexpectedly: " ^ actual2) (not (contains actual2 "8/5"));
+        check_and_run annot2;
+        (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
+        assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
+          Num_abduction (make_source 1 0 4));
       "the input admits a triangle of indices and one isolated key" >::
         test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "limit_result_keys";

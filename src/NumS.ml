@@ -2416,23 +2416,114 @@ let order_rows order (vars1,_,_) (vars2,_,_) =
     | [], _ -> 1
     | (m1,_)::_, (m2,_)::_ -> cmp_mon order m1 m2
 
+let project_rows ~cmp_v ~rank ~eqn ~ineqn =
+  let order x y =
+    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
+  let reorder = List.map (norm_w ~cmp_v:order) in
+  let _, bounds, _, _ =
+    solve ~charge:(search_row_charge "abd_simple.solve")
+      ~eqn:(reorder eqn) ~ineqn:(reorder ineqn)
+      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
+  bounds
+
 (* Lower a fresh margin below the left side of the required inequality.
    Eliminating private coordinates first gives public upper bounds on the
    margin, hence also on the goal (the margin can equal the goal). *)
 let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
   let margin = Terms.fresh_num_var () in
   let rank v = if v = margin then 1 else if hidden v then 0 else 2 in
-  let order x y =
-    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
-  let reorder = List.map (norm_w ~cmp_v:order) in
-  let below = diff ~cmp_v:order ([[margin],!/1],!/0,loc) (norm_w ~cmp_v:order goal) in
-  let _,bounds,_,_ =
-    solve ~charge:(search_row_charge "abd_simple.solve")
-      ~eqn:(reorder eqn) ~ineqn:(reorder (below::ineqn))
-      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
+  let below = diff ~cmp_v ([[margin],!/1],!/0,loc) goal in
+  let bounds = project_rows ~cmp_v ~rank ~eqn ~ineqn:(below::ineqn) in
   try let _, upper = MonMap.find [margin] bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
+
+(* Eliminate [elim] variables from the strict negation [g1 > 0 /\ g2 > 0]
+   under [eqn] and [ineqn] using a fresh slack [d > 0] entered as
+   [d - g1 <= 0] and [d - g2 <= 0]. Every derived inequality [r + c*d <= 0]
+   with [c > 0] and no [elim] variable yields a sufficient condition
+   [-r <= 0] for [g1 <= 0 \/ g2 <= 0]. *)
+let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
+  let d = Terms.fresh_num_var () in
+  let rank v = if v = d then 2 else if elim v then 0 else 1 in
+  let strict (_, _, lc as g) = diff ~cmp_v ([[d], !/1], !/0, lc) g in
+  match project_rows ~cmp_v ~rank ~eqn ~ineqn:(strict g1 :: strict g2 :: ineqn) with
+  | exception Terms.Contradiction _ -> `Taut
+  | bounds ->
+    let has_elim vs =
+      List.exists (fun (m, _) -> List.exists (fun v -> v <> d && elim v) m) vs in
+    let unit_head = function
+      | ((_, k) :: _, _, _) as w when abs_num k <>/ !/1 ->
+        mult (!/1 // abs_num k) w
+      | w -> w in
+    (* Index negated rows by normalized linear coefficients via [affine_add ~is_lhs:false],
+       keeping the smallest constant (weakest disjunct) in each parallel group in O(n log n). *)
+    let rec collect acc = function
+      | [] -> Some (affine_to_ineqn acc)
+      | (vs, cst, lc) :: rest ->
+        spend_first ();
+        if has_elim vs then collect acc rest
+        else
+          match List.assoc_opt [d] vs with
+          | Some slope when slope >/ !/0 ->
+            let vs' = List.remove_assoc [d] vs in
+            if vs' = [] then
+              if cst >=/ !/0 then None
+              else collect acc rest
+            else
+              let neg = unit_head (norm_w ~cmp_v (mult !/(-1) (vs', cst, lc))) in
+              collect (affine_add ~is_lhs:false neg acc) rest
+          | _ -> collect acc rest in
+    match collect affine_empty (unsolve bounds) with
+    | None -> `Taut
+    | Some rows -> `Bounds rows
+
+(* When a [Subopti_w] goal still mentions a rigid universal outside [bvs] with
+   no existential in the goal to its right, eliminate those rigid universals
+   (and branch-local existentials introduced after them) under the branch
+   premise. Try witness-only bounds before pairing with or trying [bvs] bounds.
+   Returns [true] when the premise already implies the goal. *)
+let try_projected_subopti ~spend_first ~cmp_v ~qcmp_v ~uni_v ~bvs
+    ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a pair =
+  let hidden v = uni_v v && not (VarSet.mem v bvs) in
+  let goal_vs = fvs_2w pair in
+  let goal_ex = VarSet.filter (fun v -> not (uni_v v)) goal_vs in
+  let unguarded_hidden v =
+    hidden v && not (VarSet.exists (fun e -> qcmp_v v e = Left_of) goal_ex) in
+  let bad_vs = VarSet.filter unguarded_hidden goal_vs in
+  if VarSet.is_empty bad_vs then false
+  else
+    let elim v =
+      unguarded_hidden v
+      || (not (VarSet.mem v bvs) && not (VarSet.mem v goal_ex) &&
+          VarSet.exists (fun u -> qcmp_v u v = Left_of) bad_vs) in
+    let p_eqn = List.map (subst_w ~cmp_v eqs_acc0) d_eqn'
+    and p_ineqn = List.map (subst_w ~cmp_v eqs_acc0) d_ineqn' in
+    match projected_subopti_bounds ~spend_first ~cmp_v ~elim
+            ~eqn:p_eqn ~ineqn:p_ineqn pair with
+    | `Taut -> true
+    | `Bounds rows ->
+      let touches_bvs w =
+        VarSet.exists (fun v -> VarSet.mem v bvs) (fvs_w w) in
+      let witness_rows, param_rows =
+        List.partition (fun w -> not (touches_bvs w)) rows in
+      let rec try_pairs = function
+        | [] -> ()
+        | r1 :: rest ->
+          List.iter (fun r2 ->
+              spend_first ();
+              try_trans_a (Subopti_w (r1, r2))) rest;
+          try_pairs rest in
+      try_pairs witness_rows;
+      List.iter (fun r -> try_trans_a (Leq_w r)) witness_rows;
+      List.iter (fun r1 ->
+          List.iter (fun r2 ->
+              spend_first ();
+              try_trans_a (Subopti_w (r1, r2))) param_rows)
+        witness_rows;
+      try_pairs param_rows;
+      List.iter (fun r -> try_trans_a (Leq_w r)) param_rows;
+      false
 
 (* Extend a goal by any combination of equations true in the current
    premise. Keep the goal last: elimination only subtracts an earlier
@@ -2935,7 +3026,15 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                  on a0=@ %a@ ...@\n%!"
                 ddepth pr_w tr pr_w_atom a0;
               *]*)
-              try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs);
+              try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs;
+         (match a0 with
+          | Subopti_w pair ->
+            if try_projected_subopti ~spend_first ~cmp_v ~qcmp_v ~uni_v ~bvs
+                 ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a pair then (
+              passes := true;
+              loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+                c0eqn c0ineqn c0optis c0suboptis)
+          | _ -> ()));
       if not !passes then (
         (* 7c *)
         (*[* Format.printf
@@ -6271,10 +6370,90 @@ let integer_equalities_possible eqs =
       try List.assoc [v] terms with Not_found -> zero) rows in
   spans 0 (List.map column (VarSet.elements vars)) target
 
+let bounded_integer_cover_points = 32
+
+let fvs_affine af acc =
+  CombMap.fold (fun vars _ acc ->
+      List.fold_left (fun acc (m, _) -> VarSet.union (Mon.vars m) acc) acc vars)
+    af acc
+
+let fvs_linear_state eqs bounds =
+  let vars =
+    MonMap.fold (fun m w acc ->
+        VarSet.union (Mon.vars m) (VarSet.union (fvs_w w) acc))
+      eqs VarSet.empty in
+  MonMap.fold (fun m (wl, wr) acc ->
+      VarSet.union (Mon.vars m) (fvs_affine wl (fvs_affine wr acc)))
+    bounds vars
+
+(* Decide whether a solved linear system over integer coordinates can still
+   admit an integer tuple, using [integer_equalities_possible] and a bounded
+   cover over the tightest directly bounded coordinate. Fails closed to [true]
+   on unbounded coordinates or point-budget exhaustion; lets [Projection_limit]
+   propagate so callers can distinguish row-budget exhaustion from an exact
+   witness. *)
+let bounded_integer_cell_possible ~charge ~budget eqs bounds =
+  let rec search eqs bounds =
+    if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
+    if not (integer_equalities_possible eqs) then false
+    else
+      let pinned =
+        MonMap.fold (fun m _ acc ->
+            match Mon.as_var m with
+            | Some v -> VarSet.add v acc | None -> acc)
+          eqs VarSet.empty in
+      let all_vars = fvs_linear_state eqs bounds in
+      if VarSet.exists (fun v -> var_sort v <> Int_sort) all_vars then true
+      else
+        let unpinned = VarSet.elements (VarSet.diff all_vars pinned) in
+        let const_bounds v =
+          match MonMap.find_opt [v] bounds with
+          | None -> None, None
+          | Some (wl, wr) ->
+            Option.map (fun (c, _) -> ceiling_num c) (CombMap.find_opt [] wl),
+            Option.map (fun (c, _) -> floor_num c) (CombMap.find_opt [] wr) in
+        let intervals = List.map (fun v -> v, const_bounds v) unpinned in
+        if List.exists (function _, (Some l, Some h) -> l >/ h | _ -> false) intervals
+        then false
+        else
+          match unpinned with
+          | [] -> true
+          | [_] when MonMap.for_all (fun _ w -> integer_w w) eqs -> true
+          | _ ->
+            let best =
+              List.fold_left (fun acc -> function
+                  | v, (Some l, Some h) ->
+                    let span = h -/ l in
+                    (match acc with
+                     | Some (_, _, _, best_span) when best_span <=/ span -> acc
+                     | _ -> Some (v, l, h, span))
+                  | _ -> acc)
+                None intervals in
+            match best with
+            | None -> true
+            | Some (v, l, h, span) ->
+              if span +/ !/1 >/ !/(!budget) then true
+              else
+                let rec try_points n =
+                  if n >/ h then false
+                  else if !budget <= 0 then true
+                  else (
+                    decr budget;
+                    let eqn = [([[v], !/1], minus_num n, dummy_loc)] in
+                    match solve ~round_int:true ~charge ~eqs ~ineqs:bounds ~eqn
+                            ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) with
+                    | eqs', bounds', _, _ ->
+                      search eqs' bounds' || try_points (n +/ !/1)
+                    | exception Terms.Contradiction _ -> try_points (n +/ !/1)) in
+                try_points l in
+  search eqs bounds
+
 (* Project onto integer coordinates before rounding. In a primitive row
    u+c <= 0, u is an integer linear form. At positive infinitesimal slack
    a positive slack coefficient makes the inequality strict. Rounding each
-   such side gives a rational relaxation of the joint integer problem. *)
+   such side gives a rational relaxation of the joint integer problem, and
+   the bounded point cover excludes finite empty intersections without
+   implied equalities. *)
 let integer_tuple_possible ~slack ~coordinates vars facts =
   let visible = VarSet.add slack coordinates in
   let hidden = VarSet.diff vars visible in
@@ -6290,11 +6469,45 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
     | Subopti_w (a,b) -> [Subopti (rounded a,rounded b,dummy_loc)]
     | Opti_w (a,b) ->
       [leq a; leq b; Subopti (rounded (neg a),rounded (neg b),dummy_loc)] in
+  let charge = row_charge (Some !search_max_rows) in
+  let budget = ref bounded_integer_cover_points in
   List.exists (fun cell ->
       let constraints = concat_map sides (flatten_formula ~cmp_v:compare cell) in
-      try ignore (satisfiable_case_exn (fun eqs _ -> integer_equalities_possible eqs) constraints); true
+      try
+        ignore (satisfiable_case_exn ~round_int:true
+                  (bounded_integer_cell_possible ~charge ~budget) constraints);
+        true
       with Terms.Contradiction _ -> false)
     (project_exists ~vars:hidden facts)
+
+let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cnj =
+  let charge = row_charge max_rows in
+  let budget = ref max_points in
+  let accept eqs bounds =
+    if state_has_nonlinear (eqs, bounds, [], []) then true
+    else
+      let vars = fvs_linear_state eqs bounds in
+      let int_vars, num_vars = VarSet.partition (fun v -> var_sort v = Int_sort) vars in
+      if VarSet.is_empty int_vars then true
+      else if VarSet.is_empty num_vars then
+        bounded_integer_cell_possible ~charge ~budget eqs bounds
+      else
+        let facts = formula_of_state (eqs, bounds, [], []) in
+        List.exists (fun cell ->
+            try
+              ignore (satisfiable_case_charged ~charge ~round_int:true
+                        (bounded_integer_cell_possible ~charge ~budget) cell);
+              true
+            with Terms.Contradiction _ -> false)
+          (project_exists_charged ~charge ~round_int:true
+             ~vars:num_vars facts) in
+  try
+    ignore (satisfiable_case_charged ~charge ~round_int:true accept cnj);
+    true
+  with
+  | Terms.Contradiction _ -> false
+  | Projection_limit | Nonlinear_elimination -> true
+  | Failure msg when msg = "int_of_big_int" -> true
 
 let int_coordinates = VarSet.filter (fun v -> var_sort v = Int_sort)
 
@@ -6318,7 +6531,9 @@ let project_sorted_posts ~pre ~admissions slack ~witnesses posts =
   let integral cell = List.exists (fun admission ->
       match satisfiable (cell @ admission @ pre) with
       | Left _ -> false
-      | Right state -> sorted_point_possible ~slack state) admissions in
+      | Right state ->
+        try sorted_point_possible ~slack state
+        with Projection_limit -> true) admissions in
   concat_map (fun post ->
       let cells = project_exists ~vars:others post in
       if VarSet.is_empty (VarSet.inter integers (fvs_formula post)) then cells else
@@ -6377,8 +6592,9 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
     let realized state =
       if state_has_nonlinear state then raise Nonlinear_elimination;
       try realized ~slack:d state
-      with Failure msg when msg = "int_of_big_int" ->
-        exact := false; true in
+      with
+      | Projection_limit -> exact := false; true
+      | Failure msg when msg = "int_of_big_int" -> exact := false; true in
     let rec collect seen = function
       | lazy LazNil ->
         let seen = unique_sorted seen in
