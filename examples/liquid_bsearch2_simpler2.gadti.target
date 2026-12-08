@@ -22,8 +22,6 @@ external val compare : ∀a. a → a → LinOrder
 
 external val equal : ∀a. a → a → Bool
 
-external val div2 : ∀n. Integer (2 n) → Integer n
-
 external look :
    ∀i, k, n, a[n + 1 ≤ i ∧ k ≤ n + 1 ∧ 0 ≤ k].
    a → Array (a, i) → Integer k → Integer n → ∃i[i ≤ n ∧

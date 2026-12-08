@@ -28,6 +28,7 @@ import gc
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1832,6 +1833,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
             "liquid_bsearch2_harder1_exact",
             "liquid_bsearch2_harder2_exact",
             "liquid_bsearch2_harder3_exact",
+            "liquid_bsearch2_harder4_exact",
             "liquid_heapsort_exact",
             "liquid_fft_simpler_exact",
             "liquid_fft_exact",
@@ -1898,6 +1900,44 @@ class FloorDivisionControlsTest(unittest.TestCase):
         self.assertEqual(
             floor_division.baseline_source_path("liquid_bcopy"),
             os.path.join(evaluate.EXAMPLES, "liquid_bcopy.gadt"),
+        )
+
+    def test_no_non_control_fixture_declares_exact_division(self):
+        # Broader than floor_division.EXACT, which stays anchored to column-one
+        # single-line declarations for the rewriter; this guard also catches
+        # exact div2/div4 declarations split across lines or using ASCII arrows.
+        exact_decl = re.compile(
+            r"\bexternal\s+let\s+div([24])\s*:\s*(?:∀|\\forall|forall)\s*"
+            r"([A-Za-z_][A-Za-z0-9_']*)\s*\.\s*Integer\s*\(\s*\1\s+\2\s*\)\s*"
+            r"(?:→|->)\s*Integer\s+\2\b"
+        )
+        # Positive and negative checks on multiline and commented layouts.
+        multiline_exact = (
+            "external let div2 : ∀n. Integer (2 n) → Integer n =\n"
+            '  "fun x -> x / 2"\n'
+        )
+        self.assertIsNotNone(
+            exact_decl.search(evaluate.without_comments_and_strings(multiline_exact))
+        )
+        commented_exact = (
+            '(* external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2" *)\n'
+        )
+        self.assertIsNone(
+            exact_decl.search(evaluate.without_comments_and_strings(commented_exact))
+        )
+        offenders = []
+        for path in sorted(glob.glob(os.path.join(evaluate.EXAMPLES, "*.gadt"))):
+            name = os.path.basename(path)[:-len(".gadt")]
+            if name.endswith("_exact"):
+                continue
+            code = evaluate.without_comments_and_strings(read_text(path))
+            if exact_decl.search(code):
+                offenders.append(name)
+        self.assertEqual(
+            offenders,
+            [],
+            "non-control fixtures must not declare exact div2/div4: "
+            + ", ".join(offenders),
         )
 
     def test_check_program_flags_enforces_exact_control_pairing_and_flags(self):

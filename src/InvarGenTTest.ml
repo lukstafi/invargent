@@ -3910,9 +3910,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
       "liquid_bsearch2-harder4" >::
         (fun () ->
-           todo "#207 (search and rational relaxation; old exact div2 #147): bsearch uses fun where it needs efunction, and exact div2 fails the checker on odd hi + lo; under harder3's floor div2, typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and that cut";
+           todo "#207, #249 (search and rational relaxation): floor division times out in search and bsearch uses fun where it needs efunction; typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and that cut";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
+      "liquid_bsearch2-harder4-exact" >::
+        (fun () ->
+           todo "#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)";
+           skip_if !debug "debug";
+           test_case "liquid_bsearch2_harder4_exact" ());
       "liquid_bsearch2-harder4-annotated" >::
         (fun () ->
            skip_if !debug "debug";
@@ -4047,7 +4052,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            (* Ideally, we would like to introduce a precondition that
               j <= j' + 1, but InvarGenT only guesses required invariants. *)
-           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n (and preamble has int_elt); suggested .gadti.target precondition is too weak for the base return (checking it strengthens it), while liquid_simplex_step_3_annotated checks step 4's enter_var contract as written";
+           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n; suggested .gadti.target precondition is too weak for the base return (checking it strengthens it), while liquid_simplex_step_3_annotated checks step 4's enter_var contract as written";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_3" ());
       "liquid_simplex_step_3_annotated" >::
@@ -4063,7 +4068,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
              ~only_off_by_1:true "liquid_simplex_step_3a" ());
       "liquid_simplex_step_4" >::
         (fun () ->
-           todo "#207 (search and grammar; old assert false encoding): init_ratio uses assert false where sibling liquid_simplex fixtures use runtime_failure; with runtime_failure and typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails";
+           todo "#207, #249 (search): unannotated times out in search (cycling in pass 8 retry / pass 9); with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_4" ());
       "liquid_simplex_step_4_annotated" >::
