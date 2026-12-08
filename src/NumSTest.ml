@@ -1637,7 +1637,24 @@ let tests = "NumS" >::: [
                            (alias_ok @ numeric_formula "m = 4 ∧ l = 0 ∧ n = 4 ∧ n1 = 2 ∧ j2 = 4 ∧ k = 2")));
         assert_bool "aliased Opti_w neighbour keeps B2 live (m=4 /\\ l=4 /\\ n=4 /\\ n1=4 /\\ j2=0 /\\ k=0)"
           (Aux.is_right (satisfiable
-                           (alias_ok @ numeric_formula "m = 4 ∧ l = 4 ∧ n = 4 ∧ n1 = 4 ∧ j2 = 0 ∧ k = 0")))));
+                           (alias_ok @ numeric_formula "m = 4 ∧ l = 4 ∧ n = 4 ∧ n1 = 4 ∧ j2 = 0 ∧ k = 0")));
+        (* 4. Under -allow_dead_code, validate confirms premise satisfiability
+           across remaining extrema before rejecting a conclusion contradiction:
+           the unreachable branch B in opti_bad is accepted, while a live branch
+           (0 <= m ==> 1 <= n, satisfiable at m=1, n=0, k=0) is still refused. *)
+        nodeadcode := false;
+        let _, dead_ok = run_brs ~unis:opt_unis
+            [[], numeric_formula "1 <= max(n, m)";
+             numeric_formula "m <= 0", numeric_formula "1 <= n";
+             numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl] in
+        assert_bool "-allow_dead_code accepts Opti_w when B is unreachable behind extrema"
+          (implies_cnj (satisfiable_exn dead_ok) (numeric_formula "1 <= max(n, m) ∧ 0 = max(n, k)"));
+        assert_suspect "-allow_dead_code still refuses Opti_w against a live branch conclusion"
+          ~unis:opt_unis
+          [[], numeric_formula "1 <= max(n, m)";
+           numeric_formula "0 <= m", numeric_formula "1 <= n";
+           numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
+          opt_bad_concl));
 
   "#237: Mon.compare matches Stdlib.compare" >:: (fun () ->
     let vars = [

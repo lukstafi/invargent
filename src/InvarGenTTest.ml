@@ -1178,7 +1178,17 @@ test (let p = run 3 (S (S Z)) in observe p)
             Checker.check_program sub_annot;
             assert_bool "Subopti_w neighbour infers f and main"
               (List.mem_assoc "f" sub_gamma && List.mem_assoc "main" sub_gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" sub_annot)));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert main" sub_annot);
+            Defs.nodeadcode := false;
+            let dead_gamma, dead_annot = infer_source opti_bad in
+            Checker.check_program dead_annot;
+            assert_bool "opti_bad is accepted under -allow_dead_code when B is unreachable"
+              (List.mem_assoc "f" dead_gamma);
+            let opti_live_bad =
+              replace_all opti_bad ~sub:"datacons B : ∀m [m ≤ 0]. Branch m"
+                ~by:"datacons B : ∀m [0 ≤ m]. Branch m" in
+            assert_abd_fail "Opti_w against a live B arm is still refused under -allow_dead_code"
+              opti_live_bad));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
