@@ -16,12 +16,14 @@ supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, manifest tag validation, exact-division control pairing and
 CheckProgramFlags negative controls, `separate_precondition` ablation,
-`-no_cycles` ablation over tagged written direct cycles, and CLI selection
-validation for programs, tiers, and solvers.
+`-no_cycles` ablation over tagged written direct cycles, `evaluate.py`
+doctests, and CLI selection validation for programs, tiers, solvers,
+recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
 import csv
+import doctest
 import glob
 import json
 import os
@@ -2013,6 +2015,13 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertIn("selection matches no programs", proc.stderr)
             self.assertEqual(read_text(existing_csv), "sentinel\n")
             self.assertFalse(os.path.exists(dune_trap))
+
+
+class DoctestTest(unittest.TestCase):
+    def test_evaluate_doctests(self):
+        result = doctest.testmod(evaluate, verbose=False)
+        self.assertGreater(result.attempted, 0)
+        self.assertEqual(result.failed, 0)
 
 
 if __name__ == "__main__":
