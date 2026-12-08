@@ -67,6 +67,7 @@ val recursive_answer :
   ?written:Terms.formula -> ?drop_implied_written:bool ->
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
+val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)

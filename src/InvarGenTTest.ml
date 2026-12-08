@@ -1523,6 +1523,30 @@ let pick = efunction
             InvarGenT.check_annotated annot;
             assert_equal ~printer:(fun s -> s) "∀x, y[x ≤ 5 ∧ y=min (0, x)]. RPacket x → Bool"
               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
+          "seven written extrema still skip value-pattern retries (#183)" >:: (fun () ->
+            let pairs k = List.init k (fun i ->
+                let s = string_of_int (i + 1) in "x" ^ s, "y" ^ s) in
+            let mk_def k =
+              let ps = pairs k in
+              let vars = "x," ^ String.concat "," (List.concat_map (fun (a, b) -> [a; b]) ps) in
+              let guard = String.concat " ∧ "
+                  ("x ≤ 5" :: List.map (fun (a, b) -> a ^ " = min(0, " ^ b ^ ")") ps) in
+              let args = String.concat " → "
+                  ("RPacket x" :: List.concat_map (fun (a, b) ->
+                       ["RPacket " ^ a; "RPacket " ^ b]) ps) in
+              let binders = String.concat " "
+                  ("p" :: List.concat_map (fun _ -> ["_"; "_"]) ps) in
+              Printf.sprintf "let f : ∀%s[%s]. %s → Bool = fun %s -> ruse p"
+                vars guard args binders in
+            let ((_, annot7), lines7), reached7 =
+              Strategy.without [] (fun () ->
+                  let res = Trace.capture (fun () -> infer_source (rpacket ^ mk_def 7)) in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_equal ~msg:"7 written extrema should skip value_patterns"
+              ~printer:string_of_int 1 (count_solves lines7);
+            assert_bool "value_patterns should not be consulted for 7 written extrema"
+              (not reached7);
+            InvarGenT.check_annotated annot7);
         ]);
       "#130: keep value-pattern trials when inference narrows the written domain" >:: (fun () ->
         let packet =
