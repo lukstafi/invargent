@@ -1,7 +1,7 @@
 (* Annotated twin of [liquid_gauss_rowMax.gadt].
    [rowMax] has its intended written type and uses [efunction] for its
    existential result; unannotated inference drops the postcondition to
-   [∃n. Integer n]. *)
+   [∃n. Integer n] even with [efunction] alone. *)
 
 external type Matrix : int * int =
   "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"

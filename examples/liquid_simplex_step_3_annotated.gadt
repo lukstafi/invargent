@@ -1,8 +1,9 @@
 (* Annotated twin of [liquid_simplex_step_3.gadt].
-   [enter_var] has the written type declared for it in [liquid_simplex_step_4.gadt].
-   The [Matrix] and [n2f] externals use [float64_elt] and [float_of_int]
-   (as in [liquid_simplex_step_3a.gadt]); the original [todo] hid an
-   [int_elt] mismatch in OCaml export. *)
+   [enter_var] has the written type declared for it in [liquid_simplex_step_4.gadt];
+   the suggested signature in [liquid_simplex_step_3.gadti.target] omits bounds on
+   the base return [j] and is strengthened if checked. The [Matrix] and [n2f]
+   externals use [float64_elt] and [float_of_int] (as in [liquid_simplex_step_3a.gadt]);
+   the original [todo] hid an [int_elt] mismatch in OCaml export. *)
 
 external type Matrix : int * int =
   "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"

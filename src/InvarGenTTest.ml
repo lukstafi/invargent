@@ -97,7 +97,12 @@ let quantifier_free = [
 (** These quantified fixtures require a definite verdict. The checker uses
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
-let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard"]
+let must_decide = [
+  "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
+  "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
+  "non_pointwise_fd_comp_harder_annotated"; "liquid_simplex_step_3_annotated";
+  "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
+]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
    mode. Display the single version reply as a label. When checker logging
@@ -3777,7 +3782,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            (* Ideally, we would like to introduce a precondition that
               j <= j' + 1, but InvarGenT only guesses required invariants. *)
-           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n (and preamble has int_elt); liquid_simplex_step_3_annotated checks with the written type";
+           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n (and preamble has int_elt); suggested .gadti.target precondition is too weak for the base return (checking it strengthens it), while liquid_simplex_step_3_annotated checks step 4's enter_var contract as written";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_3" ());
       "liquid_simplex_step_3_annotated" >::
@@ -3853,7 +3858,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_rowMax" >::
         (fun () ->
            (* The unuseful type inferred is correct, but we want better. *)
-           todo "#207 (search): unannotated drops rowMax postcondition to ∃n. Integer n (and rowMax needs efunction); liquid_gauss_rowMax_annotated checks with the written type";
+           todo "#207 (search): unannotated drops rowMax postcondition to ∃n. Integer n even with efunction alone; liquid_gauss_rowMax_annotated adds efunction and the written type and checks";
            skip_if !debug "debug";
            test_case "liquid_gauss_rowMax" ());
       "liquid_gauss_rowMax_annotated" >::
