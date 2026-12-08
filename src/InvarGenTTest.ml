@@ -1101,6 +1101,84 @@ test (let p = run 3 (S (S Z)) in observe p)
             Checker.check_program dead_annot;
             assert_bool "dead_prog is accepted under -allow_dead_code"
               (List.mem_assoc "f" dead_gamma)));
+      "#259: extremum candidates trigger conclusion-consistency validation" >:: (fun () ->
+        let opti_header =
+          "datatype Branch : int\n\
+           datacons A0 : ∀m. Branch m\n\
+           datacons B : ∀m [m ≤ 0]. Branch m\n\
+           datacons A : ∀m, j1, j2 [0 ≤ j1 ∧ 0 ≤ j2]. Integer j1 * Integer j2 ⟶ Branch m\n\
+           external let tie : ∀m. Branch m → Integer m → Branch m = \"fun b _ -> b\"\n\
+           external let need_max1 : ∀n, m [1 ≤ max(n, m)]. Integer n → Integer m → Bool = \"fun _ _ -> true\"\n\
+           external let need_pos : ∀n [1 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" in
+        let opti_bad = opti_header ^
+          "external let need_opti : ∀n, k [0 = max(n, k)]. Integer n → Integer k → Bool = \"fun _ _ -> true\"\n\
+           let f = fun br m n k ->\n\
+             match tie br m with\n\
+             | A0 -> need_max1 n m\n\
+             | B -> need_pos n\n\
+             | A (_, _) -> need_opti n k" in
+        let opti_ok = opti_header ^
+          "external let need_opti : ∀n, k [0 = max(n + -1, k)]. Integer n → Integer k → Bool = \"fun _ _ -> true\"\n\
+           let f = fun br m n k ->\n\
+             match tie br m with\n\
+             | A0 -> need_max1 n m\n\
+             | B -> need_pos n\n\
+             | A (_, _) -> need_opti n k\n\
+           let main =\n\
+             let _ = f A0 0 1 0 in\n\
+             let _ = f B 0 1 0 in\n\
+             f (A (0, 0)) 0 1 0" in
+        let subopti_header =
+          "datatype Branch : int\n\
+           datacons A0 : ∀i. Branch i\n\
+           datacons B : ∀i [1 ≤ i]. Branch i\n\
+           datacons A : ∀i, m1, m2, m3 [0 ≤ m1 ∧ 0 ≤ m2 ∧ 0 ≤ m3]. Integer m1 * Integer m2 * Integer m3 ⟶ Branch i\n\
+           external let tie : ∀i. Branch i → Integer i → Branch i = \"fun b _ -> b\"\n\
+           external let need_ik : ∀i, k [min(i, k) ≤ 0 ∧ 0 ≤ k]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+           external let need_k0 : ∀k [k = 0]. Integer k → Bool = \"fun _ -> true\"\n" in
+        let subopti_bad = subopti_header ^
+          "external let need_sub : ∀i, k [min(1 + -k, i) ≤ 0]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+           let f = fun br i k ->\n\
+             match tie br i with\n\
+             | A0 -> need_ik i k\n\
+             | B -> need_k0 k\n\
+             | A (_, _, _) -> need_sub i k" in
+        let subopti_ok = subopti_header ^
+          "external let need_sub : ∀i, k [min(-k, i) ≤ 0]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+           let f = fun br i k ->\n\
+             match tie br i with\n\
+             | A0 -> need_ik i k\n\
+             | B -> need_k0 k\n\
+             | A (_, _, _) -> need_sub i k\n\
+           let main =\n\
+             let _ = f A0 1 0 in\n\
+             let _ = f B 1 0 in\n\
+             f (A (0, 0, 0)) 1 0" in
+        let saved_nodeadcode = !Defs.nodeadcode
+        and saved_deadcode = !Defs.deadcode_flag in
+        let assert_abd_fail msg source =
+          assert_rejects msg Num_budget source;
+          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
+          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
+        Fun.protect ~finally:(fun () ->
+            Defs.nodeadcode := saved_nodeadcode;
+            Defs.deadcode_flag := saved_deadcode) (fun () ->
+            Defs.nodeadcode := true;
+            assert_abd_fail "Opti_w contradicting B's conclusion is refused during abduction"
+              opti_bad;
+            assert_abd_fail "Subopti_w contradicting B's conclusion is refused during abduction"
+              subopti_bad;
+            let opti_gamma, opti_annot = infer_source opti_ok in
+            Checker.check_program opti_annot;
+            assert_bool "Opti_w neighbour infers f and main"
+              (List.mem_assoc "f" opti_gamma && List.mem_assoc "main" opti_gamma);
+            ignore (compile_exported_ml ~run_suffix:"let () = assert main" opti_annot);
+            let sub_gamma, sub_annot = infer_source subopti_ok in
+            Checker.check_program sub_annot;
+            assert_bool "Subopti_w neighbour infers f and main"
+              (List.mem_assoc "f" sub_gamma && List.mem_assoc "main" sub_gamma);
+            ignore (compile_exported_ml ~run_suffix:"let () = assert main" sub_annot)));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under

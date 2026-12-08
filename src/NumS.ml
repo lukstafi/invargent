@@ -2904,9 +2904,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         *]*)
         let all_new_vs =
           VarSet.union (vars_of_map fvs_w new_eqn)
-            ((* VarSet.union *) (vars_of_map fvs_w new_ineqn)
-            (* (VarSet.union (vars_of_map fvs_2w optin) *)
-            (*    (vars_of_map fvs_2w suboptin)) *)) in
+            (vars_of_map fvs_w new_ineqn) in
         let new_vs = VarSet.inter bvs all_new_vs in
         (*[* Format.printf
           "NumS.abd_simple: [%d] approaching 7. new_vs=@ %a\
@@ -2915,9 +2913,26 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         *]*)
         (* 7b *)
         if crosses_xparams ~cmp_v:qcmp_v ~bvs new_vs then raise Omit_trans;
-        if not !verif_incremental then
-          ignore (validate all_new_vs
-                    (eqs_acc, ineqs_acc, optis_acc, suboptis_acc));
+        if not !verif_incremental then (
+          (* An extremum enters the answer without passing through [new_ineqn];
+             include both raw and [eqs_acc]-substituted variables so rotated or
+             aliased extrema still trigger conclusion validation. *)
+          let validate_vs =
+            if optin = [] && suboptin = [] then all_new_vs
+            else
+              let fvs_ext pairs =
+                if pairs = [] then VarSet.empty
+                else
+                  let raw = vars_of_map fvs_2w pairs in
+                  if MonMap.is_empty eqs_acc then raw
+                  else
+                    VarSet.union raw
+                      (vars_of_map
+                         (fun p -> fvs_2w (subst_2w ~cmp_v eqs_acc p)) pairs) in
+              VarSet.union all_new_vs
+                (VarSet.union (fvs_ext optin) (fvs_ext suboptin)) in
+          ignore (validate validate_vs
+                    (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)));
         passes := true;
         (*[* Format.printf
           "NumS.abd_simple: [%d] 7a. validated@\n%!" ddepth; *]*)
