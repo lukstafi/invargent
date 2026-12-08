@@ -179,7 +179,7 @@ let concat_monmap f m =
 let mon_has_any vars m = List.exists (fun v -> VarSet.mem v vars) m
 let mon_all_in vars m = List.for_all (fun v -> VarSet.mem v vars) m
 let w_has_nonlinear (mons, _, _) =
-  List.exists (fun (m, _) -> Mon.degree m >= 2) mons
+  List.exists (fun (m, _) -> Mon.is_nonlin m) mons
 
 let w_size (vars, cst, _) =
   (if cst =/ !/0 then 0 else 1) +
@@ -391,8 +391,12 @@ let pr_w_formula ppf atoms =
   pr_sep_list " ∧" pr_w_atom ppf atoms
 
 
-let mult c (vars, cst, loc) =
-  List.map (fun (v,k) -> v, c */ k) vars, c */ cst, loc
+let mult c (vars, cst, loc as w) =
+  if c =/ !/1 then w
+  else if c =/ !/(-1) then
+    List.map (fun (v, k) -> v, minus_num k) vars, minus_num cst, loc
+  else
+    List.map (fun (v, k) -> v, c */ k) vars, c */ cst, loc
 
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
@@ -584,27 +588,51 @@ let subst_mon_by_vars ~cmp_v loc eqs m =
       mul_w ~cmp_v acc factor)
     ([], !/1, loc) m
 
-let subst_w ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w =
-  if MonMap.is_empty eqs then vars, cst, loc else
+(* Single-pass substitution returning [None] when [eqs] touches no monomial
+   in [vars]. Untouched terms stay in their normalized [cmp_mon cmp_v] order
+   and merge once with the substituted terms instead of folding [sum_w] over
+   every entry. *)
+let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
+  if MonMap.is_empty eqs || vars = [] then None else
   let apply_exact (m, k) =
     match MonMap.find_opt m eqs with
     | Some w_m -> mult k w_m
     | None -> [m, k], !/0, loc in
-  let expand_entry (m, k) =
-    match MonMap.find_opt m eqs with
-    | Some w_m -> mult k w_m
-    | None ->
-      if Mon.degree m >= 2 && List.exists (fun v -> MonMap.mem [v] eqs) m then
-        let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
-        let expanded =
-          List.fold_left (fun acc mk -> sum_w ~cmp_v acc (apply_exact mk))
-            ([], prod_cst, loc) prod_mons in
-        mult k expanded
-      else [m, k], !/0, loc in
-  let res_vars, res_cst, _ =
-    List.fold_left (fun acc mk -> sum_w ~cmp_v acc (expand_entry mk))
-      ([], cst, loc) vars in
-  res_vars, res_cst, loc
+  let rec loop untouched_rev touched_acc changed = function
+    | [] ->
+      if not changed then None
+      else if untouched_rev = [] then
+        let res_vars, res_cst, _ = touched_acc in
+        Some (res_vars, res_cst +/ cst, loc)
+      else
+        let res_vars, res_cst, _ =
+          sum_w ~cmp_v (List.rev untouched_rev, cst, loc) touched_acc in
+        Some (res_vars, res_cst, loc)
+    | (m, k as mk) :: rest ->
+      (match MonMap.find_opt m eqs with
+       | Some w_m ->
+         let term = mult k w_m in
+         let touched_acc =
+           if changed then sum_w ~cmp_v touched_acc term else term in
+         loop untouched_rev touched_acc true rest
+       | None ->
+         if Mon.is_nonlin m && List.exists (fun v -> MonMap.mem [v] eqs) m then
+           let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
+           let expanded =
+             List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
+               ([], prod_cst, loc) prod_mons in
+           let term = mult k expanded in
+           let touched_acc =
+             if changed then sum_w ~cmp_v touched_acc term else term in
+           loop untouched_rev touched_acc true rest
+         else
+           loop (mk :: untouched_rev) touched_acc changed rest) in
+  loop [] ([], !/0, loc) false vars
+
+let subst_w ~cmp_v (eqs : w_subst) (w : w) : w =
+  match subst_w_opt ~cmp_v eqs w with
+  | None -> w
+  | Some w' -> w'
 
 let subst_2w ~cmp_v (eqs : w_subst) (w1, w2) =
   subst_w ~cmp_v eqs w1, subst_w ~cmp_v eqs w2
@@ -632,10 +660,7 @@ let subst_ineqs ~cmp_v eqs ineqs = List.map
   ineqs
 
 let sb_touches_mon sb m =
-  MonMap.mem m sb || (Mon.degree m >= 2 && List.exists (fun v -> MonMap.mem [v] sb) m)
-
-let sb_touches_w sb (mons, _, _) =
-  List.exists (fun (m, _) -> sb_touches_mon sb m) mons
+  MonMap.mem m sb || (Mon.is_nonlin m && List.exists (fun v -> MonMap.mem [v] sb) m)
 
 (* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
    or turns its right-hand side into a row mentioning any key of [eqs] (such as
@@ -643,48 +668,57 @@ let sb_touches_w sb (mons, _, _) =
    in place so non-transitive quantifier orderings never cycle. *)
 let apply_sb_to_eqs ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
-  MonMap.fold (fun m (_, _, rhs_loc as rhs) (kept, popped) ->
-      if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
-        MonMap.add m rhs kept, popped
-      else if sb_touches_mon sb m then
-        let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
-        let sub = subst_w ~cmp_v sb full in
-        if zero_p sub then kept, popped
-        else kept, sub :: popped
-      else
-        let (mons', _, _ as rhs') = subst_w ~cmp_v sb rhs in
-        if List.exists (fun (m', _) -> MonMap.mem m' eqs) mons' then
-          let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
-          if zero_p sub then kept, popped
-          else kept, sub :: popped
+  (* When [sb] is small and linear, check once whether any RHS in [sb] can
+     introduce a key of [eqs] instead of probing [eqs] per updated entry. *)
+  let sb_rhs_hits_eqs =
+    MonMap.exists (fun _ (mons, _, _) ->
+        List.exists (fun (m', _) -> MonMap.mem m' eqs) mons) sb in
+  let popped = ref [] in
+  let kept =
+    MonMap.filter_map (fun m (_, _, rhs_loc as rhs) ->
+        if sb_touches_mon sb m then (
+          let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
+          let sub = subst_w ~cmp_v sb full in
+          if not (zero_p sub) then popped := sub :: !popped;
+          None)
         else
-          MonMap.add m rhs' kept, popped)
-    eqs (MonMap.empty, [])
+          match subst_w_opt ~cmp_v sb rhs with
+          | None -> Some rhs
+          | Some (mons', _, _ as rhs') ->
+            if (sb_rhs_hits_eqs || w_has_nonlinear rhs) &&
+               List.exists (fun (m', _) -> MonMap.mem m' eqs) mons' then (
+              let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
+              if not (zero_p sub) then popped := sub :: !popped;
+              None)
+            else Some rhs')
+      eqs in
+  kept, !popped
 
-let subst_one ~cmp_v (m, w) (vars, cst, loc as arg) =
+let subst_one ~cmp_v (m, w) arg =
   let sb = MonMap.singleton m w in
-  if not (sb_touches_w sb arg) then arg
-  else subst_w ~cmp_v sb arg
+  match subst_w_opt ~cmp_v sb arg with
+  | None -> arg
+  | Some w' -> w'
 
 let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
   let sb = MonMap.singleton m_sb w_sb in
   let kept, popped =
     List.fold_left (fun (kept, popped) (m, (_, _, rhs_loc as rhs)) ->
-        if not (sb_touches_mon sb m) && not (sb_touches_w sb rhs) then
-          (m, rhs) :: kept, popped
-        else if sb_touches_mon sb m then
+        if sb_touches_mon sb m then
           let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
           let sub = subst_w ~cmp_v sb full in
           if zero_p sub then kept, popped
           else kept, sub :: popped
         else
-          let (mons', _, _ as rhs') = subst_w ~cmp_v sb rhs in
-          if List.exists (fun (m', _) -> List.mem_assoc m' acc) mons' then
-            let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
-            if zero_p sub then kept, popped
-            else kept, sub :: popped
-          else
-            (m, rhs') :: kept, popped)
+          match subst_w_opt ~cmp_v sb rhs with
+          | None -> (m, rhs) :: kept, popped
+          | Some (mons', _, _ as rhs') ->
+            if List.exists (fun (m', _) -> List.mem_assoc m' acc) mons' then
+              let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
+              if zero_p sub then kept, popped
+              else kept, sub :: popped
+            else
+              (m, rhs') :: kept, popped)
       ([], []) acc in
   List.rev kept, popped
 
@@ -1227,46 +1261,50 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let apply_sb_to_ineqs sb ineqs =
     if MonMap.is_empty sb || MonMap.is_empty ineqs then ineqs, [] else
     let cmp_m = cmp_mon cmp_v in
-    MonMap.fold (fun m (wl, wr) (kept, popped) ->
-        if sb_touches_mon sb m then
-          let m_w =
-            match MonMap.find_opt m sb with
-            | Some w_m -> w_m
-            | None -> subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
-          let from_l = affine_map_to_list (fun lhs ->
-              diff ~cmp_v (subst_w ~cmp_v sb lhs) m_w) wl in
-          let from_r = affine_map_to_list (fun rhs ->
-              diff ~cmp_v m_w (subst_w ~cmp_v sb rhs)) wr in
-          kept, from_l @ from_r @ popped
-        else
-          let needs_pop w w' =
-            let mons', _, _ = w' in
-            List.mem_assoc m mons' ||
-            ((Mon.degree m >= 2 || w_has_nonlinear w || w_has_nonlinear w') &&
-             List.exists (fun (m', _) -> MonMap.mem m' eqs || cmp_m m' m < 0) mons') in
-          let sub_side ~is_lhs ohs af popped =
-            CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
-                let w = mons, cst, lc in
-                if not (sb_touches_w sb w) then
-                  affine_add ~is_lhs w acc_af, acc_pop
-                else
-                  let w' = subst_w ~cmp_v sb w in
-                  if not (needs_pop w w') then (
-                    if affine_mem ~is_lhs:(not is_lhs) w' ohs then (
-                      let mons', cst', lc' = w' in
-                      eqs_implicits := ((m, !/(-1)) :: mons', cst', lc') :: !eqs_implicits);
-                    affine_add ~is_lhs w' acc_af, acc_pop)
-                  else
-                    let row =
-                      if is_lhs then sum_w ~cmp_v ([m, !/(-1)], !/0, lc) w'
-                      else diff ~cmp_v ([m, !/1], !/0, lc) w' in
-                    acc_af, row :: acc_pop)
-              af (affine_empty, popped) in
-          let wl', popped = sub_side ~is_lhs:true wr wl popped in
-          let wr', popped = sub_side ~is_lhs:false wl' wr popped in
-          if CombMap.is_empty wl' && CombMap.is_empty wr' then kept, popped
-          else MonMap.add m (wl', wr') kept, popped)
-      ineqs (MonMap.empty, []) in
+    let popped = ref [] in
+    let kept =
+      MonMap.filter_map (fun m (wl, wr) ->
+          if sb_touches_mon sb m then (
+            let m_w =
+              match MonMap.find_opt m sb with
+              | Some w_m -> w_m
+              | None -> subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
+            let from_l = affine_map_to_list (fun lhs ->
+                diff ~cmp_v (subst_w ~cmp_v sb lhs) m_w) wl in
+            let from_r = affine_map_to_list (fun rhs ->
+                diff ~cmp_v m_w (subst_w ~cmp_v sb rhs)) wr in
+            popped := from_l @ from_r @ !popped;
+            None)
+          else
+            let needs_pop w w' =
+              let mons', _, _ = w' in
+              List.mem_assoc m mons' ||
+              ((Mon.is_nonlin m || w_has_nonlinear w || w_has_nonlinear w') &&
+               List.exists (fun (m', _) -> MonMap.mem m' eqs || cmp_m m' m < 0) mons') in
+            let sub_side ~is_lhs ohs af popped =
+              CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
+                  let w = mons, cst, lc in
+                  match subst_w_opt ~cmp_v sb w with
+                  | None -> affine_add ~is_lhs w acc_af, acc_pop
+                  | Some w' ->
+                    if not (needs_pop w w') then (
+                      if affine_mem ~is_lhs:(not is_lhs) w' ohs then (
+                        let mons', cst', lc' = w' in
+                        eqs_implicits := ((m, !/(-1)) :: mons', cst', lc') :: !eqs_implicits);
+                      affine_add ~is_lhs w' acc_af, acc_pop)
+                    else
+                      let row =
+                        if is_lhs then sum_w ~cmp_v ([m, !/(-1)], !/0, lc) w'
+                        else diff ~cmp_v ([m, !/1], !/0, lc) w' in
+                      acc_af, row :: acc_pop)
+                af (affine_empty, popped) in
+            let wl', p = sub_side ~is_lhs:true wr wl !popped in
+            let wr', p = sub_side ~is_lhs:false wl' wr p in
+            popped := p;
+            if CombMap.is_empty wl' && CombMap.is_empty wr' then None
+            else Some (wl', wr'))
+        ineqs in
+    kept, !popped in
   let ineqs, ineqs'_popped = apply_sb_to_ineqs eqs' ineqs in
   let more_eqn, more_ineqn, more_optis, more_suboptis =
     split_flatten ~charge ~cmp_v cnj in
@@ -3606,40 +3644,125 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
          else
            let brs_n = List.length res in
            let brs_r = ref brs_n in
+           let brs_live = ref false in
            List.map (fun (br, sample) ->
-               br, (fvs_br_concl br, fvs_br_prem br, brs_r, brs_n, br), sample) res)
+               let (_, _, _, (d_eqn, d_ineqn), _) = br in
+               let br_prem_nonlin =
+                 List.exists w_has_nonlinear d_eqn ||
+                 List.exists w_has_nonlinear d_ineqn in
+               br, (fvs_br_concl br, fvs_br_prem br, br_prem_nonlin,
+                    brs_r, brs_live, brs_n, br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
   let validate added_vs (eqs, ineqs, optis, suboptis) =
-    let cand_eqn = unsubst eqs and cand_ineqn = unsolve ineqs in
-    let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
-        cand_eqn cand_ineqn optis suboptis in
-    (* Under [nodeadcode], check every branch whose premise shares a variable
-       with the whole candidate, not only [added_vs]: accumulated constraints
-       can kill a premise transitively or via extrema while a variable-disjoint
-       premise stays satisfiable. *)
-    let cand_vs =
-      if !nodeadcode then
-        fvs_sep_w_formula (cand_eqn, cand_ineqn, optis, suboptis)
-      else VarSet.empty in
+    let chi_sb = lazy (
+      local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
+        (unsubst eqs) (unsolve ineqs) optis suboptis) in
+    let cand_vs = lazy (
+      fvs_sep_w_formula (unsubst eqs, unsolve ineqs, optis, suboptis)) in
+    let eqs_has_nonlin = lazy (
+      MonMap.exists (fun m rhs -> Mon.is_nonlin m || w_has_nonlinear rhs) eqs) in
+    let non_eq_state = lazy (
+      if MonMap.is_empty ineqs && optis = [] && suboptis = [] then
+        VarSet.empty, false
+      else
+        let vs =
+          MonMap.fold (fun m (wl, wr) acc ->
+              let acc = VarSet.union (Mon.vars m) acc in
+              let add_af af a =
+                CombMap.fold (fun mons _ a ->
+                    List.fold_left (fun a (m', _) ->
+                        VarSet.union (Mon.vars m') a) a mons) af a in
+              add_af wr (add_af wl acc))
+            ineqs VarSet.empty in
+        let vs = List.fold_left (fun acc p -> VarSet.union (fvs_2w p) acc) vs optis in
+        let vs = List.fold_left (fun acc p -> VarSet.union (fvs_2w p) acc) vs suboptis in
+        let hits_key = VarSet.exists (fun v -> MonMap.mem [v] eqs) vs in
+        vs, hits_key) in
+    (* Under [nodeadcode], a branch entered solely for premise liveness needs
+       only rational satisfiability of [cand /\ premise]. When [eqs] and the
+       premise are linear and [eqs] is reduced, keys outside
+       [br_prem_vs U non_eq_vs] never constrain the premise, and any remaining
+       equation with a unique free RHS variable outside [br_prem_vs U non_eq_vs]
+       peels away without changing satisfiability. Returns [None] when the
+       premise is guaranteed live, or [Some eqs_sub] with the reduced equations
+       to solve. *)
+    let prem_check_eqs br_prem_vs br_prem_nonlin =
+      if br_prem_nonlin || Lazy.force eqs_has_nonlin then
+        if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
+        then Some eqs else None
+      else
+        let non_eq_vs, non_eq_hits_key = Lazy.force non_eq_state in
+        if non_eq_hits_key then
+          if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
+          then Some eqs else None
+        else
+          let exception Unreduced in
+          try
+            let rel_eqs =
+              VarSet.fold (fun v acc ->
+                  let key = [v] in
+                  match MonMap.find_opt key eqs with
+                  | None -> acc
+                  | Some (rhs, _, _ as w) ->
+                    let free_rhs =
+                      List.fold_left (fun s (m, k) ->
+                          if MonMap.mem m eqs then raise Unreduced;
+                          match m with
+                          | [u] when k <>/ !/0 &&
+                                     not (VarSet.mem u br_prem_vs) &&
+                                     not (VarSet.mem u non_eq_vs) ->
+                            VarSet.add u s
+                          | _ -> s) VarSet.empty rhs in
+                    (key, w, free_rhs) :: acc) br_prem_vs [] in
+            let rec peel rem =
+              match rem with
+              | [] -> []
+              | _ ->
+                let seen1 = ref VarSet.empty and seen2 = ref VarSet.empty in
+                List.iter (fun (_, _, fs) ->
+                    VarSet.iter (fun u ->
+                        if VarSet.mem u !seen1 then seen2 := VarSet.add u !seen2
+                        else seen1 := VarSet.add u !seen1) fs) rem;
+                let unique = VarSet.diff !seen1 !seen2 in
+                if VarSet.is_empty unique then rem
+                else
+                  let next = List.filter (fun (_, _, fs) ->
+                      not (VarSet.exists (fun u -> VarSet.mem u unique) fs)) rem in
+                  if List.length next = List.length rem then rem
+                  else peel next in
+            let rem = peel rel_eqs in
+            if rem = [] &&
+               (VarSet.is_empty non_eq_vs ||
+                not (VarSet.exists (fun v -> VarSet.mem v non_eq_vs) br_prem_vs))
+            then None
+            else
+              let eqs_sub =
+                List.fold_left (fun acc (k, w, _) -> MonMap.add k w acc)
+                  MonMap.empty rem in
+              Some eqs_sub
+          with Unreduced ->
+            if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
+            then Some eqs else None in
     (*[* Format.printf
       "NumS.abd-validate:@ eqs=%a@ ineqs=%a@ optis=%a@ suboptis=%a@ \
        @\n%!"
       pr_w_subst eqs pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)
     (* TODO: introduce use-site substitutions *)
+    let reset_brs () =
+      List.iter (fun (_, _, _, brs_r, brs_live, brs_n, _) ->
+          brs_r := brs_n; brs_live := false) validate_brs in
     try
       List.iter
-        (fun (br_vs, br_prem_vs, brs_r, (_ (*[* as brs_n *]*)),
+        (fun (br_vs, br_prem_vs, br_prem_nonlin, brs_r, brs_live,
+              (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
           let touches_concl =
             VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs in
-          if !verif_all_brs || chi_pos <> [] || touches_concl ||
-             (!nodeadcode &&
-              VarSet.exists (fun v -> VarSet.mem v br_prem_vs) cand_vs)
-          then
+          if !verif_all_brs || chi_pos <> [] || touches_concl then (
             let prem_state =
               (*[* Format.printf
                 "NumS.abd-validate: brs_r=%d; brs_n=%d\
@@ -3654,12 +3777,14 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
               with Terms.Contradiction _ as e -> Left e in
             match prem_state with
             | Right (eqs,ineqs,optis,suboptis) ->
+                brs_live := true;
                 (*[* Format.printf
                   "v_eqs=%a@\nv_ineqs=%a@\nv_optis=%a@\nv_suboptis=%a@\n%!"
                   pr_w_subst eqs pr_ineqs ineqs pr_optis optis
                   pr_suboptis suboptis; *]*)
               let u_eqn, u_ineqn, u_optis, u_suboptis as u =
-                subst_chi ~cmp_v chi_sb chi_pos in
+                if chi_pos = [] then [], [], [], []
+                else subst_chi ~cmp_v (Lazy.force chi_sb) chi_pos in
               (*[* Format.printf
                 "brc_eqn=%a@\nbrc_ineqn=%a@\nbrc_optis=%a@\n\
                  brc_suboptis=%a@\n%!"
@@ -3685,11 +3810,23 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
               if !nodeadcode then (
                 decr brs_r;
                 if !brs_r <= 0 then (deadcode_flag := true; raise e)))
+          else if !nodeadcode && not !brs_live then (
+            match prem_check_eqs br_prem_vs br_prem_nonlin with
+            | None -> brs_live := true
+            | Some eqs_sub ->
+              (try
+                 ignore (solve ~charge:(search_row_charge "abd_branches.validate")
+                           ~eqs:eqs_sub ~ineqs ~optis ~suboptis
+                           ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v);
+                 brs_live := true
+               with Terms.Contradiction _ as e ->
+                 decr brs_r;
+                 if !brs_r <= 0 then (deadcode_flag := true; raise e))))
         validate_brs;
       (*[* Format.printf "NumS.abd-validate: passed@\n%!"; *]*)
-      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs
+      reset_brs ()
     with e ->
-      List.iter (fun (_, _, brs_r, brs_n, _) -> brs_r := brs_n) validate_brs;
+      reset_brs ();
       raise e in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
@@ -3725,7 +3862,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       (List.rev !discarded) in
   let validation =
     map_some
-      (fun (br_vs, _, brs_r, brs_n,
+      (fun (br_vs, _, _, brs_r, _, brs_n,
             (_, chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->

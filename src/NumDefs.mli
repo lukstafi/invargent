@@ -25,6 +25,7 @@ module Mon : sig
   val vars : t -> Defs.VarSet.t
   val has_var : Defs.var_name -> t -> bool
   val degree : t -> int
+  val is_nonlin : t -> bool
   val is_int : t -> bool
   val hvsubst : Defs.var_name Defs.VarMap.t -> t -> t
   val pr : Format.formatter -> t -> unit
