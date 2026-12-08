@@ -1486,6 +1486,83 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#260: single-clause assert-false lambda bound by local let compiles and runs" >::
+        run_example "local_let_assert_false";
+      "#260: single-clause assert-false lambda bound by local let compiles and runs (full_annot)" >::
+        run_example ~full_annot:true "local_let_assert_false";
+      "#260: neighbouring local-let assert-false export shapes compile" >:: (fun () ->
+        let eq_header =
+          "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n" in
+        let check_refutes ?(run_suffix="") label src =
+          let _, annot = infer_source src in
+          Checker.check_program annot;
+          List.iter (fun (drop_assert_false, funtys, lettys) ->
+              let rendered =
+                compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                  ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                  ~run_suffix annot in
+              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
+                (contains rendered "-> ."))
+            [true, false, false; false, false, false; false, true, true] in
+        check_refutes "local let wrapping single-clause match" (eq_header ^
+          "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
+           let h = (fun y -> match y with Refl -> assert false) in h x");
+        check_refutes "multi-argument single-clause assert false lambda" (eq_header ^
+          "let f : Int → Eq (Int, Bool) → Bool = fun y x ->\n  \
+           let h = (fun _ Refl -> assert false) in h y x");
+        check_refutes "local let binding match returning single-clause refutation lambdas"
+          (eq_header ^
+           "let f : Bool → Eq (Int, Bool) → Bool = fun b x ->\n  \
+            let h = match b with\n    \
+            | True -> (function Refl -> assert false)\n    \
+            | False -> (function Refl -> assert false) in h x");
+        check_refutes "local higher-order apply of single-clause refutation lambda"
+          (eq_header ^
+           "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
+            let apply = fun g y -> g y in\n  \
+            apply (function Refl -> assert false) x");
+        check_refutes "local let under enclosing Refl refinement" (eq_header ^
+          "let f : ∀a. Eq (a, Int) → Eq (a, Bool) → Bool = fun e1 e2 ->\n  \
+           match e1 with Refl -> let h = (function Refl -> assert false) in h e2");
+        check_refutes ~run_suffix:"let () = assert (decide (Mk (TInt, Refl)))"
+          "local let under GADT existential refinement" (eq_header ^
+          "datatype Tag : type\ndatacons TInt : Tag Int\ndatacons TBool : Tag Bool\n\
+           datatype Box\ndatacons Mk : ∀a. Tag a * Eq (a, Int) ⟶ Box\n\
+           let rec decide : Box → Bool = function\n  \
+           | Mk (TInt, Refl) -> True\n  \
+           | Mk (TBool, eq) -> let h = (function Refl -> assert false) in h eq");
+        check_refutes "local let under Letin existential disjunction" (eq_header ^
+          "let packaged = efunction | True -> 0 | False -> 1\n\
+           let f : Eq (Int, Bool) → Bool = fun x ->\n  \
+           let _ = packaged True in\n  \
+           let h = (function Refl -> assert false) in\n  \
+           let _ = h x in True");
+        (* Inhabited local-let single-clause lambdas keep their existing fallback/pattern behavior. *)
+        let _, annot_pair = infer_source
+            "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+             datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
+             let f : Pair → Bool = fun p ->\n  \
+             let h = (function Both (A, B) -> assert false) in h p" in
+        Checker.check_program annot_pair;
+        List.iter (fun (funtys, lettys) ->
+            let rendered =
+              compile_exported_ml ~funtys ~lettys
+                ~run_suffix:"let () = match f (Both (A, A)) with exception Assert_failure _ -> () | _ -> assert false"
+                annot_pair in
+            assert_bool ("inhabited Pair local-let must not emit -> .:\n" ^ rendered)
+              (not (contains rendered "-> .")))
+          [false, false; true, true];
+        let _, annot_alias = infer_source (eq_header ^
+            "let f : Eq (Int, Integer 0) → Bool = fun x ->\n  \
+             let h = (function Refl -> assert false) in h x") in
+        Checker.check_program annot_alias;
+        List.iter (fun (funtys, lettys) ->
+            let rendered = compile_exported_ml ~funtys ~lettys annot_alias in
+            assert_bool ("Int/Integer alias local-let must not emit -> .:\n" ^ rendered)
+              (not (contains rendered "-> ."));
+            assert_bool ("Int/Integer alias local-let should retain Refl:\n" ^ rendered)
+              (contains rendered "Refl"))
+          [false, false; true, true]);
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
