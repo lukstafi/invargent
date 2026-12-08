@@ -361,17 +361,19 @@ let rec used_later x = function
   | IPrimVal (_, y, _, _, _) :: later -> y <> x && used_later x later
   | _ :: later -> used_later x later
 
-(* A root has an entry: the original and the abstracted scheme. *)
-type root = { root : string; orig : typ_scheme; abs : typ_scheme; loc : loc }
+(* A root has an entry: the original and the abstracted scheme, plus
+   the lattice poset in scope where the root was defined. *)
+type root = { root : string; orig : typ_scheme; abs : typ_scheme;
+              loc : loc; root_lattice : LatticeDefs.poset }
 
 let abstracted (_, phi, _) = List.exists Smt.is_pred_atom phi
 
 (* A root's entry relates its inferred scheme, with the parameters of
    existential types rewritten as in the abstraction, to the abstracted
    one. *)
-let root_of used x (vs, phi, ty) abs loc =
+let root_of lattice used x (vs, phi, ty) abs loc =
   if used x || not (abstracted abs) then None
-  else Some {root = x; orig = (vs, phi, rewrite_ex ty); abs; loc}
+  else Some {root = x; orig = (vs, phi, rewrite_ex ty); abs; loc; root_lattice = lattice}
 
 (* The constructor of an existential type whose parameters [rewrite_ex]
    replaces: the old parameters become equations with the terms of the
@@ -513,34 +515,43 @@ let abstract_program annot =
         | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
       ([], [], []) annot in
   plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys;
-  let rec go acc roots = function
+  let rec go lattice acc roots = function
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
       let used x = used_later x later in
-      let item', item_roots = match item with
+      let lattice, item', item_roots = match item with
+        | ILatticeDecl (_, chains, loc) ->
+          let lattice = match LatticeDefs.extend_poset lattice chains with
+            | Ok p -> p
+            | Error msg -> raise (Report_toplevel (msg, Some loc)) in
+          lattice, item, []
         | ILetRecVal (docu, x, e, sch, tests, elim, Written, loc) ->
           let e' = abstract_expr ~outer:(scheme_indices sch) x e
           and tests' = List.map (abstract_expr x) tests in
+          lattice,
           ILetRecVal (docu, x, e', sch, tests',
                       abstract_choices sch sch e e' ~orig_tests:tests ~abs_tests:tests' elim,
                       Written, loc), []
         | ILetVal (docu, p, e, sch, schs, elim, Written, loc) ->
           let e' = abstract_expr ~outer:(scheme_indices sch) (pat_name p) e in
+          lattice,
           ILetVal (docu, p, e', sch, schs, abstract_choices sch sch e e' elim, Written, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let e' = abstract_expr ~outer:(scheme_indices abs) x e
           and tests' = List.map (abstract_expr x) tests in
+          lattice,
           ILetRecVal (docu, x, e', abs, tests',
                       abstract_choices sch abs e e' ~orig_tests:tests ~abs_tests:tests' elim,
                       Inferred, loc),
-          Option.to_list (root_of used x sch abs loc)
+          Option.to_list (root_of lattice used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, Inferred, loc) ->
           let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           let e' = abstract_expr ~outer:(scheme_indices abs) x e in
+          lattice,
           ILetVal (docu, p, e', abs, schs, abstract_choices sch abs e e' elim, Inferred, loc),
-          Option.to_list (root_of used x sch abs loc)
+          Option.to_list (root_of lattice used x sch abs loc)
         | ILetVal (docu, p, e, sch, schs, elim, Inferred, loc) ->
           (* A pattern binding publishes a scheme for each variable: each is
              inferred, gets a predicate, and is a root when unused later.
@@ -550,11 +561,12 @@ let abstract_program annot =
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
           let e' = abstract_expr ~outer:(scheme_indices abs) name e in
+          lattice,
           ILetVal (docu, p, e', abs,
                    List.map (fun (x, _, a) -> x, a) published,
                    abstract_choices sch abs e e' elim,
                    Inferred, loc),
-          List.filter_map (fun (x, s, a) -> root_of used x s a loc) published
+          List.filter_map (fun (x, s, a) -> root_of lattice used x s a loc) published
         | IValConstr (docu, (Extype i as name), vs, phi, args, c_n, c_args, Inferred, loc) ->
           let phi, c_args = rewrite_ex_constr i phi c_args loc in
           let tbl = ref [] in
@@ -563,7 +575,7 @@ let abstract_program annot =
           let vs = Checker.closed_vars vs phi (args @ c_args) in
           let pos = num_vars_in_order (args' @ c_args') in
           let num_phi, rest = List.partition numeric_atom phi in
-          if pos = [] && num_phi = [] then item, [] else
+          if pos = [] && num_phi = [] then lattice, item, [] else
             let id = register ("post_" ^ string_of_int i) pos
                 (answer_body pos num_phi !tbl)
                 (describe ("Ex" ^ string_of_int i)
@@ -571,13 +583,13 @@ let abstract_program annot =
             let keep = VarSet.union (fvs_typs (args' @ c_args')) (fvs_formula rest) in
             let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
             let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
-            IValConstr (docu, name, vs', phi', args', c_n, c_args', Inferred, loc), []
+            lattice, IValConstr (docu, name, vs', phi', args', c_n, c_args', Inferred, loc), []
         | ITypConstr (docu, (Extype i as name), _, loc) when Hashtbl.mem ex_params i ->
           let sorts = List.map typ_sort (new_params (Hashtbl.find ex_params i)) in
-          ITypConstr (docu, name, sorts, loc), []
-        | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
-      go (item' :: acc) (List.rev_append item_roots roots) later in
-  go [] [] annot
+          lattice, ITypConstr (docu, name, sorts, loc), []
+        | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> lattice, item, [] in
+      go lattice (item' :: acc) (List.rev_append item_roots roots) later in
+  go LatticeDefs.empty_poset [] [] annot
 
 (* The entry of a root: its inferred precondition, or with [Entry_any] only
    the non-numeric part of it, implies its predicate. *)
@@ -675,7 +687,7 @@ let reject_nonlinear_rational annot =
         check_choices loc choices;
         check_expr e) annot
 
-let generate annot =
+let generate_with_lattice annot =
   reject_nonlinear_rational annot;
   (* Derive the same bounds as the checker before the constructor guards
      become predicates. The integer reading keeps these premises. *)
@@ -689,12 +701,16 @@ let generate annot =
   Checker.inhabited_obligations := false;
   let items = Fun.protect
       ~finally:(fun () -> Checker.inhabited_obligations := saved)
-      (fun () -> Checker.generate ~invariants annot') in
+      (fun () -> Checker.generate_with_lattice ~invariants annot') in
   let entries = match !entry with
     | Entry_none -> []
     | Entry_inferred | Entry_any ->
-      List.map (fun r -> "the entry of " ^ r.root, entry_formula r) roots in
+      List.map (fun r -> "the entry of " ^ r.root, entry_formula r, r.root_lattice) roots in
   items @ entries, roots, Checker.annotated_sorts annot'
+
+let generate annot =
+  let items, roots, lookup = generate_with_lattice annot in
+  List.map (fun (x, f, _) -> x, f) items, roots, lookup
 
 (** {2 Clauses} *)
 
@@ -705,7 +721,7 @@ type kind =
   | Quantified_query    (* a quantified constraint in the body *)
 
 type clause = { kind : kind; vars : var_name list; text : string;
-                ob : Checker.obligation }
+                ob : Checker.obligation; lattice : LatticeDefs.poset }
 
 (* An equation that no substitution satisfies: the premise is false. *)
 let clash = function
@@ -760,7 +776,7 @@ let clause ~lattice kind prems goal_text goal ob =
   let body = Smt.formula prems in
   let needs_cex =
     !Smt.horn_lattice_mode
-    && LatticeDefs.poset_size lattice > 0
+    && LatticeDefs.poset_const_count lattice > 0
     && (Smt.contains body "|LC_fn_" || Smt.contains goal_text "|LC_fn_") in
   let body =
     if not needs_cex then body else
@@ -781,7 +797,7 @@ let clause ~lattice kind prems goal_text goal ob =
       if all_bs = [] then text
       else "(forall (" ^ String.concat " " all_bs ^ ") " ^ text ^ ")"
     else Smt.forall vars text in
-  {kind; vars; text; ob}
+  {kind; vars; text; ob; lattice}
 
 (* Under [∀vs. prem ⟹ f], an equation of [prem] that binds a variable of
    [vs] substitutes it; a premise that no substitution satisfies makes the
@@ -981,21 +997,35 @@ let pr_header ppf ~source ~roots cls =
   if List.exists clause_is_nonlinear cls then
     p "; Arithmetic: nonlinear.@\n"
 
-(** The clauses of a program, and its roots. *)
+(** The clauses of a program, and its roots. Each clause carries the
+    lattice poset in scope where its item was declared. *)
 let clauses annot =
-  let lattice = lattice_of_annot_items annot in
-  let items, roots, lookup = generate annot in
-  let obligations = Checker.obligations_of items in
-  let ctors = Checker.collect_constructors ~lookup obligations in
+  let final_lattice = lattice_of_annot_items annot in
+  let k_max = LatticeDefs.poset_const_count final_lattice in
+  let items, roots, lookup = generate_with_lattice annot in
+  let per_item = List.map (fun (x, f, lat) ->
+      lat, Checker.obligations_of [x, f]) items in
+  let all_obligations = List.concat_map snd per_item in
+  let ctors = Checker.collect_constructors ~lookup all_obligations in
   let clauses = Smt.with_types ctors (fun () ->
-      List.concat_map (clauses_of_obligation ~lattice) obligations) in
+      List.concat_map (fun (lat, obs) ->
+          let k_clause = LatticeDefs.poset_const_count lat in
+          Smt.with_horn_lattice_scope ~k_clause ~k_max (fun () ->
+              List.concat_map (clauses_of_obligation ~lattice:lat) obs))
+        per_item) in
   clauses, roots, lookup
 
 let export ~source annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
   let lattice = lattice_of_annot_items annot in
+  let k_max = LatticeDefs.poset_const_count lattice in
   let cls, roots, lookup = Smt.with_horn_lattice (fun () -> clauses annot) in
+  let horn_scopes =
+    List.filter_map (fun c ->
+        let ks = LatticeDefs.poset_const_count c.lattice in
+        if ks < k_max then Some ks else None) cls
+    |> List.sort_uniq compare in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
       let ppf = Format.formatter_of_out_channel ch in
@@ -1003,7 +1033,7 @@ let export ~source annot =
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
         Format.fprintf ppf "%s@\n"
-          (Smt.declare_types ~order ~lattice ~horn:true
+          (Smt.declare_types ~order ~lattice ~horn:true ~horn_scopes
              (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
@@ -1056,12 +1086,13 @@ let check_model ?(full=false) annot =
   let defs = definitions (read_file !model_file) in
   let items, lookup =
     if full then
-      let items, _, lookup = generate annot in items, lookup
+      let items, _, lookup = generate_with_lattice annot in items, lookup
     else
       let cls, _, lookup = clauses annot in
       List.mapi (fun i c ->
           "clause " ^ string_of_int (i + 1),
-          Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal)) cls, lookup in
+          Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal),
+          c.lattice) cls, lookup in
   (* A symbol may be written with or without the bars. *)
   let defined_name d =
     let rest = String.trim (String.sub d 11 (String.length d - 11)) in
@@ -1090,11 +1121,10 @@ let check_model ?(full=false) annot =
   let quantified = List.exists (fun d ->
       Smt.contains d "(forall" || Smt.contains d "(exists") defs in
   let order = order_of_annot_items annot in
-  let lattice = lattice_of_annot_items annot in
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := quantified;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~order ~lattice ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 
@@ -1104,17 +1134,17 @@ let check_model ?(full=false) annot =
 let check_answer annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
-  let lattice = lattice_of_annot_items annot in
   let cls, _, lookup = clauses annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "
       ^ Smt.binders pr.params ^ " Bool " ^ pr.answer ^ ")") !preds in
   let items = List.mapi (fun i c ->
       "clause " ^ string_of_int (i + 1),
-      Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal)) cls in
+      Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal),
+      c.lattice) cls in
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := true;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~order ~lattice ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The inferred answer solves the exported clauses \
                  (%d predicates)@\n%!" (List.length !preds)

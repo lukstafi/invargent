@@ -1906,7 +1906,12 @@ let package_witnesses package_openings q res_sb scopes elim =
 let prepare_scheme phi res =
   let rvs = fvs_typ res in
   let phi = List.filter
-      (fun a -> not (VarSet.is_empty (VarSet.inter rvs (fvs_atom a))))
+      (fun a ->
+         let avs = fvs_atom a in
+         not (VarSet.is_empty (VarSet.inter rvs avs))
+         || (match a with
+             | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
+             | _ -> false))
       phi in
   let vs = fvs_formula phi in
   VarSet.union vs rvs, phi
@@ -1932,7 +1937,12 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
         not (VarSet.is_empty (VarSet.inter vs (fvs_typ shape))) &&
         VarSet.subset vs interface
       | _ -> false) residual in
-  let written = written @ formula_diff integer_equations written in
+  let ground_lattice = List.filter (function
+      | Terms.A (Lattice_atom a) ->
+        VarSet.is_empty (LatticeDefs.fvs_atom a) &&
+        not (LatticeS.implies_atom LatticeS.empty_state a)
+      | _ -> false) residual in
+  let written = written @ formula_diff (integer_equations @ ground_lattice) written in
   (* The body used these atoms as premises. Solve them with the inferred
      constraints so the published type and its callers enforce both.
      Reserve only names that survive the residual substitution. *)
@@ -1970,11 +1980,16 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
       ignore (NumS.satisfiable_exn (numeric phi));
       ignore (OrderS.satisfiable_exn (ordered phi));
       ignore (LatticeS.satisfiable_exn (latticed phi));
+      let non_ground_lat_state =
+        LatticeS.satisfiable_exn
+          (List.filter (fun a -> not (VarSet.is_empty (LatticeDefs.fvs_atom a))) (latticed phi)) in
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
           | Terms.A (Num_atom a) -> not (VarSet.is_empty (NumDefs.fvs_atom a))
           | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
-          | Terms.A (Lattice_atom a) -> not (VarSet.is_empty (LatticeDefs.fvs_atom a))
+          | Terms.A (Lattice_atom a) ->
+            not (VarSet.is_empty (LatticeDefs.fvs_atom a))
+            || not (LatticeS.implies_atom non_ground_lat_state a)
           | _ -> true) phi) in
   let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
@@ -3369,6 +3384,16 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
         | _ -> [], empty_prem in
     let bs, prems = collect p ty_opt in
     bs @ shadow_env env p, prems in
+  let rec bare_lat_vars_of_typ acc = function
+    | TVar v when var_sort v = Lattice_sort -> VarSet.add v acc
+    | Alien (Lattice_term (LatticeDefs.LVar v)) -> VarSet.add v acc
+    | Alien _ | TVar _ -> acc
+    | Fun (a, b) -> bare_lat_vars_of_typ (bare_lat_vars_of_typ acc a) b
+    | TCons (_, args) -> List.fold_left bare_lat_vars_of_typ acc args in
+  let compound_only_lat_vars tys =
+    let all_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) (fvs_typs tys) in
+    let bare = List.fold_left bare_lat_vars_of_typ VarSet.empty tys in
+    VarSet.diff all_lat bare in
   let uses = ref [] in
   let record key loc ~scope ~premise:(ord_prem, lat_prem) ~scheme_vs ~fmap ~rmap
       ~visible ~extra_hidden ~phi ~call_eqs:(ord_call, lat_call) =
@@ -3423,8 +3448,14 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
                   | Some vf -> VarSet.add vf acc
                   | None -> acc
                 else acc) visible VarSet.empty in
+          let hidden_f_set = VarSet.of_list hidden_f in
+          let call_req, call_prem =
+            List.partition (fun a ->
+                not (VarSet.is_empty (VarSet.inter (LatticeDefs.fvs_atom a) hidden_f_set)))
+              lat_call in
           let search_scope = VarSet.union scope visible_lat_f in
-          match LatticeS.find_witness ~premise:(lat_call @ lat_prem) ~scope:search_scope ~hidden:hidden_f req with
+          match LatticeS.find_witness ~premise:(call_prem @ lat_prem) ~scope:search_scope
+                  ~hidden:hidden_f (call_req @ req) with
           | None -> []
           | Some defs ->
             List.map (fun (hf, t) ->
@@ -3467,7 +3498,10 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
          let ret_eqs = match expected_ty with
            | Some exp -> match_index_eqs loc (hvsubst_typ fmap yty) exp
            | None -> empty_prem in
-         let extra_hidden = if discarded then fvs_typ yty else VarSet.empty in
+         let extra_hidden =
+           VarSet.union
+             (if discarded then fvs_typ yty else VarSet.empty)
+             (compound_only_lat_vars [yty]) in
          record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
            ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs:ret_eqs
        | None -> ())
@@ -3501,7 +3535,10 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
           let arg_fvs = fvs_typs cargtys in
           let res_fvs = fvs_typs c_args in
           let visible = VarSet.union res_fvs arg_fvs in
-          let extra_hidden = if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty in
+          let extra_hidden =
+            VarSet.union
+              (if discarded then VarSet.diff res_fvs arg_fvs else VarSet.empty)
+              (compound_only_lat_vars (c_args @ cargtys)) in
           record (cns_str k) loc ~scope ~premise ~scheme_vs:cvs ~fmap ~rmap
             ~visible ~extra_hidden ~phi:cphi ~call_eqs;
           let erased_k =
@@ -3570,9 +3607,11 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
                   | None -> empty_prem in
                 let call_eqs = cat_prem arg_eqs ret_eqs in
                 let extra_hidden =
-                  if discarded && List.length doms_orig = List.length args then
-                    VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
-                  else VarSet.empty in
+                  VarSet.union
+                    (if discarded && List.length doms_orig = List.length args then
+                       VarSet.diff (fvs_typ ret_orig) (fvs_typs doms_orig)
+                     else VarSet.empty)
+                    (compound_only_lat_vars [yty]) in
                 record y loc ~scope ~premise ~scheme_vs:yvs ~fmap ~rmap
                   ~visible:(fvs_typ yty) ~extra_hidden ~phi:yphi ~call_eqs;
                 let erased_y =

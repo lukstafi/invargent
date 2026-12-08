@@ -784,5 +784,34 @@ let ok = submit (CBoth (CRead, CWrite)) 2
                   (Filename.quote bogus_smt) (Filename.quote bogus_out) in
               assert_equal 0 (Sys.command cmd);
               let verdict = String.trim (InvarGenTTest.input_file bogus_out) in
-              assert_equal ~printer:Fun.id "unsat" verdict));
+              assert_equal ~printer:Fun.id "unsat" verdict);
+        (* Verify declaration scope is preserved in Horn export and model replay when a
+           later [lattice Sub <= A, Sub <= B] makes an earlier [A meet B = Bot] impossible. *)
+        let scoped_src = {|
+lattice A, B
+datatype Disj
+datacons MkDisj : ∀a[A ⊓ B = ⊥]. a ⟶ Disj
+external let need_pos : ∀n[1 ≤ n]. Integer n → Bool = "fun _ -> true"
+let check_early = fun d n -> match d with MkDisj _ -> need_pos n
+lattice Sub ≤ A, Sub ≤ B
+let later_ok = need_pos 2
+|} in
+        let sc_annot, _, sc_text = export scoped_src in
+        assert_bool ("expected masked leq_k2 in Horn export:\n" ^ sc_text)
+          (contains sc_text "leq_k2");
+        check_answer sc_annot;
+        (* A bogus model [pre_check_early(n) = true] must be rejected by BOTH Z3 Spacer
+           (on the exported Horn file) and [Horn.check_model] (even though A meet B = Bot
+           is impossible in the final lattice with Sub). *)
+        let bogus_model = Filename.temp_file "invargent_lat_scoped_" ".model" in
+        Fun.protect ~finally:(fun () ->
+            if Sys.file_exists bogus_model then Sys.remove bogus_model)
+          (fun () ->
+              Out_channel.with_open_text bogus_model (fun ch ->
+                  Printf.fprintf ch "(define-fun |pre_check_early| ((x!0 Int)) Bool true)\n");
+              (match check_model sc_annot bogus_model with
+               | () -> assert_failure "Horn.check_model must reject bogus model on earlier A meet B = Bot branch"
+               | exception Checker.Rejected { refuted = true; _ } -> ()
+               | exception Checker.Rejected { refuted = false; msg; _ } ->
+                 assert_failure ("expected refuted, got undecided:\n" ^ msg))));
   ]

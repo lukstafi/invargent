@@ -100,9 +100,23 @@ let with_horn_lattice k =
   horn_lattice_mode := true;
   Fun.protect ~finally:(fun () -> horn_lattice_mode := saved) k
 
+(** When exporting Horn clauses across multiple incremental [lattice]
+    declarations, an earlier clause with [k_clause < k_max] generators
+    masks out the fixed bits of later generators via [lleq_k<k_clause>]
+    and [leq_k<k_clause>]. *)
+let horn_lattice_scope : int option ref = ref None
+
+let with_horn_lattice_scope ~k_clause ~k_max k =
+  let saved = !horn_lattice_scope in
+  horn_lattice_scope :=
+    if !horn_lattice_mode && k_clause < k_max then Some k_clause else None;
+  Fun.protect ~finally:(fun () -> horn_lattice_scope := saved) k
+
 let lat_const_sym name = "|LC_" ^ escape name ^ "|"
 let lat_fn_sym name = "|LC_fn_" ^ escape name ^ "|"
 let lat_cex_sym name = "|LC_cex_" ^ escape name ^ "|"
+let lat_leq_sym k = "lleq_k" ^ string_of_int k
+let lat_eq_sym k = "leq_k" ^ string_of_int k
 
 let rec lat_term = function
   | LatticeDefs.Bot -> "L_Bot"
@@ -220,8 +234,14 @@ let ord_atom = function
   | OrderDefs.Leq (a, b, _) -> "(oleq " ^ ord_term a ^ " " ^ ord_term b ^ ")"
 
 let lat_atom = function
-  | LatticeDefs.Eq (a, b, _) -> "(= " ^ lat_term a ^ " " ^ lat_term b ^ ")"
-  | LatticeDefs.Leq (a, b, _) -> "(lleq " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+  | LatticeDefs.Eq (a, b, _) ->
+    (match !horn_lattice_scope with
+     | Some k -> "(" ^ lat_eq_sym k ^ " " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+     | None -> "(= " ^ lat_term a ^ " " ^ lat_term b ^ ")")
+  | LatticeDefs.Leq (a, b, _) ->
+    (match !horn_lattice_scope with
+     | Some k -> "(" ^ lat_leq_sym k ^ " " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+     | None -> "(lleq " ^ lat_term a ^ " " ^ lat_term b ^ ")")
 
 (* The graph of a real-valued package witness. Its arguments are numeric
    types so the checker's ordinary formula substitution also reaches them. *)
@@ -305,7 +325,12 @@ let atom = function
   | Eqty (a, b, loc) ->
     (match num_of_typ a, num_of_typ b with
      | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
-     | _ -> "(= " ^ typ a ^ " " ^ typ b ^ ")")
+     | _ ->
+       if typ_sort a = Lattice_sort && typ_sort b = Lattice_sort then
+         match !horn_lattice_scope with
+         | Some k -> "(" ^ lat_eq_sym k ^ " " ^ typ a ^ " " ^ typ b ^ ")"
+         | None -> "(= " ^ typ a ^ " " ^ typ b ^ ")"
+       else "(= " ^ typ a ^ " " ^ typ b ^ ")")
   | CFalse _ -> "false"
   | A (Num_atom a) -> num_atom a
   | A (Order_atom a) -> ord_atom a
@@ -348,7 +373,7 @@ let exists vs body =
     false, global symbolic up-set constants [|LC_cex_<c>|] and their
     monotonicity axioms are emitted alongside [|LC_<c>|]. *)
 let declare_types ?(order = OrderDefs.empty_poset)
-    ?(lattice = LatticeDefs.empty_poset) ?(horn = false) ctors =
+    ?(lattice = LatticeDefs.empty_poset) ?(horn = false) ?(horn_scopes = []) ctors =
   (* A field symbol extends the quoted constructor symbol. *)
   let field sym i s =
     "(" ^ String.sub sym 0 (String.length sym - 1) ^ "." ^ string_of_int i
@@ -424,6 +449,15 @@ let declare_types ?(order = OrderDefs.empty_poset)
             (Printf.sprintf "(define-fun %s () Lat (%s %s))\n"
                (lat_const_sym name) (lat_fn_sym name) (lat_cex_sym name))
         done);
+      List.iter (fun ks ->
+          if ks >= 0 && ks < k then
+            let mask = "1" ^ String.init k (fun r -> if r < ks then '1' else '0') in
+            Buffer.add_string buf
+              (Printf.sprintf
+                 "(define-fun %s ((x Lat) (y Lat)) Bool (= (bvand #b%s (bvor x y)) (bvand #b%s y)))\n\
+                  (define-fun %s ((x Lat) (y Lat)) Bool (= (bvand #b%s x) (bvand #b%s y)))\n"
+                 (lat_leq_sym ks) mask mask (lat_eq_sym ks) mask mask))
+        (List.sort_uniq compare horn_scopes);
       Buffer.contents buf in
   ord ^ lat_header ^ lat_consts
   ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
@@ -440,6 +474,8 @@ let datatype_symbol tok =
   || String.starts_with ~prefix:"|Ex" tok
   || String.starts_with ~prefix:"|OC_" tok
   || String.starts_with ~prefix:"|LC_" tok
+  || String.starts_with ~prefix:"lleq_k" tok
+  || String.starts_with ~prefix:"leq_k" tok
 
 (** Whether SMT-LIB text names a symbol [declare_types] defines. *)
 let mentions_datatypes text =

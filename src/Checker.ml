@@ -1870,6 +1870,10 @@ let extend_state ?invariants st annot =
       (st.lattice, st.env, []) annot in
   {order; has_order_decl; lattice; sort_decls; constructors; env}, lookup, List.rev rev_items
 
+let generate_with_lattice ?invariants annot =
+  let _, _, items = extend_state ?invariants (empty_state ()) annot in
+  List.map (fun (x, f, _, lat) -> x, f, lat) items
+
 let generate_items ?invariants annot =
   let _, _, items = extend_state ?invariants (empty_state ()) annot in
   List.map (fun (x, f, assumed, _) -> x, f, assumed) items
@@ -2095,6 +2099,25 @@ let group_by_lattice items =
         go lat [idx, x, f, assumed] ((cur_lat, List.rev cur_rev) :: acc) rest in
   go LatticeDefs.empty_poset [] []
     (List.mapi (fun i (x, f, assumed, lat) -> i, x, f, assumed, lat) items)
+
+(** Check constraint items, each paired with the lattice poset in scope
+    at its declaration site. Consecutive items sharing a lattice poset
+    reuse the same solver declarations without a reset. *)
+let check_items_by_lattice ?(order = OrderDefs.empty_poset)
+    ?(lookup = index_sorts []) ?(declarations=[]) ?solver_hint items =
+  let runs = group_by_lattice
+      (List.map (fun (x, f, lat) -> x, f, false, lat) items) in
+  let start = Unix.gettimeofday () in
+  Fun.protect
+    ~finally:(fun () ->
+        stats.time <- stats.time +. (Unix.gettimeofday () -. start))
+    (fun () ->
+      with_solver ?hint:solver_hint (fun solver ->
+          let declared = ref None in
+          List.iter (fun (lat, run_items) ->
+              let batch = List.map (fun (_, x, f, _) -> x, f) run_items in
+              check_items_in_solver ~order ~lattice:lat ~lookup ~declarations
+                ~declared solver batch) runs))
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)

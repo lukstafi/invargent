@@ -786,7 +786,8 @@ let prune_redundant _q ?localvs ?guard ~initstep:_ cnj =
     | None -> cnj
     | Some lvs ->
       List.filter (fun a ->
-          not (VarSet.is_empty (VarSet.inter lvs (fvs_atom a)))) cnj in
+          let avs = fvs_atom a in
+          VarSet.is_empty avs || not (VarSet.is_empty (VarSet.inter lvs avs))) cnj in
   let rec loop kept = function
     | [] -> List.rev kept
     | a :: rest ->
@@ -811,7 +812,8 @@ let simplify q ?keepvs ?localvs ?guard elimvs cnj =
     | Some lvs ->
       let keep_set = VarSet.union lvs (vars_of_list surviving) in
       List.filter (fun a ->
-          not (VarSet.is_empty (VarSet.inter keep_set (fvs_atom a)))) collapsed in
+          let avs = fvs_atom a in
+          VarSet.is_empty avs || not (VarSet.is_empty (VarSet.inter keep_set avs))) collapsed in
   let atoms = prune_redundant q ?guard ~initstep:false atoms in
   let fvs = fvs_formula atoms in
   let surviving = List.filter (fun v -> VarSet.mem v fvs) surviving in
@@ -821,7 +823,7 @@ let simplify q ?keepvs ?localvs ?guard elimvs cnj =
 
 let scope_ok_vars q ~bvs ~upward_of vs =
   let elems = VarSet.elements vs in
-  if elems = [] then false
+  if elems = [] then true
   else
     let check_var w = VarSet.mem w bvs || not (q.uni_v w) in
     let rec check_pairs = function
@@ -904,9 +906,12 @@ let negation_elim q ~bvs ~upward_of ~verif_cns ?(base_ans = []) neg_guards =
   let candidates = ref [] in
   let add_cand u v =
     if u <> v && scope_ok_atom q ~bvs ~upward_of u v then
-      let a = Leq (u, v, loc) in
-      if not (taut_atom ~poset a) && valid_cand a then
-        candidates := a :: !candidates in
+      let vs = VarSet.union (fvs_term u) (fvs_term v) in
+      if not (VarSet.is_empty relevant_vars) && VarSet.is_empty vs then ()
+      else
+        let a = Leq (u, v, loc) in
+        if not (taut_atom ~poset a) && valid_cand a then
+          candidates := a :: !candidates in
   List.iter (fun u ->
       List.iter (fun v -> add_cand u v) (var_terms @ all_rhs_consts)) var_terms;
   List.iter (fun c ->

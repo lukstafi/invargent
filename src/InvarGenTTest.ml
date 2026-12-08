@@ -3631,6 +3631,46 @@ let rec rot = fun b c1 c2 c3 c4 ->
             InvarGenT.check_annotated annot;
             let printed = Format.asprintf "%a" Terms.pr_signature annot in
             assert_bool printed (contains printed "val rot")));
+      "#26: ground lattice precondition preserved, ground guard abduced, and compound-index witness inferred" >:: (fun () ->
+        (* 1. Written ground lattice precondition [⊤ ≤ A] is preserved on recursive def. *)
+        let ground_written = {|
+lattice A
+external let need_top : ∀a[⊤ ≤ A]. a → Bool = "fun _ -> true"
+let rec keep_ground : ∀a[⊤ ≤ A]. a → Bool = fun x -> need_top x
+|} in
+        let _, annot_gw = infer_source ground_written in
+        InvarGenT.check_annotated annot_gw;
+        let sig_gw = Format.asprintf "%a" Terms.pr_signature annot_gw in
+        assert_bool ("expected ⊤ ≤ A preserved in:\n" ^ sig_gw)
+          (contains sig_gw "⊤ ≤ A" || contains sig_gw "A = ⊤" || contains sig_gw "⊤ = A");
+
+        (* 2. Unannotated call to [need_top] abduces ground lattice guard [⊤ ≤ A]. *)
+        let ground_abd = {|
+lattice A
+external let need_top : ∀a[⊤ ≤ A]. a → Bool = "fun _ -> true"
+let wrap_top = fun x -> need_top x
+|} in
+        let _, annot_ga = infer_source ground_abd in
+        InvarGenT.check_annotated annot_ga;
+        let sig_ga = Format.asprintf "%a" Terms.pr_signature annot_ga in
+        assert_bool ("expected abduced ground guard in:\n" ^ sig_ga)
+          (contains sig_ga "⊤ ≤ A" || contains sig_ga "A = ⊤" || contains sig_ga "⊤ = A");
+
+        (* 3. Compound-index witness for [consume : ∀e. Cap (e ⊔ A) → Bool]. *)
+        let compound_wit = {|
+lattice A, B
+datatype Cap : lattice
+datacons CA : Cap A
+datacons CB : Cap B
+datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
+let ok_a = consume CA
+let ok_ab = consume (CBoth (CA, CB))
+|} in
+        let _, annot_cw = infer_source compound_wit in
+        InvarGenT.check_annotated annot_cw;
+        let sig_cw = Format.asprintf "%a" Terms.pr_signature annot_cw in
+        assert_bool sig_cw (contains sig_cw "val ok_a : Bool" && contains sig_cw "val ok_ab : Bool"));
     ]
 
 let () =
