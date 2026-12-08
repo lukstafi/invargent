@@ -1917,7 +1917,7 @@ let spend_retry_fuel () =
   | Some { remaining; _ } when remaining <= 0 -> raise Retry_exhausted
   | Some pool -> pool.remaining <- pool.remaining - 1
 
-let with_retry_pool ?kind ?check ?limit f =
+let with_retry_pool ~kind ?check ?limit f =
   match !retry_fuel with
   | Some _ -> Some (f ())
   | None ->
@@ -1928,11 +1928,10 @@ let with_retry_pool ?kind ?check ?limit f =
     let pool = { limit; remaining = limit } in
     retry_fuel := Some pool;
     let exhausted = ref false in
-    let label = match kind with Some _ as k -> k | None -> check in
     Fun.protect
       ~finally:(fun () ->
           retry_fuel := None;
-          Trace.num_retry ~kind:label ~used:(limit - pool.remaining) ~limit
+          Trace.num_retry ~kind ~used:(limit - pool.remaining) ~limit
             ~exhausted:!exhausted)
       (fun () ->
           try Some (f ())
@@ -1942,7 +1941,7 @@ let with_retry_pool ?kind ?check ?limit f =
             None)
 
 let with_retry_budget ?check ?limit f =
-  with_retry_pool ?check ?limit f
+  with_retry_pool ~kind:(Option.value check ~default:"retry") ?check ?limit f
 
 let abd_cands ~spend_first ~spend_candidate
     ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
@@ -5504,10 +5503,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
         abd_timeout_flag := timed_out;
         abd_candidates_flag := exhausted;
         abd_fail_flag := failed in
-      let unsplit_kept_dead = ref false and unsplit_kept_dead_budget = ref None in
+      let unsplit_kept_dead = ref false in
       let unsplit () =
+        (* [unsplit] always runs inside the unsplit-fallback pool or an outer
+           pool, so [retry_pool_usage ()] already carries the active budget. *)
         let ans = run_split ~kept_dead:unsplit_kept_dead
-            ~kept_dead_budget:unsplit_kept_dead_budget (ref false) fixed_for in
+            ~kept_dead_budget:(ref None) (ref false) fixed_for in
         Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
           ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead
           ~round_int ?retry_budget:(retry_pool_usage ()) ();
@@ -5537,7 +5538,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       let kind = match retry_kind with
         | Trace.Const_global -> "const-retry-global"
         | Trace.Const_local -> "const-retry-local"
-        | Trace.Direct -> "direct" in
+        | Trace.Direct -> assert false in
       attempt (fun () ->
           match with_retry_pool ~kind ~limit:!abd_timeout_count (fun () ->
               run retry_kind fixed_for) with

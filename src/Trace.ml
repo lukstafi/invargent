@@ -101,9 +101,8 @@ let num_abd ~iter_no ~site ~retry ~split ~kept_dead ~round_int ?retry_budget () 
 
 let num_retry ~kind ~used ~limit ~exhausted =
   if enabled () then
-    let kind_str = match kind with None -> "" | Some s -> " kind=" ^ s in
-    emit (Printf.sprintf "TRACE num_retry%s used=%d limit=%d exhausted=%b t=%.3fs"
-            kind_str used limit exhausted (elapsed ()))
+    emit (Printf.sprintf "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b t=%.3fs"
+            kind used limit exhausted (elapsed ()))
 
 let num_limit check used limit =
   if enabled () then
