@@ -7,9 +7,10 @@ It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and
 
 \paragraph{Search limits versus type expressiveness}
 Failure to infer a type does not separate what the search misses from what the type system cannot state.
-To separate the two, we wrote the intended types on eight skipped test-suite fixtures attributed to a weak search or unexpanded arguments and ran them with the checker under Z3's resource limit alone.
+To separate the two, we wrote types on eight skipped test-suite fixtures attributed to a weak search or unexpanded arguments and ran them with the checker under Z3's resource limit alone.
 Three of the eight carried stale fixture encodings that we aligned with sibling fixtures, and two lacked \texttt{efunction} on an existential result.
-With those fixes in place, all eight check against their written types, though one also needs a dead-branch test that the checker proves unreachable.
+With those fixes in place, all eight check against their written types, though one also needs a branch test whose $\kw{assert\ false}$ fallback the checker proves unreachable.
+For \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3}, the fixture's suggested target signature omits bounds needed by its base return and is strengthened if checked, so the annotated twin checks the \texttt{enter\_\allowbreak var} contract declared in step~4 instead.
 None of the eight exceeds the type system or the checker.
 
 The eight fixtures split into three groups.
@@ -19,11 +20,12 @@ Six hit the search alone: unannotated inference fails to find an answer, drops a
 The remaining fixture (\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}) hits both the search and its rational relaxation of integer arithmetic.
 Even with floor division, \texttt{efunction}, and a written scheme on its local loop \texttt{look}, the search's rational solver admits a fractional midpoint $m = -1/2$ when $\mathit{lo} = \mathit{hi} = 0$.
 Adding a test $\mathit{lo} \le m$ with an $\kw{assert\ false}$ fallback exposes the integer bound to the search, and the checker proves the fallback unreachable over $\mathbb{Z}$.
-Removing the written types leaves all seven search-limited fixtures failing inference or losing the intended type, even with the aligned encodings, \texttt{efunction}, and the dead-branch test in place.
+Removing the written types leaves all seven search-limited fixtures failing inference or losing the intended type, even with the aligned encodings, \texttt{efunction}, and the branch test in place.
 
 Three of those seven needed written schemes on nested $\kw{let\ rec}$ helpers rather than on their enclosing functions alone: \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
 Earlier, the language accepted type schemes only on toplevel definitions and forced those helpers to be hoisted.
 Local $\kw{let\ rec}$ bindings now accept written schemes in place, and all three check without hoisting.
+For \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, keeping \texttt{rowMax} local narrows the caller precondition of \texttt{gauss} from $0 \le n$ to $1 \le n$, because the checker requires the local scheme to be inhabited where it is defined.
 
 \paragraph{The checker rejects answers that may be right}
 The solver leaves \NCheckerUndecided{} benchmark programs undecided.
