@@ -1833,6 +1833,35 @@ let pick = efunction
         assert_rejects "negative n in second sibling arm refutes combined Shape 1 + Shape 2" Hidden_extremum
           (comb_decls "-1 ≤ n ∧ n ≤ 3" ^
            "let f = fun a c -> let t = mk 0 in match c with A x -> use a x t | B x -> use a x t"));
+      "#180: GADT arms refining a shared type variable stay decoupled in check_hidden_extrema" >:: (fun () ->
+        let hetero_sibling_box bound =
+          "datatype Box : int * type\n" ^
+          "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
+          "datacons BBool : ∀m. Box (m, Bool)\n" ^
+          "datatype Flag : type\ndatacons Left : Flag Int\ndatacons Right : Flag Bool\n" ^
+          "external let id_bool : Bool → Bool = \"fun x -> x\"\n" ^
+          phantom_max5 ^
+          "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → Bool = fun b y fl -> match b with\n" ^
+          "  | BWrap -> let t = mk 0 in (match fl with Left -> use y t | Right -> use y t)\n" ^
+          "  | BBool -> id_bool y" in
+        assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" "f"
+          (hetero_sibling_box "m ≤ 5");
+        assert_rejects "heterogeneous Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
+          (hetero_sibling_box "m ≤ 6");
+        let disjoint_int_box bound =
+          "datatype Box : int * type\n" ^
+          "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
+          "datacons BHigh : ∀m, n[10 ≤ n]. Box (m, Integer n)\n" ^
+          "datatype Flag : type\ndatacons Left : Flag Int\ndatacons Right : Flag Bool\n" ^
+          "external let use_high : ∀j[10 ≤ j]. Integer j → Bool = \"fun _ -> true\"\n" ^
+          phantom_max5 ^
+          "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → Bool = fun b y fl -> match b with\n" ^
+          "  | BWrap -> let t = mk 0 in (match fl with Left -> use y t | Right -> use y t)\n" ^
+          "  | BHigh -> use_high y" in
+        assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" "f"
+          (disjoint_int_box "m ≤ 5");
+        assert_rejects "disjoint integer Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
+          (disjoint_int_box "m ≤ 6"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in

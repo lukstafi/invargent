@@ -437,16 +437,19 @@ type extremum_check =
    1. Unconditionally under the owning predicates' solved invariants (fast
       path; total extrema such as [k = max(n, 3)] pass here and stay in
       the residual).
-   2. The unconditional obligation fallback (#70): abduction can add atoms
-      to the residual that no branch requires, so group all positive
-      conclusions with the residual's equations and check under the owning
+   2. The unconditional obligation fallback (#70, #180): abduction can add
+      atoms to the residual that no branch requires, so resolve each
+      type-live branch's conclusion in its own premise type context (keeping
+      GADT arms that refine a type variable differently decoupled while
+      anchoring shared unrefined conclusion type equalities across arms),
+      group with the residual's equations, and check under the owning
       invariants.
-   3. The branch-premise obligation check (#76, #128): a requirement on a
-      pattern-bound or guarded index may hold only under its branch's
+   3. The branch-premise obligation check (#76, #128, #180): a requirement on
+      a pattern-bound or guarded index may hold only under its branch's
       premise (constructor guard, [when] guard, or opened postcondition).
       Each relevant live branch is prepared under its own premise (with
-      shared non-refined conclusion type equalities preserved across arms
-      and strictly outer defining equalities eliminated where scope allows).
+      shared unrefined conclusion type equalities anchored across arms and
+      strictly outer defining equalities eliminated where scope allows).
       When the prepared branches form a premise chain with no witness before
       any public key, each branch is checked independently. Otherwise all
       prepared branches are checked jointly under their own guards,
@@ -572,13 +575,120 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
             try implies q invariant prem
             with Contradiction _ -> false in
         raw_prem, prem, unconditional, sb_formula_pred q true rol sol concl) brs) in
-  (* All positive conclusions, and those whose premise the invariants imply. *)
+  let ty_eqs = List.filter (function Eqty _ -> true | _ -> false) in
+  let ty_vars_of a =
+    VarSet.filter (fun v -> var_sort v = Type_sort) (fvs_atom a) in
+  let outer_concls_of rows raw_prem =
+    concat_map (fun (p, _, _, c) ->
+        if subformula p raw_prem && not (subformula raw_prem p) then c else []) rows in
+  let prem_solved_of rows raw_prem prem =
+    try Some (solve ~use_quants:false q.op
+                (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem))
+    with Contradiction _ -> None in
+  let prem_num_of rows raw_prem prem =
+    match prem_solved_of rows raw_prem prem with
+    | None -> None
+    | Some s -> Some s.cnj_num in
+  (* Couple conclusion type equalities that survive per-branch premise solving
+     across at least two branches. Each newly bound type variable [a] gets
+     fresh numeric anchors at [a]'s quantifier scope so both hidden and public
+     indices link symmetrically without leaking into arms that refine [a]. *)
+  let anchor_shared_ty new_ty_lists =
+    let ty_counts = List.fold_left (fun acc new_ty ->
+        let tvs = List.fold_left (fun s a ->
+            VarSet.union s (ty_vars_of a)) VarSet.empty new_ty in
+        VarSet.fold (fun v m ->
+            let n = match VarMap.find_opt v m with Some n -> n | None -> 0 in
+            VarMap.add v (n + 1) m) tvs acc)
+      VarMap.empty new_ty_lists in
+    let is_shared a =
+      VarSet.exists (fun v ->
+          match VarMap.find_opt v ty_counts with Some n -> n >= 2 | None -> false)
+        (ty_vars_of a) in
+    let kept_per_branch = List.map (List.filter is_shared) new_ty_lists in
+    let kept_all = List.concat kept_per_branch in
+    if kept_all = [] then
+      Some (VarSet.empty, VarMap.empty, List.map (fun _ -> []) new_ty_lists)
+    else
+      try
+        let base_ty = solved_residual.cnj_typ in
+        let solved = solve ~use_quants:false q.op (ty_res @ kept_all) in
+        let extra_req = ref VarSet.empty in
+        let anchors = ref VarMap.empty in
+        let anchored_eqs = VarMap.fold (fun a (t, loc) acc ->
+            if VarMap.mem a base_ty then acc
+            else
+              let num_vs = VarSet.filter
+                  (fun v -> is_numeric_sort (var_sort v)) (fvs_typ t) in
+              let fresh_sb = VarSet.fold (fun v sb ->
+                  let fv = freshen_var v in
+                  extra_req := VarSet.add fv !extra_req;
+                  anchors := VarMap.add fv a !anchors;
+                  VarMap.add v (TVar fv, loc) sb) num_vs VarMap.empty in
+              let t = if VarMap.is_empty fresh_sb then t
+                else subst_typ fresh_sb t in
+              Eqty (TVar a, t, loc) :: acc) solved.cnj_typ [] in
+        let anchored_sb =
+          (solve ~use_quants:false q.op (ty_res @ anchored_eqs)).cnj_typ in
+        let link_nums = List.map (fun kept ->
+            if kept = [] then []
+            else (solve ~use_quants:false ~sb:anchored_sb q.op kept).cnj_num)
+          kept_per_branch in
+        Some (!extra_req, !anchors, link_nums)
+      with Contradiction _ -> None in
+  (* Per-branch obligations resolved under each branch's own premise type
+     context, plus unconditional conclusions whose whole premise the invariants
+     imply. *)
   let obligations = lazy (
     let rows = Lazy.force clauses in
-    match numeric (concat_map (fun (_, _, _, c) -> c) rows),
-          numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
-    | Some all, Some facts -> Some (all @ aliases, facts @ aliases)
-    | _ -> None) in
+    match numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
+    | None -> None
+    | Some facts ->
+      let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
+          match prem_solved_of rows raw_prem prem with
+          | None -> None
+          | Some solved_prem ->
+            let prem_typ = solved_prem.cnj_typ in
+            let concl_solved =
+              if concl = [] then Some ([], [])
+              else
+                match solve ~use_quants:false ~sb:prem_typ q.op concl with
+                | exception Contradiction _ -> None
+                | full ->
+                  let new_ty = VarMap.fold (fun a (t, loc) acc ->
+                      if VarMap.mem a prem_typ then acc
+                      else Eqty (TVar a, t, loc) :: acc) full.cnj_typ [] in
+                  Some (full.cnj_num, new_ty) in
+            Some (raw_prem, prem, solved_prem.cnj_num, concl, concl_solved))
+        rows in
+      let is_num_live (_, _, prem_num, _, _) =
+        let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
+        match NumS.satisfiable adm with Left _ -> false | Right _ -> true in
+      let build_with rows_used =
+        let new_ty_lists = List.map (fun (_, _, _, _, cs) ->
+            match cs with None -> [] | Some (_, new_ty) -> new_ty) rows_used in
+        match anchor_shared_ty new_ty_lists with
+        | None -> None
+        | Some (_, oblig_anchors, link_nums) ->
+          let has_concl_contra = ref false in
+          let branch_obligs =
+            List.map2 (fun (raw_prem, prem, prem_num, concl, cs) link_num ->
+                let oblig_opt = match cs with
+                  | None -> has_concl_contra := true; None
+                  | Some (concl_num, new_ty) ->
+                    Some (concl_num @ link_num, new_ty) in
+                raw_prem, prem, prem_num, concl, oblig_opt)
+              rows_used link_nums in
+          let all = concat_map (fun (_, _, _, _, ob) ->
+              match ob with None -> [] | Some (nums, _) -> nums) branch_obligs in
+          Some (all @ aliases, oblig_anchors, !has_concl_contra, branch_obligs,
+                facts @ aliases) in
+      match build_with live_rows with
+      | Some _ as res -> res
+      | None ->
+        (* A numerically unreachable arm can disagree on an unrefined type
+           variable without invalidating live arms; retry on live arms only. *)
+        build_with (List.filter is_num_live live_rows)) in
   (* Build quantifier blocks from outermost to innermost by grouping witnesses
      by the set of public keys each precedes under [q.cmp_v]. If those sets
      do not form a nested chain (e.g. a non-preorder test [cmp_v]), fall back
@@ -693,12 +803,9 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
             | Some false -> run_qe exact pairs
             | None -> None
           else run_qe exact pairs in
-  let witnessed ?(extra_admission=[]) witnesses post =
-    check_quantified_clauses [with_owner_admission (witnesses, extra_admission, post)] in
-  let outer_concls_of rows raw_prem =
-    concat_map (fun (p, _, _, c) ->
-        if subformula p raw_prem && not (subformula raw_prem p) then c else []) rows in
-  let ty_eqs = List.filter (function Eqty _ -> true | _ -> false) in
+  let witnessed ?(anchors=VarMap.empty) ?(extra_admission=[]) witnesses post =
+    check_quantified_clauses ~anchors
+      [with_owner_admission (witnesses, extra_admission, post)] in
   (* Eliminate defining equalities from strictly outer branches so guard
      operands and [let] arithmetic resolve to universal indices without
      importing abduced residual equations or current-branch conclusions. *)
@@ -715,119 +822,50 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           let _, nsb, _ = NumS.separate_subst q.op ~keep ~apply:false eqs in
           nsb
         with Contradiction _ -> VarMap.empty in
-  let prem_num_of rows raw_prem prem =
-    numeric (ty_res @ ty_eqs (outer_concls_of rows raw_prem) @ prem) in
-  let check_branch_obligations _witnesses required _post_all =
+  let check_branch_obligations oblig_anchors required branch_obligs =
     let rows = Lazy.force clauses in
-    let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
-        match prem_num_of rows raw_prem prem with
-        | None -> None
-        | Some prem_num -> Some (raw_prem, prem, prem_num, concl)) rows in
-    (* Resolve each arm's conclusions under its premise type equalities,
-       without treating equalities derived from [ty_res @ ty_eqs prem] alone
-       as obligations of an unrelated arm. *)
-    let relevant = List.filter (fun (_, prem, _, concl) ->
+    let relevant = List.filter (fun (_, _, _, concl, oblig_opt) ->
         if concl = [] then false else
-        let prem_only = match numeric (ty_res @ ty_eqs prem) with
-          | None -> [] | Some c -> c in
-        match numeric (ty_res @ ty_eqs prem @ concl) with
+        match oblig_opt with
         | None -> true
-        | Some c ->
+        | Some (nums, _) ->
           List.exists (fun a ->
-              not (List.exists (NumDefs.eq_atom a) prem_only) &&
-              not (VarSet.is_empty (VarSet.inter required (hidden a)))) c)
-        live_rows in
-    let relevant_live = List.filter (fun (_, _, prem_num, _) ->
+              not (VarSet.is_empty (VarSet.inter required (hidden a)))) nums)
+      branch_obligs in
+    let relevant_live = List.filter (fun (_, _, prem_num, _, _) ->
         let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
         match NumS.satisfiable adm with Left _ -> false | Right _ -> true) relevant in
     if relevant_live = [] then Some true
     else
-      (* Preserve shared type equalities across sibling conclusions (for
-         instance [a = Integer k1] in one arm and [a = Integer k2] in another)
-         by anchoring each newly unified, unrefined type variable [a] to a
-         fresh numeric witness at [a]'s quantifier scope. This couples
-         incomparable arms without leaking a nested branch's numeric equality
-         into its wider enclosing branch. *)
-      let ty_vars_of a =
-        VarSet.filter (fun v -> var_sort v = Type_sort) (fvs_atom a) in
-      let common_prem = match relevant_live with
-        | [] -> []
-        | (_, prem0, _, _) :: rest ->
-          List.filter (fun a ->
-              List.for_all (fun (_, p, _, _) -> subformula [a] p) rest) prem0 in
-      let common_ty_prem = ty_eqs common_prem in
-      let branch_ty_seeds = List.fold_left (fun acc (_, prem, _, _) ->
-          List.fold_left (fun acc a ->
-              if List.exists (fun c -> subformula [a] [c]) common_ty_prem then acc
-              else VarSet.union acc (ty_vars_of a))
-            acc (ty_eqs prem))
-        VarSet.empty relevant_live in
-      let rec close_ty vs eqs =
-        let vs', rest = List.fold_left (fun (vs, rest) a ->
-            let avs = ty_vars_of a in
-            if VarSet.is_empty (VarSet.inter vs avs) then vs, a :: rest
-            else VarSet.union vs avs, rest) (vs, []) eqs in
-        if VarSet.cardinal vs' = VarSet.cardinal vs then vs
-        else close_ty vs' rest in
-      let common_concl_ty =
-        if List.length relevant_live <= 1 then []
-        else
-          ty_eqs (concat_map (fun (p, _, _, c) ->
-              if List.for_all (fun (rp, _, _, _) -> subformula p rp) relevant_live
-              then c else []) rows) in
-      let branch_refined_ty =
-        if VarSet.is_empty branch_ty_seeds then VarSet.empty
-        else close_ty branch_ty_seeds (ty_res @ common_ty_prem @ common_concl_ty) in
-      let joint_concl_ty =
-        if List.length relevant_live <= 1 then []
-        else
-          let all_concl = concat_map (fun (p, _, _, c) ->
-              if List.exists (fun (rp, _, _, _) -> subformula p rp) relevant_live
-              then c else []) rows in
-          List.filter (fun a ->
-              VarSet.is_empty (VarSet.inter branch_refined_ty (ty_vars_of a)))
-            (ty_eqs all_concl) in
+      let required =
+        VarSet.filter (fun v -> not (VarMap.mem v oblig_anchors)) required in
       let joint_ty_opt =
-        if joint_concl_ty = [] then Some ([], VarSet.empty, VarMap.empty)
+        if List.length relevant_live <= 1 then
+          Some (VarSet.empty, VarMap.empty, List.map (fun _ -> []) relevant_live)
         else
-          try
-            let base_ty =
-              (solve ~use_quants:false q.op (ty_res @ common_ty_prem)).cnj_typ in
-            let solved = solve ~use_quants:false q.op
-                (ty_res @ common_ty_prem @ joint_concl_ty) in
-            let extra_req = ref VarSet.empty in
-            let anchors = ref VarMap.empty in
-            let eqs = VarMap.fold (fun a (t, loc) acc ->
-                if VarMap.mem a base_ty then acc
-                else
-                  let num_vs = VarSet.filter
-                      (fun v -> is_numeric_sort (var_sort v)) (fvs_typ t) in
-                  let fresh_sb = VarSet.fold (fun v sb ->
-                      let fv = freshen_var v in
-                      extra_req := VarSet.add fv !extra_req;
-                      anchors := VarMap.add fv a !anchors;
-                      VarMap.add v (TVar fv, loc) sb) num_vs VarMap.empty in
-                  let t = if VarMap.is_empty fresh_sb then t
-                    else subst_typ fresh_sb t in
-                  Eqty (TVar a, t, loc) :: acc) solved.cnj_typ [] in
-            Some (eqs, !extra_req, !anchors)
-          with Contradiction _ -> None in
+          let new_ty_lists = List.map (fun (_, _, _, _, oblig_opt) ->
+              match oblig_opt with None -> [] | Some (_, new_ty) -> new_ty)
+            relevant_live in
+          anchor_shared_ty new_ty_lists in
       match joint_ty_opt with
       | None -> Some false
-      | Some (joint_ty_eqs, extra_required, anchors) ->
+      | Some (extra_required, anchors, link_nums) ->
         let required = VarSet.union required extra_required in
         let scope_var v =
           match VarMap.find_opt v anchors with Some a -> a | None -> v in
-        let raw_clauses = List.map (fun (raw_prem, prem, prem_num, _) ->
+        let relevant_with_links = List.combine relevant_live link_nums in
+        let raw_clauses = List.map (fun ((raw_prem, prem, prem_num, _, _), _) ->
             let active_concl = concat_map (fun (p, _, _, c) ->
                 if subformula p raw_prem then c else []) rows in
-            match numeric (ty_res @ joint_ty_eqs @ ty_eqs prem @ active_concl) with
+            let active_links = concat_map (fun ((p, _, _, _, _), ln) ->
+                if subformula p raw_prem then ln else []) relevant_with_links in
+            match numeric (ty_res @ ty_eqs prem @ active_concl) with
             | None ->
               let contra = [NumDefs.Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
               raw_prem, prem_num, VarSet.empty, contra, VarMap.empty
             | Some concl_num ->
               let required_b, post_b, _ =
-                group required [] (concl_num @ aliases) in
+                group required [] (concl_num @ active_links @ aliases) in
               (* Restrict [outer_eq_subst] locally for quantified proofs so an
                  outer witness is never erased into a later universal key. *)
               let nsb =
@@ -836,7 +874,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                            (NumDefs.fvs_term t)))
                   (outer_eq_subst rows raw_prem prem) in
               raw_prem, prem_num, required_b, post_b, nsb)
-          relevant_live in
+          relevant_with_links in
         let witness_counts = List.fold_left (fun acc (_, _, req_b, _, _) ->
             VarSet.fold (fun v m ->
                 let n = match VarMap.find_opt v m with Some n -> n | None -> 0 in
@@ -975,11 +1013,14 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       match if fallback then Lazy.force obligations else None with
       | None ->
         if first = None then fail hidden_extremum_budget_msg else refuse ()
-      | Some (all, facts) ->
+      | Some (all, oblig_anchors, has_concl_contra, branch_obligs, facts) ->
         let required, post_all, _ = group witnesses [] all in
-        let fallback_verdict = match witnessed required post_all with
+        let fallback_verdict =
+          match if has_concl_contra then Some false
+                else witnessed ~anchors:oblig_anchors required post_all with
           | Some true -> Some true
-          | Some false | None -> check_branch_obligations witnesses required post_all in
+          | Some false | None ->
+            check_branch_obligations oblig_anchors required branch_obligs in
         match fallback_verdict with
         | Some true ->
           let _, facts, _ = group witnesses [] facts in
