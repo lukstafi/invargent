@@ -2951,18 +2951,11 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           sol2 in
       (* 10 *)
       if Trace.answers_enabled () then (
-        let pr_ans_str ans =
-          let buf = Buffer.create 128 in
-          let ppf = Format.formatter_of_buffer buf in
-          Format.pp_set_geometry ppf
-            ~margin:(Format.pp_infinity - 1) ~max_indent:(Format.pp_infinity - 2);
-          Format.fprintf ppf "%a%!" pr_ans ans;
-          Buffer.contents buf in
         List.iter (fun (i, ans) ->
-            Trace.answer ~iter_no ~kind:Trace.Pre i (pr_ans_str ans))
+            Trace.answer ~iter_no ~kind:Trace.Pre i (pr_to_str pr_ans ans))
           sol2;
         List.iter (fun (i, ans) ->
-            Trace.answer ~iter_no ~kind:Trace.Post i (pr_ans_str ans))
+            Trace.answer ~iter_no ~kind:Trace.Post i (pr_to_str pr_ans ans))
           rol2);
       let finished1 =
         iter_no >= 1 && List.for_all2

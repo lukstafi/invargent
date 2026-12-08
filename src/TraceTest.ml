@@ -351,8 +351,12 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
 
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
-        (* 1. Answers-only trace prints item headers and one-line pre/post answers
-              without -trace pass or abduction lines. *)
+        let strip_time line =
+          assert_bool ("answer line must end with time: " ^ line) (has_time line);
+          let idx = String.rindex line ' ' in
+          String.sub line 0 idx in
+        (* 1. Answers-only trace prints item headers, pass-level tags, and one-line
+              pre/post answers without -trace pass or abduction lines. *)
         let _, ans_lines = Trace.capture ~search:false ~answers:true (fun () ->
             infer_fixture "moving_floor_rising_test") in
         assert_has_line ~msg:"expected item climb under answers-only trace"
@@ -374,6 +378,10 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
           (fun l -> starts_with "TRACE answer pass=2 kind=pre X" l &&
                     InvarGenTTest.contains l "≤" &&
                     has_time l) ans_lines;
+        assert_has_line ~msg:"expected restart tag on restarted pass answer"
+          (fun l -> starts_with "TRACE answer pass=" l &&
+                    InvarGenTTest.contains l " restart kind=pre X" &&
+                    has_time l) ans_lines;
         assert_bool "answers-only trace must not emit TRACE pass lines"
           (not (List.exists (starts_with "TRACE pass ") ans_lines));
         assert_bool "answers-only trace must not emit TRACE num_abd lines"
@@ -386,7 +394,75 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                 (not (String.contains l '\n'));
               assert_bool ("answer line must end with time: " ^ l) (has_time l)))
           ans_lines;
-        (* 2. Combined trace interleaves pass and answer lines; non-converging
+        (* 2. Pin exact pass-by-pass content on the guarded bsearch precondition
+              chain (#247): extract the fresh predicate id and parameter names from
+              pass 0 and assert the exact body (minus t=) on passes 1, 2, and 11. *)
+        let bsearch_chain_source = {|
+datatype Array : type * int
+external let array_get :
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+datatype LinOrder
+datacons LE : LinOrder
+datacons GT : LinOrder
+datacons EQ : LinOrder
+external let compare : ∀a. a → a → LinOrder =
+  "fun a b -> let c = Stdlib.compare a b in if c < 0 then LE else if c > 0 then GT else EQ"
+external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun x -> if x < 0 && x mod 2 <> 0 then x / 2 - 1 else x / 2"
+datatype Answer : type
+datacons NotFound : ∀a. Answer a
+datacons Found : ∀a. a ⟶ Answer a
+let rec look key vec lo hi =
+  if lo <= hi then
+    let m = div2 (hi + lo) in
+    if lo <= m then
+      let x = array_get vec m in
+      match compare key x with
+        | LE -> look key vec lo (m + (-1))
+        | GT -> look key vec (m + 1) hi
+        | EQ -> if equal key x then Found x else NotFound
+    else assert false
+  else NotFound
+|} in
+        let bsearch_outcome, chain_lines = Trace.capture ~search:false ~answers:true (fun () ->
+            try ignore (InvarGenTTest.infer_source bsearch_chain_source); `Ok
+            with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg) in
+        assert_equal (`NoAnswer "Answers do not converge") bsearch_outcome;
+        let pass0 =
+          List.find (starts_with "TRACE answer pass=0 kind=pre X") chain_lines
+          |> strip_time in
+        let pred_id, hi, lo, len, elem =
+          Scanf.sscanf pass0
+            "TRACE answer pass=0 kind=pre X%d = ∃%[^,], %[^,], %[^,], %[^.]. δ = (%[^ ] → Array (%[^,], %[^)]) → Integer %[^ ] → Integer %[^ ] → Answer %[^)])"
+            (fun id hi lo len elem e1 e2 len2 lo2 hi2 e3 ->
+               assert_equal ~printer:(fun s -> s) elem e1;
+               assert_equal ~printer:(fun s -> s) elem e2;
+               assert_equal ~printer:(fun s -> s) elem e3;
+               assert_equal ~printer:(fun s -> s) len len2;
+               assert_equal ~printer:(fun s -> s) lo lo2;
+               assert_equal ~printer:(fun s -> s) hi hi2;
+               id, hi, lo, len, elem) in
+        let expected_prefix pass =
+          Printf.sprintf
+            "TRACE answer pass=%d kind=pre X%d = ∃%s, %s, %s, %s. δ = (%s → Array (%s, %s) → Integer %s → Integer %s → Answer %s)"
+            pass pred_id hi lo len elem elem elem len lo hi elem in
+        let find_pass pass =
+          let prefix = Printf.sprintf "TRACE answer pass=%d kind=pre X%d = " pass pred_id in
+          List.find (starts_with prefix) chain_lines |> strip_time in
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 1) hi lo len lo)
+          (find_pass 1);
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (3/4) %s + (1/4) %s + (3/2) ≤ %s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 2) hi lo len hi lo len lo)
+          (find_pass 2);
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (2047/2048) %s + (1/2048) %s + (2047/1024) ≤ %s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 11) hi lo len hi lo len lo)
+          (find_pass 11);
+        (* 3. Combined trace interleaves pass and answer lines; non-converging
               runs still report every pass reached before stopping. *)
         let saved = !Invariants.timeout_count in
         let outcome, both_lines =

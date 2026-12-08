@@ -18,6 +18,7 @@ let sink : (string -> unit) option ref = ref None
 let trace_search = ref false
 let trace_answers = ref false
 let solve_start = ref 0.0
+let current_pass_tags = ref ""
 
 let enabled () = !sink <> None && !trace_search
 let answers_enabled () = !sink <> None && !trace_answers
@@ -48,17 +49,20 @@ let capture ?(search=true) ?(answers=false) f =
   let saved_search = !trace_search in
   let saved_answers = !trace_answers in
   let saved_start = !solve_start in
+  let saved_tags = !current_pass_tags in
   let lines = ref [] in
   sink := if search || answers then Some (fun line -> lines := line :: !lines) else None;
   trace_search := search;
   trace_answers := answers;
   solve_start := Sys.time ();
+  current_pass_tags := "";
   Fun.protect
     ~finally:(fun () ->
         sink := saved_sink;
         trace_search := saved_search;
         trace_answers := saved_answers;
-        solve_start := saved_start)
+        solve_start := saved_start;
+        current_pass_tags := saved_tags)
     (fun () ->
         let res = f () in
         res, List.rev !lines)
@@ -70,8 +74,9 @@ let item name =
     emit (Printf.sprintf "TRACE item %s" name)
 
 let solve_begin () =
-  if any_enabled () then
-    solve_start := Sys.time ()
+  if any_enabled () then (
+    solve_start := Sys.time ();
+    current_pass_tags := "")
 
 let solve_retry name =
   if enabled () then
@@ -85,7 +90,7 @@ let solve_end outcome iter_no =
       emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
 
 let pass ~restart ~retry ~supplier iter_no =
-  if enabled () then
+  if any_enabled () then (
     let tags =
       (if restart then ["restart"] else []) @
       (if retry then ["retry"] else []) @
@@ -93,7 +98,9 @@ let pass ~restart ~retry ~supplier iter_no =
     let tag_str = match tags with
       | [] -> ""
       | _ -> " " ^ String.concat " " tags in
-    emit (Printf.sprintf "TRACE pass %d%s t=%.3fs" iter_no tag_str (elapsed ()))
+    current_pass_tags := tag_str;
+    if enabled () then
+      emit (Printf.sprintf "TRACE pass %d%s t=%.3fs" iter_no tag_str (elapsed ())))
 
 type split_mode = Unsplit | Split | Unsplit_fallback
 type retry_mode = Direct | Const_global | Const_local
@@ -162,5 +169,5 @@ let answer_kind_str = function
 let answer ~iter_no ~kind pred_id text =
   if answers_enabled () then
     let body = match one_line text with "" -> "true" | s -> s in
-    emit (Printf.sprintf "TRACE answer pass=%d kind=%s X%d = %s t=%.3fs"
-            iter_no (answer_kind_str kind) pred_id body (elapsed ()))
+    emit (Printf.sprintf "TRACE answer pass=%d%s kind=%s X%d = %s t=%.3fs"
+            iter_no !current_pass_tags (answer_kind_str kind) pred_id body (elapsed ()))
