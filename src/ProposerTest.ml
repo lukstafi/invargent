@@ -426,6 +426,80 @@ let tests = "Proposer" >::: [
         (* Exactly one check, on the final accepted candidate. *)
         assert_equal ~printer:string_of_int 1 !checked_count);
 
+    "#178: failing retry restores the reported attempt's solver flags and clears flags between attempts" >:: (fun () ->
+        let saved_flags = Defs.save_solver_flags () in
+        Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+            let finish s = Proposer.{ bindings = [s, ([], [], TCons (booltype, []))];
+                                      items = []; reusable_schemes = [] } in
+            (* Retry overwrites term/postcond flags and sets iter/num/deadcode flags,
+               then falls back to attempt 1: attempt 1's flags must be restored. *)
+            let driver1 = Proposer.create () in
+            let leaf1 step =
+              if step = 0 then (
+                Abduction.abd_timeout_flag := true;
+                Abduction.abd_fail_flag := true;
+                Invariants.unfinished_postcond_flag := true;
+                raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
+              else (
+                (* run_leaf must clear attempt 1's flags before running attempt 2. *)
+                assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ());
+                Invariants.timeout_flag := true;
+                NumS.abd_timeout_flag := true;
+                NumS.abd_fail_flag := true;
+                Defs.deadcode_flag := true;
+                raise (NoAnswer (Num_sort, "retry", None, dummy_loc))) in
+            let keep_first_layer = Proposer.make_layer [
+                {
+                  switch = None;
+                  ask = On_failure (fun _p fail ->
+                      Some (fun () ->
+                          Problem (1, function Ok a -> Keep a | Error _ -> Fail fail)));
+                };
+              ] in
+            (match Proposer.item driver1 ~finish ~leaf:leaf1 ~layers:[keep_first_layer] 0 with
+             | () -> assert_failure "expected first attempt failure"
+             | exception NoAnswer (Type_sort, "first", None, _) ->
+               assert_equal
+                 Defs.{ empty_solver_flags with
+                        term_timeout = true;
+                        term_fail = true;
+                        unfinished_postcond = true }
+                 (Defs.save_solver_flags ())
+             | exception exn -> assert_failure ("unexpected: " ^ Printexc.to_string exn));
+            (* When a retry fails cleanly and replaces attempt 1, attempt 1's flags
+               must not leak into the reported retry failure. *)
+            let driver2 = Proposer.create () in
+            let leaf2 step =
+              if step = 0 then (
+                Abduction.abd_timeout_flag := true;
+                Invariants.timeout_flag := true;
+                raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
+              else
+                raise (NoAnswer (Num_sort, "clean retry", None, dummy_loc)) in
+            let keep_retry_layer = Proposer.make_layer [
+                {
+                  switch = None;
+                  ask = On_failure (fun _p _fail ->
+                      Some (fun () ->
+                          Problem (1, function Ok a -> Keep a | Error e -> Fail e)));
+                };
+              ] in
+            (match Proposer.item driver2 ~finish ~leaf:leaf2 ~layers:[keep_retry_layer] 0 with
+             | () -> assert_failure "expected retry failure"
+             | exception NoAnswer (Num_sort, "clean retry", None, _) ->
+               assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ())
+             | exception exn -> assert_failure ("unexpected: " ^ Printexc.to_string exn));
+            (* A winning retry or Refuse clears flags so nothing leaks to later items. *)
+            let driver3 = Proposer.create () in
+            let leaf3 step =
+              if step = 0 then (
+                Abduction.abd_timeout_flag := true;
+                Invariants.timeout_flag := true;
+                raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
+              else "ok" in
+            Proposer.item driver3 ~finish ~leaf:leaf3 ~layers:[keep_retry_layer] 0;
+            assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ())));
+
     "-no_cycles bypasses Cycles plugin, rejects witnessed cyclic fixtures, and keeps acyclic numeric aliases" >:: (fun () ->
         Cycles.without (fun () ->
             assert_equal [] (Cycles.layers ());

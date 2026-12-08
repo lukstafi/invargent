@@ -16,7 +16,7 @@ type verdict =
 
 type 'p failure = {
   exn : exn;
-  flags : NumS.abd_flags;
+  flags : Defs.solver_flags;
   last : 'p;
   refuted : bool;
 }
@@ -165,6 +165,7 @@ let solve driver ~finish ~leaf ~layers problem =
     | Some cc -> Ok cc
     | None ->
       restore f.state;
+      Defs.clear_solver_flags ();
       let finished =
         try Ok (finish f.value)
         with exn when is_search_failure exn -> Error exn in
@@ -185,11 +186,13 @@ let solve driver ~finish ~leaf ~layers problem =
         | Undecided exn ->
           raise (Undecided_stop exn) in
   let make_failure ?(refuted = false) last exn =
-    let flags = NumS.save_abd_flags () in
+    let flags =
+      if refuted then Defs.empty_solver_flags else Defs.save_solver_flags () in
     restore item_snap;
     { exn; flags; last; refuted } in
   let run_leaf ~tentative p =
     restore item_snap;
+    Defs.clear_solver_flags ();
     try
       let value = leaf p in
       let f = { value; state = save (); checked = None } in
@@ -274,12 +277,12 @@ let solve driver ~finish ~leaf ~layers problem =
                  match thunk () with
                  | Nothing -> try_instead rest
                  | Answer _ as c ->
-                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p; refuted = false } in
+                   let sentinel = Error { exn = Exit; flags = Defs.empty_solver_flags; last = p; refuted = false } in
                    (match run_candidates ~tentative ~speculative:false sentinel c with
                     | Ok _ as ok -> Some ok
                     | Error _ -> try_instead rest)
                  | c ->
-                   let sentinel = Error { exn = Exit; flags = NumS.save_abd_flags (); last = p; refuted = false } in
+                   let sentinel = Error { exn = Exit; flags = Defs.empty_solver_flags; last = p; refuted = false } in
                    (match run_candidates ~tentative ~speculative:false sentinel c with
                     | Error { exn = Exit; _ } -> try_instead rest
                     | outcome -> Some outcome))
@@ -330,29 +333,36 @@ let solve driver ~finish ~leaf ~layers problem =
             | None -> raise exn)
          | None -> raise exn) in
   Strategy.with_selection driver.enabled @@ fun () ->
+  Defs.clear_solver_flags ();
   try
     match eval_layers ~tentative:false (List.rev layers) problem with
     | Ok f ->
       (match check_found f with
        | Ok cc ->
          restore cc.state;
+         Defs.clear_solver_flags ();
          cc
-       | Error (exn, _) ->
+       | Error (exn, refuted) ->
          restore item_snap;
+         if refuted then Defs.clear_solver_flags ();
          raise exn)
     | Error fail ->
       restore item_snap;
       (match !first_refutation with
-       | Some exn -> raise exn
+       | Some exn ->
+         Defs.clear_solver_flags ();
+         raise exn
        | None ->
-         NumS.restore_abd_flags fail.flags;
+         Defs.restore_solver_flags fail.flags;
          raise fail.exn)
   with
   | Undecided_stop exn ->
     restore item_snap;
+    Defs.clear_solver_flags ();
     raise exn
   | Refused_stop exn ->
     restore item_snap;
+    Defs.clear_solver_flags ();
     raise exn
   | exn ->
     restore item_snap;

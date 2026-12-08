@@ -67,9 +67,9 @@ let excuse_case_by_common = ref (* true *)false
 let verif_all_brs = ref false(* true *)
 let verif_incremental = ref (* true *)false
 
-let abd_fail_flag = ref false
-let abd_timeout_flag = ref false
-let abd_candidates_flag = ref false
+let abd_fail_flag = Defs.num_abd_fail_flag
+let abd_timeout_flag = Defs.num_abd_timeout_flag
+let abd_candidates_flag = Defs.num_abd_candidates_flag
 
 type abd_flags = {
   timeout : bool;

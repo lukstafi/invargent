@@ -29,11 +29,11 @@ type verdict =
   | Refuted of exn
   | Undecided of exn
 
-(** Failure recorded by an attempt, carrying its diagnostic abduction flags
+(** Failure recorded by an attempt, carrying its diagnostic solver flags
     and the problem that was last tried. *)
 type 'p failure = {
   exn : exn;
-  flags : NumS.abd_flags;
+  flags : Defs.solver_flags;
   last : 'p;
   refuted : bool;
 }

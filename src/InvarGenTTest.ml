@@ -2686,6 +2686,158 @@ let rec agree2 : ∀n. Integer n → Bool =
         let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
         assert_bool actual (signature_tokens "Tag B → Bool" = signature_tokens actual);
         check_and_run annot);
+      "#178: budget hints stay on the reported attempt across retries" >::: [
+        "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
+          let snapshot_flags () =
+            !Defs.deadcode_flag,
+            !Abduction.abd_timeout_flag,
+            !Abduction.abd_fail_flag,
+            !NumS.abd_timeout_flag,
+            !NumS.abd_candidates_flag,
+            !NumS.abd_fail_flag,
+            !OrderS.abd_timeout_flag,
+            !OrderS.abd_fail_flag,
+            !Invariants.timeout_flag,
+            !Invariants.unfinished_postcond_flag in
+          let restore_flags (dc, tt, tf, nt, nc, nf, ot, ofl, it, up) =
+            Defs.deadcode_flag := dc;
+            Abduction.abd_timeout_flag := tt;
+            Abduction.abd_fail_flag := tf;
+            NumS.abd_timeout_flag := nt;
+            NumS.abd_candidates_flag := nc;
+            NumS.abd_fail_flag := nf;
+            OrderS.abd_timeout_flag := ot;
+            OrderS.abd_fail_flag := ofl;
+            Invariants.timeout_flag := it;
+            Invariants.unfinished_postcond_flag := up in
+          let source =
+            "datatype Switch\n\
+             datacons L : Switch\n\
+             datacons R : Switch\n\
+             datatype Tag : type\n\
+             datacons TBool : Tag Bool\n\
+             datacons TInt : Tag (Integer 0)\n\
+             let hide : ∀a. Switch → Tag a → ∃b.b =\n\
+               fun s -> efunction t ->\n\
+                 (match s with\n\
+                  | L -> (fun x -> x)\n\
+                  | R -> (match t with TBool -> True | TInt -> 0))\n" in
+          let saved_iters = !Invariants.timeout_count
+          and saved_flags = snapshot_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Invariants.timeout_count := saved_iters;
+                restore_flags saved_flags)
+            (fun () ->
+               Invariants.timeout_count := 0;
+               let default_flags, reached =
+                 Strategy.without [] (fun () ->
+                     assert_rejected "attempt 1 fails in term abduction" Type_abduction
+                       (fun () -> ignore (infer_source ~check:false source));
+                     snapshot_flags (), Strategy.reached ()) in
+               let _, tt, tf, _, _, _, _, _, it, _ = default_flags in
+               assert_bool "branch_packages should be reached"
+                 (List.memq Strategy.branch_packages reached);
+               assert_bool "term timeout flag from attempt 1 must survive" tt;
+               assert_bool "term fail flag from attempt 1 must survive" tf;
+               assert_bool "iteration timeout flag from retry must not leak" (not it);
+               let off_flags =
+                 Strategy.without ["branch_packages"] (fun () ->
+                     assert_rejected "without branch_packages attempt 1 fails in term abduction"
+                       Type_abduction
+                       (fun () -> ignore (infer_source ~check:false source));
+                     snapshot_flags ()) in
+               assert_equal ~msg:"disabling branch_packages keeps the same diagnostic flags"
+                 off_flags default_flags);
+          let ok_source =
+            source ^
+            "let left = let _ = hide L TBool in True\n\
+             let right = let _ = hide R TInt in True\n" in
+          let _, annot = infer_source ok_source in
+          check_and_run annot);
+        "value_patterns preserves the reported attempt's iteration and numeric hints" >:: (fun () ->
+          let snapshot_flags () =
+            !Defs.deadcode_flag,
+            !Abduction.abd_timeout_flag,
+            !Abduction.abd_fail_flag,
+            !NumS.abd_timeout_flag,
+            !NumS.abd_candidates_flag,
+            !NumS.abd_fail_flag,
+            !OrderS.abd_timeout_flag,
+            !OrderS.abd_fail_flag,
+            !Invariants.timeout_flag,
+            !Invariants.unfinished_postcond_flag in
+          let restore_flags (dc, tt, tf, nt, nc, nf, ot, ofl, it, up) =
+            Defs.deadcode_flag := dc;
+            Abduction.abd_timeout_flag := tt;
+            Abduction.abd_fail_flag := tf;
+            NumS.abd_timeout_flag := nt;
+            NumS.abd_candidates_flag := nc;
+            NumS.abd_fail_flag := nf;
+            OrderS.abd_timeout_flag := ot;
+            OrderS.abd_fail_flag := ofl;
+            Invariants.timeout_flag := it;
+            Invariants.unfinished_postcond_flag := up in
+          let iter_vs_num =
+            "datatype Packet : int\n\
+             datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
+             external let need_neg : ∀n[n ≤ -1]. Packet n → Bool = \"fun _ -> true\"\n\
+             let rec loop : ∀n,k. Packet n → Integer k → Bool =\n\
+               fun p x -> if x <= 0 then need_neg p else loop p (x - 1)\n" in
+          let num_timeout_vs_fail =
+            "datatype Packet : int\n\
+             datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
+             external let need_neg : ∀n[n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n\
+             let rec loop : ∀n. Packet n → Integer n → Bool =\n\
+               fun p x -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
+          let saved_iters = !Invariants.timeout_count
+          and saved_flags = snapshot_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Invariants.timeout_count := saved_iters;
+                restore_flags saved_flags)
+            (fun () ->
+               Invariants.timeout_count := 1;
+               let default_flags, reached =
+                 Strategy.without [] (fun () ->
+                     assert_rejected "attempt 1 runs out of iterations" Not_converging
+                       (fun () -> ignore (infer_source ~check:false iter_vs_num));
+                     snapshot_flags (), Strategy.reached ()) in
+               let _, _, _, nt, nc, nf, _, _, it, _ = default_flags in
+               assert_bool "value_patterns should be reached on iter_vs_num"
+                 (List.memq Strategy.value_patterns reached);
+               assert_bool "iteration timeout flag from attempt 1 must survive" it;
+               assert_bool "numeric timeout flag from value_patterns retry must not leak" (not nt);
+               assert_bool "numeric candidate flag from value_patterns retry must not leak" (not nc);
+               assert_bool "numeric fail flag from value_patterns retry must not leak" (not nf);
+               let off_flags =
+                 Strategy.without ["value_patterns"] (fun () ->
+                     assert_rejected "without value_patterns attempt 1 runs out of iterations"
+                       Not_converging
+                       (fun () -> ignore (infer_source ~check:false iter_vs_num));
+                     snapshot_flags ()) in
+               assert_equal ~msg:"disabling value_patterns keeps the same iteration flags"
+                 off_flags default_flags;
+               Invariants.timeout_count := saved_iters;
+               let default_num_flags, reached_num =
+                 Strategy.without [] (fun () ->
+                     assert_rejected "attempt 1 exhausts numeric timeout" Num_budget
+                       (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                     snapshot_flags (), Strategy.reached ()) in
+               let _, _, _, nt2, _, nf2, _, _, _, _ = default_num_flags in
+               assert_bool "value_patterns should be reached on num_timeout_vs_fail"
+                 (List.memq Strategy.value_patterns reached_num);
+               assert_bool "numeric timeout flag from attempt 1 must survive" nt2;
+               assert_bool "numeric fail flag from value_patterns retry must not leak" (not nf2);
+               let off_num_flags =
+                 Strategy.without ["value_patterns"] (fun () ->
+                     assert_rejected "without value_patterns attempt 1 exhausts numeric timeout"
+                       Num_budget
+                       (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                     snapshot_flags ()) in
+               assert_equal ~msg:"disabling value_patterns keeps the same numeric flags"
+                 off_num_flags default_num_flags));
+      ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));
