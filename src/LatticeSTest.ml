@@ -425,4 +425,76 @@ let tests = "LatticeS" >::: [
     let st_res = satisfiable_exn ~poset:p applied_res in
     assert_bool "substituted residual must still entail e = g join h"
       (implies_atom ~poset:p st_res (eq (LVar e) (join (LVar g) (LVar h)))));
+
+  "find_witness synthesizes 3-generator join and multi-layer closure witnesses" >:: (fun () ->
+    let p = poset_exn [
+        ["A"; "U"]; ["A"; "V"]; ["A"; "W"];
+        ["B"; "U"]; ["B"; "V"]; ["B"; "W"];
+        ["C"; "U"]; ["C"; "V"]; ["C"; "W"];
+        ["X"];
+      ] in
+    set_lattice p;
+    let h = v "h" in
+    let req = [
+      leq (c "A") (join (c "X") (LVar h));
+      leq (c "B") (join (c "X") (LVar h));
+      leq (c "C") (join (c "X") (LVar h));
+      leq (meet (c "X") (LVar h)) (c "U");
+      leq (meet (c "X") (LVar h)) (c "V");
+      leq (meet (c "X") (LVar h)) (c "W");
+    ] in
+    (match find_witness ~premise:[] ~scope:VarSet.empty ~hidden:[h] req with
+     | None -> assert_failure "expected 3-generator witness for h"
+     | Some [(h', t)] ->
+       assert_equal h h';
+       let lsb = VarMap.singleton h (t, dummy_loc) in
+       let st = satisfiable_exn ~poset:p [] in
+       assert_bool "synthesized witness must satisfy all 6 mixed bounds"
+         (implies_cnj ~poset:p st (List.map (lsubst_atom lsb) req))
+     | Some _ -> assert_failure "expected single witness binding");
+    (* Coupled 2-variable witness that bypasses try_direct_witness (both h1 and h2
+       appear in every lower bound) and does not mention A ⊔ B ⊔ C in req2, so
+       Step 2 must synthesize a 3-generator join via multi-layer closure. *)
+    let p2 = poset_exn [
+        ["A"; "U"]; ["A"; "V"]; ["B"; "U"]; ["B"; "V"]; ["C"; "U"]; ["C"; "V"];
+        ["D"]; ["X"];
+      ] in
+    set_lattice p2;
+    let h1 = v "h1" and h2 = v "h2" in
+    let req2 = [
+      leq (c "A") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "B") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "C") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "D") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (meet (c "X") (LVar h1)) (c "U");
+      leq (meet (c "X") (LVar h1)) (c "V");
+      leq (LVar h2) (c "D");
+    ] in
+    match find_witness ~premise:[] ~scope:VarSet.empty ~hidden:[h1; h2] req2 with
+    | None -> assert_failure "expected coupled multi-layer closure witness (A ⊔ B ⊔ C, D)"
+    | Some bindings ->
+      let lsb = List.fold_left (fun m (x, t) -> VarMap.add x (t, dummy_loc) m)
+          VarMap.empty bindings in
+      let st = satisfiable_exn ~poset:p2 [] in
+      assert_bool "coupled closure witness satisfies req2"
+        (implies_cnj ~poset:p2 st (List.map (lsubst_atom lsb) req2)));
+
+  "negation_elim finds joint multi-bound exclusions for guards like e meet f = Bot" >:: (fun () ->
+    let p = poset_exn [["A"]] in
+    set_lattice p;
+    let e = v "e" and f = v "f" in
+    let q = make_q () in
+    let bvs = VarSet.of_list [e; f] in
+    let verif_st = satisfiable_exn ~poset:p [eq (LVar e) (c "A"); eq (LVar f) (c "A")] in
+    let guard = [eq (meet (LVar e) (LVar f)) Bot] in
+    let excl = negation_elim q ~bvs ~upward_of:(fun _ _ -> true)
+        ~verif_cns:[verif_st] [(guard, dummy_loc)] in
+    assert_bool "expected non-empty joint exclusion" (excl <> []);
+    assert_bool "exclusion must contradict e meet f = Bot"
+      (not (Aux.is_right (satisfiable ~poset:p (excl @ guard))));
+    assert_bool "exclusion must preserve verif_st (e = f = A)"
+      (Aux.is_right (satisfiable ~poset:p ~state:verif_st excl));
+    let expected = [leq (c "A") (LVar e); leq (c "A") (LVar f)] in
+    assert_bool "joint exclusion should be A <= e /\\ A <= f (not over-strengthened)"
+      (equiv_formula ~poset:p excl expected));
 ]
