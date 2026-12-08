@@ -547,6 +547,13 @@ let rec single_assert_false = function
     | Lam (_, [_, _, e], loc) -> single_assert_false e
     | _ -> false
 
+(* Single-clause [assert false] lambdas keep their inferred type annotation
+   whenever function annotations are enabled, so OCaml export can see an
+   unanchored lambda's argument type (e.g. when bound by a local [let]). *)
+let annotate_lam_clauses = function
+  | [_, _, e] -> !annotating_letin || (!annotating_fun && single_assert_false e)
+  | _ -> !annotating_fun
+
 (* [evals_to_assert_false e] holds when evaluating [e] unconditionally reaches
    [assert false] without crossing a function abstraction or branch.
    [ends_in_assert_false e] holds when every tail path of an arm ends in
@@ -1039,7 +1046,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cns, cls = List.split checked in
       let cn = List.fold_left cn_and
           (A [Eqty (Fun (t1, t2), t, loc)]) cns in
-      if match cls with [_] -> !annotating_letin | _ -> !annotating_fun
+      if annotate_lam_clauses cls
       then preserve := a1::a2:: !preserve;
       Ex (vars_of_list [a1; a2], cn),
       Lam ([a1, a2], cls, loc)
@@ -1787,18 +1794,21 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       let evs = List.fold_left VarSet.union VarSet.empty evs in
       let ann =
-        if match cls with
-          | [p,_,e] -> !annotating_letin && not (single_assert_false e)
-          | _ -> !annotating_fun
+        if annotate_lam_clauses cls
         then
-          let a1, a2 = match ann with
-            | [pair] -> pair
-            | _ -> List.find
-                (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann in
+          let pair = match ann with
+            | [pair] -> Some pair
+            | _ ->
+              match List.find_opt
+                      (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann with
+              | Some _ as hit -> hit
+              | None ->
+                List.find_opt
+                  (fun (a, b) -> VarMap.mem a res_sb || VarMap.mem b res_sb) ann in
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
           let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
-          Some (ann_type a1, ann_type a2)
+          Option.map (fun (a1, a2) -> ann_type a1, ann_type a2) pair
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->
