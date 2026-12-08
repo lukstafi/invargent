@@ -41,6 +41,40 @@ let tests = "Infer" >::: [
       assert_bool "published type preserves Pair shape"
         (match published_ty with TCons (CNam "Pair", [_; _]) -> true | _ -> false));
 
+  "#183: covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
+    (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let open Defs in
+      let open Terms in
+      let open NumDefs in
+      let loc = dummy_loc in
+      let mk_scheme k goal_atoms =
+        let x0 = VNam (Num_sort, "x0") in
+        let pairs = List.init k (fun i ->
+            let s = string_of_int (i + 1) in
+            VNam (Num_sort, "x" ^ s), VNam (Num_sort, "y" ^ s)) in
+        let vars = x0 :: List.concat_map (fun (a, b) -> [a; b]) pairs in
+        let ty = TCons (CNam "Tuple", List.map (fun v -> TVar v) vars) in
+        let optis = List.map (fun (a, b) ->
+            A (Num_atom (Opti (Lin (1, 1, a), Add [Lin (1, 1, a); Lin (-1, 1, b)], loc)))) pairs in
+        let lin = A (Num_atom (Leq (Lin (1, 1, x0), Cst (5, 1), loc))) in
+        let written = vars, lin :: optis, ty in
+        let inferred = vars, goal_atoms (lin, optis), ty in
+        written, inferred in
+      (* 7 written extrema with a branch-splitting goal fit inside max_rows = 4096. *)
+      let w7, i7 = mk_scheme 7 (fun (lin, optis) -> [lin; List.hd optis]) in
+      assert_bool "7 written extrema should be covered without max_extrema cap"
+        (covers_written_domain w7 i7 loc);
+      (* 15 written extrema with a linear goal prove without splitting all branches. *)
+      let w15_lin, i15_lin = mk_scheme 15 (fun (lin, _) -> [lin]) in
+      assert_bool "15 written extrema with linear goal should be covered"
+        (covers_written_domain w15_lin i15_lin loc);
+      (* 15 written extrema with an extremum goal exceed max_rows = 4096 and fail closed. *)
+      let w15_ext, i15_ext = mk_scheme 15 (fun (lin, optis) -> [lin; List.hd optis]) in
+      assert_bool "15 written extrema requiring branch splits should hit max_rows and fail closed"
+        (not (covers_written_domain w15_ext i15_ext loc)));
+
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
   "constraints: eval" >::

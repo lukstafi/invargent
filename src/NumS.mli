@@ -266,11 +266,10 @@ val empty_state : state
 val formula_of_state : state -> NumDefs.formula
 val num_to_formula : NumDefs.formula -> Terms.formula
 val pr_state : Format.formatter -> state -> unit
-(** Raised by a check given [max_rows] once its projection steps have
-    derived more than that many rows, counting every pair of opposite bounds
-    they combine. The count covers the check's case split on extrema. It is
-    not a verdict: the formula may be satisfiable or not. A check without
-    [max_rows] never raises it. *)
+(** Raised by a check given [max_rows] once its derived rows (pairs of
+    opposite bounds combined), nontrivial polynomial products, and visited
+    extremum branches exceed that budget. It is not a verdict: the formula
+    may be satisfiable or not. A check without [max_rows] never raises it. *)
 exception Projection_limit
 (** Raised when an exact, complementing, or enumerating path cannot eliminate
     a variable that still occurs inside a degree >= 2 monomial after linear
@@ -283,7 +282,7 @@ exception Nonlinear_elimination
 val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :
-  ?max_rows:int -> ?charge_branch:bool -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
+  ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
@@ -291,13 +290,12 @@ val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -
     of conjunctions. Atoms independent of [vars] retain their original form.
     With [round_int], the result can be tighter and still contains the
     projection over sorted valuations.
-    With [charge_cases], extremum branches count against [max_rows].
     With [exact] (default [true]), raises [Nonlinear_elimination] if an
     eliminated variable still occurs inside a degree >= 2 monomial after
     variable substitution. With [~exact:false], drops rows mentioning such
     variables and returns a necessary consequence. *)
 val project_exists :
-  ?max_rows:int -> ?round_int:bool -> ?charge_cases:bool -> ?exact:bool ->
+  ?max_rows:int -> ?round_int:bool -> ?exact:bool ->
   vars:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula list
 (** Sample a constant from a solution that respects the variables' sorts.
     With [integer], the term must also take an integer value. *)
