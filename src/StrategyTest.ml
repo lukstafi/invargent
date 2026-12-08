@@ -62,7 +62,6 @@ let witnesses : (Strategy.t * string * change) list =
     boundary_probes, "interior_interval", r Num_budget;
     call_inputs, "callback_input", Rejects_saying "term abduction failed";
     export_precondition, "exported_min_precondition", r Hidden_extremum;
-    separate_precondition, "separate_precondition", r Hidden_extremum;
     supplier_pass, "crossing_caps", r Not_converging;
     recover_caller, "moving_floor_calls", r Not_converging;
     unsplit_retry, "moving_floor_rising_test", r Num_abduction;
@@ -79,9 +78,11 @@ let witnesses : (Strategy.t * string * change) list =
 
 (* The strategies with no witness fixture in examples/: the three proposal
    strategies that bench/results/ablation.md (#87) found unneeded by any
-   program (the finding for #18). *)
+   program (the finding for #18), plus [separate_precondition], whose
+   reproducer passes on the first attempt now that [Invariants.check_hidden_extrema]
+   reads the written precondition (#181). *)
 let no_witness : Strategy.t list =
-  Strategy.[sampled_calls; symbolic_calls; guarded_calls]
+  Strategy.[sampled_calls; symbolic_calls; guarded_calls; separate_precondition]
 
 let tests = "Strategy" >::: [
     "the strategy names are unique" >:: (fun () ->

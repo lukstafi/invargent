@@ -1264,8 +1264,126 @@ let pick = efunction
             assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
-      "#192: recursive written precondition reaches separate_precondition" >::
+      "#192/#181: recursive written precondition fixture passes" >::
         run_example ~nodeadcode:false "separate_precondition";
+      "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
+        let with_nodeadcode flag f =
+          let saved = !Defs.nodeadcode in
+          Defs.nodeadcode := flag;
+          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) f in
+        let check_single_solve ?(nodeadcode=true) source =
+          let written_calls = ref 0 in
+          let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+            (match written with Some _ -> incr written_calls | None -> ());
+            InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          with_nodeadcode nodeadcode (fun () ->
+              Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  let program = InvarGenT.parse (Lexing.from_string source) in
+                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  check_and_run annot;
+                  assert_equal ~msg:"expected one solver call for the written recursive item"
+                    ~printer:string_of_int 1 !written_calls;
+                  assert_bool "separate_precondition should not be reached"
+                    (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
+              (* Default strategies should also solve in one call without reaching either fallback. *)
+              written_calls := 0;
+              Strategy.without [] (fun () ->
+                  Terms.reset_state ();
+                  Infer.reset_state ();
+                  let program = InvarGenT.parse (Lexing.from_string source) in
+                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  InvarGenT.check_annotated annot;
+                  assert_equal ~msg:"expected one solver call under default strategies"
+                    ~printer:string_of_int 1 !written_calls;
+                  assert_bool "separate_precondition should not be reached by default"
+                    (not (List.memq Strategy.separate_precondition (Strategy.reached ())));
+                  assert_bool "export_precondition should not be reached by default"
+                    (not (List.memq Strategy.export_precondition (Strategy.reached ()))))) in
+        check_single_solve ~nodeadcode:false
+          (input_file (example_path "separate_precondition" ^ ".gadt"));
+        check_single_solve
+          (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
+           "let at_boundary = f 0");
+        check_single_solve
+          ("external let need2 : ∀i,j,k[min(k, i + j) ≤ 0 ∧ 1 ≤ k]. Integer i → Integer j → Bool = " ^
+           "\"fun i j -> assert (i + j <= 0); true\"\n" ^
+           "let rec f : ∀n,m[n ≤ 0]. Integer n → Integer m → Bool = fun x y -> " ^
+           "if y <= 0 then need2 x y else True\nlet ok = f -1 0");
+        check_single_solve ~nodeadcode:false
+          (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> " ^
+           "let _ = if s <= -1 then f (s + 1) else if s <= 0 then True else False in need s\n" ^
+           "let at_boundary = f -1");
+        check_single_solve ~nodeadcode:false
+          (need_min ^ "let rec f : ∀n[min(n, 1) ≤ 0]. Integer n → Bool = fun s -> " ^
+           "let _ = if s <= -1 then f (s + 1) else if s <= 0 then True else False in need s\n" ^
+           "let at_boundary = f -1");
+        (* Disconnected guard-only extrema are dropped from admission so
+           independent written min/max constraints do not expand projection. *)
+        let many_extrema =
+          let vars = List.init 6 (fun i -> Printf.sprintf "k%d, m%d" i i) in
+          let atoms = List.init 6 (fun i -> Printf.sprintf "min(k%d, m%d) ≤ 0" i i) in
+          need_min ^ "let rec f : ∀n, " ^ String.concat ", " vars ^
+          "[n ≤ 0 ∧ " ^ String.concat " ∧ " atoms ^ "]. Integer n → Bool = fun s -> need s\n" ^
+          "let at_boundary = f 0" in
+        check_single_solve many_extrema);
+      "#181: partial written extremum still strengthens and rejects without export" >:: (fun () ->
+        let source =
+          need_min ^ "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s -> " ^
+          "let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n" ^
+          "let at_boundary = f -1" in
+        let saved = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
+            Strategy.without ["separate_precondition"] (fun () ->
+                assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source;
+                assert_bool "separate_precondition should not be reached"
+                  (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
+            Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
+      "#181: written-guard component drop and extremum budget fallback" >:: (fun () ->
+        (* Solve an unannotated body against a synthetic written guard so
+           [relevant_written] is exercised past [hidden_extremum_budget = 12]
+           without abduction first hitting its own row limit on those atoms. *)
+        let run_with_written pre =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let source = need_min ^ "let rec f = fun s -> need s" in
+          let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+          let new_ex_types, preserve, cn = Infer.infer_prog_mockup prog in
+          let q_ops, cn = Infer.prenexize cn in
+          let exty_res, brs = Infer.normalize q_ops cn in
+          let brs = Infer.simplify preserve q_ops brs in
+          let n = Defs.VNam (Defs.Int_sort, "wn") in
+          let ty = Terms.Fun (Terms.TCons (Terms.CNam "Integer", [Terms.num (NumDefs.Lin (1, 1, n))]),
+                              Terms.TCons (Terms.CNam "Bool", [])) in
+          let chi_id = 1 in
+          Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+              ignore (Invariants.solve ~written:(chi_id, ty, pre)
+                        ~uses_pos_assertions:false q_ops new_ex_types exty_res brs)) in
+        let loc = Defs.dummy_loc in
+        let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "wn")) in
+        let kv i = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, Printf.sprintf "wk%d" i)) in
+        let mv i = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, Printf.sprintf "wm%d" i)) in
+        let c0 = NumDefs.Cst (0, 1) and c1 = NumDefs.Cst (1, 1) in
+        let atom a = Terms.A (Terms.Num_atom a) in
+        let leq a b = atom (NumDefs.Leq (a, b, loc)) in
+        let min_le0 a b = atom (NumDefs.Subopti (a, b, loc)) in
+        (* 2 connected extrema (<= 12) cover need s without a linear n <= 0 atom. *)
+        run_with_written [leq c1 (kv 0); min_le0 n (kv 0); min_le0 n (kv 1)];
+        (* 13 connected extrema (> 12) trigger the linear fallback, so without n <= 0
+           the hidden-index check conservatively refuses. *)
+        let conn13 = List.init 13 (fun i -> min_le0 n (kv i)) in
+        assert_rejected "13 connected written extrema fall back to linear bounds"
+          Hidden_extremum (fun () -> run_with_written (leq c1 (kv 0) :: conn13));
+        (* With linear n <= 0 alongside the 13 connected extrema, the linear fallback
+           keeps n <= 0 and still accepts. *)
+        run_with_written (leq n c0 :: conn13);
+        (* 15 disconnected guard-only extrema are dropped before the budget check
+           and before projection, leaving only n <= 0. *)
+        let disc15 = List.init 15 (fun i -> min_le0 (kv i) (mv i)) in
+        run_with_written (leq n c0 :: disc15));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
         assert_scheme ~check:true "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
