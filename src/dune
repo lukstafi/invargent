@@ -13,6 +13,7 @@
   TermsTest
   InferTest
   OrderSTest
+  LatticeSTest
   NumSTest
   AbductionTest
   DisjElimTest
@@ -43,6 +44,7 @@
   TermsTest
   InferTest
   OrderSTest
+  LatticeSTest
   NumSTest
   AbductionTest
   DisjElimTest

@@ -1,0 +1,16 @@
+lattice Read, Write, Admin
+
+datatype Cap : lattice
+datacons CRead : Cap Read
+datacons CWrite : Cap Write
+datacons CAdmin : Cap Admin
+datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+
+datatype Request : lattice * int
+datacons Req : ∀e, n[0 ≤ n]. Cap e * Integer n ⟶ Request (e, n)
+
+external let dispatch : ∀e, n[Read ⊔ Write ≤ e ∧ 1 ≤ n]. Request (e, n) → Bool = "fun _ -> true"
+
+let submit = fun cap count -> dispatch (Req (cap, count))
+
+let ok = submit (CBoth (CRead, CWrite)) 2

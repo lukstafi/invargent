@@ -1,0 +1,22 @@
+lattice Read, Write, Admin
+
+datatype Cap : lattice
+
+datacons CRead : Cap Read
+
+datacons CWrite : Cap Write
+
+datacons CAdmin : Cap Admin
+
+datacons CBoth : ∀e, f.Cap e * Cap f ⟶ Cap (e ⊔ f)
+
+datatype Request : lattice * int
+
+datacons Req : ∀n, e[0 ≤ n].Cap e * Integer n ⟶ Request (e, n)
+
+external val dispatch :
+   ∀e, n[Read ⊔ Write ≤ e ∧ 1 ≤ n]. Request (e, n) → Bool
+
+val submit : ∀n, e[1 ≤ n ∧ Read ≤ e ∧ Write ≤ e]. Cap e → Integer n → Bool
+
+val ok : Bool

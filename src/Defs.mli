@@ -80,7 +80,7 @@ val loc_tighter : loc -> loc -> loc
 (** The locations have nonempty intersection. *)
 val interloc : loc -> loc -> bool
 
-type sort = Int_sort | Num_sort | Type_sort | Order_sort
+type sort = Int_sort | Num_sort | Type_sort | Order_sort | Lattice_sort
 val sort_str : sort -> string
 val is_numeric_sort : sort -> bool
 val subsort : sort -> sort -> bool

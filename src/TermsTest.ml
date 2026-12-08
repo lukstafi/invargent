@@ -327,5 +327,79 @@ external check_ext : ∀o[\bot <= o && o <= \top && o <= top && ⊥ ≤ o ∧ o 
         "order A <= B\nexternal f : ∀o, p, q[o = min(p, q)]. Bool";
       reset_state ());
 
+  "lattice separation, repeatable declarations, precedence, coexistence, and standalone parsers" >::
+    (fun () ->
+      let parse_ok src =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string src) in
+      let parse_err label src =
+        reset_state ();
+        match Parser.program Lexer.token (Lexing.from_string src) with
+        | _ -> assert_failure ("expected error for: " ^ label)
+        | exception (Defs.Report_toplevel _ | Parsing.Parse_error) -> () in
+
+      (* Separation / reassembly round-trip with Lattice_sort Eqty and Lattice_atom. *)
+      let e = VNam (Lattice_sort, "e") and f = VNam (Lattice_sort, "f") in
+      let lc = dummy_loc in
+      let atoms = [
+        Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Join (LatticeDefs.Const "IO", LatticeDefs.Const "Exn"))), lc);
+        A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e, LatticeDefs.LVar f, lc)));
+      ] in
+      let sep = sep_formulas atoms in
+      assert_equal 2 (List.length sep.cnj_lat);
+      let back = unsep_formulas sep in
+      assert_equal 2 (List.length back);
+
+      (* Repeatable lattice declarations, e/f/g/h usable as value identifiers,
+         meet tighter than join, Unicode & ASCII connectives, and coexistence with order. *)
+      let prog = parse_ok {|
+order OLow <= OHigh
+lattice IO, Exn
+datatype Eff : lattice
+datatype Level : order
+datacons EBot : Eff ⊥
+datacons ETop : Eff ⊤
+datacons LBot : Level ⊥
+datacons LTop : Level ⊤
+let e = fun f g h -> f
+lattice Sub <= IO, Sub <= Exn
+external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && e ⊓ f ≤ e ⊔ f]. Eff (IO ⊔ Exn ⊓ Sub) → Level OLow → Bool
+|} in
+      let lat = lattice_of_struct_items prog in
+      let ord = order_of_struct_items prog in
+      assert_bool "Sub <= IO" (LatticeDefs.poset_leq_term lat (LatticeDefs.Const "Sub") (LatticeDefs.Const "IO"));
+      assert_bool "Sub <= Exn" (LatticeDefs.poset_leq_term lat (LatticeDefs.Const "Sub") (LatticeDefs.Const "Exn"));
+      assert_bool "OLow <= OHigh" (OrderDefs.poset_leq_term ord (OrderDefs.Const "OLow") (OrderDefs.Const "OHigh"));
+      (* Verify meet binds tighter than join and prints with exact round-trip parens. *)
+      let printed = pr_to_str pr_program prog in
+      assert_bool ("printed program missing join/meet:\n" ^ printed)
+        (let n = String.length printed and sub = "IO ⊔ Exn ⊓ Sub" in
+         let m = String.length sub in
+         let rec has i = i + m <= n && (String.sub printed i m = sub || has (i + 1)) in
+         has 0);
+      (* Explicit parens around join inside meet are preserved on print. *)
+      let t_paren = LatticeDefs.Meet (LatticeDefs.Join (LatticeDefs.Const "IO", LatticeDefs.Const "Exn"),
+                                      LatticeDefs.Const "Sub") in
+      assert_equal ~printer:(fun x -> x) "(IO ⊔ Exn) ⊓ Sub"
+        (pr_to_str LatticeDefs.pr_term t_paren);
+
+      (* Standalone parser entrypoints remain intact. *)
+      let _ = Parser.typ Lexer.token (Lexing.from_string "Eff (e ⊔ f ⊓ g)") in
+      let _ = Parser.formula Lexer.token (Lexing.from_string "e ≤ f ⊔ g ∧ ⊥ ≤ e ∧ e ≤ ⊤") in
+      let _ = Parser.cn_branches Lexer.token (Lexing.from_string "e ≤ f ⟹ g ≤ e ⊔ f") in
+
+      (* Rejection classes. *)
+      parse_err "cyclic lattice" "lattice A <= B, B <= C, C <= A";
+      parse_err "direct relation between earlier constants" "lattice A, B\nlattice A <= B";
+      parse_err "transitive bridge between earlier constants" "lattice A, B\nlattice A <= Mid <= B";
+      parse_err "pre-declaration lattice constant use"
+        "datatype E : lattice\ndatacons K : E Later\nlattice Later";
+      parse_err "order/lattice constant collision" "order Shared\nlattice Shared";
+      parse_err "lattice constant collides with datatype" "lattice Foo\ndatatype Foo";
+      parse_err "lattice constant collides with built-in Int" "lattice Int";
+      parse_err "order and lattice variable equated"
+        "external f : ∀o, e[o = e]. Bool";
+      reset_state ());
+
 ]
 

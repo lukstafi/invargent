@@ -20,7 +20,7 @@ type atom =
 
 type formula = atom list
 
-module StrMap = Map.Make (String)
+module StrMap = OrderClosure.StrMap
 
 type poset = {
   elements : string array;
@@ -88,54 +88,11 @@ let check_is_lattice leq size =
   !ok
 
 let build_poset chains =
-  let elems_rev = ref [] in
-  let index = ref StrMap.empty in
-  let intern name =
-    match StrMap.find_opt name !index with
-    | Some id -> id
-    | None ->
-      let id = 1 + List.length !elems_rev in
-      elems_rev := name :: !elems_rev;
-      index := StrMap.add name id !index;
-      id in
-  let chain_ids = List.map (List.map intern) chains in
-  let elements = Array.of_list (List.rev !elems_rev) in
-  let size = Array.length elements + 2 in
-  let top = size - 1 in
-  let leq = Array.make_matrix size size false in
-  for i = 0 to size - 1 do
-    leq.(i).(i) <- true;
-    leq.(poset_bot_id).(i) <- true;
-    leq.(i).(top) <- true
-  done;
-  List.iter (fun ids ->
-      let rec add = function
-        | a :: (b :: _ as rest) ->
-          leq.(a).(b) <- true;
-          add rest
-        | _ -> () in
-      add ids) chain_ids;
-  for k = 0 to size - 1 do
-    for i = 0 to size - 1 do
-      if leq.(i).(k) then
-        for j = 0 to size - 1 do
-          if leq.(k).(j) then leq.(i).(j) <- true
-        done
-    done
-  done;
-  let cycle = ref None in
-  for i = 1 to top - 1 do
-    for j = i + 1 to top - 1 do
-      if !cycle = None && leq.(i).(j) && leq.(j).(i) then
-        cycle := Some (elements.(i - 1), elements.(j - 1))
-    done
-  done;
-  match !cycle with
-  | Some (a, b) ->
-    Error (Printf.sprintf "Cycle in order declaration: %s and %s are mutually ≤" a b)
-  | None ->
-    let is_lattice = check_is_lattice leq size in
-    Ok { elements; index = !index; leq; is_lattice; chains }
+  match OrderClosure.build_poset_core ~kind:"order" chains with
+  | Error _ as err -> err
+  | Ok { elements; index; leq; chains } ->
+    let is_lattice = check_is_lattice leq (Array.length leq) in
+    Ok { elements; index; leq; is_lattice; chains }
 
 let empty_poset =
   match build_poset [] with

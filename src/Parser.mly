@@ -126,6 +126,12 @@ let extract_datatyp allvs loc = function
           let v' = next_var (VarSet.union used allvs) Order_sort in
           (VarSet.add v' used,
            A (Order_atom OrderDefs.(Eq (t, OVar v', loc)))::phi), v'
+      | Alien (Lattice_term (LatticeDefs.LVar v as t)) ->
+        if not (VarSet.mem v used) then (VarSet.add v used, phi), v
+        else
+          let v' = next_var (VarSet.union used allvs) Lattice_sort in
+          (VarSet.add v' used,
+           A (Lattice_atom LatticeDefs.(Eq (t, LVar v', loc)))::phi), v'
       | t ->
         let v = next_var (VarSet.union used allvs) (typ_sort t) in
         (VarSet.add v used, Eqty (t, TVar v, loc)::phi), v)
@@ -173,8 +179,54 @@ let builtin_type_names =
   CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ -> acc)
     init_types []
 
+let to_lattice_term loc = function
+  | Alien (Lattice_term t) -> t
+  | TVar v when var_sort v = Lattice_sort -> LatticeDefs.LVar v
+  | Alien (Order_term OrderDefs.Bot) -> LatticeDefs.Bot
+  | Alien (Order_term OrderDefs.Top) -> LatticeDefs.Top
+  | TCons (CNam name, []) -> LatticeDefs.Const name
+  | _ ->
+    raise (Report_toplevel ("Syntax error: lattice operand expected", Some loc))
+
+let to_order_term_opt = function
+  | Alien (Order_term t) -> Some t
+  | TVar v when var_sort v = Order_sort -> Some (OrderDefs.OVar v)
+  | TCons (CNam name, []) -> Some (OrderDefs.Const name)
+  | _ -> None
+
+let to_num_term loc = function
+  | Alien (Num_term t) -> t
+  | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1, 1, v)
+  | _ ->
+    raise (Report_toplevel ("Syntax error: numeric operand expected", Some loc))
+
+let make_eq loc t1 t2 =
+  if typ_sort t1 = Lattice_sort || typ_sort t2 = Lattice_sort then
+    let coerce = function
+      | Alien (Order_term OrderDefs.Bot) -> Alien (Lattice_term LatticeDefs.Bot)
+      | Alien (Order_term OrderDefs.Top) -> Alien (Lattice_term LatticeDefs.Top)
+      | TCons (CNam name, []) -> Alien (Lattice_term (LatticeDefs.Const name))
+      | t -> t in
+    let t1 = coerce t1 and t2 = coerce t2 in
+    if typ_sort t1 = Lattice_sort && typ_sort t2 = Lattice_sort then
+      A (Lattice_atom (LatticeDefs.Eq (to_lattice_term loc t1, to_lattice_term loc t2, loc)))
+    else Eqty (t1, t2, loc)
+  else Eqty (t1, t2, loc)
+
+let make_leq loc t1 t2 =
+  match t1, t2 with
+  | Alien (Num_term n1), Alien (Num_term n2) ->
+    A (Num_atom (NumDefs.Leq (n1, n2, loc)))
+  | _ when typ_sort t1 = Lattice_sort || typ_sort t2 = Lattice_sort ->
+    A (Lattice_atom (LatticeDefs.Leq (to_lattice_term loc t1, to_lattice_term loc t2, loc)))
+  | _ ->
+    (match to_order_term_opt t1, to_order_term_opt t2 with
+     | Some o1, Some o2 -> A (Order_atom (OrderDefs.Leq (o1, o2, loc)))
+     | _ ->
+       raise (Report_toplevel ("Syntax error: incompatible operands for ≤", Some loc)))
+
 let struct_item_uses_order = function
-  | OrderDecl _ -> false
+  | OrderDecl _ | LatticeDecl _ -> false
   | TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _) ->
     List.mem Order_sort sorts
   | ValConstr (_, _, vs, phi, args, _, ps, _) ->
@@ -199,28 +251,75 @@ let finalize_program raw_items =
        | Error msg -> raise (Report_toplevel (msg, Some loc)))
     | _ :: (_, loc) :: _ ->
       raise (Report_toplevel ("Duplicate order declaration", Some loc)) in
-  (* Declared element names must not collide with type constructors. *)
+  (* Pre-validate all lattice declarations in source order so we can detect
+     collisions globally and diagnose pre-declaration constant uses. *)
+  let full_lattice, lat_decl_locs =
+    List.fold_left (fun (acc, locs) item ->
+        match item with
+        | Ready (LatticeDecl (_, chains, loc)) ->
+          (match LatticeDefs.extend_poset acc chains with
+           | Ok p ->
+             let new_locs = List.fold_left (fun m chain ->
+                 List.fold_left (fun m name ->
+                     if OrderClosure.StrMap.mem name m then m
+                     else OrderClosure.StrMap.add name loc m) m chain) locs chains in
+             p, new_locs
+           | Error msg -> raise (Report_toplevel (msg, Some loc)))
+        | _ -> acc, locs) (LatticeDefs.empty_poset, OrderClosure.StrMap.empty) raw_items in
+  (* Declared element/constant names must be disjoint from built-in types,
+     user type constructors, and each other. *)
   List.iter (fun name ->
       if OrderDefs.poset_mem poset name then
         raise (Report_toplevel
                  ("Order element " ^ name ^ " collides with built-in type " ^ name,
-                  decl_loc)))
+                  decl_loc));
+      if LatticeDefs.poset_mem full_lattice name then
+        raise (Report_toplevel
+                 ("Lattice constant " ^ name ^ " collides with built-in type " ^ name,
+                  OrderClosure.StrMap.find_opt name lat_decl_locs)))
     builtin_type_names;
+  List.iter (fun name ->
+      if LatticeDefs.poset_mem full_lattice name then
+        raise (Report_toplevel
+                 ("Lattice constant " ^ name ^ " collides with order element " ^ name,
+                  OrderClosure.StrMap.find_opt name lat_decl_locs)))
+    (OrderDefs.poset_elements poset);
   List.iter (function
       | Ready (TypConstr (_, CNam name, _, loc)
-              | PrimTyp (_, CNam name, _, _, loc))
-        when OrderDefs.poset_mem poset name ->
-        raise (Report_toplevel
-                 ("Order element " ^ name ^ " collides with a type constructor",
-                  Some loc))
+              | PrimTyp (_, CNam name, _, _, loc)) ->
+        if OrderDefs.poset_mem poset name then
+          raise (Report_toplevel
+                   ("Order element " ^ name ^ " collides with a type constructor",
+                    Some loc));
+        if LatticeDefs.poset_mem full_lattice name then
+          raise (Report_toplevel
+                   ("Lattice constant " ^ name ^ " collides with a type constructor",
+                    Some loc))
       | _ -> ()) raw_items;
+  let lookup = index_sorts (List.filter_map (function
+      | Ready (TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _)) ->
+        Some (name, sorts)
+      | _ -> None) raw_items) in
   OrderDefs.set_order poset;
+  LatticeDefs.reset_lattice ();
+  let cur_lattice = ref LatticeDefs.empty_poset in
   let resolve_scheme loc (vs, phi, ty) =
-    vs, resolve_order_formula poset loc phi, resolve_order_typ poset loc ty in
+    let lattice = !cur_lattice in
+    vs,
+    resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi,
+    resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc ty in
   let items = List.map (function
+      | Ready (LatticeDecl (doc, chains, loc)) ->
+        (match LatticeDefs.extend_poset !cur_lattice chains with
+         | Ok p ->
+           cur_lattice := p;
+           LatticeDefs.set_lattice p;
+           LatticeDecl (doc, chains, loc)
+         | Error msg -> raise (Report_toplevel (msg, Some loc)))
       | Ready (ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)) ->
-        let phi = resolve_order_formula poset loc phi in
-        let args = List.map (resolve_order_typ poset loc) args in
+        let lattice = !cur_lattice in
+        let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
+        let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
         Hashtbl.replace sigma n (vs, phi, args, c_n, c_args);
         ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
@@ -231,9 +330,10 @@ let finalize_program raw_items =
         LetRecVal (doc, x, e, Some (resolve_scheme loc sch), tests, loc)
       | Ready item -> item
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
-        let phi = resolve_order_formula poset loc phi in
-        let args = List.map (resolve_order_typ poset loc) args in
-        let res = resolve_order_typ poset res_loc res in
+        let lattice = !cur_lattice in
+        let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
+        let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
+        let res = resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc res in
         let allvs = VarSet.union (vars_of_list vs)
             (VarSet.union (fvs_formula phi)
                (List.fold_left VarSet.union (fvs_typ res)
@@ -245,7 +345,7 @@ let finalize_program raw_items =
                     ("Syntax error: mismatch between declared and actual type of constructor",
                      Some decl_loc))
          | _ -> ());
-        let more_phi = resolve_order_formula poset res_loc more_phi in
+        let more_phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc more_phi in
         let vs = Aux.unique_sorted (c_args @ vs) in
         let phi = more_phi @ phi in
         Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
@@ -276,7 +376,7 @@ let finalize_program raw_items =
 %token UNDERSCORE EXCLAMATION LOGAND
 %token LET REC IN ALL EX
 %token <string> UIDENT
-%token <string> LIDENT_ABCRST LIDENT_NUMERIC LIDENT_RESERVED LIDENT_OPQ
+%token <string> LIDENT_ABCRST LIDENT_NUMERIC LIDENT_RESERVED LIDENT_OPQ LIDENT_EFGH
 %token <int> INT
 %token <string> STRING
 %token <string> DOCUCOMMENT
@@ -284,9 +384,9 @@ let finalize_program raw_items =
 %token MINUS
 %token PLUS ARROW BAR AS
 %token MIN MAX
-%token BOT TOP
+%token BOT TOP JOIN MEET
 %token FUNCTION EFUNCTION FUN MATCH EMATCH WITH WHEN IF EIF THEN ELSE
-%token NUM INT_SORT TYPE ORDER
+%token NUM INT_SORT TYPE ORDER LATTICE
 %token LESSEQUAL
 %token ASSERT FALSE RUNTIME_FAILURE TEST
 %token DATACONS DATATYPE EXTERNAL LONGARROW DOUBLEARROW
@@ -308,6 +408,8 @@ let finalize_program raw_items =
 %nonassoc below_COMMA
 %left COMMA
 %nonassoc DOT
+%left JOIN
+%left MEET
 %left PLUS MINUS
 %nonassoc STAR
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
@@ -331,24 +433,57 @@ sort:
       { Type_sort }
   | ORDER
       { Order_sort }
+  | LATTICE
+      { Lattice_sort }
 ;
 
 alien_term:
   | num_term { Num_term $1 }
   | order_term { Order_term $1 }
+  | lattice_var { Lattice_term $1 }
 ;
 
 alien_term_nostar:
   | num_term_nostar { Num_term $1 }
   | order_term { Order_term $1 }
+  | lattice_var { Lattice_term $1 }
 ;
 
 alien_atom:
   | num_atom { Num_atom $1 }
-  | order_atom { Order_atom $1 }
 ;
 
 /* Add new sort syntax here (most recent domain first) */
+
+/* Open-world distributive lattice sort: variables e/f/g/h, join/meet, repeatable chains. */
+
+lattice_var:
+  | LIDENT_EFGH
+    { LatticeDefs.LVar (VNam (Lattice_sort, $1)) }
+;
+
+lattice_decl_elem:
+  | UIDENT
+    { $1 }
+  | BOT
+    { syntax_error "⊥ is implicit in a lattice declaration" 1 }
+  | TOP
+    { syntax_error "⊤ is implicit in a lattice declaration" 1 }
+;
+
+lattice_chain:
+  | lattice_decl_elem
+    { [$1] }
+  | lattice_chain LESSEQUAL lattice_decl_elem
+    { $3 :: $1 }
+;
+
+lattice_chains:
+  | lattice_chain
+    { [List.rev $1] }
+  | lattice_chains COMMA lattice_chain
+    { List.rev $3 :: $1 }
+;
 
 /* Closed-world order sort: declared elements under <=, with implicit bot/top. */
 
@@ -359,18 +494,6 @@ order_term:
     { OrderDefs.Top }
   | LIDENT_OPQ
     { OrderDefs.OVar (VNam (Order_sort, $1)) }
-;
-
-order_arg:
-  | order_term
-    { $1 }
-  | UIDENT
-    { OrderDefs.Const $1 }
-;
-
-order_atom:
-  | order_arg LESSEQUAL order_arg
-    { OrderDefs.Leq ($1, $3, get_loc ()) }
 ;
 
 order_decl_elem:
@@ -439,8 +562,6 @@ num_term_nostar:
 ;
 
 num_atom:
-  | num_term LESSEQUAL num_term
-    { NumDefs.Leq ($1, $3, get_loc ()) }
   | MIN BAR MAX LPAREN num_term COMMA num_term RPAREN
     { NumDefs.Opti ($5, $7, get_loc ()) }
   | MIN BAR BAR MAX LPAREN num_term COMMA num_term RPAREN
@@ -449,10 +570,12 @@ num_atom:
     { NumDefs.Opti (NumDefs.diff $1 $5, NumDefs.diff $1 $7, get_loc ()) }
   | num_term EQUAL MAX LPAREN num_term COMMA num_term RPAREN
     { NumDefs.Opti (NumDefs.diff $5 $1, NumDefs.diff $7 $1, get_loc ()) }
-  | num_term LESSEQUAL MAX LPAREN num_term COMMA num_term RPAREN
-    { NumDefs.Subopti (NumDefs.diff $1 $5, NumDefs.diff $1 $7, get_loc ()) }
-  | MIN LPAREN num_term COMMA num_term RPAREN LESSEQUAL num_term
-    { NumDefs.Subopti (NumDefs.diff $3 $8, NumDefs.diff $5 $8, get_loc ()) }
+  | typ_with_star LESSEQUAL MAX LPAREN num_term COMMA num_term RPAREN
+    { let lhs = to_num_term (rhs_loc 1) $1 in
+      NumDefs.Subopti (NumDefs.diff lhs $5, NumDefs.diff lhs $7, get_loc ()) }
+  | MIN LPAREN num_term COMMA num_term RPAREN LESSEQUAL typ_with_star
+    { let rhs = to_num_term (rhs_loc 8) $8 in
+      NumDefs.Subopti (NumDefs.diff $3 rhs, NumDefs.diff $5 rhs, get_loc ()) }
   | num_term EQUAL num_term
     { NumDefs.Eq ($1, $3, get_loc ()) }
 
@@ -688,6 +811,12 @@ typ:
       { $1 }
   | typ ARROW typ
       { Fun ($1, $3) }
+  | typ JOIN typ
+      { Alien (Lattice_term (LatticeDefs.Join (to_lattice_term (rhs_loc 1) $1,
+                                               to_lattice_term (rhs_loc 3) $3))) }
+  | typ MEET typ
+      { Alien (Lattice_term (LatticeDefs.Meet (to_lattice_term (rhs_loc 1) $1,
+                                               to_lattice_term (rhs_loc 3) $3))) }
   | typ_comma_list %prec below_COMMA
       { TCons (tuple, List.rev $1) }
   | UIDENT simple_typ
@@ -727,6 +856,12 @@ typ_with_star:
       { $1 }
   | typ_with_star ARROW typ_with_star
       { Fun ($1, $3) }
+  | typ_with_star JOIN typ_with_star
+      { Alien (Lattice_term (LatticeDefs.Join (to_lattice_term (rhs_loc 1) $1,
+                                               to_lattice_term (rhs_loc 3) $3))) }
+  | typ_with_star MEET typ_with_star
+      { Alien (Lattice_term (LatticeDefs.Meet (to_lattice_term (rhs_loc 1) $1,
+                                               to_lattice_term (rhs_loc 3) $3))) }
   | typ_with_star_comma_list %prec below_COMMA
       { TCons (tuple, List.rev $1) }
   | UIDENT simple_typ_with_star
@@ -761,7 +896,9 @@ formula:
   | formula_logand_list %prec below_LOGAND
       { List.rev $1 }
   | typ_with_star EQUAL typ_with_star
-      { [Eqty ($1, $3, get_loc ())] }
+      { [make_eq (get_loc ()) $1 $3] }
+  | typ_with_star LESSEQUAL typ_with_star
+      { [make_leq (get_loc ()) $1 $3] }
   | alien_atom
       { [A $1] }
   | FALSE    { [CFalse (get_loc ())] }
@@ -825,6 +962,10 @@ structure_item_raw:
       { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
   | opt_docucomment ORDER error
       { syntax_error "order element expected after order" 3 }
+  | opt_docucomment LATTICE lattice_chains
+      { Ready (LatticeDecl ($1, List.rev $3, get_loc ())) }
+  | opt_docucomment LATTICE error
+      { syntax_error "lattice constant expected after lattice" 3 }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
       { let n = CNam $3 in
@@ -974,7 +1115,7 @@ structure_item_list:
 ;
 
 program:
-  | EOF              { OrderDefs.reset_order (); [] }
+  | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
   | structure_item_list EOF { finalize_program (List.concat (List.rev $1)) }
 ;
 
@@ -983,3 +1124,4 @@ lident:
   | LIDENT_NUMERIC { $1 }
   | LIDENT_RESERVED  { $1 }
   | LIDENT_OPQ    { $1 }
+  | LIDENT_EFGH   { $1 }

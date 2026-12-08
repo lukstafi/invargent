@@ -1,0 +1,32 @@
+lattice Read, Write
+lattice Admin
+
+datatype Cap : lattice
+datacons CRead : Cap Read
+datacons CWrite : Cap Write
+datacons CAdmin : Cap Admin
+datacons CJoin : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+
+(** Unannotated meet lower bound and join upper bound over incomparable Read and Write. *)
+let choose_cap = efunction
+  | True -> CRead
+  | False -> CWrite
+
+external let require_common : ∀e[Read ⊓ Write ≤ e]. Cap e → Bool = "fun _ -> true"
+
+(** Eliminating CAdmin via the negative join fact Admin ≰ Read ⊔ Write. *)
+let only_rw = function
+  | CRead -> True
+  | CWrite -> True
+  | CAdmin -> assert false
+
+let ok_meet = fun b ->
+  let cap = choose_cap b in
+  require_common cap
+
+let ok_rw = fun b ->
+  let cap = choose_cap b in
+  only_rw cap
+
+let res_meet = ok_meet True
+let res_rw = ok_rw False

@@ -104,8 +104,10 @@
   for <verbatim|type>,
   <verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>
   for <verbatim|int>, <verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>
-  for <verbatim|num>, and <verbatim|o>,<verbatim|p>,<verbatim|q> for
-  <verbatim|order>. Remaining letters are reserved for future sorts. The
+  for <verbatim|num>, <verbatim|o>,<verbatim|p>,<verbatim|q> for
+  <verbatim|order>, and <verbatim|e>,<verbatim|f>,<verbatim|g>,<verbatim|h>
+  for <verbatim|lattice>. Remaining letters (<verbatim|d>,<verbatim|u>,<verbatim|v>)
+  are reserved for future sorts. The
   table below is
   analogous to information for expressions above. We pass variables
   environment <verbatim|gamma> as function parameters. We keep constructors
@@ -122,10 +124,14 @@
   variable: types>|<cell|<math|\<alpha\>,\<beta\>,\<gamma\>,\<tau\>>>|<cell|<verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...>|<cell|<verbatim|TVar(VNam(Type_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
   variable: nums>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|<verbatim|TVar(VNam(Int_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
   variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|<verbatim|TVar(VNam(Num_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
-  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|<verbatim|TVar(VNam(Order_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|order
+  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|<verbatim|TVar(VNam(Order_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|type
+  variable: lattice>|<cell|<math|e,f,g,h>>|<cell|<verbatim|e>,<verbatim|f>,<verbatim|g>,<verbatim|h>,<verbatim|e1>,...>|<cell|<verbatim|TVar(VNam(Lattice_sort,>...<verbatim|))>>|<cell|>>|<row|<cell|order/lattice
   extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\\bot>,
   <verbatim|\\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
-  <math|\<top\>>>>|<cell|<verbatim|Alien(Order_term(Bot\|Top))>>>|<row|<cell|type
+  <math|\<top\>>>>|<cell|<verbatim|Alien(Order_term\|Lattice_term)>>>|<row|<cell|lattice
+  join, meet>|<cell|<math|e\<sqcup\>f,e\<sqcap\>f>>|<cell|<verbatim|e \\/ f>,
+  <verbatim|e /\\ f>>|<cell|<verbatim|e <math|\<sqcup\>> f>, <verbatim|e
+  <math|\<sqcap\>> f>>|<cell|<verbatim|Alien(Lattice_term(Join\|Meet))>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|<small|<verbatim|Alien(Lin(1,3,VNam(Num_sort,"n")))>>>|<cell|>>|<row|<cell|type
   constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>|<cell|<verbatim|TCons(CNamed>...<verbatim|)>>>|<row|<cell|number
@@ -138,7 +144,8 @@
   k n [k\<less\>=n].t>>|<cell|<verbatim|<math|\<exists\>>k,n[k<math|\<leq\>>n].t>>|<cell|<verbatim|TCons(Extype>...<verbatim|)>>>|<row|<cell|type
   sort>|<cell|<math|s<rsub|ty>>>|<cell|<verbatim|type>>|<cell|>|<cell|<verbatim|Type_sort>>>|<row|<cell|number
   sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>|<cell|<verbatim|Num_sort>>>|<row|<cell|order
-  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>|<cell|<verbatim|Order_sort>>>|<row|<cell|function
+  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>|<cell|<verbatim|Order_sort>>>|<row|<cell|lattice
+  sort>|<cell|<math|s<rsub|L>>>|<cell|<verbatim|lattice>>|<cell|>|<cell|<verbatim|Lattice_sort>>>|<row|<cell|function
   type>|<cell|<math|\<tau\><rsub|1>\<rightarrow\>\<tau\><rsub|2>>>|<cell|<verbatim|t1
   -\<gtr\> t2>>|<cell|<verbatim|t1 <math|\<rightarrow\>><verbatim|
   t2>>>|<cell|<verbatim|Fun>>>|<row|<cell|equation>|<cell|<math|a<wide|=|\<dot\>>b>>|<cell|<verbatim|a

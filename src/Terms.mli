@@ -73,6 +73,7 @@ val expr_uses_var : string -> ('a, 'b) expr -> bool
 type alien_subterm =
   | Num_term of NumDefs.term
   | Order_term of OrderDefs.term
+  | Lattice_term of LatticeDefs.term
 
 type typ =
   | TVar of Defs.var_name
@@ -85,6 +86,7 @@ val num : NumDefs.term -> typ
 type alien_atom =
   | Num_atom of NumDefs.atom
   | Order_atom of OrderDefs.atom
+  | Lattice_atom of LatticeDefs.atom
 
 type atom =
   | Eqty of typ * typ * lc
@@ -171,6 +173,7 @@ val reset_state : unit -> unit
     front of a definition or declaration. *)
 type struct_item =
 | OrderDecl of string option * string list list * lc
+| LatticeDecl of string option * string list list * lc
 | TypConstr of string option * cns_name * Defs.sort list * lc
 | PrimTyp of string option * cns_name * Defs.sort list * string * lc
 | ValConstr of
@@ -241,6 +244,7 @@ type provenance =
     be printed as OCaml source code. *)
 type annot_item =
 | IOrderDecl of string option * string list list * lc
+| ILatticeDecl of string option * string list list * lc
 | ITypConstr of string option * cns_name * Defs.sort list * lc
 | IPrimTyp of string option * cns_name * Defs.sort list * string * lc
 | IValConstr of
@@ -280,21 +284,24 @@ type sep_formula = {
   cnj_typ : subst;
   cnj_num : NumDefs.formula;
   cnj_ord : OrderDefs.formula;
+  cnj_lat : LatticeDefs.formula;
   cnj_so : formula
 }
-(** We could define [sep_formula = (subst, NumDefs.formula formula)
+(** We could define [sep_formula = (subst, NumDefs.formula, ...)
     sep_sorts], but [sep_formula] is used frequently enough to earn
     a dedicated type. *)
-type ('a, 'b, 'c, 'd) sep_sorts = {
+type ('a, 'b, 'c, 'd, 'e) sep_sorts = {
   at_typ : 'a;
   at_num : 'b;
   at_ord : 'c;
-  at_so : 'd
+  at_lat : 'd;
+  at_so : 'e
 }
 
 val num_unbox : t2:typ -> Defs.loc -> typ -> NumDefs.term
 val num_v_unbox : Defs.var_name -> Defs.loc -> typ -> NumDefs.term
 val order_unbox : t2:typ -> Defs.loc -> typ -> OrderDefs.term
+val lattice_unbox : t2:typ -> Defs.loc -> typ -> LatticeDefs.term
 val subst_atom : subst -> atom -> atom
 val subst_formula : subst -> formula -> formula
 val hvsubst_formula : hvsubst -> formula -> formula
@@ -508,12 +515,28 @@ val constructor_parameters :
 val check_source_sorts : struct_item list -> struct_item list
 val order_of_struct_items : struct_item list -> OrderDefs.poset
 val order_of_annot_items : annot_item list -> OrderDefs.poset
+val lattice_of_struct_items : struct_item list -> LatticeDefs.poset
+val lattice_of_annot_items : annot_item list -> LatticeDefs.poset
+val resolve_index_typ :
+  ?lookup:(cns_name -> Defs.sort list option) ->
+  ?future_lattice:LatticeDefs.poset ->
+  order:OrderDefs.poset -> lattice:LatticeDefs.poset ->
+  lc -> typ -> typ
+val resolve_index_formula :
+  ?lookup:(cns_name -> Defs.sort list option) ->
+  ?future_lattice:LatticeDefs.poset ->
+  order:OrderDefs.poset -> lattice:LatticeDefs.poset ->
+  lc -> formula -> formula
 val resolve_order_typ : OrderDefs.poset -> lc -> typ -> typ
 val resolve_order_formula : OrderDefs.poset -> lc -> formula -> formula
 val check_order_consts_typ : OrderDefs.poset -> lc -> typ -> unit
 val check_order_consts_scheme : OrderDefs.poset -> lc -> typ_scheme -> unit
+val check_lattice_consts_typ : LatticeDefs.poset -> lc -> typ -> unit
+val check_lattice_consts_scheme : LatticeDefs.poset -> lc -> typ_scheme -> unit
 val typ_uses_order : typ -> bool
 val formula_uses_order : formula -> bool
+val typ_uses_lattice : typ -> bool
+val formula_uses_lattice : formula -> bool
 val next_var : Defs.VarSet.t -> Defs.sort -> Defs.var_name
 (** The [fvs] argument only lists additional variable names to
     consider "occupied" besides variables in the answer provided. *)

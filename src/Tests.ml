@@ -2,7 +2,7 @@ open OUnit
 
 let subsuites =
   [TermsTest.tests; InferTest.tests;
-   OrderSTest.tests; NumSTest.tests;
+   OrderSTest.tests; LatticeSTest.tests; NumSTest.tests;
    AbductionTest.tests; DisjElimTest.tests;
    InvariantsTest.tests; InvarGenTTest.tests;
    CheckerTest.tests; HornTest.tests;

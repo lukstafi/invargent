@@ -45,7 +45,7 @@ val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 
 type t_validation =
-  (Defs.VarSet.t * (Terms.subst * NumS.state * OrderS.state)) list
+  (Defs.VarSet.t * (Terms.subst * NumS.state * OrderS.state * LatticeS.state)) list
 
 val abd_simple :
   Defs.quant_ops ->
@@ -74,7 +74,7 @@ val abd_typ :
 
 type discarded =
   ((Defs.var_name list * Terms.subst) list,
-   NumDefs.formula list, OrderDefs.formula list, unit) Terms.sep_sorts
+   NumDefs.formula list, OrderDefs.formula list, LatticeDefs.formula list, unit) Terms.sep_sorts
 (** Raises [Contradiction] if constraints are contradictory and
     [NoAnswer] when no answer can be found. Returns candidate
     parameters [cand_bvs], alien subterm substitution [alien_eqs] and

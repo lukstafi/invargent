@@ -12,6 +12,26 @@
     along derived paths with {!Defs.loc_union}. *)
 val transitive_cl : ('a * 'a * Defs.loc) list -> ('a * 'a, Defs.loc) Hashtbl.t
 
+(** Shared declared-poset core (name interning, reflexive-transitive closure,
+    and cycle detection) reused by {!OrderDefs} and {!LatticeDefs}. *)
+module StrMap : Map.S with type key = string
+
+type poset_core = {
+  elements : string array;
+  index : int StrMap.t;
+  leq : bool array array;
+  (** Dense matrix of size [k + 2]: [0] is bottom, [1..k] are declared
+      elements in declaration order, and [k + 1] is top. *)
+  chains : string list list;
+}
+
+(** Build or extend a declared poset from comma-separated chains of element
+    names. Preserves IDs [1..k_old] from [prev] when extending. Returns
+    [Error msg] if distinct declared elements form a cycle. *)
+val build_poset_core :
+  ?prev:poset_core -> kind:string -> string list list ->
+  (poset_core, string) result
+
 (** Term signature required by the generic [≤]/[=] closure engine. *)
 module type TERM = sig
   type t

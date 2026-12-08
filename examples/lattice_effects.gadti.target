@@ -1,0 +1,37 @@
+lattice IO, Exn
+
+lattice Net
+
+datatype Eff : lattice
+
+datacons Pure : Eff ⊥
+
+datacons DoIO : Eff IO
+
+datacons DoExn : Eff Exn
+
+datacons DoNet : Eff Net
+
+datacons Seq : ∀e, f.Eff e * Eff f ⟶ Eff (e ⊔ f)
+
+datatype EffList : lattice
+
+datacons ENil : ∀e. EffList e
+
+datacons ECons : ∀e, f[f ≤ e].Eff f * EffList e ⟶ EffList e
+
+(** Unannotated join postcondition over incomparable constants IO and Exn. *)
+val branch_eff : Bool → ∃e[e ≤ Exn ⊔ IO ∧ Exn ⊓ IO ≤ e].Eff e
+
+(** Unannotated recursive traversal over a lattice-indexed effect list. *)
+val first_or_pure : ∀e. EffList e → ∃f[f ≤ e].Eff f
+
+external val run_local : ∀e[e ≤ IO ⊔ Exn]. Eff e → Bool
+
+val run_branch : Bool → Bool
+
+val ok_seq : Bool
+
+val ok_branch : Bool
+
+val ok_list : Bool

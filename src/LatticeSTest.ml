@@ -1,0 +1,524 @@
+(** Distributive lattice sort operations tests for InvarGenT.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
+*)
+open OUnit
+
+open Aux
+open Defs
+open LatticeDefs
+open LatticeS
+
+let loc = dummy_loc
+let v name = VNam (Lattice_sort, name)
+let lv name = LVar (v name)
+let c name = Const name
+let join a b = Join (a, b)
+let meet a b = Meet (a, b)
+let leq a b = Leq (a, b, loc)
+let eq a b = Eq (a, b, loc)
+
+let cmp_v _ _ = Same_quant
+let make_q ?(cmp_v = cmp_v) ?(uni_v = fun _ -> false) () =
+  { cmp_v; uni_v; same_as = (fun _ _ -> ());
+    upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty) }
+
+let poset_exn chains =
+  match build_poset chains with
+  | Ok p -> p
+  | Error msg -> assert_failure ("build_poset failed: " ^ msg)
+
+let extend_exn prev chains =
+  match extend_poset prev chains with
+  | Ok p -> p
+  | Error msg -> assert_failure ("extend_poset failed: " ^ msg)
+
+(* Brute-force finite-model oracle for T_DL(P) (D + N):
+   - A valuation assigns each variable a Boolean at a world w.
+   - For SAT: every principal up-set world v_{>= a} (a in C), or the single
+     world v_empty when C = empty, must admit a Boolean assignment satisfying
+     all atoms of [cnj].
+   - For entailment [prem |= goal]: every up-set world U of P (satisfying
+     D(P): a <= b and a in U => b in U) and every Boolean assignment to
+     variables satisfying [prem] at U must also satisfy [goal] at U. *)
+let eval_world world env t =
+  let rec go = function
+    | Bot -> false
+    | Top -> true
+    | Const s -> world s
+    | LVar x -> Hashtbl.find env x
+    | Join (a, b) -> go a || go b
+    | Meet (a, b) -> go a && go b in
+  go t
+
+let check_atom_world world env = function
+  | Leq (a, b, _) -> (not (eval_world world env a)) || eval_world world env b
+  | Eq (a, b, _) -> eval_world world env a = eval_world world env b
+
+let check_formula_world world env cnj =
+  List.for_all (check_atom_world world env) cnj
+
+let world_has_model world vars cnj =
+  let env = Hashtbl.create 8 in
+  let rec assign = function
+    | [] -> check_formula_world world env cnj
+    | x :: rest ->
+      Hashtbl.replace env x false;
+      if assign rest then true
+      else (
+        Hashtbl.replace env x true;
+        assign rest) in
+  assign vars
+
+let brute_force_sat poset cnj =
+  let vars = VarSet.elements (fvs_formula cnj) in
+  let elems = poset_elements poset in
+  if elems = [] then
+    world_has_model (fun _ -> false) vars cnj
+  else
+    List.for_all (fun a ->
+        let world s = poset_leq_term poset (Const a) (Const s) in
+        world_has_model world vars cnj) elems
+
+let all_upsets poset =
+  let elems = Array.of_list (poset_elements poset) in
+  let k = Array.length elems in
+  let worlds = ref [] in
+  let bits = Array.make k false in
+  let rec enum i =
+    if i = k then (
+      let ok = ref true in
+      for a = 0 to k - 1 do
+        if bits.(a) then
+          for b = 0 to k - 1 do
+            if poset_leq_id poset (a + 1) (b + 1) && not bits.(b) then
+              ok := false
+          done
+      done;
+      if !ok then (
+        let snap = Array.copy bits in
+        let world s =
+          match poset_const_id poset s with
+          | Some id -> snap.(id - 1)
+          | None -> false in
+        worlds := world :: !worlds))
+    else (
+      bits.(i) <- false;
+      enum (i + 1);
+      bits.(i) <- true;
+      enum (i + 1)) in
+  enum 0;
+  !worlds
+
+let brute_force_implies poset prem goal =
+  let vars = VarSet.elements (VarSet.union (fvs_formula prem) (fvs_atom goal)) in
+  let worlds = all_upsets poset in
+  let env = Hashtbl.create 8 in
+  List.for_all (fun world ->
+      let rec assign = function
+        | [] ->
+          (not (check_formula_world world env prem))
+          || check_atom_world world env goal
+        | x :: rest ->
+          Hashtbl.replace env x false;
+          if not (assign rest) then false
+          else (
+            Hashtbl.replace env x true;
+            assign rest) in
+      assign vars) worlds
+
+let tests = "LatticeS" >::: [
+
+  "incremental poset validation and monotonicity" >:: (fun () ->
+    let p0 = poset_exn [["A"]; ["B"]] in
+    assert_bool "A declared" (poset_mem p0 "A");
+    assert_bool "B declared" (poset_mem p0 "B");
+    assert_bool "A and B incomparable"
+      (not (poset_leq_term p0 (c "A") (c "B"))
+       && not (poset_leq_term p0 (c "B") (c "A")));
+
+    (* Disjoint extension is allowed. *)
+    let p1 = extend_exn p0 [["C"; "D"]] in
+    assert_bool "C <= D" (poset_leq_term p1 (c "C") (c "D"));
+    assert_bool "A still declared" (poset_mem p1 "A");
+
+    (* Repeated existing relation and self-edge are allowed. *)
+    let p2 = extend_exn p1 [["C"; "D"]; ["A"; "A"]] in
+    assert_bool "C <= D preserved" (poset_leq_term p2 (c "C") (c "D"));
+
+    (* Fresh lower bound below two earlier incomparable constants is allowed. *)
+    let p_sub = extend_exn p0 [["Sub"; "A"]; ["Sub"; "B"]] in
+    assert_bool "Sub <= A" (poset_leq_term p_sub (c "Sub") (c "A"));
+    assert_bool "Sub <= B" (poset_leq_term p_sub (c "Sub") (c "B"));
+    assert_bool "A and B stay incomparable"
+      (not (poset_leq_term p_sub (c "A") (c "B"))
+       && not (poset_leq_term p_sub (c "B") (c "A")));
+
+    (* Direct relation between earlier constants is rejected. *)
+    (match extend_poset p0 [["A"; "B"]] with
+     | Ok _ -> assert_failure "direct relation between earlier constants should be rejected"
+     | Error _ -> ());
+
+    (* Transitive bridge through a fresh constant is rejected. *)
+    (match extend_poset p0 [["A"; "Mid"; "B"]] with
+     | Ok _ -> assert_failure "transitive bridge between earlier constants should be rejected"
+     | Error _ -> ());
+
+    (* Cycle in initial or extended declaration is rejected. *)
+    (match build_poset [["X"; "Y"]; ["Y"; "Z"]; ["Z"; "X"]] with
+     | Ok _ -> assert_failure "cycle should be rejected"
+     | Error _ -> ());
+    (match extend_poset p1 [["D"; "C"]] with
+     | Ok _ -> assert_failure "cycle across extension should be rejected"
+     | Error _ -> ()));
+
+  "negative facts, top/meet open-world semantics, and Relay satisfiability" >:: (fun () ->
+    let p_single = poset_exn [["A"]] in
+    (* Under [lattice A], [Top <= A] is satisfiable in P({A}) yet NOT entailed from true. *)
+    assert_bool "Top <= A satisfiable under lattice A"
+      (is_right (satisfiable ~poset:p_single [leq Top (c "A")]));
+    assert_bool "Top <= A not entailed from true"
+      (not (implies_atom ~poset:p_single empty_state (leq Top (c "A"))));
+    assert_bool "A <= Bot unsatisfiable"
+      (not (is_right (satisfiable ~poset:p_single [leq (c "A") Bot])));
+
+    let p_ab = poset_exn [["A"]; ["B"]; ["C"]] in
+    assert_bool "A <= B unsatisfiable"
+      (not (is_right (satisfiable ~poset:p_ab [leq (c "A") (c "B")])));
+    assert_bool "A <= B join C unsatisfiable (negative join fact)"
+      (not (is_right (satisfiable ~poset:p_ab [leq (c "A") (join (c "B") (c "C"))])));
+    (* A meet B <= Bot is satisfiable when no declared constant is below both,
+       yet not entailed from true. *)
+    assert_bool "A meet B <= Bot satisfiable"
+      (is_right (satisfiable ~poset:p_ab [leq (meet (c "A") (c "B")) Bot]));
+    assert_bool "A meet B <= Bot not entailed from true"
+      (not (implies_atom ~poset:p_ab empty_state (leq (meet (c "A") (c "B")) Bot)));
+    (* Adding [Sub <= A, Sub <= B] makes [A meet B <= Bot] unsatisfiable. *)
+    let p_sub = extend_exn p_ab [["Sub"; "A"]; ["Sub"; "B"]] in
+    assert_bool "A meet B <= Bot unsatisfiable after Sub <= A, Sub <= B"
+      (not (is_right (satisfiable ~poset:p_sub [leq (meet (c "A") (c "B")) Bot])));
+
+    (* Relay bowtie: Dev, Ops <= Lead, Sre has witness Dev join Ops. *)
+    let relay = poset_exn [["Dev"; "Lead"]; ["Dev"; "Sre"]; ["Ops"; "Lead"]; ["Ops"; "Sre"]] in
+    let relay_prem = [
+      leq (c "Dev") (lv "e"); leq (c "Ops") (lv "e");
+      leq (lv "e") (c "Lead"); leq (lv "e") (c "Sre");
+    ] in
+    assert_bool "Relay premise is satisfiable in distributive lattice"
+      (is_right (satisfiable ~poset:relay relay_prem));
+    with_lattice relay (fun () ->
+        match find_witness ~poset:relay ~premise:[] ~scope:VarSet.empty
+                ~hidden:[v "e"] relay_prem with
+        | None -> assert_failure "expected lattice witness for Relay"
+        | Some ws ->
+          let w = List.assoc (v "e") ws in
+          let sb = VarMap.singleton (v "e") (w, loc) in
+          let inst = List.map (lsubst_atom sb) relay_prem in
+          assert_bool "Relay witness satisfies premise"
+            (implies_cnj ~poset:relay empty_state inst)));
+
+  "exact SAT and implication match brute-force T_DL(P) oracle" >:: (fun () ->
+    let posets = [
+      empty_poset;
+      poset_exn [["A"]];
+      poset_exn [["Low"; "Mid"; "High"]];
+      poset_exn [["A"]; ["B"]; ["C"]];
+      poset_exn [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]];
+      poset_exn [["Dev"; "Lead"]; ["Dev"; "Sre"]; ["Ops"; "Lead"]; ["Ops"; "Sre"]];
+    ] in
+    let rng = Random.State.make [| 26; 2026; 1208 |] in
+    List.iter (fun poset ->
+        let consts = Bot :: Top :: List.map c (poset_elements poset) in
+        let vars = [lv "e"; lv "f"; lv "g"] in
+        let atoms_pool = Array.of_list (vars @ consts) in
+        let m = Array.length atoms_pool in
+        let rec gen_term depth =
+          if depth <= 0 || Random.State.int rng 2 = 0 then
+            atoms_pool.(Random.State.int rng m)
+          else
+            let a = gen_term (depth - 1) and b = gen_term (depth - 1) in
+            if Random.State.bool rng then join a b else meet a b in
+        for _ = 1 to 60 do
+          let k = 1 + Random.State.int rng 5 in
+          let cnj = List.init k (fun _ ->
+              let u = gen_term 2 and w = gen_term 2 in
+              if Random.State.int rng 5 = 0 then eq u w else leq u w) in
+          let expected_sat = brute_force_sat poset cnj in
+          let actual_sat = is_right (satisfiable ~poset cnj) in
+          assert_equal ~msg:"SAT vs brute-force T_DL(P)" expected_sat actual_sat;
+          if actual_sat then (
+            let st = satisfiable_exn ~poset cnj in
+            let goal =
+              let u = gen_term 2 and w = gen_term 2 in
+              if Random.State.int rng 4 = 0 then eq u w else leq u w in
+            let expected_imp = brute_force_implies poset cnj goal in
+            let actual_imp = implies_atom ~poset st goal in
+            assert_equal ~msg:"implication vs brute-force T_DL(P)" expected_imp actual_imp)
+        done) posets);
+
+  "exact project_exists vs project_consequences on pure bounds and complement" >:: (fun () ->
+    let p = poset_exn [["A"]; ["B"]; ["C"]] in
+    (* Pure bounds: a1 <= z, a2 <= z, z <= b eliminates z exactly. *)
+    let cnj_pure = [
+      leq (lv "e1") (lv "g"); leq (lv "e2") (lv "g"); leq (lv "g") (lv "f");
+    ] in
+    let surviving, projected = project_exists ~poset:p ~vars:(VarSet.singleton (v "g")) cnj_pure in
+    assert_equal [] surviving;
+    let st_proj = satisfiable_exn ~poset:p projected in
+    assert_bool "e1 <= f implied" (implies_atom ~poset:p st_proj (leq (lv "e1") (lv "f")));
+    assert_bool "e2 <= f implied" (implies_atom ~poset:p st_proj (leq (lv "e2") (lv "f")));
+
+    (* Complement existential [exists h. e meet h <= Bot /\ Top <= e join h]:
+       Not eliminable as a quantifier-free conjunction over distributive lattices! *)
+    let comp = [
+      leq (meet (lv "e") (lv "h")) Bot;
+      leq Top (join (lv "e") (lv "h"));
+    ] in
+    let surv_c, proj_c = project_exists ~poset:p ~vars:(VarSet.singleton (v "h")) comp in
+    assert_equal ~msg:"complement binder h must survive exact projection" [v "h"] surv_c;
+    assert_bool "projected complement keeps h constraints"
+      (VarSet.mem (v "h") (fvs_formula proj_c));
+    let cons_c = project_consequences ~poset:p ~vars:(VarSet.singleton (v "h")) comp in
+    assert_bool "consequence extraction eliminates h"
+      (not (VarSet.mem (v "h") (fvs_formula cons_c)));
+    assert_bool "no non-tautological consequence on e alone"
+      (implies_cnj ~poset:p empty_state cons_c);
+    (* No lattice-term witness exists for complement over universal e. *)
+    assert_equal None
+      (find_witness ~poset:p ~premise:[] ~scope:(VarSet.singleton (v "e"))
+         ~hidden:[v "h"] comp));
+
+  "disjelim join upper bound and meet lower bound" >:: (fun () ->
+    let p = poset_exn [["Read"]; ["Write"]; ["Exn"]] in
+    with_lattice p @@ fun () ->
+    let q = make_q ~uni_v:(fun x -> x = v "e") () in
+    let bvs = VarSet.singleton (v "e") in
+    (* Join upper bound: (e <= Read) \/ (e <= Write) => e <= Read join Write,
+       strictly stronger than Read join Write join Exn. *)
+    let _, _, res_upper, _ = disjelim q ~target_vs:bvs ~preserve:bvs ~initstep:false [
+        ([], [leq (lv "e") (c "Read")]);
+        ([], [leq (lv "e") (c "Write")]);
+      ] in
+    let st_u = satisfiable_exn ~poset:p res_upper in
+    assert_bool "disjelim entails e <= Read join Write"
+      (implies_atom ~poset:p st_u (leq (lv "e") (join (c "Read") (c "Write"))));
+    let st_bigger = satisfiable_exn ~poset:p
+        [leq (lv "e") (join (join (c "Read") (c "Write")) (c "Exn"))] in
+    assert_bool "strictly tighter than Read join Write join Exn"
+      (not (implies_cnj ~poset:p st_bigger res_upper));
+
+    (* Meet lower bound: (Read <= e) \/ (Write <= e) => Read meet Write <= e,
+       strictly stronger than Bot <= e. *)
+    let _, _, res_lower, _ = disjelim q ~target_vs:bvs ~preserve:bvs ~initstep:false [
+        ([], [leq (c "Read") (lv "e")]);
+        ([], [leq (c "Write") (lv "e")]);
+      ] in
+    let st_l = satisfiable_exn ~poset:p res_lower in
+    assert_bool "disjelim entails Read meet Write <= e"
+      (implies_atom ~poset:p st_l (leq (meet (c "Read") (c "Write")) (lv "e")));
+    assert_bool "strictly stronger than Bot <= e"
+      (not (implies_cnj ~poset:p empty_state res_lower)));
+
+  "negation_elim, abduction semantic dedup, separate_subst, holds, and converge" >:: (fun () ->
+    let p = poset_exn [["IO"]; ["Exn"]; ["Net"]] in
+    with_lattice p @@ fun () ->
+    let e = v "e" and f = v "f" and e1 = v "e1" in
+    let q = make_q ~uni_v:(fun x -> x = e || x = f) () in
+    (* negation_elim: negating Net <= e yields maximal exclusion e <= IO join Exn. *)
+    let neg_res = negation_elim q ~bvs:(VarSet.singleton e)
+        ~upward_of:(fun _ _ -> true) ~verif_cns:[empty_state]
+        [([leq (c "Net") (LVar e)], loc)] in
+    assert_bool "negation_elim produces non-empty guard" (neg_res <> []);
+    let st_neg = satisfiable_exn ~poset:p neg_res in
+    assert_bool "guard implies e <= IO join Exn"
+      (implies_atom ~poset:p st_neg (leq (LVar e) (join (c "IO") (c "Exn"))));
+    assert_bool "guard contradicts Net <= e"
+      (not (is_right (satisfiable ~poset:p ~state:st_neg [leq (c "Net") (LVar e)])));
+
+    (* Abduction with semantically equivalent discard / premise terms. *)
+    let bvs = VarSet.of_list [e; f] in
+    let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], [], [
+            leq (join (c "IO") (c "Exn")) (LVar e1);
+            eq (LVar e1) (LVar e);
+            leq (LVar e) (LVar f);
+          ])] in
+    assert_bool "abduction returns non-empty answer" (ans <> []);
+    assert_bool "semantic state counter recorded" (!last_abd_semantic_states >= 1);
+    let st_best = satisfiable_exn ~poset:p ans in
+    assert_bool "abduced answer entails IO join Exn <= e"
+      (implies_atom ~poset:p st_best (leq (join (c "IO") (c "Exn")) (LVar e)));
+    assert_bool "abduced answer entails e <= f"
+      (implies_atom ~poset:p st_best (leq (LVar e) (LVar f)));
+
+    (* separate_subst respects avoid and no_csts. *)
+    let q_ord = make_q
+        ~cmp_v:(fun a b ->
+            if a = b then Same_quant
+            else if a = e && b = e1 then Left_of
+            else if a = e1 && b = e then Right_of
+            else Same_quant)
+        ~uni_v:(fun x -> x = e) () in
+    let _, lsb, res =
+      separate_subst q_ord ~avoid:(VarSet.singleton e) ~apply:true
+        [eq (LVar e) (LVar e1); leq (c "IO") (LVar e1)] in
+    assert_equal (Some (LVar e)) (VarMap.find_opt e1 lsb);
+    assert_bool "IO <= e in residual" (List.exists (eq_atom (leq (c "IO") (LVar e))) res);
+
+    (* Quantifier violation in holds. *)
+    let st = holds q_ord VarSet.empty empty_state [eq (LVar e1) (LVar e)] in
+    (try
+       ignore (holds q_ord VarSet.empty st [leq (c "IO") (LVar e1)]);
+       assert_failure "expected quantifier violation"
+     with Terms.Contradiction (Lattice_sort, _, _, _) -> ());
+
+    (* Monotone widening in converge keeps only atoms entailed by both states
+       plus joined upper bounds. *)
+    let c1 = [leq (c "IO") (LVar e); leq (LVar e) (join (c "IO") (c "Exn"))] in
+    let c2 = [leq (c "IO") (LVar e); leq (LVar e) (join (c "IO") (c "Net"))] in
+    let widened = converge q_ord ~initstep:false c1 c2 in
+    let st_w = satisfiable_exn ~poset:p widened in
+    assert_bool "common bound IO <= e kept"
+      (implies_atom ~poset:p st_w (leq (c "IO") (LVar e)));
+    assert_bool "joined upper bound e <= IO join Exn join Net kept"
+      (implies_atom ~poset:p st_w (leq (LVar e) (join (join (c "IO") (c "Exn")) (c "Net"))));
+    assert_bool "non-common upper bound e <= IO join Exn dropped"
+      (not (implies_atom ~poset:p st_w (leq (LVar e) (join (c "IO") (c "Exn"))))));
+
+  "normalize_term retains representative for mutually absorbing operands" >:: (fun () ->
+    let p = empty_poset in
+    let e = v "e" and f = v "f" and g = v "g" in
+    (* Meet case: x = g ⊔ ((e ⊔ f) ⊓ (f ⊔ g)) and y = f ⊔ g satisfy
+       synt_leq x y and synt_leq y x while normalizing to distinct ASTs. *)
+    let y = join (LVar f) (LVar g) in
+    let x = join (LVar g) (meet (join (LVar e) (LVar f)) y) in
+    let show_t = Format.asprintf "%a" pr_term in
+    let norm_m = normalize_term ~poset:p (meet x y) in
+    assert_equal ~printer:show_t (normalize_term ~poset:p y) norm_m;
+    (match satisfiable ~poset:p [eq (meet x y) Bot] with
+     | Aux.Right _ -> ()
+     | Aux.Left _ -> assert_failure "Meet (x, y) = Bot must be satisfiable");
+    (* Dual join case: x' = g ⊓ ((e ⊓ f) ⊔ (f ⊓ g)) and y' = f ⊓ g. *)
+    let y' = meet (LVar f) (LVar g) in
+    let x' = meet (LVar g) (join (meet (LVar e) (LVar f)) y') in
+    let norm_j = normalize_term ~poset:p (join x' y') in
+    assert_equal ~printer:show_t (normalize_term ~poset:p y') norm_j;
+    (match satisfiable ~poset:p [eq (join x' y') Top] with
+     | Aux.Right _ -> ()
+     | Aux.Left _ -> assert_failure "Join (x', y') = Top must be satisfiable"));
+
+  "separate_subst with apply:false preserves compound equalities not encoded by lsb" >:: (fun () ->
+    let p = empty_poset in
+    set_lattice p;
+    let e = v "e" and f = v "f" and g = v "g" and h = v "h" in
+    let q = make_q () in
+    let cnj = [eq (LVar e) (LVar f); eq (LVar f) (join (LVar g) (LVar h))] in
+    let _, lsb, res = separate_subst q ~apply:false cnj in
+    assert_equal (Some (LVar e)) (VarMap.find_opt f lsb);
+    let lsb_loc = VarMap.map (fun t -> t, dummy_loc) lsb in
+    let sb_eqs = VarMap.fold (fun x t acc -> eq (LVar x) t :: acc) lsb [] in
+    assert_bool "sb_eqs @ residual must stay equivalent to original cnj"
+      (equiv_formula ~poset:p (sb_eqs @ res) cnj);
+    let applied_res = List.map (lsubst_atom lsb_loc) res in
+    let st_res = satisfiable_exn ~poset:p applied_res in
+    assert_bool "substituted residual must still entail e = g join h"
+      (implies_atom ~poset:p st_res (eq (LVar e) (join (LVar g) (LVar h)))));
+
+  "find_witness synthesizes 3-generator join and multi-layer closure witnesses" >:: (fun () ->
+    let p = poset_exn [
+        ["A"; "U"]; ["A"; "V"]; ["A"; "W"];
+        ["B"; "U"]; ["B"; "V"]; ["B"; "W"];
+        ["C"; "U"]; ["C"; "V"]; ["C"; "W"];
+        ["X"];
+      ] in
+    set_lattice p;
+    let h = v "h" in
+    let req = [
+      leq (c "A") (join (c "X") (LVar h));
+      leq (c "B") (join (c "X") (LVar h));
+      leq (c "C") (join (c "X") (LVar h));
+      leq (meet (c "X") (LVar h)) (c "U");
+      leq (meet (c "X") (LVar h)) (c "V");
+      leq (meet (c "X") (LVar h)) (c "W");
+    ] in
+    (match find_witness ~premise:[] ~scope:VarSet.empty ~hidden:[h] req with
+     | None -> assert_failure "expected 3-generator witness for h"
+     | Some [(h', t)] ->
+       assert_equal h h';
+       let lsb = VarMap.singleton h (t, dummy_loc) in
+       let st = satisfiable_exn ~poset:p [] in
+       assert_bool "synthesized witness must satisfy all 6 mixed bounds"
+         (implies_cnj ~poset:p st (List.map (lsubst_atom lsb) req))
+     | Some _ -> assert_failure "expected single witness binding");
+    (* Coupled 2-variable witness that bypasses try_direct_witness (both h1 and h2
+       appear in every lower bound) and does not mention A ⊔ B ⊔ C in req2, so
+       Step 2 must synthesize a 3-generator join via multi-layer closure. *)
+    let p2 = poset_exn [
+        ["A"; "U"]; ["A"; "V"]; ["B"; "U"]; ["B"; "V"]; ["C"; "U"]; ["C"; "V"];
+        ["D"]; ["X"];
+      ] in
+    set_lattice p2;
+    let h1 = v "h1" and h2 = v "h2" in
+    let req2 = [
+      leq (c "A") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "B") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "C") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (c "D") (join (join (LVar h1) (LVar h2)) (c "X"));
+      leq (meet (c "X") (LVar h1)) (c "U");
+      leq (meet (c "X") (LVar h1)) (c "V");
+      leq (LVar h2) (c "D");
+    ] in
+    match find_witness ~premise:[] ~scope:VarSet.empty ~hidden:[h1; h2] req2 with
+    | None -> assert_failure "expected coupled multi-layer closure witness (A ⊔ B ⊔ C, D)"
+    | Some bindings ->
+      let lsb = List.fold_left (fun m (x, t) -> VarMap.add x (t, dummy_loc) m)
+          VarMap.empty bindings in
+      let st = satisfiable_exn ~poset:p2 [] in
+      assert_bool "coupled closure witness satisfies req2"
+        (implies_cnj ~poset:p2 st (List.map (lsubst_atom lsb) req2)));
+
+  "negation_elim finds joint multi-bound exclusions for guards like e meet f = Bot" >:: (fun () ->
+    let p = poset_exn [["A"]] in
+    set_lattice p;
+    let e = v "e" and f = v "f" in
+    let q = make_q () in
+    let bvs = VarSet.of_list [e; f] in
+    let verif_st = satisfiable_exn ~poset:p [eq (LVar e) (c "A"); eq (LVar f) (c "A")] in
+    let guard = [eq (meet (LVar e) (LVar f)) Bot] in
+    let excl = negation_elim q ~bvs ~upward_of:(fun _ _ -> true)
+        ~verif_cns:[verif_st] [(guard, dummy_loc)] in
+    assert_bool "expected non-empty joint exclusion" (excl <> []);
+    assert_bool "exclusion must contradict e meet f = Bot"
+      (not (Aux.is_right (satisfiable ~poset:p (excl @ guard))));
+    assert_bool "exclusion must preserve verif_st (e = f = A)"
+      (Aux.is_right (satisfiable ~poset:p ~state:verif_st excl));
+    let expected = [leq (c "A") (LVar e); leq (c "A") (LVar f)] in
+    assert_bool "joint exclusion should be A <= e /\\ A <= f (not over-strengthened)"
+      (equiv_formula ~poset:p excl expected));
+
+  "find_witness exits immediately on unsat reqs and respects witness_pool_limit on 6+ generators" >:: (fun () ->
+    let p6 = poset_exn [["A"]; ["B"]; ["C"]; ["D"]; ["E"]; ["F"]] in
+    set_lattice p6;
+    let h = v "h" and h1 = v "h1" and h2 = v "h2" and e = v "e" in
+    (* 1. Unary unsatisfiable requirement on 6 incomparable constants: early SAT exit, 0 pool terms. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:VarSet.empty ~hidden:[h]
+         [leq (c "A") (LVar h); leq (LVar h) (c "B")]);
+    assert_equal ~printer:string_of_int 0 !last_witness_pool_size;
+    (* 2. Two-variable unsatisfiable requirement on 6 constants: early SAT exit, 0 pool terms. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:VarSet.empty ~hidden:[h1; h2]
+         [leq (meet (LVar h1) (LVar h2)) Bot; leq (c "A") (LVar h1); leq (c "A") (LVar h2)]);
+    assert_equal ~printer:string_of_int 0 !last_witness_pool_size;
+    (* 3. Satisfiable-yet-unwitnessable Boolean complement on 6 constants + scope var e
+       (7 free generators): closure hits witness_pool_limit and returns None cleanly. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
+         [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+    assert_bool
+      (Printf.sprintf "expected 0 < pool_size <= %d, got %d"
+         !witness_pool_limit !last_witness_pool_size)
+      (!last_witness_pool_size > 0 && !last_witness_pool_size <= !witness_pool_limit));
+]

@@ -376,6 +376,8 @@ type rejection =
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
   | Order_contradiction  (** order constraints have no finite-domain solution *)
   | Order_abduction  (** order abduction finds no guard that admits the program *)
+  | Lattice_contradiction  (** lattice constraints have no distributive-lattice solution *)
+  | Lattice_abduction  (** lattice abduction finds no guard that admits the program *)
   | Num_budget  (** numeric abduction exhausts its budget and leaves the obligation undecided *)
   | Guard_budget  (** cumulative work in a guarded search exhausts its budget *)
   | Guard_projection_budget  (** required projections repeatedly reach their row limits *)
@@ -395,6 +397,8 @@ let pr_rejection = function
   | Num_abduction -> "a failed numeric abduction"
   | Order_contradiction -> "an order contradiction"
   | Order_abduction -> "a failed order abduction"
+  | Lattice_contradiction -> "a lattice contradiction"
+  | Lattice_abduction -> "a failed lattice abduction"
   | Num_budget -> "an exhausted numeric abduction"
   | Guard_budget -> "an exhausted guarded numeric search"
   | Guard_projection_budget -> "repeated projection row limits in a guarded numeric search"
@@ -435,6 +439,8 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
+  | Terms.Contradiction (Defs.Lattice_sort, _, _, _) -> Some Lattice_contradiction
+  | Terms.NoAnswer (Defs.Lattice_sort, "lattice abduction failed", _, _) -> Some Lattice_abduction
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
     Some Num_budget
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
@@ -816,7 +822,7 @@ let tests = "InvarGenT" >::: [
         assert_rejects "a variable that starts with u"
           (Source "type variable <u> starts with a letter reserved for a future sort. \
                    The first letter selects the sort: \
-                   a b c r s t for type; i j k l m n for int; w x y z for num; o p q for order") source);
+                   a b c r s t for type; i j k l m n for int; w x y z for num; o p q for order; e f g h for lattice") source);
       "declared integer indices and the external numeric conversion" >:: (fun () ->
         List.iter (fun (source, reason) ->
             assert_rejects source (Source reason) source)
@@ -4073,6 +4079,150 @@ external let drop_poly : ∀a. a → Bool = "fun _ -> true"
           "let out_of_boundary_let = let x = make_lvl True in drop_poly x\n";
         assert_witness_rejected "out_of_boundary_arg"
           "let out_of_boundary_arg = use_between (let y = LLow in y)\n");
+      "#26: lattice effects join postcondition and recursive traversal" >::
+        run_example "lattice_effects";
+      "#26: lattice security meet lower bound and negative join exclusion" >::
+        run_example "lattice_security";
+      "#26: mixed lattice and integer indices with independent negative controls" >:: (fun () ->
+        run_example "lattice_mixed" ();
+        let src = input_file (example_path "lattice_mixed" ^ ".gadt") in
+        assert_rejects "lattice violation rejected" Lattice_abduction
+          (src ^ "\nlet bad_lat = submit CRead 2");
+        assert_rejects "numeric violation rejected" Num_abduction
+          (src ^ "\nlet bad_num = submit (CBoth (CRead, CWrite)) 0"));
+      "#26: lattice Relay rejected checked and with -no_check, with positive neighbour" >:: (fun () ->
+        let relay_src = input_file (example_path "lattice_relay" ^ ".gadt") in
+        assert_rejects "lattice_relay rejected with default checking" Reachable_assert relay_src;
+        let saved_check = !Checker.enabled in
+        Checker.enabled := false;
+        Fun.protect ~finally:(fun () -> Checker.enabled := saved_check) (fun () ->
+            assert_rejects "lattice_relay rejected with -no_check" Reachable_assert relay_src);
+        let pos_src = {|
+lattice Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
+datatype Level : lattice
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LBoth : ∀e, f. Level e * Level f ⟶ Level (e ⊔ f)
+datatype Relay
+datacons Relay : ∀e[Dev ≤ e ∧ Ops ≤ e ∧ e ≤ Lead ∧ e ≤ Sre]. Level e ⟶ Relay
+let ok_relay = Relay (LBoth (LDev, LOps))
+|} in
+        let _, annot = infer_source pos_src in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val ok_relay : Relay"));
+      "#26: combined single-call order and lattice witness emission" >:: (fun () ->
+        let src = {|
+order Low ≤ High
+lattice Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
+external let combined : ∀o, e[Low ≤ o ∧ o ≤ High ∧ Dev ≤ e ∧ Ops ≤ e ∧ e ≤ Lead ∧ e ≤ Sre]. Bool → Bool = "fun b -> b"
+let rec call_combined : Bool → Bool = fun b -> combined b
+|} in
+        let _, annot = infer_source src in
+        InvarGenT.check_annotated annot;
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val call_combined : Bool → Bool"));
+      "#26: pure-lattice fixpoint terminates without a pass budget" >:: (fun () ->
+        let src = {|
+lattice A, B
+datatype Cap : lattice
+datacons CA : Cap A
+datacons CB : Cap B
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+external let touch : ∀e, f, g, h. Cap e → Cap f → Cap g → Cap h → Bool = "fun _ _ _ _ -> true"
+let rec rot = fun b c1 c2 c3 c4 ->
+  let _ = touch c1 c2 c3 c4 in
+  if b then need_a c1 else rot True c2 c3 c4 c1
+|} in
+        let old_timeout = !Invariants.timeout_count in
+        let old_bypass = !Invariants.pure_lattice_budget_bypass in
+        Invariants.timeout_count := 2;
+        Fun.protect ~finally:(fun () ->
+            Invariants.timeout_count := old_timeout;
+            Invariants.pure_lattice_budget_bypass := old_bypass) (fun () ->
+            (* Positive run: budget bypass lets pure-lattice fixpoint run past pass 2. *)
+            Invariants.pure_lattice_budget_bypass := true;
+            let _, annot = infer_source src in
+            let pass_reached = !Invariants.last_solve_pass in
+            InvarGenT.check_annotated annot;
+            assert_bool
+              (Printf.sprintf "expected rot to require > 2 passes, got %d" pass_reached)
+              (pass_reached > 2);
+            let rot_scheme = List.find_map (function
+                | Terms.ILetRecVal (_, "rot", _, scheme, _, _, _, _) -> Some scheme
+                | _ -> None) annot in
+            (match rot_scheme with
+             | None -> assert_failure "expected inferred scheme for rot"
+             | Some (vs, phi, ty) ->
+               let rec cap_vars = function
+                 | Terms.Fun (Terms.TCons (Terms.CNam "Cap", [Terms.TVar v]), rest) ->
+                   v :: cap_vars rest
+                 | Terms.Fun (_, rest) -> cap_vars rest
+                 | _ -> [] in
+               let params = cap_vars ty in
+               assert_equal ~printer:string_of_int 4 (List.length params);
+               assert_equal ~printer:string_of_int 4
+                 (Defs.VarSet.cardinal (Defs.vars_of_list params));
+               let lat_atoms = List.filter_map (function
+                   | Terms.A (Terms.Lattice_atom a) -> Some a
+                   | _ -> None) phi in
+               let expected = List.map (fun v ->
+                   LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.LVar v, Defs.dummy_loc))
+                   params in
+               assert_bool
+                 (Format.asprintf
+                    "expected rot guard equivalent to A ≤ e on all 4 parameters (vs=%a), got:\n%a"
+                    Defs.pr_vars (Defs.vars_of_list vs) Terms.pr_signature annot)
+                 (LatticeS.equiv_formula lat_atoms expected));
+            (* Negative control: disabling pure_lattice_budget_bypass hits timeout_count=2. *)
+            Invariants.pure_lattice_budget_bypass := false;
+            match infer_source src with
+            | _ ->
+              assert_failure "expected NoAnswer when pure_lattice_budget_bypass is disabled at timeout_count=2"
+            | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ()
+            | exception exn ->
+              assert_failure ("expected NoAnswer(Type_sort, \"Answers do not converge\"), got: "
+                              ^ Printexc.to_string exn)));
+      "#26: ground lattice precondition preserved, ground guard abduced, and compound-index witness inferred" >:: (fun () ->
+        (* 1. Written ground lattice precondition [⊤ ≤ A] is preserved on recursive def. *)
+        let ground_written = {|
+lattice A
+external let need_top : ∀a[⊤ ≤ A]. a → Bool = "fun _ -> true"
+let rec keep_ground : ∀a[⊤ ≤ A]. a → Bool = fun x -> need_top x
+|} in
+        let _, annot_gw = infer_source ground_written in
+        InvarGenT.check_annotated annot_gw;
+        let sig_gw = Format.asprintf "%a" Terms.pr_signature annot_gw in
+        assert_bool ("expected ⊤ ≤ A preserved in:\n" ^ sig_gw)
+          (contains sig_gw "⊤ ≤ A" || contains sig_gw "A = ⊤" || contains sig_gw "⊤ = A");
+
+        (* 2. Unannotated call to [need_top] abduces ground lattice guard [⊤ ≤ A]. *)
+        let ground_abd = {|
+lattice A
+external let need_top : ∀a[⊤ ≤ A]. a → Bool = "fun _ -> true"
+let wrap_top = fun x -> need_top x
+|} in
+        let _, annot_ga = infer_source ground_abd in
+        InvarGenT.check_annotated annot_ga;
+        let sig_ga = Format.asprintf "%a" Terms.pr_signature annot_ga in
+        assert_bool ("expected abduced ground guard in:\n" ^ sig_ga)
+          (contains sig_ga "⊤ ≤ A" || contains sig_ga "A = ⊤" || contains sig_ga "⊤ = A");
+
+        (* 3. Compound-index witness for [consume : ∀e. Cap (e ⊔ A) → Bool]. *)
+        let compound_wit = {|
+lattice A, B
+datatype Cap : lattice
+datacons CA : Cap A
+datacons CB : Cap B
+datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
+let ok_a = consume CA
+let ok_ab = consume (CBoth (CA, CB))
+|} in
+        let _, annot_cw = infer_source compound_wit in
+        InvarGenT.check_annotated annot_cw;
+        let sig_cw = Format.asprintf "%a" Terms.pr_signature annot_cw in
+        assert_bool sig_cw (contains sig_cw "val ok_a : Bool" && contains sig_cw "val ok_ab : Bool"));
     ]
 
 let () =
