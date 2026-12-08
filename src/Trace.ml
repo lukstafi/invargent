@@ -101,6 +101,12 @@ let num_limit check used limit =
     emit (Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d t=%.3fs"
             check used limit (elapsed ()))
 
+let guard_work ~used ~limit ~separator ~separator_limits ~validate ~candidates ~prep ~other ~stops =
+  if enabled () then
+    emit (Printf.sprintf
+            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%.3fs"
+            used limit separator separator_limits validate candidates prep other stops (elapsed ()))
+
 let one_line s =
   let buf = Buffer.create (String.length s) in
   let in_space = ref false in

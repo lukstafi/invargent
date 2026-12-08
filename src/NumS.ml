@@ -11,7 +11,7 @@ let abd_rotations = ref (* 2 *)3(* 4 *)
 let abd_prune_at = ref (* 4 *)6(* 10 *)
 let abd_timeout_count = ref (* 500 *)1000(* 5000 *)
 let abd_candidates_count = ref 100_000
-let guard_abduction_work = ref 12_000_000
+let guard_abduction_work = ref 8_000_000
 let search_max_rows = ref 8_192
 let abd_discard_param_only = ref (* false *)true
 let abd_fail_timeout_count = ref 20
@@ -1100,9 +1100,18 @@ exception Guard_search_limit of string
 let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
 let guard_projection_limit_msg = "guarded numeric abduction reached repeated projection row limits"
 
+type guard_work_kind =
+  | Guard_separator
+  | Guard_validate
+  | Guard_candidate
+  | Guard_candidate_prep
+  | Guard_other_rows
+
 type guard_search_budget = {
-  spend_work : int -> unit;
+  spend_work : guard_work_kind -> int -> unit;
+  separator_limit : unit -> unit;
   projection_exhausted : unit -> unit;
+  trace_summary : unit -> unit;
 }
 
 let active_guard_budget = ref None
@@ -1110,20 +1119,38 @@ let active_guard_budget = ref None
 let make_guard_search_budget () =
   let limit = !guard_abduction_work in
   let used = ref 0 in
-  let spend_work n =
-    if n > limit - !used then (
-      Trace.num_limit "guarded_abduction.work" !used limit;
-      raise (Guard_search_limit guard_search_limit_msg));
-    used := !used + n in
+  let separator = ref 0 and separator_limits = ref 0 in
+  let validate = ref 0 and candidates = ref 0 and prep = ref 0 and other = ref 0 in
   (* A required projection can reach its row limit in every replay of an
      item. Each replay has its own local counter. *)
   let stops = ref 0 and max_stops = 4 in
+  let trace_summary () =
+    Trace.guard_work ~used:!used ~limit ~separator:!separator
+      ~separator_limits:!separator_limits ~validate:!validate
+      ~candidates:!candidates ~prep:!prep ~other:!other ~stops:!stops in
+  let bucket_of = function
+    | Guard_separator -> separator
+    | Guard_validate -> validate
+    | Guard_candidate -> candidates
+    | Guard_candidate_prep -> prep
+    | Guard_other_rows -> other in
+  let spend_work kind =
+    let bucket = bucket_of kind in
+    fun n ->
+      if n > limit - !used then (
+        Trace.num_limit "guarded_abduction.work" !used limit;
+        raise (Guard_search_limit guard_search_limit_msg));
+      used := !used + n;
+      bucket := !bucket + n in
+  let separator_limit () = incr separator_limits in
   let projection_exhausted () =
     incr stops;
     if !stops >= max_stops then (
       Trace.num_limit "guarded_abduction.projections" !stops max_stops;
       raise (Guard_search_limit guard_projection_limit_msg)) in
-  {spend_work; projection_exhausted}
+  {spend_work; separator_limit; projection_exhausted; trace_summary}
+
+let trace_guard_search_budget budget = budget.trace_summary ()
 
 let with_guard_search_budget budget search =
   let previous = !active_guard_budget in
@@ -1139,14 +1166,20 @@ let row_charge ?(on_limit=ignore) = function
       if n > limit - !rows then (on_limit !rows; raise Projection_limit);
       rows := !rows + n
 
-let charge_guard_rows rows =
+let charge_guard_rows ?(kind=Guard_other_rows) rows =
   match !active_guard_budget with
   | None -> rows
-  | Some budget -> fun n -> rows n; budget.spend_work n
+  | Some budget ->
+    let spend = budget.spend_work kind in
+    fun n -> rows n; spend n
+
+let search_row_kind = function
+  | "abd_branches.validate" | "abd_simple.validate_incr" -> Guard_validate
+  | _ -> Guard_other_rows
 
 let search_row_charge check =
   let limit = !search_max_rows in
-  charge_guard_rows
+  charge_guard_rows ~kind:(search_row_kind check)
     (row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit))
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
@@ -2568,11 +2601,13 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     match !retry_fuel with
     | Some _ -> spend_prep, spend_retry_fuel
     | None -> spend_prep, spend_prep in
-  let charge_guard spend = match !active_guard_budget with
+  let charge_guard kind spend = match !active_guard_budget with
     | None -> spend
-    | Some budget -> fun () -> spend (); budget.spend_work 1 in
-  let spend_first = charge_guard spend_first
-  and spend_candidate = charge_guard spend_candidate in
+    | Some budget ->
+      let spend_work = budget.spend_work kind in
+      fun () -> spend (); spend_work 1 in
+  let spend_first = charge_guard Guard_candidate_prep spend_first
+  and spend_candidate = charge_guard Guard_candidate spend_candidate in
   (* 1 *)
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
   and c_eqn' = List.map (subst_w ~cmp_v eqs_i) c_eqn in
@@ -7296,7 +7331,10 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
 let separating_guard_max_rows = 1000
 
 let separating_guard_charge () =
-  charge_guard_rows (row_charge (Some separating_guard_max_rows))
+  let on_limit _ =
+    Option.iter (fun budget -> budget.separator_limit ()) !active_guard_budget in
+  charge_guard_rows ~kind:Guard_separator
+    (row_charge ~on_limit (Some separating_guard_max_rows))
 
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential

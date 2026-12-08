@@ -164,4 +164,46 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l "≤ 0" &&
                     InvarGenTTest.contains l "dropped=[] " &&
                     has_time l) lines);
+
+    "guarded search trace separates separator rows, candidate validations, and attempts" >:: (fun () ->
+        let saved_timeout = !NumS.abd_timeout_count in
+        let _, lines =
+          Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
+              NumS.abd_timeout_count := 40;
+              Trace.capture (fun () -> infer_fixture "moving_native_menu")) in
+        let parse_guard_work lines =
+          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
+          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
+          let line = List.hd guard_lines in
+          assert_bool ("expected time suffix: " ^ line) (has_time line);
+          line,
+          Scanf.sscanf line
+            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
+        let line, (used, limit, sep, sep_lim, validate, cands, prep, other, stops) =
+          parse_guard_work lines in
+        assert_equal ~printer:string_of_int 8_000_000 limit;
+        assert_equal ~printer:string_of_int used (sep + validate + cands + prep + other);
+        assert_bool ("expected positive separator rows: " ^ line) (sep > 0);
+        assert_bool ("expected positive validation rows: " ^ line) (validate > 0);
+        assert_bool ("expected positive candidate attempts: " ^ line) (cands > 0);
+        assert_bool ("expected positive candidate prep: " ^ line) (prep > 0);
+        assert_equal ~printer:string_of_int 0 sep_lim;
+        assert_equal ~printer:string_of_int 0 stops;
+        let saved_work = !NumS.guard_abduction_work in
+        let outcome, exh_lines =
+          Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved_work) (fun () ->
+              NumS.guard_abduction_work := 0;
+              Trace.capture (fun () ->
+                  try ignore (infer_fixture "joint_native_guard"); `Ok
+                  with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
+        assert_equal (`NoAnswer NumS.guard_search_limit_msg) outcome;
+        assert_has_line ~msg:"expected guarded_abduction.work limit line"
+          (fun l -> InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.work used=0 limit=0 ")
+          exh_lines;
+        let _, (used0, limit0, sep0, _, val0, cand0, prep0, other0, _) =
+          parse_guard_work exh_lines in
+        assert_equal ~printer:string_of_int 0 used0;
+        assert_equal ~printer:string_of_int 0 limit0;
+        assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
   ]
