@@ -3,6 +3,7 @@ import replay_support
 replay_support.guard(__name__, __file__, revision="50b2a4e", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
+import os
 from pathlib import Path
 import re
 import runpy
@@ -259,15 +260,82 @@ def verify_export(public,rows,oblique,fields):
     check(z3.unsat, k>=1,i>=-k,i<=k,z3.Not(admit((i,z(0),k))))
 
 
+DEFAULT_CHECK_TIMEOUT_MS = 10000
+BASE_NATIVE_TIMEOUT_S = 60
+# Headroom for Checker.max_reported (4) timed-out queries plus the shared
+# diagnosis budget; passing obligations and the invariant retry are not
+# bounded by this.
+CHECKER_HEADROOM_MULTIPLIER = 5
+RLIMIT_ONLY_TIMEOUT_S = 360
+
+
+def native_timeout(extra=()):
+    """Subprocess cap (seconds) with inference and checker-query headroom."""
+    timeout_ms = None
+    # Match the compiler's left-to-right option precedence if a caller passes
+    # -check_timeout in extra, overriding replay-all.py's wrapper.
+    for i, arg in enumerate(extra):
+        if arg == "-check_timeout" and i + 1 < len(extra):
+            timeout_ms = int(extra[i + 1])
+    if timeout_ms is None:
+        raw = os.environ.get("JCA_CHECK_TIMEOUT_MS")
+        timeout_ms = int(raw) if raw else DEFAULT_CHECK_TIMEOUT_MS
+    if timeout_ms <= 0:
+        return RLIMIT_ONLY_TIMEOUT_S
+    return BASE_NATIVE_TIMEOUT_S + (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000
+
+
 def native(exe,p,source,*,ok=True,ml=False,extra=()):
     p.write_text(source)
+    # Remove outputs from earlier calls on the shared temp path so a failed run
+    # in report mode cannot silently reuse a previous program's .gadti or .ml.
+    p.with_suffix(".gadti").unlink(missing_ok=True)
+    if ml:
+        p.with_suffix(".ml").unlink(missing_ok=True)
     flags = ["-full_annot","-overwrite_ml"] if ml else ["-no_ml"]
-    result = subprocess.run([exe,*flags,*extra,p],text=True,capture_output=True,timeout=60)
+    result = subprocess.run([exe,*flags,*extra,p],text=True,capture_output=True,timeout=native_timeout(extra))
     assert (result.returncode==0)==ok, (result.stdout,result.stderr)
     if not ok:
         assert "No answer" in result.stdout+result.stderr or "Contradiction" in result.stdout+result.stderr
         return ""
     return p.with_suffix(".gadti").read_text()
+
+
+def replay_family(exe,p,names,n):
+    cs,rate,depth = EARLIER["family"](n)
+    c,s = cs
+    plan = plan_folds([(2,0,1)],[],1,[(c,-s,s,c,rate)])
+    horizon,planned_depth,_,_ = plan
+    assert horizon==1
+    written = EARLIER["folded_source"](cs,rate,1,depth,True,names=names)
+    native(exe,p,written)
+    body = "let rec probe = Spin probe"
+    source = re.sub(r"let rec probe : [^\n]+",body,written)
+    text = native(exe,p,source)
+    inferred = signature(text,"probe")
+    public,rows = scheme(inferred)
+    private = set().union(*(set(row) for _,row in rows)) - {None} - set(public)
+    size = sum(2 if op=="=" else 1 for op,_ in rows)
+    assert len(private)==2*planned_depth+2 and size==4*planned_depth+9
+    native(exe,p,source.replace(body,"let rec probe : "+inferred+" = Spin probe"))
+    print(f"n={n}: written depth {depth}, inferred {len(private)} private indices, {size} inequalities.",flush=True)
+
+
+def replay_scenario(exe,p,names,oblique,fields):
+    source = weighted_source(oblique,fields,names=names)
+    extra = () if len(fields)==1 else ("-term_abduction_timeout","1")
+    text = native(exe,p,source,ml=True,extra=extra)
+    sch = signature(text,"node")
+    assert sch == signature(text,"alias")
+    verify_export(*scheme(sch),oblique,fields)
+    with p.with_suffix(".ml").open("r+") as f:
+        f.seek(0, os.SEEK_END)
+        pattern = "Step a" if len(fields)==1 else "Fork (a,b)"
+        children = "a==node" if len(fields)==1 else "a==node && b==node"
+        f.write(f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n")
+        f.flush()
+        subprocess.run(["ocaml","-noinit",p.with_suffix(".ml")],check=True,capture_output=True,timeout=15)
+    print(f"Weighted scheme, oblique={oblique}, fields={len(fields)}: Z3 verified every field and caller.",flush=True)
 
 
 def replay(exe):
@@ -277,37 +345,11 @@ def replay(exe):
     with TemporaryDirectory() as folder:
         p = Path(folder)/"node.gadt"
         for n in (2,3,4,8,12,18):
-            cs,rate,depth = EARLIER["family"](n)
-            c,s = cs
-            plan = plan_folds([(2,0,1)],[],1,[(c,-s,s,c,rate)])
-            horizon,planned_depth,_,_ = plan
-            assert horizon==1
-            written = EARLIER["folded_source"](cs,rate,1,depth,True,names=names)
-            native(exe,p,written)
-            body = "let rec probe = Spin probe"
-            source = re.sub(r"let rec probe : [^\n]+",body,written)
-            inferred = signature(native(exe,p,source),"probe")
-            public,rows = scheme(inferred)
-            private = set().union(*(set(row) for _,row in rows)) - {None} - set(public)
-            size = sum(2 if op=="=" else 1 for op,_ in rows)
-            assert len(private)==2*planned_depth+2 and size==4*planned_depth+9
-            native(exe,p,source.replace(body,"let rec probe : "+inferred+" = Spin probe"))
-            print(f"n={n}: written depth {depth}, inferred {len(private)} private indices, {size} inequalities.",flush=True)
+            replay_family(exe,p,names,n)
         scenarios = [(False,[ROTATION]), (True,[ROTATION]),
                      (True,[ROTATION,BACKWARD]), (False,REFLECTIONS)]
         for oblique,fields in scenarios:
-            source = weighted_source(oblique,fields,names=names)
-            extra = () if len(fields)==1 else ("-term_abduction_timeout","1")
-            text = native(exe,p,source,ml=True,extra=extra)
-            sch = signature(text,"node")
-            assert sch == signature(text,"alias")
-            verify_export(*scheme(sch),oblique,fields)
-            with p.with_suffix(".ml").open("a") as f:
-                pattern = "Step a" if len(fields)==1 else "Fork (a,b)"
-                children = "a==node" if len(fields)==1 else "a==node && b==node"
-                f.write(f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n")
-            subprocess.run(["ocaml","-noinit",p.with_suffix(".ml")],check=True,capture_output=True,timeout=15)
-            print(f"Weighted scheme, oblique={oblique}, fields={len(fields)}: Z3 verified every field and caller.",flush=True)
+            replay_scenario(exe,p,names,oblique,fields)
         assert prefix_depth([(0,0,0),(0,0,1)],[(F(51,25),0,2)],2,F(65,64))==2
         assert plan_folds([(3,0,1)],[],2,[ROTATION]) is None
         assert plan_folds([(F(51,25),0,1)],[],2,[ROTATION]) is None
