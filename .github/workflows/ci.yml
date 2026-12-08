@@ -16,20 +16,23 @@ concurrency:
 
 jobs:
   test:
-    name: OCaml ${{ matrix.ocaml-compiler }}
+    name: Tests ${{ matrix.slice }}/2
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # The versions the README names as tested.
-        ocaml-compiler: ["5.3.0", "5.5.1"]
+        # Each job runs one slice of the test suite (see -slice in
+        # src/Tests.ml). A third slice would save less than the few minutes
+        # each job spends setting up OCaml and its dependencies.
+        slice: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+          # The version the README names as tested.
+          ocaml-compiler: "5.5.1"
 
       # Resource counts depend on the z3 version. When changing the pin or
       # default -check_rlimit, rerun moving_interval_guard and moving_native_menu.
@@ -47,7 +50,9 @@ jobs:
       - name: Build
         run: opam exec -- dune build
 
+      # Slice 1 also runs the checks that do not depend on the slice.
       - name: Build API documentation
+        if: matrix.slice == 1
         run: opam exec -- dune build @doc-private
 
       # The runners are several times slower than the machine that measured
@@ -57,9 +62,11 @@ jobs:
       - name: Run the test suite
         env:
           INVARGENT_CHECK_TIMEOUT_MS: "60000"
+          INVARGENT_TEST_SLICE: ${{ matrix.slice }}/2
         run: opam exec -- dune test --no-buffer
 
       - name: Smoke-test bench/evaluate.py
+        if: matrix.slice == 1
         run: opam exec -- python3 -B bench/test_evaluate.py
 
       - name: Check that the tests leave no untracked files

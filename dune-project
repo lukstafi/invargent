@@ -16,6 +16,6 @@
  (synopsis "Invariant generation as type inference with GADTs and existentials")
  (depends
   (ocaml
-   (>= 5.3))
+   (>= 5.5))
   num
   (ounit2 :with-test)))

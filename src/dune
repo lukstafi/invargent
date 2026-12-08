@@ -36,6 +36,8 @@
 
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
+; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite; declaring it
+; makes `dune test` rerun when it changes.
 (test
  (name Tests)
  (package invargent)
@@ -59,7 +61,8 @@
  (deps
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)
-  ../bench/programs.tsv))
+  ../bench/programs.tsv
+  (env_var INVARGENT_TEST_SLICE)))
 
 (test
  (name CheckProgramFlags)
