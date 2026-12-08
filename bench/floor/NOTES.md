@@ -10,6 +10,8 @@ These observations come from InvarGenT `72d7d32` on the Apple M4 Pro named in [t
 
 **fft.** The four expressions that call `div2` or `div4` inline need the same let-binding. After it the search reports "Answers do not converge". The grammar accepts a type scheme only on a toplevel definition, so the loops inside `fft` cannot be annotated, and the original type on `fft` itself does not help. With the last `loop1` moved to the top level, the message becomes "Quantifier violation (numeric inequality)", between an index and four times another. We found no accepted version. Under the universal type the program is accepted with its original type.
 
+*December 8, 2026.* The grammar now accepts a type scheme on a local `let rec` (#248). A name the local scheme does not quantify refers to the enclosing definition's written scheme.
+
 **The other programs.** Seven of them declare `div2` and never call it. Under the universal type, `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with types that cover only small inputs: an array of size 1, an array of size at most 7/2, an upper index of at most 0. For `liquid_fft_full`, `liquid_fft_full_asserted` and `liquid_fft_tests` the search answers and the checker cannot decide the obligations of `div2`'s band in `ffttest`.
 
 **The primitive's code.** The variants keep the OCaml implementation, which rounds toward zero. Its result lies in the band on nonnegative integers and on negative multiples of the divisor. The LiquidHaskell ports use `div`, which rounds down. The checker trusts the declared types of external primitives, so this experiment checks inference under the declared bands.

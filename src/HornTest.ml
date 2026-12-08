@@ -339,6 +339,17 @@ let tests = "Horn" >::: [
         let _, _, text = export (CheckerTest.fixture_source "four_state_interval") in
         assert_bool "no predicate for run" (not (contains text "pre_run")));
 
+    "#248: a written local scheme stays as written" >:: (fun () ->
+        (* [rowMax] is typed in place. The loops, the one inside [rowMax]
+           included, are not. *)
+        let annot, file, text =
+          export (CheckerTest.fixture_source "liquid_gauss_harder_annotated_inplace") in
+        assert_bool "no predicate for rowMax" (not (contains text "; inv_gauss_rowMax:"));
+        assert_header text "; inv_gauss_loop1:";
+        assert_header text "; inv_gauss_rowMax_loop:";
+        check_answer annot;
+        assert_equal ~printer:Fun.id "sat" (fst (spacer file)));
+
     "the inferred answer solves the clauses" >:: (fun () ->
         (* Spacer does not solve avl_tree within a minute; InvarGenT's answer
            shows that the clauses are solvable. *)
@@ -431,7 +442,7 @@ let () =
                          Cons (tuple, [], loc), loc)],
                  loc) in
           let f_body =
-            Letrec (None, (local_sch, false), "loop", loop_body,
+            Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                     App (Var ("loop", loc), Num (0, loc), loc), loc) in
           (* With [shadow_outer], the written toplevel scheme keeps [h] in
              [st.ren] without passing it in [scheme_indices], while [loop]
@@ -492,7 +503,7 @@ let () =
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
-                  Letrec (None, (local_sch, false), "loop", loop_body,
+                  Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                           App (Var ("loop", loc), Num (0, loc), loc), loc)], loc) in
           let f_sch = [h], [], Fun (num_v h, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
@@ -513,7 +524,7 @@ let () =
                  [PVar ("z", loc), [],
                   Lam (None,
                        [PVar ("y", loc), [],
-                        Letrec (None, (local_sch, false), "loop", loop_body,
+                        Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                                 App (Var ("loop", loc), Num (0, loc), loc), loc)], loc)], loc) in
           let f_sch = [n; h], [], Fun (num_v n, Fun (num_v h, unit_t)) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
@@ -531,7 +542,7 @@ let () =
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
-                  Letrec (None, (local_sch, false), "loop", loop_body,
+                  Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                           App (Var ("loop", loc), Num (1, loc), loc), loc)], loc) in
           let f_sch = [h], [], Fun (num_v h, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
@@ -552,7 +563,7 @@ let () =
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
-                  Letrec (None, (local_sch, false), "loop", loop_body,
+                  Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                           App (Var ("loop", loc), Cons (ex1, [Num (2, loc)], loc), loc), loc)],
                  loc) in
           let f_sch = [h], [], Fun (num_v h, unit_t) in
@@ -575,7 +586,7 @@ let () =
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
-                  Letrec (None, (local_sch, false), "loop", loop_body,
+                  Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
                           App (Var ("loop", loc), Var ("y", loc), loc), loc)], loc) in
           let f_sch = [h], [leq (cst 0) (lin h)], Fun (num_v h, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in

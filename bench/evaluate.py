@@ -33,7 +33,7 @@ strings, the tokens efunction, ematch, eif, assert num, assert type, and
 definition type annotations. A definition annotation is a `let` token
 (not preceded by `external`, and split from a leading integer literal as
 in the lexer) followed by one or more pattern or parameter tokens and `:`
-before `=`. The manifest tier check accepts only the closed tier allowlist
+before `=`, at toplevel or on a local `let rec`. The manifest tier check accepts only the closed tier allowlist
 (`dsolve`, `gadt`, `sprint`), fails closed on unknown tiers or missing
 fixtures across all tiers, and requires zero definition annotations on
 every `dsolve` and `gadt` row while leaving `sprint` rows unrestricted.
@@ -458,6 +458,8 @@ def annotations(source):
     >>> annotations('(**) Example: let f : Integer 0 = 0 *) let x = 0')
     0
     >>> annotations('(** doc *) let f : Int = 0\\nlet s = "let h : Int = 0"')
+    1
+    >>> annotations('let f x =\\n  let rec g : Integer n = x in g')
     1
     """
     tokens = LEX_TOKEN.findall(without_comments_and_strings(source))

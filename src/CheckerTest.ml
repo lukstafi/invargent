@@ -67,8 +67,8 @@ let replace_once text ~sub ~by =
 
 (** {2 Programs without inference} *)
 
-(* An annotated program written directly: every [let rec] carries its
-   scheme, and no arm is erased. It isolates the checker from the search. *)
+(* An annotated program written directly: every [let rec], local ones
+   included, carries its scheme, and no arm is erased. It isolates the checker from the search. *)
 let rec texpr : uexpr -> texpr = function
   | Var (x, l) -> Var (x, l)
   | Num (i, l) -> Num (i, l)
@@ -79,7 +79,10 @@ let rec texpr : uexpr -> texpr = function
   | App (a, b, l) -> App (texpr a, texpr b, l)
   | Lam ((), cls, l) -> Lam (None, List.map clause cls, l)
   | ExLam (k, cls, l) -> ExLam (k, List.map clause cls, l)
-  | Letrec _ -> invalid_arg "CheckerTest.texpr: nested let rec"
+  | Letrec (d, Some ((vs, phi, ty) as sch), x, a, b, l) ->
+    let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) (vars_of_list vs) in
+    Letrec (d, (sch, not (VarSet.is_empty free), Written), x, texpr a, texpr b, l)
+  | Letrec (_, None, _, _, _, _) -> invalid_arg "CheckerTest.texpr: a local let rec without its type"
   | Letin (d, p, a, b, l) -> Letin (d, p, texpr a, texpr b, l)
   | AssertFalse l -> AssertFalse l
   | RuntimeFailure (e, l) -> RuntimeFailure (texpr e, l)
@@ -576,7 +579,7 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         (* Direct witness: [k] is free in [h]'s scheme, so z3 must not be
            allowed to choose [k = -1] and falsify Packet's invariant [0 <= k]. *)
         let direct =
-          Letrec (None, (([], [], Fun (packet k, bool_typ)), false),
+          Letrec (None, (([], [], Fun (packet k, bool_typ)), false, Inferred),
                   "h", bad_fun, ok_true, dummy_loc) in
         assert_refutes "a local let rec with a free witness" direct;
         (* Inherited witness: the outer [let rec] introduces witness [k];
@@ -584,9 +587,9 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
            witnesses of its own, so [st.witnessed] must still block the invariant. *)
         let id_fun = Lam (None, [PVar ("x", dummy_loc), [], Var ("x", dummy_loc)], dummy_loc) in
         let nested =
-          Letrec (None, (([], [], Fun (packet k, packet k)), false),
+          Letrec (None, (([], [], Fun (packet k, packet k)), false, Inferred),
                   "f", id_fun,
-                  Letrec (None, (([], [], Fun (packet k, bool_typ)), false),
+                  Letrec (None, (([], [], Fun (packet k, bool_typ)), false, Inferred),
                           "g", bad_fun, ok_true, dummy_loc),
                   dummy_loc) in
         assert_refutes "a nested local let rec reusing an enclosing witness" nested;
@@ -599,14 +602,35 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
                 App (Var ("need", dummy_loc), Var ("x", dummy_loc), dummy_loc)],
                dummy_loc) in
         let quantified =
-          Letrec (None, (([], [], Fun (packet k, packet k)), false),
+          Letrec (None, (([], [], Fun (packet k, packet k)), false, Inferred),
                   "f", id_fun,
-                  Letrec (None, (([n], [], Fun (packet n, bool_typ)), false),
+                  Letrec (None, (([n], [], Fun (packet n, bool_typ)), false, Inferred),
                           "ok", use_need, ok_true, dummy_loc),
                   dummy_loc) in
         match Checker.check_program (wrap quantified) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    (* The written local scheme goes to the checker as it stands, without
+       inference; the checker regenerates the body's obligations from it. *)
+    "#248: a local let rec's body is checked against its written scheme" >:: (fun () ->
+        let program local body = Printf.sprintf {|
+let rec f : ∀n. Integer n → Integer (n + 1) = fun x ->
+  let rec g : %s = fun y -> %s in
+  g x
+|} local body in
+        let verdict local body = annotated_verdict (program local body) in
+        let accepts what local body = match verdict local body with
+          | None -> ()
+          | Some (_, msg) -> assert_failure (what ^ ": " ^ msg) in
+        let refutes what local body = match verdict local body with
+          | None -> assert_failure ("the checker accepted " ^ what)
+          | Some (false, msg) -> assert_failure (what ^ " was undecided:\n" ^ msg)
+          | Some (true, msg) ->
+            assert_bool (what ^ ": " ^ msg) (contains msg "does not follow") in
+        accepts "a quantified scheme" "∀k. Integer k → Integer (k + 1)" "y + 1";
+        refutes "a quantified scheme the body breaks" "∀k. Integer k → Integer (k + 1)" "y";
+        accepts "a scheme over the enclosing n" "Integer n → Integer (n + 1)" "y + 1";
+        refutes "a scheme over n the body breaks" "Integer n → Integer (n + 1)" "y + 2");
     "a variable binding cannot publish a scheme its definition lacks" >:: (fun () ->
         (* The right-hand side is checked as String; the published scheme
            of the bound variable must follow from it. *)

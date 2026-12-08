@@ -1,7 +1,9 @@
 (* Annotated twin of [liquid_gauss_harder.gadt].
-   InvarGenT allows type annotations only on toplevel definitions, so [rowMax]
-   is hoisted out of [gauss] and given its written type; every other type
-   (including [gauss] and the nested [loop]) is inferred without assertions. *)
+   InvarGenT allowed type annotations only on toplevel definitions when this
+   twin was written, so [rowMax] is hoisted out of [gauss] and given its
+   written type; every other type (including [gauss] and the nested [loop])
+   is inferred without assertions. [liquid_gauss_harder_annotated_inplace.gadt]
+   types [rowMax] where it is defined. *)
 
 external type Matrix : int * int =
   "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"

@@ -422,7 +422,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
      | None -> None)
   | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
     infer_oty ctx env eqs scope_tvars e
-  | Letrec (_, (sch, _), x, _, e2, _) ->
+  | Letrec (_, (sch, _, _), x, _, e2, _) ->
     let _, vs_ids, _, _, oty =
       scheme_with_scope ctx scope_tvars IntMap.empty sch in
     infer_oty ctx ((x, (vs_ids, oty)) :: env) eqs scope_tvars e2
@@ -542,7 +542,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     (* Assertions are statically guaranteed to hold. *)
     | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
       aux ~anchored ~expected env eqs scope_tvars id_names e
-    | Letrec (docu, (sch, _ as ann), x, e1, e2, loc) ->
+    | Letrec (docu, ((sch, _, _) as ann), x, e1, e2, loc) ->
       let _, vs_ids, scope1, names1, oty =
         scheme_with_scope ctx scope_tvars id_names sch in
       let env' = (x, (vs_ids, oty)) :: env in
@@ -616,13 +616,13 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
   aux ~anchored ~expected env IntMap.empty scope_tvars id_names e
 
 let pr_annot_rec ppf = function
-  | LetRecNode tsch ->
-    fprintf ppf ":@ %a@ " pr_typscheme tsch
+  | LetRecNode (sch, b, _) ->
+    fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
   | _ -> ()
 
 let pr_annot_full lettys ppf = function
-  | LetRecNode tsch ->
-    fprintf ppf ":@ %a@ " pr_typscheme tsch
+  | LetRecNode (sch, b, _) ->
+    fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
   | LamNode (Some (arg, ret), _) ->
     fprintf ppf ":@ %a -> %a)" pr_ty arg pr_ty ret    
   | MatchVal (Some (arg, ret), _) ->

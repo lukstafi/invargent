@@ -101,22 +101,39 @@ val a_num : NumDefs.atom -> atom
 
 type formula = atom list
 type typ_scheme = Defs.var_name list * formula * typ
+
+(** Whether a scheme or constructor in an annotated program came from the
+    source or was produced by inference. *)
+type provenance =
+  | Written
+  | Inferred
+
 type answer = Defs.var_name list * formula
 
-(** User input expression: no type annotations. *)
-type uexpr = (unit, unit) expr
+(** User input expression. A [let rec] carries its written type scheme,
+    if any. A name in the scheme that its own quantifier does not bind
+    refers to the same name in the nearest enclosing written scheme. *)
+type uexpr = (typ_scheme option, unit) expr
+
+(** [map_written_schemes f bound e] replaces the written scheme of each local
+    [let rec] in [e], outermost first, by [f bound' x loc scheme]. [bound']
+    adds to [bound] the variables quantified by the enclosing local
+    schemes. *)
+val map_written_schemes :
+  (Defs.VarSet.t -> string -> lc -> typ_scheme -> typ_scheme) ->
+  Defs.VarSet.t -> uexpr -> uexpr
 
 (** Post-constraint generation expression: number of predicate
-    variable holding the invariant for each [let rec] expression;
-    variables standing for the argument and return type of each
-    [function] expression. *)
-type iexpr = (int list, (Defs.var_name * Defs.var_name) list) expr
+    variable holding the invariant for each [let rec] expression, and
+    whether its scheme was written; variables standing for the argument
+    and return type of each [function] expression. *)
+type iexpr = (int list * provenance, (Defs.var_name * Defs.var_name) list) expr
 
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
-    scheme. On [Lam] annotations, provides the argument and the
-    return type separately. *)
-type texpr = (typ_scheme * bool, (typ * typ) option) expr
+    scheme, and whether the scheme was written. On [Lam] annotations,
+    provides the argument and the return type separately. *)
+type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
 val fuse_exprs : iexpr list -> iexpr
 val tdelta : typ
 val tdelta' : typ
@@ -233,12 +250,6 @@ type choices = {
 }
 
 val no_choices : choices
-
-(** Whether a scheme or constructor in an annotated program came from the
-    source or was produced by inference. *)
-type provenance =
-  | Written
-  | Inferred
 
 (** Represents both signature items and annotated structure items to
     be printed as OCaml source code. *)

@@ -1,0 +1,50 @@
+external type Matrix : int * int
+
+external val matrix_make :
+   ∀n, k[0 ≤ n ∧ 0 ≤ k]. Integer n → Integer k → Matrix (n, k)
+
+external val matrix_get :
+   ∀n, k, i, j[0 ≤ i ∧ i + 1 ≤ n ∧ 0 ≤ j ∧ j + 1 ≤ k].
+   Matrix (n, k) → Integer i → Integer j → Float
+
+external val matrix_set :
+   ∀n, k, i, j[0 ≤ i ∧ i + 1 ≤ n ∧ 0 ≤ j ∧ j + 1 ≤ k].
+   Matrix (n, k) → Integer i → Integer j → Float → ()
+
+external val matrix_dim1 : ∀n, k[0 ≤ n ∧ 0 ≤ k]. Matrix (n, k) → Integer n
+
+external val matrix_dim2 : ∀n, k[0 ≤ n ∧ 0 ≤ k]. Matrix (n, k) → Integer k
+
+external val n2f : ∀n. Integer n → Float
+
+external val equal : ∀a. a → a → Bool
+
+external val leq : ∀a. a → a → Bool
+
+external val less : ∀a. a → a → Bool
+
+external val minus : Float → Float → Float
+
+external val plus : Float → Float → Float
+
+external val mult : Float → Float → Float
+
+external val div : Float → Float → Float
+
+external val fl0 : Float
+
+external snd : ∀a, b. (b, a) → a
+
+external is_neg_aux :
+   ∀i, j, k, n[0 ≤ n ∧ 1 ≤ i ∧ k ≤ j + 1].
+   Matrix (i, j) → Integer k → Integer n → Bool
+
+external is_neg :
+   ∀i, k, n[1 ≤ k ∧ n ≤ i + 1]. Matrix (k, i) → Integer n → Bool
+
+external enter_var :
+   ∀i, j, k, n, m[0 ≤ m ∧ 1 ≤ i ∧ k ≤ j + 1 ∧ 0 ≤ n].
+   Matrix (i, j) → Integer k → Integer n → Float → Integer m → ∃l[0 ≤ l ∧
+     l≤max (j + -1, n)].Integer l
+
+val main_step3_test : ∀k, n[2 ≤ k ∧ 1 ≤ n]. Matrix (n, k) → Float

@@ -91,6 +91,7 @@ liquid_bsearch2_harder2	dsolve			Floor division (#190): todo in the test suite; 
 liquid_bsearch2_harder3	dsolve	-full_annot		Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder3_exact.
 liquid_bsearch2_harder4	dsolve			todo in the test suite
 liquid_bsearch2_harder4_annotated	sprint			
+liquid_bsearch2_harder4_annotated_inplace	sprint			
 liquid_bsearch2_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_simpler_exact.
 liquid_bsearch2_simpler2	dsolve			
 liquid_bsearch_harder	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_harder_exact.
@@ -108,6 +109,7 @@ liquid_gauss2	dsolve	-prefer_bound_to_local
 liquid_gauss_asserted	dsolve			
 liquid_gauss_harder	dsolve			todo in the test suite
 liquid_gauss_harder_annotated	sprint			
+liquid_gauss_harder_annotated_inplace	sprint			
 liquid_gauss_harder_asserted	dsolve			
 liquid_gauss_rowElim	dsolve			
 liquid_gauss_rowMax_2	dsolve			
@@ -141,6 +143,7 @@ liquid_simplex_step_3	dsolve			todo in the test suite
 liquid_simplex_step_3_annotated	sprint			
 liquid_simplex_step_3a	dsolve	-prefer_bound_to_local -only_off_by_1		
 liquid_simplex_step_4_annotated	sprint			
+liquid_simplex_step_4_annotated_inplace	sprint			
 liquid_simplex_step_4a	dsolve			
 liquid_simplex_step_5a	dsolve			
 liquid_simplex_step_6_2	dsolve			

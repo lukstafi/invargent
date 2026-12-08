@@ -308,6 +308,25 @@ let finalize_program raw_items =
     vs,
     resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi,
     resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc ty in
+  (* Every name of a toplevel written scheme is bound, quantified or not. *)
+  let written_names = function
+    | Some (vs, phi, ty) -> add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty))
+    | None -> VarSet.empty in
+  (* A local scheme binds the names its ∀ lists. Any other name must be bound
+     by an enclosing written scheme, and refers to that variable. *)
+  let resolve_local_schemes =
+    map_written_schemes (fun bound x loc sch ->
+        let (vs, phi, ty) as sch = resolve_scheme loc sch in
+        let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))
+            (vars_of_list vs) in
+        let unbound = VarSet.elements (VarSet.diff free bound) in
+        if unbound <> [] then
+          raise (Report_toplevel
+                   ("The type of local definition "^x^" uses "
+                    ^String.concat ", " (List.map var_str unbound)
+                    ^", which neither its own ∀ nor an enclosing written scheme binds",
+                    Some loc));
+        sch) in
   let items = List.map (function
       | Ready (LatticeDecl (doc, chains, loc)) ->
         (match LatticeDefs.extend_poset !cur_lattice chains with
@@ -324,10 +343,14 @@ let finalize_program raw_items =
         ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
         PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
-      | Ready (LetVal (doc, p, e, Some sch, loc)) ->
-        LetVal (doc, p, e, Some (resolve_scheme loc sch), loc)
-      | Ready (LetRecVal (doc, x, e, Some sch, tests, loc)) ->
-        LetRecVal (doc, x, e, Some (resolve_scheme loc sch), tests, loc)
+      | Ready (LetVal (doc, p, e, sch, loc)) ->
+        let sch = Option.map (resolve_scheme loc) sch in
+        let bound = match p with PVar _ -> written_names sch | _ -> VarSet.empty in
+        LetVal (doc, p, resolve_local_schemes bound e, sch, loc)
+      | Ready (LetRecVal (doc, x, e, sch, tests, loc)) ->
+        let sch = Option.map (resolve_scheme loc) sch in
+        LetRecVal (doc, x, resolve_local_schemes (written_names sch) e, sch,
+                   List.map (resolve_local_schemes VarSet.empty) tests, loc)
       | Ready item -> item
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
         let lattice = !cur_lattice in
@@ -590,13 +613,14 @@ num_coef:
 
 /* Remaining grammar */ 
 expr:
-  | opt_docucomment LET REC lident EQUAL expr IN expr
-      { Letrec ($1, (), $4, $6, $8, get_loc ()) }
-  | opt_docucomment LET REC lident simple_pattern_list EQUAL expr IN expr
-      { Letrec ($1, (), $4,
+  | opt_docucomment LET REC lident opt_sig_typ_scheme EQUAL expr IN expr
+      { Letrec ($1, $5, $4, $7, $9, get_loc ()) }
+  | opt_docucomment LET REC lident simple_pattern_list
+    opt_sig_typ_scheme EQUAL expr IN expr
+      { Letrec ($1, $6, $4,
                 (List.fold_right (fun p e -> Lam ((), [p, [], e], get_loc ()))
-	           (List.rev $5) $7),
-                $9, get_loc ()) }
+	           (List.rev $5) $8),
+                $10, get_loc ()) }
   | opt_docucomment LET pattern EQUAL expr IN expr
       { Letin ($1, $3, $5, $7, get_loc ()) }
   | opt_docucomment LET pattern simple_pattern_list EQUAL expr IN expr
@@ -608,8 +632,8 @@ expr:
       { syntax_error "lacking let-rec-binding identifier" 4 }
   | opt_docucomment LET EQUAL expr IN expr
       { syntax_error "lacking let-binding pattern" 3 }
-  | opt_docucomment LET REC lident EQUAL expr error
-      { unclosed "let" 2 "in" 7 }
+  | opt_docucomment LET REC lident opt_sig_typ_scheme EQUAL expr error
+      { unclosed "let" 2 "in" 8 }
   | opt_docucomment LET pattern EQUAL expr error
       { unclosed "let" 2 "in" 6 }
   | FUNCTION opt_bar match_cases %prec below_WITH

@@ -501,7 +501,7 @@ let rec gen st env e t : f =
       (Conj [leaves st.ctx "assertion" [Eqty (TVar a1, TVar a2, loc)];
              gen st env e1 (TVar a1); gen st env e2 (TVar a2);
              gen st env e3 t])
-  | Letrec (_, ((vs, phi, ty), _), x, e1, e2, loc) ->
+  | Letrec (_, ((vs, phi, ty), _, _), x, e1, e2, loc) ->
     check_scheme_sorts st.lookup loc (vs, phi, ty);
     (try
        check_order_consts_scheme st.order loc (vs, phi, ty);

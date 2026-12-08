@@ -106,6 +106,8 @@ let must_decide = [
   "non_pointwise_fd_comp_harder_annotated"; "liquid_bsearch2_harder4_annotated";
   "liquid_simplex_step_3_annotated"; "liquid_simplex_step_4_annotated";
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
+  "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
+  "liquid_gauss_harder_annotated_inplace";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -1148,6 +1150,72 @@ test (let p = run 3 (S (S Z)) in observe p)
                   (not (contains rendered "let rec g")))
               [true, false, false; false, false, false; false, true, true])
           ["let _ = g in runtime_failure \"boom\""; "g"; "g + 1"]);
+      "#248: a local let rec's own ∀ shadows the enclosing scheme's name" >:: (fun () ->
+        (* Were the inner [n] the outer one, [g 7] would force [n = 7]. *)
+        assert_scheme ~check:true "∀n. Integer n → Integer n" "f" {|
+let f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : ∀n. Integer n → Integer n = fun y -> y in
+  let z = g 7 in
+  x
+|});
+      "#248: a name a local scheme does not quantify is the enclosing scheme's" >:: (fun () ->
+        (* [g 7] instantiates the outer [n], and abduction adds [n = 7] to the
+           written precondition of [f]. *)
+        assert_scheme ~check:true "Integer 7 → Integer 7" "f" {|
+let f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : Integer n → Integer n = fun y -> y in
+  let z = g 7 in
+  x
+|});
+      "#248: a local scheme name with no enclosing binder is a source error" >:: (fun () ->
+        let unbound = Source "uses n, which neither its own ∀ nor an enclosing written scheme binds" in
+        assert_rejects "an unannotated enclosing definition" unbound {|
+let f = fun x ->
+  let rec g : Integer n → Integer n = fun y -> y in
+  g x
+|};
+        (* A sibling's ∀ does not reach a later local definition. *)
+        assert_rejects "a sibling's quantified name" unbound {|
+let f : ∀k. Integer k → Integer k = fun x ->
+  let rec h : ∀n. Integer n → Integer n = fun y -> y in
+  let rec g : Integer n → Integer n = fun y -> y in
+  h x
+|});
+      "#248: inference rejects a wrong local scheme" >:: (fun () ->
+        assert_rejects "a result off by one" Num_abduction {|
+let f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : ∀k. Integer k → Integer (k + 1) = fun y -> y in
+  x
+|};
+        assert_rejects "a result of the wrong type" Type_mismatch {|
+let f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : ∀k. Integer k → Bool = fun y -> y in
+  x
+|});
+      "#248: an unannotated local let rec infers what it did before local schemes" >:: (fun () ->
+        (* The compiler at 5a337f8, before written local schemes, infers the
+           same interface for both definitions. *)
+        let source = {|
+datatype Array : type * int
+external let array_length : ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
+external let array_get :
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+external let consume : ∀a. a → () = "ignore"
+
+let walk : ∀n, a. Array (a, n) → () = fun arr ->
+  let len = array_length arr in
+  let rec loop i =
+    if i + 1 <= len then (consume (array_get arr i); loop (i + 1)) else () in
+  loop 0
+
+let walk2 arr =
+  let len = array_length arr in
+  let rec loop i =
+    if i + 1 <= len then (consume (array_get arr i); loop (i + 1)) else () in
+  loop 0
+|} in
+        assert_scheme ~check:true "∀n, a[0 ≤ n]. Array (a, n) → ()" "walk" source;
+        assert_scheme ~check:true "∀n, a[0 ≤ n]. Array (a, n) → ()" "walk2" source);
       "#188: type-impossible GADT arms drop regardless of order and preserve live arms" >:: (fun () ->
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;
@@ -3663,13 +3731,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
       "liquid_bsearch2-harder4" >::
         (fun () ->
-           todo "#207 (search and rational relaxation; old exact div2 #147): bsearch uses fun where it needs efunction, and exact div2 fails the checker on odd hi + lo; under harder3's floor div2, hoisted typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated checks with look typed and that cut";
+           todo "#207 (search and rational relaxation; old exact div2 #147): bsearch uses fun where it needs efunction, and exact div2 fails the checker on odd hi + lo; under harder3's floor div2, typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and that cut";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
       "liquid_bsearch2-harder4-annotated" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4_annotated" ());
+      "liquid_bsearch2-harder4-annotated-inplace" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_bsearch2_harder4_annotated_inplace" ());
       "liquid_queen-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3798,13 +3870,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
              ~only_off_by_1:true "liquid_simplex_step_3a" ());
       "liquid_simplex_step_4" >::
         (fun () ->
-           todo "#207 (search and grammar; old assert false encoding): init_ratio uses assert false where sibling liquid_simplex fixtures use runtime_failure; with runtime_failure and hoisted typed depart_var and init_ratio (local let rec cannot take annotations), liquid_simplex_step_4_annotated checks while the same hoisted unannotated program fails";
+           todo "#207 (search and grammar; old assert false encoding): init_ratio uses assert false where sibling liquid_simplex fixtures use runtime_failure; with runtime_failure and typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_4" ());
       "liquid_simplex_step_4_annotated" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_simplex_step_4_annotated" ());
+      "liquid_simplex_step_4_annotated_inplace" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_simplex_step_4_annotated_inplace" ());
       "liquid_simplex_step_4a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3899,13 +3975,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "liquid_gauss_harder_asserted" ());
       "liquid_gauss_harder" >::
         (fun () ->
-           todo "#207 (search and grammar): typing gauss alone still fails to converge because local let rec rowMax cannot take a type annotation; liquid_gauss_harder_annotated hoists and types rowMax and checks";
+           todo "#207 (search and grammar): typing gauss alone still fails to converge without a type for the local let rec rowMax; liquid_gauss_harder_annotated hoists and types rowMax, liquid_gauss_harder_annotated_inplace types it where it is defined, and both check";
            skip_if !debug "debug";
            test_case "liquid_gauss_harder" ());
       "liquid_gauss_harder_annotated" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_gauss_harder_annotated" ());
+      "liquid_gauss_harder_annotated_inplace" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_gauss_harder_annotated_inplace" ());
       "liquid_fft_ffor" >::
         (fun () ->
            skip_if !debug "debug";

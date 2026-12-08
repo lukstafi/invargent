@@ -192,9 +192,6 @@ let rec arg_types = function
   | Fun (a, r) -> a::arg_types r
   | t -> []
 
-type uexpr = (unit, unit) expr
-type iexpr = (int list, (var_name * var_name) list) expr
-
 let fuse_exprs =
   let rec aux e1 e2 =
     match e1, e2 with
@@ -216,10 +213,10 @@ let fuse_exprs =
     | ExLam (k1, cls1, lc1), ExLam (k2, cls2, lc2) ->
       assert (k1==k2 && lc1==lc2);
       ExLam (k1, combine_cls cls1 cls2, lc1)
-    | Letrec (docu1, ms, x, e1, e2, lc1),
-      Letrec (docu2, ns, y, f1, f2, lc2) ->
-      assert (x==y && lc1==lc2 && docu1==docu2);
-      Letrec (docu1, ms@ns, x, aux e1 f1, aux e2 f2, lc1)
+    | Letrec (docu1, (ms, prov1), x, e1, e2, lc1),
+      Letrec (docu2, (ns, prov2), y, f1, f2, lc2) ->
+      assert (x==y && lc1==lc2 && docu1==docu2 && prov1==prov2);
+      Letrec (docu1, (ms@ns, prov1), x, aux e1 f1, aux e2 f2, lc1)
     | Letin (docu1, p1, e1, e2, lc1), Letin (docu2, p2, f1, f2, lc2) ->
       assert (p1==p2 && lc1==lc2 && docu1==docu2);
       Letin (docu1, p1, aux e1 f1, aux e2 f2, lc1)
@@ -846,12 +843,45 @@ let sb_phi_unary arg = List.map (sb_atom_unary arg)
 let sb_phi_binary arg1 arg2 = List.map (sb_atom_binary arg1 arg2)
 
 type typ_scheme = var_name list * formula * typ
+
+(** Whether a scheme or constructor in an annotated program came from the
+    source or was produced by inference. *)
+type provenance =
+  | Written
+  | Inferred
+
+type iexpr = (int list * provenance, (var_name * var_name) list) expr
+
+type uexpr = (typ_scheme option, unit) expr
+
+let rec map_written_schemes f bound (e : uexpr) : uexpr =
+  let aux = map_written_schemes f bound in
+  let aux_cl (p, guards, body) =
+    p, List.map (fun (a, b) -> aux a, aux b) guards, aux body in
+  match e with
+  | Var _ | Num _ | String _ | AssertFalse _ -> e
+  | NumAdd (a, b, lc) -> NumAdd (aux a, aux b, lc)
+  | NumCoef (k, a, lc) -> NumCoef (k, aux a, lc)
+  | Cons (k, args, lc) -> Cons (k, List.map aux args, lc)
+  | App (a, b, lc) -> App (aux a, aux b, lc)
+  | Lam (ann, cls, lc) -> Lam (ann, List.map aux_cl cls, lc)
+  | ExLam (k, cls, lc) -> ExLam (k, List.map aux_cl cls, lc)
+  | Letrec (docu, None, x, a, b, lc) -> Letrec (docu, None, x, aux a, aux b, lc)
+  | Letrec (docu, Some sch, x, a, b, lc) ->
+    let (vs, _, _) as sch = f bound x lc sch in
+    let inner = map_written_schemes f (add_vars vs bound) in
+    Letrec (docu, Some sch, x, inner a, aux b, lc)
+  | Letin (docu, p, a, b, lc) -> Letin (docu, p, aux a, aux b, lc)
+  | RuntimeFailure (a, lc) -> RuntimeFailure (aux a, lc)
+  | AssertLeq (a, b, c, lc) -> AssertLeq (aux a, aux b, aux c, lc)
+  | AssertEqty (a, b, c, lc) -> AssertEqty (aux a, aux b, aux c, lc)
+
 type answer = var_name list * formula
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
-    scheme. On [Lam] annotations, provides the argument and the
-    return type separately. *)
-type texpr = (typ_scheme * bool, (typ * typ) option) expr
+    scheme, and whether the scheme was written. On [Lam] annotations,
+    provides the argument and the return type separately. *)
+type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
 
 let extype_id = ref 0
 let predvar_id = ref 0
@@ -918,12 +948,6 @@ type choices = {
 }
 
 let no_choices = { opened = []; packages = []; uses = [] }
-
-(** Whether a scheme or constructor in an annotated program came from the
-    source or was produced by inference. *)
-type provenance =
-  | Written
-  | Inferred
 
 type annot_item =
 | IOrderDecl of string option * string list list * loc
@@ -1794,10 +1818,13 @@ let check_source_sorts items =
         let phi = eqs @ phi in
         Hashtbl.replace sigma name (vs, phi, args, cn, params);
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
-      | (PrimVal (_, _, sch, _, loc) as item)
-      | (LetVal (_, _, _, Some sch, loc) as item)
-      | (LetRecVal (_, _, _, Some sch, _, loc) as item) ->
+      | PrimVal (_, _, sch, _, loc) as item ->
         check_scheme_sorts lookup loc sch;
+        item
+      | (LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc)) as item ->
+        Option.iter (check_scheme_sorts lookup loc) sch;
+        ignore (map_written_schemes (fun _ _ lc sch ->
+            check_scheme_sorts lookup lc sch; sch) VarSet.empty e);
         item
       | item -> item) items
 

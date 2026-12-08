@@ -14,7 +14,7 @@ Temporary outputs go to $RUNNER_TEMP when set.
 Also covers row comparison across CSV schemas, export-only runs with a
 supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
-definition, manifest tag validation, exact-division control pairing and
+definition, toplevel or local, manifest tag validation, exact-division control pairing and
 CheckProgramFlags negative controls, `separate_precondition` ablation,
 `-no_cycles` ablation over tagged written direct cycles, `evaluate.py`
 doctests, and CLI selection validation for programs, tiers, solvers,
@@ -134,6 +134,11 @@ class ManifestAnnotationTest(unittest.TestCase):
                 "planted_gadt": (
                     "let f x : Int -> Int = x\n"
                 ),
+                "planted_local_dsolve": (
+                    "let f x =\n"
+                    "  let rec g : ∀n. Integer n -> Integer n = fun y -> y in\n"
+                    "  g x\n"
+                ),
                 "allowed_sprint": (
                     "let f : Int -> Int = fun x -> x\n"
                 ),
@@ -149,11 +154,13 @@ class ManifestAnnotationTest(unittest.TestCase):
                 ["clean_dsolve", "dsolve", "", "", ""],
                 ["planted_dsolve", "dsolve", "", "", ""],
                 ["planted_gadt", "gadt", "", "", ""],
+                ["planted_local_dsolve", "dsolve", "", "", ""],
                 ["allowed_sprint", "sprint", "", "", ""],
             ]
             self.assertEqual(
                 evaluate.annotated_in_unannotated_tiers(rows, examples_dir=examples_dir),
-                [("planted_dsolve", "dsolve", 1), ("planted_gadt", "gadt", 1)],
+                [("planted_dsolve", "dsolve", 1), ("planted_gadt", "gadt", 1),
+                 ("planted_local_dsolve", "dsolve", 1)],
             )
 
     def test_unknown_tier_and_missing_fixture_fail_closed(self):
