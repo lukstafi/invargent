@@ -56,7 +56,10 @@ let tests = "Trace" >::: [
           (fun l -> starts_with "TRACE pass 2 " l && has_time l) lines;
         assert_has_line ~msg:"expected unsplit numeric abduction attempt"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
-                    InvarGenTTest.contains l "attempt=unsplit " && has_time l) lines;
+                    InvarGenTTest.contains l "attempt=unsplit " &&
+                    InvarGenTTest.contains l "round_int=false " &&
+                    not (InvarGenTTest.contains l "retry_used=") &&
+                    has_time l) lines;
         assert_has_line ~msg:"expected converged solve line"
           (fun l -> starts_with "TRACE solve converged pass=" l && has_time l) lines);
 
@@ -64,7 +67,8 @@ let tests = "Trace" >::: [
         let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
         assert_has_line ~msg:"expected attempt=split"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
-                    InvarGenTTest.contains l "attempt=split " && has_time l) lines);
+                    InvarGenTTest.contains l "attempt=split " &&
+                    InvarGenTTest.contains l "round_int=false " && has_time l) lines);
 
     "witness preference reports the promoted source inequality" >:: (fun () ->
         let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" in
@@ -81,7 +85,13 @@ let tests = "Trace" >::: [
         assert_has_line ~msg:"expected main-site unsplit-fallback"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "site=main " &&
-                    InvarGenTTest.contains l "attempt=unsplit-fallback " && has_time l) lines;
+                    InvarGenTTest.contains l "attempt=unsplit-fallback " &&
+                    InvarGenTTest.contains l "round_int=false " &&
+                    InvarGenTTest.contains l "retry_used=" &&
+                    InvarGenTTest.contains l "retry_limit=" && has_time l) lines;
+        assert_has_line ~msg:"expected paired num_retry line for unsplit-fallback"
+          (fun l -> starts_with "TRACE num_retry kind=unsplit-fallback used=" l &&
+                    InvarGenTTest.contains l " exhausted=false " && has_time l) lines;
         assert_has_line ~msg:"expected postcond-site numeric abduction line"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "site=postcond " && has_time l) lines;
@@ -93,14 +103,128 @@ let tests = "Trace" >::: [
         let _, lines = Trace.capture (fun () -> infer_fixture "guarded_client_key") in
         assert_has_line ~msg:"expected attempt=const-retry-local/..."
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
-                    InvarGenTTest.contains l "attempt=const-retry-local/" && has_time l) lines);
+                    InvarGenTTest.contains l "attempt=const-retry-local/" &&
+                    InvarGenTTest.contains l "round_int=false " &&
+                    InvarGenTTest.contains l "retry_used=" &&
+                    InvarGenTTest.contains l "retry_limit=" && has_time l) lines;
+        assert_has_line ~msg:"expected paired num_retry line for local constant retry"
+          (fun l -> starts_with "TRACE num_retry kind=const-retry-local used=" l &&
+                    InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
 
     "global constant retry attempt is recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () ->
             InvarGenTTest.infer_source global_const_source) in
         assert_has_line ~msg:"expected attempt=const-retry-global/..."
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
-                    InvarGenTTest.contains l "attempt=const-retry-global/" && has_time l) lines);
+                    InvarGenTTest.contains l "attempt=const-retry-global/" &&
+                    InvarGenTTest.contains l "round_int=false " &&
+                    InvarGenTTest.contains l "retry_used=" &&
+                    InvarGenTTest.contains l "retry_limit=" && has_time l) lines;
+        assert_has_line ~msg:"expected paired num_retry line for global constant retry"
+          (fun l -> starts_with "TRACE num_retry kind=const-retry-global used=" l &&
+                    InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
+
+    "keep-dead retry preserves retry usage on TRACE num_abd and TRACE num_retry" >:: (fun () ->
+        let numeric_formula s =
+          NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)) in
+        let branches =
+          [true, [], numeric_formula "i<=0 ∧ n<=j ∧ n<=k", numeric_formula "1<=n";
+           false, [], numeric_formula "i<=0", numeric_formula "1<=i"] in
+        let public = Defs.vars_of_list
+            (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"; "k"; "n"]) in
+        let q = {Defs.cmp_v = (fun _ _ -> Defs.Same_quant);
+                 uni_v = (fun _ -> false);
+                 same_as = (fun _ _ -> ());
+                 upward_of = (fun _ _ -> false);
+                 b_renaming = (fun _ -> Defs.VarMap.empty)} in
+        let saved = !NumS.early_num_abduction in
+        let _, lines =
+          Fun.protect ~finally:(fun () -> NumS.early_num_abduction := saved) (fun () ->
+              NumS.early_num_abduction := false;
+              Trace.capture (fun () ->
+                  NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+                    ~nonparam_vars:Defs.VarSet.empty ~discard:[] ~iter_no:1 branches)) in
+        assert_has_line ~msg:"expected +keep-dead num_abd line carrying retry usage"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "+keep-dead " &&
+                    InvarGenTTest.contains l "round_int=false " &&
+                    InvarGenTTest.contains l "retry_used=" &&
+                    InvarGenTTest.contains l "retry_limit=" && has_time l) lines;
+        assert_has_line ~msg:"expected keep-dead num_retry summary line"
+          (fun l -> starts_with "TRACE num_retry kind=keep-dead used=" l &&
+                    InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
+
+    "rounded integer retry records round_int and retry-pool consumption" >:: (fun () ->
+        let div2_decls = {|
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
+external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
+|} in
+        let passing_source = div2_decls ^ {|
+let rec agree2 : ∀n. Integer n → Bool =
+  fun n ->
+    if n <= 0 then (let k = div2 n in let j = div2 n in same k j)
+    else if n <= 5 then (let k = div2 n in let j = div2 n in same k j)
+    else (let k = div2 n in let j = div2 n in same k j)
+|} in
+        let failing_source = {|
+external let eq_zero : ∀n[n = 0]. Integer n → Bool = "fun n -> n = 0"
+external let any : ∀n. Integer n → ∃k. Integer k = "fun n -> n"
+let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
+|} in
+        let parse_num_retry line =
+          try
+            Some (Scanf.sscanf line
+                    "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b t=%s"
+                    (fun chk u l exh _ -> chk, u, l, exh))
+          with Scanf.Scan_failure _ | End_of_file -> None in
+        (* 1. Succeeding rounded retry reports round_int=true and retry pool usage
+           on both TRACE num_abd and the closing TRACE num_retry line. *)
+        let _, pass_lines = Trace.capture (fun () ->
+            InvarGenTTest.infer_source passing_source) in
+        let default_limit = min !NumS.abd_timeout_count !NumS.abd_candidates_count in
+        assert_has_line ~msg:"expected answering rounded num_abd with retry pool usage"
+          (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
+                    InvarGenTTest.contains l "round_int=true " &&
+                    InvarGenTTest.contains l "retry_used=" &&
+                    InvarGenTTest.contains l (Printf.sprintf "retry_limit=%d " default_limit) &&
+                    has_time l) pass_lines;
+        assert_has_line ~msg:"expected non-exhausted abd.rounded_retry summary line"
+          (fun l -> match parse_num_retry l with
+             | Some ("abd.rounded_retry", used, limit, false) ->
+               used > 0 && used <= limit && limit = default_limit && has_time l
+             | _ -> false) pass_lines;
+        (* 2. Non-exhausted failing rounded retry emits neither answering num_abd
+           with round_int=true nor num_limit, yet still reports its pool use. *)
+        let fail_outcome, fail_lines = Trace.capture (fun () ->
+            try ignore (InvarGenTTest.infer_source failing_source); `Ok
+            with Terms.NoAnswer _ | Terms.Suspect _ | Terms.Contradiction _ -> `Rejected) in
+        assert_equal `Rejected fail_outcome;
+        assert_bool "failing rounded retry must not emit an answering round_int=true line"
+          (not (List.exists (fun l ->
+               InvarGenTTest.contains l "TRACE num_abd " &&
+               InvarGenTTest.contains l "round_int=true ") fail_lines));
+        assert_bool "failing rounded retry did not exhaust its pool"
+          (not (List.exists (fun l ->
+               InvarGenTTest.contains l "TRACE num_limit check=abd.rounded_retry ") fail_lines));
+        assert_has_line ~msg:"expected closing abd.rounded_retry line on non-exhausted failure"
+          (fun l -> match parse_num_retry l with
+             | Some ("abd.rounded_retry", used, limit, false) ->
+               used > 0 && used < limit && limit = default_limit && has_time l
+             | _ -> false) fail_lines;
+        (* 3. Exhausted rounded retry reports exhausted=true with used=limit. *)
+        let saved_timeout = !NumS.abd_timeout_count in
+        let exh_outcome, exh_lines =
+          Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
+              NumS.abd_timeout_count := 20;
+              Trace.capture (fun () ->
+                  try ignore (InvarGenTTest.infer_source passing_source); `Ok
+                  with Terms.NoAnswer _ | Terms.Suspect _ -> `Rejected)) in
+        assert_equal `Rejected exh_outcome;
+        assert_has_line ~msg:"expected exhausted abd.rounded_retry summary line"
+          (fun l -> match parse_num_retry l with
+             | Some ("abd.rounded_retry", 20, 20, true) -> has_time l
+             | _ -> false) exh_lines);
 
     "timeout records the last pass reached before stopping" >:: (fun () ->
         let saved = !Invariants.timeout_count in
