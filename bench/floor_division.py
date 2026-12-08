@@ -17,10 +17,11 @@ or shadowed bindings. Edit labels come from the opening `(* floor: ... *)`
 comment. Other layouts and declarations are outside the experiment.
 For compiler diagnostics it recognizes the exact rejection footer
 `To skip this check, use -no_check.` and the `Checker:` line prefix.
-Within a report with that footer, `could not decide`, `ran out of its
-limit` and `answered unknown` mark an undecided obligation. A grouped
-report with any such marker is recorded as `checker undecided`. The
-full diagnostic remains in the CSV.
+Within a report carrying that footer, `ev.undecided_or` classifies
+`Checker: [undecided]` as `checker undecided` and `Checker: [refuted]`
+(or any untagged rejection) as `checker rejects`. A `Checker:` line
+without that footer is recorded as `checker error`. The full diagnostic
+remains in the CSV.
 
 Two types are tried for a divisor d:
 
