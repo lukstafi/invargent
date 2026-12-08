@@ -1864,7 +1864,22 @@ let pick = efunction
         assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" "f"
           (multi_int_box "m ≤ 5");
         assert_rejects "multi-arm integer Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
-          (multi_int_box "m ≤ 6"));
+          (multi_int_box "m ≤ 6");
+        let hetero_return_a bound =
+          "datatype Box : int * type\n" ^
+          "datacons BWrap : ∀m, n[n ≤ m]. Box (m, Integer n)\n" ^
+          "datacons BBool : ∀m. Box (m, Bool)\n" ^
+          "datatype Flag : type\ndatacons Left : Flag Int\ndatacons Right : Flag Bool\n" ^
+          "external let id_bool : Bool → Bool = \"fun x -> x\"\n" ^
+          "external let seq : ∀a. Bool → a → a = \"fun _ x -> x\"\n" ^
+          phantom_max5 ^
+          "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → a = fun b y fl -> match b with\n" ^
+          "  | BWrap -> let t = mk 0 in seq (match fl with Left -> use y t | Right -> use y t) y\n" ^
+          "  | BBool -> id_bool y" in
+        assert_scheme ~check:true "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → b" "f"
+          (hetero_return_a "m ≤ 5");
+        assert_rejects "heterogeneous returning-a Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
+          (hetero_return_a "m ≤ 6"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
         let old_check = !Invariants.neg_constrns
         and old_since = !Abduction.num_neg_since in

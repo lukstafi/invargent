@@ -491,7 +491,7 @@ let tests = "Invariants" >::: [
             parse "k<=5", parse "k<=5";
           ]
           [1, ([], [])] (parse "n1<=max(k, 3)")));
-  "#180: check_hidden_extrema decouples GADT arms through refined type variables" >:: (fun () ->
+  ("#180: check_hidden_extrema decoupling" >::: (
     let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
     let assert_refused msg f =
       match f () with
@@ -500,7 +500,9 @@ let tests = "Invariants" >::: [
         assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg err in
     let b = VNam (Type_sort, "b") in
     let a = VNam (Type_sort, "a") in
+    let c = VNam (Type_sort, "c") in
     let r = VNam (Type_sort, "r") in
+    let s = VNam (Type_sort, "s") in
     let k = VNam (Int_sort, "k") in
     let j = VNam (Int_sort, "j") in
     let l = VNam (Int_sort, "l") in
@@ -519,9 +521,6 @@ let tests = "Invariants" >::: [
         let r1 = rank v1 and r2 = rank v2 in
         if r1 < r2 then Left_of else if r1 > r2 then Right_of else Same_quant in
       {empty_q with cmp_v; uni_v = (fun v -> List.mem v uni_list)} in
-    (* 1. Deterministic same-constructor clause reproducer: an unrelated arm
-       refining [a = Integer n2] with witness [l] in its premise must not be
-       pulled into the first arm's component. *)
     let q_decouple = order_q [n1, 0; n2, 0; k, 1; j, 1; l, 1] [n1; n2] in
     let outer_row = [], parse "k<=5" in
     let first_arm bound =
@@ -532,173 +531,243 @@ let tests = "Invariants" >::: [
     let run_decouple brs =
       Invariants.check_hidden_extrema_clauses q_decouple
         ~owners:[1, b, []] ~brs [1, ([], [])] residual in
-    let expected_replaced =
-      match run_decouple [outer_row; first_arm "n1<=5"] with
-      | Some r -> r
-      | None -> assert_failure "expected replacement without unrelated arm" in
-    List.iter (fun (label, brs) ->
-        match run_decouple brs with
-        | None -> assert_failure (label ^ ": expected fallback replacement")
-        | Some replaced ->
-          let st = NumS.satisfiable_exn replaced in
-          let exp = NumS.satisfiable_exn expected_replaced in
-          assert_bool (label ^ ": replacement should match deleting unrelated arm")
-            (NumS.implies_cnj st expected_replaced && NumS.implies_cnj exp replaced))
-      ["normal order", [outer_row; first_arm "n1<=5"; unrelated_arm];
-       "reversed order", [unrelated_arm; first_arm "n1<=5"; outer_row]];
-    assert_refused "widening first arm to n1 <= 6 must still refuse"
-      (fun () -> run_decouple [outer_row; first_arm "n1<=6"; unrelated_arm]);
-    (* 2. Alias orientation controls: intervening type alias [a = r] / [r = a]
-       in [ty_res] with both orientations in premises. *)
-    List.iter (fun (res_alias, p1, p2) ->
-        let brs_ok = [
-          outer_row;
-          parse (p1 ^ " ∧ n1<=5"), parse "a = Integer j ∧ j<=max(k, 3)";
-          parse (p2 ^ " ∧ l=n2"), parse "a = Integer l ∧ l=n2";
-        ] in
-        let res = parse (res_alias ^ " ∧ n1<=max(k, 3) ∧ k<=5") in
-        (match Invariants.check_hidden_extrema_clauses q_decouple
-                 ~owners:[1, b, []] ~brs:brs_ok [1, ([], [])] res with
-         | Some _ -> ()
-         | None -> assert_failure ("alias orientation should accept: " ^ res_alias ^ " / " ^ p1));
-        let brs_bad = [
-          outer_row;
-          parse (p1 ^ " ∧ n1<=6"), parse "a = Integer j ∧ j<=max(k, 3)";
-          parse (p2 ^ " ∧ l=n2"), parse "a = Integer l ∧ l=n2";
-        ] in
-        assert_refused ("alias orientation with n1 <= 6 must refuse: " ^ res_alias)
-          (fun () ->
-             Invariants.check_hidden_extrema_clauses q_decouple
-               ~owners:[1, b, []] ~brs:brs_bad [1, ([], [])] res))
-      ["a = r", "r = Integer n1", "r = Integer n2";
-       "r = a", "r = Integer n1", "r = Integer n2";
-       "a = r", "Integer n1 = r", "Integer n2 = r";
-       "r = a", "Integer n1 = r", "Integer n2 = r"];
-    (* 3. Heterogeneous GADT refinement: [a = Integer n1] vs [a = Bool]. *)
-    let bool_arm = parse "a = Bool", parse "a = Bool" in
-    (match run_decouple [outer_row; first_arm "n1<=5"; bool_arm] with
-     | Some _ -> ()
-     | None -> assert_failure "heterogeneous GADT arms refining a to Integer vs Bool should pass");
-    assert_refused "unrefined arms concluding a = Integer j and a = Bool must refuse"
-      (fun () ->
-         run_decouple [
-           outer_row;
-           parse "c = Int ∧ n1<=5", parse "a = Integer j ∧ j<=max(k, 3)";
-           parse "c = Bool", parse "a = Bool";
-         ]);
-    (* 4. Three-arm run_split_ty control: adding an unrelated arm that refines
-       [a] must not disable coupling of unrefined [a] across the other two. *)
-    let q_split = order_q [a, 0; r, 0; k1, 0; k2, 0; n1, 1; n2, 1; n3, 1;
+    let q_split = order_q [a, 0; c, 0; r, 0; s, 0; k1, 0; k2, 0; n1, 1; n2, 1; n3, 1;
                            j1, 2; j2, 2; i1, 2; i2, 2; l, 2] [n1; n2; n3] in
-    let run_split_with_refined arm2_concl =
-      let brs = [
-        parse "c = Int ∧ 0<=n1 ∧ n1<=1",
-        parse "a = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
-        parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
-        parse ("a = Integer k2 ∧ " ^ arm2_concl);
-        parse "a = Integer n3 ∧ l=n3",
-        parse "a = Integer l ∧ l=n3";
-      ] in
-      Invariants.check_hidden_extrema_clauses q_split
-        ~owners:[1, b, []] ~brs [1, ([], [])]
-        (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
-    assert_refused "unrelated arm refining a must not hide incompatible unrefined arms"
-      (fun () -> run_split_with_refined "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
-    (match run_split_with_refined "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
-     | Some _ -> ()
-     | None -> assert_failure "compatible unrefined arms with unrelated refined arm should pass");
-    (* 5. Compound equality [Pair (a, r) = Pair (Integer i, Integer k)]:
-       refined [a] decouples while unrefined [r] stays coupled. *)
-    let run_compound arm2_concl =
-      let brs = [
-        parse "a = Integer n1 ∧ c = Int ∧ 0<=n1 ∧ n1<=1",
-        parse "Pair (a, r) = Pair (Integer i1, Integer k1) ∧ min(j1, i1 + -k1)<=0 ∧ 1<=j1";
-        parse "a = Integer n2 ∧ c = Bool ∧ 0<=n2 ∧ n2<=0",
-        parse ("Pair (a, r) = Pair (Integer i2, Integer k2) ∧ " ^ arm2_concl);
-        parse "a = Integer n3 ∧ l=n3",
-        parse "a = Integer l ∧ l=n3";
-      ] in
-      Invariants.check_hidden_extrema_clauses q_split
-        ~owners:[1, b, []] ~brs [1, ([], [])]
-        (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
-    assert_refused "compound Pair (a, r) must still couple unrefined r"
-      (fun () -> run_compound "min(j2, k2 + -i2)<=0 ∧ 1<=j2");
-    (match run_compound "min(j2, i2 + -k2)<=0 ∧ 1<=j2" with
-     | Some _ -> ()
-     | None -> assert_failure "compatible compound Pair (a, r) should pass");
-    (* 6. Split-conclusion coupling to a public index [a = Integer n2]:
-       Arm 2 has no hidden variable in its numeric conclusion, only [a = Integer n2]. *)
-    let run_split_public n1_upper =
-      let brs = [
-        parse ("c = Int ∧ 0<=n1 ∧ n1<=" ^ n1_upper),
-        parse "a = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
-        parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
-        parse "a = Integer n2";
-      ] in
-      Invariants.check_hidden_extrema_clauses q_split
-        ~owners:[1, b, []] ~brs [1, ([], [])]
-        (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
-    assert_refused "unrefined a = Integer n2 in Arm 2 must couple k1 = n2 = 0 and fail at n1 = 1"
-      (fun () -> run_split_public "1");
-    (match run_split_public "0" with
-     | Some _ -> ()
-     | None -> assert_failure "compatible a = Integer n2 with n1 <= 0 should pass");
-    (* 7. Layer 2 soundness: premise [a = Integer n2] with unbounded [n2] must
-       still bind [n3 = n2] in Layer 2 instead of accepting [n3] as free. *)
-    let q_l2 = order_q [n1, 0; n2, 0; k, 1; n3, 1] [n1; n2] in
-    let run_layer2 inv =
-      let brs = [
-        parse "a = Integer n2", parse "k<=5 ∧ n1<=max(k, 3)";
-        parse "a = Integer n2", parse "a = Integer n3 ∧ n3<=max(k, 3)";
-      ] in
-      Invariants.check_hidden_extrema_clauses q_l2
-        ~owners:[1, b, [n1; n2]] ~brs [1, ([n1; n2], inv)]
-        (parse "n1<=max(k, 3) ∧ k<=4") in
-    assert_refused "Layer 2 must not drop n3 = n2 from premise a = Integer n2"
-      (fun () -> run_layer2 (parse "n1<=5"));
-    (match run_layer2 (parse "n1<=5 ∧ n2<=5") with
-     | Some _ -> ()
-     | None -> assert_failure "bounded n2 <= 5 should pass Layer 2");
-    (* 8. Inherited outer type binding scope: [a] precedes public [n1], which
-       precedes [k]; an outer row's [a = Integer k] still pins [k] at [a]'s
-       scope across a nested row that inherits the binding. *)
-    let q_outer_ty = order_q [a, 0; n1, 1; k, 2] [n1] in
-    let run_inherited_scope guard =
-      let brs = [
-        [], parse "a = Integer k ∧ k<=5";
-        parse guard, parse "k=min(n1, 5) ∧ n1<=k";
-      ] in
-      Invariants.check_hidden_extrema_clauses q_outer_ty
-        ~owners:[1, b, []] ~brs [1, ([], [])]
-        (parse "k=min(n1, 5) ∧ n1<=k ∧ k<=5") in
-    assert_refused "inherited outer a = Integer k must not let k vary with n1"
-      (fun () -> run_inherited_scope "n1<=5");
-    (match run_inherited_scope "n1=5" with
-     | Some _ -> ()
-     | None -> assert_failure "fixed n1 = 5 with k = 5 should satisfy outer a = Integer k");
-    (* 9. Branch-specialized alias [r = a] across heterogeneous arms: both arms
-       agree on [r = a] without clashing on [r = Integer n1] vs [r = Bool]. *)
-    let brs_alias_hetero = [
-      outer_row;
-      parse "a = Integer n1 ∧ n1<=5", parse "r = a ∧ a = Integer j ∧ j<=max(k, 3)";
-      parse "a = Bool", parse "r = a ∧ a = Bool";
-    ] in
-    (match run_decouple brs_alias_hetero with
-     | Some _ -> ()
-     | None -> assert_failure "arms agreeing on r = a across Integer/Bool refinements should pass");
-    (* 10. Premise-only type equality regenerated by a redundant conclusion must
-       not mark an unrelated arm relevant or trigger admission/witness overlap. *)
-    let q_prem_eq = order_q [l, 0; n1, 1; n2, 1; k, 2] [n1; n2] in
-    let brs_redundant_prem = [
-      [], parse "l<=5";
-      parse "n1<=5", parse "n1<=max(l, 3)";
-      parse "a = Integer n2 ∧ a = Integer l", parse "a = Integer l";
-    ] in
-    (match Invariants.check_hidden_extrema_clauses q_prem_eq
-             ~owners:[1, b, []] ~brs:brs_redundant_prem [1, ([], [])]
-             (parse "n1<=max(l, 3) ∧ l<=5") with
-     | Some _ -> ()
-     | None -> assert_failure "redundant a = Integer l conclusion under premise a = Integer n2 ∧ a = Integer l must pass"));
+    [
+      "same-constructor GADT arms refining a stay decoupled" >:: (fun () ->
+        let expected_replaced =
+          match run_decouple [outer_row; first_arm "n1<=5"] with
+          | Some r -> r
+          | None -> assert_failure "expected replacement without unrelated arm" in
+        List.iter (fun (label, brs) ->
+            match run_decouple brs with
+            | None -> assert_failure (label ^ ": expected fallback replacement")
+            | Some replaced ->
+              let st = NumS.satisfiable_exn replaced in
+              let exp = NumS.satisfiable_exn expected_replaced in
+              assert_bool (label ^ ": replacement should match deleting unrelated arm")
+                (NumS.implies_cnj st expected_replaced && NumS.implies_cnj exp replaced))
+          ["normal order", [outer_row; first_arm "n1<=5"; unrelated_arm];
+           "reversed order", [unrelated_arm; first_arm "n1<=5"; outer_row]];
+        assert_refused "widening first arm to n1 <= 6 must still refuse"
+          (fun () -> run_decouple [outer_row; first_arm "n1<=6"; unrelated_arm]));
+      "intervening type alias decouples in all equality orientations" >:: (fun () ->
+        List.iter (fun (res_alias, p1, p2) ->
+            let brs_ok = [
+              outer_row;
+              parse (p1 ^ " ∧ n1<=5"), parse "a = Integer j ∧ j<=max(k, 3)";
+              parse (p2 ^ " ∧ l=n2"), parse "a = Integer l ∧ l=n2";
+            ] in
+            let res = parse (res_alias ^ " ∧ n1<=max(k, 3) ∧ k<=5") in
+            (match Invariants.check_hidden_extrema_clauses q_decouple
+                     ~owners:[1, b, []] ~brs:brs_ok [1, ([], [])] res with
+             | Some _ -> ()
+             | None -> assert_failure ("alias orientation should accept: " ^ res_alias ^ " / " ^ p1));
+            let brs_bad = [
+              outer_row;
+              parse (p1 ^ " ∧ n1<=6"), parse "a = Integer j ∧ j<=max(k, 3)";
+              parse (p2 ^ " ∧ l=n2"), parse "a = Integer l ∧ l=n2";
+            ] in
+            assert_refused ("alias orientation with n1 <= 6 must refuse: " ^ res_alias)
+              (fun () ->
+                 Invariants.check_hidden_extrema_clauses q_decouple
+                   ~owners:[1, b, []] ~brs:brs_bad [1, ([], [])] res))
+          ["a = r", "r = Integer n1", "r = Integer n2";
+           "r = a", "r = Integer n1", "r = Integer n2";
+           "a = r", "Integer n1 = r", "Integer n2 = r";
+           "r = a", "Integer n1 = r", "Integer n2 = r"]);
+      "heterogeneous GADT arms refining Integer vs Bool stay decoupled" >:: (fun () ->
+        let bool_arm = parse "a = Bool", parse "a = Bool" in
+        (match run_decouple [outer_row; first_arm "n1<=5"; bool_arm] with
+         | Some _ -> ()
+         | None -> assert_failure "heterogeneous GADT arms refining a to Integer vs Bool should pass");
+        assert_refused "unrefined arms concluding a = Integer j and a = Bool must refuse"
+          (fun () ->
+             run_decouple [
+               outer_row;
+               parse "c = Int ∧ n1<=5", parse "a = Integer j ∧ j<=max(k, 3)";
+               parse "c = Bool", parse "a = Bool";
+             ]);
+        (* With [r = a] established globally in [ty_res], both arms refine [r]
+           through [a] and pass; when [r] is genuinely unrefined, [r = a] under
+           [a = Integer n1] vs [a = Bool] clashes and refuses. *)
+        let brs_alias = [
+          outer_row;
+          parse "a = Integer n1 ∧ n1<=5", parse "r = a ∧ a = Integer j ∧ j<=max(k, 3)";
+          parse "a = Bool", parse "r = a ∧ a = Bool";
+        ] in
+        (match Invariants.check_hidden_extrema_clauses q_decouple
+                 ~owners:[1, b, []] ~brs:brs_alias [1, ([], [])]
+                 (parse "r = a ∧ n1<=max(k, 3) ∧ k<=5") with
+         | Some _ -> ()
+         | None -> assert_failure "global r = a in ty_res should allow Integer/Bool arms");
+        assert_refused "unrefined r equated to Integer n1 in one arm and Bool in another must refuse"
+          (fun () -> run_decouple brs_alias));
+      "unrelated refined arm preserves unrefined split-conclusion coupling" >:: (fun () ->
+        let run_split_with_refined arm2_concl =
+          let brs = [
+            parse "c = Int ∧ 0<=n1 ∧ n1<=1",
+            parse "a = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+            parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse ("a = Integer k2 ∧ " ^ arm2_concl);
+            parse "a = Integer n3 ∧ l=n3",
+            parse "a = Integer l ∧ l=n3";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_split
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "unrelated arm refining a must not hide incompatible unrefined arms"
+          (fun () -> run_split_with_refined "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
+        match run_split_with_refined "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible unrefined arms with unrelated refined arm should pass");
+      "compound Pair equality decouples refined a while coupling unrefined r" >:: (fun () ->
+        let run_compound arm2_concl =
+          let brs = [
+            parse "a = Integer n1 ∧ c = Int ∧ 0<=n1 ∧ n1<=1",
+            parse "Pair (a, r) = Pair (Integer i1, Integer k1) ∧ min(j1, i1 + -k1)<=0 ∧ 1<=j1";
+            parse "a = Integer n2 ∧ c = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse ("Pair (a, r) = Pair (Integer i2, Integer k2) ∧ " ^ arm2_concl);
+            parse "a = Integer n3 ∧ l=n3",
+            parse "a = Integer l ∧ l=n3";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_split
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "compound Pair (a, r) must still couple unrefined r"
+          (fun () -> run_compound "min(j2, k2 + -i2)<=0 ∧ 1<=j2");
+        match run_compound "min(j2, i2 + -k2)<=0 ∧ 1<=j2" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible compound Pair (a, r) should pass");
+      "unrefined split-conclusion couples hidden witness to public index" >:: (fun () ->
+        let run_split_public n1_upper =
+          let brs = [
+            parse ("c = Int ∧ 0<=n1 ∧ n1<=" ^ n1_upper),
+            parse "a = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+            parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse "a = Integer n2";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_split
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "unrefined a = Integer n2 in Arm 2 must couple k1 = n2 = 0 and fail at n1 = 1"
+          (fun () -> run_split_public "1");
+        match run_split_public "0" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible a = Integer n2 with n1 <= 0 should pass");
+      "Layer 2 preserves premise-induced type equalities on unbounded indices" >:: (fun () ->
+        let q_l2 = order_q [n1, 0; n2, 0; k, 1; n3, 1] [n1; n2] in
+        let run_layer2 inv =
+          let brs = [
+            parse "a = Integer n2", parse "k<=5 ∧ n1<=max(k, 3)";
+            parse "a = Integer n2", parse "a = Integer n3 ∧ n3<=max(k, 3)";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_l2
+            ~owners:[1, b, [n1; n2]] ~brs [1, ([n1; n2], inv)]
+            (parse "n1<=max(k, 3) ∧ k<=4") in
+        assert_refused "Layer 2 must not drop n3 = n2 from premise a = Integer n2"
+          (fun () -> run_layer2 (parse "n1<=5"));
+        match run_layer2 (parse "n1<=5 ∧ n2<=5") with
+        | Some _ -> ()
+        | None -> assert_failure "bounded n2 <= 5 should pass Layer 2");
+      "outer type scope is preserved for inherited and single-row bindings" >:: (fun () ->
+        let q_outer_ty = order_q [a, 0; n1, 1; k, 2] [n1] in
+        let run_inherited_scope guard =
+          let brs = [
+            [], parse "a = Integer k ∧ k<=5";
+            parse guard, parse "k=min(n1, 5) ∧ n1<=k";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_outer_ty
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "k=min(n1, 5) ∧ n1<=k ∧ k<=5") in
+        assert_refused "inherited outer a = Integer k must not let k vary with n1"
+          (fun () -> run_inherited_scope "n1<=5");
+        (match run_inherited_scope "n1=5" with
+         | Some _ -> ()
+         | None -> assert_failure "fixed n1 = 5 with k = 5 should satisfy outer a = Integer k");
+        (* Single-row case: [a = Integer k] in the same row as the extremum. *)
+        let run_single_row guard =
+          let brs = [
+            parse guard, parse "a = Integer k ∧ k<=5 ∧ k=min(n1, 5) ∧ n1<=k";
+          ] in
+          Invariants.check_hidden_extrema_clauses q_outer_ty
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "k=min(n1, 5) ∧ n1<=k ∧ k<=5") in
+        assert_refused "single-row outer a = Integer k must not let k vary with n1"
+          (fun () -> run_single_row "n1<=5");
+        match run_single_row "n1=5" with
+        | Some _ -> ()
+        | None -> assert_failure "single-row fixed n1 = 5 should satisfy outer a = Integer k");
+      "unrefined bindings through refined premises and transitive aliases stay coupled" >:: (fun () ->
+        (* Refined constructor premise exposing unrefined [c]: [s = List (Integer k1)]
+           with conclusion [s = List c] must couple [c = Integer k1] against sibling
+           [c = Integer k2]. *)
+        let run_via_refined_ctor arm2_concl =
+          let brs = [
+            parse "a = Int ∧ s = List (Integer k1) ∧ 0<=n1 ∧ n1<=1",
+            parse "s = List c ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+            parse "a = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse ("c = Integer k2 ∧ " ^ arm2_concl);
+          ] in
+          Invariants.check_hidden_extrema_clauses q_split
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "s = List (Integer k1) with s = List c must couple c = Integer k1 to k2"
+          (fun () -> run_via_refined_ctor "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
+        (match run_via_refined_ctor "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+         | Some _ -> ()
+         | None -> assert_failure "compatible s = List c coupling should pass");
+        (* Alias to refined variable: premise [s = Integer k1] with conclusion
+           [a = s] must expose [a = Integer k1] to sibling [a = Integer k2]. *)
+        let run_via_refined_alias arm2_concl =
+          let brs = [
+            parse "c = Int ∧ s = Integer k1 ∧ 0<=n1 ∧ n1<=1",
+            parse "a = s ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+            parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse ("a = Integer k2 ∧ " ^ arm2_concl);
+          ] in
+          Invariants.check_hidden_extrema_clauses q_split
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "a = s under premise s = Integer k1 must couple a to k2"
+          (fun () -> run_via_refined_alias "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
+        (match run_via_refined_alias "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+         | Some _ -> ()
+         | None -> assert_failure "compatible a = s coupling should pass");
+        (* Transitive branch-local alias chain [a = r ∧ r = Integer k1] with [r]
+           quantified after public [n1, n2] must still couple [a] to [k2]. *)
+        let q_trans = order_q [a, 0; k1, 0; k2, 0; n1, 1; n2, 1; r, 2; j1, 2; j2, 2] [n1; n2] in
+        let run_transitive arm2_concl =
+          let brs = [
+            parse "c = Int ∧ 0<=n1 ∧ n1<=1",
+            parse "a = r ∧ r = Integer k1 ∧ min(j1, n1 + -k1)<=0 ∧ 1<=j1";
+            parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
+            parse ("a = Integer k2 ∧ " ^ arm2_concl);
+          ] in
+          Invariants.check_hidden_extrema_clauses q_trans
+            ~owners:[1, b, []] ~brs [1, ([], [])]
+            (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
+        assert_refused "transitive a = r ∧ r = Integer k1 must couple k1 = k2"
+          (fun () -> run_transitive "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
+        match run_transitive "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible transitive a = r ∧ r = Integer k1 should pass");
+      "premise-only type equality regenerated in conclusion is excluded from relevance" >:: (fun () ->
+        let q_prem_eq = order_q [l, 0; n1, 1; n2, 1; k, 2] [n1; n2] in
+        List.iter (fun prem_s ->
+            let brs_redundant_prem = [
+              [], parse "l<=5";
+              parse "n1<=5", parse "n1<=max(l, 3)";
+              parse prem_s, parse "a = Integer l";
+            ] in
+            match Invariants.check_hidden_extrema_clauses q_prem_eq
+                    ~owners:[1, b, []] ~brs:brs_redundant_prem [1, ([], [])]
+                    (parse "n1<=max(l, 3) ∧ l<=5") with
+            | Some _ -> ()
+            | None -> assert_failure ("redundant a = Integer l under " ^ prem_s ^ " must pass"))
+          ["a = Integer n2 ∧ a = Integer l";
+           "a = Integer l ∧ a = Integer n2"]);
+    ]));
   "simple eval" >::
     (fun () ->
       skip_if !debug "debug";

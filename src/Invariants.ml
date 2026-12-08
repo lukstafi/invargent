@@ -589,44 +589,6 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     match prem_solved_of rows raw_prem prem with
     | None -> None
     | Some s -> Some s.cnj_num in
-  (* Extract conclusion type equalities that do not specialize a type variable
-     refined only by this branch's premise context. Applying [base_typ] first
-     normalizes global aliases from [ty_res]; bindings in [prem_typ] outside
-     [base_typ] are expanded only when they expose an unrefined type variable
-     (such as [b] inside [a = Pair (b, Integer n)]), while var-to-var aliases
-     such as [r = a] stay unexpanded so arms agreeing on [r = a] do not clash
-     on [a]'s arm-specific shapes. *)
-  let unrefined_ty prem_typ concl =
-    let base_typ = solved_residual.cnj_typ in
-    let is_branch_refined v =
-      VarMap.mem v prem_typ && not (VarMap.mem v base_typ) in
-    let has_type_var t =
-      VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ t) in
-    let rec collect acc (t1, t2, loc) =
-      let t1 = subst_typ base_typ t1 and t2 = subst_typ base_typ t2 in
-      if t1 = t2 then acc
-      else match t1, t2 with
-        | TVar v1, TVar v2 when is_branch_refined v1 || is_branch_refined v2 ->
-          Eqty (t1, t2, loc) :: acc
-        | TVar v, t when is_branch_refined v ->
-          let pt = fst (VarMap.find v prem_typ) in
-          if has_type_var pt then collect acc (pt, t, loc) else acc
-        | t, TVar v when is_branch_refined v ->
-          let pt = fst (VarMap.find v prem_typ) in
-          if has_type_var pt then collect acc (t, pt, loc) else acc
-        | TCons (f, args1), TCons (g, args2) when f = g ->
-          (try List.fold_left2 (fun acc a1 a2 -> collect acc (a1, a2, loc))
-                 acc args1 args2
-           with Invalid_argument _ -> acc)
-        | Fun (a1, b1), Fun (a2, b2) ->
-          collect (collect acc (a1, a2, loc)) (b1, b2, loc)
-        | Alien _, _ | _, Alien _ -> acc
-        | TVar v, _ when var_sort v <> Type_sort -> acc
-        | _, TVar v when var_sort v <> Type_sort -> acc
-        | _ -> Eqty (t1, t2, loc) :: acc in
-    List.fold_left (fun acc -> function
-        | Eqty (t1, t2, loc) -> collect acc (t1, t2, loc)
-        | _ -> acc) [] concl in
   (* Couple conclusion type equalities that survive per-branch premise solving
      whenever a type variable is shared across at least two branches or
      precedes a public key under [q.cmp_v] (preserving outer type scope even
@@ -678,18 +640,17 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           kept_per_branch in
         Some (!extra_req, !anchors, link_nums)
       with Contradiction _ -> None in
-  let public_vars_of rows_used =
+  let public_vars_of nums_of rows_used =
     let add_pub acc f =
       VarSet.union acc (VarSet.filter is_public (NumDefs.fvs_formula f)) in
-    List.fold_left (fun acc (_, _, prem_num, _, cs) ->
-        let acc = add_pub acc prem_num in
-        match cs with
-        | None -> acc
-        | Some (nums, _) -> add_pub acc nums)
+    List.fold_left (fun acc ((_, _, prem_num, _, _) as row) ->
+        add_pub (add_pub acc prem_num) (nums_of row))
       (add_pub VarSet.empty aliases) rows_used in
   (* Per-branch obligations resolved under each branch's own premise type
      context, plus unconditional conclusions whose whole premise the invariants
-     imply. *)
+     imply. Layer 2 uses unfiltered per-branch numeric obligations; Layer 3
+     relevance subtracts equalities already derived from [ty_res @ ty_eqs prem]
+     alone so redundant premise equalities never pull an unrelated arm in. *)
   let obligations = lazy (
     let rows = Lazy.force clauses in
     match numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
@@ -701,7 +662,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           | Some solved_prem ->
             let prem_typ = solved_prem.cnj_typ in
             let concl_solved =
-              if concl = [] then Some ([], [])
+              if concl = [] then Some ([], [], [])
               else
                 let prem_only = match numeric (ty_res @ ty_eqs prem) with
                   | None -> [] | Some c -> c in
@@ -711,32 +672,42 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                   let concl_num = List.filter (fun a ->
                       not (List.exists (NumDefs.eq_atom a) prem_only))
                     full.cnj_num in
-                  Some (concl_num, unrefined_ty prem_typ concl) in
+                  (* [full.cnj_typ] is idempotent, so bindings outside
+                     [dom(prem_typ)] normalize branch-local alias chains and
+                     expose unrefined variables reached through refined ones. *)
+                  let new_ty = VarMap.fold (fun a (t, loc) acc ->
+                      if VarMap.mem a prem_typ then acc
+                      else Eqty (TVar a, t, loc) :: acc) full.cnj_typ [] in
+                  Some (full.cnj_num, concl_num, new_ty) in
             Some (raw_prem, prem, solved_prem.cnj_num, concl, concl_solved))
         rows in
       let is_num_live (_, _, prem_num, _, _) =
         let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
         match NumS.satisfiable adm with Left _ -> false | Right _ -> true in
       let build_with rows_used =
-        let public_vars = public_vars_of rows_used in
+        let public_vars = public_vars_of (fun (_, _, _, _, cs) ->
+            match cs with None -> [] | Some (full_num, _, _) -> full_num) rows_used in
         let new_ty_lists = List.map (fun (_, _, _, _, cs) ->
-            match cs with None -> [] | Some (_, new_ty) -> new_ty) rows_used in
+            match cs with None -> [] | Some (_, _, new_ty) -> new_ty) rows_used in
         match anchor_shared_ty ~public_vars new_ty_lists with
         | None -> None
         | Some (_, oblig_anchors, link_nums) ->
           let has_concl_contra = ref false in
+          let all_l2_parts = ref [] in
           let branch_obligs =
             List.map2 (fun (raw_prem, prem, prem_num, concl, cs) link_num ->
                 let oblig_opt = match cs with
                   | None -> has_concl_contra := true; None
-                  | Some (concl_num, new_ty) ->
+                  | Some (full_num, concl_num, new_ty) ->
+                    all_l2_parts := (full_num @ link_num) :: !all_l2_parts;
                     Some (concl_num @ link_num, new_ty) in
                 raw_prem, prem, prem_num, concl, oblig_opt)
               rows_used link_nums in
-          let all = concat_map (fun (_, _, _, _, ob) ->
+          let all_l2 = List.concat (List.rev !all_l2_parts) in
+          let all_rel = concat_map (fun (_, _, _, _, ob) ->
               match ob with None -> [] | Some (nums, _) -> nums) branch_obligs in
-          Some (all @ aliases, oblig_anchors, !has_concl_contra, branch_obligs,
-                facts @ aliases) in
+          Some (all_l2 @ aliases, all_rel @ aliases, oblig_anchors,
+                !has_concl_contra, branch_obligs, facts @ aliases) in
       match build_with live_rows with
       | Some _ as res -> res
       | None ->
@@ -893,7 +864,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     else
       let required =
         VarSet.filter (fun v -> not (VarMap.mem v oblig_anchors)) required in
-      let public_vars = public_vars_of relevant_live in
+      let public_vars = public_vars_of (fun (_, _, _, _, oblig_opt) ->
+          match oblig_opt with None -> [] | Some (nums, _) -> nums) relevant_live in
       let joint_ty_opt =
         let new_ty_lists = List.map (fun (_, _, _, _, oblig_opt) ->
             match oblig_opt with None -> [] | Some (_, new_ty) -> new_ty)
@@ -1065,13 +1037,15 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       match if fallback then Lazy.force obligations else None with
       | None ->
         if first = None then fail hidden_extremum_budget_msg else refuse ()
-      | Some (all, oblig_anchors, has_concl_contra, branch_obligs, facts) ->
-        let required, post_all, _ = group witnesses [] all in
+      | Some (all_l2, all_rel, oblig_anchors, has_concl_contra, branch_obligs, facts) ->
         let fallback_verdict =
           match if has_concl_contra then Some false
-                else witnessed ~anchors:oblig_anchors required post_all with
+                else
+                  let req_l2, post_all, _ = group witnesses [] all_l2 in
+                  witnessed ~anchors:oblig_anchors req_l2 post_all with
           | Some true -> Some true
           | Some false | None ->
+            let required, _, _ = group witnesses [] all_rel in
             check_branch_obligations oblig_anchors required branch_obligs in
         match fallback_verdict with
         | Some true ->
