@@ -1998,6 +1998,56 @@ let tests = "NumS" >::: [
      | _ -> assert_failure "expected int_of_big_int overflow on oversized polynomial term"
      | exception Failure msg when msg = "int_of_big_int" -> ()));
 
+  "#183: extremum branch visits count against max_rows" >:: (fun () ->
+    let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
+    (* Each atom encodes y_i = min(0, x_i): arms add only equations and one-sided
+       bounds, so exploring all 2^k cases combines zero opposite bounds. *)
+    let optis k =
+      List.init k (fun i ->
+          let y = Lin (1, 1, mk_var "y" i) in
+          Opti (y, Add [y; Lin (-1, 1, mk_var "x" i)], dummy_loc)) in
+    let ys k = vars_of_list (List.init k (mk_var "y")) in
+    let impossible = [Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
+    (* Projection charges every extremum arm visit (2^(k+1) - 2 = 14 for k = 3). *)
+    let cells3 = project_exists ~max_rows:14 ~vars:(ys 3) (optis 3) in
+    assert_equal ~printer:string_of_int 8 (List.length cells3);
+    assert_raises Projection_limit (fun () ->
+        ignore (project_exists ~max_rows:13 ~vars:(ys 3) (optis 3)));
+    assert_raises Projection_limit (fun () ->
+        ignore (project_exists ~max_rows:20 ~vars:(ys 12) (optis 12)));
+    (* Satisfiability charges the visited extremum arms (k visits on a feasible path). *)
+    assert_bool "12 feasible extrema fit in max_rows=12"
+      (Aux.is_right (satisfiable ~max_rows:12 (optis 12)));
+    assert_raises Projection_limit (fun () ->
+        ignore (satisfiable ~max_rows:11 (optis 12)));
+    ignore (satisfiable_exn ~max_rows:12 (optis 12));
+    assert_raises Projection_limit (fun () ->
+        ignore (satisfiable_exn ~max_rows:11 (optis 12)));
+    (* Implication charges every extremum branch visit even with zero derived rows:
+       max(0, y_0, y_0 - x_0) = 0 implies min(-y_0, x_0 - y_0) <= 0 only across
+       the zero arms, and checking that combines zero opposite bounds. *)
+    let st3 = satisfiable_exn (optis 3) in
+    let neg_sub0 =
+      Subopti (Lin (-1, 1, mk_var "y" 0),
+               Add [Lin (-1, 1, mk_var "y" 0); Lin (1, 1, mk_var "x" 0)], dummy_loc) in
+    assert_bool "implication over 3 extrema fits in max_rows=14"
+      (implies_cnj ~max_rows:14 st3 [neg_sub0]);
+    assert_raises Projection_limit (fun () ->
+        ignore (implies_cnj ~max_rows:13 st3 [neg_sub0]));
+    let st12 = satisfiable_exn (optis 12) in
+    assert_raises Projection_limit (fun () ->
+        ignore (implies_cnj ~max_rows:20 st12 [neg_sub0]));
+    (* Guard-cover complement via conditional_satisfiable bounds sparse extrema. *)
+    let suboptis k =
+      List.init k (fun i ->
+          Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
+    assert_bool "3-extremum self-cover finishes within budget"
+      (not (conditional_satisfiable ~max_rows:100 (suboptis 3) [suboptis 3, impossible]));
+    assert_raises Projection_limit (fun () ->
+        ignore (conditional_satisfiable ~max_rows:20 (suboptis 12) [suboptis 12, impossible]));
+    assert_raises Projection_limit (fun () ->
+        ignore (conditional_satisfiable ~max_rows:20 (optis 12) [[neg_sub0], impossible])));
+
 ]
 
 

@@ -137,9 +137,9 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
           Eqty (Alien (Num_term t1), Alien (Num_term t2), loc)
         | a -> A (Num_atom a))*)
 
-(* Raised by a check given [max_rows] once its projection steps or polynomial
-   expansions exceed their budget. It is not a verdict: the formula may be
-   satisfiable or not. *)
+(* Raised by a check given [max_rows] once its derived rows, polynomial
+   expansions, or extremum branch visits exceed their budget. It is not a
+   verdict: the formula may be satisfiable or not. *)
 exception Projection_limit
 exception Nonlinear_elimination
 
@@ -1583,16 +1583,16 @@ let choices ~cmp_v ~intro_cho_ineq optis suboptis =
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
-let rec exists_linear_case ?round_int ?charge ?(charge_branch=ignore) ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
+let rec exists_linear_case ?round_int ?(charge=ignore) ~cmp_v ~cmp_w uni_v accepts eqs ineqs = function
   | [] -> accepts eqs ineqs
   | arms :: rest ->
     List.exists (fun arm ->
-        charge_branch 1;
+        charge 1;
         let eqn, ineqn, _, _ = split_formula arm in
         try
           let eqs, ineqs, _, _ =
-            solve ?round_int ?charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
-          exists_linear_case ?round_int ?charge ~charge_branch ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
+            solve ?round_int ~charge ~eqs ~ineqs ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
+          exists_linear_case ?round_int ~charge ~cmp_v ~cmp_w uni_v accepts eqs ineqs rest
         with Terms.Contradiction _ -> false) arms
 
 let implies ?round_int ?charge ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis c_eqn c_ineqn
@@ -5047,11 +5047,11 @@ let formula_of_state (eqs, ineqs, optis, suboptis) =
 let state_cmp_v v1 v2 = compare v2 v1
 let state_cmp_w = order_rows state_cmp_v
 
-let state_has_case ?round_int ?charge ?charge_branch accepts (eqs, bounds, optis, suboptis) =
-  exists_linear_case ?round_int ?charge ?charge_branch ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
+let state_has_case ?round_int ?charge accepts (eqs, bounds, optis, suboptis) =
+  exists_linear_case ?round_int ?charge ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
-let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cnj =
+let satisfiable_case_charged ~charge ?round_int ?state accepts cnj =
   let eqs, ineqs, optis, suboptis = match state with
     | None -> None, None, None, None
     | Some (eqs, ineqs, optis, suboptis) ->
@@ -5060,19 +5060,17 @@ let satisfiable_case_charged ~charge ?round_int ?charge_branch ?state accepts cn
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
   let eqs, ineqs, optis, suboptis =
     solve ~charge ?round_int ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
-  if not (state_has_case ~charge ?round_int ?charge_branch accepts (eqs,ineqs,optis,suboptis)) then (
+  if not (state_has_case ~charge ?round_int accepts (eqs,ineqs,optis,suboptis)) then (
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", None, loc)));
   eqs, ineqs, optis, suboptis
 
-let satisfiable_case_exn ?max_rows ?(charge_branch=false) ?round_int ?state accepts cnj =
-  let charge = row_charge max_rows in
-  let charge_branch = if charge_branch then Some charge else None in
-  satisfiable_case_charged ~charge ?charge_branch ?round_int ?state accepts cnj
+let satisfiable_case_exn ?max_rows ?round_int ?state accepts cnj =
+  satisfiable_case_charged ~charge:(row_charge max_rows) ?round_int ?state accepts cnj
 
-let satisfiable_exn ?max_rows ?charge_branch ?round_int ?state cnj =
-  satisfiable_case_exn ?max_rows ?charge_branch ?round_int ?state (fun _ _ -> true) cnj
+let satisfiable_exn ?max_rows ?round_int ?state cnj =
+  satisfiable_case_exn ?max_rows ?round_int ?state (fun _ _ -> true) cnj
 
 (* [Projection_limit] passes through: running out of rows is not a
    contradiction. *)
@@ -5434,7 +5432,7 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
 let implies_cnj_charged ~charge ?round_int (eqs, ineqs, optis, suboptis) cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
-  let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~cmp_v cnj in
+  let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~charge ~cmp_v cnj in
   implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
     c_eqn c_ineqn c_optis c_suboptis
 
@@ -5446,7 +5444,7 @@ let implies_cnj ?max_rows ?round_int state cnj =
    remaining bounds for a pivot mention only later variables, so a valuation
    of the retained rows extends in reverse pivot order over the rationals.
    With rounding, the rows still contain the integer projection. *)
-let project_exists_charged ~charge ?round_int ?(charge_cases=false) ?(exact=true) ~vars phi =
+let project_exists_charged ~charge ?round_int ?(exact=true) ~vars phi =
   let shared,dependent = List.partition (fun atom ->
       VarSet.is_empty (VarSet.inter vars (fvs_atom atom))) phi in
   if dependent=[] then [shared] else
@@ -5491,7 +5489,7 @@ let project_exists_charged ~charge ?round_int ?(charge_cases=false) ?(exact=true
           List.fold_left (fun cells arm -> match cells with
               | []::_ -> cells
               | _ ->
-                if charge_cases then charge 1;
+                charge 1;
                 try
                   let eqs,bounds,_,_ =
                     solve ~charge ?round_int ~eqs ~ineqs:bounds ~cnj':arm ~cmp_v ~cmp_w unrestricted in
@@ -5506,8 +5504,8 @@ let project_exists_charged ~charge ?round_int ?(charge_cases=false) ?(exact=true
     | _ -> List.map (fun cell -> shared @ cell) (unique_sorted cells)
   with Terms.Contradiction _ -> []
 
-let project_exists ?max_rows ?round_int ?charge_cases ?exact ~vars phi =
-  project_exists_charged ~charge:(row_charge max_rows) ?round_int ?charge_cases ?exact ~vars phi
+let project_exists ?max_rows ?round_int ?exact ~vars phi =
+  project_exists_charged ~charge:(row_charge max_rows) ?round_int ?exact ~vars phi
 
 (* Linear-only helpers for cyclic-value routines ([Cycles]). Any row with a
    degree >= 2 monomial raises [Not_found], so linear point/polyhedron checks
@@ -6501,7 +6499,7 @@ let region_project_exists_charged ~charge ~vars region =
       map_some (fun phi ->
           let c = { closed = phi; strict = [] } in
           if cell_satisfiable_charged ~charge c then Some c else None)
-        (project_exists_charged ~charge ~charge_cases:true ~vars cell.closed)
+        (project_exists_charged ~charge ~vars cell.closed)
     else
       let d = Terms.fresh_num_var () in
       map_some (fun phi ->
@@ -6509,7 +6507,7 @@ let region_project_exists_charged ~charge ~vars region =
           | None -> None
           | Some c ->
             if cell_satisfiable_charged ~charge c then Some c else None)
-        (project_exists_charged ~charge ~charge_cases:true ~vars (encode_cell d cell)) in
+        (project_exists_charged ~charge ~vars (encode_cell d cell)) in
   unique_sorted (concat_map project_cell region)
 
 let complement_region_charged ~charge ~context region =
@@ -6947,7 +6945,7 @@ let constant_witness ~max_rows ~integer value phi loc =
           ((fits_above || fits_below) && retry (offset +/ !/1)) in
         choose nearest || retry (!/1) in
     assign VarMap.empty variables in
-  (try ignore (satisfiable_case_charged ~charge ~charge_branch:charge sample facts)
+  (try ignore (satisfiable_case_charged ~charge sample facts)
    with Terms.Contradiction _ -> ());
   !found
 
@@ -6974,9 +6972,9 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
       let facts = link :: phi in
       let hidden = VarSet.remove coordinate (fvs_formula facts) in
       List.iter (fun cell ->
-          try ignore (satisfiable_case_charged ~charge ~charge_branch:charge collect cell)
+          try ignore (satisfiable_case_charged ~charge collect cell)
           with Terms.Contradiction _ -> ())
-        (project_exists_charged ~charge ~charge_cases:true ~vars:hidden facts)) formulas;
+        (project_exists_charged ~charge ~vars:hidden facts)) formulas;
   List.map expand_cst !points
 
 (* The largest number of rows one check of [separating_guard] may derive.

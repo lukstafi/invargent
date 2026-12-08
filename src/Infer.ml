@@ -2075,11 +2075,10 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
 (* True when every instance admitted by the written scheme is already an
    instance of the inferred scheme, so a value-pattern retry cannot broaden
    the published guard. Handles numeric guards whose inferred variables are
-   determined by the type (up to a cap on written extremum atoms) and
-   single-cell linear projection for rational existential variables. Fails
-   closed on non-numeric constraints, type mismatches, integer existential
-   variables, extremum constraints mentioning existential variables, excess
-   written extrema, or projection limits. *)
+   determined by the type and single-cell linear projection for rational
+   existential variables. Fails closed on non-numeric constraints, type
+   mismatches, integer existential variables, extremum constraints mentioning
+   existential variables, or projection limits. *)
 let covers_written_domain (_, written_guard, written_ty) inferred loc =
   preserving_fresh_ids @@ fun () ->
   let gvs, guard, ty = freshen_val_scheme inferred in
@@ -2115,8 +2114,7 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
     let num_sb, _, eqs = match_typ (VarMap.empty, VarMap.empty, []) ty written_ty in
     let written_num = numeric_admission written_guard
     and guard_num = numeric_admission guard in
-    let max_rows = 4096 and max_extrema = 6 in
-    if List.length (List.filter is_extremum written_num) > max_extrema then false else
+    let max_rows = 4096 in
     let goal = List.map (NumDefs.nsubst_atom num_sb) (eqs @ guard_num) in
     let rem = VarSet.inter (NumDefs.fvs_formula goal)
         (VarSet.filter (fun v ->
@@ -2616,7 +2614,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
       let matches = List.fold_left2 (fun phi term slot ->
           let term = hvsubst_term aliases term in
           if term=v slot then phi else eq term (v slot) :: phi) [] terms slots in
-      NumS.project_exists ?max_rows ~charge_cases:(Option.is_some max_rows)
+      NumS.project_exists ?max_rows
         ~vars:(VarSet.diff bound (varmap_domain aliases))
         (matches @ List.map (hvsubst_atom aliases) phi) in
     let inferred_terms,written_terms = List.split positions in
@@ -2701,12 +2699,12 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
           let admitted = concat_map (fun cell ->
               let facts = pre @ cell in
               let hidden = VarSet.diff (fvs_formula facts) keys in
-              NumS.project_exists ~max_rows ~charge_cases:true ~vars:hidden facts) written_cells in
+              NumS.project_exists ~max_rows ~vars:hidden facts) written_cells in
           let points = NumS.bounded_integer_points ~max_rows ~max_points:32 value
               (concat_map (fun facts -> List.map (fun alt -> facts @ alt) alternatives) admitted) loc in
           let guarded = concat_map (fun p ->
               let sb = VarMap.singleton result (p,loc) in
-              concat_map (fun alt -> NumS.project_exists ~max_rows ~charge_cases:true ~vars:witnesses
+              concat_map (fun alt -> NumS.project_exists ~max_rows ~vars:witnesses
                   (NumS.subst_num_formula sb alt)) alternatives) points in
           admitted <> [] && List.for_all (fun facts ->
               let openings = List.filter_map (fun cell ->

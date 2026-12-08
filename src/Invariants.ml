@@ -321,10 +321,10 @@ let holds q ~avs (ty_st, num_st, ord_st) cnj =
   let ord_st = OrderS.holds q.op avs ord_st cnj_ord in
   ty_st, num_st, ord_st
 
-let satisfiable ?max_rows ?charge_branch q (ty_st, num_st, ord_st) cnj =
+let satisfiable ?max_rows q (ty_st, num_st, ord_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
-  let num_st = NumS.satisfiable_exn ?max_rows ?charge_branch ~state:num_st cnj_num in
+  let num_st = NumS.satisfiable_exn ?max_rows ~state:num_st cnj_num in
   let ord_st = OrderS.satisfiable_exn ~state:ord_st cnj_ord in
   ty_st, num_st, ord_st
 
@@ -3016,7 +3016,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       concat_map (sb_arm_atom q false rol sol) arm_prem @
       concat_map (sb_arm_atom q true rol sol) arm_guard in
     try
-      ignore (satisfiable ~max_rows:!NumS.search_max_rows ~charge_branch:true q residual_state cnj);
+      ignore (satisfiable ~max_rows:!NumS.search_max_rows q residual_state cnj);
       None
     with
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
