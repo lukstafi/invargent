@@ -1976,20 +1976,26 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m, i, k[m ≤ k ∧ k ≤ max (m + i, m + -1)]. Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" ^
           "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
+        (* Unsound outer-witness controls fail in Joint abduction (abd_fail_flag),
+           not by exhausting the step or candidate budgets. *)
+        let assert_rejects_abd_fail msg source =
+          assert_rejects msg Num_budget source;
+          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
+          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
-        assert_rejects "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
-          Num_budget (alt_decls "-1 ≤ n ∧ n ≤ 2");
-        (* Unsound outer-witness controls must stay rejected. *)
-        assert_rejects "second sibling arm with n <= 6 exceeds k <= 5" Num_budget
+        assert_rejects_abd_fail "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+          (alt_decls "-1 ≤ n ∧ n ≤ 2");
+        assert_rejects_abd_fail "second sibling arm with n <= 6 exceeds k <= 5"
           (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
            "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
-        assert_rejects "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5" Num_budget
+        assert_rejects_abd_fail "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
-        assert_rejects "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)" Num_budget
+        assert_rejects_abd_fail "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
-        assert_rejects "incompatible sibling arms sharing outer k must be refused" Num_budget
+        assert_rejects_abd_fail "incompatible sibling arms sharing outer k must be refused"
           (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
            "datatype Phantom : int\n" ^
            "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^

@@ -2051,10 +2051,17 @@ let tests = "NumS" >::: [
          (numeric_formula "n1 ≤ max(k, 3)") &&
        implies_cnj (satisfiable_exn (ans_two @ numeric_formula "n2 ≤ 5"))
          (numeric_formula "n2 ≤ max(k, 3)"));
-    (* Reversed order: inner witness k after pattern index n still succeeds and entails goal. *)
+    (* Reversed order: inner witness k after pattern index n keeps k <= 5 and
+       the unresolved extremum n <= max(k, 3) so k may still vary with n
+       (checked downstream by Invariants.check_hidden_extrema). *)
     let q_inner = make_q ~unis:[v "n"] [v "n"; v "k"] in
     let ans_inner = run_abd q_inner ~bvs:VarSet.empty
         ["", "k ≤ 5"; "n ≤ 5", "n ≤ max(k, 3)"] in
+    let expected_inner = numeric_formula "k ≤ 5 ∧ n ≤ max(k, 3)" in
+    assert_bool "inner-first answer implies k <= 5 and n <= max(k, 3)"
+      (implies_cnj (satisfiable_exn ans_inner) expected_inner);
+    assert_bool "k <= 5 and n <= max(k, 3) imply inner-first answer"
+      (implies_cnj (satisfiable_exn expected_inner) ans_inner);
     assert_bool "inner-first answer and premise entail goal"
       (implies_cnj (satisfiable_exn (ans_inner @ numeric_formula "n ≤ 5"))
          (numeric_formula "n ≤ max(k, 3)"));

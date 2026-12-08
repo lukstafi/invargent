@@ -2416,20 +2416,24 @@ let order_rows order (vars1,_,_) (vars2,_,_) =
     | [], _ -> 1
     | (m1,_)::_, (m2,_)::_ -> cmp_mon order m1 m2
 
+let project_rows ~cmp_v ~rank ~eqn ~ineqn =
+  let order x y =
+    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
+  let reorder = List.map (norm_w ~cmp_v:order) in
+  let _, bounds, _, _ =
+    solve ~charge:(search_row_charge "abd_simple.solve")
+      ~eqn:(reorder eqn) ~ineqn:(reorder ineqn)
+      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
+  bounds
+
 (* Lower a fresh margin below the left side of the required inequality.
    Eliminating private coordinates first gives public upper bounds on the
    margin, hence also on the goal (the margin can equal the goal). *)
 let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
   let margin = Terms.fresh_num_var () in
   let rank v = if v = margin then 1 else if hidden v then 0 else 2 in
-  let order x y =
-    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
-  let reorder = List.map (norm_w ~cmp_v:order) in
-  let below = diff ~cmp_v:order ([[margin],!/1],!/0,loc) (norm_w ~cmp_v:order goal) in
-  let _,bounds,_,_ =
-    solve ~charge:(search_row_charge "abd_simple.solve")
-      ~eqn:(reorder eqn) ~ineqn:(reorder (below::ineqn))
-      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false) in
+  let below = diff ~cmp_v ([[margin],!/1],!/0,loc) goal in
+  let bounds = project_rows ~cmp_v ~rank ~eqn ~ineqn:(below::ineqn) in
   try let _, upper = MonMap.find [margin] bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
@@ -2442,18 +2446,10 @@ let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
 let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
   let d = Terms.fresh_num_var () in
   let rank v = if v = d then 2 else if elim v then 0 else 1 in
-  let order x y =
-    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
-  let reorder = List.map (norm_w ~cmp_v:order) in
-  let strict (_, _, lc as g) =
-    diff ~cmp_v:order ([[d], !/1], !/0, lc) (norm_w ~cmp_v:order g) in
-  match
-    solve ~charge:(search_row_charge "abd_simple.solve")
-      ~eqn:(reorder eqn) ~ineqn:(strict g1 :: strict g2 :: reorder ineqn)
-      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false)
-  with
+  let strict (_, _, lc as g) = diff ~cmp_v ([[d], !/1], !/0, lc) g in
+  match project_rows ~cmp_v ~rank ~eqn ~ineqn:(strict g1 :: strict g2 :: ineqn) with
   | exception Terms.Contradiction _ -> `Taut
-  | _, bounds, _, _ ->
+  | bounds ->
     let has_elim vs =
       List.exists (fun (m, _) -> List.exists (fun v -> v <> d && elim v) m) vs in
     let unit_head = function
@@ -2481,6 +2477,53 @@ let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
     match collect affine_empty (unsolve bounds) with
     | None -> `Taut
     | Some rows -> `Bounds rows
+
+(* When a [Subopti_w] goal still mentions a rigid universal outside [bvs] with
+   no existential in the goal to its right, eliminate those rigid universals
+   (and branch-local existentials introduced after them) under the branch
+   premise. Try witness-only bounds before pairing with or trying [bvs] bounds.
+   Returns [true] when the premise already implies the goal. *)
+let try_projected_subopti ~spend_first ~cmp_v ~qcmp_v ~uni_v ~bvs
+    ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a pair =
+  let hidden v = uni_v v && not (VarSet.mem v bvs) in
+  let goal_vs = fvs_2w pair in
+  let goal_ex = VarSet.filter (fun v -> not (uni_v v)) goal_vs in
+  let unguarded_hidden v =
+    hidden v && not (VarSet.exists (fun e -> qcmp_v v e = Left_of) goal_ex) in
+  let bad_vs = VarSet.filter unguarded_hidden goal_vs in
+  if VarSet.is_empty bad_vs then false
+  else
+    let elim v =
+      unguarded_hidden v
+      || (not (VarSet.mem v bvs) && not (VarSet.mem v goal_ex) &&
+          VarSet.exists (fun u -> qcmp_v u v = Left_of) bad_vs) in
+    let p_eqn = List.map (subst_w ~cmp_v eqs_acc0) d_eqn'
+    and p_ineqn = List.map (subst_w ~cmp_v eqs_acc0) d_ineqn' in
+    match projected_subopti_bounds ~spend_first ~cmp_v ~elim
+            ~eqn:p_eqn ~ineqn:p_ineqn pair with
+    | `Taut -> true
+    | `Bounds rows ->
+      let touches_bvs w =
+        VarSet.exists (fun v -> VarSet.mem v bvs) (fvs_w w) in
+      let witness_rows, param_rows =
+        List.partition (fun w -> not (touches_bvs w)) rows in
+      let rec try_pairs = function
+        | [] -> ()
+        | r1 :: rest ->
+          List.iter (fun r2 ->
+              spend_first ();
+              try_trans_a (Subopti_w (r1, r2))) rest;
+          try_pairs rest in
+      try_pairs witness_rows;
+      List.iter (fun r -> try_trans_a (Leq_w r)) witness_rows;
+      List.iter (fun r1 ->
+          List.iter (fun r2 ->
+              spend_first ();
+              try_trans_a (Subopti_w (r1, r2))) param_rows)
+        witness_rows;
+      try_pairs param_rows;
+      List.iter (fun r -> try_trans_a (Leq_w r)) param_rows;
+      false
 
 (* Extend a goal by any combination of equations true in the current
    premise. Keep the goal last: elimination only subtracts an earlier
@@ -2986,50 +3029,11 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
               try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs;
          (match a0 with
           | Subopti_w pair ->
-            let hidden v = uni_v v && not (VarSet.mem v bvs) in
-            let goal_vs = fvs_2w pair in
-            let goal_ex = VarSet.filter (fun v -> not (uni_v v)) goal_vs in
-            let unguarded_hidden v =
-              hidden v && not (VarSet.exists (fun e -> qcmp_v v e = Left_of) goal_ex) in
-            let bad_vs = VarSet.filter unguarded_hidden goal_vs in
-            if not (VarSet.is_empty bad_vs) then
-              let elim v =
-                unguarded_hidden v
-                || (not (VarSet.mem v bvs) && not (VarSet.mem v goal_ex) &&
-                    VarSet.exists (fun u -> qcmp_v u v = Left_of) bad_vs) in
-              let p_eqn = List.map (subst_w ~cmp_v eqs_acc0) d_eqn'
-              and p_ineqn = List.map (subst_w ~cmp_v eqs_acc0) d_ineqn' in
-              (match projected_subopti_bounds ~spend_first ~cmp_v ~elim
-                       ~eqn:p_eqn ~ineqn:p_ineqn pair with
-               | `Taut ->
-                 passes := true;
-                 loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
-                   c0eqn c0ineqn c0optis c0suboptis
-               | `Bounds rows ->
-                 let touches_bvs w =
-                   VarSet.exists (fun v -> VarSet.mem v bvs) (fvs_w w) in
-                 let witness_rows, param_rows =
-                   List.partition (fun w -> not (touches_bvs w)) rows in
-                 let rec try_pairs = function
-                   | [] -> ()
-                   | r1 :: rest ->
-                     List.iter (fun r2 ->
-                         spend_first ();
-                         try_trans_a (Subopti_w (r1, r2))) rest;
-                     try_pairs rest in
-                 (* Try witness-only bounds (pairs then singletons) before
-                    pairing with or trying caller-parameter bounds, so many
-                    parameter bounds cannot exhaust the budget ahead of a
-                    sufficient witness bound. *)
-                 try_pairs witness_rows;
-                 List.iter (fun r -> try_trans_a (Leq_w r)) witness_rows;
-                 List.iter (fun r1 ->
-                     List.iter (fun r2 ->
-                         spend_first ();
-                         try_trans_a (Subopti_w (r1, r2))) param_rows)
-                   witness_rows;
-                 try_pairs param_rows;
-                 List.iter (fun r -> try_trans_a (Leq_w r)) param_rows)
+            if try_projected_subopti ~spend_first ~cmp_v ~qcmp_v ~uni_v ~bvs
+                 ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a pair then (
+              passes := true;
+              loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+                c0eqn c0ineqn c0optis c0suboptis)
           | _ -> ()));
       if not !passes then (
         (* 7c *)
