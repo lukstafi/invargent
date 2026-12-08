@@ -2434,6 +2434,60 @@ let projected_goal_bounds ~cmp_v ~hidden ~eqn ~ineqn ((_,_,loc) as goal) =
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
 
+(* Eliminate [elim] variables from the strict negation [g1 > 0 /\ g2 > 0]
+   under [eqn] and [ineqn] using a fresh slack [d > 0] entered as
+   [d - g1 <= 0] and [d - g2 <= 0]. Every derived inequality [r + c*d <= 0]
+   with [c > 0] and no [elim] variable yields a sufficient condition
+   [-r <= 0] for [g1 <= 0 \/ g2 <= 0]. *)
+let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
+  let d = Terms.fresh_num_var () in
+  let rank v = if v = d then 2 else if elim v then 0 else 1 in
+  let order x y =
+    let k = compare (rank x) (rank y) in if k = 0 then cmp_v x y else k in
+  let reorder = List.map (norm_w ~cmp_v:order) in
+  let strict (_, _, lc as g) =
+    diff ~cmp_v:order ([[d], !/1], !/0, lc) (norm_w ~cmp_v:order g) in
+  match
+    solve ~charge:(search_row_charge "abd_simple.solve")
+      ~eqn:(reorder eqn) ~ineqn:(strict g1 :: strict g2 :: reorder ineqn)
+      ~cmp_v:order ~cmp_w:(order_rows order) (fun _ -> false)
+  with
+  | exception Terms.Contradiction _ -> `Taut
+  | _, bounds, _, _ ->
+    let has_elim vs =
+      List.exists (fun (m, _) -> List.exists (fun v -> v <> d && elim v) m) vs in
+    let unit_head = function
+      | ((_, k) :: _, _, _) as w when abs_num k <>/ !/1 ->
+        mult (!/1 // abs_num k) w
+      | w -> w in
+    let rec collect acc = function
+      | [] -> Some (WSet.elements (wset_of_list acc))
+      | (vs, cst, lc) :: rest ->
+        spend_first ();
+        if has_elim vs then collect acc rest
+        else
+          match List.assoc_opt [d] vs with
+          | Some slope when slope >/ !/0 ->
+            let vs' = List.remove_assoc [d] vs in
+            if vs' = [] then
+              if cst >=/ !/0 then None
+              else collect acc rest
+            else
+              let neg = unit_head (norm_w ~cmp_v (mult !/(-1) (vs', cst, lc))) in
+              collect (neg :: acc) rest
+          | _ -> collect acc rest in
+    match collect [] (unsolve bounds) with
+    | None -> `Taut
+    | Some rows ->
+      (* Drop any disjunct [a] strictly implied by a weaker parallel disjunct
+         [b] (same linear part with smaller constant, so [a <= 0 => b <= 0]). *)
+      let rows = List.filter (fun a ->
+          not (List.exists (fun b ->
+              spend_first ();
+              not (equal_w ~cmp_v a b) && taut_w false (diff ~cmp_v b a)) rows))
+          rows in
+      `Bounds rows
+
 (* Extend a goal by any combination of equations true in the current
    premise. Keep the goal last: elimination only subtracts an earlier
    row from a later one, so its coefficient stays one if it survives. *)
@@ -2935,7 +2989,43 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                  on a0=@ %a@ ...@\n%!"
                 ddepth pr_w tr pr_w_atom a0;
               *]*)
-              try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs);
+              try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs;
+         (match a0 with
+          | Subopti_w pair ->
+            let hidden v = uni_v v && not (VarSet.mem v bvs) in
+            let goal_vs = fvs_2w pair in
+            let goal_ex = VarSet.filter (fun v -> not (uni_v v)) goal_vs in
+            let unguarded_hidden v =
+              hidden v && not (VarSet.exists (fun e -> qcmp_v v e = Left_of) goal_ex) in
+            let bad_vs = VarSet.filter unguarded_hidden goal_vs in
+            if not (VarSet.is_empty bad_vs) then
+              let elim v =
+                unguarded_hidden v
+                || (not (VarSet.mem v bvs) && not (VarSet.mem v goal_ex) &&
+                    VarSet.exists (fun u -> qcmp_v u v = Left_of) bad_vs) in
+              let p_eqn = List.map (subst_w ~cmp_v eqs_acc0) d_eqn'
+              and p_ineqn = List.map (subst_w ~cmp_v eqs_acc0) d_ineqn' in
+              (match projected_subopti_bounds ~spend_first ~cmp_v ~elim
+                       ~eqn:p_eqn ~ineqn:p_ineqn pair with
+               | `Taut ->
+                 passes := true;
+                 loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+                   c0eqn c0ineqn c0optis c0suboptis
+               | `Bounds rows ->
+                 let touches_bvs w =
+                   VarSet.exists (fun v -> VarSet.mem v bvs) (fvs_w w) in
+                 let rows = List.stable_sort (fun a b ->
+                     compare (touches_bvs a) (touches_bvs b)) rows in
+                 let rec try_pairs = function
+                   | [] -> ()
+                   | r1 :: rest ->
+                     List.iter (fun r2 ->
+                         spend_first ();
+                         try_trans_a (Subopti_w (r1, r2))) rest;
+                     try_pairs rest in
+                 try_pairs rows;
+                 List.iter (fun r -> try_trans_a (Leq_w r)) rows)
+          | _ -> ()));
       if not !passes then (
         (* 7c *)
         (*[* Format.printf
