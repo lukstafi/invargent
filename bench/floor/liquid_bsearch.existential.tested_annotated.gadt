@@ -36,7 +36,7 @@ let rec look : ∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → In
         | LE -> look key vec lo (m + (-1))
         | GT -> look key vec (m + 1) hi
         | EQ -> if equal key x then Found x else NotFound
-      else NotFound
+      else assert false
   else NotFound
 
 let bsearch key vec =
