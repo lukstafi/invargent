@@ -180,6 +180,8 @@ def main():
     parser.add_argument("--check-timeout", type=int, metavar="MS",
                         help="pass -check_timeout MS to every compiler run (10000 by default)")
     args = parser.parse_args()
+    if args.check_timeout is not None and args.check_timeout < 0:
+        parser.error("--check-timeout must be non-negative")
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
     selected = re.compile(args.only) if args.only else None
     def wanted(name):
@@ -198,17 +200,19 @@ def main():
     env = dict(os.environ)
     env.pop("JCA_COMPILER_REVISION", None)
     env.pop("JCA_SAVE_PROGRAMS", None)
+    env.pop("JCA_CHECK_TIMEOUT_MS", None)
     if revision:
         env["JCA_COMPILER_REVISION"] = revision
     if args.save_programs:
         env["JCA_SAVE_PROGRAMS"] = str(args.save_programs.resolve())
     with TemporaryDirectory() as tmp:
-        if compiler and args.check_timeout:
+        if compiler and args.check_timeout is not None:
             # The drivers spell out the compiler's options, so a wrapper adds this one.
             wrapper = Path(tmp) / compiler.name
             wrapper.write_text(f'#!/bin/sh\nexec "{compiler}" -check_timeout {args.check_timeout} "$@"\n')
             wrapper.chmod(0o755)
             compiler = wrapper
+            env["JCA_CHECK_TIMEOUT_MS"] = str(args.check_timeout)
         replay(args, run, compiler, wanted, env)
 
 
