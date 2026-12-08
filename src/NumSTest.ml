@@ -517,7 +517,42 @@ let tests = "NumS" >::: [
       "2 i+i1=0 ∧ 1≤2 l+i1 ∧ 2 l+i1≤" ^ top ^
       " ∧ min(2 l+i1 + -1," ^ top ^ " + -2 l + -1 i1)≤0" in
     assert_bool "each alternative has its own equality system" (not (possible (endpoints "3")));
-    assert_bool "one attainable alternative suffices" (possible (endpoints "2")));
+    assert_bool "one attainable alternative suffices" (possible (endpoints "2"));
+    (* Bounded inequality-only empty lattice intersections without implied equalities. *)
+    assert_bool "bounded tilted diamond without equalities has no integer point"
+      (not (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "unbounded bystander coordinate does not block bounded cover"
+      (not (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ l≤j ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "lowering the tilted bound admits integer (0, 1)"
+      (possible "0≤i ∧ i≤1 ∧ 1≤l ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0");
+    assert_bool "lowering the lattice_guard bound admits integer (1, 1)"
+      (possible "0≤i ∧ i≤2 ∧ 1≤l ∧ 10≤5 i+5 l ∧ 5 i+5 l≤19 ∧ -4≤5 i + -5 l ∧ 5 i + -5 l≤4");
+    assert_bool "rational companion coordinate preserves fractional witness (3/2, 1)"
+      (possible "0≤x ∧ x≤2 ∧ 1≤l ∧ 11≤5 x+5 l ∧ 5 x+5 l≤19 ∧ -4≤5 x + -5 l ∧ 5 x + -5 l≤4");
+    assert_bool "rational key stays projected before the bounded integer cover"
+      (not (possible "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "thesis-review-47 inequality pair has a 6-point l projection and no integer point"
+      (not (possible "0≤8 i+7 l ∧ 8 i+7 l≤1 ∧ 2≤12 i+11 l ∧ 12 i+11 l≤3"));
+    assert_bool "thin strip within the 32-point cover is excluded"
+      (not (possible "0≤i ∧ i≤10 ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60"));
+    assert_bool "thin strip wider than the 32-point cap fails closed"
+      (possible "0≤i ∧ i≤40 ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60");
+    assert_bool "unbounded strip fails closed (and admits (61, 60))"
+      (possible "0≤i ∧ 1≤100 i + -101 l ∧ 100 i + -101 l≤60");
+    assert_bool "single unpinned variable with fractional equality checks integer image"
+      (not (possible "2 i=l ∧ 1≤l ∧ l≤1"));
+    assert_bool "single unpinned variable with fractional equality admits even value"
+      (possible "2 i=l ∧ 1≤l ∧ l≤2");
+    (* Direct checks on satisfiable_sorted and its point-budget boundary. *)
+    let tilted = numeric_formula
+        "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0" in
+    assert_bool "satisfiable_sorted refutes bounded tilted diamond with rational key"
+      (not (satisfiable_sorted ~max_rows:8192 ~max_points:2 tilted));
+    assert_bool "satisfiable_sorted fails closed when max_points is below cover size"
+      (satisfiable_sorted ~max_rows:8192 ~max_points:1 tilted);
+    assert_bool "satisfiable_sorted keeps inhabited neighbor satisfiable"
+      (satisfiable_sorted ~max_rows:8192
+         (numeric_formula "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0")));
   "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
     let keys = VarSet.singleton (VNam (Num_sort, "x"))
     and witnesses = VarSet.singleton (VNam (Int_sort, "l")) in

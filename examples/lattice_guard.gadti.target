@@ -14,8 +14,8 @@ external val seed :
      min||max (l, -4 + 5 i + -5 l)].Integer l
 
 val run :
-   ∀i, x, n[x ≤ 1 ∧ 0 ≤ x ∧ n ≤ 2 ∧ 0 ≤ n].
-   (Integer n, Integer i) → Nat → ∃l[0 ≤ l ∧
+   ∀k, n, x[x ≤ 1 ∧ 0 ≤ x ∧ n ≤ 2 ∧ 0 ≤ n].
+   (Integer n, Integer k) → Nat → ∃l[0 ≤ l ∧
      min||max (l, -5 l + 11 + -5 n) ∧
      min||max (l, -19 + 5 n + 5 l) ∧
      min||max (l, 5 l + -4 + -5 n) ∧

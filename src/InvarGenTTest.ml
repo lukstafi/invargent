@@ -98,7 +98,7 @@ let quantifier_free = [
 (** These quantified fixtures require a definite verdict. The checker uses
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
-let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"]
+let must_decide = ["moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard"]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
    mode. Display the single version reply as a label. When checker logging
@@ -2285,10 +2285,44 @@ let rec agree2 : ∀n. Integer n → Bool =
         run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "coherent_negative_guards";
       "an integer package excludes a fractional intersection of two bands" >::
-        (fun () ->
-          todo "The fractional intersection needs a joint integer feasibility proof (follow-up to #170)";
-          test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
-            "lattice_guard" ());
+        run_example ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+          "lattice_guard";
+      "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
+        let make_source hi_i test_i lower = Printf.sprintf {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+external let observe : ∀i. Integer i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+external let seed : ∀i[0≤i ∧ i≤%d]. Integer i →
+  ∃l[0≤l ∧ min(l,%d + -3 i + -4 l)≤0 ∧ min(l,3 i + 4 l + -10)≤0
+         ∧ min(l,-5 + -4 i + 3 l)≤0 ∧ min(l,4 i + -3 l)≤0]. Integer l = "fun _ -> 0"
+let rec run : ∀i,j,x[0≤i ∧ i≤%d ∧ 0≤x ∧ x≤1]. (Integer i, Integer j) → Nat →
+  ∃l[0≤l ∧ min(l,%d + -3 i + -4 l)≤0 ∧ min(l,3 i + 4 l + -10)≤0
+         ∧ min(l,-5 + -4 i + 3 l)≤0 ∧ min(l,4 i + -3 l)≤0 ∧ l≤x+3]. Integer l =
+  fun (flag,hi) -> efunction
+  | Z -> let seed_value = seed flag in seed_value
+  | S d -> let prior = run (flag,hi) d in
+           (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
+test (let p = run (%d,2) (S (S Z)) in observe p)
+|} hi_i lower hi_i lower test_i in
+        (* With 0 <= i <= 1, no implied equalities arise; bounded integer cover
+           in common_result_check admits Exclude_bands with the written domain. *)
+        let sigs1, annot1 = infer_source (make_source 1 1 6) in
+        let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
+        assert_bool actual1 (contains actual1 "n ≤ 1 ∧ 0 ≤ n");
+        assert_bool actual1 (contains actual1 "x ≤ 1 ∧ 0 ≤ x");
+        check_and_run annot1;
+        (* With 0 <= i <= 2 and test (run (2,2)), bounded integer feasibility in
+           Abduction.sorted_live prevents narrowing the written domain to 8/5 <= n. *)
+        let sigs2, annot2 = infer_source (make_source 2 2 6) in
+        let actual2 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs2) in
+        assert_bool actual2 (contains actual2 "n ≤ 2 ∧ 0 ≤ n");
+        assert_bool ("domain narrowed unexpectedly: " ^ actual2) (not (contains actual2 "8/5"));
+        check_and_run annot2;
+        (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
+        assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
+          Num_abduction (make_source 1 0 4));
       "the input admits a triangle of indices and one isolated key" >::
         test_case ~num_abd_timeout:40 ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
           "limit_result_keys";

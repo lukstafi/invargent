@@ -6271,10 +6271,82 @@ let integer_equalities_possible eqs =
       try List.assoc [v] terms with Not_found -> zero) rows in
   spans 0 (List.map column (VarSet.elements vars)) target
 
+let bounded_integer_cover_points = 32
+
+(* Decide whether a solved linear system over integer coordinates can still
+   admit an integer tuple, using [integer_equalities_possible] and a bounded
+   cover over the tightest directly bounded coordinate. Fails closed to [true]
+   on unbounded coordinates or budget exhaustion. *)
+let bounded_integer_cell_possible ~charge ~budget eqs bounds =
+  let fvs_affine af acc =
+    CombMap.fold (fun vars _ acc ->
+        List.fold_left (fun acc (m, _) -> VarSet.union (Mon.vars m) acc) acc vars)
+      af acc in
+  let rec search eqs bounds =
+    if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
+    if not (integer_equalities_possible eqs) then false
+    else
+      let pinned, all_vars =
+        MonMap.fold (fun m w (pinned, all) ->
+            let pinned = match Mon.as_var m with
+              | Some v -> VarSet.add v pinned | None -> pinned in
+            pinned, VarSet.union (Mon.vars m) (VarSet.union (fvs_w w) all))
+          eqs (VarSet.empty, VarSet.empty) in
+      let all_vars =
+        MonMap.fold (fun m (wl, wr) all ->
+            VarSet.union (Mon.vars m) (fvs_affine wl (fvs_affine wr all)))
+          bounds all_vars in
+      if VarSet.exists (fun v -> var_sort v <> Int_sort) all_vars then true
+      else
+        let unpinned = VarSet.elements (VarSet.diff all_vars pinned) in
+        let const_bounds v =
+          match MonMap.find_opt [v] bounds with
+          | None -> None, None
+          | Some (wl, wr) ->
+            Option.map (fun (c, _) -> ceiling_num c) (CombMap.find_opt [] wl),
+            Option.map (fun (c, _) -> floor_num c) (CombMap.find_opt [] wr) in
+        let intervals = List.map (fun v -> v, const_bounds v) unpinned in
+        if List.exists (function _, (Some l, Some h) -> l >/ h | _ -> false) intervals
+        then false
+        else
+          match unpinned with
+          | [] -> true
+          | [_] when MonMap.for_all (fun _ w -> integer_w w) eqs -> true
+          | _ ->
+            let best =
+              List.fold_left (fun acc -> function
+                  | v, (Some l, Some h) ->
+                    let span = h -/ l in
+                    (match acc with
+                     | Some (_, _, _, best_span) when best_span <=/ span -> acc
+                     | _ -> Some (v, l, h, span))
+                  | _ -> acc)
+                None intervals in
+            match best with
+            | None -> true
+            | Some (v, l, h, span) ->
+              if span +/ !/1 >/ !/(!budget) then true
+              else
+                let rec try_points n =
+                  if n >/ h then false
+                  else if !budget <= 0 then true
+                  else (
+                    decr budget;
+                    let eqn = [([[v], !/1], minus_num n, dummy_loc)] in
+                    match solve ~round_int:true ~charge ~eqs ~ineqs:bounds ~eqn
+                            ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) with
+                    | eqs', bounds', _, _ ->
+                      search eqs' bounds' || try_points (n +/ !/1)
+                    | exception Terms.Contradiction _ -> try_points (n +/ !/1)) in
+                try_points l in
+  search eqs bounds
+
 (* Project onto integer coordinates before rounding. In a primitive row
    u+c <= 0, u is an integer linear form. At positive infinitesimal slack
    a positive slack coefficient makes the inequality strict. Rounding each
-   such side gives a rational relaxation of the joint integer problem. *)
+   such side gives a rational relaxation of the joint integer problem, and
+   the bounded point cover excludes finite empty intersections without
+   implied equalities. *)
 let integer_tuple_possible ~slack ~coordinates vars facts =
   let visible = VarSet.add slack coordinates in
   let hidden = VarSet.diff vars visible in
@@ -6290,11 +6362,49 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
     | Subopti_w (a,b) -> [Subopti (rounded a,rounded b,dummy_loc)]
     | Opti_w (a,b) ->
       [leq a; leq b; Subopti (rounded (neg a),rounded (neg b),dummy_loc)] in
+  let charge = row_charge (Some !search_max_rows) in
+  let budget = ref bounded_integer_cover_points in
   List.exists (fun cell ->
       let constraints = concat_map sides (flatten_formula ~cmp_v:compare cell) in
-      try ignore (satisfiable_case_exn (fun eqs _ -> integer_equalities_possible eqs) constraints); true
-      with Terms.Contradiction _ -> false)
+      try
+        ignore (satisfiable_case_charged ~charge ~charge_branch:charge ~round_int:true
+                  (bounded_integer_cell_possible ~charge ~budget) constraints);
+        true
+      with
+      | Terms.Contradiction _ -> false
+      | Projection_limit -> true)
     (project_exists ~vars:hidden facts)
+
+let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cnj =
+  let charge = row_charge max_rows in
+  let budget = ref max_points in
+  let accept eqs bounds =
+    if state_has_nonlinear (eqs, bounds, [], []) then true
+    else
+      let facts = formula_of_state (eqs, bounds, [], []) in
+      let vars = fvs_formula facts in
+      let int_vars, num_vars = VarSet.partition (fun v -> var_sort v = Int_sort) vars in
+      if VarSet.is_empty int_vars then true
+      else if VarSet.is_empty num_vars then
+        bounded_integer_cell_possible ~charge ~budget eqs bounds
+      else
+        List.exists (fun cell ->
+            try
+              ignore (satisfiable_case_charged ~charge ~charge_branch:charge
+                        ~round_int:true
+                        (bounded_integer_cell_possible ~charge ~budget) cell);
+              true
+            with Terms.Contradiction _ -> false)
+          (project_exists_charged ~charge ~round_int:true ~charge_cases:true
+             ~vars:num_vars facts) in
+  try
+    ignore (satisfiable_case_charged ~charge ~charge_branch:charge ~round_int:true
+              accept cnj);
+    true
+  with
+  | Terms.Contradiction _ -> false
+  | Projection_limit | Nonlinear_elimination -> true
+  | Failure msg when msg = "int_of_big_int" -> true
 
 let int_coordinates = VarSet.filter (fun v -> var_sort v = Int_sort)
 

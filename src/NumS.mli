@@ -283,6 +283,12 @@ val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
+(** Check whether [formula] can still admit a sorted valuation ([Int_sort] in
+    [Z], [Num_sort] in [R]) using rounded elimination, integer equality span
+    checks, and a bounded cover of integer points over the tightest directly
+    bounded integer coordinate. Fails closed to [true] on unbounded coordinates,
+    nonlinear terms, or row/point budget exhaustion. *)
+val satisfiable_sorted : ?max_rows:int -> ?max_points:int -> NumDefs.formula -> bool
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
