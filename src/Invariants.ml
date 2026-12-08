@@ -361,17 +361,56 @@ let abductive_holds q ~avs ~bvs (ty_st, num_st, ord_st) cnj =
   NumS.num_to_formula old_num @ OrderS.formula_of_sort old_ord,
   NumS.num_to_formula more_num @ OrderS.formula_of_sort more_ord
 
+let reachable_assert_msg = "assert false is reachable"
+
+let is_reachable_assert = function
+  | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _) ->
+    msg = reachable_assert_msg
+  | _ -> false
+
+type solver_flags = {
+  deadcode : bool;
+  term_timeout : bool;
+  term_fail : bool;
+  num : NumS.abd_flags;
+  order_timeout : bool;
+  order_fail : bool;
+  iter_timeout : bool;
+  unfinished_postcond : bool;
+}
+
+let save_solver_flags () = {
+  deadcode = !deadcode_flag;
+  term_timeout = !Abduction.abd_timeout_flag;
+  term_fail = !Abduction.abd_fail_flag;
+  num = NumS.save_abd_flags ();
+  order_timeout = !OrderS.abd_timeout_flag;
+  order_fail = !OrderS.abd_fail_flag;
+  iter_timeout = !timeout_flag;
+  unfinished_postcond = !unfinished_postcond_flag;
+}
+
+let restore_solver_flags f =
+  deadcode_flag := f.deadcode;
+  Abduction.abd_timeout_flag := f.term_timeout;
+  Abduction.abd_fail_flag := f.term_fail;
+  NumS.restore_abd_flags f.num;
+  OrderS.abd_timeout_flag := f.order_timeout;
+  OrderS.abd_fail_flag := f.order_fail;
+  timeout_flag := f.iter_timeout;
+  unfinished_postcond_flag := f.unfinished_postcond
+
 let check_neg_clause q ans (cnj, loc) =
   try
     let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_so=_} =
       unify ~use_quants:false q.op (ans @ cnj) in
     if num_cn = [] && ord_cn = [] then
-      raise (NoAnswer (Type_sort, "negative clause", None, loc));
+      raise (NoAnswer (Type_sort, reachable_assert_msg, None, loc));
     let num_sat = num_cn = [] || Aux.is_right (NumS.satisfiable num_cn) in
     let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
     if num_sat && ord_sat then
       let sort = if ord_cn <> [] && num_cn = [] then Order_sort else Num_sort in
-      raise (NoAnswer (sort, "negative clause", None, loc))
+      raise (NoAnswer (sort, reachable_assert_msg, None, loc))
   with Contradiction _ -> ()
 
 let discard_of_sep ~empty_disc sort s_discard =
@@ -409,6 +448,19 @@ let hidden_extremum_budget = 12
 let hidden_extremum_row_budget () = max 20000 !NumS.search_max_rows
 let hidden_extremum_budget_msg =
   "Too many min/max requirements on hidden indices to verify"
+
+(* Explicit iteration and numeric budget stops; term-abduction step timeouts
+   are excluded because discarding the only valid type can spin term search. *)
+let is_solver_limit = function
+  | NoAnswer (Type_sort, "Answers do not converge", _, _) -> true
+  | NoAnswer (Num_sort, msg, _, _) ->
+    msg = NumS.abd_projection_limit_msg
+    || msg = NumS.guard_search_limit_msg
+    || msg = NumS.guard_projection_limit_msg
+    || (msg = "numerical abduction failed"
+        && (!NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag))
+  | Contradiction (Num_sort, msg, _, _) -> msg = hidden_extremum_budget_msg
+  | _ -> false
 
 let owner_predicate q b = PredVarU (q.find_chi b, TVar b, dummy_loc)
 
@@ -1991,6 +2043,36 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let initstep = ref true in
   let fallback_postcond = ref false in
   let last_pass = ref (-1) in
+  (* Discarding the primary candidate after a reachable [assert false] still
+     tries alternatives that might exclude it; if none succeeds, report the
+     original reachable [assert false] and its solver flags rather than a
+     secondary abduction failure from the exhausted retry. Explicit solver
+     limits still surface because the retry did not finish searching. *)
+  let preserve_reachable_assert err retry =
+    match err with
+    | Aux.Left (_, e) when is_reachable_assert e ->
+      let saved_flags = save_solver_flags ()
+      and saved_pass = !last_pass in
+      let keep_original () =
+        restore_solver_flags saved_flags;
+        last_pass := saved_pass;
+        err in
+      (* Clear numeric budget flags so [is_solver_limit] only sees limits hit
+         by the retry itself, not stale flags from an earlier recovered pass. *)
+      NumS.clear_abd_flags ();
+      (try
+         match retry () with
+         | Aux.Right _ as res ->
+           NumS.restore_abd_flags
+             (NumS.merge_abd_flags saved_flags.num (NumS.save_abd_flags ()));
+           res
+         | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
+         | Aux.Left _ -> keep_original ()
+       with
+       | (NoAnswer _ | Contradiction _) as retry_e when is_solver_limit retry_e ->
+         raise retry_e
+       | NoAnswer _ | Contradiction _ -> keep_original ())
+    | _ -> retry () in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
     Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
@@ -2492,12 +2574,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                 (if !use_prior_discards then discard else empty_dl)
                 rol2 sol2 ans_res
         with Aux.Right _ as res -> res
-           | Aux.Left (sort, e) ->
+           | Aux.Left (orig_sort, e) as orig_err ->
              (*[* Format.printf
                "solve-finish: fallback call iter_no=%d sort=%s@\ndisc=%a@\n%!"
-               iter_no (sort_str sort) pr_formula more_discard; *]*)
+               iter_no (sort_str orig_sort) pr_formula more_discard; *]*)
              let sort, s_discard =
-               discard_of_sep ~empty_disc sort (sep_formulas more_discard) in
+               discard_of_sep ~empty_disc orig_sort (sep_formulas more_discard) in
              if s_discard = empty_disc then (
                (*[* Format.printf
                  "solve-finish: fallback has no discard@\ndisc.typ=%a@ \
@@ -2509,7 +2591,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
              let discard = add_discard sort s_discard discard in
-             loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans_res in
+             preserve_reachable_assert orig_err (fun () ->
+                 loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans_res) in
       (* 7-8 *)
       (* Avoid substituting [bvs] -- treat them like leftmost. *)
       let ans_sb, _ =
@@ -2845,48 +2928,49 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let search brs =
     match start brs with
     | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
-      let callers, producers = List.partition opens_result_at_caller brs in
-      let propose call_inputs =
-        Trace.solve_retry "call_inputs";
-        if callers = [] then start ~call_inputs brs, None else
-        match start ~call_inputs producers with
-        | Aux.Left _ -> err, None
-        | Aux.Right (pass, _, rol, sol) ->
-          if pass >= !timeout_count then
-            exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
-          loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [], Some (rol, sol) in
-      let previous = if callers = [] then err, None else propose [] in
-      (match previous with
-       | Aux.Left (Type_sort, _), _ ->
-         let sites = List.filter (fun (_, _, c) -> List.exists (function
-             | PredVarU (i, TVar _, _) -> not (q.is_chiK i)
-             | _ -> false) c) brs in
-         let required = forced_call_guard q.op (List.map (fun (_, p, c) -> p, c) brs) in
-         let known, deferred = List.partition (fun (_, p, _) -> required p) sites in
-         let samples = call_input_samples q brs known in
-         let rec retry samples deferred = function
-           | (Aux.Left (Type_sort, _) as failure), Some (rol, sol) when deferred <> [] ->
-             let expand ((_, p, _) as br) = if opens_result_at_caller br
-               then sb_formula_pred q false rol sol p else p in
-             (* Use a rejected proposal only to suggest calls behind a
-                result opening. Give the next search the original arguments
-                and check its result against every original branch. *)
-             let context = map_some (fun ((_, p, c) as br) ->
-                 if List.exists (function PredVarU _ -> true | _ -> false) p then None
-                 else Some (expand br, c @ concat_map (function
-                     | PredVarU _ as pred -> sb_atom_pred q true rol sol pred
-                     | _ -> []) c)) brs in
-             let reachable = forced_call_guard q.op context in
-             let new_sites, rest = List.partition (fun br -> reachable (expand br)) deferred in
-             (match call_input_samples q brs new_sites with
-              | [] -> failure
-              | extra ->
-                let samples = samples @ extra in
-                retry samples rest (propose samples))
-           | result, _ -> result in
-         retry samples (List.filter opens_result_at_caller deferred)
-           (if samples = [] then previous else propose samples)
-       | result, _ -> result)
+      preserve_reachable_assert err (fun () ->
+          let callers, producers = List.partition opens_result_at_caller brs in
+          let propose call_inputs =
+            Trace.solve_retry "call_inputs";
+            if callers = [] then start ~call_inputs brs, None else
+            match start ~call_inputs producers with
+            | Aux.Left _ -> err, None
+            | Aux.Right (pass, _, rol, sol) ->
+              if pass >= !timeout_count then
+                exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
+              loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [], Some (rol, sol) in
+          let previous = if callers = [] then err, None else propose [] in
+          match previous with
+          | Aux.Left (Type_sort, _), _ ->
+            let sites = List.filter (fun (_, _, c) -> List.exists (function
+                | PredVarU (i, TVar _, _) -> not (q.is_chiK i)
+                | _ -> false) c) brs in
+            let required = forced_call_guard q.op (List.map (fun (_, p, c) -> p, c) brs) in
+            let known, deferred = List.partition (fun (_, p, _) -> required p) sites in
+            let samples = call_input_samples q brs known in
+            let rec retry samples deferred = function
+              | (Aux.Left (Type_sort, _) as failure), Some (rol, sol) when deferred <> [] ->
+                let expand ((_, p, _) as br) = if opens_result_at_caller br
+                  then sb_formula_pred q false rol sol p else p in
+                (* Use a rejected proposal only to suggest calls behind a
+                   result opening. Give the next search the original arguments
+                   and check its result against every original branch. *)
+                let context = map_some (fun ((_, p, c) as br) ->
+                    if List.exists (function PredVarU _ -> true | _ -> false) p then None
+                    else Some (expand br, c @ concat_map (function
+                        | PredVarU _ as pred -> sb_atom_pred q true rol sol pred
+                        | _ -> []) c)) brs in
+                let reachable = forced_call_guard q.op context in
+                let new_sites, rest = List.partition (fun br -> reachable (expand br)) deferred in
+                (match call_input_samples q brs new_sites with
+                 | [] -> failure
+                 | extra ->
+                   let samples = samples @ extra in
+                   retry samples rest (propose samples))
+              | result, _ -> result in
+            retry samples (List.filter opens_result_at_caller deferred)
+              (if samples = [] then previous else propose samples)
+          | result, _ -> result)
     | result -> result in
   (* A caller may be typeable even without its numeric guard. Try this
      stronger problem once. Keep the prefix, the constraints on guard
@@ -2898,26 +2982,27 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       let result = match search brs with
         | Aux.Left (Type_sort, _) as err
           when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
-          let external_premise p =
-            not (List.exists (function PredVarU _ -> true | _ -> false) p) in
-          let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
-          let guarded_calls = map_some (fun (_, p, c) ->
-              let recursive_call = function
-                | PredVarU (i, _, _) -> not (q.is_chiK i)
-                | _ -> false in
-              if external_premise p && List.exists numeric p && List.exists recursive_call c
-              then Some (p, List.filter numeric p) else None) brs in
-          if guarded_calls = [] then err else
-          let strengthen ((role, p, c) as row) =
-            if external_premise p then
-              let removed = concat_map (fun (guard, tests) ->
-                  if subformula guard p then tests else []) guarded_calls in
-              role, formula_diff p removed, c
-            else row in
-          Trace.solve_retry "guardless_callers";
-          (match search (List.map strengthen brs) with
-           | Aux.Right _ as answer -> answer
-           | Aux.Left _ -> err)
+          preserve_reachable_assert err (fun () ->
+              let external_premise p =
+                not (List.exists (function PredVarU _ -> true | _ -> false) p) in
+              let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
+              let guarded_calls = map_some (fun (_, p, c) ->
+                  let recursive_call = function
+                    | PredVarU (i, _, _) -> not (q.is_chiK i)
+                    | _ -> false in
+                  if external_premise p && List.exists numeric p && List.exists recursive_call c
+                  then Some (p, List.filter numeric p) else None) brs in
+              if guarded_calls = [] then err else
+              let strengthen ((role, p, c) as row) =
+                if external_premise p then
+                  let removed = concat_map (fun (guard, tests) ->
+                      if subformula guard p then tests else []) guarded_calls in
+                  role, formula_diff p removed, c
+                else row in
+              Trace.solve_retry "guardless_callers";
+              match search (List.map strengthen brs) with
+              | Aux.Right _ as answer -> answer
+              | Aux.Left _ -> err)
         | result -> result in
       match result with
       | Aux.Left (_, e) -> raise e
@@ -2958,7 +3043,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                 true
               with Contradiction _ -> false in
             if reachable then raise (Contradiction
-                (Type_sort, "A branch with \"assert false\" is possible", None, loc)))
+                (Type_sort, reachable_assert_msg, None, loc)))
           neg_cns;
         (match on_unreachable_arm with
          | None when !nodeadcode ->

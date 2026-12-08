@@ -44,6 +44,10 @@ val solve :
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * chi_subst
 
+(** The message of the rejection when an [assert false] branch can be
+    reached (#204). *)
+val reachable_assert_msg : string
+
 (** The message of the rejection when a real-code source arm's premise
     is unsatisfiable under the final answer (#205). *)
 val unreachable_arm_msg : string
