@@ -1244,6 +1244,36 @@ test (let p = run 3 (S (S Z)) in observe p)
           (not (contains rendered_alias "-> ."));
         assert_bool ("Int/Integer alias should retain Refl:\n" ^ rendered_alias)
           (contains rendered_alias "Refl");
+        let _, annot_phantom = infer_source
+            "external type Phantom : type = \"unit\"\n\
+             datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : Eq (Phantom Int, Phantom Bool) → Bool = function Refl -> assert false" in
+        Checker.check_program annot_phantom;
+        let rendered_phantom = compile_exported_ml annot_phantom in
+        assert_bool ("non-injective external alias must not emit -> .:\n" ^ rendered_phantom)
+          (not (contains rendered_phantom "-> ."));
+        assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
+          (contains rendered_phantom "Refl");
+        let _, annot_two_cns = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             datatype Box\n\
+             datacons L : Eq (Int, Bool) ⟶ Box\n\
+             datacons R : Eq (Int, Bool) ⟶ Box\n\
+             let f : Box → Bool = function L Refl -> assert false | R Refl -> assert false" in
+        Checker.check_program annot_two_cns;
+        let rendered_two_cns = compile_exported_ml annot_two_cns in
+        assert_bool ("multi-constructor empty payload must fall back instead of _ -> .:\n" ^ rendered_two_cns)
+          (not (contains rendered_two_cns "-> ."));
+        let _, annot_gbox = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             datatype GBox : type\n\
+             datacons L : Eq (Int, Bool) ⟶ GBox Int\n\
+             datacons R : String ⟶ GBox String\n\
+             let f : GBox Int → Bool = function L Refl -> assert false" in
+        Checker.check_program annot_gbox;
+        let rendered_gbox = compile_exported_ml annot_gbox in
+        assert_bool ("multi-constructor GADT with matching constructor must not emit _ -> .:\n" ^ rendered_gbox)
+          (not (contains rendered_gbox "-> ."));
         let equal_src = input_file (example_path "equal_assert" ^ ".gadt") in
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;

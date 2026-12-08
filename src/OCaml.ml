@@ -237,28 +237,29 @@ let rec deref eqs = function
      | None -> t)
   | t -> t
 
-let rec occurs eqs id t =
+let rec occurs ~prim_typs eqs id t =
   match deref eqs t with
   | OVar id' -> id = id'
-  | OCons (_, args) -> List.exists (occurs eqs id) args
-  | OFun (a, b) -> occurs eqs id a || occurs eqs id b
+  | OCons (c, _) when CNames.mem c prim_typs -> false
+  | OCons (_, args) -> List.exists (occurs ~prim_typs eqs id) args
+  | OFun (a, b) -> occurs ~prim_typs eqs id a || occurs ~prim_typs eqs id b
 
 let rec unify_oty ~prim_typs eqs t1 t2 =
   match deref eqs t1, deref eqs t2 with
   | OVar id1, OVar id2 when id1 = id2 -> eqs
   | OVar id, t | t, OVar id ->
-    if occurs eqs id t then raise Ocaml_type_clash
+    if occurs ~prim_typs eqs id t then raise Ocaml_type_clash
     else IntMap.add id t eqs
+  (* External type aliases may be non-injective or alias any OCaml type,
+     so treat them as opaque before comparing constructor arguments. *)
+  | OCons (c1, _), _ when CNames.mem c1 prim_typs -> eqs
+  | _, OCons (c2, _) when CNames.mem c2 prim_typs -> eqs
   | OFun (a1, b1), OFun (a2, b2) ->
     let eqs = unify_oty ~prim_typs eqs a1 a2 in
     unify_oty ~prim_typs eqs b1 b2
   | OCons (c1, args1), OCons (c2, args2) when c1 = c2 ->
     if List.length args1 <> List.length args2 then raise Ocaml_type_clash
     else List.fold_left2 (unify_oty ~prim_typs) eqs args1 args2
-  (* External type aliases may stand for any OCaml type, so treat them as
-     non-clashing to avoid false contradictions or false refutations. *)
-  | OCons (c1, _), _ when CNames.mem c1 prim_typs -> eqs
-  | _, OCons (c2, _) when CNames.mem c2 prim_typs -> eqs
   | _ -> raise Ocaml_type_clash
 
 let rec check_pat ctx eqs pat scrut_ty =
@@ -305,15 +306,23 @@ let rec is_uninhabited ctx ~depth ~visited eqs ty =
       (match Hashtbl.find_opt ctx.datatype_constrs c_n with
        (* Empty datatypes export as [<Name>_phantom], which is inhabited. *)
        | None | Some [] -> false
-       | Some cns ->
+       | Some [ci] ->
          let visited = CNames.add c_n visited in
+         let c_args, c_res = instantiate_constr ctx ci in
+         (match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
+          | exception Ocaml_type_clash -> true
+          | eqs' ->
+            List.exists
+              (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs') c_args)
+       | Some cns ->
+         (* OCaml only expands a bare wildcard refutation through tuples and
+            single-constructor datatypes; multi-constructor datatypes require
+            zero unifying constructors for [_ -> .] to succeed. *)
          List.for_all (fun ci ->
-             let c_args, c_res = instantiate_constr ctx ci in
+             let _, c_res = instantiate_constr ctx ci in
              match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
              | exception Ocaml_type_clash -> true
-             | eqs' ->
-               List.exists
-                 (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs') c_args)
+             | _ -> false)
            cns)
     | _ -> false
 
