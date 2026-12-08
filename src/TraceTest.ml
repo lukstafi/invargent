@@ -40,11 +40,28 @@ let global_const_source =
 let tests = "Trace" >::: [
     "tracing is off by default and capture restores state on exception" >:: (fun () ->
         assert_bool "tracing should be off by default" (not (Trace.enabled ()));
+        assert_bool "answer tracing should be off by default"
+          (not (Trace.answers_enabled ()));
         (try ignore (Trace.capture (fun () ->
              assert_bool "tracing should be enabled inside capture" (Trace.enabled ());
+             assert_bool "answer tracing should stay off under default capture"
+               (not (Trace.answers_enabled ()));
              raise Exit))
          with Exit -> ());
-        assert_bool "tracing should be off again after exception" (not (Trace.enabled ())));
+        assert_bool "tracing should be off again after exception" (not (Trace.enabled ()));
+        assert_bool "answer tracing should stay off after default capture"
+          (not (Trace.answers_enabled ()));
+        (try ignore (Trace.capture ~search:false ~answers:true (fun () ->
+             assert_bool "search tracing should stay off for answers-only capture"
+               (not (Trace.enabled ()));
+             assert_bool "answer tracing should be enabled inside answers capture"
+               (Trace.answers_enabled ());
+             raise Exit))
+         with Exit -> ());
+        assert_bool "tracing should be off after answers-only exception"
+          (not (Trace.enabled ()));
+        assert_bool "answer tracing should be off again after exception"
+          (not (Trace.answers_enabled ())));
 
     "per-pass lines record pass number, elapsed time, and unsplit attempts" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "binomial_heap") in
@@ -61,7 +78,9 @@ let tests = "Trace" >::: [
                     not (InvarGenTTest.contains l "retry_used=") &&
                     has_time l) lines;
         assert_has_line ~msg:"expected converged solve line"
-          (fun l -> starts_with "TRACE solve converged pass=" l && has_time l) lines);
+          (fun l -> starts_with "TRACE solve converged pass=" l && has_time l) lines;
+        assert_bool "default -trace must not emit TRACE answer lines"
+          (not (List.exists (starts_with "TRACE answer ") lines)));
 
     "split attempt is recorded when witness-equation split answers" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
@@ -330,4 +349,135 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 used0;
         assert_equal ~printer:string_of_int 0 limit0;
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
+
+    "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
+        let strip_time line =
+          assert_bool ("answer line must end with time: " ^ line) (has_time line);
+          let idx = String.rindex line ' ' in
+          String.sub line 0 idx in
+        (* 1. Answers-only trace prints item headers, pass-level tags, and one-line
+              pre/post answers without -trace pass or abduction lines. *)
+        let _, ans_lines = Trace.capture ~search:false ~answers:true (fun () ->
+            infer_fixture "moving_floor_rising_test") in
+        assert_has_line ~msg:"expected item climb under answers-only trace"
+          ((=) "TRACE item climb") ans_lines;
+        assert_has_line ~msg:"expected pass 0 precondition answer"
+          (fun l -> starts_with "TRACE answer pass=0 kind=pre X" l &&
+                    InvarGenTTest.contains l " = " &&
+                    InvarGenTTest.contains l "δ = " &&
+                    has_time l) ans_lines;
+        assert_has_line ~msg:"expected pass 0 empty postcondition printed as true"
+          (fun l -> starts_with "TRACE answer pass=0 kind=post X" l &&
+                    InvarGenTTest.contains l " = true " &&
+                    has_time l) ans_lines;
+        assert_has_line ~msg:"expected pass 1 postcondition answer with δ'"
+          (fun l -> starts_with "TRACE answer pass=1 kind=post X" l &&
+                    InvarGenTTest.contains l "δ' = " &&
+                    has_time l) ans_lines;
+        assert_has_line ~msg:"expected pass 2 precondition answer with numeric bound"
+          (fun l -> starts_with "TRACE answer pass=2 kind=pre X" l &&
+                    InvarGenTTest.contains l "≤" &&
+                    has_time l) ans_lines;
+        assert_has_line ~msg:"expected restart tag on restarted pass answer"
+          (fun l -> starts_with "TRACE answer pass=" l &&
+                    InvarGenTTest.contains l " restart kind=pre X" &&
+                    has_time l) ans_lines;
+        assert_bool "answers-only trace must not emit TRACE pass lines"
+          (not (List.exists (starts_with "TRACE pass ") ans_lines));
+        assert_bool "answers-only trace must not emit TRACE num_abd lines"
+          (not (List.exists (starts_with "TRACE num_abd ") ans_lines));
+        assert_bool "answers-only trace must not emit TRACE solve lines"
+          (not (List.exists (starts_with "TRACE solve ") ans_lines));
+        List.iter (fun l ->
+            if starts_with "TRACE answer " l then (
+              assert_bool ("answer line must stay on one line: " ^ l)
+                (not (String.contains l '\n'));
+              assert_bool ("answer line must end with time: " ^ l) (has_time l)))
+          ans_lines;
+        (* 2. Pin exact pass-by-pass content on the guarded bsearch precondition
+              chain (#247): extract the fresh predicate id and parameter names from
+              pass 0 and assert the exact body (minus t=) on passes 1, 2, and 11. *)
+        let bsearch_chain_source = {|
+datatype Array : type * int
+external let array_get :
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+datatype LinOrder
+datacons LE : LinOrder
+datacons GT : LinOrder
+datacons EQ : LinOrder
+external let compare : ∀a. a → a → LinOrder =
+  "fun a b -> let c = Stdlib.compare a b in if c < 0 then LE else if c > 0 then GT else EQ"
+external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun x -> if x < 0 && x mod 2 <> 0 then x / 2 - 1 else x / 2"
+datatype Answer : type
+datacons NotFound : ∀a. Answer a
+datacons Found : ∀a. a ⟶ Answer a
+let rec look key vec lo hi =
+  if lo <= hi then
+    let m = div2 (hi + lo) in
+    if lo <= m then
+      let x = array_get vec m in
+      match compare key x with
+        | LE -> look key vec lo (m + (-1))
+        | GT -> look key vec (m + 1) hi
+        | EQ -> if equal key x then Found x else NotFound
+    else assert false
+  else NotFound
+|} in
+        let bsearch_outcome, chain_lines = Trace.capture ~search:false ~answers:true (fun () ->
+            try ignore (InvarGenTTest.infer_source bsearch_chain_source); `Ok
+            with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg) in
+        assert_equal (`NoAnswer "Answers do not converge") bsearch_outcome;
+        let pass0 =
+          List.find (starts_with "TRACE answer pass=0 kind=pre X") chain_lines
+          |> strip_time in
+        let pred_id, hi, lo, len, elem =
+          Scanf.sscanf pass0
+            "TRACE answer pass=0 kind=pre X%d = ∃%[^,], %[^,], %[^,], %[^.]. δ = (%[^ ] → Array (%[^,], %[^)]) → Integer %[^ ] → Integer %[^ ] → Answer %[^)])"
+            (fun id hi lo len elem e1 e2 len2 lo2 hi2 e3 ->
+               assert_equal ~printer:(fun s -> s) elem e1;
+               assert_equal ~printer:(fun s -> s) elem e2;
+               assert_equal ~printer:(fun s -> s) elem e3;
+               assert_equal ~printer:(fun s -> s) len len2;
+               assert_equal ~printer:(fun s -> s) lo lo2;
+               assert_equal ~printer:(fun s -> s) hi hi2;
+               id, hi, lo, len, elem) in
+        let expected_prefix pass =
+          Printf.sprintf
+            "TRACE answer pass=%d kind=pre X%d = ∃%s, %s, %s, %s. δ = (%s → Array (%s, %s) → Integer %s → Integer %s → Answer %s)"
+            pass pred_id hi lo len elem elem elem len lo hi elem in
+        let find_pass pass =
+          let prefix = Printf.sprintf "TRACE answer pass=%d kind=pre X%d = " pass pred_id in
+          List.find (starts_with prefix) chain_lines |> strip_time in
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 1) hi lo len lo)
+          (find_pass 1);
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (3/4) %s + (1/4) %s + (3/2) ≤ %s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 2) hi lo len hi lo len lo)
+          (find_pass 2);
+        assert_equal ~printer:(fun s -> s)
+          (Printf.sprintf "%s ∧ (2047/2048) %s + (1/2048) %s + (2047/1024) ≤ %s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
+             (expected_prefix 11) hi lo len hi lo len lo)
+          (find_pass 11);
+        (* 3. Combined trace interleaves pass and answer lines; non-converging
+              runs still report every pass reached before stopping. *)
+        let saved = !Invariants.timeout_count in
+        let outcome, both_lines =
+          Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved) (fun () ->
+              Invariants.timeout_count := 2;
+              Trace.capture ~answers:true (fun () ->
+                  try ignore (infer_fixture "binomial_heap"); `Ok
+                  with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
+        assert_equal (`NoAnswer "Answers do not converge") outcome;
+        assert_has_line ~msg:"expected pass 2 line under combined trace"
+          (fun l -> starts_with "TRACE pass 2 " l && has_time l) both_lines;
+        assert_has_line ~msg:"expected pass 2 answer before timeout"
+          (fun l -> starts_with "TRACE answer pass=2 kind=pre X" l &&
+                    InvarGenTTest.contains l "δ = " &&
+                    has_time l) both_lines;
+        assert_has_line ~msg:"expected solve timeout line under combined trace"
+          (fun l -> starts_with "TRACE solve timeout pass=2 " l && has_time l) both_lines);
   ]

@@ -2950,6 +2950,13 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
              i, (vs, ans))
           sol2 in
       (* 10 *)
+      if Trace.answers_enabled () then (
+        List.iter (fun (i, ans) ->
+            Trace.answer ~iter_no ~kind:Trace.Pre i (pr_to_str pr_ans ans))
+          sol2;
+        List.iter (fun (i, ans) ->
+            Trace.answer ~iter_no ~kind:Trace.Post i (pr_to_str pr_ans ans))
+          rol2);
       let finished1 =
         iter_no >= 1 && List.for_all2
           (fun (i,(_,ans2)) (j,(_,ans1)) -> assert (i=j);

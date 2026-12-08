@@ -317,6 +317,8 @@ let main () =
     "On exit, print the proposal strategies this run consulted";
     "-trace", Arg.Unit Trace.to_stderr,
     " Print each search pass and which numeric abduction attempt answered, to stderr";
+    "-trace_answers", Arg.Unit Trace.answers_to_stderr,
+    " Print each search pass's proposed predicate answers, to stderr";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in
