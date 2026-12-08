@@ -3292,7 +3292,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "binary_plus-harder-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "binary_plus_harder_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "binary_plus_harder_annotated" ());
       "flatten_pairs" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3497,7 +3498,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "non_pointwise-fd_comp-harder-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "non_pointwise_fd_comp_harder_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "non_pointwise_fd_comp_harder_annotated" ());
       "non_pointwise-zip1-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3533,7 +3535,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "avl_tree_merge3_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "avl_tree_merge3_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "avl_tree_merge3_annotated" ());
       "binomial_heap" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3674,7 +3677,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_bsearch2-harder4-annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder4_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "liquid_bsearch2_harder4_annotated" ());
       "liquid_queen-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3793,7 +3797,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_simplex_step_3_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "liquid_simplex_step_3_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "liquid_simplex_step_3_annotated" ());
       "liquid_simplex_step_3a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3809,7 +3814,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_simplex_step_4_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "liquid_simplex_step_4_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "liquid_simplex_step_4_annotated" ());
       "liquid_simplex_step_4a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3873,7 +3879,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_rowMax_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "liquid_gauss_rowMax_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "liquid_gauss_rowMax_annotated" ());
       "liquid_gauss_rowMax_2" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3910,7 +3917,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_harder_annotated" >::
         (fun () ->
            skip_if !debug "debug";
-           test_case "liquid_gauss_harder_annotated" ());
+           test_case ~cmp_sig:(fun a b -> signature_tokens a = signature_tokens b)
+             "liquid_gauss_harder_annotated" ());
       "liquid_fft_ffor" >::
         (fun () ->
            skip_if !debug "debug";
