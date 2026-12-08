@@ -3016,9 +3016,10 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                   else
                     try
                       let sb, _, _, _ =
-                        solve ~eqs:eqs_acc0 ~eqn:eqns ~cmp_v ~cmp_w uni_v in
+                        solve ~charge:(search_row_charge "abd_simple.pending_extrema")
+                          ~eqs:eqs_acc0 ~eqn:eqns ~cmp_v ~cmp_w uni_v in
                       sb
-                    with Terms.Contradiction _ -> eqs_acc0 in
+                    with Terms.Contradiction _ | Projection_limit -> eqs_acc0 in
                 let target_vs =
                   if MonMap.is_empty combined_eqs then w_fvs
                   else fvs_w (subst_w ~cmp_v combined_eqs w) in
@@ -3810,9 +3811,11 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
               if eqns = [] then MonMap.empty
               else
                 try
-                  let sb, _, _, _ = solve ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
+                  let sb, _, _, _ =
+                    solve ~charge:(search_row_charge "abd_branches.prepare")
+                      ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
                   sb
-                with Terms.Contradiction _ -> MonMap.empty in
+                with Terms.Contradiction _ | Projection_limit -> MonMap.empty in
             Some (id, eqns, sb0, pairs))
       brs in
   let ans =
