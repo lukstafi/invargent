@@ -69,7 +69,7 @@ verified by running and what you verified by reading.
   20 minutes still apply. The suite has about 580 cases.
   The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
   time under load. Run it once before you open the PR and once on the final head before you
-  merge. CI runs it on every PR push for OCaml 5.3.0 and 5.5.1 on Ubuntu.
+  merge. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.
 - The fixture suite treats `Undecided, passing (#39): <fixture>` as a pass, including for fixtures
   listed as refuted. Fixtures marked quantifier-free must still pass the checker without any
   quantified queries. If an untouched fixture fails because the checker timed out, rerun the case

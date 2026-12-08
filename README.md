@@ -40,7 +40,7 @@ Prose in the notes and the documentation follows the style guide in [AGENTS.md](
 
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
 
-Building needs OCaml 5.3 or later (tested on 5.3.0 and 5.5.1), Dune and the `num` package; the default build and the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them (`--with-doc` adds `odoc`).
+Building needs OCaml 5.5 or later (tested on 5.5.1), Dune and the `num` package; the default build and the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them (`--with-doc` adds `odoc`).
 
 ```
 dune build              # build _build/install/default/bin/invargent and the test executables
@@ -71,7 +71,7 @@ The search falls back on proposal strategies and internal retries when its first
 
 `-num_search_rows` caps the rows derived by one abduction projection or cyclic replay implication at 8,192 by default. Running out ends that check without a verdict. `-num_abduction_candidates` allows 100,000 candidate generation, scoring and validation attempts in each first simple abduction search. `-num_abduction_timeout` still counts simple abduction steps and sets the separate retry pool. With `-trace`, a budget stop reports the check and its count.
 
-The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains the substring — combine it with `-list-test` to preview the matches. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` across rebases. `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
+The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains the substring — combine it with `-list-test` to preview the matches. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` across rebases. `-slice k/n` runs the k-th of n slices that together cover the selected cases (CI sets `INVARGENT_TEST_SLICE=k/n` to split `dune test` across jobs). `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
 
 CI pins z3 5.4.1 because resource counts depend on the solver version. Before changing the pin or the default `-check_rlimit`, run these two tests with the proposed settings.
 

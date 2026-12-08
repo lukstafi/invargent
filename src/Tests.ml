@@ -59,11 +59,20 @@ let fail_cli msg =
   Printf.eprintf "%s\n%!" msg;
   exit 2
 
-(* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name added;
-   keep it in step with upstream. Reads ounit2's options (-runner, -shards,
-   -only-test, -list-test) plus -only-name for position-independent substring
-   selection, and exits 1 when a case fails or errors. Its default runner
-   forks worker processes. *)
+(* Parse "k/n" with 1 <= k <= n. *)
+let parse_slice str =
+  match String.split_on_char '/' str with
+  | [k; n] ->
+    (match int_of_string_opt k, int_of_string_opt n with
+     | Some k, Some n when 1 <= k && k <= n -> k, n
+     | _ -> fail_cli (Printf.sprintf "Bad slice %S: expected k/n with 1 <= k <= n." str))
+  | _ -> fail_cli (Printf.sprintf "Bad slice %S: expected k/n with 1 <= k <= n." str)
+
+(* A copy of OUnitCore.run_test_tt_main (ounit2 2.x) with -only-name and
+   -slice added; keep it in step with upstream. Reads ounit2's options
+   (-runner, -shards, -only-test, -list-test) plus -only-name for
+   position-independent substring selection, and exits 1 when a case fails
+   or errors. Its default runner forks worker processes. *)
 let () =
   (* A slower machine needs more time for the same verdicts. *)
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
@@ -77,6 +86,9 @@ let () =
   let suite = OUnit.ounit2_of_ounit1 tests in
   let only_test = ref [] in
   let only_name = ref [] in
+  (* CI splits the suite across jobs by setting INVARGENT_TEST_SLICE, which
+     `dune test` passes on to the test. *)
+  let slice = ref (Option.map parse_slice (Sys.getenv_opt "INVARGENT_TEST_SLICE")) in
   let list_test = ref false in
   let extra_specs = [
     "-only-test",
@@ -85,6 +97,9 @@ let () =
     "-only-name",
     Arg.String (fun str -> only_name := str :: !only_name),
     "substring Run only tests whose name contains substring (repeatable).";
+    "-slice",
+    Arg.String (fun str -> slice := Some (parse_slice str)),
+    "k/n Run the k-th of n slices that together cover the selected tests.";
     "-list-test",
     Arg.Set list_test,
     " List tests";
@@ -107,22 +122,34 @@ let () =
       if not (List.exists (fun (_, name) -> CheckerTest.contains name pat) all_cases) then
         fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
     only_name;
-  let matched_paths =
-    if only_name = [] then []
+  if !slice <> None && only_test <> [] then
+    fail_cli "Cannot combine -slice (or INVARGENT_TEST_SLICE) with -only-test.";
+  let matched =
+    if only_name = [] then all_cases
     else
-      List.filter_map (fun (path, name) ->
-          if List.exists (fun pat -> CheckerTest.contains name pat) only_name then
-            Some path
-          else None)
+      List.filter (fun (_, name) ->
+          List.exists (fun pat -> CheckerTest.contains name pat) only_name)
         all_cases in
-  if !list_test then (
-    if only_name = [] then
-      List.iter (fun (path, _) -> print_endline path) all_cases
-    else
-      List.iter print_endline matched_paths)
+  (* Slices deal the cases out in rounds of n, reversing the order every
+     other round (1..n, n..1, ...), so each slice gets a share of every
+     sub-suite and neighbouring slow cases split between slices. *)
+  let matched =
+    match !slice with
+    | None -> matched
+    | Some (k, n) ->
+      let slice_of i =
+        let p = i mod (2 * n) in
+        if p < n then p else 2 * n - 1 - p in
+      let sliced = List.filteri (fun i _ -> slice_of i = k - 1) matched in
+      if sliced = [] then
+        fail_cli (Printf.sprintf "Slice %d/%d selects no tests." k n);
+      sliced in
+  let matched_paths = List.map fst matched in
+  if !list_test then
+    List.iter print_endline matched_paths
   else (
     let filter_paths =
-      if only_name <> [] then matched_paths else only_test in
+      if only_name <> [] || !slice <> None then matched_paths else only_test in
     let selected =
       if filter_paths = [] then suite
       else
