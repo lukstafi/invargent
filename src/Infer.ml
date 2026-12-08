@@ -631,6 +631,12 @@ let rec refined_pattern = function
   | PAnd (a, b, _) -> refined_pattern a || refined_pattern b
   | Zero | One _ | PVar _ -> false
 
+let rec has_cons_pat = function
+  | PCons ((Extype _ | CNam "Tuple"), args, _) -> List.exists has_cons_pat args
+  | PCons (_, _, _) -> true
+  | PAnd (a, b, _) -> has_cons_pat a || has_cons_pat b
+  | Zero | One _ | PVar _ -> false
+
 (* Give a consumed GADT match its own unary arrow predicate. The ordinary
    local-definition rule checks every admitted instance in the original
    lexical environment. The old use instantiates the inferred scheme. *)
@@ -1182,7 +1188,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let plain = Eqty (tb0, ta0, loc) in
       let body_scope = if collecting then
           lazy (Entered_let (cn1, ta0, plain, !packages)) :: scope else scope in
-      let cn2, (p, _, e2) = aux_cl_in body_scope ?call count gamma tb0 t (p, [], e2) in
+      (* A refutable constructor pattern in [let] is a one-arm match, so it
+         gets the same unreachability check unless [e1] unconditionally
+         evaluates to [assert false]. Irrefutable bindings skip [ArmCheck]. *)
+      let is_arm = has_cons_pat p && not (evals_to_assert_false e1) in
+      let cn2, (p, _, e2) =
+        aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated tb0=%a@ cn2=%a@\np2=%a@ e2=%a@\n%!"
         count pr_ty tb0 pr_cnstrnt cn2 pr_pat p pr_iexpr e2; *]*)
