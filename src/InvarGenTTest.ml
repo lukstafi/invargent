@@ -3280,9 +3280,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "binary_plus" ());
       "binary_plus-harder" >::
         (fun () ->
-           todo "currently requiring expanded arguments";
+           todo "#207 (search): unannotated now passes slowly via fixed_for_retry; binary_plus_harder_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "binary_plus_harder" ());
+      "binary_plus-harder-annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "binary_plus_harder_annotated" ());
       "flatten_pairs" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3481,9 +3485,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "non_pointwise_fd_comp2" ());
       "non_pointwise-fd_comp-harder" >::
         (fun () ->
-           todo "currently requiring expanded arguments";
+           todo "#207 (search): unannotated specializes c = b without expanding fd2; non_pointwise_fd_comp_harder_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "non_pointwise_fd_comp_harder" ());
+      "non_pointwise-fd_comp-harder-annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "non_pointwise_fd_comp_harder_annotated" ());
       "non_pointwise-zip1-simpler" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3516,6 +3524,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            skip_if !debug "debug";
            test_case "avl_tree" ());
+      "avl_tree_merge3_annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "avl_tree_merge3_annotated" ());
       "binomial_heap" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3650,7 +3662,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
       "liquid_bsearch2-harder4" >::
         (fun () ->
-           todo "too hard to guess the existential type";
+           todo "#207 (types, #147): bsearch uses fun where it needs efunction; with efunction (annotated or unannotated, even with look hoisted), checker refutes exact div2 on odd hi + lo";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
       "liquid_queen-simpler" >::
@@ -3765,9 +3777,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            (* Ideally, we would like to introduce a precondition that
               j <= j' + 1, but InvarGenT only guesses required invariants. *)
-           todo "too hard for InvarGenT 2.0";
+           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n (and preamble has int_elt); liquid_simplex_step_3_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_3" ());
+      "liquid_simplex_step_3_annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_simplex_step_3_annotated" ());
       "liquid_simplex_step_3a" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3777,7 +3793,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
              ~only_off_by_1:true "liquid_simplex_step_3a" ());
       "liquid_simplex_step_4" >::
         (fun () ->
-           todo "too hard for current InvarGenT";
+           todo "#207 (types): typing main_step3_test alone fails or does not finish; even hoisting and typing every definition fails on init_ratio because else assert false is reachable for unindexed Float entries";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_4" ());
       "liquid_simplex_step_4a" >::
@@ -3837,9 +3853,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "liquid_gauss_rowMax" >::
         (fun () ->
            (* The unuseful type inferred is correct, but we want better. *)
-           todo "Beyond the scope of InvarGenT 2.0";
+           todo "#207 (search): unannotated drops rowMax postcondition to ∃n. Integer n (and rowMax needs efunction); liquid_gauss_rowMax_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "liquid_gauss_rowMax" ());
+      "liquid_gauss_rowMax_annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_gauss_rowMax_annotated" ());
       "liquid_gauss_rowMax_2" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3870,9 +3890,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "liquid_gauss_harder_asserted" ());
       "liquid_gauss_harder" >::
         (fun () ->
-           todo "Too hard for current InvarGenT";
+           todo "#207 (search and grammar): typing gauss alone still fails to converge because local let rec rowMax cannot take a type annotation; liquid_gauss_harder_annotated hoists and types rowMax and checks";
            skip_if !debug "debug";
            test_case "liquid_gauss_harder" ());
+      "liquid_gauss_harder_annotated" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_gauss_harder_annotated" ());
       "liquid_fft_ffor" >::
         (fun () ->
            skip_if !debug "debug";

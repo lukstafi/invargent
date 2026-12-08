@@ -1,0 +1,40 @@
+(* Annotated twin of [binary_plus_harder.gadt].
+   [plus] has its intended written type without expanding the second argument
+   in the [CZero, Zero] branch. *)
+
+datatype Binary : int
+datatype Carry : int
+
+datacons Zero : Binary 0
+datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
+datacons POne : ∀n [0≤n]. Binary n ⟶ Binary(2 n + 1)
+
+datacons CZero : Carry 0
+datacons COne : Carry 1
+
+let rec plus :
+  ∀i, k, n. Carry i → Binary k → Binary n → Binary (n + k + i) =
+  function CZero ->
+    (function
+      | Zero -> (fun p -> p)
+      | PZero a1 as a ->
+        (function Zero -> a
+	  | PZero b1 -> PZero (plus CZero a1 b1)
+	  | POne b1 -> POne (plus CZero a1 b1))
+      | POne a1 as a ->
+        (function Zero -> a
+	  | PZero b1 -> POne (plus CZero a1 b1)
+	  | POne b1 -> PZero (plus COne a1 b1)))
+    | COne ->
+    (function Zero ->
+        (function Zero -> POne(Zero)
+	  | PZero b1 -> POne b1
+	  | POne b1 -> PZero (plus COne Zero b1))
+      | PZero a1 ->
+        (function Zero -> POne a1
+	  | PZero b1 -> POne (plus CZero a1 b1)
+	  | POne b1 -> PZero (plus COne a1 b1))
+      | POne a1 ->
+        (function Zero -> PZero (plus COne a1 Zero)
+	  | PZero b1 -> PZero (plus COne a1 b1)
+	  | POne b1 -> POne (plus COne a1 b1)))

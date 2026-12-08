@@ -3803,7 +3803,7 @@ let merge = efunction
 
   "avl_tree--merge3" >::
     (fun () ->
-       todo "too hard for current numerical abduction";
+       todo "#207 (search): unannotated numerical abduction fails on the three-way guarded match with assert false; avl_tree_merge3_annotated checks with the written type";
        skip_if !debug "debug";
        test_case "avl_tree--merge3"
 "datatype Avl : type * int

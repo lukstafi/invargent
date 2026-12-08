@@ -1,0 +1,48 @@
+(* Annotated twin of [avl_tree--merge3] in [src/InvariantsTest.ml].
+   [merge] has its intended written type; unannotated numerical abduction
+   fails on the three-way guarded match with [assert false]. *)
+
+datatype Avl : type * int
+datacons Empty : ∀a. Avl (a, 0)
+datacons Node :
+  ∀a,k,m,n [k=max(m,n) ∧ 0≤m ∧ 0≤n ∧ n≤m+2 ∧ m≤n+2].
+     Avl (a, m) * a * Avl (a, n) * Integer (k+1) ⟶ Avl (a, k+1)
+datatype LinOrder
+datacons LT : LinOrder
+datacons EQ : LinOrder
+datacons GT : LinOrder
+external let compare : ∀a. a → a → LinOrder =
+  "fun x y -> let c=Stdlib.compare x y in
+              if c<0 then LT else if c=0 then EQ else GT"
+
+external height : ∀a,n. Avl (a, n) → Integer n
+external create :
+  ∀a,n,k[k ≤ n + 2 ∧ n ≤ k + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
+      Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1) ∧
+       0 ≤ i].Avl (a, i)
+external rotr :
+  ∀n, a. Avl (a, n+3) → a → Avl (a, n) →
+       ∃i[n+3 ≤ i ∧ i ≤ n+4].Avl (a, i)
+external rotl :
+  ∀n, a. Avl (a, n) → a → Avl (a, n+3) →
+       ∃i[n+3 ≤ i ∧ i ≤ n+4].Avl (a, i)
+external min_binding : ∀n, a [1 ≤ n]. Avl (a, n) → a
+external remove_min_binding :
+  ∀n, a [1 ≤ n]. Avl (a, n) →
+    ∃k[k + 2 ≤ 2 n ∧ n ≤ k + 1 ∧ k ≤ n].Avl (a, k)
+
+let merge :
+  ∀n, k, a[n ≤ k + 2 ∧ k ≤ n + 2].
+  (Avl (a, n), Avl (a, k)) →
+    ∃i[i ≤ n + k ∧ k ≤ i ∧ n ≤ i ∧ i ≤ max (k + 1, n + 1)]. Avl (a, i) =
+  efunction
+  | Empty, Empty -> Empty
+  | Empty, (Node (_,_,_,_) as t) -> t
+  | (Node (_,_,_,_) as t), Empty -> t
+  | (Node (_,_,_,_) as t1), (Node (_,_,_,_) as t2) ->
+    let x = min_binding t2 in
+    let t2' = remove_min_binding t2 in
+    (ematch height t1, height t2' with
+     | ht1, ht2' when ht1 <= ht2'+2 && ht2' <= ht1+2 -> create t1 x t2'
+     | ht1, ht2' when ht2'+3 <= ht1 -> rotr t1 x t2'
+     | ht1, ht2' when ht1+3 <= ht2' -> assert false)
