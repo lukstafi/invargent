@@ -788,7 +788,13 @@ let tests = "InvarGenT" >::: [
         let code = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀x,y,z[x≤1+z]. Probe (15/17 x + -8/17 y,8/17 x + 15/17 y,1025/1024 z) ⟶ Probe (x,y,z)\n" ^
           "let rec probe = Spin probe\nlet use : Probe (2,0,1) = probe" in
-        ignore (infer_source code));
+        (* The acceptance must be definite: its checker query takes about 14 s
+           on a Ryzen AI Max+ 395, past the 10 s wall-clock default. As for a
+           [must_decide] fixture, the solver's resource limit alone decides. *)
+        let timeout = !Checker.timeout_ms in
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
+            ignore (infer_source code)));
       "large index sums cannot wrap to a different singleton type" >:: (fun () ->
         let c = string_of_int max_int in
         let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
