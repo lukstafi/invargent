@@ -2259,6 +2259,136 @@ let tests = "NumS" >::: [
             ignore (conditional_satisfiable ~max_rows:20 (optis 12) [[neg_sub0], impossible])));
     ]);
 
+  "#184: cross-branch witness preference respects source provenance" >:: (fun () ->
+    let v sort name = VNam (sort, name) in
+    let vx = v Num_sort "x" and vz = v Num_sort "z"
+    and vy = v Num_sort "y" and vy1 = v Num_sort "y1" and vy2 = v Num_sort "y2"
+    and vn = v Int_sort "n" and vw = v Num_sort "w" in
+    let make_q ~unis order =
+      let pos x =
+        let rec find idx = function
+          | [] -> None
+          | y :: rest -> if x = y then Some idx else find (idx + 1) rest in
+        find 0 order in
+      let cmp_v v1 v2 = match pos v1, pos v2 with
+        | Some i, Some j when i < j -> Left_of
+        | Some i, Some j when i > j -> Right_of
+        | _ -> Same_quant in
+      let uni_v x = List.mem x unis in
+      {q with cmp_v; uni_v} in
+    let run_abd q ~bvs branches =
+      let branches = List.map (fun (prem, concl) ->
+          true, [],
+          (if prem = "" then [] else numeric_formula prem),
+          (if concl = "" then [] else numeric_formula concl))
+          branches in
+      Trace.capture (fun () ->
+          snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
+    let has_witness_order lines =
+      let needle = "TRACE num_abd witness-order " in
+      let n = String.length needle in
+      List.exists (fun s ->
+          String.length s >= n && String.sub s 0 n = needle) lines in
+    (* 1. Earlier-branch source extremum survives in the accumulator and
+       promotes x <= y ahead of derived 1/4 <= y in the later branch. *)
+    let q_early = make_q ~unis:[vx] [vx; vy] in
+    let ans_early, lines_early = run_abd q_early ~bvs:(VarSet.singleton vx)
+        ["", "min(y, 1 + -y) ≤ 0";
+         "x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y"] in
+    assert_bool "earlier-branch source extremum triggers witness-order"
+      (has_witness_order lines_early);
+    assert_bool "earlier-branch answer keeps x <= y"
+      (implies_cnj (satisfiable_exn ans_early) (numeric_formula "x ≤ y"));
+    assert_bool "earlier-branch answer still admits x = 0, y = 0"
+      (Aux.is_right (satisfiable (ans_early @ numeric_formula "x = 0 ∧ y = 0")));
+    (* 2. Later-branch source extremum connected through a witness alias
+       promotes x <= y in both alias directions. *)
+    let q_late = make_q ~unis:[vn; vx] [vn; vx; vy1; vy; vy2] in
+    let bvs_late = vars_of_list [vn; vx] in
+    let check_late label alias_eqn extremum witness_zero =
+      let ans_late, lines_late = run_abd q_late ~bvs:bvs_late
+          ["x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y";
+           "x ≤ 1/4 ∧ 0 ≤ n ∧ n ≤ 1", alias_eqn ^ " ∧ " ^ extremum] in
+      assert_bool (label ^ ": later-branch source extremum triggers witness-order")
+        (has_witness_order lines_late);
+      assert_bool (label ^ ": later-branch answer keeps x <= y")
+        (implies_cnj (satisfiable_exn ans_late) (numeric_formula "x ≤ y"));
+      assert_bool (label ^ ": later-branch answer still admits x = 0, y = 0")
+        (Aux.is_right (satisfiable (ans_late @ numeric_formula ("x = 0 ∧ y = 0 ∧ " ^ witness_zero)))) in
+    check_late "right-alias" "y2 = y" "min(y2, 1 + -y2) ≤ 0" "y2 = 0";
+    check_late "left-alias" "y1 = y" "min(y1, 1 + -y1) ≤ 0" "y1 = 0";
+    (* 2b. Cross-branch alias chain: an earlier branch eliminates y2 -> y while
+       a pending branch equates y2 = y1 with an extremum on y1. Solving the
+       pending equations against eqs_acc0 connects y and y1. *)
+    let ans_chain, lines_chain = run_abd q_late ~bvs:bvs_late
+        ["", "y2 = y";
+         "x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y";
+         "x ≤ 1/4 ∧ 0 ≤ n ∧ n ≤ 1", "y2 = y1 ∧ min(y1, 1 + -y1) ≤ 0"] in
+    assert_bool "cross-branch alias chain triggers witness-order"
+      (has_witness_order lines_chain);
+    assert_bool "cross-branch alias chain keeps x <= y"
+      (implies_cnj (satisfiable_exn ans_chain) (numeric_formula "x ≤ y"));
+    assert_bool "cross-branch alias chain admits x = 0, y = y1 = y2 = 0"
+      (Aux.is_right (satisfiable
+                       (ans_chain @ numeric_formula "x = 0 ∧ y = 0 ∧ y1 = 0 ∧ y2 = 0")));
+    (* 3. Negative control: a search-generated Subopti_w from guard_choice in
+       the accumulator shares private witness y, but must not trigger
+       witness-order in a later branch when no source extremum exists, even if
+       an intervening branch repeats that pair under a premise that proves it. *)
+    let q_gen =
+      let base = make_q ~unis:[vn; vx; vz; vw] [vn; vx; vz; vy; vw] in
+      let cmp_v v1 v2 =
+        if (v1 = vn || v1 = vx || v1 = vz) && (v2 = vn || v2 = vx || v2 = vz)
+        then Same_params
+        else base.cmp_v v1 v2 in
+      {base with cmp_v} in
+    let bvs_gen = vars_of_list [vn; vx; vz] in
+    let saved_guard = !guard_choice in
+    let run_gen branches =
+      Fun.protect ~finally:(fun () -> guard_choice := saved_guard) (fun () ->
+          guard_choice := Recover;
+          run_abd q_gen ~bvs:bvs_gen branches) in
+    let ans_gen, lines_gen = run_gen
+        ["w ≤ 0 ∧ w ≤ z", "w ≤ y";
+         "0 ≤ z ∧ z ≤ 1/4 ∧ x ≤ 1/4", "x ≤ y"] in
+    let has_subopti ans =
+      List.exists (function Subopti _ -> true | _ -> false) ans in
+    assert_bool "guard_choice synthesized a search-generated Subopti_w"
+      (has_subopti ans_gen);
+    assert_bool "search-generated Subopti_w must not trigger witness-order"
+      (not (has_witness_order lines_gen));
+    assert_bool "without a source extremum, derived 1/4 <= y stays preferred"
+      (implies_cnj (satisfiable_exn ans_gen) (numeric_formula "1/4 ≤ y"));
+    let ans_skip, lines_skip = run_gen
+        ["w ≤ 0 ∧ w ≤ z", "w ≤ y";
+         "0 ≤ y ∧ 0 ≤ z ∧ z ≤ 1", "min(-y, z + -y) ≤ 0";
+         "0 ≤ z ∧ z ≤ 1/4 ∧ x ≤ 1/4 ∧ 0 ≤ n", "x ≤ y"] in
+    assert_bool "guard_choice synthesized a search-generated Subopti_w before skip"
+      (has_subopti ans_skip);
+    assert_bool "premise-discharged repeat must not relabel generated Subopti_w"
+      (not (has_witness_order lines_skip));
+    assert_bool "after premise-discharged repeat, derived 1/4 <= y stays preferred"
+      (implies_cnj (satisfiable_exn ans_skip) (numeric_formula "1/4 ≤ y"));
+    (* 4. Negative control: a source extremum discharged by its own premise
+       does not trigger witness-order whether it runs before or after x <= y. *)
+    let q_disch = make_q ~unis:[vx; vz] [vx; vz; vy] in
+    let bvs_disch = vars_of_list [vx; vz] in
+    let check_disch label branches =
+      let ans_disch, lines_disch = run_abd q_disch ~bvs:bvs_disch branches in
+      assert_bool (label ^ ": discharged extremum does not enter the answer")
+        (not (has_subopti ans_disch));
+      assert_bool (label ^ ": discharged extremum does not trigger witness-order")
+        (not (has_witness_order lines_disch));
+      assert_bool (label ^ ": without a live source extremum, derived 1/4 <= y stays preferred")
+        (implies_cnj (satisfiable_exn ans_disch) (numeric_formula "1/4 ≤ y")) in
+    check_disch "earlier"
+      ["1 ≤ y", "min(y, 1 + -y) ≤ 0";
+       "0 ≤ z ∧ x ≤ 1/4", "x ≤ y"];
+    check_disch "later"
+      ["x ≤ 1/4", "x ≤ y";
+       "0 ≤ z ∧ 1 ≤ y", "min(y, 1 + -y) ≤ 0"]);
+
 ]
 
 

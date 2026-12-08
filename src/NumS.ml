@@ -1475,7 +1475,7 @@ let fvs_w_formula = List.fold_left
 type t_br_state = (int ref * int) * (int * Terms.hvsubst) list *
                 num_solution * num_solution
 type t_validation = (VarSet.t * t_br_state) list
-exception Result of w_subst * ineqs * optis * suboptis * t_validation
+exception Result of w_subst * ineqs * optis * suboptis * optis * suboptis * t_validation
 
 let debug_dep = ref 0
 let no_pass_msg = "Could not solve numeric SCA (algorithm step 5b)"
@@ -2549,10 +2549,11 @@ let joint_sample_rotations ~spend_first ~cmp_v samples premises goals =
 (* TODO: guess equalities between parameters. *)
 let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     ~orig_ren ~b_of_v ~upward_of cmp_v uni_v
-    ~bvs ~xbvs ~nonparam_vars ~discard ~validation ~validate
+    ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
+    ~discard ~validation ~validate
     ~neg_validate:_
-    skip (eqs_i, ineqs_i, optis_i, suboptis_i)
-    (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis)) =
+    skip ((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids)
+    (br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) =
   let skip = ref skip in
   let counter = ref 0 in
   let limit = !abd_candidates_count in
@@ -2677,8 +2678,16 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       "NumS.abd_simple: reverted c_eqn0=@ %a@\n%!"
       pr_eqn c_eqn0; *]*)
     (* 4 *)
+    let same_pair (u1, v1) (u2, v2) =
+      equal_2w ~cmp_v (u1, v1) (u2, v2) || equal_2w ~cmp_v (u1, v1) (v2, u2) in
+    let keep_live_extrema eqs live src =
+      if src = [] || live = [] then []
+      else
+        let src' = List.map (subst_2w ~cmp_v eqs) src in
+        List.filter (fun p -> List.exists (same_pair p) src') live in
     let rec loop validation eq_trs
         eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+        src_optis0 src_suboptis0
         c0eqn c0ineqn c0optis c0suboptis =
       (*[* let ddepth = incr debug_dep; !debug_dep in *]*)
       incr counter; if !counter > !abd_timeout_count then raise Timeout;
@@ -2705,7 +2714,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                    "Numeric SCA: skipping", None, dummy_loc)))
           else raise
               (Result (eqs_acc0, ineqs_acc0, optis_acc, suboptis_acc,
-                       validation)) in
+                       src_optis0, src_suboptis0, validation)) in
       (* 5 *)
       (* We get a substitution in [~eqs:(eqs_acc0 @ c0eqs)]
          because initial equations [c0eqs] are a solved form with
@@ -2749,7 +2758,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
           ddepth pr_w_subst eqs_acc0 pr_ineqs ineqs_acc0;
         *]*)
         loop validation eq_trs eqs_acc0
-          ineqs_acc0 optis_acc suboptis_acc c0eqn c0ineqn
+          ineqs_acc0 optis_acc suboptis_acc src_optis0 src_suboptis0 c0eqn c0ineqn
           c0optis c0suboptis)
       else
         (* 7 *)
@@ -2762,7 +2771,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       (* FIXME: do opti or subopti atoms make it to here? *)
       let try_trans validation
           (((eqs_acc, ineqs_acc, optis_acc, suboptis_acc),
-            new_eqn, new_ineqn, _, _), optin, suboptin) =
+            new_eqn, new_ineqn, _, _), optin, suboptin, src_optis_in, src_suboptis_in) =
         (*[* Format.printf
           "NumS.abd_simple: trans-validation-prems:@\n%a@\n%!"
           (pr_line_list "| "
@@ -2829,10 +2838,12 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
            @\neqs=@ %a@\nineqs=@ %a@\n%!"
           ddepth pr_w_subst eqs_acc pr_ineqs ineqs_acc;
         *]*)
+        let src_optis = keep_live_extrema eqs_acc optis_acc src_optis_in
+        and src_suboptis = keep_live_extrema eqs_acc suboptis_acc src_suboptis_in in
         (* (try                         *)
         loop validation eq_trs eqs_acc ineqs_acc optis_acc suboptis_acc
-          c0eqn c0ineqn c0optis c0suboptis in
-      let try_trans_a a' =
+          src_optis src_suboptis c0eqn c0ineqn c0optis c0suboptis in
+      let try_trans_a ?(source_ext=false) a' =
         spend_candidate ();
         try
           (* 7a *)
@@ -2856,7 +2867,9 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
               ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
               ~optis:(optin @ optis_acc) ~suboptis:(suboptin @ suboptis_acc)
               ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
-          try_trans validation (acc, optin, suboptin)
+          let src_optis_in = if source_ext then optin @ src_optis0 else src_optis0
+          and src_suboptis_in = if source_ext then suboptin @ src_suboptis0 else src_suboptis0 in
+          try_trans validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)
         (* with Contradiction _ -> ()) *)
         with
         | Terms.Contradiction (_,msg,tys,_) (*[* as e *]*) ->
@@ -2886,7 +2899,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
             then validate_incr
                 ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation (Leq_w w')
             else validation in
-          try_trans validation (acc', [], [])
+          try_trans validation (acc', [], [], src_optis0, src_suboptis0)
         (* with Contradiction _ -> ()) *)
         with
         | Terms.Contradiction (_,msg,tys,_) (*[* as e *]*) ->
@@ -2980,17 +2993,44 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
           | _ -> ());
          (* A bound derived from the premise can fix a private witness
             before projection sees all its extremum arms. Try the source
-            relation first so the witness can still vary with the key. *)
+            relation first so the witness can still vary with the key.
+            Check pending source extrema in this branch, surviving source
+            extrema carried from earlier branches, and source extrema of
+            branches still waiting; search-generated extrema in the
+            accumulator are excluded by provenance. *)
          let key_v v = uni_v v || VarSet.mem v bvs in
-         let shares_witness pair =
-           let vs = fvs_2w (subst_2w ~cmp_v eqs_acc0 pair) in
-           VarSet.exists (fun v -> not (key_v v) && VarSet.mem v vs) w_fvs in
+         let shares_witness_under eqs target_vs pair =
+           let vs = fvs_2w (subst_2w ~cmp_v eqs pair) in
+           VarSet.exists (fun v -> not (key_v v) && VarSet.mem v vs) target_vs in
+         let shares_witness = shares_witness_under eqs_acc0 w_fvs in
+         let has_source_extremum () =
+           List.exists shares_witness c0optis
+           || List.exists shares_witness c0suboptis
+           || List.exists shares_witness src_optis0
+           || List.exists shares_witness src_suboptis0
+           || List.exists (fun (id, eqns, sb0, pairs) ->
+                id <> br_id && not (Ints.mem id done_ids) &&
+                let combined_eqs =
+                  if eqns = [] then eqs_acc0
+                  else if MonMap.is_empty eqs_acc0 then sb0
+                  else
+                    try
+                      let sb, _, _, _ =
+                        solve ~charge:(search_row_charge "abd_simple.pending_extrema")
+                          ~eqs:eqs_acc0 ~eqn:eqns ~cmp_v ~cmp_w uni_v in
+                      sb
+                    with Terms.Contradiction _ | Projection_limit -> eqs_acc0 in
+                let target_vs =
+                  if MonMap.is_empty combined_eqs then w_fvs
+                  else fvs_w (subst_w ~cmp_v combined_eqs w) in
+                List.exists (shares_witness_under combined_eqs target_vs) pairs)
+              branch_source_extrema in
          let cands =
            match cands with
            | _ :: _ :: _
              when VarSet.exists key_v w_fvs &&
                   VarSet.exists (fun v -> not (key_v v)) w_fvs &&
-                  (List.exists shares_witness c0optis || List.exists shares_witness c0suboptis) ->
+                  has_source_extremum () ->
              let source, derived = List.partition (fun (source, _, _) -> source) cands in
              if Trace.enabled () then (
                (* There is at most one source candidate. It moves only
@@ -3016,7 +3056,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
          (match a0 with
           | Subopti_w pair -> try_dominance pair; try_input_bound pair
           | _ -> ());
-         try_trans_a a0;
+         try_trans_a ~source_ext:true a0;
          (* [try_trans_a a0] already tried the identity transform. *)
          laziter
            (fun tr ->
@@ -3026,14 +3066,14 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                  on a0=@ %a@ ...@\n%!"
                 ddepth pr_w tr pr_w_atom a0;
               *]*)
-              try_trans_a (trans_w_atom ~cmp_v tr a0)) eq_trs;
+              try_trans_a ~source_ext:true (trans_w_atom ~cmp_v tr a0)) eq_trs;
          (match a0 with
           | Subopti_w pair ->
             if try_projected_subopti ~spend_first ~cmp_v ~qcmp_v ~uni_v ~bvs
-                 ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a pair then (
+                 ~eqs_acc0 ~d_eqn' ~d_ineqn' ~try_trans_a:(try_trans_a ~source_ext:true) pair then (
               passes := true;
               loop validation eq_trs eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
-                c0eqn c0ineqn c0optis c0suboptis)
+                src_optis0 src_suboptis0 c0eqn c0ineqn c0optis c0suboptis)
           | _ -> ()));
       if not !passes then (
         (* 7c *)
@@ -3070,7 +3110,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         let eq_trs = List.fold_left add_eq_tr eq_trs d_eqn' in
         try
           loop validation eq_trs eqs_i ineqs_i optis_i suboptis_i
-            c_eqn0 c_ineqn0 c_optis0 c_suboptis0
+            src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
         with Terms.Contradiction _ (*[* as e *]*) ->
           (*[* Format.printf
             "NumS.abd_simple: trying more rotations because:@\n%a@\n%!"
@@ -3084,12 +3124,13 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
           let fitted = fit ~spend_first ~cmp_v samples d_eqs0 c_eqn0 in
           if not (WSet.is_empty fitted) then
             try loop validation (laz_of_list (WSet.elements fitted)) eqs_i ineqs_i optis_i suboptis_i
-                c_eqn0 c_ineqn0 c_optis0 c_suboptis0
+                src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
             with Terms.Contradiction _ -> () in
         try_fits sample_rotations;
         if use_fit joint_search then try_fits joint_sample_rotations);
       None
-    with Result (ans_eqs, ans_ineqs, ans_optis, ans_suboptis, validation) ->
+    with Result (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
+                 ans_src_optis, ans_src_suboptis, validation) ->
       (*[* Format.printf "NumS.abd_simple: result:\
                            @\neqs=@ %a@\nineqs=@ %a@\n%!"
         pr_w_subst ans_eqs pr_ineqs ans_ineqs; *]*)
@@ -3097,7 +3138,8 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         "NumS.abd_simple: result-validation-prems:@\n%a@\n%!"
         (pr_line_list "| "
            (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
-      Some ((ans_eqs, ans_ineqs, ans_optis, ans_suboptis), validation)
+      Some (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
+             ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids), validation)
   with (* failed premise/\conclusion *)
   | Terms.Contradiction _ -> None
   | Candidates_exhausted ->
@@ -3126,7 +3168,8 @@ let make_cmp q v1 v2 =
 
 
 module NumAbd = struct
-  type accu = w_subst * ineqs * optis * suboptis
+  type answer = w_subst * ineqs * optis * suboptis
+  type accu = answer * optis * suboptis * Ints.t
   type args = {
     round_int : bool;
     cmp_v : (var_name -> var_name -> int);
@@ -3139,40 +3182,40 @@ module NumAbd = struct
     bvs : VarSet.t;
     xbvs : (int * VarSet.t) list;
     nonparam_vars : VarSet.t;
-    samples : w_subst list}
-  type answer = accu
+    samples : w_subst list;
+    branch_source_extrema : (int * w list * w_subst * (w * w) list) list}
   type br_state = t_br_state
   type validation = t_validation
   type discarded = w list * w list * optis * suboptis
-  (** Unsplit premise disjunctions, linear premise case, conclusion. *)
+  (** Branch index, unsplit premise disjunctions, linear premise case, conclusion. *)
   type branch =
-      suboptis * (w list * w list) * (w list * w list * optis * suboptis)
+      int * (suboptis * (w list * w list) * (w list * w list * optis * suboptis))
 
   let abd_fail_timeout = abd_fail_timeout_count
   let abd_fail_flag = abd_fail_flag
 
   let abd_simple
       {round_int; samples; qcmp_v; cmp_w; cmp_v; uni_v; bvs; xbvs; nonparam_vars;
-       b_of_v; orig_ren; upward_of}
+       b_of_v; orig_ren; upward_of; branch_source_extrema}
       ~discard ~validation ~validate ~neg_validate acc br =
     abd_simple ~round_int ~samples ~qcmp_v ~cmp_w cmp_v ~orig_ren ~b_of_v ~upward_of
-      uni_v ~bvs ~xbvs ~nonparam_vars
+      uni_v ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
       ~discard ~validation ~validate ~neg_validate 0 acc br
 
-  let extract_ans ans = ans
+  let extract_ans (ans, _, _, _) = ans
 
   (* FIXME *)
-  let discard_ans (eqs, ineqs, optis, suboptis) =
+  let discard_ans ((eqs, ineqs, optis, suboptis), _, _, _) =
     unsubst eqs, unsolve ineqs, optis, suboptis
 
-  let concl_of_br ((_, _, concl) : branch) =
+  let concl_of_br ((_, (_, _, concl)) : branch) =
     num_to_formula (cnj_to_num_formula concl)
 
   let is_taut (eqs, ineqs, optis, suboptis) =
     MonMap.is_empty eqs && MonMap.is_empty ineqs && optis=[] && suboptis=[]
 
-  let pr_branch pp (_, (d_eqn, d_ineqn),
-                    (c_eqn, c_ineqn, c_optis, c_suboptis)) =
+  let pr_branch pp (_, (_, (d_eqn, d_ineqn),
+                        (c_eqn, c_ineqn, c_optis, c_suboptis))) =
     Format.fprintf pp
       "@[<2>d_eqn=%a@\nd_ineqn=%a@\n⟹@\nc_eqn=%a@\nc_ineqn=%a@\nc_optis=%a@\nc_suboptis=%a@\n@]"
       pr_eqn d_eqn pr_ineqn d_ineqn
@@ -3724,11 +3767,64 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
              | _ -> false)
            (List.map (expand_atom true) concl_eqs))
       unproc_brs in
-  let ans = JCA.abd
-      {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
-       upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars}
-      ~discard validation ~validate ~neg_validate
-      (MonMap.empty, MonMap.empty, [], []) brs in
+  let brs = List.mapi (fun id br -> id, br) brs in
+  let branch_source_extrema =
+    map_some (fun (id, (_, (d_eqn, d_ineqn), (c_eqn, _, c_optis, c_suboptis))) ->
+        if c_optis = [] && c_suboptis = [] then None
+        else
+          let live_optis, live_suboptis =
+            if d_eqn = [] && d_ineqn = [] then c_optis, c_suboptis
+            else
+              match
+                solve ~charge:(search_row_charge "abd_branches.prepare")
+                  ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v
+              with
+              | exception Terms.Contradiction _ -> [], []
+              | exception Projection_limit -> c_optis, c_suboptis
+              | p_eqs, p_ineqs, _, _ ->
+                let undischarged is_opti pair =
+                  try
+                    not (implies_case ~round_int
+                           ~charge:(search_row_charge "abd_branches.prepare")
+                           ~cmp_v ~cmp_w q.uni_v p_eqs p_ineqs [] []
+                           (if is_opti then [pair] else [])
+                           (if is_opti then [] else [pair]))
+                  with Projection_limit -> true in
+                List.filter (undischarged true) c_optis,
+                List.filter (undischarged false) c_suboptis in
+          let pairs = live_optis @ live_suboptis in
+          if pairs = [] then None
+          else
+            let rev_sb =
+              if d_eqn = [] then MonMap.empty
+              else
+                try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs d_eqn
+                with Terms.Contradiction _ -> MonMap.empty in
+            let pairs =
+              if MonMap.is_empty rev_sb then pairs
+              else List.map (subst_if_qv_2w ~uni_v:q.uni_v ~bvs ~cmp_v rev_sb) pairs in
+            let eqns = c_eqn @ d_eqn in
+            let eqns =
+              if MonMap.is_empty rev_sb then eqns
+              else List.filter (not % zero_p) (List.map (subst_w ~cmp_v rev_sb) eqns) in
+            let sb0 =
+              if eqns = [] then MonMap.empty
+              else
+                try
+                  let sb, _, _, _ =
+                    solve ~charge:(search_row_charge "abd_branches.prepare")
+                      ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
+                  sb
+                with Terms.Contradiction _ | Projection_limit -> MonMap.empty in
+            Some (id, eqns, sb0, pairs))
+      brs in
+  let ans =
+    NumAbd.extract_ans
+      (JCA.abd
+         {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
+          upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}
+         ~discard validation ~validate ~neg_validate
+         ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
