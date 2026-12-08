@@ -38,6 +38,7 @@ type checked_candidate = {
 type 'a found = {
   value : 'a;
   state : snapshot;
+  flags : Defs.solver_flags;
   mutable checked : checked_candidate option;
 }
 
@@ -165,7 +166,7 @@ let solve driver ~finish ~leaf ~layers problem =
     | Some cc -> Ok cc
     | None ->
       restore f.state;
-      Defs.clear_solver_flags ();
+      Defs.restore_solver_flags f.flags;
       let finished =
         try Ok (finish f.value)
         with exn when is_search_failure exn -> Error exn in
@@ -195,7 +196,7 @@ let solve driver ~finish ~leaf ~layers problem =
     Defs.clear_solver_flags ();
     try
       let value = leaf p in
-      let f = { value; state = save (); checked = None } in
+      let f = { value; state = save (); flags = Defs.save_solver_flags (); checked = None } in
       if tentative then Ok f
       else
         match check_found f with
@@ -215,14 +216,14 @@ let solve driver ~finish ~leaf ~layers problem =
       let rec run_candidates ~tentative ~speculative current = function
         | Nothing -> current
         | Answer value ->
-          let f = { value; state = save (); checked = None } in
+          let f = { value; state = save (); flags = Defs.empty_solver_flags; checked = None } in
           if tentative then Ok f
           else
             (match check_found f with
              | Ok _ -> Ok f
              | Error (exn, refuted) -> Error (make_failure ~refuted p exn))
         | Answer_or (value, on_fail) ->
-          let f = { value; state = save (); checked = None } in
+          let f = { value; state = save (); flags = Defs.empty_solver_flags; checked = None } in
           if tentative then Ok f
           else
             (match check_found f with

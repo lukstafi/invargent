@@ -2730,23 +2730,31 @@ let rec agree2 : ∀n. Integer n → Bool =
                 restore_flags saved_flags)
             (fun () ->
                Invariants.timeout_count := 0;
-               let default_flags, reached =
-                 Strategy.without [] (fun () ->
-                     assert_rejected "attempt 1 fails in term abduction" Type_abduction
-                       (fun () -> ignore (infer_source ~check:false source));
-                     snapshot_flags (), Strategy.reached ()) in
+               let has_timeout lines =
+                 List.exists (starts_with "TRACE solve timeout") lines in
+               let (default_flags, reached), default_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without [] (fun () ->
+                         assert_rejected "attempt 1 fails in term abduction" Type_abduction
+                           (fun () -> ignore (infer_source ~check:false source));
+                         snapshot_flags (), Strategy.reached ())) in
                let _, tt, tf, _, _, _, _, _, it, _ = default_flags in
                assert_bool "branch_packages should be reached"
                  (List.memq Strategy.branch_packages reached);
+               assert_bool "branch_packages retry should actually hit solver timeout"
+                 (has_timeout default_trace);
                assert_bool "term timeout flag from attempt 1 must survive" tt;
                assert_bool "term fail flag from attempt 1 must survive" tf;
                assert_bool "iteration timeout flag from retry must not leak" (not it);
-               let off_flags =
-                 Strategy.without ["branch_packages"] (fun () ->
-                     assert_rejected "without branch_packages attempt 1 fails in term abduction"
-                       Type_abduction
-                       (fun () -> ignore (infer_source ~check:false source));
-                     snapshot_flags ()) in
+               let off_flags, off_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["branch_packages"] (fun () ->
+                         assert_rejected "without branch_packages attempt 1 fails in term abduction"
+                           Type_abduction
+                           (fun () -> ignore (infer_source ~check:false source));
+                         snapshot_flags ())) in
+               assert_bool "disabled run must not hit solver timeout"
+                 (not (has_timeout off_trace));
                assert_equal ~msg:"disabling branch_packages keeps the same diagnostic flags"
                  off_flags default_flags);
           let ok_source =

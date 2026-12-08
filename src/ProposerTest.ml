@@ -498,7 +498,36 @@ let tests = "Proposer" >::: [
                 raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
               else "ok" in
             Proposer.item driver3 ~finish ~leaf:leaf3 ~layers:[keep_retry_layer] 0;
-            assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ())));
+            assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ());
+            (* Deferred finishing of a Tentative candidate restores that candidate's
+               own flags even after a competing Tentative trial clobbered globals. *)
+            let driver4 = Proposer.create () in
+            let leaf4 step =
+              if step = 0 then (
+                NumS.abd_timeout_flag := true;
+                "cand0")
+              else (
+                Invariants.timeout_flag := true;
+                raise (NoAnswer (Type_sort, "competing", None, dummy_loc))) in
+            let finish4 _ = raise (NoAnswer (Num_sort, "finish failed", None, dummy_loc)) in
+            let deferred_layer = Proposer.make_layer [
+                {
+                  switch = None;
+                  ask = Instead (fun _p ->
+                      Some (fun () ->
+                          Tentative (0, function
+                              | Ok cand0 ->
+                                Tentative (1, fun _ -> Keep cand0)
+                              | Error e -> Fail e)));
+                };
+              ] in
+            (match Proposer.item driver4 ~finish:finish4 ~leaf:leaf4 ~layers:[deferred_layer] 0 with
+             | () -> assert_failure "expected finish failure"
+             | exception NoAnswer (Num_sort, "finish failed", None, _) ->
+               assert_equal
+                 Defs.{ empty_solver_flags with num_timeout = true }
+                 (Defs.save_solver_flags ())
+             | exception exn -> assert_failure ("unexpected: " ^ Printexc.to_string exn))));
 
     "-no_cycles bypasses Cycles plugin, rejects witnessed cyclic fixtures, and keeps acyclic numeric aliases" >:: (fun () ->
         Cycles.without (fun () ->
