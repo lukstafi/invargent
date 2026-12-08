@@ -1,7 +1,7 @@
 (* In-place twin of [liquid_bsearch2_harder4_annotated.gadt]. [look] stays
    local to [bsearch] and carries its type where it is defined. The other
-   changes from [liquid_bsearch2_harder4.gadt] are the twin's: the floor
-   [div2], [efunction] for [bsearch], and the [eif lo <= m] cut. *)
+   changes from [liquid_bsearch2_harder4.gadt] are the twin's: [efunction]
+   for [bsearch] and the [eif lo <= m] cut. *)
 
 datatype Array : type * int
 external let array_make :

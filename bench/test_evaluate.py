@@ -1763,6 +1763,21 @@ class FloorDivisionControlsTest(unittest.TestCase):
             os.path.join(evaluate.EXAMPLES, "liquid_bcopy.gadt"),
         )
 
+    def test_no_non_control_fixture_declares_exact_division(self):
+        offenders = []
+        for path in sorted(glob.glob(os.path.join(evaluate.EXAMPLES, "*.gadt"))):
+            name = os.path.basename(path)[:-len(".gadt")]
+            if name.endswith("_exact"):
+                continue
+            if floor_division.EXACT.search(read_text(path)):
+                offenders.append(name)
+        self.assertEqual(
+            offenders,
+            [],
+            "non-control fixtures must not declare exact div2/div4: "
+            + ", ".join(offenders),
+        )
+
     def test_check_program_flags_enforces_exact_control_pairing_and_flags(self):
         if not os.path.exists(CHECK_FLAGS_EXE):
             raise AssertionError(
