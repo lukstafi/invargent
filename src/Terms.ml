@@ -146,12 +146,16 @@ let clause_loc (pat, _, exp) =
   loc_union (pat_loc pat) (expr_loc exp)
 
 (* The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
-   and literals, and with a [let] or a [match] of values around values: a
-   [match] is the application of a [function] to its scrutinee. Evaluating
-   one calls no function, so it allocates no state that two instances of
-   its type could share. *)
+   and literals, with arithmetic on values, and with a [let] or a [match] of
+   values around values: a [match] is the application of a [function] to its
+   scrutinee. Evaluating one calls no function, so it allocates no state
+   that two instances of its type could share. Arithmetic counts because
+   the parser puts a sum in the guard it writes for the else arm of a
+   numeric [if]. *)
 let rec is_value = function
   | Var _ | Num _ | String _ | Lam _ | ExLam _ -> true
+  | NumAdd (a, b, _) -> is_value a && is_value b
+  | NumCoef (_, a, _) -> is_value a
   | Cons (_, args, _) -> List.for_all is_value args
   | Letin (_, _, e1, e2, _) -> is_value e1 && is_value e2
   | Letrec (_, _, x, e1, e2, _) -> is_rec_value x e1 && is_value e2
@@ -159,18 +163,25 @@ let rec is_value = function
     is_value arg && List.for_all (fun (_, guards, body) ->
         List.for_all (fun (a, b) -> is_value a && is_value b) guards &&
         is_value body) cls
-  | NumAdd _ | NumCoef _ | App _ | AssertFalse _ | RuntimeFailure _
-  | AssertLeq _ | AssertEqty _ -> false
+  | App _ | AssertFalse _ | RuntimeFailure _ | AssertLeq _ | AssertEqty _ ->
+    false
 
 (* What [let rec x] may bind, the [v] of [μx.v]: a function, or a
    constructor applied to values, where a variable may be [x] itself. Another
-   variable alone is an alias of a value. [x] alone defines nothing. *)
-and is_rec_value x = function
+   variable alone is an alias of a value. [x] alone defines nothing, unless
+   a local binding around it has taken the name. *)
+and is_rec_value x e = rec_value (Some x) e
+
+and rec_value self = function
   | Lam _ | ExLam _ -> true
-  | Var (y, _) -> y <> x
+  | Var (y, _) -> self <> Some y
   | Cons (_, args, _) -> List.for_all is_value args
-  | Letin (_, _, e1, e2, _) -> is_value e1 && is_rec_value x e2
-  | Letrec (_, _, y, e1, e2, _) -> is_rec_value y e1 && is_rec_value x e2
+  | Letin (_, p, e1, e2, _) ->
+    let shadowed = match self with
+      | Some x -> List.mem x (pat_vars [] p) | None -> false in
+    is_value e1 && rec_value (if shadowed then None else self) e2
+  | Letrec (_, _, y, e1, e2, _) ->
+    is_rec_value y e1 && rec_value (if self = Some y then None else self) e2
   | Num _ | String _ | NumAdd _ | NumCoef _ | App _ | AssertFalse _
   | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
 

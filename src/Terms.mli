@@ -70,8 +70,9 @@ val clause_loc : ('a, 'b) clause -> lc
     patterns and local bindings. *)
 val expr_uses_var : string -> ('a, 'b) expr -> bool
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
-    and literals, and with a [let] or a [match] of values around values.
-    Only the definition of a value is generalized (#261). *)
+    and literals, with arithmetic on values, and with a [let] or a [match]
+    of values around values. Only the definition of a value is generalized
+    (#261). *)
 val is_value : ('a, 'b) expr -> bool
 (** [is_rec_value x e]: what [let rec x] may bind, the [v] of the thesis's
     [μx.v]: a function, a constructor applied to values, or a variable

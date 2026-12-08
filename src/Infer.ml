@@ -4248,7 +4248,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 x, (gvs, phi, ety) in
               let typ_sch_ex xres = if hides xres then pack xres else plain xres in
               let typ_schs = List.map typ_sch_ex env in
-              if not generalizes then List.iter (refuse_generalization loc) typ_schs;
               let pat, e, top_sch =
                 if packed_vars = [] then pat, e, top_sch else
                   let packed = List.map (fun (x, (_, _, ty)) ->
@@ -4268,6 +4267,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            TCons (tuple, tys) in
                   p', App (Lam (None, [pat, [], body], loc), e, loc),
                   (VarSet.elements gvs, phi, ty) in
+              (* The definition's scheme is the one the checker tests, after
+                 any hidden type has been packed. *)
+              if not generalizes then
+                List.iter (refuse_generalization loc)
+                  ((item_name_of_pat p_pat, top_sch) :: typ_schs);
               let pkg_ws =
                 if packed_vars = [] then package_witnesses !package_openings q sb_raw scopes elim_extypes
                 else [] in

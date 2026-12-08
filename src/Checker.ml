@@ -660,9 +660,12 @@ let bound_schemes st p sch schs loc =
     schs
 
 (* A toplevel [let] generalizes only a value (#261). A toplevel scheme is
-   closed, so every variable in a published type would be generalized.
-   [values] is off for the Horn export, whose schemes have variables in
-   place of the index terms it abstracts. *)
+   closed, so every variable in a type would be generalized. The scheme of
+   the definition is tested with the schemes it publishes: each published
+   one is checked against its own instance of it, so a variable there would
+   let two names of one value take different instances. [values] is off for
+   the Horn export, whose schemes have variables in place of the index terms
+   it abstracts. *)
 let ungeneralized_unless_value ~values e schs loc =
   if values && not (is_value e) then
     List.iter (fun (x, (_, _, ty)) ->
@@ -702,7 +705,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattic
   | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
-    ungeneralized_unless_value ~values e schs loc;
+    ungeneralized_unless_value ~values e ((x, sch) :: schs) loc;
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
@@ -710,7 +713,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattic
   | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
-    ungeneralized_unless_value ~values e schs loc;
+    ungeneralized_unless_value ~values e ((pr_to_str pr_pat p, sch) :: schs) loc;
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in

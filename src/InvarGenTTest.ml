@@ -1170,7 +1170,10 @@ let bad = function arr ->
         assert_scheme ~check:true "∀a. a → a" "same"
           "let id = function x -> x\nlet rec same = id";
         assert_scheme ~check:true "∀a. a → a" "f"
-          "let rec f = let rec g = function x -> x in function y -> g y");
+          "let rec f = let rec g = function x -> x in function y -> g y";
+        (* A local binding that takes the name hides the recursive one. *)
+        assert_scheme ~check:true "Bool" "flag"
+          "let rec flag : Bool = let flag = True in flag");
       "#261: a toplevel let generalizes a value" >:: (fun () ->
         assert_scheme ~check:true "∀a, b. (a → a, b → b)" "pair"
           "let pair = ((function x -> x), (function y -> y))";
@@ -1179,7 +1182,14 @@ let bad = function arr ->
           "let pick = match True with True -> (function x -> x) | False -> (function y -> y)";
         (* A call whose type has no variable needs no generalization. *)
         assert_scheme ~check:true "Integer 3" "three"
-          "let id = function x -> x\nlet three = id 3");
+          "let id = function x -> x\nlet three = id 3";
+        (* A numeric [if] of values is a value: the parser's guard for its
+           else arm adds one to an operand. *)
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_scheme "∀a. a → a" "pick"
+              "let pick = if 1 <= 2 then (function x -> x) else (function y -> y)"));
       "#261: the checker refuses a non-value on its own" >:: (fun () ->
         (* The checker does not rely on inference having refused these. *)
         let open Terms in
@@ -1195,11 +1205,23 @@ let bad = function arr ->
           [ILetRecVal (None, "g", Var ("g", loc), ([a], [], TVar a), [],
                        no_choices, Inferred, loc)];
         let any = "any", ([a], [], Fun (TCons (booltype, []), TVar a)) in
+        let call = App (Var ("any", loc), Cons (CNam "True", [], loc), loc) in
+        let prim = IPrimVal (None, fst any, snd any, Aux.Right "fun _ -> assert false", loc) in
         refused "definition of v is not a value"
-          [IPrimVal (None, fst any, snd any, Aux.Right "fun _ -> assert false", loc);
-           ILetVal (None, PVar ("v", loc),
-                    App (Var ("any", loc), Cons (CNam "True", [], loc), loc),
+          [prim;
+           ILetVal (None, PVar ("v", loc), call,
                     ([a], [], TVar a), ["v", ([a], [], TVar a)],
+                    no_choices, Inferred, loc)];
+        (* A pattern over a call: each name is published at a type without
+           variables, but as an instance of a scheme that has one, so the two
+           names could take different instances of one value. *)
+        let bool = TCons (booltype, []) and unit = TCons (tuple, []) in
+        refused "is not a value"
+          [prim;
+           ILetVal (None, PCons (tuple, [PVar ("x", loc); PVar ("y", loc)], loc),
+                    Cons (tuple, [call; call], loc),
+                    ([a], [], TCons (tuple, [TVar a; TVar a])),
+                    ["x", ([], [], bool); "y", ([], [], unit)],
                     no_choices, Inferred, loc)]);
       "#188: a self-referential dead local let rec is not a value (#261)" >:: (fun () ->
         (* Once accepted in a dead arm and erased on export. *)
