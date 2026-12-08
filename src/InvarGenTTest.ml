@@ -2941,6 +2941,159 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
         assert_bool actual (signature_tokens "Tag B → Bool" = signature_tokens actual);
         check_and_run annot);
+      "#178: budget hints stay on the reported attempt across retries" >::: [
+        "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
+          let source =
+            "datatype Switch\n\
+             datacons L : Switch\n\
+             datacons R : Switch\n\
+             datatype Tag : type\n\
+             datacons TBool : Tag Bool\n\
+             datacons TInt : Tag (Integer 0)\n\
+             let hide : ∀a. Switch → Tag a → ∃b.b =\n\
+               fun s -> efunction t ->\n\
+                 (match s with\n\
+                  | L -> (fun x -> x)\n\
+                  | R -> (match t with TBool -> True | TInt -> 0))\n" in
+          let saved_iters = !Invariants.timeout_count
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Invariants.timeout_count := saved_iters;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               Invariants.timeout_count := 0;
+               let has_timeout lines =
+                 List.exists (starts_with "TRACE solve timeout") lines in
+               let (default_flags, reached), default_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without [] (fun () ->
+                         assert_rejected "attempt 1 fails in term abduction" Type_abduction
+                           (fun () -> ignore (infer_source ~check:false source));
+                         Defs.save_solver_flags (), Strategy.reached ())) in
+               assert_bool "branch_packages should be reached"
+                 (List.memq Strategy.branch_packages reached);
+               assert_bool "branch_packages retry should actually hit solver timeout"
+                 (has_timeout default_trace);
+               assert_bool "term timeout flag from attempt 1 must survive"
+                 default_flags.Defs.term_timeout;
+               assert_bool "term fail flag from attempt 1 must survive"
+                 default_flags.Defs.term_fail;
+               assert_bool "iteration timeout flag from retry must not leak"
+                 (not default_flags.Defs.iter_timeout);
+               let off_flags, off_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["branch_packages"] (fun () ->
+                         assert_rejected "without branch_packages attempt 1 fails in term abduction"
+                           Type_abduction
+                           (fun () -> ignore (infer_source ~check:false source));
+                         Defs.save_solver_flags ())) in
+               assert_bool "disabled run must not hit solver timeout"
+                 (not (has_timeout off_trace));
+               assert_equal ~msg:"disabling branch_packages keeps the same diagnostic flags"
+                 off_flags default_flags);
+          let ok_source =
+            source ^
+            "let left = let _ = hide L TBool in True\n\
+             let right = let _ = hide R TInt in True\n" in
+          let _, annot = infer_source ok_source in
+          check_and_run annot);
+        "value_patterns preserves attempt 1's iteration hint against a numeric retry" >:: (fun () ->
+          let iter_vs_num =
+            "datatype Packet : int\n\
+             datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
+             external let need_neg : ∀n[n ≤ -1]. Packet n → Bool = \"fun _ -> true\"\n\
+             let rec loop : ∀n,k. Packet n → Integer k → Bool =\n\
+               fun p x -> if x <= 0 then need_neg p else loop p (x - 1)\n" in
+          let saved_iters = !Invariants.timeout_count
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Invariants.timeout_count := saved_iters;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               Invariants.timeout_count := 1;
+               let has_failed lines =
+                 List.exists (starts_with "TRACE solve failed") lines in
+               let (default_flags, reached), default_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without [] (fun () ->
+                         assert_rejected "attempt 1 runs out of iterations" Not_converging
+                           (fun () -> ignore (infer_source ~check:false iter_vs_num));
+                         Defs.save_solver_flags (), Strategy.reached ())) in
+               assert_bool "value_patterns should be reached on iter_vs_num"
+                 (List.memq Strategy.value_patterns reached);
+               assert_bool "value_patterns retry should actually run and fail numerically"
+                 (has_failed default_trace);
+               assert_bool "iteration timeout flag from attempt 1 must survive"
+                 default_flags.Defs.iter_timeout;
+               assert_bool "numeric timeout flag from value_patterns retry must not leak"
+                 (not default_flags.Defs.num_timeout);
+               assert_bool "numeric candidate flag from value_patterns retry must not leak"
+                 (not default_flags.Defs.num_candidates);
+               assert_bool "numeric fail flag from value_patterns retry must not leak"
+                 (not default_flags.Defs.num_fail);
+               let off_flags, off_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["value_patterns"] (fun () ->
+                         assert_rejected "without value_patterns attempt 1 runs out of iterations"
+                           Not_converging
+                           (fun () -> ignore (infer_source ~check:false iter_vs_num));
+                         Defs.save_solver_flags ())) in
+               assert_bool "disabled run must only hit iteration timeout, not numeric failure"
+                 (not (has_failed off_trace));
+               assert_equal ~msg:"disabling value_patterns keeps the same iteration flags"
+                 off_flags default_flags));
+        "value_patterns preserves attempt 1's numeric timeout without leaking retry's fail hint" >:: (fun () ->
+          let header =
+            "datatype Packet : int\n\
+             datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
+             external let need_neg : ∀n[n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n" in
+          let num_timeout_vs_fail =
+            header ^
+            "let rec loop : ∀n. Packet n → Integer n → Bool =\n\
+               fun p x -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
+          let unpacked_retry =
+            header ^
+            "let rec loop : ∀n. Packet n → Integer n → Bool =\n\
+               fun p x -> match p with Pack _ -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
+          let saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () -> Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               let retry_flags =
+                 Strategy.without ["value_patterns"] (fun () ->
+                     assert_rejected "unpacked retry exhausts numeric fail limit" Num_budget
+                       (fun () -> ignore (infer_source ~check:false unpacked_retry));
+                     Defs.save_solver_flags ()) in
+               assert_bool "unpacked value-pattern search must actually set num_fail"
+                 retry_flags.Defs.num_fail;
+               let count_failed lines =
+                 List.length (List.filter (starts_with "TRACE solve failed") lines) in
+               let (default_flags, reached), default_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without [] (fun () ->
+                         assert_rejected "attempt 1 exhausts numeric timeout" Num_budget
+                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                         Defs.save_solver_flags (), Strategy.reached ())) in
+               assert_bool "value_patterns should be reached on num_timeout_vs_fail"
+                 (List.memq Strategy.value_patterns reached);
+               assert_bool "numeric timeout flag from attempt 1 must survive"
+                 default_flags.Defs.num_timeout;
+               assert_bool "numeric fail flag from value_patterns retry must not leak"
+                 (not default_flags.Defs.num_fail);
+               let off_flags, off_trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["value_patterns"] (fun () ->
+                         assert_rejected "without value_patterns attempt 1 exhausts numeric timeout"
+                           Num_budget
+                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                         Defs.save_solver_flags ())) in
+               assert_bool "value_patterns retry must run additional solver attempts"
+                 (count_failed default_trace > count_failed off_trace);
+               assert_equal ~msg:"disabling value_patterns keeps the same numeric flags"
+                 off_flags default_flags));
+      ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
           (pick_seed ^ "let f = function Pick n when 1 <= n -> 0 | Pick n -> True"));

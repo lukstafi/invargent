@@ -3117,19 +3117,23 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       ~on_escape:(fun p exn ->
           match exn with
           | Key_refuted ->
-            NumS.clear_abd_flags ();
+            Defs.clear_solver_flags ();
             Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
-                   flags = NumS.save_abd_flags ();
+                   flags = Defs.empty_solver_flags;
                    last = p;
                    refuted = false }
           | NumS.Guard_search_limit _ ->
             NumS.clear_abd_flags ();
-            if Lazy.force refutation then
+            let saved = Defs.save_solver_flags () in
+            if Lazy.force refutation then (
+              Defs.clear_solver_flags ();
               Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
-                     flags = NumS.save_abd_flags ();
+                     flags = Defs.empty_solver_flags;
                      last = p;
-                     refuted = false }
-            else None
+                     refuted = false })
+            else (
+              Defs.restore_solver_flags saved;
+              None)
           | _ -> None)
       [
         {
@@ -3798,13 +3802,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                              Problem ({ p with value_patterns = patterns }, function
                                  | Ok ans -> Keep ans
                                  | Error retry_fail ->
-                                   let chosen = prefer_unreachable ~fail retry_fail in
-                                   if chosen == retry_fail then Fail retry_fail else
-                                   let flags = match fail.exn with
-                                     | Contradiction (_, msg, _, _) when msg = unavailable_key_msg ->
-                                       NumS.{ timeout = false; candidates = false; fail = false }
-                                     | _ -> NumS.merge_abd_flags fail.flags retry_fail.flags in
-                                   Fail { fail with flags })))
+                                   Fail (prefer_unreachable ~fail retry_fail))))
                     | _ -> None);
               };
             ];
@@ -3888,7 +3886,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 match exn with
                 | NumS.Guard_search_limit msg ->
                   Some { exn = NoAnswer (Num_sort, msg, None, expr_loc p.expr);
-                         flags = NumS.save_abd_flags ();
+                         flags = Defs.save_solver_flags ();
                          last = p;
                          refuted = false }
                 | _ -> None)

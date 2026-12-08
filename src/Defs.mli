@@ -21,6 +21,35 @@ val force_nodeadcode : bool ref
     during constraint generalization. Default [true]. *)
 val guess_from_postcond : bool ref
 val deadcode_flag : bool ref
+val term_abd_timeout_flag : bool ref
+val term_abd_fail_flag : bool ref
+val num_abd_timeout_flag : bool ref
+val num_abd_candidates_flag : bool ref
+val num_abd_fail_flag : bool ref
+val order_abd_timeout_flag : bool ref
+val order_abd_fail_flag : bool ref
+val iter_timeout_flag : bool ref
+val unfinished_postcond_flag : bool ref
+
+(** Diagnostic flags set by abduction and invariant search, read by the CLI
+    after a failure unwinds. Kept in {!Defs} so {!Proposer}, {!Invariants},
+    and every sort share one snapshot without module cycles. *)
+type solver_flags = {
+  deadcode : bool;
+  term_timeout : bool;
+  term_fail : bool;
+  num_timeout : bool;
+  num_candidates : bool;
+  num_fail : bool;
+  order_timeout : bool;
+  order_fail : bool;
+  iter_timeout : bool;
+  unfinished_postcond : bool;
+}
+val empty_solver_flags : solver_flags
+val save_solver_flags : unit -> solver_flags
+val restore_solver_flags : solver_flags -> unit
+val clear_solver_flags : unit -> unit
 
 (** Source location for reporting parsing and inference problems. *)
 type span = Lexing.position * Lexing.position
