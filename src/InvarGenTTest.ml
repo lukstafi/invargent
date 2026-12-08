@@ -3625,12 +3625,54 @@ let rec rot = fun b c1 c2 c3 c4 ->
   if b then need_a c1 else rot True c2 c3 c4 c1
 |} in
         let old_timeout = !Invariants.timeout_count in
+        let old_bypass = !Invariants.pure_lattice_budget_bypass in
         Invariants.timeout_count := 2;
-        Fun.protect ~finally:(fun () -> Invariants.timeout_count := old_timeout) (fun () ->
+        Fun.protect ~finally:(fun () ->
+            Invariants.timeout_count := old_timeout;
+            Invariants.pure_lattice_budget_bypass := old_bypass) (fun () ->
+            (* Positive run: budget bypass lets pure-lattice fixpoint run past pass 2. *)
+            Invariants.pure_lattice_budget_bypass := true;
             let _, annot = infer_source src in
+            let pass_reached = !Invariants.last_solve_pass in
             InvarGenT.check_annotated annot;
-            let printed = Format.asprintf "%a" Terms.pr_signature annot in
-            assert_bool printed (contains printed "val rot")));
+            assert_bool
+              (Printf.sprintf "expected rot to require > 2 passes, got %d" pass_reached)
+              (pass_reached > 2);
+            let rot_scheme = List.find_map (function
+                | Terms.ILetRecVal (_, "rot", _, scheme, _, _, _, _) -> Some scheme
+                | _ -> None) annot in
+            (match rot_scheme with
+             | None -> assert_failure "expected inferred scheme for rot"
+             | Some (vs, phi, ty) ->
+               let rec cap_vars = function
+                 | Terms.Fun (Terms.TCons (Terms.CNam "Cap", [Terms.TVar v]), rest) ->
+                   v :: cap_vars rest
+                 | Terms.Fun (_, rest) -> cap_vars rest
+                 | _ -> [] in
+               let params = cap_vars ty in
+               assert_equal ~printer:string_of_int 4 (List.length params);
+               assert_equal ~printer:string_of_int 4
+                 (Defs.VarSet.cardinal (Defs.vars_of_list params));
+               let lat_atoms = List.filter_map (function
+                   | Terms.A (Terms.Lattice_atom a) -> Some a
+                   | _ -> None) phi in
+               let expected = List.map (fun v ->
+                   LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.LVar v, Defs.dummy_loc))
+                   params in
+               assert_bool
+                 (Format.asprintf
+                    "expected rot guard equivalent to A ≤ e on all 4 parameters (vs=%a), got:\n%a"
+                    Defs.pr_vars (Defs.vars_of_list vs) Terms.pr_signature annot)
+                 (LatticeS.equiv_formula lat_atoms expected));
+            (* Negative control: disabling pure_lattice_budget_bypass hits timeout_count=2. *)
+            Invariants.pure_lattice_budget_bypass := false;
+            match infer_source src with
+            | _ ->
+              assert_failure "expected NoAnswer when pure_lattice_budget_bypass is disabled at timeout_count=2"
+            | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ()
+            | exception exn ->
+              assert_failure ("expected NoAnswer(Type_sort, \"Answers do not converge\"), got: "
+                              ^ Printexc.to_string exn)));
       "#26: ground lattice precondition preserved, ground guard abduced, and compound-index witness inferred" >:: (fun () ->
         (* 1. Written ground lattice precondition [⊤ ≤ A] is preserved on recursive def. *)
         let ground_written = {|

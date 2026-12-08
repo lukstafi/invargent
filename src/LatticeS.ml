@@ -1058,13 +1058,19 @@ module LatticeAbdParams = struct
           if VarSet.mem x args.bvs then acc else acc + 1) (fvs_term t) 0 in
     let nonparam_count t =
       VarSet.fold (fun x acc ->
-          if VarSet.mem x args.nonparam_vars then acc + 1 else acc) (fvs_term t) 0 in
+          if VarSet.mem x args.nonparam_vars then acc else acc) (fvs_term t) 0 in
     let score u v =
       let new_ext =
         (if is_ext u && u <> a then 1 else 0)
         + (if is_ext v && v <> b then 1 else 0) in
       let nb = non_bvs_count u + non_bvs_count v in
       let np = nonparam_count u + nonparam_count v in
+      (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
+         under [prem_st]) over strict inequality jumps ([a < u] or [v < b]),
+         so recursive branches do not over-strengthen [A ≤ e2] into [e1 ≤ e2]. *)
+      let strict_jumps =
+        (if implies_leq_state poset prem_st u a then 0 else 1)
+        + (if implies_leq_state poset prem_st b v then 0 else 1) in
       let exact = if u = a && v = b then 0 else 1 in
       let ext = (if is_ext u then 1 else 0) + (if is_ext v then 1 else 0) in
       let kind = match is_const u, is_const v with
@@ -1078,7 +1084,7 @@ module LatticeAbdParams = struct
         if is_const v then - (consts_below_term poset v)
         else if v = b then -(k + 2) else 0 in
       let has_nb = if nb > 0 then 1 else 0 in
-      (new_ext, has_nb, np, exact, nb, ext, kind, u_weak + v_weak,
+      (new_ext, has_nb, np, strict_jumps, exact, nb, ext, kind, u_weak + v_weak,
        term_size u + term_size v, Stdlib.compare u v) in
     let cands = ref [] in
     let seen_pairs = Hashtbl.create 32 in

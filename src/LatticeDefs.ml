@@ -120,6 +120,26 @@ let rec flatten_meet acc = function
   | Meet (a, b) -> flatten_meet (flatten_meet acc a) b
   | t -> t :: acc
 
+let rec term_size = function
+  | Bot | Top | Const _ | LVar _ -> 1
+  | Join (a, b) | Meet (a, b) -> 1 + term_size a + term_size b
+
+(* Keep a deterministic representative from [parts] under [absorbed_by].
+   Sorting smaller terms first and folding incrementally avoids dropping every
+   member when two structurally distinct operands absorb each other. *)
+let filter_absorbed ~absorbed_by parts =
+  let ordered = List.sort (fun a b ->
+      let c = compare (term_size a) (term_size b) in
+      if c <> 0 then c else Stdlib.compare a b) parts in
+  let rec go kept = function
+    | [] -> List.sort Stdlib.compare kept
+    | x :: rest ->
+      if List.exists (fun y -> absorbed_by x y) kept then go kept rest
+      else
+        let kept = List.filter (fun y -> not (absorbed_by y x)) kept in
+        go (x :: kept) rest in
+  go [] ordered
+
 let rec normalize_term ?(poset = !active_lattice) = function
   | (Bot | Top | Const _ | LVar _) as t -> t
   | Join (a, b) ->
@@ -128,9 +148,8 @@ let rec normalize_term ?(poset = !active_lattice) = function
     else
       let parts = List.filter (fun t -> t <> Bot) parts in
       let parts = List.sort_uniq Stdlib.compare parts in
-      (* Drop any term [x] absorbed by another term [y] with [x ≤ y]. *)
-      let kept = List.filter (fun x ->
-          not (List.exists (fun y -> y <> x && synt_leq poset x y) parts)) parts in
+      (* Drop any term [x] absorbed by a kept term [y] with [x ≤ y]. *)
+      let kept = filter_absorbed ~absorbed_by:(fun x y -> synt_leq poset x y) parts in
       (match kept with
        | [] -> Bot
        | [x] -> x
@@ -141,9 +160,8 @@ let rec normalize_term ?(poset = !active_lattice) = function
     else
       let parts = List.filter (fun t -> t <> Top) parts in
       let parts = List.sort_uniq Stdlib.compare parts in
-      (* Drop any term [x] absorbed by another term [y] with [y ≤ x]. *)
-      let kept = List.filter (fun x ->
-          not (List.exists (fun y -> y <> x && synt_leq poset y x) parts)) parts in
+      (* Drop any term [x] absorbed by a kept term [y] with [y ≤ x]. *)
+      let kept = filter_absorbed ~absorbed_by:(fun x y -> synt_leq poset y x) parts in
       (match kept with
        | [] -> Top
        | [x] -> x

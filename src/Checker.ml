@@ -1327,45 +1327,25 @@ let rec quantified = function
   | Imp (_, f) -> quantified f
   | All _ | Ex _ | SatEx _ -> true
 
-let rec unwitnessed_order_ex = function
+let rec unwitnessed_ex sort = function
   | Atoms _ | SatEx _ -> None
-  | Conj fs -> List.find_map unwitnessed_order_ex fs
-  | Imp (_, g) | All (_, g) -> unwitnessed_order_ex g
+  | Conj fs -> List.find_map (unwitnessed_ex sort) fs
+  | Imp (_, g) | All (_, g) -> unwitnessed_ex sort g
   | Ex (vs, body) ->
-    let ovs = List.filter (fun v -> var_sort v = Order_sort) vs in
-    if ovs <> [] then Some (ovs, leaves_of body)
-    else unwitnessed_order_ex body
+    let svs = List.filter (fun v -> var_sort v = sort) vs in
+    if svs <> [] then Some (svs, leaves_of body)
+    else unwitnessed_ex sort body
 
-let rec reject_unwitnessed_order_ex = function
+let rec reject_unwitnessed_ex sort = function
   | (Atoms _ | SatEx _) as f -> f
-  | Conj fs -> Conj (List.map reject_unwitnessed_order_ex fs)
-  | Imp (p, g) -> Imp (p, reject_unwitnessed_order_ex g)
-  | All (vs, g) -> All (vs, reject_unwitnessed_order_ex g)
+  | Conj fs -> Conj (List.map (reject_unwitnessed_ex sort) fs)
+  | Imp (p, g) -> Imp (p, reject_unwitnessed_ex sort g)
+  | All (vs, g) -> All (vs, reject_unwitnessed_ex sort g)
   | Ex (vs, body) ->
-    if List.exists (fun v -> var_sort v = Order_sort) vs then
+    if List.exists (fun v -> var_sort v = sort) vs then
       Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; what = ""}]
     else
-      Ex (vs, reject_unwitnessed_order_ex body)
-
-let rec unwitnessed_lattice_ex = function
-  | Atoms _ | SatEx _ -> None
-  | Conj fs -> List.find_map unwitnessed_lattice_ex fs
-  | Imp (_, g) | All (_, g) -> unwitnessed_lattice_ex g
-  | Ex (vs, body) ->
-    let lvs = List.filter (fun v -> var_sort v = Lattice_sort) vs in
-    if lvs <> [] then Some (lvs, leaves_of body)
-    else unwitnessed_lattice_ex body
-
-let rec reject_unwitnessed_lattice_ex = function
-  | (Atoms _ | SatEx _) as f -> f
-  | Conj fs -> Conj (List.map reject_unwitnessed_lattice_ex fs)
-  | Imp (p, g) -> Imp (p, reject_unwitnessed_lattice_ex g)
-  | All (vs, g) -> All (vs, reject_unwitnessed_lattice_ex g)
-  | Ex (vs, body) ->
-    if List.exists (fun v -> var_sort v = Lattice_sort) vs then
-      Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; what = ""}]
-    else
-      Ex (vs, reject_unwitnessed_lattice_ex body)
+      Ex (vs, reject_unwitnessed_ex sort body)
 
 let rec typ_has_nonlinear = function
   | TVar _ -> false
@@ -1705,12 +1685,12 @@ let eliminate_premise_eqs ob =
     let goal', _, _ = subst_f_pruning sb ob.goal in
     simplify goal'
 
-let check_order_witness solver ob =
+let check_term_witness sort solver ob =
   let goal = eliminate_premise_eqs ob in
-  match unwitnessed_order_ex goal with
+  match unwitnessed_ex sort goal with
   | None -> None
   | Some (_, ls) ->
-    match query solver ob (reject_unwitnessed_order_ex goal) with
+    match query solver ob (reject_unwitnessed_ex sort goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
       let ls = if ls <> [] then ls else leaves_of goal in
@@ -1723,53 +1703,32 @@ let check_order_witness solver ob =
         | [] -> dummy_loc, None in
       Some (answer, loc, where)
 
-let unwitnessed_order_failure loc where answer =
+let unwitnessed_failure sort loc where answer =
   let place = match where with
     | None -> ""
     | Some w -> ", in " ^ w in
-  let msg =
-    "order existential requires a term witness (variable in scope or declared constant)"
-    ^ place
-    ^ failure_reason answer in
-  msg, loc, (answer = Smt.Sat)
+  let detail = match sort with
+    | Order_sort ->
+      "order existential requires a term witness (variable in scope or declared constant)"
+    | Lattice_sort ->
+      "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
+    | _ -> assert false in
+  detail ^ place ^ failure_reason answer, loc, (answer = Smt.Sat)
 
-let check_lattice_witness solver ob =
-  let goal = eliminate_premise_eqs ob in
-  match unwitnessed_lattice_ex goal with
-  | None -> None
-  | Some (_, ls) ->
-    match query solver ob (reject_unwitnessed_lattice_ex goal) with
-    | Smt.Unsat -> None
-    | (Smt.Sat | Smt.Unknown _) as answer ->
-      let ls = if ls <> [] then ls else leaves_of goal in
-      let loc, where = match ls with
-        | l :: _ ->
-          let w = match l.ctx.arm with
-            | None -> l.ctx.item
-            | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm l.ctx.item in
-          atom_loc l.atom, Some w
-        | [] -> dummy_loc, None in
-      Some (answer, loc, where)
-
-let unwitnessed_lattice_failure loc where answer =
-  let place = match where with
-    | None -> ""
-    | Some w -> ", in " ^ w in
-  let msg =
-    "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
-    ^ place
-    ^ failure_reason answer in
-  msg, loc, (answer = Smt.Sat)
+let check_term_witnesses solver ob =
+  match check_term_witness Order_sort solver ob with
+  | Some (answer, loc, where) -> Some (Order_sort, answer, loc, where)
+  | None ->
+    match check_term_witness Lattice_sort solver ob with
+    | Some (answer, loc, where) -> Some (Lattice_sort, answer, loc, where)
+    | None -> None
 
 let diagnose ?(budget = new_diag_budget !timeout_ms) solver ob =
   match query solver ob ob.goal with
   | Smt.Unsat ->
-    (match check_order_witness solver ob with
-     | Some (answer, loc, where) -> Some (unwitnessed_order_failure loc where answer)
-     | None ->
-       match check_lattice_witness solver ob with
-       | Some (answer, loc, where) -> Some (unwitnessed_lattice_failure loc where answer)
-       | None -> None)
+    (match check_term_witnesses solver ob with
+     | Some (sort, answer, loc, where) -> Some (unwitnessed_failure sort loc where answer)
+     | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget solver ob answer)
 
@@ -1910,12 +1869,10 @@ let check_retrying ~order ~lattice ~lookup ~budget ?declared solver retry per_it
           let fail_opt =
             match query solver ob ob.goal with
             | Smt.Unsat ->
-              (match check_order_witness solver ob with
-               | Some (answer, loc, where) -> Some (`OrderWitness (ob, answer, loc, where))
-               | None ->
-                 match check_lattice_witness solver ob with
-                 | Some (answer, loc, where) -> Some (`LatticeWitness (ob, answer, loc, where))
-                 | None -> None)
+              (match check_term_witnesses solver ob with
+               | Some (sort, answer, loc, where) ->
+                 Some (`TermWitness (sort, ob, answer, loc, where))
+               | None -> None)
             | (Smt.Sat | Smt.Unknown _) as answer -> Some (`Query (ob, answer)) in
           match fail_opt with
           | None -> go acc rest
@@ -1936,10 +1893,8 @@ let check_retrying ~order ~lattice ~lookup ~budget ?declared solver retry per_it
       | [] -> List.rev acc
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget solver ob answer :: acc) rest
-      | `OrderWitness (_, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_order_failure loc where answer :: acc) rest
-      | `LatticeWitness (_, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_lattice_failure loc where answer :: acc) rest in
+      | `TermWitness (sort, _, answer, loc, where) :: rest ->
+        take (n - 1) (unwitnessed_failure sort loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->
@@ -1953,7 +1908,7 @@ let check_retrying ~order ~lattice ~lookup ~budget ?declared solver retry per_it
       let all = List.concat_map snd per_item in
       let deferred = List.concat_map (fun (raw, _) ->
           List.map (function
-              | `Query (ob, _) | `OrderWitness (ob, _, _, _) | `LatticeWitness (ob, _, _, _) -> ob) raw) first in
+              | `Query (ob, _) | `TermWitness (_, ob, _, _, _) -> ob) raw) first in
       stats.obligations <- stats.obligations + List.length all;
       (* The session starts again, so that it declares the type
          constructors of these obligations and any deferred failures, in
@@ -2104,7 +2059,7 @@ let group_by_lattice items =
     at its declaration site. Consecutive items sharing a lattice poset
     reuse the same solver declarations without a reset. *)
 let check_items_by_lattice ?(order = OrderDefs.empty_poset)
-    ?(lookup = index_sorts []) ?(declarations=[]) ?solver_hint items =
+    ?(lookup = index_sorts []) ?(declarations=[]) ?retry_for ?solver_hint items =
   let runs = group_by_lattice
       (List.map (fun (x, f, lat) -> x, f, false, lat) items) in
   let start = Unix.gettimeofday () in
@@ -2116,43 +2071,35 @@ let check_items_by_lattice ?(order = OrderDefs.empty_poset)
           let declared = ref None in
           List.iter (fun (lat, run_items) ->
               let batch = List.map (fun (_, x, f, _) -> x, f) run_items in
+              let retry = Option.map (fun f ->
+                  let indices = List.map (fun (idx, _, _, _) -> idx) run_items in
+                  fun solver -> f solver indices) retry_for in
               check_items_in_solver ~order ~lattice:lat ~lookup ~declarations
-                ~declared solver batch) runs))
+                ?retry ~declared solver batch) runs))
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
 let check_program annot =
   let st, lookup, gen_items = extend_state (empty_state ()) annot in
-  let runs = group_by_lattice gen_items in
-  let start = Unix.gettimeofday () in
-  Fun.protect
-    ~finally:(fun () ->
-        stats.time <- stats.time +. (Unix.gettimeofday () -. start))
-    (fun () ->
-      with_solver ~hint:"Use -no_check to skip the program check." (fun solver ->
-          let declared = ref None in
-          let inv_cache = ref None in
-          let regen_all solver =
-            match !inv_cache with
-            | Some pair -> pair
-            | None ->
-              let invariants, complete = derive_invariants_status ~solver annot in
-              if !verbose then List.iter (fun inv ->
-                  Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
-                  invariants;
-              let _, _, all = extend_state ~invariants (empty_state ()) annot in
-              let pair = Array.of_list all, complete in
-              inv_cache := Some pair;
-              pair in
-          List.iter (fun (lat, run_items) ->
-              let retry solver =
-                let all_arr, complete = regen_all solver in
-                List.map (fun (idx, _, _, _) ->
-                    let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) run_items,
-                complete in
-              let items = List.map (fun (_, x, f, _) -> x, f) run_items in
-              check_items_in_solver ~order:st.order ~lattice:lat ~lookup ~retry
-                ~declared solver items) runs))
+  let inv_cache = ref None in
+  let retry_for solver indices =
+    let all_arr, complete = match !inv_cache with
+      | Some pair -> pair
+      | None ->
+        let invariants, complete = derive_invariants_status ~solver annot in
+        if !verbose then List.iter (fun inv ->
+            Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
+            invariants;
+        let _, _, all = extend_state ~invariants (empty_state ()) annot in
+        let pair = Array.of_list all, complete in
+        inv_cache := Some pair;
+        pair in
+    List.map (fun idx ->
+        let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) indices,
+    complete in
+  let items = List.map (fun (x, f, _, lat) -> x, f, lat) gen_items in
+  check_items_by_lattice ~order:st.order ~lookup ~retry_for
+    ~solver_hint:"Use -no_check to skip the program check." items
 
 (** A persistent checking session across the items of one program. It keeps
     one SMT solver process, evaluates each candidate against a tentative copy

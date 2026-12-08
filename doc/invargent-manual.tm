@@ -738,14 +738,22 @@
   negative facts (no undeclared <verbatim|a <math|\<leq\>> b>, and
   <verbatim|a <math|\<leq\>> b <math|\<sqcup\>> c> only when
   <verbatim|a <math|\<leq\>> b> or <verbatim|a <math|\<leq\>> c>, including
-  <verbatim|a <math|\<not\leq\>> <math|\<bot\>>>). Because every finite set of
-  declared constants and variables generates a finite free distributive
-  lattice, pure-lattice abduction and fixpoint iteration explore finitely many
-  semantic states and terminate without a pass budget. The independent checker
-  encodes the declared principal up-sets plus one symbolic up-set coordinate
-  in an SMT-LIB bitvector sort and enforces a lattice-term witness rule on
-  existentials so Boolean complements cannot slip past distributive-lattice
-  soundness.
+  <verbatim|a <math|\<not\leq\>> <math|\<bot\>>>). Termination without a pass
+  budget rests on three facts. First, every finite set of declared generators
+  and predicate parameters generates a finite free distributive lattice, so
+  only finitely many semantically distinct lattice constraint formulas exist
+  up to equivalence. Second, once non-lattice components have converged, the
+  fixpoint loop records each pass as a semantic snapshot of the current
+  lattice preconditions, postconditions, and discarded lattice answers
+  (compared up to semantic equivalence, with abduction also excluding any
+  candidate that implies a previously discarded answer). Third, if a semantic
+  snapshot recurs without converging, the loop stops immediately with an
+  exhaustion error instead of cycling; since the quotient state space is
+  finite, every pure-lattice run terminates in finitely many passes. The
+  independent checker encodes the declared principal up-sets plus one
+  symbolic up-set coordinate in an SMT-LIB bitvector sort and enforces a
+  lattice-term witness rule on existentials so Boolean complements cannot
+  slip past distributive-lattice soundness.
 
   Besides displaying types of toplevel definitions, InvarGenT can also export
   an OCaml source file with all the required GADT definitions and type

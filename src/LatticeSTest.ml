@@ -386,4 +386,26 @@ let tests = "LatticeS" >::: [
       (implies_atom ~poset:p st_w (leq (LVar e) (join (join (c "IO") (c "Exn")) (c "Net"))));
     assert_bool "non-common upper bound e <= IO join Exn dropped"
       (not (implies_atom ~poset:p st_w (leq (LVar e) (join (c "IO") (c "Exn"))))));
+
+  "normalize_term retains representative for mutually absorbing operands" >:: (fun () ->
+    let p = empty_poset in
+    let e = v "e" and f = v "f" and g = v "g" in
+    (* Meet case: x = g ⊔ ((e ⊔ f) ⊓ (f ⊔ g)) and y = f ⊔ g satisfy
+       synt_leq x y and synt_leq y x while normalizing to distinct ASTs. *)
+    let y = join (LVar f) (LVar g) in
+    let x = join (LVar g) (meet (join (LVar e) (LVar f)) y) in
+    let show_t = Format.asprintf "%a" pr_term in
+    let norm_m = normalize_term ~poset:p (meet x y) in
+    assert_equal ~printer:show_t (normalize_term ~poset:p y) norm_m;
+    (match satisfiable ~poset:p [eq (meet x y) Bot] with
+     | Aux.Right _ -> ()
+     | Aux.Left _ -> assert_failure "Meet (x, y) = Bot must be satisfiable");
+    (* Dual join case: x' = g ⊓ ((e ⊓ f) ⊔ (f ⊓ g)) and y' = f ⊓ g. *)
+    let y' = meet (LVar f) (LVar g) in
+    let x' = meet (LVar g) (join (meet (LVar e) (LVar f)) y') in
+    let norm_j = normalize_term ~poset:p (join x' y') in
+    assert_equal ~printer:show_t (normalize_term ~poset:p y') norm_j;
+    (match satisfiable ~poset:p [eq (join x' y') Top] with
+     | Aux.Right _ -> ()
+     | Aux.Left _ -> assert_failure "Join (x', y') = Top must be satisfiable"));
 ]

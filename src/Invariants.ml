@@ -9,6 +9,8 @@ let early_postcond_abd = ref true(* false *)
 (* Should be greater than the last disj_step. *)
 let timeout_count = ref 11
 let timeout_flag = ref false
+let pure_lattice_budget_bypass = ref true
+let last_solve_pass = ref (-1)
 let unfinished_postcond_flag = ref false
 let use_prior_discards = ref (* false *)true
 let use_solution_in_postcond = ref false (* true *)
@@ -463,12 +465,24 @@ let add_discard sort s_discard discard =
 
 (* Pure-lattice progress check for continuing past [!timeout_count] without
    changing the timeout behavior of type, numeric, or order inference.
-   Returns [true] iff all non-lattice components are already converged and
-   the lattice component [(rol2, sol2, discard.at_lat)] visits a new semantic
-   state not previously recorded in [seen]. *)
+   Termination argument:
+   1. A finite set of declared generators and predicate parameters generates
+      a finite free distributive lattice, leaving only finitely many
+      semantically distinct lattice constraint formulas (up to
+      [LatticeS.equiv_formula]).
+   2. Once non-lattice components have converged, [pure_lattice_progress]
+      keys each pass by the semantic snapshot [(rol2, sol2, discard_lat)],
+      comparing [rol2] and [sol2] entrywise by [LatticeS.equiv_formula] and
+      comparing [discard_lat] as a set modulo [LatticeS.equiv_formula]
+      (and [LatticeS.abd] also filters out candidates implying any discard,
+      so [discard_lat] holds only semantically distinct entries).
+   3. Because the quotient state space is finite, [seen] can grow only
+      finitely many times. If an earlier semantic state recurs without
+      converging, [pure_lattice_progress] returns [false], so the loop
+      immediately halts with [exhausted] ("Answers do not converge"). *)
 let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
     ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat =
-  if dissoc_abdsj || dropped_from_sol then false else
+  if not !pure_lattice_budget_bypass || dissoc_abdsj || dropped_from_sol then false else
   let non_lat_part phi =
     List.filter (function A (Lattice_atom _) -> false | _ -> true) phi in
   let lat_part phi =
@@ -485,9 +499,11 @@ let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
     List.exists (fun (_, l) -> l <> []) snap_rol
     || List.exists (fun (_, l) -> l <> []) snap_sol in
   if not has_lat then false else
-  let snap = snap_rol, snap_sol, List.length discard_lat in
+  let snap = snap_rol, snap_sol, discard_lat in
+  let subset_discard d1 d2 =
+    List.for_all (fun f1 -> List.exists (LatticeS.equiv_formula f1) d2) d1 in
   let same_snap (r1, s1, d1) (r2, s2, d2) =
-    d1 = d2 &&
+    subset_discard d1 d2 && subset_discard d2 d1 &&
     List.length r1 = List.length r2 &&
     List.length s1 = List.length s2 &&
     List.for_all2 (fun (i1, f1) (i2, f2) ->
@@ -2211,6 +2227,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       let keep_original () =
         restore_solver_flags saved_flags;
         last_pass := saved_pass;
+        last_solve_pass := saved_pass;
         err in
       (* Clear numeric budget flags so [is_solver_limit] only sees limits hit
          by the retry itself, not stale flags from an earlier recovered pass. *)
@@ -2231,6 +2248,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let seen_lat_states = ref [] in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
+    last_solve_pass := iter_no;
     Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
       ~supplier:(supplier_pass = Some iter_no) iter_no;
     try

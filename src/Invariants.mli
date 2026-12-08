@@ -8,6 +8,12 @@
 val early_postcond_abd : bool ref
 val timeout_count : int ref
 val timeout_flag : bool ref
+(** Allow pure-lattice fixpoint passes to continue past {!timeout_count}
+    while visiting semantically new lattice states. Exposed for negative-control
+    tests. *)
+val pure_lattice_budget_bypass : bool ref
+(** Iteration number reached by the most recent {!solve} call (0-based). *)
+val last_solve_pass : int ref
 val unfinished_postcond_flag : bool ref
 val use_prior_discards : bool ref
 (** If [true], do not use specific heuristic settings for definitions
