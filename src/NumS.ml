@@ -1053,7 +1053,7 @@ let no_scope_viol ~cmp_v ~upward_of ~bvs (vars, _, _) =
       (fun u ->
          (* Case of a parameter candidate. *)
          not (VarSet.mem u bvs) && cmp_v v u = Left_of ||
-         u == v || upward_of u v || cmp_v v u = Same_params)
+         u = v || upward_of u v || cmp_v v u = Same_params)
       all_vs
 
 let no_scope_viol_atom ~cmp_v ~upward_of ~bvs = function

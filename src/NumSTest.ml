@@ -2514,6 +2514,22 @@ let tests = "NumS" >::: [
       ["x ≤ 1/4", "x ≤ y";
        "0 ≤ z ∧ 1 ≤ y", "min(y, 1 + -y) ≤ 0"]);
 
+  "no_scope_viol uses structural equality on repeated VNam in Subopti_w" >:: (fun () ->
+    let fresh_z () = VNam (Num_sort, String.make 1 'z') in
+    let z1 = fresh_z () and z2 = fresh_z () in
+    assert_bool "two VNam allocations must be physically distinct" (z1 != z2 && z1 = z2);
+    let q_z = make_q ~unis:[z1] [z1] in
+    assert_equal Same_quant (q_z.cmp_v z1 z2);
+    let goal =
+      [Subopti (Lin (1, 1, z1),
+                Add [Cst (1, 1); Lin (-1, 1, z2)], dummy_loc)] in
+    let _, ans = abd q_z ~bvs:(VarSet.singleton z1) ~xbvs:[]
+        ~upward_of:q_z.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], [], goal] in
+    assert_bool "abduction accepts Subopti_w with repeated VNam under Same_quant"
+      (implies_cnj (satisfiable_exn ans) goal &&
+       implies_cnj (satisfiable_exn goal) ans));
+
 ]
 
 
