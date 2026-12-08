@@ -987,6 +987,15 @@ let tests = "NumS" >::: [
       (not (cycle_alias ~premise:(numeric_formula "0<=x ∧ x<=1")
               ~hidden:(VarSet.singleton k)
               (numeric_formula "x <= k ∧ k <= x") dummy_loc));
+    (* Eliminating rational hidden intermediates uncovers exact integer bounds. *)
+    assert_bool "rational hidden intermediate projects before integer elimination"
+      (cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4")
+         ~hidden:(vars_of_list [y; k])
+         (numeric_formula "n <= y ∧ y <= k ∧ k <= y + 1") dummy_loc);
+    assert_bool "rational hidden intermediate still refuses fractional integer squeeze"
+      (not (cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4")
+              ~hidden:(vars_of_list [y; k])
+              (numeric_formula "1 <= 2 y ∧ 2 y <= 1 ∧ y <= k ∧ k <= y") dummy_loc));
     (* Piecewise integral witness k = |n| on [-1, 1] stays accepted. *)
     assert_bool "integer alias accepts piecewise k = |n| on [-1, 1]"
       (cycle_alias ~premise:(numeric_formula "-1<=n ∧ n<=1")

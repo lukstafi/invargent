@@ -5898,12 +5898,21 @@ let project_cycle_domain ?(preserve_int=false) ?(premise_eqs=VarMap.empty) hidde
     | [],public ->
       let rows = public @ List.map (mult !/(-1)) public @ inequalities in
       let limit = List.length rows * List.length rows in
-      let hidden, rows =
-        if preserve_int then eliminate_int limit hidden rows else hidden, rows in
-      (* Rational Fourier-Motzkin projection is not exact for remaining
-         two-sided integer witnesses with non-integer bounds on both sides. *)
-      if preserve_int && VarSet.exists (fun v -> var_sort v = Int_sort) hidden then raise Not_found;
-      project_cycle_rows ~limit ~reduce:true (VarSet.elements hidden) rows loc
+      if not preserve_int then
+        project_cycle_rows ~limit ~reduce:true (VarSet.elements hidden) rows loc
+      else
+        let hidden_int, hidden_num =
+          VarSet.partition (fun v -> var_sort v = Int_sort) hidden in
+        (* Projecting rational hidden variables first is always exact and can
+           uncover integer-sorted or one-sided bounds on remaining integers. *)
+        let rows =
+          if VarSet.is_empty hidden_num then rows
+          else project_cycle_rows ~limit ~reduce:true (VarSet.elements hidden_num) rows loc in
+        let hidden_int, rows = eliminate_int limit hidden_int rows in
+        (* Rational Fourier-Motzkin projection is not exact for remaining
+           two-sided integer witnesses with non-integer bounds on both sides. *)
+        if not (VarSet.is_empty hidden_int) then raise Not_found;
+        project_cycle_rows ~limit ~reduce:true [] rows loc
     | (vs,c,lc)::others,public ->
       let candidates = List.filter_map (fun (v,k) ->
           if not (VarSet.mem v hidden) then None else
