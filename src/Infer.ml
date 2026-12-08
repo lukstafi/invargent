@@ -3114,6 +3114,15 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
   (* Layer 2: source rewrites chained via [fail.last]. Compute each pure AST
      rewrite before returning [Some thunk] so [Proposer] marks the switch
      reached only when a rewrite applies. *)
+  let rewrite_retry ~fail rewrite ~on_error =
+    match rewrite fail.last.expr fail.last.tests with
+    | None -> None
+    | Some (e', tests') ->
+      Some (fun () ->
+          let p' = { fail.last with expr = e'; tests = tests' } in
+          Problem (p', function
+              | Ok ans -> Keep ans
+              | Error retry_fail -> on_error p' retry_fail)) in
   let layer2 =
     make_layer [
       {
@@ -3123,29 +3132,16 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
             | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
               when msg = "Answers do not converge" -> None
             | _ when retryable fail ->
-              (match branch_packages fail.last.expr fail.last.tests with
-               | None -> None
-               | Some (e', tests') ->
-                 Some (fun () ->
-                     let p' = { fail.last with expr = e'; tests = tests' } in
-                     Problem (p', function
-                         | Ok ans -> Keep ans
-                         | Error retry_fail ->
-                           Fail { (prefer_unreachable ~fail retry_fail) with last = p' })))
+              rewrite_retry ~fail branch_packages ~on_error:(fun p' retry_fail ->
+                  Fail { (prefer_unreachable ~fail retry_fail) with last = p' })
             | _ -> None);
       };
       {
         switch = Some Strategy.name_consumed_matches;
         ask = On_failure (fun _p fail ->
             if retryable fail then
-              match name_consumed_matches fail.last.expr fail.last.tests with
-              | None -> None
-              | Some (e', tests') ->
-                Some (fun () ->
-                    let p' = { fail.last with expr = e'; tests = tests' } in
-                    Problem (p', function
-                        | Ok ans -> Keep ans
-                        | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
+              rewrite_retry ~fail name_consumed_matches ~on_error:(fun _p' retry_fail ->
+                  Fail (prefer_unreachable ~fail retry_fail))
             else None);
       };
     ] in
