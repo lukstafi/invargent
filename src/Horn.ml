@@ -180,9 +180,13 @@ let rec ex_uses acc = function
   | TCons (Extype e, args) -> List.fold_left ex_uses ((e, args) :: acc) args
   | TCons (_, args) -> List.fold_left ex_uses acc args
 
-let rec expr_schemes acc = function
-  | Letrec (_, ((_, _, ty), _), _, e1, e2, _) ->
-    expr_schemes (expr_schemes (ty :: acc) e1) e2
+(* The types of the local schemes of [prov] in an expression. *)
+let rec expr_schemes prov acc =
+  let expr_schemes = expr_schemes prov in
+  function
+  | Letrec (_, ((_, _, ty), _, p), _, e1, e2, _) ->
+    let acc = if p = prov then ty :: acc else acc in
+    expr_schemes (expr_schemes acc e1) e2
   | Var _ | Num _ | String _ | AssertFalse _ -> acc
   | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
     expr_schemes (expr_schemes acc a) b
@@ -302,12 +306,15 @@ let rec abstract_expr ?(outer=[]) scope e =
   let clause (p, guards, e) =
     p, List.map (fun (a, b) -> go a, go b) guards, go e in
   match e with
-  | Letrec (docu, (sch, b), x, e1, e2, loc) ->
+  | Letrec (docu, (sch, b, prov), x, e1, e2, loc) ->
     let name = scope ^ "_" ^ x in
-    let sch = abstract_scheme ~outer ~toplevel:false ~name ~kind:"inv" sch in
+    (* A written local scheme stays as it is, as a written toplevel one does. *)
+    let sch = match prov with
+      | Written -> sch
+      | Inferred -> abstract_scheme ~outer ~toplevel:false ~name ~kind:"inv" sch in
     let inner = outer @ List.filter (fun v -> not (List.mem v outer))
         (scheme_indices sch) in
-    Letrec (docu, (sch, b), x, abstract_expr ~outer:inner name e1, go e2, loc)
+    Letrec (docu, (sch, b, prov), x, abstract_expr ~outer:inner name e1, go e2, loc)
   | Var _ | Num _ | String _ | AssertFalse _ -> e
   | NumAdd (a, b, loc) -> NumAdd (go a, go b, loc)
   | NumCoef (k, a, loc) -> NumCoef (k, go a, loc)
@@ -408,8 +415,8 @@ let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
       acc := (p, (orig_ren, abs_ren)) :: !acc;
       walk orig_ren abs_ren e1 a1;
       walk orig_ren abs_ren e2 a2
-    | Letrec (_, ((ovs, ophi, oty), _), _, oe1, oe2, _),
-      Letrec (_, ((avs, aphi, aty), _), _, ae1, ae2, _) ->
+    | Letrec (_, ((ovs, ophi, oty), _, _), _, oe1, oe2, _),
+      Letrec (_, ((avs, aphi, aty), _, _), _, ae1, ae2, _) ->
       let ovs_set = vars_of_list ovs and avs_set = vars_of_list avs in
       let ofree = VarSet.diff (VarSet.union (fvs_formula ophi) (fvs_typ oty)) ovs_set in
       let afree = VarSet.diff (VarSet.union (fvs_formula aphi) (fvs_typ aty)) avs_set in
@@ -501,17 +508,19 @@ let abstract_program annot =
         | IValConstr (_, _, _, _, args, _, c_args, _, _) ->
           inferred_ex, args @ c_args @ fixed, inferred
         | ILetRecVal (_, _, e, (_, _, ty), tests, _, prov, _) ->
-          let nested = List.fold_left expr_schemes (expr_schemes [] e) tests in
+          let nested p = List.fold_left (expr_schemes p) (expr_schemes p [] e) tests in
+          let fixed = nested Written @ fixed and inferred = nested Inferred @ inferred in
           (match prov with
-           | Written -> inferred_ex, ty :: fixed, nested @ inferred
-           | Inferred -> inferred_ex, fixed, ty :: nested @ inferred)
+           | Written -> inferred_ex, ty :: fixed, inferred
+           | Inferred -> inferred_ex, fixed, ty :: inferred)
         | ILetVal (_, p, e, ((_, _, ty) as sch), schs, _, prov, _) ->
-          let nested = expr_schemes [] e in
+          let fixed = expr_schemes Written [] e @ fixed
+          and inferred = expr_schemes Inferred [] e @ inferred in
           let schs = nonidentity_bound_schemes p sch schs in
           let tys = ty :: List.map (fun (_, (_, _, t)) -> t) schs in
           (match prov with
-           | Written -> inferred_ex, tys @ fixed, nested @ inferred
-           | Inferred -> inferred_ex, fixed, tys @ nested @ inferred)
+           | Written -> inferred_ex, tys @ fixed, inferred
+           | Inferred -> inferred_ex, fixed, tys @ inferred)
         | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
       ([], [], []) annot in
   plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys;
@@ -656,7 +665,7 @@ let reject_nonlinear_rational annot =
         | WIfLt (a, b, yes, no) ->
           List.iter (check_term loc) [a; b; yes; no]) choices.packages in
   let rec check_expr = function
-    | Letrec (_, (sch, _), _, e1, e2, loc) ->
+    | Letrec (_, (sch, _, _), _, e1, e2, loc) ->
       check_scheme loc sch; check_expr e1; check_expr e2
     | Var _ | Num _ | String _ | AssertFalse _ -> ()
     | NumAdd (a, b, _) | App (a, b, _) -> check_expr a; check_expr b

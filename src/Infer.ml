@@ -157,6 +157,15 @@ let pack_value k e =
   let lc = expr_loc e in
   Letin (None, PVar ("xcase", lc), e, Cons (Extype k, [Var ("xcase", lc)], lc), lc)
 
+let signature_target = function
+  | None -> None
+  | Some (_, _, ty) ->
+    let rec result depth = function
+      | Fun (_, t) -> result (depth + 1) t
+      | TCons (Extype id, _) -> Some (depth, id)
+      | _ -> None in
+    result 0 ty
+
 let normalize_with_target ?target e =
   (*[* Format.printf
     "normalize_expr: e=@\n%a@\n%!" pr_uexpr e; *]*)
@@ -197,8 +206,10 @@ let normalize_with_target ?target e =
       ExLam (k, List.map (aux_cl (Some k)) cls, lc)
     | Some _, _, ExLam (_, cls, lc) ->
       Lam ((), List.map (aux_cl k') cls, lc)
-    | _, _, Letrec (docu, ann, x, e1, e2, lc) ->
-      Letrec (docu, ann, x, aux None e1, aux ?target k' e2, lc)
+    | _, _, Letrec (docu, sch, x, e1, e2, lc) ->
+      (* A written existential result is packed as at toplevel. *)
+      Letrec (docu, sch, x, aux ?target:(signature_target sch) None e1,
+              aux ?target k' e2, lc)
     | _, _, Letin (docu, p, e1, e2, lc) ->
       Letin (docu, p, aux None e1, aux ?target k' e2, lc)
     | _, _, (AssertFalse _ as e) -> e
@@ -223,7 +234,7 @@ let rewrite_matches transform e tests =
     let expr = match expr with
       | Letin (doc, p, (Lam _ as fn), b, loc) -> Letin (doc, p, visit false fn, tail b, loc)
       | Letin (doc, p, a, b, loc) -> Letin (doc, p, value a, tail b, loc)
-      | Letrec (doc, (), x, a, b, loc) -> Letrec (doc, (), x, visit false a, tail b, loc)
+      | Letrec (doc, sch, x, a, b, loc) -> Letrec (doc, sch, x, visit false a, tail b, loc)
       | Lam ((), arms, loc) -> Lam ((), List.map visit_arm arms, loc)
       | ExLam (k, arms, loc) -> ExLam (k, List.map visit_arm arms, loc)
       | App ((Lam _ as fn), arg, loc) -> App (visit false fn, value arg, loc)
@@ -250,7 +261,7 @@ let branch_packages e tests =
       App (Lam ((), List.map (fun (p, gs, body) -> p, gs, pack k body) arms,
                 floc), arg, loc)
     | Letin (doc, p, v, body, loc) -> Letin (doc, p, v, pack k body, loc)
-    | Letrec (doc, (), x, v, body, loc) -> Letrec (doc, (), x, v, pack k body, loc)
+    | Letrec (doc, sch, x, v, body, loc) -> Letrec (doc, sch, x, v, pack k body, loc)
     | AssertLeq (a, b, body, loc) -> AssertLeq (a, b, pack k body, loc)
     | AssertEqty (a, b, body, loc) -> AssertEqty (a, b, pack k body, loc)
     | (AssertFalse _ | RuntimeFailure _) as e -> e
@@ -261,15 +272,6 @@ let branch_packages e tests =
     | e -> e in
   let result = rewrite_matches move e tests in
   if !changed then Some result else None
-
-let signature_target = function
-  | None -> None
-  | Some (_, _, ty) ->
-    let rec result depth = function
-      | Fun (_, t) -> result (depth + 1) t
-      | TCons (Extype id, _) -> Some (depth, id)
-      | _ -> None in
-    result 0 ty
 
 let phantom_enumeration = Hashtbl.create 5
 (* Presence of a value [None] means that the datatype is excluded from
@@ -432,6 +434,30 @@ let freshening vs =
 let freshen_val_scheme (vs, phi, res) =
   let vs, renaming = freshening vs in
   vs, hvsubst_formula renaming phi, hvsubst_typ renaming res
+
+(* Rename the written schemes of local [let rec] definitions. A nested scheme
+   that rebinds a renamed name renames its binder too, so it keeps its own
+   variable. *)
+let rename_written_schemes renaming =
+  let rename v = try VarMap.find v renaming with Not_found -> v in
+  map_written_schemes (fun _ _ _ (vs, phi, ty) ->
+      List.map rename vs, hvsubst_formula renaming phi, hvsubst_typ renaming ty)
+    VarSet.empty
+
+let rec has_written_local (e : uexpr) =
+  let cl (_, guards, body) =
+    List.exists (fun (a, b) -> has_written_local a || has_written_local b) guards
+    || has_written_local body in
+  match e with
+  | Var _ | Num _ | String _ | AssertFalse _ -> false
+  | Letrec (_, Some _, _, _, _, _) -> true
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_written_local a
+  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, None, _, a, b, _)
+  | Letin (_, _, a, b, _) -> has_written_local a || has_written_local b
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    has_written_local a || has_written_local b || has_written_local c
+  | Cons (_, args, _) -> List.exists has_written_local args
+  | Lam (_, cls, _) | ExLam (_, cls, _) -> List.exists cl cls
 
 let constr_gen_pat p tau =
   let rec aux tau = function
@@ -614,7 +640,7 @@ let name_consumed_matches e tests =
     (* Descendants have already been visited, including references that will
        lie in the scope of the new binder. *)
     let x = fresh () in
-    Letrec (None, (), x, fn, use (Var (x, expr_loc fn)), loc) in
+    Letrec (None, None, x, fn, use (Var (x, expr_loc fn)), loc) in
   let name consumed = function
     | Var (x, _) as e -> used := Strings.add x !used; e
     | App (fn, arg, loc) when consumed && refined fn ->
@@ -756,7 +782,7 @@ let remaining_comparison mode context conditions =
      | _ -> None)
   | _ -> None
 
-type source_arm = (unit, unit) clause
+type source_arm = (typ_scheme option, unit) clause
 type arm_check = Check_with_postconditions of int option | Keep_arm
 type guard_erasure =
   | Keep_bodies
@@ -1058,7 +1084,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           (cn_and cn1 (cn_and cn2 cn3)) in
       Ex (vars_of_list [a1; a2], cn),
       AssertEqty (e1, e2, e3, loc)
-    | Letrec (docu, (), x, e1, e2, loc) ->
+    | Letrec (docu, None, x, e1, e2, loc) ->
       let a = fresh_typ_var () in
       let b = fresh_typ_var () in
       let chi_id = incr fresh_chi_id; !fresh_chi_id in
@@ -1074,7 +1100,41 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, [chi_id], x, e1, e2, loc)
+      Letrec (docu, ([chi_id], Inferred), x, e1, e2, loc)
+    | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
+      (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
+         that has the written shape, and the body assumes the written
+         precondition. The scheme generalizes only its own variables; any
+         other name is a variable of an enclosing written scheme. *)
+      let vs, renaming = freshening vs in
+      let sig_cn = hvsubst_formula renaming sig_cn
+      and tb = hvsubst_typ renaming ty in
+      let e1 = rename_written_schemes renaming e1 in
+      let lc = expr_loc e1 in
+      let anchor = TVar (fresh_typ_var ()) in
+      let a = fresh_typ_var () in
+      let chi_id = incr fresh_chi_id; !fresh_chi_id in
+      let chi_b = PredVarU (chi_id, anchor, lc) in
+      let chi_a = PredVarU (chi_id, TVar a, lc) in
+      let signature_shape = [Eqty (anchor, tb, lc)] in
+      let anchor_vars = fvs_typ anchor in
+      Hashtbl.replace arities chi_id (lambda_depth e1);
+      let gamma =
+        (x, (VarSet.elements anchor_vars @ vs, chi_b :: signature_shape @ sig_cn, tb))
+        :: gamma in
+      let cn1, e1 = aux gamma anchor e1 in
+      if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
+      let cn2, e2 = aux_in scope ?call gamma t e2 in
+      let precondition = List.filter (function
+          | Eqty (t, _, _) -> typ_sort t <> Type_sort
+          | _ -> true) sig_cn in
+      let def_cn =
+        All (anchor_vars,
+             Ex (vars_of_list vs,
+                 Impl ([chi_b], cn_and (A (signature_shape @ sig_cn))
+                         (impl precondition cn1)))) in
+      cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
+      Letrec (docu, ([chi_id], Written), x, e1, e2, loc)
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1505,10 +1565,13 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
         Outside_bands (tag,List.map (map_band (NumDefs.hvsubst_term sb)) bands,
                        (return_type opened,vars_of_list fresh,same @ admitted)) in
       gamma,Some (def_typ,def_typ,other) in
+  let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ~value_patterns ~erase_bodies arities body_gamma e anchor in
   let def_cn =
-    let definition = if assume_precondition && sig_cn <> [] then
+    (* A local written scheme may name this definition's written variables,
+       so its body goes under their binder. *)
+    let definition = if assume_precondition && (sig_cn <> [] || written_local) then
         (* Type equalities determine the shape exported to OCaml. *)
         let type_eqs, precondition = List.partition (function
             | Eqty (t, _, _) -> typ_sort t = Type_sort
@@ -1742,7 +1805,7 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
-    | Letrec (docu, ns, x, e1, e2, lc) ->
+    | Letrec (docu, (ns, prov), x, e1, e2, lc) ->
       let vs_nice, local_sb, vs, nice_sb, ((_, phi, res) as tysch) =
         typ_sch ws.ren_names ws.nice_sb ns in
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
@@ -1777,7 +1840,7 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       and evs2, e2 = aux ws_e2 e2 in
       let evs = VarSet.union evs1 evs2 in
       VarSet.diff evs vs,
-      Letrec (docu, (tysch, not (VarSet.is_empty evs)), x, e1, e2, lc)
+      Letrec (docu, (tysch, not (VarSet.is_empty evs), prov), x, e1, e2, lc)
     | Letin (docu, p, e1, e2, lc) ->
       scopes := (p, ws) :: !scopes;
       let evs1, e1 = aux ws e1
@@ -3629,7 +3692,7 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
       let t1_opt, e1_eqs = infer_expr_typ env scope e1 in
       let env2, pat_prem = bind_pat_env scope env p t1_opt in
       walk ~discarded ?expected_ty env2 scope (cat_prem pat_prem (cat_prem e1_eqs premise)) e2
-    | Letrec (_, ((lvs, lphi, lty) as lsch, _), x, e1, e2, _) ->
+    | Letrec (_, ((lvs, lphi, lty) as lsch, _, _), x, e1, e2, _) ->
       let env' = (x, lsch) :: List.filter (fun (n, _) -> n <> x) env in
       let scope1 = VarSet.union scope (add_vars lvs (VarSet.union (fvs_formula lphi) (fvs_typ lty))) in
       walk ~discarded:false ~expected_ty:lty env' scope1 (cat_prem (index_atoms lphi) premise) e1;

@@ -2,8 +2,10 @@
    Replaces [init_ratio]'s [assert false] fallback with [runtime_failure]
    (as in [liquid_simplex.gadt], [liquid_simplex_step_5a.gadt], and
    [liquid_simplex_harder.gadt]), and hoists and types [depart_var] and
-   [init_ratio] because InvarGenT accepts type annotations only on toplevel
-   definitions; [main_step3_test] is inferred. *)
+   [init_ratio] because InvarGenT accepted type annotations only on toplevel
+   definitions when this twin was written; [main_step3_test] is inferred.
+   [liquid_simplex_step_4_annotated_inplace.gadt] types both where they are
+   defined. *)
 
 external type Matrix : int * int =
   "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"

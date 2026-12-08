@@ -1,0 +1,82 @@
+(* In-place twin of [liquid_simplex_step_4_annotated.gadt]. [depart_var]
+   and [init_ratio] stay local to [main_step3_test] and carry their types
+   where they are defined. As in the twin, [init_ratio] falls back on
+   [runtime_failure] where [liquid_simplex_step_4.gadt] has [assert false],
+   and [main_step3_test] is inferred. *)
+
+external type Matrix : int * int =
+  "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"
+external let matrix_make :
+  ∀n, k [0≤n ∧ 0≤k]. Integer n → Integer k → Matrix (n, k) =
+  "fun a b -> Bigarray.Array2.create Bigarray.float64 Bigarray.c_layout a b"
+external let matrix_get :
+  ∀n, k, i, j [0≤i ∧ i+1≤n ∧ 0≤j ∧ j+1≤k].
+   Matrix (n, k) → Integer i → Integer j → Float = "Bigarray.Array2.get"
+external let matrix_set :
+  ∀n, k, i, j [0≤i ∧ i+1≤n ∧ 0≤j ∧ j+1≤k].
+   Matrix (n, k) → Integer i → Integer j → Float → () = "Bigarray.Array2.set"
+external let matrix_dim1 :
+  ∀n, k [0≤n ∧ 0≤k]. Matrix (n, k) → Integer n = "Bigarray.Array2.dim1"
+external let matrix_dim2 :
+  ∀n, k [0≤n ∧ 0≤k]. Matrix (n, k) → Integer k = "Bigarray.Array2.dim2"
+
+external let n2f : ∀n. Integer n → Float = "fun i -> float_of_int i"
+external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
+external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"
+external let less : ∀a. a → a → Bool = "fun x y -> x < y"
+
+external let minus : Float → Float → Float = "(-.)"
+external let plus : Float → Float → Float = "(+.)"
+external let mult : Float → Float → Float = "( *. )"
+external let div : Float → Float → Float = "( /. )"
+external let fl0 : Float = "0.0"
+
+external snd : ∀a, b. (b, a) → a
+
+external is_neg_aux :
+   ∀i, j, k, n[0 ≤ n ∧ 1 ≤ i ∧ k ≤ j + 1].
+   Matrix (i, j) → Integer k → Integer n → Bool
+
+external is_neg :
+   ∀i, k, n[1 ≤ k ∧ n ≤ i + 1]. Matrix (k, i) → Integer n → Bool
+
+external enter_var :
+  ∀i, j, k, n, m[0 ≤ m ∧ 1 ≤ i ∧ k ≤ j + 1 ∧ 0 ≤ n].
+  Matrix (i, j) → Integer k → Integer n → Float → Integer m →
+    ∃l[0 ≤ l ∧ l≤max (j + (-1), n)].Integer l
+
+let main_step3_test a =
+  let m = matrix_dim1 a in
+  let n = matrix_dim2 a in
+
+  (* step 4 *)
+
+  let rec depart_var :
+    ∀n1, n2, m, n, j, i, k[0 ≤ k ∧ m ≤ n1 ∧ 1 ≤ n ∧ n ≤ n2 ∧ 0 ≤ j ∧ j + 1 ≤ n2 ∧ 0 ≤ i ∧ i + 1 ≤ n1].
+    Matrix (n1, n2) → Integer m → Integer n → Integer j → Integer i → Float → Integer k →
+      ∃l[0 ≤ l ∧ l + 1 ≤ n1]. Integer l =
+    fun arr2 m n j i r i' ->
+      eif i' + 1 <= m then
+        let c' = matrix_get arr2 i' j in
+        eif less fl0 c' then
+          let r' = div (matrix_get arr2 i' (n + (-1))) c' in
+          eif less r' r then depart_var arr2 m n j i' r' (i'+1)
+          else depart_var arr2 m n j i r (i'+1)
+        else depart_var arr2 m n j i r (i'+1)
+      else i in
+
+  let rec init_ratio :
+    ∀n1, n2, m, n, j, i[0 ≤ i ∧ m ≤ n1 ∧ 1 ≤ n ∧ n ≤ n2 ∧ 0 ≤ j ∧ j + 1 ≤ n2].
+    Matrix (n1, n2) → Integer m → Integer n → Integer j → Integer i →
+      ∃l[0 ≤ l ∧ l + 1 ≤ n1]. (Integer l, Float) =
+    fun arr2 m n j i ->
+      eif i + 1 <= m then
+        let c = matrix_get arr2 i j in
+        eif less fl0 c then i, div (matrix_get arr2 i (n + (-1))) c
+        else init_ratio arr2 m n j (i+1)
+      else runtime_failure "init_ratio: no variable found" in
+
+  let j = enter_var a n 1 (matrix_get a 0 1) 2 in
+  let i, r = init_ratio a m n j 1 in
+  let i = depart_var a m n j i r (i+1) in
+  matrix_get a i j

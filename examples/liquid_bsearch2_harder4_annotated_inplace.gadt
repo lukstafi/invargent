@@ -1,0 +1,45 @@
+(* In-place twin of [liquid_bsearch2_harder4_annotated.gadt]. [look] stays
+   local to [bsearch] and carries its type where it is defined. The other
+   changes from [liquid_bsearch2_harder4.gadt] are the twin's: the floor
+   [div2], [efunction] for [bsearch], and the [eif lo <= m] cut. *)
+
+datatype Array : type * int
+external let array_make :
+  ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
+external let array_get :
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+external let array_set :
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a → () =
+  "fun a b c -> Array.set a b c"
+external let array_length :
+  ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
+
+datatype LinOrder
+datacons LE : LinOrder
+datacons GT : LinOrder
+datacons EQ : LinOrder
+
+external let compare : ∀a. a → a → LinOrder =
+  "fun a b -> let c = Stdlib.compare a b in
+              if c < 0 then LE else if c > 0 then GT else EQ"
+external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
+
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun x -> if x < 0 && x mod 2 <> 0 then x / 2 - 1 else x / 2"
+
+let bsearch key = efunction vec ->
+  let rec look :
+    ∀n, l, i, a[0 ≤ l ∧ i + 1 ≤ n ∧ 0 ≤ n].
+    a → Array (a, n) → Integer l → Integer i → ∃k[k + 1 ≤ n ∧ 0 ≤ k + 1]. Integer k =
+    fun key vec lo hi ->
+      eif lo <= hi then
+          let m = div2 (hi + lo) in
+          eif lo <= m then
+            let x = array_get vec m in
+            ematch compare key x with
+              | LE -> look key vec lo (m + (-1))
+              | GT -> look key vec (m + 1) hi
+              | EQ -> eif equal key x then m else -1
+          else assert false
+      else -1 in
+  look key vec 0 (array_length vec + (-1))
