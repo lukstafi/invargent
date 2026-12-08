@@ -16,12 +16,15 @@ supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, manifest tag validation, exact-division control pairing and
 CheckProgramFlags negative controls, `separate_precondition` ablation,
-`-no_cycles` ablation over tagged written direct cycles, and CLI selection
-validation for programs, tiers, and solvers.
+`-no_cycles` ablation over tagged written direct cycles, `evaluate.py`
+doctests, and CLI selection validation for programs, tiers, solvers,
+recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
 import csv
+import doctest
+import gc
 import glob
 import json
 import os
@@ -32,6 +35,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+import warnings
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -1894,6 +1898,183 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no_such_program", proc.stderr)
             self.assertEqual(read_text(existing_csv), "sentinel\n")
+
+    def test_recheck_and_render_modes_reject_program_and_tier_selections(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-render-select-", dir=temp_parent()
+        ) as scratch:
+            # Populate a valid existing CSV/MD pair for render modes so a
+            # missing refusal would succeed and overwrite the report instead of
+            # failing on a missing file.
+            populated = os.path.join(scratch, "populated")
+            os.makedirs(populated)
+            ablation_csv = os.path.join(populated, "ablation.csv")
+            ablation_md = os.path.join(populated, "ablation.md")
+            entry_csv = os.path.join(populated, "entry_any.csv")
+            entry_md = os.path.join(populated, "entry_any.md")
+            with open(ablation_csv, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n# strategies: combined_guards\n")
+                w = csv.writer(f)
+                w.writerow(["program", "tier", "strategy", "outcome", "time",
+                            "baseline", "baseline_time", "detail"])
+                w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
+                            "accepts", "0.01", "reached: combined_guards"])
+                w.writerow(["broader_guard", "sprint", "combined_guards", "rejects",
+                            "0.01", "accepts", "0.01", "failed"])
+            with open(ablation_md, "w", encoding="utf-8") as f:
+                f.write("sentinel ablation\n")
+            with open(entry_csv, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                w = csv.writer(f)
+                w.writerow(["program", "tier", "entries_differ", "answer_solves",
+                            "any_answer_solves", "any_answer_stops_at",
+                            "spacer", "spacer_model", "any_spacer"])
+                w.writerow(["broader_guard", "sprint", "no", "passes",
+                            "passes", "", "sat", "passes", "sat"])
+            with open(entry_md, "w", encoding="utf-8") as f:
+                f.write("sentinel entry\n")
+
+            cases = [
+                ("recheck_program", ["--recheck", "broader_guard"], "--recheck"),
+                ("recheck_tier", ["--recheck", "--tier", "dsolve"], "--recheck"),
+                ("recheck_both", ["--recheck", "--tier", "sprint", "broader_guard"], "--recheck"),
+                ("ablation_render_program", ["--ablation-render", "broader_guard"], "--ablation-render"),
+                ("ablation_render_tier", ["--ablation-render", "--tier", "dsolve"], "--ablation-render"),
+                ("ablation_render_both", ["--ablation-render", "--tier", "sprint", "broader_guard"], "--ablation-render"),
+                ("entry_any_render_program", ["--entry-any-render", "broader_guard"], "--entry-any-render"),
+                ("entry_any_render_tier", ["--entry-any-render", "--tier", "dsolve"], "--entry-any-render"),
+                ("entry_any_render_both", ["--entry-any-render", "--tier", "sprint", "broader_guard"], "--entry-any-render"),
+            ]
+            for label, extra_args, mode_flag in cases:
+                with self.subTest(label=label):
+                    fresh_out = os.path.join(scratch, label)
+                    proc = run_evaluate(["--out", fresh_out] + extra_args)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(mode_flag, proc.stderr, label)
+                    self.assertIn(
+                        "cannot be combined with program or --tier selection",
+                        proc.stderr,
+                        label,
+                    )
+                    self.assertFalse(os.path.exists(fresh_out), label)
+
+                    proc_pop = run_evaluate(["--out", populated] + extra_args)
+                    self.assertNotEqual(proc_pop.returncode, 0, label)
+                    self.assertIn(mode_flag, proc_pop.stderr, label)
+                    self.assertIn(
+                        "cannot be combined with program or --tier selection",
+                        proc_pop.stderr,
+                        label,
+                    )
+            self.assertEqual(read_text(ablation_md), "sentinel ablation\n")
+            self.assertEqual(read_text(entry_md), "sentinel entry\n")
+
+    def test_floor_division_rejects_invalid_or_empty_selections_before_building(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-floor-select-", dir=temp_parent()
+        ) as scratch:
+            # Put trap executables ahead of PATH so any build attempt fails loud.
+            fake_bin = os.path.join(scratch, "bin")
+            os.makedirs(fake_bin)
+            dune_trap = os.path.join(scratch, "dune-called")
+            dune = os.path.join(fake_bin, "dune")
+            with open(dune, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nopen({dune_trap!r}, 'w').close()\n")
+            os.chmod(dune, 0o755)
+            z3 = os.path.join(fake_bin, "z3")
+            with open(z3, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nprint('Z3 version 5.4.1 - 64 bit')\n")
+            os.chmod(z3, 0o755)
+            env = dict(os.environ, PATH=fake_bin)
+
+            cases = [
+                ("unknown_program", ["no_such_program"], ["unknown program(s)", "no_such_program"]),
+                ("mixed_unknown", ["liquid_bcopy", "no_such_program"], ["unknown program(s)", "no_such_program"]),
+                ("non_dsolve_program", ["broader_guard"], ["selection matches no programs", "broader_guard", "dsolve"]),
+                (
+                    "mixed_non_dsolve",
+                    ["liquid_bcopy", "broader_guard"],
+                    ["cannot run selected program(s)", "'broader_guard'", "not 'dsolve'"],
+                ),
+                (
+                    "dsolve_without_division_or_whole",
+                    ["liquid_bcopy_simpler"],
+                    ["cannot run selected program(s)", "'liquid_bcopy_simpler'", "exact div2/div4"],
+                ),
+                (
+                    "mixed_dsolve_without_division_or_whole",
+                    ["liquid_bcopy", "liquid_bcopy_simpler"],
+                    ["cannot run selected program(s)", "'liquid_bcopy_simpler'", "exact div2/div4"],
+                ),
+            ]
+            for label, prog_args, expected_fragments in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_floor(["--out", out] + prog_args, env=env)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    for fragment in expected_fragments:
+                        self.assertIn(fragment, proc.stderr, label)
+                    self.assertFalse(os.path.exists(out), label)
+                    self.assertFalse(os.path.exists(dune_trap), label)
+
+            existing_out = os.path.join(scratch, "existing_out")
+            os.makedirs(existing_out)
+            existing_csv = os.path.join(existing_out, "floor_division.csv")
+            with open(existing_csv, "w", encoding="utf-8") as f:
+                f.write("sentinel\n")
+            proc = run_floor(["--out", existing_out, "broader_guard"], env=env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("selection matches no programs", proc.stderr)
+            self.assertEqual(read_text(existing_csv), "sentinel\n")
+            self.assertFalse(os.path.exists(dune_trap))
+
+
+class DoctestTest(unittest.TestCase):
+    def test_evaluate_doctests(self):
+        result = doctest.testmod(evaluate, verbose=False)
+        self.assertGreater(result.attempted, 0)
+        self.assertEqual(result.failed, 0)
+
+    def test_evaluate_readers_emit_no_resource_warnings(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-readers-", dir=temp_parent()
+        ) as scratch:
+            horn = os.path.join(scratch, "p.smt2")
+            gadti = os.path.join(scratch, "p.gadti")
+            ablation_md = os.path.join(scratch, "ablation.md")
+            with open(horn, "w", encoding="utf-8") as f:
+                f.write(
+                    "; Clauses: 1 rules, 1 queries\n"
+                    "; Existential heads: 0\n"
+                    "; Quantified bodies: 0\n"
+                    "; Entries (-horn_entry any): f\n"
+                    "(check-sat)\n"
+                )
+            with open(gadti, "w", encoding="utf-8") as f:
+                f.write("val f : ∀n[0 ≤ n]. Integer n -> Integer n\n")
+            with open(ablation_md, "w", encoding="utf-8") as f:
+                f.write("# Ablation\n\n- invargent: deadbeef\n\nBody.\n")
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ResourceWarning)
+                evaluate.SOLVERS["spacer"]["stdin"](horn)
+                evaluate.SOLVERS["spacer_int"]["stdin"](horn)
+                evaluate.root_preconditions(horn, gadti)
+                evaluate.clauses_of(horn)
+                evaluate.complete_horn(horn)
+                evaluate.ablation_header(scratch)
+                evaluate.liquidhaskell_table()
+                evaluate.dsolve_table()
+                floor_division.edits("liquid_heapsort", "existential")
+                gc.collect()
+            resource_warnings = [
+                w for w in caught if issubclass(w.category, ResourceWarning)
+            ]
+            self.assertEqual(
+                resource_warnings,
+                [],
+                "\n".join(str(w.message) for w in resource_warnings),
+            )
 
 
 if __name__ == "__main__":

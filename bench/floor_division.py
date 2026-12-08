@@ -17,10 +17,11 @@ or shadowed bindings. Edit labels come from the opening `(* floor: ... *)`
 comment. Other layouts and declarations are outside the experiment.
 For compiler diagnostics it recognizes the exact rejection footer
 `To skip this check, use -no_check.` and the `Checker:` line prefix.
-Within a report with that footer, `could not decide`, `ran out of its
-limit` and `answered unknown` mark an undecided obligation. A grouped
-report with any such marker is recorded as `checker undecided`. The
-full diagnostic remains in the CSV.
+Within a report carrying that footer, `ev.undecided_or` classifies
+`Checker: [undecided]` as `checker undecided` and `Checker: [refuted]`
+(or any untagged rejection) as `checker rejects`. A `Checker:` line
+without that footer is recorded as `checker error`. The full diagnostic
+remains in the CSV.
 
 Two types are tried for a divisor d:
 
@@ -141,7 +142,7 @@ def run_one(name, flags, source, limit):
         else:
             res["outcome"] = "accepts"
             res["signature"] = signature(
-                open(os.path.join(work, name + ".gadti")).read())
+                ev.read_text(os.path.join(work, name + ".gadti")))
         return res
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -151,7 +152,7 @@ def edits(name, form):
     """The hand-edited variants of a program, fewest additions first."""
     found = []
     for path in glob.glob(os.path.join(FLOOR, "%s.%s.*.gadt" % (name, form))):
-        source = open(path).read()
+        source = ev.read_text(path)
         m = EDIT.match(source)
         found.append((m.group(1) if m else "edited", os.path.basename(path), source))
     return sorted(found, key=lambda e: (e[0].count(","), e[1]))
@@ -353,13 +354,51 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
     args = ap.parse_args()
+    all_rows = ev.load_programs()
+    try:
+        selected = ev.select_programs(all_rows, args.programs, ["dsolve"])
+    except ValueError as e:
+        ap.error(str(e))
+    selected_names = {row[0] for row in selected}
+    whole = [n for n in ev.dsolve_table()
+             if not args.programs or n in args.programs]
+    check_flags = [] if args.check_timeout is None else [
+        "-check_timeout", str(args.check_timeout)]
+    rows = [(name, flags.split() + check_flags)
+            for name, _tier, flags, _tags, _note in selected]
+    # The whole programs first, then the tier's other programs.
+    rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
+    runnable = []
+    for name, flags in rows:
+        source = ev.read_text(baseline_source_path(name))
+        prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
+        if not prims and name not in whole:
+            continue
+        runnable.append((name, flags, source, prims))
+    if args.programs:
+        runnable_names = {item[0] for item in runnable}
+        tier_by_name = {row[0]: row[1] for row in all_rows}
+        dropped = []
+        for name in dict.fromkeys(args.programs):
+            if name not in selected_names:
+                dropped.append(
+                    "%r (tier %r, not 'dsolve')" % (name, tier_by_name[name])
+                )
+            elif name not in runnable_names:
+                dropped.append(
+                    "%r (not a whole DSolve program and declares no exact div2/div4)"
+                    % name
+                )
+        if dropped:
+            ap.error("floor_division.py cannot run selected program(s): %s"
+                     % "; ".join(dropped))
+    elif not runnable:
+        ap.error("dsolve tier has no whole DSolve program or exact div2/div4 declaration")
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    whole = [n for n in ev.dsolve_table()
-             if not args.programs or n in args.programs]
     tc = ev.toolchain()
     print("\n".join(tc), file=sys.stderr)
     results = {}
@@ -368,23 +407,7 @@ def main():
         def submit(name, key, flags, text):
             jobs.append((name, key, pool.submit(
                 run_one, name, flags, text, args.infer_timeout)))
-        rows = []
-        check_flags = [] if args.check_timeout is None else [
-            "-check_timeout", str(args.check_timeout)]
-        for line in open(os.path.join(ev.ROOT, "bench", "programs.tsv")):
-            if line.startswith("#") or not line.strip():
-                continue
-            name, tier, flags = (line.rstrip("\n").split("\t") + [""] * 3)[:3]
-            if tier == "dsolve" and (not args.programs or name in args.programs):
-                rows.append((name, flags.split() + check_flags))
-        # The whole programs first, then the tier's other programs.
-        rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
-        for name, flags in rows:
-            with open(baseline_source_path(name), encoding="utf-8") as f:
-                source = f.read()
-            prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
-            if not prims and name not in whole:
-                continue
+        for name, flags, source, prims in runnable:
             results[name] = {"flags": " ".join(flags), "primitives": prims,
                              "calls": calls(source),
                              "edits": {form: [] for form in FORMS}}
