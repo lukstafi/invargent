@@ -3312,7 +3312,22 @@ test (half_upper 0 0 1)
           (List.exists (fun l -> contains l "TRACE num_proved ") mixed_lines);
         assert_bool "mixed branch should not use round_int=true"
           (not (List.exists (fun l -> contains l "round_int=true") mixed_lines));
-        check_and_run mixed_annot);
+        check_and_run mixed_annot;
+        (* 4. Fractional integer witness guard: [2 m = 1] has no integer witness,
+           so [m <= 0] must not be vacuously proved from its rounded negation
+           [m >= 1] and the program must fail in search even with the checker off. *)
+        let frac_src = {|
+external let odd_half : ∀m[2 m = 1 ∧ m ≤ 0]. Integer 0 → Integer m = "fun _ -> 0"
+let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
+|} in
+        let frac_outcome, frac_lines =
+          Trace.capture (fun () ->
+              try ignore (infer_source ~check:false frac_src); `Accepted
+              with Terms.NoAnswer _ | Terms.Contradiction _ | Terms.Suspect _ -> `Rejected) in
+        assert_equal ~msg:"fractional integer witness must be rejected in search"
+          `Rejected frac_outcome;
+        assert_bool "fractional integer witness must not emit TRACE num_proved"
+          (not (List.exists (fun l -> contains l "TRACE num_proved ") frac_lines)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name

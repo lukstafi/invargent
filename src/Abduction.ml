@@ -1281,8 +1281,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      equations concluded under it already entail over the integers and not
      over the rationals. Equations stay in [concl], so every answer still
      entails them and therefore entails the dropped goals over the integers. *)
-  let brs_num =
-    if not run_num_abd then brs_num
+  let proved_verif_brs_num, brs_num =
+    if not run_num_abd then verif_brs_num, brs_num
     else
       let has_extremum =
         List.exists (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false) in
@@ -1308,25 +1308,26 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              else
                List.filter (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false) concl2)
           verif_brs_num in
+      let charge = NumS.search_row_charge "abd.prove_integer_goals" in
       let prove_integer_goals (nonrecursive_branch, chi_pos, prem, concl as br) =
         if has_extremum prem || not (List.exists is_int_ineq concl) then br, []
         else
-          let max_rows = !NumS.search_max_rows in
           let hyps = prem @ hyps_under prem in
           try
-            match NumS.satisfiable ~max_rows hyps with
+            match NumS.satisfiable_charged ~charge hyps with
             | Left _ -> br, []
             | Right rat_state ->
               let unproved = List.filter (fun a ->
-                  is_int_ineq a && not (NumS.implies_cnj ~max_rows rat_state [a]))
+                  is_int_ineq a && not (NumS.implies_cnj_charged ~charge rat_state [a]))
                   concl in
               if unproved = [] then br, []
+              else if not (NumS.satisfiable_sorted_charged ~charge ~on_limit:false hyps) then br, []
               else
-                match NumS.satisfiable ~max_rows ~round_int:true hyps with
+                match NumS.satisfiable_charged ~charge ~round_int:true hyps with
                 | Left _ -> br, []
                 | Right int_state ->
                   let proved = List.filter (fun a ->
-                      NumS.implies_cnj ~max_rows ~round_int:true int_state [a])
+                      NumS.implies_cnj_charged ~charge ~round_int:true int_state [a])
                       unproved in
                   if proved = [] then br, []
                   else
@@ -1337,12 +1338,20 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           with
           | NumS.Projection_limit | NumS.Nonlinear_elimination -> br, []
           | Failure msg when msg = "int_of_big_int" -> br, [] in
-      let brs_num, proved_lists = List.split (List.map prove_integer_goals brs_num) in
+      let proved_verif, proved_lists =
+        List.split (List.map prove_integer_goals verif_brs_num) in
       let proved = List.concat proved_lists in
       if Trace.enabled () && proved <> [] then
         Trace.num_proved ~iter_no ~site:trace_site
           ~goals:(pr_to_str NumDefs.pr_formula proved);
-      brs_num in
+      (* Keep branches that originally had goals, even if every goal was proved,
+         so premise liveness checks still run under [!nodeadcode]. *)
+      let pruned_brs =
+        List.fold_right2
+          (fun (_, _, _, orig_concl) proved_br acc ->
+             if orig_concl <> [] then proved_br :: acc else acc)
+          verif_brs_num proved_verif [] in
+      proved_verif, pruned_brs in
   let live_proposal, dead_hints, live_origs, live_count, dead_count =
     if !neg_before_abd then neg_num ~stage:"search" ~allow_hints:run_num_abd []
     else [], [], [], 0, 0 in
@@ -1355,7 +1364,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         (* [tvs] includes alien variables! *)
         let caller_checks =
           if recover_caller && neg_brs=[] then
-            Some (List.map (fun (_, _, prem, concl) -> prem, concl) verif_brs_num)
+            Some (List.map (fun (_, _, prem, concl) -> prem, concl) proved_verif_brs_num)
           else None in
         let run_abd ~round_int neg_atoms =
           NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?caller_checks
@@ -1467,7 +1476,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                 let state = NumS.satisfiable_exn ~state:(Lazy.force full) prem in
                 List.filter (fun atom -> NumS.implies_cnj state [atom]) obligations
               with Contradiction _ -> [] in
-            prem, concl @ holds) verif_brs_num in
+            prem, concl @ holds) proved_verif_brs_num in
     let sat_local cnj = NumS.satisfiable_exn cnj
     and extend state prem = NumS.satisfiable_exn ~state prem
     and impl state cnj = NumS.implies_cnj state cnj in

@@ -282,6 +282,8 @@ exception Nonlinear_elimination
     surviving state can still have no sorted witness. *)
 val satisfiable :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
+val satisfiable_charged :
+  charge:(int -> unit) -> ?round_int:bool -> ?state:state -> NumDefs.formula -> (exn, state) Aux.choice
 val satisfiable_exn :
   ?max_rows:int -> ?round_int:bool -> ?state:state -> NumDefs.formula -> state
 (** Check whether [formula] can still admit a sorted valuation ([Int_sort] in
@@ -290,9 +292,18 @@ val satisfiable_exn :
     bounded integer coordinate. Fails closed to [true] on unbounded coordinates,
     nonlinear terms, or row/point budget exhaustion. *)
 val satisfiable_sorted : ?max_rows:int -> ?max_points:int -> NumDefs.formula -> bool
+(** Like {!satisfiable_sorted}, sharing [charge] with other checks and returning
+    [on_limit] (default [true]) on nonlinear terms or budget exhaustion. *)
+val satisfiable_sorted_charged :
+  charge:(int -> unit) -> ?on_limit:bool -> ?max_points:int -> NumDefs.formula -> bool
 (* States computed by [satisfiable] should be used, to match the variable
    ordering. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
+val implies_cnj_charged :
+  charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool
+(** Row charge bounded by {!search_max_rows} and debited to the active
+    guarded-search work budget when one is installed. *)
+val search_row_charge : string -> int -> unit
 (** Existential projection over numeric indices. The result is a disjunction
     of conjunctions. Atoms independent of [vars] retain their original form.
     With [round_int], the result can be tighter and still contains the

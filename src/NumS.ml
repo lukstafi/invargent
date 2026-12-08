@@ -6778,11 +6778,10 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
       with Terms.Contradiction _ -> false)
     (project_exists ~vars:hidden facts)
 
-let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cnj =
-  let charge = row_charge max_rows in
+let satisfiable_sorted_charged ~charge ?(on_limit=true) ?(max_points = bounded_integer_cover_points) cnj =
   let budget = ref max_points in
   let accept eqs bounds =
-    if state_has_nonlinear (eqs, bounds, [], []) then true
+    if state_has_nonlinear (eqs, bounds, [], []) then on_limit
     else
       let vars = fvs_linear_state eqs bounds in
       let int_vars, num_vars = VarSet.partition (fun v -> var_sort v = Int_sort) vars in
@@ -6804,8 +6803,11 @@ let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cn
     true
   with
   | Terms.Contradiction _ -> false
-  | Projection_limit | Nonlinear_elimination -> true
-  | Failure msg when msg = "int_of_big_int" -> true
+  | Projection_limit | Nonlinear_elimination -> on_limit
+  | Failure msg when msg = "int_of_big_int" -> on_limit
+
+let satisfiable_sorted ?max_rows ?max_points cnj =
+  satisfiable_sorted_charged ~charge:(row_charge max_rows) ?max_points cnj
 
 let int_coordinates = VarSet.filter (fun v -> var_sort v = Int_sort)
 
