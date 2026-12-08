@@ -82,6 +82,13 @@ val join_cycle_guards :
   old:NumDefs.formula -> guard:NumDefs.formula -> bounds:NumDefs.formula ->
   future:NumDefs.formula -> Defs.loc -> NumDefs.formula option
 
+(** Whether a normalized program contains a toplevel direct constructor cycle
+    that {!layers} handles (an inferred direct cycle, or a written direct cycle
+    without [test] items whose written scheme passes {!replay_cycle}).
+    Requires {!val:Terms.sigma} to hold the program's constructors, as left by
+    {!InvarGenT.parse}. *)
+val program_has_direct_cycle : Infer.program -> bool
+
 (** Outermost {!Proposer} layers for cyclic values and cyclic alias reuse.
     Returns [[]] when [!enabled] is [false]. *)
 val layers : unit -> (Infer.problem, Infer.answer) Proposer.layer list

@@ -115,6 +115,8 @@ let keep_discarded_retry = define "keep_discarded_retry"
     "abduction: retry with discarded cases kept when their check fails"
 
 (* The cyclic-value cascade of Infer.infer. *)
+let cycle_written = define "cycle_written"
+    "cyclic value: replay a written scheme on a direct constructor cycle (Cycles.written_cycle)"
 let cycle_affine = define "cycle_affine"
     "cyclic value: domain from affine images of the fields (NumS.affine_cycle_guard)"
 let cycle_planar = define "cycle_planar"
@@ -133,8 +135,8 @@ let alias_reuse = define "alias_reuse"
 let all () = List.rev !registry
 
 let groups () = [
-  "cycles", [cycle_affine; cycle_planar; cycle_word; cycle_spectral;
-             cycle_caller; cycle_folded];
+  "cycles", [cycle_written; cycle_affine; cycle_planar; cycle_word;
+             cycle_spectral; cycle_caller; cycle_folded];
   "all", all ();
 ]
 

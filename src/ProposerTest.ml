@@ -560,4 +560,34 @@ let narrow : ∀n[n ≤ 0]. Box n = hide
                 let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
                 ignore (InvarGenTTest.infer_source source))
               ["broader_guard"; "packed_closure"; "constructor_value_bounds"]));
+
+    "Cycles.program_has_direct_cycle classifies written, inferred, and non-cyclic programs" >:: (fun () ->
+        let check expected src =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = Infer.normalize_program
+              (Parser.program Lexer.token (Lexing.from_string src)) in
+          assert_equal ~printer:string_of_bool expected (Cycles.program_has_direct_cycle prog) in
+        check true {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec forever : ∀z[z≤-1]. Scale z = Grow forever
+|};
+        check false {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec bad : ∀z[z≤0]. Scale z = Grow bad
+|};
+        check true {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec forever = Grow forever
+|};
+        check false {|
+datatype Tower : int
+datacons Floor : Tower 0
+datacons Step : ∀n. Tower n ⟶ Tower (n+1)
+let rec spiral = Step spiral
+|};
+        check false "let id x = x\n");
   ]
