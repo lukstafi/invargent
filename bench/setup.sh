@@ -3,16 +3,18 @@
 # bench/liquid use, at the versions the results were produced with. Each step
 # is skipped when its tool is already there at the right version.
 #
-#   bench/setup.sh            Eldarica, Golem, GHC and cabal
-#   bench/setup.sh --solvers  only the CHC solvers: Eldarica and Golem
+#   bench/setup.sh            z3, Eldarica, Golem, GHC and cabal
+#   bench/setup.sh --solvers  only the solvers: z3, Eldarica and Golem
 #   bench/setup.sh --liquid   also build LiquidHaskell and check the ports
 #
 # Eldarica and Golem go to $PREFIX (default ~/.local/bin). GHC and cabal come from ghcup,
 # which must be installed first: `brew install ghcup` on macOS, or the installer
-# at https://www.haskell.org/ghcup/. z3 comes from the system package manager.
+# at https://www.haskell.org/ghcup/. z3 goes to $PREFIX on x86_64 Linux; elsewhere
+# it comes from the system package manager.
 set -euo pipefail
 
 PREFIX="${PREFIX:-$HOME/.local/bin}"
+Z3_VERSION=5.4.1
 ELDARICA_VERSION=2.3
 GOLEM_VERSION=0.9.0
 GHC_VERSION=9.14.1
@@ -28,9 +30,29 @@ sha256() {
 }
 
 # z3 runs the checker and Spacer. CI uses 5.4.1 for the resource-limited
-# moving_interval_guard and moving_native_menu checker tests.
-if command -v z3 >/dev/null; then
-  say "z3: $(z3 --version)"
+# moving_interval_guard and moving_native_menu checker tests. On x86_64 Linux
+# the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
+if command -v z3 >/dev/null && z3 --version | grep -q "version $Z3_VERSION "; then
+  say "z3: $(z3 --version) at $(command -v z3)"
+elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+  z3_dir=z3-$Z3_VERSION-x64-glibc-2.39
+  z3_sha=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
+  ztmp="$(mktemp -d)"
+  trap 'rm -rf "$ztmp"' EXIT
+  curl -sSLf -o "$ztmp/$z3_dir.zip" \
+    "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/$z3_dir.zip"
+  [ "$(sha256 "$ztmp/$z3_dir.zip")" = "$z3_sha" ] \
+    || die "z3: checksum mismatch for $z3_dir.zip"
+  unzip -q "$ztmp/$z3_dir.zip" "$z3_dir/bin/z3" -d "$ztmp"
+  mkdir -p "$PREFIX"
+  install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
+  rm -rf "$ztmp"
+  say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
+  if command -v z3 >/dev/null && [ "$(command -v z3)" != "$PREFIX/z3" ]; then
+    say "z3: $(command -v z3) comes first on PATH; put $PREFIX ahead of it."
+  fi
+elif command -v z3 >/dev/null; then
+  say "z3: $(z3 --version), not $Z3_VERSION; resource-limited verdicts may differ."
 else
   die "z3 is not on PATH: brew install z3, or apt-get install z3"
 fi
@@ -98,7 +120,7 @@ fi
 if [ "${1:-}" = "--solvers" ]; then
   case ":$PATH:" in
     *":$PREFIX:"*) ;;
-    *) say "Add $PREFIX to PATH for eld and golem." ;;
+    *) say "Add $PREFIX to PATH for the solvers." ;;
   esac
   exit 0
 fi
@@ -129,5 +151,5 @@ case ":$PATH:" in
 esac
 case ":$PATH:" in
   *":$PREFIX:"*) ;;
-  *) say "Add $PREFIX to PATH for eld and golem." ;;
+  *) say "Add $PREFIX to PATH for the solvers." ;;
 esac

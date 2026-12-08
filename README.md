@@ -53,6 +53,8 @@ dune build @doc-private # build the API documentation into _build/default/_doc/_
 dune clean              # remove the build directory
 ```
 
+The tests give each checker query 10 s of wall-clock time, a limit measured on an Apple M4 Pro. On a machine that is slower per core, a case can come back undecided. `INVARGENT_CHECK_TIMEOUT_MS=60000 dune test` runs the tests with the limit CI uses.
+
 Index variables beginning with `n k i j m l` range over the integers and those beginning with `x y z w` range over the rationals. Datatype declarations name the sort of each index, as in `datatype List : type * int`. Numeric terms are polynomials over index variables: `*` multiplies inside formulas and parenthesized type arguments, while keeping its role as argument separator at the top level of constructor declarations. An integer polynomial also fits a `num` index, and a constraint can relate variables of both sorts. The numeric solver works linearly in the monomials, so equations like `n = k + 1` distribute through products such as `n * m`, while products do not multiply inequalities or generate nonlinear lemmas.
 
 `Int` is OCaml's unindexed `int`. `Integer n` is an integer with index `n`. Literals, arithmetic and guard operands use `Integer`. `Num x` is indexed by a rational and exports to OCaml `float`. Programs obtain a value of this type from an external declaration, for instance `external let to_num : ∀n[-9007199254740992 ≤ n ∧ n ≤ 9007199254740992]. Integer n → Num n = "float_of_int"`. The bounds keep the conversion exact in IEEE binary64.
