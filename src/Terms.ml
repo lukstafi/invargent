@@ -145,6 +145,71 @@ let expr_loc = function
 let clause_loc (pat, _, exp) =
   loc_union (pat_loc pat) (expr_loc exp)
 
+(* The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
+   and literals, with arithmetic on values, and with a [let] or a [match] of
+   values around values: a [match] is the application of a [function] to its
+   scrutinee. Evaluating one calls no function, so it allocates no state
+   that two instances of its type could share. Arithmetic counts because
+   the parser puts a sum in the guard it writes for the else arm of a
+   numeric [if]. *)
+let rec is_value = function
+  | Var _ | Num _ | String _ | Lam _ | ExLam _ -> true
+  | NumAdd (a, b, _) -> is_value a && is_value b
+  | NumCoef (_, a, _) -> is_value a
+  | Cons (_, args, _) -> List.for_all is_value args
+  | Letin (_, _, e1, e2, _) -> is_value e1 && is_value e2
+  | Letrec (_, _, x, e1, e2, _) -> is_rec_value x e1 && is_value e2
+  | App (Lam (_, cls, _), arg, _) ->
+    is_value arg && List.for_all (fun (_, guards, body) ->
+        List.for_all (fun (a, b) -> is_value a && is_value b) guards &&
+        is_value body) cls
+  | App _ | AssertFalse _ | RuntimeFailure _ | AssertLeq _ | AssertEqty _ ->
+    false
+
+(* What [let rec x] may bind, the [v] of [μx.v]: a function, or a
+   constructor applied to values, where a variable may be [x] itself. Another
+   variable alone is an alias of a value. [x] alone defines nothing, unless
+   a local binding around it has taken the name. *)
+and is_rec_value x e = rec_value (Some x) e
+
+and rec_value self = function
+  | Lam _ | ExLam _ -> true
+  | Var (y, _) -> self <> Some y
+  | Cons (_, args, _) -> List.for_all is_value args
+  | Letin (_, p, e1, e2, _) ->
+    let shadowed = match self with
+      | Some x -> List.mem x (pat_vars [] p) | None -> false in
+    is_value e1 && rec_value (if shadowed then None else self) e2
+  | Letrec (_, _, y, e1, e2, _) ->
+    is_rec_value y e1 && rec_value (if self = Some y then None else self) e2
+  | Num _ | String _ | NumAdd _ | NumCoef _ | App _ | AssertFalse _
+  | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
+
+let rec non_value_letrec = function
+  | Var _ | Num _ | String _ | AssertFalse _ -> None
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> non_value_letrec a
+  | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) ->
+    first_non_value_letrec [a; b]
+  | Cons (_, args, _) -> first_non_value_letrec args
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    first_non_value_letrec [a; b; c]
+  | Letrec (_, _, x, e1, e2, loc) ->
+    if is_rec_value x e1 then first_non_value_letrec [e1; e2] else Some (x, loc)
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    first_non_value_letrec (List.concat_map (fun (_, guards, body) ->
+        List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) cls)
+
+and first_non_value_letrec es = List.find_map non_value_letrec es
+
+let non_value_letrec_msg x =
+  "The right-hand side of let rec " ^ x ^
+  " is not a value: a function, a constructor applied to values, or \
+   another variable"
+
+let non_value_generalized_msg x vs =
+  "The definition of " ^ x ^ " is not a value, so its type cannot be \
+   generalized over " ^ String.concat ", " (List.map Defs.var_str vs)
+
 let rec expr_uses_var name = function
   | Var (x, _) -> x = name
   | Num _ | String _ | AssertFalse _ -> false

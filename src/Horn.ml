@@ -710,7 +710,7 @@ let generate_with_lattice annot =
   Checker.inhabited_obligations := false;
   let items = Fun.protect
       ~finally:(fun () -> Checker.inhabited_obligations := saved)
-      (fun () -> Checker.generate_with_lattice ~invariants annot') in
+      (fun () -> Checker.generate_with_lattice ~invariants ~values:false annot') in
   let entries = match !entry with
     | Entry_none -> []
     | Entry_inferred | Entry_any ->

@@ -1,7 +1,0 @@
-external val any : ∀a. Bool → a
-
-val v : ∀a. a
-
-val k : ∀a. a → a
-
-val h : ∀a. Bool → a

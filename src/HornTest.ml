@@ -463,7 +463,8 @@ let () =
             ITypConstr (None, ex1, [Defs.Int_sort], loc);
             IValConstr (None, ex1, [m; k], [leq (lin m) (lin k)],
                         [num_v k], ex1, [TVar m], Inferred, loc);
-            ILetRecVal (None, "f", f_body, f_sch, [], choices, prov, loc);
+            (* [f_body] ends in a call, so it is no value for [let rec]. *)
+            ILetVal (None, PVar ("f", loc), f_body, f_sch, ["f", f_sch], choices, prov, loc);
           ] in
           let file = Filename.temp_file "invargent" ".smt2" in
           with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);

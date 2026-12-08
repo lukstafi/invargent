@@ -706,12 +706,22 @@ let tests = "InvarGenT" >::: [
             assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
                 ignore (InvarGenT.process_file ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
-      "#9: a definition whose result type is unconstrained" >::
-        (* The .ml target pins the local [y : type b . b], which must not
-           reuse the [a] of the function around it. *)
-        run_example ~test_annot:true "unconstrained_result";
-      "#9: a call that never returns has any result type" >::
-        test_case ~test_annot:true "diverging_result";
+      "#9: a definition whose result type is unconstrained" >:: (fun () ->
+        (* [let rec y = any True] binds a call (#261). The fixture used to
+           get [v : ∀a. a], [k : ∀a. a → a] and [h : ∀a. Bool → a]. *)
+        let source = input_file (example_path "unconstrained_result" ^ ".gadt") in
+        assert_rejects "a call is not a value"
+          (Source "right-hand side of let rec y is not a value") source;
+        (* Its first definition alone is a call at the toplevel, and its
+           unconstrained type would be generalized. *)
+        assert_rejects "the type of a call is not generalized"
+          (Source "definition of v is not a value")
+          "external let any : ∀a. Bool → a = \"fun _ -> Obj.magic 0\"\nlet v = any True\n");
+      "#9: a call that never returns has any result type" >:: (fun () ->
+        (* [let diverge = loop True] used to get [∀a. a] (#261). *)
+        assert_rejects "the type of a call is not generalized"
+          (Source "definition of diverge is not a value")
+          (input_file (example_path "diverging_result" ^ ".gadt")));
       "#9: a function whose only arm is unreachable keeps its result type" >::
         (* Running the program applies [only] to [Pick 0], which its only
            arm's guard rejects. The toplevel may break its report of the
@@ -995,19 +1005,12 @@ test (let p = run 3 (S (S Z)) in observe p)
         assert_equal ~printer:(fun s -> s) "Integer 1"
           (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma)));
       "lookup audit: Infer.annotate_expr handles missing local letrec predicate" >:: (fun () ->
-        let gamma, annot = infer_source
-            "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
-             let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0" in
-        Checker.check_program annot;
-        assert_equal ~printer:(fun s -> s) "Integer 0"
-          (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
-        List.iter (fun (drop_assert_false, funtys, lettys) ->
-            let rendered =
-              compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                ~run_suffix:"let () = assert (f = 0)" annot in
-            assert_bool ("dead let rec g should be erased:\n" ^ rendered)
-              (not (contains rendered "let rec g")))
-          [true, false, false; false, false, false; false, true, true]);
+        (* The dead [let rec g = runtime_failure "boom"] that reached the
+           missing predicate binds no value and is refused first (#261). *)
+        assert_rejects "a failure is not a value"
+          (Source "right-hand side of let rec g is not a value")
+          "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+           let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0");
       "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;
@@ -1090,22 +1093,15 @@ test (let p = run 3 (S (S Z)) in observe p)
               (List.mem_assoc "f" dead_gamma)));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
+        (* A dead [let rec g = assert false] was accepted under
+           -allow_dead_code and erased on export. It binds no value (#261). *)
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;
         Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
-            let gamma, annot = infer_source
-                "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
-                 let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0" in
-            Checker.check_program annot;
-            assert_equal ~printer:(fun s -> s) "Integer 0"
-              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
-            List.iter (fun drop_assert_false ->
-                let rendered =
-                  compile_exported_ml ~drop_assert_false
-                    ~run_suffix:"let () = assert (f = 0)" annot in
-                assert_bool ("dead let rec g should be erased:\n" ^ rendered)
-                  (not (contains rendered "let rec g")))
-              [true; false]));
+            assert_rejects "assert false is not a value"
+              (Source "right-hand side of let rec g is not a value")
+              "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+               let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0"));
       "lookup audit: Invariants.solve registers chiK_anchor from negative branch" >:: (fun () ->
         assert_rejects "efunction paired with assert false" Reachable_assert
           "let f = (efunction | x -> 0, assert false)");
@@ -1117,38 +1113,124 @@ test (let p = run 3 (S (S Z)) in observe p)
         assert_bool "rendered OCaml is empty" (String.length (String.trim rendered) > 0);
         assert_equal ~printer:(fun s -> s) "Integer 1"
           (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
-        let _, annot = infer_source "let f = runtime_failure \"boom\"" in
-        Checker.check_program annot;
-        let gamma, annot = infer_source
-            "let f = function x -> let rec g = runtime_failure \"boom\" in 0" in
-        Checker.check_program annot;
-        assert_bool "f inferred" (List.mem_assoc "f" gamma);
-        let rendered =
-          compile_exported_ml
-            ~run_suffix:"let () = match f 0 with exception Failure \"boom\" -> () | _ -> assert false"
-            annot in
-        assert_bool ("live diverging let rec g should drop binder:\n" ^ rendered)
-          (not (contains rendered "let rec g"));
-        assert_bool ("live diverging let rec must keep failwith:\n" ^ rendered)
-          (contains rendered "failwith"));
-      "#188: self-referential dead local let rec before assert false exports valid OCaml" >:: (fun () ->
+        (* A failure at the toplevel has an unconstrained type, which is
+           not generalized, and a failure is no value for [let rec] (#261). *)
+        assert_rejects "the type of a failure is not generalized"
+          (Source "definition of f is not a value") "let f = runtime_failure \"boom\"";
+        assert_rejects "a failure is not a value"
+          (Source "right-hand side of let rec g is not a value")
+          "let f = function x -> let rec g = runtime_failure \"boom\" in 0");
+      "#261: a generalized call would let an array be read at a wrong index" >:: (fun () ->
+        (* [r] is a call. Generalized over [n], the array is written at
+           [n = 7] and read at [n = 3], and [bad] reads index 7 of an array of
+           size 4. OCaml erases the index, so the export compiled and ran
+           into "index out of bounds". *)
+        let arrays = {|
+datatype Array : type * int
+external let array_make : ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
+external let array_get : ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+external let array_set : ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a → () = "fun a b c -> Array.set a b c"
+external let idint : ∀n. Integer n → Integer n = "fun x -> x"
+|} in
+        assert_rejects "a toplevel call is not generalized"
+          (Source "definition of r is not a value") (arrays ^ {|
+let r = array_make 1 idint
+let bad = function arr ->
+  array_set r 0 (fun k -> 7);
+  array_get arr ((array_get r 0) 3)
+|});
+        assert_rejects "let rec does not bind a call"
+          (Source "right-hand side of let rec r is not a value") (arrays ^ {|
+let bad = function arr ->
+  let rec r = array_make 1 idint in
+  array_set r 0 (fun k -> 7);
+  array_get arr ((array_get r 0) 3)
+|});
+        (* The same with a type variable, which only ocamlc used to catch. *)
+        assert_rejects "a toplevel call is not generalized over a type"
+          (Source "definition of r is not a value")
+          (arrays ^ "let r = array_make 1 (fun x -> x)\n"));
+      "#261: let rec binds a value" >:: (fun () ->
+        List.iter (fun (name, source) ->
+            assert_rejects source
+              (Source ("right-hand side of let rec " ^ name ^ " is not a value")) source)
+          ["g", "let rec g = g";
+           "g", "let f = function x -> let rec g = g in 0";
+           "g", "let id = function x -> x\nlet f = function x -> let rec g = id g in 0";
+           "g", "let f = function b ->\n\
+                 \  let rec g = (function True -> runtime_failure \"boom\" | False -> fun x -> x) b in\n\
+                 \  (g 0, g True)";
+           (* A constructor argument has to be a value too. *)
+           "ones", "datatype L\ndatacons C : Integer 1 * L ⟶ L\n\
+                    let id = function x -> x\nlet rec ones = C (1, id ones)"];
+        (* A constructor applied to the bound name, an alias, and a function
+           under a local definition are values. *)
+        assert_scheme ~check:true "L" "ones"
+          "datatype L\ndatacons C : Integer 1 * L ⟶ L\nlet rec ones = C (1, ones)";
+        assert_scheme ~check:true "∀a. a → a" "same"
+          "let id = function x -> x\nlet rec same = id";
+        assert_scheme ~check:true "∀a. a → a" "f"
+          "let rec f = let rec g = function x -> x in function y -> g y";
+        (* A local binding that takes the name hides the recursive one. *)
+        assert_scheme ~check:true "Bool" "flag"
+          "let rec flag : Bool = let flag = True in flag");
+      "#261: a toplevel let generalizes a value" >:: (fun () ->
+        assert_scheme ~check:true "∀a, b. (a → a, b → b)" "pair"
+          "let pair = ((function x -> x), (function y -> y))";
+        (* A match of values is a value. *)
+        assert_scheme ~check:true "∀a. a → a" "pick"
+          "let pick = match True with True -> (function x -> x) | False -> (function y -> y)";
+        (* A call whose type has no variable needs no generalization. *)
+        assert_scheme ~check:true "Integer 3" "three"
+          "let id = function x -> x\nlet three = id 3";
+        (* A numeric [if] of values is a value: the parser's guard for its
+           else arm adds one to an operand. *)
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_scheme "∀a. a → a" "pick"
+              "let pick = if 1 <= 2 then (function x -> x) else (function y -> y)"));
+      "#261: the checker refuses a non-value on its own" >:: (fun () ->
+        (* The checker does not rely on inference having refused these. *)
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let a = Defs.VNam (Defs.Type_sort, "a") in
+        let refused part annot =
+          match Checker.check_program annot with
+          | () -> assert_failure ("the checker accepted: " ^ part)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool msg (contains msg part)
+          | exception Checker.Rejected { msg; _ } -> assert_failure msg in
+        refused "right-hand side of let rec g is not a value"
+          [ILetRecVal (None, "g", Var ("g", loc), ([a], [], TVar a), [],
+                       no_choices, Inferred, loc)];
+        let any = "any", ([a], [], Fun (TCons (booltype, []), TVar a)) in
+        let call = App (Var ("any", loc), Cons (CNam "True", [], loc), loc) in
+        let prim = IPrimVal (None, fst any, snd any, Aux.Right "fun _ -> assert false", loc) in
+        refused "definition of v is not a value"
+          [prim;
+           ILetVal (None, PVar ("v", loc), call,
+                    ([a], [], TVar a), ["v", ([a], [], TVar a)],
+                    no_choices, Inferred, loc)];
+        (* A pattern over a call: each name is published at a type without
+           variables, but as an instance of a scheme that has one, so the two
+           names could take different instances of one value. *)
+        let bool = TCons (booltype, []) and unit = TCons (tuple, []) in
+        refused "is not a value"
+          [prim;
+           ILetVal (None, PCons (tuple, [PVar ("x", loc); PVar ("y", loc)], loc),
+                    Cons (tuple, [call; call], loc),
+                    ([a], [], TCons (tuple, [TVar a; TVar a])),
+                    ["x", ([], [], bool); "y", ([], [], unit)],
+                    no_choices, Inferred, loc)]);
+      "#188: a self-referential dead local let rec is not a value (#261)" >:: (fun () ->
+        (* Once accepted in a dead arm and erased on export. *)
         List.iter (fun rhs ->
-            let source =
-              Printf.sprintf
-                "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
-                 let f = match A with\n  | B -> let rec g = %s in assert false\n  | A -> 0"
-                rhs in
-            let gamma, annot = infer_source source in
-            Checker.check_program annot;
-            assert_equal ~printer:(fun s -> s) "Integer 0"
-              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
-            List.iter (fun (drop_assert_false, funtys, lettys) ->
-                let rendered =
-                  compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                    ~run_suffix:"let () = assert (f = 0)" annot in
-                assert_bool ("self-referential dead let rec g should be erased:\n" ^ rendered)
-                  (not (contains rendered "let rec g")))
-              [true, false, false; false, false, false; false, true, true])
+            assert_rejects rhs (Source "right-hand side of let rec g is not a value")
+              (Printf.sprintf
+                 "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
+                  let f = match A with\n  | B -> let rec g = %s in assert false\n  | A -> 0"
+                 rhs))
           ["let _ = g in runtime_failure \"boom\""; "g"; "g + 1"]);
       "#248: a local let rec's own ∀ shadows the enclosing scheme's name" >:: (fun () ->
         (* Were the inner [n] the outer one, [g 7] would force [n = 7]. *)
@@ -3505,10 +3587,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2" ());
-      "pointwise-zip2-harder" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~do_ml:false "pointwise_zip2_harder" ());
+      "pointwise-zip2-harder" >:: (fun () ->
+        (* [let rec z2 = zipS f z2 n in z2] binds a call that takes [z2]
+           itself as an argument: no value under call by value (#261). It
+           used to get [zip2 : ∀a, b. Zip2 (a, b) → a → b]. *)
+        assert_rejects "a recursive call is not a value"
+          (Source "right-hand side of let rec z2 is not a value")
+          (input_file (example_path "pointwise_zip2_harder" ^ ".gadt")));
       "pointwise-avl_rotl" >::
         (fun () ->
            skip_if !debug "debug";
@@ -3791,6 +3876,20 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_simpler2" ());
+      "#261: liquid_isort-simpler2 once bound a call with let rec" >:: (fun () ->
+        (* The fixture's original [let rec len = array_length arr in]. *)
+        let source = input_file (example_path "liquid_isort_simpler2" ^ ".gadt") in
+        let sub = "  let len = array_length arr in\n" in
+        let by = "  let rec len = array_length arr in\n" in
+        let n = String.length sub in
+        let rec find at =
+          if String.sub source at n = sub then at else find (at + 1) in
+        let at = find 0 in
+        let original =
+          String.sub source 0 at ^ by ^
+          String.sub source (at + n) (String.length source - at - n) in
+        assert_rejects "a call is not a value"
+          (Source "right-hand side of let rec len is not a value") original);
       "liquid_isort-simpler3" >::
         (fun () ->
            skip_if !debug "debug";

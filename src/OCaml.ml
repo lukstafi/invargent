@@ -548,11 +548,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       let env' = (x, (vs_ids, oty)) :: env in
       let e1' = aux ~anchored:true ~expected:(Some oty) env' eqs scope1 names1 e1 in
       let e2' = aux ~anchored ~expected env' eqs scope_tvars id_names e2 in
-      (match e1', e2' with
-       | AssertFalse loc1, _ -> AssertFalse loc1
-       | _, AssertFalse loc2 -> AssertFalse loc2
-       | RuntimeFailure (msg, rloc), _ when not (expr_uses_var x msg) ->
-         RuntimeFailure (msg, rloc)
+      (* [e1] is a value (#261), so only the body can be dead. *)
+      (match e2' with
+       | AssertFalse loc2 -> AssertFalse loc2
        | _ -> Letrec (docu, ann, x, e1', e2', loc))
     | Letin (docu, p, e1, e2, loc) ->
       let p' =

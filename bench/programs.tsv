@@ -11,7 +11,8 @@
 # including written direct cycles that reach no cycle_* switch, so --ablation
 # exercises -no_cycles on it).
 # Six sprint examples lost their targets in #38: inference now rejects them,
-# and they stay here as rejections.
+# and they stay here as rejections. So do three examples that bind a call
+# with let rec or generalize one at the toplevel (#261).
 # Exact-division controls (*_exact in examples/ and src/InvarGenTTest.ml) stay
 # outside this manifest so their contract refutations stay outside tier counts.
 # So do the existential floor controls (*_existential_floor) of the rows that
@@ -42,7 +43,7 @@ constructor_value_bounds	sprint	-full_annot
 constructor_value_view	sprint			
 crossing_caps	sprint			
 crossing_caps_annotated	sprint			
-diverging_result	sprint	-full_annot		
+diverging_result	sprint			Inference rejects: a toplevel call is not a value, so its type ∀a. a is not generalized (#261)
 double_rate_supplier	sprint			
 equal1_wrong	gadt			
 equal_assert	gadt			
@@ -216,7 +217,7 @@ pointwise_rbtree_rotate	gadt
 pointwise_refine	gadt			
 pointwise_run_state	gadt			
 pointwise_zip2	gadt			
-pointwise_zip2_harder	gadt			
+pointwise_zip2_harder	gadt			Inference rejects: let rec z2 = zipS f z2 n binds a call, which is not a value (#261)
 pointwise_zip2_simpler1	gadt			
 pointwise_zip2_simpler2	gadt			
 pointwise_zip2_simpler3	gadt			
@@ -252,7 +253,7 @@ tighter_supplier	sprint
 toplevel_pattern_hidden	sprint			
 translated_coordinate	sprint			
 two_input_interval	sprint			assert false form (#74). Required abduction projections repeatedly reach their row limits (#69)
-unconstrained_result	sprint	-full_annot		
+unconstrained_result	sprint			Inference rejects: let rec binds a call, which is not a value (#261)
 unit_floor_shift	sprint			
 unreachable_payload	sprint			assert false form (#74)
 unused_result_key	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
