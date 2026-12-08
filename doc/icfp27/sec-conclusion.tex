@@ -5,6 +5,26 @@
 We cannot say in advance which programs it types.
 It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
 
+\paragraph{Search limits versus type expressiveness}
+Failure to infer a type does not separate what the search misses from what the type system cannot state.
+To separate the two, we added type annotations to eight test-suite programs skipped because the search fails, degrades the type, or takes too long (five of them in the benchmark set), and ran them with the checker under Z3's resource limit alone.
+Three of them first needed stale encodings aligned with sibling fixtures, two needed \texttt{efunction} on an existential result, and \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} checks step~4's \texttt{enter\_\allowbreak var} contract rather than its under-constrained suggested target.
+With those baselines set, seven check with type annotations alone, and the eighth checks with an annotation and a run-time test.
+None of the eight exceeds the type system or the checker.
+
+The eight programs split into three groups.
+One (\texttt{binary\_\allowbreak plus\_\allowbreak harder}) is not a search failure: unannotated inference already accepts and checks it, and the test suite skips it only for run time.
+Adding its type annotation avoids that cost.
+Six hit the search alone: unannotated inference fails to find an answer, drops an existential postcondition to $\exists n.\,\Integer(n)$, or over-specializes a polymorphic type.
+The remaining program (\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}) hits both the search and its rational relaxation of integer arithmetic.
+Even with floor division, \texttt{efunction}, and a type annotation on its local loop \texttt{look}, the search's rational solver admits a fractional midpoint $m = -1/2$ when $\mathit{lo} = \mathit{hi} = 0$.
+Adding a run-time test $\mathit{lo} \le m$ with an $\kw{assert\ false}$ fallback exposes the integer bound to the search, and the checker proves the fallback unreachable over $\mathbb{Z}$~(\S\ref{sec:eval-liquid}).
+Removing the type annotations leaves all seven search-limited programs failing inference or losing the intended type, even with the aligned encodings, \texttt{efunction}, and the run-time test in place.
+
+Three of those seven needed type annotations on nested $\kw{let\ rec}$ helpers rather than on their enclosing functions alone: \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
+Because a type annotation may sit on a local $\kw{let\ rec}$ binding, all three check in place without hoisting the helper.
+For \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, keeping \texttt{rowMax} local narrows the caller precondition of \texttt{gauss} from $0 \le n$ to $1 \le n$, because \rulename{LetRec} requires the local scheme's constraint to be satisfiable where it is defined.
+
 \paragraph{The checker rejects answers that may be right}
 The solver leaves \NCheckerUndecided{} benchmark programs undecided.
 The witnesses of \S\ref{sec:undecided} can help the solver decide these obligations.
