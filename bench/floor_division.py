@@ -353,13 +353,41 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
     args = ap.parse_args()
+    all_rows = ev.load_programs()
+    try:
+        selected = ev.select_programs(all_rows, args.programs, ["dsolve"])
+    except ValueError as e:
+        ap.error(str(e))
+    whole = [n for n in ev.dsolve_table()
+             if not args.programs or n in args.programs]
+    check_flags = [] if args.check_timeout is None else [
+        "-check_timeout", str(args.check_timeout)]
+    rows = [(name, flags.split() + check_flags)
+            for name, _tier, flags, _tags, _note in selected]
+    # The whole programs first, then the tier's other programs.
+    rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
+    runnable = []
+    for name, flags in rows:
+        with open(baseline_source_path(name), encoding="utf-8") as f:
+            source = f.read()
+        prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
+        if not prims and name not in whole:
+            continue
+        runnable.append((name, flags, source, prims))
+    if not runnable:
+        detail = (
+            ", ".join(repr(n) for n in dict.fromkeys(args.programs))
+            if args.programs else "dsolve tier"
+        )
+        ap.error(
+            "selection has no whole DSolve program or exact div2/div4 declaration: %s"
+            % detail
+        )
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    whole = [n for n in ev.dsolve_table()
-             if not args.programs or n in args.programs]
     tc = ev.toolchain()
     print("\n".join(tc), file=sys.stderr)
     results = {}
@@ -368,23 +396,7 @@ def main():
         def submit(name, key, flags, text):
             jobs.append((name, key, pool.submit(
                 run_one, name, flags, text, args.infer_timeout)))
-        rows = []
-        check_flags = [] if args.check_timeout is None else [
-            "-check_timeout", str(args.check_timeout)]
-        for line in open(os.path.join(ev.ROOT, "bench", "programs.tsv")):
-            if line.startswith("#") or not line.strip():
-                continue
-            name, tier, flags = (line.rstrip("\n").split("\t") + [""] * 3)[:3]
-            if tier == "dsolve" and (not args.programs or name in args.programs):
-                rows.append((name, flags.split() + check_flags))
-        # The whole programs first, then the tier's other programs.
-        rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
-        for name, flags in rows:
-            with open(baseline_source_path(name), encoding="utf-8") as f:
-                source = f.read()
-            prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
-            if not prims and name not in whole:
-                continue
+        for name, flags, source, prims in runnable:
             results[name] = {"flags": " ".join(flags), "primitives": prims,
                              "calls": calls(source),
                              "edits": {form: [] for form in FORMS}}

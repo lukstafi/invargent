@@ -1965,6 +1965,55 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertEqual(read_text(ablation_md), "sentinel ablation\n")
             self.assertEqual(read_text(entry_md), "sentinel entry\n")
 
+    def test_floor_division_rejects_invalid_or_empty_selections_before_building(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-floor-select-", dir=temp_parent()
+        ) as scratch:
+            # Put trap executables ahead of PATH so any build attempt fails loud.
+            fake_bin = os.path.join(scratch, "bin")
+            os.makedirs(fake_bin)
+            dune_trap = os.path.join(scratch, "dune-called")
+            dune = os.path.join(fake_bin, "dune")
+            with open(dune, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nopen({dune_trap!r}, 'w').close()\n")
+            os.chmod(dune, 0o755)
+            z3 = os.path.join(fake_bin, "z3")
+            with open(z3, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nprint('Z3 version 5.4.1 - 64 bit')\n")
+            os.chmod(z3, 0o755)
+            env = dict(os.environ, PATH=fake_bin)
+
+            cases = [
+                ("unknown_program", ["no_such_program"], ["unknown program(s)", "no_such_program"]),
+                ("mixed_unknown", ["liquid_bcopy", "no_such_program"], ["unknown program(s)", "no_such_program"]),
+                ("non_dsolve_program", ["broader_guard"], ["selection matches no programs", "broader_guard", "dsolve"]),
+                (
+                    "dsolve_without_division_or_whole",
+                    ["liquid_bcopy_simpler"],
+                    ["selection has no whole DSolve program or exact div2/div4 declaration", "liquid_bcopy_simpler"],
+                ),
+            ]
+            for label, prog_args, expected_fragments in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_floor(["--out", out] + prog_args, env=env)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    for fragment in expected_fragments:
+                        self.assertIn(fragment, proc.stderr, label)
+                    self.assertFalse(os.path.exists(out), label)
+                    self.assertFalse(os.path.exists(dune_trap), label)
+
+            existing_out = os.path.join(scratch, "existing_out")
+            os.makedirs(existing_out)
+            existing_csv = os.path.join(existing_out, "floor_division.csv")
+            with open(existing_csv, "w", encoding="utf-8") as f:
+                f.write("sentinel\n")
+            proc = run_floor(["--out", existing_out, "broader_guard"], env=env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("selection matches no programs", proc.stderr)
+            self.assertEqual(read_text(existing_csv), "sentinel\n")
+            self.assertFalse(os.path.exists(dune_trap))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
