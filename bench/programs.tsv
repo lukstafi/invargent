@@ -90,7 +90,7 @@ liquid_bsearch2	dsolve			Floor division (#190): todo in the test suite; exact co
 liquid_bsearch2_harder1	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder1_exact.
 liquid_bsearch2_harder2	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder2_exact.
 liquid_bsearch2_harder3	dsolve	-full_annot		Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder3_exact.
-liquid_bsearch2_harder4	dsolve			Floor division (#249): todo in the test suite.
+liquid_bsearch2_harder4	dsolve			Floor division (#249): todo in the test suite; exact control is liquid_bsearch2_harder4_exact.
 liquid_bsearch2_harder4_annotated	sprint			
 liquid_bsearch2_harder4_annotated_inplace	sprint			
 liquid_bsearch2_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_simpler_exact.

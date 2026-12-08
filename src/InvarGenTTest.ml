@@ -3858,6 +3858,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            todo "#207, #249 (search and rational relaxation): floor division times out in search and bsearch uses fun where it needs efunction; typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and that cut";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
+      "liquid_bsearch2-harder4-exact" >::
+        (fun () ->
+           todo "#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)";
+           skip_if !debug "debug";
+           test_case "liquid_bsearch2_harder4_exact" ());
       "liquid_bsearch2-harder4-annotated" >::
         (fun () ->
            skip_if !debug "debug";
