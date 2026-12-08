@@ -3183,33 +3183,10 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
       | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
         Some (OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc))
       | _ -> None) phi in
-  let rec pat_bound_names = function
-    | PVar (x, _) -> [x]
-    | PAnd (p1, p2, _) -> pat_bound_names p1 @ pat_bound_names p2
-    | PCons (_, ps, _) -> concat_map pat_bound_names ps
-    | Zero | One _ -> [] in
   let shadow_env env p =
-    let names = pat_bound_names p in
+    let names = pat_vars [] p in
     if names = [] then env
     else List.filter (fun (x, _) -> not (List.mem x names)) env in
-  let rec expr_uses_var name = function
-    | Var (x, _) -> x = name
-    | Num _ | String _ | AssertFalse _ -> false
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_var name a
-    | App (a, b, _) | NumAdd (a, b, _) -> expr_uses_var name a || expr_uses_var name b
-    | Cons (_, args, _) -> List.exists (expr_uses_var name) args
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-      expr_uses_var name a || expr_uses_var name b || expr_uses_var name c
-    | Letin (_, p, e1, e2, _) ->
-      expr_uses_var name e1 ||
-      (not (List.mem name (pat_bound_names p)) && expr_uses_var name e2)
-    | Letrec (_, _, x, e1, e2, _) ->
-      x <> name && (expr_uses_var name e1 || expr_uses_var name e2)
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.exists (fun (p, guards, body) ->
-          not (List.mem name (pat_bound_names p)) &&
-          (List.exists (fun (a, b) -> expr_uses_var name a || expr_uses_var name b) guards
-           || expr_uses_var name body)) cls in
   let fresh_counter = ref 0 in
   let freshen_vars avoid vs =
     let used = ref avoid in
@@ -3521,7 +3498,7 @@ let order_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
       walk ~discarded:false env scope premise b;
       walk ~discarded ?expected_ty env scope premise c
     | Letin (_, p, e1, e2, _) ->
-      let bound = pat_bound_names p in
+      let bound = pat_vars [] p in
       let e1_discarded =
         bound = [] || not (List.exists (fun x -> expr_uses_var x e2) bound) in
       walk ~discarded:e1_discarded env scope premise e1;

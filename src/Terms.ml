@@ -145,6 +145,25 @@ let expr_loc = function
 let clause_loc (pat, _, exp) =
   loc_union (pat_loc pat) (expr_loc exp)
 
+let rec expr_uses_var name = function
+  | Var (x, _) -> x = name
+  | Num _ | String _ | AssertFalse _ -> false
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_var name a
+  | App (a, b, _) | NumAdd (a, b, _) -> expr_uses_var name a || expr_uses_var name b
+  | Cons (_, args, _) -> List.exists (expr_uses_var name) args
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    expr_uses_var name a || expr_uses_var name b || expr_uses_var name c
+  | Letin (_, p, e1, e2, _) ->
+    expr_uses_var name e1 ||
+    (not (List.mem name (pat_vars [] p)) && expr_uses_var name e2)
+  | Letrec (_, _, x, e1, e2, _) ->
+    x <> name && (expr_uses_var name e1 || expr_uses_var name e2)
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.exists (fun (p, guards, body) ->
+        not (List.mem name (pat_vars [] p)) &&
+        (List.exists (fun (a, b) -> expr_uses_var name a || expr_uses_var name b) guards
+         || expr_uses_var name body)) cls
+
 let cns_str = function
   | CNam c -> c
   | Extype i -> "Ex"^string_of_int i
@@ -1011,7 +1030,8 @@ type ('a, 'b) pr_expr_annot =
   | LetInNode of 'b
 
 let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
-    ?export_runtime_failure ?(branch_result_type=(fun _ -> false)) pr_ann ppf exp =
+    ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
+    ?(export_refutation=(fun _ -> None)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
   let pr_pat, pr_more_pat, pr_one_pat = match export_bool with
@@ -1094,6 +1114,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
       fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
         (pr_sep_list "" pr_one_pat) pats
         aux expr
+    | Lam (ann, [], _) when export_refutation ann <> None ->
+      let pr_refut_pat = unsome (export_refutation ann) in
+      fprintf ppf "@[<2>%a(function@ %t@ ->@ .)%a@]"
+        pr_ann (LamOpen ann)
+        pr_refut_pat
+        pr_ann (LamNode ann)
     | Lam (ann, cs, _) ->
       fprintf ppf "@[<2>%a(function@ %a)%a@]"
         pr_ann (LamOpen ann)
@@ -1108,6 +1134,15 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_more_pat v pr_ann (LetInNode ann)
         aux def
         aux body
+    | App (Lam (ann, [], _), def, _) when export_refutation ann <> None ->
+      let per_branch = branch_result_type ann in
+      let outer ppf node = if not per_branch then pr_ann ppf node in
+      fprintf ppf "@[<0>%a(match@ @[<4>%a%a%a@] with@ _ -> .)%a@]"
+        outer (MatchResOpen ann)
+        pr_ann (MatchValOpen ann)
+        aux def
+        pr_ann (MatchVal ann)
+        outer (MatchRes ann)
     | App (Lam (ann, cls, _), def, _) ->
       let per_branch = branch_result_type ann in
       let outer ppf node = if not per_branch then pr_ann ppf node in
