@@ -8,6 +8,68 @@
 let nodeadcode = ref true
 let force_nodeadcode = ref false
 let deadcode_flag = ref false
+let term_abd_timeout_flag = ref false
+let term_abd_fail_flag = ref false
+let num_abd_timeout_flag = ref false
+let num_abd_candidates_flag = ref false
+let num_abd_fail_flag = ref false
+let order_abd_timeout_flag = ref false
+let order_abd_fail_flag = ref false
+let iter_timeout_flag = ref false
+let unfinished_postcond_flag = ref false
+
+type solver_flags = {
+  deadcode : bool;
+  term_timeout : bool;
+  term_fail : bool;
+  num_timeout : bool;
+  num_candidates : bool;
+  num_fail : bool;
+  order_timeout : bool;
+  order_fail : bool;
+  iter_timeout : bool;
+  unfinished_postcond : bool;
+}
+
+let empty_solver_flags = {
+  deadcode = false;
+  term_timeout = false;
+  term_fail = false;
+  num_timeout = false;
+  num_candidates = false;
+  num_fail = false;
+  order_timeout = false;
+  order_fail = false;
+  iter_timeout = false;
+  unfinished_postcond = false;
+}
+
+let save_solver_flags () = {
+  deadcode = !deadcode_flag;
+  term_timeout = !term_abd_timeout_flag;
+  term_fail = !term_abd_fail_flag;
+  num_timeout = !num_abd_timeout_flag;
+  num_candidates = !num_abd_candidates_flag;
+  num_fail = !num_abd_fail_flag;
+  order_timeout = !order_abd_timeout_flag;
+  order_fail = !order_abd_fail_flag;
+  iter_timeout = !iter_timeout_flag;
+  unfinished_postcond = !unfinished_postcond_flag;
+}
+
+let restore_solver_flags f =
+  deadcode_flag := f.deadcode;
+  term_abd_timeout_flag := f.term_timeout;
+  term_abd_fail_flag := f.term_fail;
+  num_abd_timeout_flag := f.num_timeout;
+  num_abd_candidates_flag := f.num_candidates;
+  num_abd_fail_flag := f.num_fail;
+  order_abd_timeout_flag := f.order_timeout;
+  order_abd_fail_flag := f.order_fail;
+  iter_timeout_flag := f.iter_timeout;
+  unfinished_postcond_flag := f.unfinished_postcond
+
+let clear_solver_flags () = restore_solver_flags empty_solver_flags
 let guess_from_postcond = ref true
 
 open Lexing

@@ -8,10 +8,10 @@
 let early_postcond_abd = ref true(* false *)
 (* Should be greater than the last disj_step. *)
 let timeout_count = ref 11
-let timeout_flag = ref false
+let timeout_flag = Defs.iter_timeout_flag
 let pure_lattice_budget_bypass = ref true
 let last_solve_pass = ref (-1)
-let unfinished_postcond_flag = ref false
+let unfinished_postcond_flag = Defs.unfinished_postcond_flag
 let use_prior_discards = ref (* false *)true
 let use_solution_in_postcond = ref false (* true *)
 let same_with_assertions = ref false
@@ -379,38 +379,6 @@ let is_reachable_assert = function
   | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _) ->
     msg = reachable_assert_msg
   | _ -> false
-
-type solver_flags = {
-  deadcode : bool;
-  term_timeout : bool;
-  term_fail : bool;
-  num : NumS.abd_flags;
-  order_timeout : bool;
-  order_fail : bool;
-  iter_timeout : bool;
-  unfinished_postcond : bool;
-}
-
-let save_solver_flags () = {
-  deadcode = !deadcode_flag;
-  term_timeout = !Abduction.abd_timeout_flag;
-  term_fail = !Abduction.abd_fail_flag;
-  num = NumS.save_abd_flags ();
-  order_timeout = !OrderS.abd_timeout_flag;
-  order_fail = !OrderS.abd_fail_flag;
-  iter_timeout = !timeout_flag;
-  unfinished_postcond = !unfinished_postcond_flag;
-}
-
-let restore_solver_flags f =
-  deadcode_flag := f.deadcode;
-  Abduction.abd_timeout_flag := f.term_timeout;
-  Abduction.abd_fail_flag := f.term_fail;
-  NumS.restore_abd_flags f.num;
-  OrderS.abd_timeout_flag := f.order_timeout;
-  OrderS.abd_fail_flag := f.order_fail;
-  timeout_flag := f.iter_timeout;
-  unfinished_postcond_flag := f.unfinished_postcond
 
 let check_neg_clause q ans (cnj, loc) =
   try
@@ -2222,10 +2190,10 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let preserve_reachable_assert err retry =
     match err with
     | Aux.Left (_, e) when is_reachable_assert e ->
-      let saved_flags = save_solver_flags ()
+      let saved_flags = Defs.save_solver_flags ()
       and saved_pass = !last_pass in
       let keep_original () =
-        restore_solver_flags saved_flags;
+        Defs.restore_solver_flags saved_flags;
         last_pass := saved_pass;
         last_solve_pass := saved_pass;
         err in
@@ -2235,8 +2203,13 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (try
          match retry () with
          | Aux.Right _ as res ->
+           let saved_num = NumS.{
+             timeout = saved_flags.num_timeout;
+             candidates = saved_flags.num_candidates;
+             fail = saved_flags.num_fail;
+           } in
            NumS.restore_abd_flags
-             (NumS.merge_abd_flags saved_flags.num (NumS.save_abd_flags ()));
+             (NumS.merge_abd_flags saved_num (NumS.save_abd_flags ()));
            res
          | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
          | Aux.Left _ -> keep_original ()
@@ -3091,6 +3064,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           finish supplier_pass rol2 sol2)
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in
   let start ?(call_inputs=[]) branches =
+    Defs.clear_solver_flags ();
     initstep := true;
     fallback_postcond := false;
     seen_lat_states := [];
@@ -3105,12 +3079,15 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     match start brs with
     | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
       preserve_reachable_assert err (fun () ->
+          let saved_err_flags = Defs.save_solver_flags () in
           let callers, producers = List.partition opens_result_at_caller brs in
           let propose call_inputs =
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
             match start ~call_inputs producers with
-            | Aux.Left _ -> err, None
+            | Aux.Left _ ->
+              Defs.restore_solver_flags saved_err_flags;
+              err, None
             | Aux.Right (pass, _, rol, sol) ->
               if pass >= !timeout_count then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
@@ -3175,10 +3152,13 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                       if subformula guard p then tests else []) guarded_calls in
                   role, formula_diff p removed, c
                 else row in
+              let saved_err_flags = Defs.save_solver_flags () in
               Trace.solve_retry "guardless_callers";
               match search (List.map strengthen brs) with
               | Aux.Right _ as answer -> answer
-              | Aux.Left _ -> err)
+              | Aux.Left _ ->
+                Defs.restore_solver_flags saved_err_flags;
+                err)
         | result -> result in
       match result with
       | Aux.Left (_, e) -> raise e
@@ -3233,8 +3213,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
          | _ -> ());
         answer, residual_state
       | Export {owner; guard; instantiated; refusal} ->
-        let saved_timeout = !timeout_flag in
-        let fail () = timeout_flag := saved_timeout; raise refusal in
+        let saved_flags = Defs.save_solver_flags () in
+        let fail () = Defs.restore_solver_flags saved_flags; raise refusal in
         let keeps_guard rol sol =
           let phi = sb_atom_pred q false rol sol (owner_predicate q owner) in
           let _, state, _, _ = satisfiable q empty_state phi in
@@ -3366,6 +3346,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
 
 let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;
+  unfinished_postcond_flag := false;
   let run () = solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs in
   if not uses_pos_assertions || !same_with_assertions then run () else
   let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in

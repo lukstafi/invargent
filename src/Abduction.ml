@@ -26,8 +26,8 @@ open Aux
 open Joint
 (* Also depends on OCaml.ml. *)
 
-let abd_fail_flag = ref false
-let abd_timeout_flag = ref false
+let abd_fail_flag = Defs.term_abd_fail_flag
+let abd_timeout_flag = Defs.term_abd_timeout_flag
 
 let residuum q prem concl =
   let concl = to_formula concl in

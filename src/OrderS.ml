@@ -10,8 +10,8 @@ open Aux
 
 let abd_timeout_count = ref 1000
 let abd_fail_timeout_count = ref 10
-let abd_fail_flag = ref false
-let abd_timeout_flag = ref false
+let abd_fail_flag = Defs.order_abd_fail_flag
+let abd_timeout_flag = Defs.order_abd_timeout_flag
 
 let order_of = function
   | Terms.Alien (Terms.Order_term t) -> t
