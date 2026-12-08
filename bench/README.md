@@ -129,6 +129,20 @@ Two limits of reading the table:
 
 The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Not switched: the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
 
+### Focused 600 s check of `binary_plus_harder`
+
+In the 180 s ablation tables of #173 (`cd6c6e7`) and #175 (`1dbc1d1`), `binary_plus_harder` accepted near the cap (169.04 s and 169.67 s) while its `fixed_for_retry`-off and `all`-off cells timed out. To separate rejections from timeouts without changing the 180 s cap of the full tables, those three cells ran serially (`jobs=1`) with a 600 s per-cell cap and the standard ablation flags (`-no_check -no_verif -no_ml -reached`) in an exclusive window on `Lukaszs-MacBook-Pro` (Mac16,7, Apple M4 Pro, 14 logical cores, 48 GiB unified memory, macOS 27.2.1 arm64, OCaml 5.5.1, Z3 5.4.1; 1-minute load 2.9 at start and 3.4 at end). All three cells used clean revision `02c736939ed94043f81020ddd07a48f008d54b12` (`compiler_sha256` `9e4e6d68214800221447a49166d03a4e8a5254d23577b3b871962f88a5b42a74`, `fixture_sha256` `21676909e31740af43fa70b1e98c34e6832267b82fe0a2a0b9de917f3934002d`, `.gadti.target` SHA-256 `29f86d0ed57d3107a6e3acbdcef63cc1607a0f35850a4f846d7cf3079d582465`).
+
+| cell | verdict | time (s) | signature == default | signature == target | reached strategies | diagnostic |
+|---|---|---:|---|---|---|---|
+| default (`none`) | accepts | 255.75 | yes | yes | `guard_erasure`, `fixed_for_retry` | |
+| `-disable fixed_for_retry` | timeout | 600.00 | n/a | n/a | unknown (killed at cap) | |
+| `-disable all` | rejects | 252.23 | n/a | n/a | `affine_retry`, `branch_packages`, `name_consumed_matches`, `guard_erasure`, `fixed_for_retry` | `No answer in num: numerical abduction failed` |
+
+- **Resolved (`all` off and initial pass).** With every strategy disabled, inference rejects in 252.23 s with `No answer in num: numerical abduction failed`. The default run accepts on the first pass with the target signature (normalized SHA-256 `927a9789a4c8548b24cf1a5134467f9aa90357a0032b4eb8c5ec8ec5b034127a`), reaching only `guard_erasure` and `fixed_for_retry`. Because `binary_plus_harder.gadt` has no `assert false` arm, `guard_erasure` is a no-op (its cell already returned `same` in #175), so the initial search pass requires `fixed_for_retry` and the `all`-off failure is not a timeout artifact.
+- **Open (`fixed_for_retry` off alone).** Disabling `fixed_for_retry` alone still reaches the 600.00 s cap. Once the initial pass fails around 252 s, `branch_packages` and `name_consumed_matches` produce no rewrite on `binary_plus_harder.gadt`, while `affine_retry` (`NumS.Recover`, witnessed in `-disable all`'s reached list) launches a second full pass that exceeds the remaining budget. Whether `affine_retry` alone can cover for `fixed_for_retry` above 600 s remains open (#195).
+- **Default-pass runtime.** At `02c7369`, the default cell took 255.75 s on a quiet `macbook-pro`, up from 169.67 s at `1dbc1d1` (#175) and past the 180 s cap of the full tables.
+
 ## Golem
 
 The current column is in [the results](results/results.md). The earlier Golem 0.9.0 run used the integer reading with a 60 s limit at `f059705`, on an Apple M4 Pro (14 cores) shared with other batches. Golem was installed by hand from the archive `bench/setup.sh` pins, after its SHA-256 matched.
