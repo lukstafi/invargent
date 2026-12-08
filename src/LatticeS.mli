@@ -173,9 +173,30 @@ val converge :
 
 (** {2 Lattice-term witness search} *)
 
+(** Maximum number of semantically distinct pool terms built across closure
+    expansion in a single {!find_witness} call (default 256). When the cap is
+    reached without finding a witness, {!find_witness} returns [None] so the
+    checker rejects the unwitnessed obligation loudly. *)
+val witness_pool_limit : int ref
+
+(** Maximum number of backtracking assignments tried per pool layer in
+    {!find_witness} (default 4096). *)
+val witness_search_steps : int ref
+
+(** Number of distinct pool terms built during the most recent {!find_witness}
+    call ([0] when answered by the early satisfiability exit or the direct
+    bound fast path). *)
+val last_witness_pool_size : int ref
+
 (** Find a lattice term (built from variables in [scope], declared constants,
     [⊥], [⊤], [⊔], and [⊓]) for each variable in [hidden] such that [premise]
-    propositional-entails [req] after substituting the witnesses. *)
+    propositional-entails [req] after substituting the witnesses.
+
+    The search first checks whether [premise ∧ req] is satisfiable with
+    [hidden] free (returning [None] immediately when unsatisfiable), then tries
+    direct join-of-lowers / meet-of-uppers witnesses, and finally runs bounded
+    two-phase distributive closure capped at {!witness_pool_limit} pool terms
+    and {!witness_search_steps} backtracking steps per layer. *)
 val find_witness :
   ?poset:LatticeDefs.poset ->
   premise:LatticeDefs.formula ->

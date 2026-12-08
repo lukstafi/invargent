@@ -1387,7 +1387,12 @@ let converge q ?localvs ?guard ~initstep old_cnj new_cnj =
 
 (* {2 Lattice-term witness search} *)
 
+let witness_pool_limit = ref 256
+let witness_search_steps = ref 4096
+let last_witness_pool_size = ref 0
+
 let find_witness ?(poset = current_lattice ()) ~premise ~scope ~hidden req =
+  last_witness_pool_size := 0;
   if hidden = [] then Some [] else
   match satisfiable ~poset premise with
   | Left _ ->
@@ -1399,6 +1404,9 @@ let find_witness ?(poset = current_lattice ()) ~premise ~scope ~hidden req =
     let const_reqs, var_reqs =
       List.partition (fun a -> VarSet.is_empty (atom_hidden a)) req in
     if not (implies_cnj ~poset prem_st const_reqs) then None else
+    (* Early exit: if [premise ∧ req] is unsatisfiable with [hidden] free,
+       no lattice term witness can exist. *)
+    if not (is_right (satisfiable ~poset ~state:prem_st var_reqs)) then None else
     let scope_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) scope in
     let req_edges = decompose_formula poset var_reqs in
     (* Step 1: exact pure-bound join-of-lowers / meet-of-uppers fast path. *)
@@ -1524,14 +1532,18 @@ let find_witness ?(poset = current_lattice ()) ~premise ~scope ~hidden req =
             if VarSet.cardinal hs >= 2 then (
               let max_i = VarSet.fold (fun h acc -> max acc (Hashtbl.find idx_of h)) hs 0 in
               checks_at.(max_i) <- a :: checks_at.(max_i))) var_reqs;
+        let steps = ref 0 in
         let rec search i lsb =
           if i = n then Some lsb
+          else if !steps >= !witness_search_steps then None
           else
             let h = vars.(i) in
             let checks = checks_at.(i) in
             let rec try_dom = function
               | [] -> None
+              | _ when !steps >= !witness_search_steps -> None
               | t :: more ->
+                incr steps;
                 let lsb' = VarMap.add h (t, dummy_loc) lsb in
                 let ok =
                   checks = [] ||
@@ -1640,25 +1652,31 @@ let find_witness ?(poset = current_lattice ()) ~premise ~scope ~hidden req =
           | Join (a, b) -> sig_of a lor sig_of b
           | Meet (a, b) -> sig_of a land sig_of b in
         sig_of in
-      (* Close [basis] to the full free distributive lattice modulo [prem_st]
-         in two distributive-normal-form phases: first close under [Meet] with
-         generators, then close the meet-semilattice under [Join], running
-         [search_pool] after each layer so small witnesses return immediately. *)
+      (* Close [basis] in two distributive-normal-form phases (meet-closure
+         over generators, then join-closure over the meet-semilattice), running
+         [search_pool] after each layer and stopping cleanly once the shared
+         pool budget [!witness_pool_limit] is reached. *)
+      let total_pool = ref 0 in
       let search_to_closure basis =
+        let cap = !witness_pool_limit in
+        if !total_pool >= cap then None else
         let sig_of = build_val_hash basis in
         let seen_norm = Hashtbl.create 64 in
         let buckets : (int, term list) Hashtbl.t = Hashtbl.create 64 in
         let add_unique pool_ref frontier_ref t =
-          let t = normalize_term ~poset t in
-          if not (Hashtbl.mem seen_norm t) then (
-            Hashtbl.add seen_norm t ();
-            let s = sig_of t in
-            let bucket = Option.value (Hashtbl.find_opt buckets s) ~default:[] in
-            if not (List.exists (fun u ->
-                implies_atom ~poset prem_st (Eq (t, u, dummy_loc))) bucket) then (
-              Hashtbl.replace buckets s (t :: bucket);
-              pool_ref := t :: !pool_ref;
-              frontier_ref := t :: !frontier_ref)) in
+          if !total_pool < cap then (
+            let t = normalize_term ~poset t in
+            if not (Hashtbl.mem seen_norm t) then (
+              Hashtbl.add seen_norm t ();
+              let s = sig_of t in
+              let bucket = Option.value (Hashtbl.find_opt buckets s) ~default:[] in
+              if not (List.exists (fun u ->
+                  implies_atom ~poset prem_st (Eq (t, u, dummy_loc))) bucket) then (
+                incr total_pool;
+                last_witness_pool_size := !total_pool;
+                Hashtbl.replace buckets s (t :: bucket);
+                pool_ref := t :: !pool_ref;
+                frontier_ref := t :: !frontier_ref))) in
         let pool_ref = ref [] in
         let frontier_ref = ref [] in
         List.iter (add_unique pool_ref frontier_ref) basis;
@@ -1668,25 +1686,31 @@ let find_witness ?(poset = current_lattice ()) ~premise ~scope ~hidden req =
           match search_pool cur_pool with
           | Some _ as ok -> ok
           | None ->
+            if !total_pool >= cap then None else
             let frontier = List.rev !frontier_ref in
             if frontier = [] then None
             else (
               frontier_ref := [];
               List.iter (fun t1 ->
-                  List.iter (fun t2 ->
-                      if t1 <> t2 then add_unique pool_ref frontier_ref (mk t1 t2))
-                    op_elems) frontier;
+                  if !total_pool < cap then
+                    List.iter (fun t2 ->
+                        if !total_pool < cap && t1 <> t2 then
+                          add_unique pool_ref frontier_ref (mk t1 t2))
+                      op_elems) frontier;
               if !frontier_ref = [] then None else close_with mk op_elems) in
         (* Phase A: meet-closure over generators. *)
         match close_with (fun a b -> Meet (a, b)) gens with
         | Some _ as ok -> ok
         | None ->
-          (* Phase B: join-closure over the meet-semilattice. *)
-          let meets = List.rev !pool_ref in
-          frontier_ref := !pool_ref;
-          close_with (fun a b -> Join (a, b)) meets in
+          if !total_pool >= cap then None else (
+            (* Phase B: join-closure over the meet-semilattice. *)
+            let meets = List.rev !pool_ref in
+            frontier_ref := !pool_ref;
+            close_with (fun a b -> Join (a, b)) meets) in
       match search_to_closure rel_basis with
       | Some _ as ok -> ok
       | None ->
-        if List.length full_basis = List.length rel_basis then None
+        if !total_pool >= !witness_pool_limit
+           || List.length full_basis = List.length rel_basis
+        then None
         else search_to_closure full_basis

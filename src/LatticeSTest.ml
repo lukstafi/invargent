@@ -497,4 +497,28 @@ let tests = "LatticeS" >::: [
     let expected = [leq (c "A") (LVar e); leq (c "A") (LVar f)] in
     assert_bool "joint exclusion should be A <= e /\\ A <= f (not over-strengthened)"
       (equiv_formula ~poset:p excl expected));
+
+  "find_witness exits immediately on unsat reqs and respects witness_pool_limit on 6+ generators" >:: (fun () ->
+    let p6 = poset_exn [["A"]; ["B"]; ["C"]; ["D"]; ["E"]; ["F"]] in
+    set_lattice p6;
+    let h = v "h" and h1 = v "h1" and h2 = v "h2" and e = v "e" in
+    (* 1. Unary unsatisfiable requirement on 6 incomparable constants: early SAT exit, 0 pool terms. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:VarSet.empty ~hidden:[h]
+         [leq (c "A") (LVar h); leq (LVar h) (c "B")]);
+    assert_equal ~printer:string_of_int 0 !last_witness_pool_size;
+    (* 2. Two-variable unsatisfiable requirement on 6 constants: early SAT exit, 0 pool terms. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:VarSet.empty ~hidden:[h1; h2]
+         [leq (meet (LVar h1) (LVar h2)) Bot; leq (c "A") (LVar h1); leq (c "A") (LVar h2)]);
+    assert_equal ~printer:string_of_int 0 !last_witness_pool_size;
+    (* 3. Satisfiable-yet-unwitnessable Boolean complement on 6 constants + scope var e
+       (7 free generators): closure hits witness_pool_limit and returns None cleanly. *)
+    assert_equal None
+      (find_witness ~poset:p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
+         [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+    assert_bool
+      (Printf.sprintf "expected 0 < pool_size <= %d, got %d"
+         !witness_pool_limit !last_witness_pool_size)
+      (!last_witness_pool_size > 0 && !last_witness_pool_size <= !witness_pool_limit));
 ]
