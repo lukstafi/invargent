@@ -1651,6 +1651,12 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
       when var_sort w = Order_sort -> pair v w acc
     | Alien (Order_term (OrderDefs.OVar v)), Alien (Order_term (OrderDefs.OVar w)) ->
       pair v w acc
+    | TVar v, Alien (Lattice_term (LatticeDefs.LVar w))
+      when var_sort v = Lattice_sort -> pair v w acc
+    | Alien (Lattice_term (LatticeDefs.LVar v)), TVar w
+      when var_sort w = Lattice_sort -> pair v w acc
+    | Alien (Lattice_term (LatticeDefs.LVar v)), Alien (Lattice_term (LatticeDefs.LVar w)) ->
+      pair v w acc
     | TCons (f, xs), TCons (g, ys) when f = g && List.length xs = List.length ys ->
       List.fold_left2 (fun acc x y -> match_types x y acc) acc xs ys
     | Fun (x, y), Fun (x', y') -> match_types y y' (match_types x x' acc)
@@ -1819,7 +1825,8 @@ let call_input_samples q branches sites =
       | _ -> [] in
     try
       let sample = unify ~use_quants:false q.op (equations formals actuals) in
-      if VarMap.is_empty sample.cnj_typ && sample.cnj_num = [] && sample.cnj_ord = []
+      if VarMap.is_empty sample.cnj_typ && sample.cnj_num = []
+         && sample.cnj_ord = [] && sample.cnj_lat = []
       then None else Some sample
     with Contradiction _ -> None in
   concat_map (function

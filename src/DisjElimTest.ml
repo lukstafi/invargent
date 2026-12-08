@@ -140,4 +140,57 @@ let tests = "DisjElim" >::: [
                   [NumDefs.Eq (NumDefs.Lin (1, 1, nv), NumDefs.Cst (0, 1), lc)]
               | _ -> false)));
 
+  "lattice join/meet generalization and all-dead 3-sort joint liveness" >::
+    (fun () ->
+       Terms.reset_state ();
+       Infer.reset_state ();
+       let poset = match LatticeDefs.build_poset [["Read"]; ["Write"]; ["Admin"]] with
+         | Ok p -> p | Error m -> assert_failure m in
+       LatticeDefs.with_lattice poset @@ fun () ->
+       let target = VNam (Type_sort, "ta") in
+       let lc = dummy_loc in
+       let br1 = [Eqty (TVar target,
+                        TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Read"))]),
+                        lc)] in
+       let br2 = [Eqty (TVar target,
+                        TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Write"))]),
+                        lc)] in
+       let _, _, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:true
+           ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+           ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
+           [([], br1); ([], br2)] in
+       let lat_var = match List.find_opt (fun v -> var_sort v = Lattice_sort) vs with
+         | Some v -> v
+         | None -> assert_failure ("expected generalized lattice variable in: " ^ pr_to_str pr_formula ans) in
+       let sep = sep_formulas ans in
+       let st = LatticeS.satisfiable_exn sep.cnj_lat in
+       assert_bool "e <= Read join Write"
+         (LatticeS.implies_cnj st [LatticeDefs.Leq (LatticeDefs.LVar lat_var,
+             LatticeDefs.Join (LatticeDefs.Const "Read", LatticeDefs.Const "Write"), lc)]);
+       assert_bool "Read meet Write <= e"
+         (LatticeS.implies_cnj st [LatticeDefs.Leq (
+             LatticeDefs.Meet (LatticeDefs.Const "Read", LatticeDefs.Const "Write"),
+             LatticeDefs.LVar lat_var, lc)]);
+
+       (* All-dead joint liveness: branch 1 is numerically impossible,
+          branch 2 is lattice-impossible -> live_triples is empty, so
+          DisjElim returns empty alien summaries instead of restoring dead branches. *)
+       let dead_num_br = [
+         Eqty (TVar target, TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Read"))]), lc);
+         A (Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc)));
+       ] in
+       let dead_lat_br = [
+         Eqty (TVar target, TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Write"))]), lc);
+         A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Const "Admin", LatticeDefs.Const "Read", lc)));
+       ] in
+       let _, _, (_, dead_ans), dsj_brs = DisjElim.disjelim q ~target ~initstep:true
+           ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+           ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
+           [([], dead_num_br); ([], dead_lat_br)] in
+       let sep_dead = sep_formulas dead_ans in
+       assert_equal [] sep_dead.cnj_num;
+       assert_equal [] sep_dead.cnj_ord;
+       assert_equal [] sep_dead.cnj_lat;
+       assert_equal [] dsj_brs);
+
 ]

@@ -1696,14 +1696,24 @@ let diagnose_failure ~budget solver ob answer =
         fallback ~exhausted:true ls
       | Some (Smt.Unknown _) -> diagnose_scope ob.goal (fun _ -> false) ls
 
+let eliminate_premise_eqs ob =
+  let univ_set = vars_of_list ob.univ in
+  let _, sb, _ = one_point univ_set
+      (List.map (fun atom -> {atom; ctx = {item = ""; arm = None}; what = ""}) ob.prems) in
+  if VarMap.is_empty sb then ob.goal
+  else
+    let goal', _, _ = subst_f_pruning sb ob.goal in
+    simplify goal'
+
 let check_order_witness solver ob =
-  match unwitnessed_order_ex ob.goal with
+  let goal = eliminate_premise_eqs ob in
+  match unwitnessed_order_ex goal with
   | None -> None
   | Some (_, ls) ->
-    match query solver ob (reject_unwitnessed_order_ex ob.goal) with
+    match query solver ob (reject_unwitnessed_order_ex goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
-      let ls = if ls <> [] then ls else leaves_of ob.goal in
+      let ls = if ls <> [] then ls else leaves_of goal in
       let loc, where = match ls with
         | l :: _ ->
           let w = match l.ctx.arm with
@@ -1724,13 +1734,14 @@ let unwitnessed_order_failure loc where answer =
   msg, loc, (answer = Smt.Sat)
 
 let check_lattice_witness solver ob =
-  match unwitnessed_lattice_ex ob.goal with
+  let goal = eliminate_premise_eqs ob in
+  match unwitnessed_lattice_ex goal with
   | None -> None
   | Some (_, ls) ->
-    match query solver ob (reject_unwitnessed_lattice_ex ob.goal) with
+    match query solver ob (reject_unwitnessed_lattice_ex goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
-      let ls = if ls <> [] then ls else leaves_of ob.goal in
+      let ls = if ls <> [] then ls else leaves_of goal in
       let loc, where = match ls with
         | l :: _ ->
           let w = match l.ctx.arm with

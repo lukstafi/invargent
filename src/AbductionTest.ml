@@ -450,6 +450,58 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       (Aux.is_right (OrderS.satisfiable ~state:st
                    [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Internal", lc)])));
 
+  "lattice abduction across local equalities and negative join exclusion" >:: (fun () ->
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let poset = match LatticeDefs.build_poset [["IO"]; ["Exn"]; ["Net"]] with
+      | Ok p -> p | Error m -> assert_failure m in
+    LatticeDefs.with_lattice poset @@ fun () ->
+    let e = VNam (Lattice_sort, "e") and f = VNam (Lattice_sort, "f")
+    and e1 = VNam (Lattice_sort, "e1") and f1 = VNam (Lattice_sort, "f1") in
+    let lc = Defs.dummy_loc in
+    let q_lat = {
+      cmp_v = (fun a b ->
+          if a = b then Same_quant
+          else if (a = e || a = f) && (b = e1 || b = f1) then Left_of
+          else if (b = e || b = f) && (a = e1 || a = f1) then Right_of
+          else Same_quant);
+      uni_v = (fun x -> x = e || x = f);
+      same_as = (fun _ _ -> ());
+      upward_of = (fun _ _ -> true);
+      b_renaming = (fun _ -> VarMap.empty);
+    } in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
+    let br_concl = [
+      A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e1, LatticeDefs.LVar f1, lc)));
+      Eqty (TVar e1, TVar e, lc);
+      Eqty (TVar f1, TVar f, lc);
+    ] in
+    let _, _, (_, ans) =
+      abd q_lat ~bvs:(VarSet.of_list [e; f]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        [(true, [], [], br_concl)] [] in
+    let sep = sep_formulas ans in
+    assert_bool "abduced e <= f"
+      (LatticeS.implies_atom (LatticeS.satisfiable_exn sep.cnj_lat)
+         (LatticeDefs.Leq (LatticeDefs.LVar e, LatticeDefs.LVar f, lc)));
+
+    (* Negative guard exclusion on Net yields e <= IO join Exn. *)
+    let _, _, (_, neg_ans) =
+      abd q_lat ~bvs:(VarSet.singleton e) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        [(true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "IO")), lc)], []);
+         (true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Exn")), lc)], [])]
+        [([Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Net")), lc)], lc)] in
+    let sep_neg = sep_formulas neg_ans in
+    let st = LatticeS.satisfiable_exn sep_neg.cnj_lat in
+    assert_bool "excludes Net"
+      (not (Aux.is_right (LatticeS.satisfiable ~state:st
+                        [LatticeDefs.Eq (LatticeDefs.LVar e, LatticeDefs.Const "Net", lc)])));
+    assert_bool "admits IO join Exn"
+      (Aux.is_right (LatticeS.satisfiable ~state:st
+                   [LatticeDefs.Eq (LatticeDefs.LVar e,
+                      LatticeDefs.Join (LatticeDefs.Const "IO", LatticeDefs.Const "Exn"), lc)])));
+
 ]
 
 

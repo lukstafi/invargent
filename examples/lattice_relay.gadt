@@ -1,0 +1,15 @@
+lattice Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
+
+datatype Level : lattice
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+
+(** A relay level takes input from both teams, and both seniors read it.
+    In a distributive lattice, Dev ⊔ Ops satisfies the guard, so no_relay
+    is rejected because its assert false branch is reachable. *)
+datatype Relay
+datacons Relay : ∀e[Dev ≤ e ∧ Ops ≤ e ∧ e ≤ Lead ∧ e ≤ Sre]. Level e ⟶ Relay
+
+let no_relay = function Relay _ -> assert false

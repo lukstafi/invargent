@@ -1,0 +1,36 @@
+lattice IO, Exn
+lattice Net
+
+datatype Eff : lattice
+datacons Pure : Eff ⊥
+datacons DoIO : Eff IO
+datacons DoExn : Eff Exn
+datacons DoNet : Eff Net
+datacons Seq : ∀e, f. Eff e * Eff f ⟶ Eff (e ⊔ f)
+
+datatype EffList : lattice
+datacons ENil : ∀e. EffList e
+datacons ECons : ∀e, f[f ≤ e]. Eff f * EffList e ⟶ EffList e
+
+(** Unannotated join postcondition over incomparable constants IO and Exn. *)
+let branch_eff = efunction
+  | True -> DoIO
+  | False -> DoExn
+
+(** Unannotated recursive traversal over a lattice-indexed effect list. *)
+let rec first_or_pure = efunction
+  | ENil -> Pure
+  | ECons (x, ENil) -> x
+  | ECons (_, (ECons (_, _) as xs)) -> first_or_pure xs
+
+external let run_local : ∀e[e ≤ IO ⊔ Exn]. Eff e → Bool = "fun _ -> true"
+
+let run_branch = fun b ->
+  let eff = branch_eff b in
+  run_local eff
+
+let ok_seq = run_local (Seq (DoIO, DoExn))
+let ok_branch = run_branch True
+let ok_list =
+  let eff = first_or_pure (ECons (DoIO, ECons (DoExn, ENil))) in
+  run_local eff

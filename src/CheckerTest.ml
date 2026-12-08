@@ -99,6 +99,7 @@ let annotated ?(normalize=false) source =
   let program = if normalize then List.map snd (Infer.normalize_program program) else program in
   List.map (function
       | OrderDecl (d, chains, l) -> IOrderDecl (d, chains, l)
+      | LatticeDecl (d, chains, l) -> ILatticeDecl (d, chains, l)
       | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
       | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
       | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
@@ -1699,4 +1700,221 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
               (contains detail "[the solver timed out: timeout; see -check_timeout]"
                && not (contains detail "-check_rlimit")
                && not (contains detail "ambiguous"))));
+
+    "#26: lattice rejection classes, open-world semantics, per-item inhabitation, and Boolean-complement trap" >:: (fun () ->
+        let expect_refuted label annot =
+          match Checker.check_program annot with
+          | () -> assert_failure (label ^ ": checker accepted unsound program")
+          | exception Checker.Rejected { refuted = true; _ } -> ()
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ ": expected refuted, got undecided:\n" ^ msg) in
+        let lc = dummy_loc in
+        let e = VNam (Lattice_sort, "e") in
+        let h = VNam (Lattice_sort, "h") in
+
+        (* 1. Dropped residual lattice guard. *)
+        expect_refuted "dropped lattice guard" (annotated {|
+lattice IO, Exn
+datatype Eff : lattice
+datacons DoIO : Eff IO
+datacons DoExn : Eff Exn
+external let need_io : ∀e[IO <= e]. Eff e → Bool = "fun _ -> true"
+let rec bad : ∀e. Eff e → Bool = fun x -> need_io x
+|});
+
+        (* 2. False upper bound: e <= IO from e <= IO join Exn. *)
+        expect_refuted "false lattice bound e <= IO from e <= IO join Exn" (annotated {|
+lattice IO, Exn
+datatype Eff : lattice
+external let need_io_only : ∀e[e <= IO]. Eff e → Bool = "fun _ -> true"
+let rec bad : ∀e[e <= IO \/ Exn]. Eff e → Bool = fun x -> need_io_only x
+|});
+
+        (* 3. Unentailed meet-bottom: A meet B <= Bot does not follow from true. *)
+        expect_refuted "unentailed A meet B <= Bot" (annotated {|
+lattice A, B
+datatype Cap : lattice
+external let need_disjoint : ∀e[A /\ B <= \bot]. Cap e → Bool = "fun _ -> true"
+let rec bad : ∀e. Cap e → Bool = fun x -> need_disjoint x
+|});
+
+        (* 4. Unentailed top-below-constant: Top <= A does not follow from true under lattice A. *)
+        expect_refuted "unentailed Top <= A under lattice A" (annotated {|
+lattice A
+datatype Cap : lattice
+external let need_top : ∀e[\top <= A]. Cap e → Bool = "fun _ -> true"
+let rec bad : ∀e. Cap e → Bool = fun x -> need_top x
+|});
+
+        (* 5a. Reachable assert false on lattice Relay (bypassing inference). *)
+        expect_refuted "reachable assert false on lattice Relay" (annotated {|
+lattice Dev <= Lead, Dev <= Sre, Ops <= Lead, Ops <= Sre
+datatype Level : lattice
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+datatype Relay
+datacons Relay : ∀e[Dev <= e && Ops <= e && e <= Lead && e <= Sre]. Level e ⟶ Relay
+let rec no_relay : ∀a. Relay → a = function Relay _ -> assert false
+|});
+
+        (* 5b. Reachable assert false under Top <= A with single generator lattice A. *)
+        expect_refuted "reachable assert false under Top <= A with lattice A" (annotated {|
+lattice A
+datatype Cap : lattice
+datacons CA : Cap A
+datatype OnlyTop
+datacons MkTop : ∀e[\top <= A]. Cap e ⟶ OnlyTop
+let rec no_top : ∀a. OnlyTop → a = function MkTop _ -> assert false
+|});
+
+        (* 6. Ground inhabitation of [A meet B = Bot]: accepted BEFORE [lattice Sub <= A, Sub <= B],
+           rejected AFTER, in both batch check_program and persistent session.
+           Test both [∀a[A /\ B = \bot]. a → a] (where [miniscope] strips unused [a],
+           leaving [SatEx ([], ...)]) and an AST scheme with [vs = []]. *)
+        let inhab_before = annotated {|
+lattice A, B
+let rec ok_before : ∀a[A /\ B = \bot]. a → a = fun b -> b
+lattice Sub <= A, Sub <= B
+let rec ok_after : Bool → Bool = fun b -> b
+|} in
+        Checker.check_program inhab_before;
+        let decls_before = List.filter (function
+            | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> true
+            | _ -> false) inhab_before in
+        Checker.with_session ~declarations:decls_before (fun session ->
+            List.iter (fun item ->
+                Checker.check_candidate session [item];
+                Checker.commit_items session [item]) inhab_before);
+
+        let inhab_after = annotated {|
+lattice A, B
+lattice Sub <= A, Sub <= B
+let rec bad_after : ∀a[A /\ B = \bot]. a → a = fun b -> b
+|} in
+        expect_refuted "ground A meet B = Bot uninhabited after Sub <= A, Sub <= B" inhab_after;
+        let ground_vs_empty_before = [
+          ILatticeDecl (None, [["A"]; ["B"]], lc);
+          ILetRecVal (None, "g_ok", Lam (None, [(PVar ("x", lc), [], Var ("x", lc))], lc),
+                      ([], [A (Lattice_atom (LatticeDefs.Eq (
+                           LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"),
+                           LatticeDefs.Bot, lc)))],
+                       Fun (TCons (booltype, []), TCons (booltype, []))),
+                      [], no_choices, Written, lc);
+        ] in
+        Checker.check_program ground_vs_empty_before;
+        let ground_vs_empty_after =
+          ILatticeDecl (None, [["A"]; ["B"]], lc)
+          :: ILatticeDecl (None, [["Sub"; "A"]; ["Sub"; "B"]], lc)
+          :: List.tl ground_vs_empty_before in
+        expect_refuted "ground vs=[] A meet B = Bot uninhabited after Sub" ground_vs_empty_after;
+        let decls_after = List.filter (function
+            | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> true
+            | _ -> false) inhab_after in
+        (match
+           Checker.with_session ~declarations:decls_after (fun session ->
+               List.iter (fun item ->
+                   Checker.check_candidate session [item];
+                   Checker.commit_items session [item]) inhab_after)
+         with
+         | () -> assert_failure "persistent session must reject ground A meet B = Bot after Sub"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted in session, got undecided:\n" ^ msg));
+
+        (* 7. Invalid annotated extension (relates earlier constants or introduces a cycle). *)
+        expect_refuted "annotated extension relating earlier constants" [
+          ILatticeDecl (None, [["A"]; ["B"]], lc);
+          ILatticeDecl (None, [["A"; "Mid"; "B"]], lc);
+        ];
+        expect_refuted "annotated cyclic lattice extension" [
+          ILatticeDecl (None, [["A"; "B"]], lc);
+          ILatticeDecl (None, [["B"; "A"]], lc);
+        ];
+
+        (* 8. Undeclared constant nested inside compound Join/Meet in annot. *)
+        expect_refuted "undeclared nested constant in compound Join" [
+          ILatticeDecl (None, [["A"]], lc);
+          ITypConstr (None, CNam "Eff", [Lattice_sort], lc);
+          IValConstr (None, CNam "Bad", [e],
+                      [A (Lattice_atom (LatticeDefs.Leq (
+                           LatticeDefs.LVar e,
+                           LatticeDefs.Join (LatticeDefs.Const "A", LatticeDefs.Const "Missing"), lc)))],
+                      [], CNam "Eff", [TVar e], Written, lc);
+        ];
+
+        (* 9. Compound Join witness (Dev join Ops) accepted; wrong/undeclared witness rejected. *)
+        let w_annot = annotated {|
+lattice Dev <= Lead, Dev <= Sre, Ops <= Lead, Ops <= Sre
+datatype RelayBox
+datacons MkRelay : ∀e[Dev <= e && Ops <= e && e <= Lead && e <= Sre]. Bool ⟶ RelayBox
+let rec mk_relay : Bool → RelayBox = fun b -> MkRelay b
+|} in
+        let mk_loc = match List.rev w_annot with
+          | ILetRecVal (_, _, Lam (_, [(_, _, Cons (CNam "MkRelay", _, cloc))], _), _, _, _, _, _) :: _ -> cloc
+          | _ -> assert_failure "expected MkRelay call" in
+        let with_choices ch = List.map (function
+            | ILetRecVal (d, x, expr, s, t, _, p, l) -> ILetRecVal (d, x, expr, s, t, ch, p, l)
+            | item -> item) w_annot in
+        let good_join = {
+          no_choices with
+          uses = [("MkRelay", mk_loc),
+                  ([{ wvar = e;
+                      wdef = WEq (Alien (Lattice_term (
+                          LatticeDefs.Join (LatticeDefs.Const "Dev", LatticeDefs.Const "Ops")))) }], [])];
+        } in
+        Checker.check_program (with_choices good_join);
+        let bad_const = {
+          no_choices with
+          uses = [("MkRelay", mk_loc),
+                  ([{ wvar = e; wdef = WEq (Alien (Lattice_term (LatticeDefs.Const "Dev"))) }], [])];
+        } in
+        expect_refuted "wrong constant lattice witness" (with_choices bad_const);
+        let bad_undecl = {
+          no_choices with
+          uses = [("MkRelay", mk_loc),
+                  ([{ wvar = e;
+                      wdef = WEq (Alien (Lattice_term (
+                          LatticeDefs.Join (LatticeDefs.Const "Dev", LatticeDefs.Const "Ghost")))) }], [])];
+        } in
+        expect_refuted "undeclared constant in compound witness" (with_choices bad_undecl);
+        let bad_scope = {
+          no_choices with
+          uses = [("MkRelay", mk_loc),
+                  ([{ wvar = e; wdef = WEq (TVar h) }], [])];
+        } in
+        expect_refuted "out-of-scope variable in lattice witness" (with_choices bad_scope);
+
+        (* 10. Quantifier-order violation (∃e ∀h[e = h]). *)
+        let qv_item = "lat_quant_viol",
+          Checker.Ex ([e], Checker.All ([h], Checker.Atoms [{
+            atom = A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar e, LatticeDefs.LVar h, lc)));
+            ctx = { item = "lat_quant_viol"; arm = None };
+            what = "lattice quantifier violation";
+          }])) in
+        (match Checker.check_items [qv_item] with
+         | () -> assert_failure "expected lattice quantifier violation rejection"
+         | exception Checker.Rejected { refuted = true; _ } -> ()
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted, got undecided:\n" ^ msg));
+
+        (* 11. Boolean-complement trap: ∀e. ∃h. (Top <= e join h /\ e meet h <= Bot)
+           holds in every BitVec Boolean algebra, yet fails in distributive lattices;
+           the term-witness rule must reject it with refuted = true. *)
+        let comp_annot = annotated {|
+lattice A <= B <= C
+datatype L : lattice
+datatype Comp : lattice
+datacons MkComp : ∀e, h[\top <= e \/ h && e /\ h <= \bot]. L e ⟶ Comp e
+let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
+|} in
+        (match Checker.check_program comp_annot with
+         | () -> assert_failure "Boolean-complement existential must be rejected without a term witness"
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_bool ("expected lattice term-witness message naming mk_comp, got:\n" ^ msg)
+             (contains msg "lattice existential requires a term witness" &&
+              contains msg "the definition of mk_comp")
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted for Boolean-complement trap, got undecided:\n" ^ msg)));
   ]

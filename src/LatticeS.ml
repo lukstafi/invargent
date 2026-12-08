@@ -1014,7 +1014,15 @@ module LatticeAbdParams = struct
     if implies_discard args.poset ans discard then None else
     match satisfiable ~poset:args.poset ans with
     | Left _ -> None
-    | Right _ ->
+    | Right st_ans ->
+      let has_foreign_uni =
+        VarSet.exists (fun v -> args.q.uni_v v && not (VarSet.mem v args.bvs))
+          (fvs_formula ans) in
+      let qviol =
+        has_foreign_uni &&
+        List.exists (fun (v, _) -> not (VarSet.mem v args.bvs))
+          (quantifier_consequences args.q args.poset Empty (state_formula st_ans)) in
+      if qviol then None else
       let ok_verif = List.for_all (fun st ->
           is_right (satisfiable ~poset:args.poset ~state:st ans)) args.verif_cns in
       if not ok_verif then None else
@@ -1064,24 +1072,23 @@ module LatticeAbdParams = struct
       let v_weak =
         if is_const v then - (consts_below_term poset v)
         else if v = b then -(k + 2) else 0 in
-      (new_ext, nb, np, exact, ext, kind, u_weak + v_weak,
+      let has_nb = if nb > 0 then 1 else 0 in
+      (new_ext, has_nb, np, exact, nb, ext, kind, u_weak + v_weak,
        term_size u + term_size v, Stdlib.compare u v) in
     let cands = ref [] in
+    let seen_pairs = Hashtbl.create 32 in
     List.iter (fun u ->
+        let nu = normalize_term ~poset u in
         List.iter (fun v ->
-            if scope_ok_atom args.q ~bvs:args.bvs ~upward_of:args.upward_of u v then
-              let atom = Leq (u, v, lc) in
+            let nv = normalize_term ~poset v in
+            if not (Hashtbl.mem seen_pairs (nu, nv))
+               && scope_ok_atom args.q ~bvs:args.bvs ~upward_of:args.upward_of nu nv then (
+              Hashtbl.add seen_pairs (nu, nv) ();
+              let atom = Leq (nu, nv, lc) in
               if not (taut_atom ~poset atom) then
-                cands := (score u v, atom) :: !cands) lowers_of_b) uppers_of_a;
+                cands := (score nu nv, atom) :: !cands)) lowers_of_b) uppers_of_a;
     let sorted = List.sort (fun (s1, _) (s2, _) -> compare s1 s2) !cands in
-    (* Semantically deduplicate candidates under [poset]. *)
-    let rec dedup acc = function
-      | [] -> List.rev acc
-      | (_, c) :: rest ->
-        if List.exists (fun prev -> equiv_formula ~poset [prev] [c]) acc then
-          dedup acc rest
-        else dedup (c :: acc) rest in
-    dedup [] sorted
+    List.map snd sorted
 
   let abd_simple args ~discard ~validation ~validate:_ ~neg_validate:_ acc (prem, concl) =
     let eq_concl, leq_concl = List.partition (function Eq _ -> true | Leq _ -> false) concl in

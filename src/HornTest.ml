@@ -715,4 +715,74 @@ let rec make_box : Bool → Box = fun b -> MkBox b
         let box_annot, _, box_text = export box_src in
         assert_header box_text "; Existential heads: 0.";
         check_answer box_annot);
+
+    "#26: lattice+numeric Horn export/replay across extension and universal cex polarity" >:: (fun () ->
+        let source = {|
+lattice Read, Write
+datatype Cap : lattice
+datacons CRead : Cap Read
+datacons CWrite : Cap Write
+datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+datatype Request : lattice * int
+datacons Req : ∀e, n[0 ≤ n]. Cap e * Integer n ⟶ Request (e, n)
+external let dispatch : ∀e, n[Read ⊔ Write ≤ e ∧ 1 ≤ n]. Request (e, n) → Bool = "fun _ -> true"
+let submit = fun cap count -> dispatch (Req (cap, count))
+lattice Admin
+let ok = submit (CBoth (CRead, CWrite)) 2
+|} in
+        let annot, _, text = export source in
+        assert_bool "Horn uses LC_fn_Read" (contains text "|LC_fn_Read|");
+        assert_bool "Horn uses universal LC_cex_Read" (contains text "(|LC_cex_Read| Bool)");
+        assert_bool "Horn does not emit global declare-const LC_cex"
+          (not (contains text "(declare-const |LC_cex_"));
+        check_answer annot;
+        (* Verify Z3 Spacer solves the exported Horn file and the model passes Checker. *)
+        let smt_file = Filename.temp_file "invargent_lat_horn_" ".smt2" in
+        let model_file = Filename.temp_file "invargent_lat_horn_" ".model" in
+        Fun.protect ~finally:(fun () ->
+            if Sys.file_exists smt_file then Sys.remove smt_file;
+            if Sys.file_exists model_file then Sys.remove model_file)
+          (fun () ->
+              with_settings ~output:smt_file (fun () -> Horn.export ~source:"lat_test" annot);
+              let cmd = Printf.sprintf "z3 %s -model > %s"
+                  (Filename.quote smt_file) (Filename.quote model_file) in
+              assert_equal 0 (Sys.command cmd);
+              let out = InvarGenTTest.input_file model_file in
+              assert_bool ("expected sat from z3 Spacer, got:\n" ^ out)
+                (String.starts_with ~prefix:"sat" (String.trim out));
+              check_model annot model_file);
+        (* Verify Z3 Spacer rejects a bogus [A meet B <= Bot] Horn query under universal LC_cex. *)
+        let lat = match LatticeDefs.build_poset [["A"]; ["B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lc = Defs.dummy_loc in
+        let bogus_atom = Terms.A (Terms.Lattice_atom (
+            LatticeDefs.Leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"),
+                             LatticeDefs.Bot, lc))) in
+        let bogus_ob = {
+          Checker.univ = [];
+          prems = [];
+          goal = Checker.Atoms [{
+            Checker.atom = bogus_atom;
+            ctx = { Checker.item = "bogus"; arm = None };
+            what = "bogus";
+          }];
+        } in
+        let bogus_cls = Smt.with_horn_lattice (fun () ->
+            Horn.clauses_of_obligation ~lattice:lat bogus_ob) in
+        let bogus_smt = Filename.temp_file "invargent_lat_bogus_" ".smt2" in
+        let bogus_out = Filename.temp_file "invargent_lat_bogus_" ".out" in
+        Fun.protect ~finally:(fun () ->
+            if Sys.file_exists bogus_smt then Sys.remove bogus_smt;
+            if Sys.file_exists bogus_out then Sys.remove bogus_out)
+          (fun () ->
+              Out_channel.with_open_text bogus_smt (fun ch ->
+                  Printf.fprintf ch "(set-logic HORN)\n%s\n"
+                    (Smt.declare_types ~lattice:lat ~horn:true [Terms.tuple, []]);
+                  List.iter (fun c -> Printf.fprintf ch "(assert %s)\n" c.Horn.text) bogus_cls;
+                  Printf.fprintf ch "(check-sat)\n");
+              let cmd = Printf.sprintf "z3 %s > %s"
+                  (Filename.quote bogus_smt) (Filename.quote bogus_out) in
+              assert_equal 0 (Sys.command cmd);
+              let verdict = String.trim (InvarGenTTest.input_file bogus_out) in
+              assert_equal ~printer:Fun.id "unsat" verdict));
   ]

@@ -25,7 +25,8 @@
   in mainstream functional languages in that we do not require any type
   annotations on expressions, even on recursive functions. The language of
   types includes linear equations and inequalities over integers and rational
-  numbers, and finite partial orders over declared elements.
+  numbers, finite partial orders over declared elements, and open-world
+  distributive lattices over declared generators.
 
   <section|Tutorial>
 
@@ -40,8 +41,9 @@
 
   The first letter of a type variable gives its sort. The letters
   <verbatim|a b c r s t> are for <verbatim|type>, <verbatim|n k i j m l>
-  for <verbatim|int>, <verbatim|x y z w> for <verbatim|num> and
-  <verbatim|o p q> for <verbatim|order>. The remaining letters are reserved.
+  for <verbatim|int>, <verbatim|x y z w> for <verbatim|num>,
+  <verbatim|o p q> for <verbatim|order>, and <verbatim|e f g h> for
+  <verbatim|lattice>. The remaining letters (<verbatim|d u v>) are reserved.
   A <verbatim|datatype> declaration names the sorts of the arguments of
   the type. For instance, <verbatim|datatype List : type * int> takes a
   type and an integer index. The datatype itself has sort <verbatim|type>.
@@ -675,6 +677,76 @@
   staying below both <verbatim|Lead> and <verbatim|Sre>, InvarGenT infers
   <verbatim|no_relay : <math|\<forall\>>a. Relay <math|\<rightarrow\>> a>.
 
+  <subsection|Lattice sort>
+
+  A program introduces generators of an open-world distributive lattice with
+  one or more <verbatim|lattice> declarations. Each declaration uses the same
+  chain syntax as <verbatim|order>: comma-separated chains of upper-case names
+  connected by <verbatim|\<less\>=> (or <math|\<leq\>>). Later declarations
+  may add fresh generators and relate them to earlier ones, provided they
+  neither form a cycle nor add any direct or transitive relation between two
+  earlier generators. Constants must be declared before use and may not
+  collide with datatype names or <verbatim|order> constants.
+
+  Lattice variables start with <verbatim|e>, <verbatim|f>, <verbatim|g>, or
+  <verbatim|h>. Lattice terms combine declared constants, variables,
+  <verbatim|\\bot> (<math|\<bot\>>), and <verbatim|\\top> or <verbatim|top>
+  (<math|\<top\>>) with join (<verbatim|\\/>, <verbatim|\\sqcup>,
+  <math|\<sqcup\>>) and meet (<verbatim|/\\>, <verbatim|\\sqcap>,
+  <math|\<sqcap\>>), where meet binds tighter than join. Constraints use
+  <verbatim|\<less\>=> (<math|\<leq\>>) and <verbatim|=>.
+
+  <\code>
+    lattice IO, Exn
+
+    lattice Net
+
+    datatype Eff : lattice
+
+    datacons DoIO : Eff IO
+
+    datacons DoExn : Eff Exn
+
+    datacons DoNet : Eff Net
+
+    datacons Seq : <math|\<forall\>>e, f. Eff e * Eff f
+    <math|\<longrightarrow\>> Eff (e <math|\<sqcup\>> f)
+
+    let branch_eff = efunction \| True -\<gtr\> DoIO \| False -\<gtr\> DoExn
+
+    external let run_local : <math|\<forall\>>e[e <math|\<leq\>> IO
+    <math|\<sqcup\>> Exn]. Eff e <math|\<rightarrow\>> Bool = "fun _ -\<gtr\>
+    true"
+  </code>
+
+  InvarGenT infers <verbatim|branch_eff : Bool <math|\<rightarrow\>>
+  <math|\<exists\>>e[e <math|\<leq\>> Exn <math|\<sqcup\>> IO
+  <math|\<wedge\>> Exn <math|\<sqcap\>> IO <math|\<leq\>> e]. Eff e>. Both
+  <verbatim|IO> and <verbatim|Exn> are incomparable declared generators; the
+  negative join rule <verbatim|Net <math|\<not\leq\>> IO <math|\<sqcup\>> Exn>
+  ensures <verbatim|Net> stays excluded without closing the world against
+  future generators. By contrast, if the <verbatim|Relay> example above uses
+  <verbatim|lattice> instead of <verbatim|order>, the element
+  <verbatim|Dev <math|\<sqcup\>> Ops> satisfies
+  <verbatim|Dev <math|\<leq\>> e <math|\<wedge\>> Ops <math|\<leq\>> e
+  <math|\<wedge\>> e <math|\<leq\>> Lead <math|\<wedge\>> e <math|\<leq\>>
+  Sre>, so <verbatim|no_relay> is rejected because its
+  <verbatim|assert false> arm is reachable.
+
+  The solver decides satisfiability and entailment in the open-world
+  distributive lattice theory determined by the declared order and the two
+  negative facts (no undeclared <verbatim|a <math|\<leq\>> b>, and
+  <verbatim|a <math|\<leq\>> b <math|\<sqcup\>> c> only when
+  <verbatim|a <math|\<leq\>> b> or <verbatim|a <math|\<leq\>> c>, including
+  <verbatim|a <math|\<not\leq\>> <math|\<bot\>>>). Because every finite set of
+  declared constants and variables generates a finite free distributive
+  lattice, pure-lattice abduction and fixpoint iteration explore finitely many
+  semantic states and terminate without a pass budget. The independent checker
+  encodes the declared principal up-sets plus one symbolic up-set coordinate
+  in an SMT-LIB bitvector sort and enforces a lattice-term witness rule on
+  existentials so Boolean complements cannot slip past distributive-lattice
+  soundness.
+
   Besides displaying types of toplevel definitions, InvarGenT can also export
   an OCaml source file with all the required GADT definitions and type
   annotations.
@@ -689,10 +761,15 @@
   variable: types>|<cell|<math|\<alpha\>,\<beta\>,\<gamma\>,\<tau\>>>|<cell|<verbatim|a>,<verbatim|b>,<verbatim|c>,<verbatim|r>,<verbatim|s>,<verbatim|t>,<verbatim|a1>,...>|<cell|>>|<row|<cell|type
   variable: integers>|<cell|<math|k,m,n>>|<cell|<verbatim|i>,<verbatim|j>,<verbatim|k>,<verbatim|l>,<verbatim|m>,<verbatim|n>,<verbatim|i1>,...>|<cell|>>|<row|<cell|type
   variable: rationals>|<cell|<math|x,y,z,w>>|<cell|<verbatim|w>,<verbatim|x>,<verbatim|y>,<verbatim|z>,<verbatim|x1>,...>|<cell|>>|<row|<cell|type
-  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|>>|<row|<cell|order
+  variable: order>|<cell|<math|o,p,q>>|<cell|<verbatim|o>,<verbatim|p>,<verbatim|q>,<verbatim|o1>,...>|<cell|>>|<row|<cell|type
+  variable: lattice>|<cell|<math|e,f,g,h>>|<cell|<verbatim|e>,<verbatim|f>,<verbatim|g>,<verbatim|h>,<verbatim|e1>,...>|<cell|>>|<row|<cell|order/lattice
   extrema>|<cell|<math|\<bot\>,\<top\>>>|<cell|<verbatim|\\bot>,
   <verbatim|\\top>, <verbatim|top>>|<cell|<verbatim|<math|\<bot\>>,
-  <math|\<top\>>>>>|<row|<cell|type
+  <math|\<top\>>>>>|<row|<cell|lattice join,
+  meet>|<cell|<math|e\<sqcup\>f,e\<sqcap\>f>>|<cell|<verbatim|e \\/ f>,
+  <verbatim|e /\\ f>, <verbatim|\\sqcup>,
+  <verbatim|\\sqcap>>|<cell|<verbatim|e <math|\<sqcup\>> f>, <verbatim|e
+  <math|\<sqcap\>> f>>>|<row|<cell|type
   var. with coef.>|<cell|<math|<frac|1|3>n>>|<cell|<verbatim|1/3
   n>>|<cell|>>|<row|<cell|type constructor>|<cell|<math|List>>|<cell|<verbatim|List>>|<cell|>>|<row|<cell|number
   (type)>|<cell|<math|7>>|<cell|<verbatim|7>>|<cell|>>|<row|<cell|numerical
@@ -702,7 +779,8 @@
   sort>|<cell|<math|s<rsub|ty>>>|<cell|<verbatim|type>>|<cell|>>|<row|<cell|number
   sort>|<cell|<math|s<rsub|Z>>>|<cell|<verbatim|int>>|<cell|>>|<row|<cell|rational
   sort>|<cell|<math|s<rsub|R>>>|<cell|<verbatim|num>>|<cell|>>|<row|<cell|order
-  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>>|<row|<cell|function
+  sort>|<cell|<math|s<rsub|O>>>|<cell|<verbatim|order>>|<cell|>>|<row|<cell|lattice
+  sort>|<cell|<math|s<rsub|L>>>|<cell|<verbatim|lattice>>|<cell|>>|<row|<cell|function
   type>|<cell|<math|\<tau\><rsub|1>\<rightarrow\>\<tau\><rsub|2>>>|<cell|<verbatim|t1
   -\<gtr\> t2>>|<cell|<verbatim|t1 <math|\<rightarrow\>><verbatim|
   t2>>>>|<row|<cell|equation>|<cell|<math|a<wide|=|\<dot\>>b>>|<cell|<verbatim|a
@@ -768,9 +846,10 @@
   types, type and value constructors, global variables with given type
   \ (external names) or inferred type (definitions).
 
-  <block|<tformat|<cwith|1|1|2|2|cell-halign|l>|<cwith|1|1|1|1|cell-halign|l>|<cwith|2|2|1|1|cell-row-span|2>|<cwith|4|4|1|1|cell-row-span|3>|<cwith|7|7|1|1|cell-row-span|2>|<table|<row|<cell|finite
+  <block|<tformat|<cwith|1|1|2|2|cell-halign|l>|<cwith|1|1|1|1|cell-halign|l>|<cwith|3|3|1|1|cell-row-span|2>|<cwith|5|5|1|1|cell-row-span|3>|<cwith|8|8|1|1|cell-row-span|2>|<table|<row|<cell|finite
   partial order>|<cell|<verbatim|order Public \<less\>= Internal \<less\>=
-  Secret, Internal \<less\>= Audit>>>|<row|<cell|type
+  Secret, Internal \<less\>= Audit>>>|<row|<cell|distributive
+  lattice>|<cell|<verbatim|lattice IO, Exn; lattice Net>>>|<row|<cell|type
   constructor>|<cell|<verbatim|datatype List : type *
   int>>>|<row|<cell|>|<cell|<verbatim|type List = .. : type *
   int>>>|<row|<cell|value constructor>|<cell|<verbatim|datacons Cons : all n

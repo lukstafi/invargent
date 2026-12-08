@@ -4380,7 +4380,8 @@ let normalize_with_arms q cn =
              with Contradiction _ as e ->
                if !nodeadcode then (deadcode_flag := true; raise e)
                else true, VarMap.empty in
-           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord; cnj_so=concl_so} =
+           let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
+                cnj_lat=concl_lat; cnj_so=concl_so} =
              unify concl in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
@@ -4471,7 +4472,8 @@ let normalize_with_arms q cn =
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
              NumS.formula_of_sort concl_num @
-             OrderS.formula_of_sort concl_ord @ concl_so) in
+             OrderS.formula_of_sort concl_ord @
+             LatticeS.formula_of_sort concl_lat @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list, and real-code arm locations at this entry. *)
   let rec flat_and = function
@@ -4763,9 +4765,9 @@ let simplify preserve q brs =
   (* Roughly like [map_reduce (@) [] brs] *)
   let equiv cnj1 cnj2 =
     try
-      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_so=c1_so} =
+      let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_lat=c1_lat; cnj_so=c1_so} =
         unify ~use_quants:false q cnj1 in
-      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_so=c2_so} =
+      let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_lat=c2_lat; cnj_so=c2_so} =
         unify ~use_quants:false q cnj2 in
       (* TODO: use [Terms.subformula], [NumS.equivalent] etc. instead? *)
       let c1_ty = List.map
@@ -4776,6 +4778,8 @@ let simplify preserve q brs =
       and c2_num = NumDefs.replace_loc dummy_loc c2_num
       and c1_ord = OrderDefs.replace_loc dummy_loc c1_ord
       and c2_ord = OrderDefs.replace_loc dummy_loc c2_ord
+      and c1_lat = LatticeDefs.replace_loc dummy_loc c1_lat
+      and c2_lat = LatticeDefs.replace_loc dummy_loc c2_lat
       and c1_so = replace_loc dummy_loc c1_so
       and c2_so = replace_loc dummy_loc c2_so in
       let res =
@@ -4783,6 +4787,7 @@ let simplify preserve q brs =
         (* NumS.equivalent q c1_num c2_num && *)
         List.sort compare c1_num = List.sort compare c2_num &&
         List.sort compare c1_ord = List.sort compare c2_ord &&
+        List.sort compare c1_lat = List.sort compare c2_lat &&
         List.sort compare c1_so = List.sort compare c2_so in
       (*[* Format.printf
         "simplify: equiv? res=%b ty=%b num=%b so=%b@\nc1=%a@\nc2=%a@\n%!"
