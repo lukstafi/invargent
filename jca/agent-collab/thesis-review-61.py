@@ -22,15 +22,17 @@ def coordinates(oblique):
     return (lambda i,j,k: (i,j,k)), (lambda u,v,t: (u,v,t))
 
 
-def form(f):
+# Default stays "ijk" so callers in thesis-review-62.py and -63.py keep matching
+# their own quantifiers until those drivers are migrated.
+def form(f, names="ijk"):
     c = f(0,0,0)
     basis = [(1,0,0), (0,1,0), (0,0,1)]
-    terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, "ijk") if f(*e)!=c]
+    terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, names) if f(*e)!=c]
     return " + ".join(terms + ([str(c)] if c else [])) or "0"
 
 
-def node(f):
-    terms = [form(lambda i,j,k: f(i,j,k)[axis]) for axis in range(3)]
+def node(f, names="ijk"):
+    terms = [form(lambda i,j,k: f(i,j,k)[axis], names) for axis in range(3)]
     return "Node (" + ",".join(terms) + ")"
 
 
@@ -39,8 +41,9 @@ BACKWARD = (F(7,9), F(8,9), F(-4,9), F(7,9), F(33,32))
 REFLECTIONS = [(1,0,0,-1,F(65,64)), (F(7,9),F(8,9),F(4,9),F(-7,9),F(33,32))]
 
 
-def weighted_source(oblique, fields=(ROTATION,)):
+def weighted_source(oblique, fields=(ROTATION,), *, names="ijk"):
     uv, public = coordinates(oblique)
+    px, py, pz = names
 
     def transform(matrix):
         a,b,c,d,rate = matrix
@@ -49,17 +52,17 @@ def weighted_source(oblique, fields=(ROTATION,)):
             return public(a*u+b*v, c*u+d*v, rate*t)
         return field
 
-    guard = form(lambda i,j,k: uv(i,j,k)[0]-1-uv(i,j,k)[2])
-    children = " * ".join(node(transform(field)) for field in fields)
+    guard = form(lambda i,j,k: uv(i,j,k)[0]-1-uv(i,j,k)[2], names)
+    children = " * ".join(node(transform(field), names) for field in fields)
     constructor = "Step" if len(fields)==1 else "Fork"
     rhs = "Step node" if len(fields)==1 else "Fork (node,node)"
     return "\n".join([
         "datatype Node : num * num * num",
-        f"datacons {constructor} : ∀i,j,k[{guard}≤0]. {children} ⟶ Node (i,j,k)",
+        f"datacons {constructor} : ∀{px},{py},{pz}[{guard}≤0]. {children} ⟶ Node ({px},{py},{pz})",
         "let rec node = "+rhs, "let alias = node",
-        "let root : " + node(lambda i,j,k: public(2,0,1)) + " = alias",
-        "let box : ∀i,j[-1≤i ∧ i≤1 ∧ -1≤j ∧ j≤1]. " + node(lambda i,j,k: public(i,j,1)) + " = alias",
-        "let ray : ∀i,k[1≤k ∧ -k≤i ∧ i≤k]. " + node(lambda i,j,k: public(i,0,k)) + " = alias",
+        "let root : " + node(lambda i,j,k: public(2,0,1), names) + " = alias",
+        f"let box : ∀{px},{py}[-1≤{px} ∧ {px}≤1 ∧ -1≤{py} ∧ {py}≤1]. " + node(lambda i,j,k: public(i,j,1), names) + " = alias",
+        f"let ray : ∀{px},{pz}[1≤{pz} ∧ -{pz}≤{px} ∧ {px}≤{pz}]. " + node(lambda i,j,k: public(i,0,k), names) + " = alias",
     ]) + "\n"
 
 
@@ -136,26 +139,27 @@ def caller_plan_checks():
     print(f"The prefix procedure matched the independent guard check on {count} point and ray callers ({positives} safe).")
 
 
-def prefix_source():
+def prefix_source(*, names="xyz"):
     # A safe caller beyond the one-step radius cap. All three early guard
     # normals are explicit. The same five private folds serve the frontier.
+    px, py, pz = names
     rate = F(65,64)
     horizon,depth,H,normals = plan_folds([(F(-51,25),0,1)],[],2,[ROTATION])
     assert (horizon,depth,H)==(3,5,8)
-    guards = ["0≤k"] + [f"{u} i + {v} j≤1+{s} k" for u,v,s in normals]
-    rows = guards+["i≤i0","-i≤i0","j≤j0","-j≤j0"]
-    gens = ["i","j","k","i0","j0"]
+    guards = [f"0≤{pz}"] + [f"{u} {px} + {v} {py}≤1+{s} {pz}" for u,v,s in normals]
+    rows = guards+[f"{px}≤{px}0",f"-{px}≤{px}0",f"{py}≤{py}0",f"-{py}≤{py}0"]
+    gens = [px,py,pz,f"{px}0",f"{py}0"]
     for level in range(1,depth+1):
         a = F(1,2**level)
         c,s = (1-2*a*a)/(1+2*a*a), 2*a/(1+2*a*a)
-        x,y = f"i{level-1}",f"j{level-1}"
-        xx,yy = f"i{level}",f"j{level}"
+        x,y = f"{px}{level-1}",f"{py}{level-1}"
+        xx,yy = f"{px}{level}",f"{py}{level}"
         gens.extend([xx,yy])
         rows.extend([f"{xx}={c} {x}+{2*s} {y}",f"{c} {y}+{-s} {x}≤{yy}",f"{-c} {y}+{s} {x}≤{yy}"])
-    rows.extend([f"{c} {yy}≤{s} {xx}",f"{xx}+{2*a} {yy}≤{H} k",
-                 f"{xx}+{2*a} {yy}≤1+{rate**horizon} k"])
-    source = weighted_source(False).split("let rec")[0]
-    return (source+"let rec node : ∀"+",".join(gens)+"["+" ∧ ".join(rows)+"]. Node (i,j,k) = Step node\n"
+    rows.extend([f"{c} {yy}≤{s} {xx}",f"{xx}+{2*a} {yy}≤{H} {pz}",
+                 f"{xx}+{2*a} {yy}≤1+{rate**horizon} {pz}"])
+    source = weighted_source(False, names=names).split("let rec")[0]
+    return (source+"let rec node : ∀"+",".join(gens)+"["+" ∧ ".join(rows)+f"]. Node ({px},{py},{pz}) = Step node\n"
             +"let root : Node (-51/25,0,1) = node\n")
 
 
@@ -268,6 +272,8 @@ def native(exe,p,source,*,ok=True,ml=False,extra=()):
 
 def replay(exe):
     caller_plan_checks()
+    names, _, int_type = EARLIER["index_names"](exe)
+    px, py, pz = names
     with TemporaryDirectory() as folder:
         p = Path(folder)/"node.gadt"
         for n in (2,3,4,8,12,18):
@@ -276,7 +282,7 @@ def replay(exe):
             plan = plan_folds([(2,0,1)],[],1,[(c,-s,s,c,rate)])
             horizon,planned_depth,_,_ = plan
             assert horizon==1
-            written = EARLIER["folded_source"](cs,rate,1,depth,True)
+            written = EARLIER["folded_source"](cs,rate,1,depth,True,names=names)
             native(exe,p,written)
             body = "let rec probe = Spin probe"
             source = re.sub(r"let rec probe : [^\n]+",body,written)
@@ -290,7 +296,7 @@ def replay(exe):
         scenarios = [(False,[ROTATION]), (True,[ROTATION]),
                      (True,[ROTATION,BACKWARD]), (False,REFLECTIONS)]
         for oblique,fields in scenarios:
-            source = weighted_source(oblique,fields)
+            source = weighted_source(oblique,fields,names=names)
             extra = () if len(fields)==1 else ("-term_abduction_timeout","1")
             text = native(exe,p,source,ml=True,extra=extra)
             sch = signature(text,"node")
@@ -305,25 +311,25 @@ def replay(exe):
         assert prefix_depth([(0,0,0),(0,0,1)],[(F(51,25),0,2)],2,F(65,64))==2
         assert plan_folds([(3,0,1)],[],2,[ROTATION]) is None
         assert plan_folds([(F(51,25),0,1)],[],2,[ROTATION]) is None
-        prefix = prefix_source()
+        prefix = prefix_source(names=names)
         native(exe,p,prefix)
         assert F(51,25)>1+F(65,64)**2 and F(51,25)*(1+F(1,1024))<=1+F(65,64)**3
         print("A three-guard prefix and a single fold chain cover a caller outside the one-step cap.")
-        source = EARLIER["folded_source"](EARLIER["rotation"](F(1,2)),2,F(1,7),1)
+        source = EARLIER["folded_source"](EARLIER["rotation"](F(1,2)),2,F(1,7),1,names=names)
         native(exe,p,source)
-        native(exe,p,source.replace("3/5 i + -4/5 j,4/5 i + 3/5 j,2 k","10,0,1"),ok=False)
-        outside = source.replace("∀k[1/7≤k]. Probe (1,0,k) = probe","Probe (10,0,1) = probe")
+        native(exe,p,source.replace(f"3/5 {px} + -4/5 {py},4/5 {px} + 3/5 {py},2 {pz}","10,0,1"),ok=False)
+        outside = source.replace(f"∀{pz}[1/7≤{pz}]. Probe (1,0,{pz}) = probe","Probe (10,0,1) = probe")
         native(exe,p,outside,ok=False)
-        partial = native(exe,p,source.replace("Probe (1,0,k) = probe","Probe (10,0,k) = probe"))
+        partial = native(exe,p,source.replace(f"Probe (1,0,{pz}) = probe",f"Probe (10,0,{pz}) = probe"))
         assert re.search(r"∀(\w+)\[9 ≤ \1\]\. Probe \(10, 0, \1\)",signature(partial,"use"))
         print("The native checker rejected a nonclosing field and an uncovered caller.")
         largest = (1<<62)-1  # OCaml's signed integer on the 64-bit builds used above.
-        decl = f'external let scale : ∀i. Num i → Num ({largest} i + {largest} i) = "fun _ -> 0"\n'
-        native(exe,p,decl+"let wrong : Num (-2) = scale 1\n",ok=False)
-        native(exe,p,decl+"let at_origin : Num 0 = scale 0\n")
+        decl = f'external let scale : ∀i. {int_type} i → {int_type} ({largest} i + {largest} i) = "fun _ -> 0"\n'
+        native(exe,p,decl+f"let wrong : {int_type} (-2) = scale 1\n",ok=False)
+        native(exe,p,decl+f"let at_origin : {int_type} 0 = scale 0\n")
         constructors = ("datatype Input : num\ndatacons One : Input 1\ndatacons Origin : Input 0\n"
                         "datatype Output : num\n"
-                        f"datacons Scaled : ∀i. Input i ⟶ Output ({largest} i + {largest} i)\n")
+                        f"datacons Scaled : ∀{px}. Input {px} ⟶ Output ({largest} {px} + {largest} {px})\n")
         native(exe,p,constructors+"let wrong : Output (-2) = Scaled One\n",ok=False)
         interface = native(exe,p,constructors+"let at_origin : Output 0 = Scaled Origin\n")
         assert "val at_origin : Output 0" in interface
@@ -336,7 +342,7 @@ if __name__=="__main__":
     parser.add_argument("--source",action="store_true",help="print the affinely reindexed example")
     args = parser.parse_args()
     if args.source:
-        print(weighted_source(True),end="")
+        print(weighted_source(True, names=("x","y","z")),end="")
     if args.compiler:
         replay(args.compiler.resolve())
     elif not args.source:

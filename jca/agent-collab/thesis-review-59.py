@@ -6,6 +6,7 @@ from fractions import Fraction as F
 from itertools import combinations_with_replacement, product
 from math import lcm
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -218,26 +219,27 @@ def measurements():
     print(f"Recovered the radius and slack on all {checked} affinely transformed instances.")
 
 
-def folded_source(cs, rate, eps, depth, fixed=False):
+def folded_source(cs, rate, eps, depth, fixed=False, *, names=("x", "y", "z")):
     """Emit the lifted typing. Tight folds supply fresh witnesses at each opening."""
     c,s=cs
-    private=[v+str(j) for j in range(depth+1) for v in ("i","j")]
-    atoms=["i≤i0","-i≤i0","j≤j0","-j≤j0",f"{eps}≤k"]
+    px,py,pz=names
+    private=[v+str(j) for j in range(depth+1) for v in (px,py)]
+    atoms=[f"{px}≤{px}0",f"-{px}≤{px}0",f"{py}≤{py}0",f"-{py}≤{py}0",f"{eps}≤{pz}"]
     if fixed:
-        atoms=[f"{c} i + {-s} j≤i0",f"{-c} i + {s} j≤i0",
-               f"{s} i + {c} j≤j0",f"{-s} i + {-c} j≤j0","1≤k","i≤1+k"]
+        atoms=[f"{c} {px} + {-s} {py}≤{px}0",f"{-c} {px} + {s} {py}≤{px}0",
+               f"{s} {px} + {c} {py}≤{py}0",f"{-s} {px} + {-c} {py}≤{py}0",f"1≤{pz}",f"{px}≤1+{pz}"]
     for j in range(1,depth+1):
         a=F(1,2**j)
         u,v=rotation(a)
-        x,y=f"i{j-1}",f"j{j-1}"
-        atoms.extend([f"i{j}={u} {x} + {v} {y}",
-                      f"{u} {y} + {-v} {x}≤j{j}",f"{v} {x} + {-u} {y}≤j{j}"])
-    rhs=f"1+{rate} k" if fixed else "1+k"
-    atoms.extend([f"j{depth}≤{v/u} i{depth}",f"i{depth} + {a} j{depth}≤{rhs}"])
-    use="let use : Probe (2,0,1) = probe\n" if fixed else f"let use : ∀k[{eps}≤k]. Probe (1,0,k) = probe\n"
+        x,y=f"{px}{j-1}",f"{py}{j-1}"
+        atoms.extend([f"{px}{j}={u} {x} + {v} {y}",
+                      f"{u} {y} + {-v} {x}≤{py}{j}",f"{v} {x} + {-u} {y}≤{py}{j}"])
+    rhs=f"1+{rate} {pz}" if fixed else f"1+{pz}"
+    atoms.extend([f"{py}{depth}≤{v/u} {px}{depth}",f"{px}{depth} + {a} {py}{depth}≤{rhs}"])
+    use="let use : Probe (2,0,1) = probe\n" if fixed else f"let use : ∀{pz}[{eps}≤{pz}]. Probe (1,0,{pz}) = probe\n"
     return ("datatype Probe : num * num * num\n"
-            f"datacons Spin : ∀i,j,k[i≤1+k]. Probe ({c} i + {-s} j,{s} i + {c} j,{rate} k) ⟶ Probe (i,j,k)\n"
-            "let rec probe : ∀i,j,k,"+",".join(private)+"["+" ∧ ".join(atoms)+"]. Probe (i,j,k) = Spin probe\n"
+            f"datacons Spin : ∀{px},{py},{pz}[{px}≤1+{pz}]. Probe ({c} {px} + {-s} {py},{s} {px} + {c} {py},{rate} {pz}) ⟶ Probe ({px},{py},{pz})\n"
+            f"let rec probe : ∀{px},{py},{pz},"+",".join(private)+"["+" ∧ ".join(atoms)+f"]. Probe ({px},{py},{pz}) = Spin probe\n"
             +use)
 
 
@@ -264,8 +266,28 @@ def depth_for(p,t):
     return d
 
 
+def canonical_num_vars(source):
+    """Rename num-sort index variables per line (each declaration here is one line)."""
+    def norm(line):
+        names = {}
+        return re.sub(r"\b[xyzw]\d*\b", lambda m: names.setdefault(m.group(0), f"v{len(names)}"), line)
+    return "".join(norm(line) for line in source.splitlines(keepends=True))
+
+
+def index_names(exe):
+    """Return (public_names, family_var, integer_type) matching exe's index-sort syntax."""
+    help_text=subprocess.run([exe,"-help"],text=True,capture_output=True,check=True).stdout
+    if "-num_is" in help_text:
+        return ("i","j","k"), "n", "Num"
+    return ("x","y","z"), "w", "Integer"
+
+
 def native_checks(exe):
+    names,sym,int_type=index_names(exe)
     fixture=(HERE/"caller_cyclic_value.gadt").read_text()
+    if int_type=="Num":
+        legacy={"x":"i","y":"j","z":"k","w":"n"}
+        fixture=re.sub(r"\b[xyzw]\b",lambda m:legacy[m.group(0)],fixture)
     probe=fixture.split("let alias")[0]
     with TemporaryDirectory() as folder:
         p=Path(folder)/"cycle.gadt"
@@ -284,19 +306,20 @@ def native_checks(exe):
             invoke(exe,p,depth_for((x,y),t) is not None,["-no_ml","-no_sig"])
             count+=1
         for d in [1,3,6,9,12]:
-            p.write_text(probe+f"let alias = probe\nlet family : ∀n[1/{2**d}≤n]. Probe (1,0,n) = alias\n")
+            p.write_text(probe+f"let alias = probe\nlet family : ∀{sym}[1/{2**d}≤{sym}]. Probe (1,0,{sym}) = alias\n")
             invoke(exe,p,True,["-no_ml","-no_sig"])
         p.write_text(fixture+"let wrong : Branch (0,3,1/4) = both\n")
         invoke(exe,p,False,["-no_ml","-no_sig"])
         for layers in range(1,6):
             delta=F(1,2*4**layers)
-            src=folded_source(rotation(F(1,2)),2,delta/(1-delta),layers)
             if layers==3:
-                assert src==(HERE/"folded_cyclic_value.gadt").read_text()
+                canonical=folded_source(rotation(F(1,2)),2,delta/(1-delta),layers)
+                assert canonical_num_vars(canonical)==canonical_num_vars((HERE/"folded_cyclic_value.gadt").read_text())
+            src=folded_source(rotation(F(1,2)),2,delta/(1-delta),layers,names=names)
             p.write_text(src)
             invoke(exe,p,True,["-no_ml","-no_sig"])
         cs,rate,layers=family(2)
-        p.write_text(folded_source(cs,rate,1,layers,True))
+        p.write_text(folded_source(cs,rate,1,layers,True,names=names))
         invoke(exe,p,True,["-full_annot","-overwrite_ml"])
         ml=p.with_suffix(".ml")
         with ml.open("a") as f:
