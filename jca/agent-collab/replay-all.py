@@ -177,8 +177,11 @@ def main():
     parser.add_argument("--logs", type=Path, help="write each check's output to this directory")
     parser.add_argument("--save-programs", type=Path,
                         help="copy each program a driver compiles to this directory")
-    parser.add_argument("--check-timeout", type=int, metavar="MS",
-                        help="pass -check_timeout MS to every compiler run (10000 by default)")
+    parser.add_argument(
+        "--check-timeout", type=int, metavar="MS",
+        help="pass -check_timeout MS to every compiler run (10000 by default) "
+             "and export JCA_CHECK_TIMEOUT_MS so drivers can scale their subprocess caps",
+    )
     args = parser.parse_args()
     if args.check_timeout is not None and args.check_timeout < 0:
         parser.error("--check-timeout must be non-negative")

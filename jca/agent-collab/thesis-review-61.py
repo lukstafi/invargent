@@ -262,14 +262,18 @@ def verify_export(public,rows,oblique,fields):
 
 DEFAULT_CHECK_TIMEOUT_MS = 10000
 BASE_NATIVE_TIMEOUT_S = 60
-# Checker.max_reported (4) failing obligations plus one shared diagnosis budget.
-CHECKER_BUDGET_MULTIPLIER = 5
+# Headroom for Checker.max_reported (4) timed-out queries plus the shared
+# diagnosis budget; passing obligations and the invariant retry are not
+# bounded by this.
+CHECKER_HEADROOM_MULTIPLIER = 5
 RLIMIT_ONLY_TIMEOUT_S = 360
 
 
 def native_timeout(extra=()):
-    """Subprocess cap (seconds) above inference headroom plus checker and diagnosis budgets."""
+    """Subprocess cap (seconds) with inference and checker-query headroom."""
     timeout_ms = None
+    # Match the compiler's left-to-right option precedence if a caller passes
+    # -check_timeout in extra, overriding replay-all.py's wrapper.
     for i, arg in enumerate(extra):
         if arg == "-check_timeout" and i + 1 < len(extra):
             timeout_ms = int(extra[i + 1])
@@ -278,9 +282,7 @@ def native_timeout(extra=()):
         timeout_ms = int(raw) if raw else DEFAULT_CHECK_TIMEOUT_MS
     if timeout_ms <= 0:
         return RLIMIT_ONLY_TIMEOUT_S
-    # Checker.ml grants timeout_ms per obligation (stopping after max_reported = 4
-    # failures) and one shared timeout_ms budget across diagnosis queries.
-    return BASE_NATIVE_TIMEOUT_S + (CHECKER_BUDGET_MULTIPLIER * timeout_ms + 999) // 1000
+    return BASE_NATIVE_TIMEOUT_S + (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000
 
 
 def native(exe,p,source,*,ok=True,ml=False,extra=()):
