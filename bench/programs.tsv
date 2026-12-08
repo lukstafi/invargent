@@ -92,12 +92,12 @@ liquid_bsearch_harder	dsolve			Floor division (#190): todo in the test suite; ex
 liquid_bsearch_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_simpler_exact.
 liquid_dotprod	dsolve			
 liquid_dotprod_simpler	dsolve			
-liquid_fft	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_fft	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_fft_exact.
 liquid_fft_ffor	dsolve			
-liquid_fft_full	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_full_asserted	dsolve	-same_with_assertions		Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_simpler	dsolve	-same_with_assertions		Exact division can require a fractional index at an odd argument (#147).
-liquid_fft_tests	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_fft_full	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_fft_full_exact.
+liquid_fft_full_asserted	dsolve	-same_with_assertions		Floor division (#190): todo in the test suite; exact control is liquid_fft_full_asserted_exact.
+liquid_fft_simpler	dsolve	-same_with_assertions		Floor division (#190): todo in the test suite; exact control is liquid_fft_simpler_exact.
+liquid_fft_tests	dsolve			Floor division (#190); exact control is liquid_fft_tests_exact.
 liquid_gauss	dsolve			
 liquid_gauss2	dsolve	-prefer_bound_to_local		
 liquid_gauss_asserted	dsolve			

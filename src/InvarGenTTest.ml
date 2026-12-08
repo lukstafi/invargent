@@ -66,8 +66,7 @@ let with_scratch_copy file k =
     the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
   (* An exact divisor needs an integral witness at every call. These
-     exact-division controls (and the unmigrated FFT fixtures) pass
-     arguments that can be odd. *)
+     exact-division controls pass arguments that can be odd. *)
   "liquid_bsearch_simpler_exact", "#147";
   "liquid_bsearch_exact", "#147";
   "liquid_bsearch_harder_exact", "#147";
@@ -77,11 +76,11 @@ let expected_rejections : (string * string) list = [
   "liquid_bsearch2_harder2_exact", "#147";
   "liquid_bsearch2_harder3_exact", "#147";
   "liquid_heapsort_exact", "#147";
-  "liquid_fft_simpler", "#147";
-  "liquid_fft", "#147";
-  "liquid_fft_tests", "#147";
-  "liquid_fft_full", "#147";
-  "liquid_fft_full_asserted", "#147";
+  "liquid_fft_simpler_exact", "#147";
+  "liquid_fft_exact", "#147";
+  "liquid_fft_tests_exact", "#147";
+  "liquid_fft_full_exact", "#147";
+  "liquid_fft_full_asserted_exact", "#147";
 ]
 
 (** Fixtures whose every obligation reaches the solver without a
@@ -3823,30 +3822,60 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "liquid_fft_ffor" ());
       "liquid_fft_simpler" >::
         (fun () ->
+           todo "#190: floor division stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 62s";
            test_case ~same_with_assertions:true
              "liquid_fft_simpler" ());
+      "liquid_fft_simpler_exact" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if !short_tests_only "long test: 62s";
+           test_case ~same_with_assertions:true
+             "liquid_fft_simpler_exact" ());
       "liquid_fft" >::
         (fun () ->
+           todo "#190: floor division stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 57s";
            test_case "liquid_fft" ());
+      "liquid_fft_exact" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if !short_tests_only "long test: 57s";
+           test_case "liquid_fft_exact" ());
       "liquid_fft_tests" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_fft_tests" ());
+      "liquid_fft_tests_exact" >::
+        (fun () ->
+           skip_if !debug "debug";
+           test_case "liquid_fft_tests_exact" ());
       "liquid_fft_full" >::
         (fun () ->
+           todo "#190: floor division stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 66s";
            test_case "liquid_fft_full" ());
+      "liquid_fft_full_exact" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if !short_tests_only "long test: 66s";
+           test_case "liquid_fft_full_exact" ());
       "liquid_fft_full_asserted" >::
         (fun () ->
+           todo "#190: floor division stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 69s";
            test_case ~same_with_assertions:true
              "liquid_fft_full_asserted" ());
+      "liquid_fft_full_asserted_exact" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if !short_tests_only "long test: 69s";
+           test_case ~same_with_assertions:true
+             "liquid_fft_full_asserted_exact" ());
       "issue2" >::
         (fun () ->
            skip_if !debug "debug";
