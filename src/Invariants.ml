@@ -2087,7 +2087,6 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     match err with
     | Aux.Left (_, e) when is_reachable_assert e ->
       let saved_flags = Defs.save_solver_flags ()
-      and saved_num = NumS.save_abd_flags ()
       and saved_pass = !last_pass in
       let keep_original () =
         Defs.restore_solver_flags saved_flags;
@@ -2099,6 +2098,11 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (try
          match retry () with
          | Aux.Right _ as res ->
+           let saved_num = NumS.{
+             timeout = saved_flags.num_timeout;
+             candidates = saved_flags.num_candidates;
+             fail = saved_flags.num_fail;
+           } in
            NumS.restore_abd_flags
              (NumS.merge_abd_flags saved_num (NumS.save_abd_flags ()));
            res
@@ -2564,11 +2568,6 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
         q.b_vs [] in
     let answer =
       try
-        Abduction.abd_timeout_flag := false;
-        Abduction.abd_fail_flag := false;
-        NumS.clear_abd_flags ();
-        OrderS.abd_timeout_flag := false;
-        OrderS.abd_fail_flag := false;
         let cand_bvs, alien_eqs, (vs, ans) =
           (* A failed guess at an earlier approximation can become part of
              a solution after widening. A retry at this pass keeps its cuts. *)
