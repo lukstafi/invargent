@@ -2105,7 +2105,21 @@ let tests = "NumS" >::: [
       (implies_cnj (satisfiable_exn ans_pw) (numeric_formula "k = 6"));
     assert_abd_fails "piecewise disjunction rejects k <= 5 over rationals"
       q_outer ~bvs:VarSet.empty
-      ["", "k ≤ 5"; "0 ≤ n ∧ n ≤ 10", "min(n + -k, 6 + -n) ≤ 0"]);
+      ["", "k ≤ 5"; "0 ≤ n ∧ n ≤ 10", "min(n + -k, 6 + -n) ≤ 0"];
+    (* Many unrelated parameter bounds do not exhaust the candidate budget
+       before trying a sufficient witness-only bound 5 <= k. *)
+    let params = List.init 160 (fun i -> v ("m" ^ string_of_int i)) in
+    let q_many = make_q ~unis:(v "n" :: params) (v "k" :: params @ [v "n"]) in
+    let bvs_many = vars_of_list params in
+    let many_prem =
+      Leq (Lin (1, 1, v "n"), Cst (5, 1), dummy_loc) ::
+      List.map (fun m -> Leq (Lin (1, 1, v "n"), Lin (1, 1, m), dummy_loc)) params in
+    let _, ans_many = abd q_many ~bvs:bvs_many ~xbvs:[] ~upward_of:q_many.upward_of
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], [], numeric_formula "k ≤ 5";
+         true, [], many_prem, numeric_formula "n ≤ max(k, 3)"] in
+    assert_bool "witness-only bound 5 <= k is found ahead of 160 parameter bounds"
+      (implies_cnj (satisfiable_exn ans_many) (numeric_formula "k = 5")));
 
 ]
 

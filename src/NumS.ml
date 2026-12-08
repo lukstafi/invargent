@@ -2460,8 +2460,10 @@ let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
       | ((_, k) :: _, _, _) as w when abs_num k <>/ !/1 ->
         mult (!/1 // abs_num k) w
       | w -> w in
+    (* Index negated rows by normalized linear coefficients via [affine_add ~is_lhs:false],
+       keeping the smallest constant (weakest disjunct) in each parallel group in O(n log n). *)
     let rec collect acc = function
-      | [] -> Some (WSet.elements (wset_of_list acc))
+      | [] -> Some (affine_to_ineqn acc)
       | (vs, cst, lc) :: rest ->
         spend_first ();
         if has_elim vs then collect acc rest
@@ -2474,19 +2476,11 @@ let projected_subopti_bounds ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
               else collect acc rest
             else
               let neg = unit_head (norm_w ~cmp_v (mult !/(-1) (vs', cst, lc))) in
-              collect (neg :: acc) rest
+              collect (affine_add ~is_lhs:false neg acc) rest
           | _ -> collect acc rest in
-    match collect [] (unsolve bounds) with
+    match collect affine_empty (unsolve bounds) with
     | None -> `Taut
-    | Some rows ->
-      (* Drop any disjunct [a] strictly implied by a weaker parallel disjunct
-         [b] (same linear part with smaller constant, so [a <= 0 => b <= 0]). *)
-      let rows = List.filter (fun a ->
-          not (List.exists (fun b ->
-              spend_first ();
-              not (equal_w ~cmp_v a b) && taut_w false (diff ~cmp_v b a)) rows))
-          rows in
-      `Bounds rows
+    | Some rows -> `Bounds rows
 
 (* Extend a goal by any combination of equations true in the current
    premise. Keep the goal last: elimination only subtracts an earlier
@@ -3014,8 +3008,8 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                | `Bounds rows ->
                  let touches_bvs w =
                    VarSet.exists (fun v -> VarSet.mem v bvs) (fvs_w w) in
-                 let rows = List.stable_sort (fun a b ->
-                     compare (touches_bvs a) (touches_bvs b)) rows in
+                 let witness_rows, param_rows =
+                   List.partition (fun w -> not (touches_bvs w)) rows in
                  let rec try_pairs = function
                    | [] -> ()
                    | r1 :: rest ->
@@ -3023,8 +3017,19 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
                          spend_first ();
                          try_trans_a (Subopti_w (r1, r2))) rest;
                      try_pairs rest in
-                 try_pairs rows;
-                 List.iter (fun r -> try_trans_a (Leq_w r)) rows)
+                 (* Try witness-only bounds (pairs then singletons) before
+                    pairing with or trying caller-parameter bounds, so many
+                    parameter bounds cannot exhaust the budget ahead of a
+                    sufficient witness bound. *)
+                 try_pairs witness_rows;
+                 List.iter (fun r -> try_trans_a (Leq_w r)) witness_rows;
+                 List.iter (fun r1 ->
+                     List.iter (fun r2 ->
+                         spend_first ();
+                         try_trans_a (Subopti_w (r1, r2))) param_rows)
+                   witness_rows;
+                 try_pairs param_rows;
+                 List.iter (fun r -> try_trans_a (Leq_w r)) param_rows)
           | _ -> ()));
       if not !passes then (
         (* 7c *)
