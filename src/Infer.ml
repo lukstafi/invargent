@@ -2981,6 +2981,14 @@ let answer_used_combined = function
   | Solved_letrec r -> r.used_combined
   | Direct _ | Solved_letval _ -> false
 
+(* A toplevel [let] generalizes only a value (#261). A toplevel scheme is
+   closed, so every variable left in the type of a non-value would be
+   generalized. The error is not a search failure: no retry follows it. *)
+let refuse_generalization loc (x, (_, _, ty)) =
+  let vs = VarSet.elements (fvs_typ ty) in
+  if vs <> [] then
+    raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
+
 let finish_answer = function
   | Direct fc -> fc
   | Solved_letrec r -> Lazy.force r.finished
@@ -3718,6 +3726,19 @@ let index_use_witnesses ~cns_table ~gamma ~scheme ~e ?(tests = []) () =
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?(extra_layers = [])
     solver prog =
+  (* The thesis gives [let rec x = e] a meaning only for a value [e], as
+     [μx.v]. Refuse any other right-hand side before typing anything: a
+     generalized non-value can be used at two instances of its type (#261). *)
+  List.iter (fun (_, item) ->
+      let refuse = function
+        | Some (x, lc) -> raise (Report_toplevel (non_value_letrec_msg x, Some lc))
+        | None -> () in
+      match item with
+      | LetRecVal (_, x, e, _, tests, lc) ->
+        if not (is_rec_value x e) then refuse (Some (x, lc));
+        refuse (List.find_map non_value_letrec (e :: tests))
+      | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
+      | _ -> ()) prog;
   OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let run_with accept on_commit =
@@ -3869,6 +3890,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | LetVal (_, PVar (_, lc), _, _, _) -> Some lc
           | _ -> None in
         let written = sig_cn in
+        (* A toplevel [let] generalizes only a value. The source expression
+           decides, since [p.expr] may be a rewriting of it. *)
+        let generalizes = pat_loc = None || is_value e in
         let answer_fn = recursive_answer ~written ~drop_implied_written:(pat_loc = None) bvs loc in
         let base_p = make_base_problem source remaining e tests guard_budget in
         let call_signature = lazy (project_call_signature bvs sig_cn t) in
@@ -3921,6 +3945,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let finished = lazy (
               let elim_extypes = concat_map (!) elim_cells in
               let nice_sb, sb_res, sb, ((vs, phi, ty) as typ_sch) = Lazy.force answer_tuple in
+              if not generalizes then refuse_generalization loc (x, typ_sch);
               let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
               let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
                   ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
@@ -4131,6 +4156,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 guard_budget)
           (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
+        let generalizes = is_value e in
         let avs, sig_vs, sig_cn, t = match defsig with
           | None ->
             let a = fresh_typ_var () in
@@ -4222,6 +4248,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 x, (gvs, phi, ety) in
               let typ_sch_ex xres = if hides xres then pack xres else plain xres in
               let typ_schs = List.map typ_sch_ex env in
+              if not generalizes then List.iter (refuse_generalization loc) typ_schs;
               let pat, e, top_sch =
                 if packed_vars = [] then pat, e, top_sch else
                   let packed = List.map (fun (x, (_, _, ty)) ->

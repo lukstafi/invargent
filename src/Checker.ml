@@ -502,6 +502,9 @@ let rec gen st env e t : f =
              gen st env e1 (TVar a1); gen st env e2 (TVar a2);
              gen st env e3 t])
   | Letrec (_, ((vs, phi, ty), _, _), x, e1, e2, loc) ->
+    (* The rule for [let rec] generalizes, which is sound only for a value:
+       the thesis's [μx.v] (#261). *)
+    if not (is_rec_value x e1) then reject (non_value_letrec_msg x) loc;
     check_scheme_sorts st.lookup loc (vs, phi, ty);
     (try
        check_order_consts_scheme st.order loc (vs, phi, ty);
@@ -656,7 +659,18 @@ let bound_schemes st p sch schs loc =
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
 
-let gen_item ?(invariants=[]) ?(assumed=ref false) ~order ~lattice lookup constructors env item =
+(* A toplevel [let] generalizes only a value (#261). A toplevel scheme is
+   closed, so every variable in a published type would be generalized.
+   [values] is off for the Horn export, whose schemes have variables in
+   place of the index terms it abstracts. *)
+let ungeneralized_unless_value ~values e schs loc =
+  if values && not (is_value e) then
+    List.iter (fun (x, (_, _, ty)) ->
+        match VarSet.elements (fvs_typ ty) with
+        | [] -> ()
+        | vs -> reject (non_value_generalized_msg x vs) loc) schs
+
+let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
   let st ctx choices =
     {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
@@ -679,6 +693,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ~order ~lattice lookup constr
     check_sch loc sch;
     (x, close sch) :: env, []
   | ILetRecVal (_, x, e, sch, tests, choices, _, loc) ->
+    if not (is_rec_value x e) then reject (non_value_letrec_msg x) loc;
     check_sch loc sch;
     let sch = close sch in
     let env = (x, sch) :: env in
@@ -687,6 +702,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ~order ~lattice lookup constr
   | ILetVal (_, (PVar (x, _) as p), e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
+    ungeneralized_unless_value ~values e schs loc;
     let sch = close sch and schs = List.map (fun (x, s) -> x, close s) schs in
     let st = st {item = "the definition of " ^ x; arm = None} choices in
     let f = definition st env x sch e [] loc in
@@ -694,6 +710,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ~order ~lattice lookup constr
   | ILetVal (_, p, e, sch, schs, choices, _, loc) ->
     check_sch loc sch;
     List.iter (fun (_, s) -> check_sch loc s) schs;
+    ungeneralized_unless_value ~values e schs loc;
     let (vs, phi, ty) as sch = close sch in
     let schs = List.map (fun (x, s) -> x, close s) schs in
     let name = pr_to_str pr_pat p in
@@ -1788,7 +1805,7 @@ let empty_state () = {
   env = builtin_gamma;
 }
 
-let extend_state ?invariants st annot =
+let extend_state ?invariants ?values st annot =
   let order, has_order_decl =
     List.fold_left (fun (order, has_decl) -> function
         | IOrderDecl (_, chains, loc) ->
@@ -1823,14 +1840,14 @@ let extend_state ?invariants st annot =
         p, env, acc
       | _ ->
         let assumed = ref false in
-        let env, fs = gen_item ?invariants ~assumed ~order ~lattice lookup constructors env item in
+        let env, fs = gen_item ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
         lattice, env,
         List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice) fs) acc)
       (st.lattice, st.env, []) annot in
   {order; has_order_decl; lattice; sort_decls; constructors; env}, lookup, List.rev rev_items
 
-let generate_with_lattice ?invariants annot =
-  let _, _, items = extend_state ?invariants (empty_state ()) annot in
+let generate_with_lattice ?invariants ?values annot =
+  let _, _, items = extend_state ?invariants ?values (empty_state ()) annot in
   List.map (fun (x, f, _, lat) -> x, f, lat) items
 
 let generate_items ?invariants annot =

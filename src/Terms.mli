@@ -69,6 +69,19 @@ val clause_loc : ('a, 'b) clause -> lc
 (** Whether [name] occurs free in the expression, respecting shadowing by
     patterns and local bindings. *)
 val expr_uses_var : string -> ('a, 'b) expr -> bool
+(** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
+    and literals, and with a [let] or a [match] of values around values.
+    Only the definition of a value is generalized (#261). *)
+val is_value : ('a, 'b) expr -> bool
+(** [is_rec_value x e]: what [let rec x] may bind, the [v] of the thesis's
+    [μx.v]: a function, a constructor applied to values, or a variable
+    other than [x]. *)
+val is_rec_value : string -> ('a, 'b) expr -> bool
+(** The name and location of the first [let rec] in the expression whose
+    right-hand side is not such a value. *)
+val non_value_letrec : ('a, 'b) expr -> (string * lc) option
+val non_value_letrec_msg : string -> string
+val non_value_generalized_msg : string -> Defs.var_name list -> string
 
 type alien_subterm =
   | Num_term of NumDefs.term
