@@ -34,9 +34,11 @@ sha256() {
 # the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
 z3_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | grep -q "version $Z3_VERSION "; }
 z3_path="$(command -v z3 || true)"
+z3_prefix=""   # set when the z3 to use is $PREFIX/z3, not the one PATH finds
 if z3_ok "$z3_path"; then
   say "z3: $("$z3_path" --version) at $z3_path"
 elif z3_ok "$PREFIX/z3"; then
+  z3_prefix="$PREFIX"
   say "z3: $("$PREFIX/z3" --version) at $PREFIX/z3"
 elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   z3_dir=z3-$Z3_VERSION-x64-glibc-2.39
@@ -54,13 +56,14 @@ elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   mkdir -p "$PREFIX"
   install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
   rm -rf "$ztmp"
+  z3_prefix="$PREFIX"
   say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
 elif [ -n "$z3_path" ]; then
   say "z3: $("$z3_path" --version), not $Z3_VERSION; resource-limited verdicts may differ."
 else
   die "z3 is not on PATH: brew install z3, or apt-get install z3"
 fi
-if z3_ok "$PREFIX/z3" && [ -n "$z3_path" ] && ! z3_ok "$z3_path"; then
+if [ -n "$z3_prefix" ] && [ -n "$z3_path" ] && [ "$z3_path" != "$PREFIX/z3" ]; then
   say "z3: $z3_path comes first on PATH; put $PREFIX ahead of it."
 fi
 
@@ -147,9 +150,11 @@ if [ "${1:-}" = "--liquid" ]; then
   # those of cabal.project.freeze.
   cd "$HERE/liquid"
   rm -rf dist-newstyle
-  # LiquidHaskell runs the z3 it finds on PATH: put the one installed above first.
-  PATH="$PREFIX:$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" update
-  PATH="$PREFIX:$GHCUP_BIN:$PATH" "$GHCUP_BIN/cabal-$CABAL_VERSION" build 2>&1 \
+  # LiquidHaskell runs the z3 it finds on PATH. When the z3 chosen above is
+  # $PREFIX/z3, put $PREFIX first; otherwise PATH already finds that z3.
+  build_path="${z3_prefix:+$z3_prefix:}$GHCUP_BIN:$PATH"
+  PATH="$build_path" "$GHCUP_BIN/cabal-$CABAL_VERSION" update
+  PATH="$build_path" "$GHCUP_BIN/cabal-$CABAL_VERSION" build 2>&1 \
     | sed $'s/\x1b\\[[0-9;]*m//g' | grep -a "LIQUID\|rror" || true
 fi
 
