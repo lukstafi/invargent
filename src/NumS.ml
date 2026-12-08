@@ -2757,13 +2757,6 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
           "NumS.abd_simple: [%d] loop at:@\neqs=@ %a@\nineqs=@ %a@\n%!"
           ddepth pr_w_subst eqs_acc0 pr_ineqs ineqs_acc0;
         *]*)
-        let src_optis0, src_suboptis0 =
-          match a with
-          | Opti_w pair ->
-            keep_live_extrema eqs_acc0 optis_acc (pair :: src_optis0), src_suboptis0
-          | Subopti_w pair ->
-            src_optis0, keep_live_extrema eqs_acc0 suboptis_acc (pair :: src_suboptis0)
-          | Eq_w _ | Leq_w _ -> src_optis0, src_suboptis0 in
         loop validation eq_trs eqs_acc0
           ineqs_acc0 optis_acc suboptis_acc src_optis0 src_suboptis0 c0eqn c0ineqn
           c0optis c0suboptis)
@@ -3006,21 +2999,30 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
             branches still waiting; search-generated extrema in the
             accumulator are excluded by provenance. *)
          let key_v v = uni_v v || VarSet.mem v bvs in
-         let shares_witness_in target_vs pair =
-           let vs = fvs_2w (subst_2w ~cmp_v eqs_acc0 pair) in
+         let shares_witness_under eqs target_vs pair =
+           let vs = fvs_2w (subst_2w ~cmp_v eqs pair) in
            VarSet.exists (fun v -> not (key_v v) && VarSet.mem v vs) target_vs in
-         let shares_witness = shares_witness_in w_fvs in
+         let shares_witness = shares_witness_under eqs_acc0 w_fvs in
          let has_source_extremum () =
            List.exists shares_witness c0optis
            || List.exists shares_witness c0suboptis
            || List.exists shares_witness src_optis0
            || List.exists shares_witness src_suboptis0
-           || List.exists (fun (id, sb, pairs) ->
-                id <> br_id && not (List.mem id done_ids) &&
+           || List.exists (fun (id, eqns, sb0, pairs) ->
+                id <> br_id && not (Ints.mem id done_ids) &&
+                let combined_eqs =
+                  if eqns = [] then eqs_acc0
+                  else if MonMap.is_empty eqs_acc0 then sb0
+                  else
+                    try
+                      let sb, _, _, _ =
+                        solve ~eqs:eqs_acc0 ~eqn:eqns ~cmp_v ~cmp_w uni_v in
+                      sb
+                    with Terms.Contradiction _ -> eqs_acc0 in
                 let target_vs =
-                  if MonMap.is_empty sb then w_fvs
-                  else fvs_w (subst_w ~cmp_v eqs_acc0 (subst_w ~cmp_v sb w)) in
-                List.exists (shares_witness_in target_vs) pairs)
+                  if MonMap.is_empty combined_eqs then w_fvs
+                  else fvs_w (subst_w ~cmp_v combined_eqs w) in
+                List.exists (shares_witness_under combined_eqs target_vs) pairs)
               branch_source_extrema in
          let cands =
            match cands with
@@ -3136,7 +3138,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         (pr_line_list "| "
            (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
       Some (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
-             ans_src_optis, ans_src_suboptis, br_id :: done_ids), validation)
+             ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids), validation)
   with (* failed premise/\conclusion *)
   | Terms.Contradiction _ -> None
   | Candidates_exhausted ->
@@ -3166,7 +3168,7 @@ let make_cmp q v1 v2 =
 
 module NumAbd = struct
   type answer = w_subst * ineqs * optis * suboptis
-  type accu = answer * optis * suboptis * int list
+  type accu = answer * optis * suboptis * Ints.t
   type args = {
     round_int : bool;
     cmp_v : (var_name -> var_name -> int);
@@ -3180,7 +3182,7 @@ module NumAbd = struct
     xbvs : (int * VarSet.t) list;
     nonparam_vars : VarSet.t;
     samples : w_subst list;
-    branch_source_extrema : (int * w_subst * (w * w) list) list}
+    branch_source_extrema : (int * w list * w_subst * (w * w) list) list}
   type br_state = t_br_state
   type validation = t_validation
   type discarded = w list * w list * optis * suboptis
@@ -3766,30 +3768,52 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       unproc_brs in
   let brs = List.mapi (fun id br -> id, br) brs in
   let branch_source_extrema =
-    map_some (fun (id, (_, (d_eqn, _), (c_eqn, _, c_optis, c_suboptis))) ->
-        let pairs = c_optis @ c_suboptis in
-        if pairs = [] then None
+    map_some (fun (id, (_, (d_eqn, d_ineqn), (c_eqn, _, c_optis, c_suboptis))) ->
+        if c_optis = [] && c_suboptis = [] then None
         else
-          let eqns = c_eqn @ d_eqn in
-          let sb =
-            if eqns = [] then MonMap.empty
+          let live_optis, live_suboptis =
+            if d_eqn = [] && d_ineqn = [] then c_optis, c_suboptis
             else
-              try
-                let sb, _, _, _ = solve ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
-                sb
-              with Terms.Contradiction _ -> MonMap.empty in
-          let pairs =
-            if MonMap.is_empty sb then pairs
-            else List.map (subst_2w ~cmp_v sb) pairs in
-          let pairs =
-            if d_eqn = [] then pairs
-            else
-              let rev_sb =
+              match
+                solve ~charge:(search_row_charge "abd_branches.prepare")
+                  ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v
+              with
+              | exception Terms.Contradiction _ -> [], []
+              | exception Projection_limit -> c_optis, c_suboptis
+              | p_eqs, p_ineqs, _, _ ->
+                let undischarged is_opti pair =
+                  try
+                    not (implies_case ~round_int
+                           ~charge:(search_row_charge "abd_branches.prepare")
+                           ~cmp_v ~cmp_w q.uni_v p_eqs p_ineqs [] []
+                           (if is_opti then [pair] else [])
+                           (if is_opti then [] else [pair]))
+                  with Projection_limit -> true in
+                List.filter (undischarged true) c_optis,
+                List.filter (undischarged false) c_suboptis in
+          let pairs = live_optis @ live_suboptis in
+          if pairs = [] then None
+          else
+            let rev_sb =
+              if d_eqn = [] then MonMap.empty
+              else
                 try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs d_eqn
                 with Terms.Contradiction _ -> MonMap.empty in
+            let pairs =
               if MonMap.is_empty rev_sb then pairs
               else List.map (subst_if_qv_2w ~uni_v:q.uni_v ~bvs ~cmp_v rev_sb) pairs in
-          Some (id, sb, pairs))
+            let eqns = c_eqn @ d_eqn in
+            let eqns =
+              if MonMap.is_empty rev_sb then eqns
+              else List.filter (not % zero_p) (List.map (subst_w ~cmp_v rev_sb) eqns) in
+            let sb0 =
+              if eqns = [] then MonMap.empty
+              else
+                try
+                  let sb, _, _, _ = solve ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
+                  sb
+                with Terms.Contradiction _ -> MonMap.empty in
+            Some (id, eqns, sb0, pairs))
       brs in
   let ans =
     NumAbd.extract_ans
@@ -3797,7 +3821,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
          {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}
          ~discard validation ~validate ~neg_validate
-         ((MonMap.empty, MonMap.empty, [], []), [], [], []) brs) in
+         ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
