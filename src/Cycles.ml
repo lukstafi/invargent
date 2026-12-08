@@ -373,7 +373,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
     validate [domain] ||
     (* A projected face can have larger coefficients than every source atom.
        Keep it in rational arithmetic when it is used only for this proof. *)
-    (try linear_cycle_check ~guard maps [project_cycle_domain hidden domain loc] loc
+    (try linear_cycle_check ~guard maps [project_cycle_domain ~preserve_int:true hidden domain loc] loc
      with Not_found -> validate (project_exists ~vars:hidden domain))
   with Terms.Contradiction _ | Projection_limit | Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false

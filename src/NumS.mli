@@ -404,8 +404,9 @@ val negation_elim :
   (NumDefs.formula * Defs.loc) list ->
   NumDefs.formula
 val separate_subst :
-  Defs.quant_ops -> ?no_csts:bool -> ?keep:Defs.VarSet.t ->
-  ?bvs:Defs.VarSet.t -> apply:bool -> NumDefs.formula ->
+  Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->
+  apply:bool -> NumDefs.formula ->
   Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
 
 val transitive_cl : Defs.quant_ops -> NumDefs.formula -> NumDefs.formula
@@ -468,5 +469,5 @@ module Linear : sig
   val expand_opening_defs :
     (Defs.var_name * [`Eq of w | `Abs of w]) list -> (Defs.var_name * opening_def) list
   val project_cycle_rows : ?reduce:bool -> Defs.var_name list -> w list -> Defs.loc -> w list
-  val project_cycle_domain : Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
+  val project_cycle_domain : ?preserve_int:bool -> Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
 end

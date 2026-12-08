@@ -382,26 +382,34 @@ let tests = "NumS" >::: [
     assert_bool "a key for each guard excludes both"
       (excluded_after state offset interval ["y=0"; "y= -2"]));
   "a scalar return can require a strict split in its opening key (limit_result_keys)" >:: (fun () ->
-    let v n = VNam (Int_sort,n) in
-    let key = v "k" and result = v "l" in
-    let propose admission post bands required =
-      conditional_key ~scope:(vars_of_list [v "i";key]) ~key ~result
+    let vi n = VNam (Int_sort,n) and vr n = VNam (Num_sort,n) in
+    let key = vr "x" and result = vi "l" in
+    let propose ~key admission post bands required =
+      conditional_key ~scope:(vars_of_list [vi "i";key]) ~key ~result
         ~admission:(numeric_formula admission) ~post:(numeric_formula post)
         ~bands:(List.map numeric_formula bands) ~required:(numeric_formula required) dummy_loc in
     let equal a b = assert_bool (Format.asprintf "%a differs from %a" pr_term a pr_term b)
         (implies_cnj (satisfiable_exn []) [Eq (a,b,dummy_loc)]) in
-    (match propose "0<=i ∧ i<=1 ∧ 0<=k ∧ k<=1 ∧ min(i+k + -1,2 + -i + -k)<=0"
-             "l<=1 ∧ min(k+l + -1,1 + -k)<=0" ["i+1<=l"]
-             "2 l + -i<=1 ∧ min(k+2 l + -i + -1,1 + -k)<=0" with
+    (match propose ~key "0<=i ∧ i<=1 ∧ 0<=x ∧ x<=1 ∧ min(i+x + -1,2 + -i + -x)<=0"
+             "l<=1 ∧ min(x+l + -1,1 + -x)<=0" ["i+1<=l"]
+             "2 l + -i<=1 ∧ min(x+2 l + -i + -1,1 + -x)<=0" with
      | Some (Terms.WIfLt (a,b,yes,no)) ->
        equal (Add [b;scale_term (-1) 1 a]) (Add [Cst (1,1);Lin (-1,1,key)]);
-       equal yes (Add [Cst (1,2);Lin (-1,2,v "i");Lin (1,2,key)]);
-       equal no (Add [Cst (1,2);Lin (-1,2,v "i")])
+       equal yes (Add [Cst (1,2);Lin (-1,2,vi "i");Lin (1,2,key)]);
+       equal no (Add [Cst (1,2);Lin (-1,2,vi "i")])
      | _ -> assert_failure "no strict conditional key");
-    (match propose "0<=k ∧ k<=2" "l+k<=2" ["2<=l"] "l<=1" with
+    (* The same fractional key witnesses are refused for an integer key slot. *)
+    let ikey = vi "k" in
+    assert_equal None
+      (propose ~key:ikey "0<=i ∧ i<=1 ∧ 0<=k ∧ k<=1 ∧ min(i+k + -1,2 + -i + -k)<=0"
+         "l<=1 ∧ min(k+l + -1,1 + -k)<=0" ["i+1<=l"]
+         "2 l + -i<=1 ∧ min(k+2 l + -i + -1,1 + -k)<=0");
+    assert_equal None
+      (propose ~key:ikey "0<=k ∧ k<=2" "2 k + l<=2" ["2<=l"] "l<=1");
+    (match propose ~key:ikey "0<=k ∧ k<=2" "l+k<=2" ["2<=l"] "l<=1" with
      | Some (Terms.WParams [Terms.Alien (Terms.Num_term t)]) -> equal t (Cst (1,1))
      | _ -> assert_failure "no affine key");
-    assert_equal None (propose "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
+    assert_equal None (propose ~key:ikey "0<=k ∧ k<=2" "l+k<=2" ["l<=1"] "l<=1"));
   "an integral result under the key drops fractional hits" >:: (fun () ->
     let excluded witness pre post band =
       let post = numeric_formula band @ numeric_formula post in
@@ -851,6 +859,204 @@ let tests = "NumS" >::: [
                                    (vars_of_list [k; n])
                | _ -> false) residual))
       [false; true]);
+  "separate_subst preserves integer aliases across mixed 2 y = n equations" >:: (fun () ->
+    let assert_well_sorted sb =
+      VarMap.iter (fun v t ->
+          assert_bool (Format.asprintf "ill-sorted binding %s := %a" (var_str v) pr_term t)
+            (subsort (term_sort t) (var_sort v))) sb in
+    let assert_equivalent input sb residual =
+      let output = VarMap.fold (fun v t phi -> Eq (Lin (1,1,v), t, dummy_loc) :: phi)
+          sb residual in
+      assert_bool "output implies input" (implies_cnj (satisfiable_exn output) input);
+      assert_bool "input implies output" (implies_cnj (satisfiable_exn input) output) in
+    (* 1. Repivoting in expand_subst must not replace an integer variable with 2 y. *)
+    let y = VNam (Num_sort, "y") and i = VNam (Int_sort, "i")
+    and n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+    let input1 = numeric_formula "2 y = n ∧ i = n ∧ m = n ∧ y <= 2" in
+    List.iter (fun apply ->
+        let _, sb, residual = separate_subst q ~bvs:(vars_of_list [y; i; n]) ~apply input1 in
+        assert_well_sorted sb;
+        assert_equivalent input1 sb residual;
+        assert_bool "y is eliminated in terms of the integer representative" (VarMap.mem y sb);
+        let eliminated_ints = List.filter (fun v -> VarMap.mem v sb) [i; n; m] in
+        assert_equal ~printer:string_of_int 2 (List.length eliminated_ints))
+      [false; true];
+    (* 2. Even when y is kept, integer aliases recover against one retained 2 y equation. *)
+    let input2 = numeric_formula "n = 2 y ∧ i = 2 y ∧ m = 2 y + 1" in
+    List.iter (fun apply ->
+        let _, sb, residual = separate_subst q ~keep:(VarSet.singleton y) ~apply input2 in
+        assert_well_sorted sb;
+        assert_equivalent input2 sb residual;
+        let eliminated_ints = List.filter (fun v -> VarMap.mem v sb) [i; n; m] in
+        assert_equal ~printer:string_of_int 2 (List.length eliminated_ints);
+        assert_equal ~printer:string_of_int 1 (List.length residual))
+      [false; true];
+    (* 3. Integer aliases sharing a fractional integer RHS recover against one representative. *)
+    let k = VNam (Int_sort, "k") and j = VNam (Int_sort, "j") in
+    let input3 = numeric_formula "2 k = n ∧ 2 m = n ∧ 2 j = n + 2" in
+    List.iter (fun apply ->
+        let _, sb, residual = separate_subst q ~keep:(VarSet.singleton n) ~apply input3 in
+        assert_well_sorted sb;
+        assert_equivalent input3 sb residual;
+        let eliminated_ints = List.filter (fun v -> VarMap.mem v sb) [k; m; j] in
+        assert_equal ~printer:string_of_int 2 (List.length eliminated_ints);
+        assert_equal ~printer:string_of_int 1 (List.length residual))
+      [false; true];
+    (* 4. no_csts with a kept rational equal to 0 does not bind an integer variable to it. *)
+    let x = VNam (Num_sort, "x") in
+    let input4 = numeric_formula "x = 0 ∧ n = 0" in
+    let _, sb, residual =
+      separate_subst q ~no_csts:true ~keep:(VarSet.singleton x) ~apply:true input4 in
+    assert_well_sorted sb;
+    assert_equivalent input4 sb residual;
+    assert_bool "n is not bound to rational x" (not (VarMap.mem n sb));
+    (* 5. Recovery keeps defining equations for excluded universal/avoided variables. *)
+    let rank v = if v = y then 0 else if v = i then 1 else 2 in
+    let q_uni_n = {
+      q with
+      uni_v = (fun v -> v = n);
+      cmp_v = (fun a b ->
+          if a = b then Same_quant
+          else if rank a < rank b then Left_of else Right_of);
+    } in
+    let input5 = numeric_formula "i = 2 y ∧ n = 2 y" in
+    let _, sb, residual =
+      separate_subst q_uni_n ~keep_uni:false ~apply:true input5 in
+    assert_well_sorted sb;
+    assert_bool "universal n is not dropped into sb" (not (VarMap.mem n sb));
+    assert_equivalent input5 sb residual;
+    (* 6. Excluded sort-valid bindings (avoid or universal with keep_uni=false)
+       keep their defining equations in the residual instead of vanishing. *)
+    let input6 = numeric_formula "2 y = n" in
+    List.iter (fun apply ->
+        let _, sb, residual =
+          separate_subst q ~avoid:(VarSet.singleton y) ~bvs:(VarSet.singleton y)
+            ~apply input6 in
+        assert_well_sorted sb;
+        assert_bool "avoided y is not bound in sb" (not (VarMap.mem y sb));
+        assert_equivalent input6 sb residual)
+      [false; true];
+    let q_uni_y = { q with uni_v = (fun v -> v = y) } in
+    List.iter (fun apply ->
+        let _, sb, residual =
+          separate_subst q_uni_y ~keep_uni:false ~bvs:(VarSet.singleton y)
+            ~apply input6 in
+        assert_well_sorted sb;
+        assert_bool "universal y is not bound in sb" (not (VarMap.mem y sb));
+        assert_equivalent input6 sb residual)
+      [false; true]);
+  "instance_opening and cycle_alias refuse fractional integer witnesses" >:: (fun () ->
+    let k = VNam (Int_sort, "k") and y = VNam (Num_sort, "y") in
+    let open_with hidden s =
+      instance_opening ~premise:(numeric_formula "0<=n") ~hidden:(VarSet.singleton hidden)
+        (numeric_formula s) dummy_loc in
+    assert_equal None (open_with k "2 k = n ∧ 0<=k");
+    assert_bool "rational witness accepts 2 y = n"
+      (Option.is_some (open_with y "2 y = n ∧ 0<=y"));
+    assert_bool "integer witness accepts k = 2 n"
+      (Option.is_some (open_with k "k = 2 n ∧ 0<=k"));
+    assert_equal None (open_with k "1/2 n <= k ∧ -1/2 n <= k");
+    assert_bool "rational abs accepts 1/2 n"
+      (Option.is_some (open_with y "1/2 n <= y ∧ -1/2 n <= y"));
+    assert_bool "integer abs accepts n"
+      (Option.is_some (open_with k "n <= k ∧ -n <= k"));
+    (* Chained affine definition simplifies 2 y = n ∧ k = 2 y to k := n. *)
+    assert_bool "chained affine witness simplifies k = 2 y to k = n"
+      (Option.is_some
+         (instance_opening ~premise:(numeric_formula "0<=n")
+            ~hidden:(vars_of_list [y; k])
+            (numeric_formula "2 y = n ∧ k = 2 y ∧ 0<=k") dummy_loc));
+    let alias hidden s =
+      cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4") ~hidden:(VarSet.singleton hidden)
+        (numeric_formula s) dummy_loc in
+    assert_bool "integer alias refuses 2 k = n" (not (alias k "2 k = n"));
+    assert_bool "integer alias refuses 2 k <= n ∧ n <= 2 k" (not (alias k "2 k <= n ∧ n <= 2 k"));
+    assert_bool "integer alias refuses 2 k <= 1 ∧ 1 <= 2 k" (not (alias k "2 k <= 1 ∧ 1 <= 2 k"));
+    assert_bool "rational alias accepts 2 y = n" (alias y "2 y = n");
+    assert_bool "integer alias accepts k = n + 1" (alias k "k = n + 1");
+    (* Two-sided integer bounds with an all-integer lower or upper side project exactly. *)
+    assert_bool "integer alias accepts bounded affine k in [n, n + 1]"
+      (alias k "n <= k ∧ k <= n + 1");
+    assert_bool "integer alias accepts multi-lower bounded k in [max(0, n), n + 1]"
+      (alias k "0 <= k ∧ n <= k ∧ k <= n + 1");
+    assert_bool "integer alias accepts rational lower bound with integer upper bound"
+      (cycle_alias ~premise:(numeric_formula "0<=x ∧ x<=n")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "x <= k ∧ k <= n") dummy_loc);
+    assert_bool "integer alias refuses rational squeeze x <= k <= x"
+      (not (cycle_alias ~premise:(numeric_formula "0<=x ∧ x<=1")
+              ~hidden:(VarSet.singleton k)
+              (numeric_formula "x <= k ∧ k <= x") dummy_loc));
+    (* Eliminating rational hidden intermediates uncovers exact integer bounds. *)
+    assert_bool "rational hidden intermediate projects before integer elimination"
+      (cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4")
+         ~hidden:(vars_of_list [y; k])
+         (numeric_formula "n <= y ∧ y <= k ∧ k <= y + 1") dummy_loc);
+    assert_bool "rational hidden intermediate still refuses fractional integer squeeze"
+      (not (cycle_alias ~premise:(numeric_formula "0<=n ∧ n<=4")
+              ~hidden:(vars_of_list [y; k])
+              (numeric_formula "1 <= 2 y ∧ 2 y <= 1 ∧ y <= k ∧ k <= y") dummy_loc));
+    (* Piecewise integral witness k = |n| on [-1, 1] stays accepted. *)
+    assert_bool "integer alias accepts piecewise k = |n| on [-1, 1]"
+      (cycle_alias ~premise:(numeric_formula "-1<=n ∧ n<=1")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "n<=k ∧ -n<=k ∧ k<=1") dummy_loc);
+    (* One-sided integer slack stays exact in unbounded replay projection. *)
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
+    let guard = numeric_formula "0<=i" in
+    let step = [Add [Lin (1,1,i); Cst (1,1)]; Lin (1,1,j)] in
+    let domain = numeric_formula
+        "0<=i ∧ l=65536 i ∧ m=65536 l ∧ n=65536 m ∧ k=65536 n ∧ j<=k ∧ i<=i2" in
+    assert_bool "one-sided integer slack projects without overflowing machine ints"
+      (Cycles.replay_cycle ~params:[i; j] ~guard ~fields:[step] domain dummy_loc);
+    (* Non-monotonic VarSet order still finds one-sided integer slacks across a chain,
+       even with fractional coefficients that prevent two-sided integer elimination. *)
+    let l = VNam (Int_sort, "l") and m = VNam (Int_sort, "m") in
+    let chain_hidden = vars_of_list [i; j; k; l; m] in
+    assert_bool "non-monotonic lower-bounded integer chain projects to cover every n"
+      (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
+         (numeric_formula "2 i<=3 j ∧ 2 j<=3 k ∧ 2 k<=3 l ∧ 2 l<=3 m ∧ 2 m<=3 n") dummy_loc);
+    assert_bool "reversed non-monotonic integer chain projects to cover every n"
+      (cycle_alias ~premise:(numeric_formula "0<=n") ~hidden:chain_hidden
+         (numeric_formula "2 m<=3 l ∧ 2 l<=3 k ∧ 2 k<=3 j ∧ 2 j<=3 i ∧ 2 i<=3 n") dummy_loc);
+    (* Premise equalities establish divisibility for integer witnesses. *)
+    assert_equal (Some [k, Opening_eq (Lin (1, 1, m))])
+      (instance_opening ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n ∧ 0 <= k") dummy_loc);
+    assert_bool "premise evenness n = 2 m lets cycle_alias accept 2 k = n"
+      (cycle_alias ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n") dummy_loc);
+    assert_bool "premise evenness n = 2 m lets cycle_alias accept 2 k <= n ∧ n <= 2 k"
+      (cycle_alias ~premise:(numeric_formula "n = 2 m ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k <= n ∧ n <= 2 k") dummy_loc);
+    assert_equal None
+      (instance_opening ~premise:(numeric_formula "n = 2 m + 1 ∧ 0 <= m")
+         ~hidden:(VarSet.singleton k)
+         (numeric_formula "2 k = n") dummy_loc);
+    assert_bool "premise oddness n = 2 m + 1 still refuses 2 k = n"
+      (not (cycle_alias ~premise:(numeric_formula "n = 2 m + 1 ∧ 0 <= m")
+              ~hidden:(VarSet.singleton k)
+              (numeric_formula "2 k = n") dummy_loc));
+    (* Shared row budget stops exponential blowup across repeated integer eliminations:
+       4 hidden integers each with 5 independent lower bounds give 21 initial rows
+       (shared limit 441), while eliminating all 4 would yield 5^4 = 625 facets. *)
+    let ks = List.init 4 (fun idx -> VNam (Int_sort, Printf.sprintf "k%d" idx)) in
+    let t = VNam (Int_sort, "n") in
+    let lower_bounds = List.concat (List.mapi (fun idx kv ->
+        List.init 5 (fun j ->
+            let xv = VNam (Int_sort, Printf.sprintf "i%d_%d" idx j) in
+            Leq (Lin (1, 1, xv), Lin (1, 1, kv), dummy_loc))) ks) in
+    let sum_bound = Leq (Add (List.map (fun kv -> Lin (1, 1, kv)) ks), Lin (1, 1, t), dummy_loc) in
+    let bounded_out =
+      try
+        ignore (Linear.project_cycle_domain ~preserve_int:true (vars_of_list ks)
+                  (sum_bound :: lower_bounds) dummy_loc);
+        false
+      with Not_found -> true in
+    assert_bool "shared row budget caps exponential integer elimination" bounded_out);
   "combine branch equations across two result indices" >:: (fun () ->
     let graph = numeric_formula "n2=n1+n3" in
     let targets = fvs_formula (numeric_formula "n1=n2") in

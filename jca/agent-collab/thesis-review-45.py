@@ -209,13 +209,18 @@ def sorted_source_checks(compiler):
         affine = affine.replace("i≤2", "y≤2").replace("2 i", "2 y").replace("run 2", "run 3")
         affine = affine.replace('"fun _ -> 0"', '"fun x -> if x = 3 then 1 else 0"')
         run("affine_argument_real_code", affine.replace("-> assert false |", "-> True |"), "Type mismatch")
-        numeric = """external let seed : ∀x[2 x = 3]. Integer 3 → ∃n[2 n + 2 x = 5]. Integer n = "fun _ -> 1"
+        observe = ('external let hit : ∀n. Integer n → Integer 0 = '
+                   '"fun v -> print_endline (string_of_int v); 0"\n')
+        numeric = affine.replace("let rec run", observe + "let rec run")
+        run("affine_argument_numeric", numeric.replace("-> assert false |", "-> hit r |"),
+            output=("1", "0"))
+        concrete = """external let seed : ∀x[2 x = 3]. Integer 3 → ∃n[2 n + 2 x = 5]. Integer n = "fun _ -> 1"
 external let hit : ∀n. Integer n → Integer 0 = "fun v -> print_endline (string_of_int v); 0"
 external let observe : ∀n. Integer n → Bool = "fun v -> print_endline (string_of_int v); true"
 let result = let prior = seed 3 in (match prior with r when 1 <= r -> hit r | _ -> 0)
 let observed = observe result
 """
-        run("affine_argument_numeric", numeric, output=("1", "0"))
+        run("affine_argument_concrete", concrete, output=("1", "0"))
 
         floating = """external let half : Num (3/2) = "1.5"
 let f = if half <= 1 then True else False

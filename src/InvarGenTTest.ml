@@ -839,6 +839,56 @@ external let limit : Num 1 = "1."
             (externals ^ "let bad = " ^ body) in
         ["if" >:: reject "if half <= limit && limit <= limit then True else False";
          "when" >:: reject "match True with True when half <= limit -> True | _ -> False"]);
+      "recursive affine guard 2 y = i keeps integer index connected across substitution" >:: (fun () ->
+        let source_with arm = {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+
+external let observe : ∀i. Integer i → Bool = "fun v -> print_endline (string_of_int v); v = 0"
+external let seed : ∀i,y[2 y=i ∧ 0≤i ∧ y≤2]. Integer i → ∃l[0≤l ∧ 2 l+2 y≤5 ∧ min(l,5 + -2 y + -2 l)≤0]. Integer l = "fun x -> if x = 3 then 1 else 0"
+external let hit : ∀n. Integer n → Integer 0 = "fun v -> print_endline (string_of_int v); 0"
+let rec run : ∀i,y,x[2 y=i ∧ 0≤i ∧ y≤2 ∧ 0≤x ∧ x≤1]. Integer i → Nat →
+  ∃l[0≤l ∧ 2 l+2 y≤5 ∧ min(l,5 + -2 y + -2 l)≤0 ∧ l≤x+3]. Integer l =
+  fun flag -> efunction
+  | Z -> let seed_value = seed flag in seed_value
+  | S d -> let prior = run flag d in
+           (match prior with r when 1 <= r && r <= flag -> |} ^ arm ^ {| | _ -> 0)
+test (let p = run 3 (S (S Z)) in observe p)
+|} in
+        let _, annot = infer_source (source_with "hit r") in
+        InvarGenT.check_annotated annot;
+        let path, chan = Filename.open_temp_file "invargent_affine_2y" ".ml" in
+        Fun.protect ~finally:(fun () -> close_out_noerr chan; Sys.remove path) (fun () ->
+            Format.fprintf (Format.formatter_of_out_channel chan)
+              "%a@." (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
+            close_out chan;
+            let ic = Unix.open_process_in ("ocaml -noinit " ^ Filename.quote path) in
+            let output = In_channel.input_all ic in
+            let status = Unix.close_process_in ic in
+            assert_equal (Unix.WEXITED 0) status;
+            assert_equal ~printer:Fun.id "1\n0\n" output);
+        assert_rejects "odd input reaches guarded assert false"
+          Unavailable_key (source_with "assert false"));
+      "export_defs refuses fractional witnesses for integer variables" >:: (fun () ->
+        let k = Defs.VNam (Defs.Int_sort, "k") and n = Defs.VNam (Defs.Int_sort, "n")
+        and y = Defs.VNam (Defs.Num_sort, "y") in
+        let resolve v = Terms.WScope v in
+        let half_n = NumDefs.Lin (1, 2, n) and twice_n = NumDefs.Lin (2, 1, n) in
+        assert_equal None
+          (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
+             [k, NumS.Opening_eq half_n]);
+        assert_equal None
+          (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
+             [k, NumS.Opening_abs half_n]);
+        assert_bool "rational witness accepts half_n"
+          (Option.is_some
+             (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
+                [y, NumS.Opening_eq half_n]));
+        assert_bool "integer witness accepts twice_n"
+          (Option.is_some
+             (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
+                [k, NumS.Opening_eq twice_n])));
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
         let positive = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"" in
         let negative = "external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"" in

@@ -39,6 +39,36 @@ let tests = "Terms" >::: [
           assert_failure "the earlier witness changed when its hole was filled"
       with Contradiction (Type_sort, "Quantifier violation", _, _) -> ());
 
+  "subst_of_cnj and revert_renaming preserve numeric sorts" >:: (fun () ->
+    let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n")
+    and x = VNam (Num_sort, "x") in
+    let half_n = Alien (Num_term (Lin (1, 2, n))) in
+    let eq a b = Eqty (a, b, dummy_loc) in
+    let sb, rest = subst_of_cnj empty_q [eq (TVar k) half_n] in
+    assert_bool "integer variable is not bound to a fractional term"
+      (VarMap.is_empty sb);
+    assert_equal 1 (List.length rest);
+    let sb, rest = subst_of_cnj empty_q [eq (TVar k) (TVar x)] in
+    assert_bool "mixed equality binds the rational variable, never the integer one"
+      (not (VarMap.mem k sb) && VarMap.mem x sb && rest = []);
+    let q_uni_x = {empty_q with uni_v = (fun v -> v = x)} in
+    let sb, rest = subst_of_cnj q_uni_x [eq (TVar k) (TVar x)] in
+    assert_bool "universal rational cannot be bound and integer cannot take it"
+      (VarMap.is_empty sb && List.length rest = 1);
+    let sb, rest = subst_of_cnj empty_q [eq (TVar x) (TVar k); eq (TVar k) (TVar n)] in
+    assert_bool "rational variable accepts integer term" (VarMap.mem x sb);
+    assert_bool "integer variable accepts integer variable" (VarMap.mem k sb);
+    assert_equal [] rest;
+    let valid_inv = revert_renaming
+        (varmap_of_assoc [k, (TVar n, dummy_loc); x, (Alien (Num_term (Lin (2, 1, VNam (Num_sort, "y")))), dummy_loc)]) in
+    assert_bool "same-sort and rational inversions succeed"
+      (VarMap.mem n valid_inv && VarMap.mem (VNam (Num_sort, "y")) valid_inv);
+    let bad = VarMap.singleton x (Alien (Num_term (Lin (2, 1, k))), dummy_loc) in
+    let rejected =
+      try ignore (revert_renaming bad); false
+      with Assert_failure _ -> true in
+    assert_bool "inverting x := 2 k into k := (1/2) x fails" rejected);
+
   "documentation comments keep string escapes" >::
     (fun () ->
       let text = {| Example: "a \" b" |} in

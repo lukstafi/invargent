@@ -112,7 +112,7 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
                     (keep_uni || not (q.uni_v v))) sb in
   let sb_ty = filter cnj_typ in
   let sb_num, _, cnj_num =
-    NumS.separate_subst q ?keep ?bvs ~apply cnj_num in
+    NumS.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
   let sb_ord, _, cnj_ord =
     OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
@@ -1978,13 +1978,19 @@ let export_defs ~resolve ~skip ~name defs =
     VarSet.iter (fun v ->
         if not (List.mem_assoc v !refs) then
           refs := (v,resolve v) :: !refs) (NumDefs.fvs_term t) in
+  let valid = ref true in
   let ws = List.filter_map (fun (v,d) ->
       if skip v then None else
-        let wdef = match d with
-          | NumS.Opening_eq t -> refer t; WEq (num t)
-          | NumS.Opening_abs t -> refer t; WAbs t in
-        Some {wvar = name v; wdef}) defs in
-  if ws=[] then None else Some (ws,!refs)
+        let wvar = name v in
+        let t, wdef = match d with
+          | NumS.Opening_eq t -> t, WEq (num t)
+          | NumS.Opening_abs t -> t, WAbs t in
+        if not (subsort (NumDefs.term_sort t) (var_sort wvar)) then (
+          valid := false; None)
+        else (
+          refer t;
+          Some {wvar; wdef})) defs in
+  if not !valid || ws=[] then None else Some (ws,!refs)
 
 (* The witnesses for the hidden indices of [scheme] at an instance whose
    result indices are [args], under [premise]: the constraint of the
