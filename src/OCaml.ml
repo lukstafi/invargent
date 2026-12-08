@@ -601,10 +601,12 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         cls in
     if live_with_env = [] then
       if is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs scrut_oty then
-        let pat_ty =
-          if scrut_anchored then None
-          else oty_to_printable_typ id_names eqs scrut_oty in
-        Lam ((ann, Some pat_ty), [], lam_loc)
+        if scrut_anchored then
+          Lam ((ann, Some None), [], lam_loc)
+        else
+          match oty_to_printable_typ id_names eqs scrut_oty with
+          | Some ty -> Lam ((ann, Some (Some ty)), [], lam_loc)
+          | None -> Lam ((ann, None), [One lam_loc, [], AssertFalse lam_loc], lam_loc)
       else
         Lam ((ann, None), [One lam_loc, [], AssertFalse lam_loc], lam_loc)
     else

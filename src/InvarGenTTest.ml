@@ -1560,8 +1560,22 @@ test (let rec g : Integer = 1 in g)
             let rendered = compile_exported_ml ~funtys ~lettys annot_alias in
             assert_bool ("Int/Integer alias local-let must not emit -> .:\n" ^ rendered)
               (not (contains rendered "-> ."));
-            assert_bool ("Int/Integer alias local-let should retain Refl:\n" ^ rendered)
-              (contains rendered "Refl"))
+            assert_bool ("Int/Integer alias local-let should retain fun Refl ->:\n" ^ rendered)
+              (contains rendered "fun Refl ->"))
+          [false, false; true, true];
+        (* An unanchored uninhabited lambda whose type mentions an unprintable
+           variable falls back to [fun _ -> assert false] instead of emitting
+           an unannotated [_ -> .] that OCaml cannot refute. *)
+        let _, annot_unprintable = infer_source (eq_header ^
+            "datatype Box : type\ndatacons Mk : ∀a. Eq (Int, Bool) ⟶ Box a\n\
+             let f : Bool = let _ = (function Mk Refl -> assert false) in True") in
+        Checker.check_program annot_unprintable;
+        List.iter (fun (funtys, lettys) ->
+            let rendered =
+              compile_exported_ml ~funtys ~lettys
+                ~run_suffix:"let () = assert f" annot_unprintable in
+            assert_bool ("unprintable unanchored refutation must fall back:\n" ^ rendered)
+              (not (contains rendered "-> .")))
           [false, false; true, true]);
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
