@@ -746,24 +746,27 @@ let separate_subst q ?(avoid = VarSet.empty) ?(keep_uni = false)
         if not (VarMap.mem v !lsb) then
           ignore (add_binding v t lc)) compound_defs;
     let lsb_loc = VarMap.map (fun t -> t, dummy_loc) !lsb in
+    let subst_norm a =
+      match lsubst_atom lsb_loc a with
+      | Eq (s, t, lc) -> Eq (normalize_term ~poset s, normalize_term ~poset t, lc)
+      | Leq (s, t, lc) -> Leq (normalize_term ~poset s, normalize_term ~poset t, lc) in
     let residual =
       if apply then
-        let applied = List.map (fun a ->
-            match lsubst_atom lsb_loc a with
-            | Eq (s, t, lc) -> Eq (normalize_term ~poset s, normalize_term ~poset t, lc)
-            | Leq (s, t, lc) -> Leq (normalize_term ~poset s, normalize_term ~poset t, lc)) cnj in
+        let applied = List.map subst_norm cnj in
         let non_taut = List.filter (fun a -> not (taut_atom ~poset a)) applied in
         dedup_formula (non_taut @ List.rev !kept_eqs)
       else
+        (* Only drop an equality when the extracted substitution itself makes
+           it tautological; testing against [st] would circularly drop
+           unencoded compound equalities such as [f = g ⊔ h] when [f := e]. *)
         let is_eliminated_eq = function
-          | Eq (LVar v, t, _) | Eq (t, LVar v, _) ->
-            (match VarMap.find_opt v !lsb with
-             | Some rep -> implies_atom ~poset st (Eq (rep, t, dummy_loc))
-             | None -> false)
-          | _ -> false in
+          | Eq _ as a -> taut_atom ~poset (subst_norm a)
+          | Leq _ -> false in
         let kept = List.filter (fun a ->
             not (taut_atom ~poset a) && not (is_eliminated_eq a)) cnj in
-        let kept_st = match satisfiable ~poset kept with
+        let sb_eqs = VarMap.fold (fun v rep acc ->
+            Eq (LVar v, rep, dummy_loc) :: acc) !lsb [] in
+        let kept_st = match satisfiable ~poset (sb_eqs @ kept) with
           | Right s -> Some s | Left _ -> None in
         let extra = List.filter (fun eq ->
             match kept_st with

@@ -408,4 +408,21 @@ let tests = "LatticeS" >::: [
     (match satisfiable ~poset:p [eq (join x' y') Top] with
      | Aux.Right _ -> ()
      | Aux.Left _ -> assert_failure "Join (x', y') = Top must be satisfiable"));
+
+  "separate_subst with apply:false preserves compound equalities not encoded by lsb" >:: (fun () ->
+    let p = empty_poset in
+    set_lattice p;
+    let e = v "e" and f = v "f" and g = v "g" and h = v "h" in
+    let q = make_q () in
+    let cnj = [eq (LVar e) (LVar f); eq (LVar f) (join (LVar g) (LVar h))] in
+    let _, lsb, res = separate_subst q ~apply:false cnj in
+    assert_equal (Some (LVar e)) (VarMap.find_opt f lsb);
+    let lsb_loc = VarMap.map (fun t -> t, dummy_loc) lsb in
+    let sb_eqs = VarMap.fold (fun x t acc -> eq (LVar x) t :: acc) lsb [] in
+    assert_bool "sb_eqs @ residual must stay equivalent to original cnj"
+      (equiv_formula ~poset:p (sb_eqs @ res) cnj);
+    let applied_res = List.map (lsubst_atom lsb_loc) res in
+    let st_res = satisfiable_exn ~poset:p applied_res in
+    assert_bool "substituted residual must still entail e = g join h"
+      (implies_atom ~poset:p st_res (eq (LVar e) (join (LVar g) (LVar h)))));
 ]
