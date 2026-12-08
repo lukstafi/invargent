@@ -1104,6 +1104,7 @@ type guard_work_kind =
   | Guard_separator
   | Guard_validate
   | Guard_candidate
+  | Guard_candidate_prep
   | Guard_other_rows
 
 type guard_search_budget = {
@@ -1119,28 +1120,25 @@ let make_guard_search_budget () =
   let limit = !guard_abduction_work in
   let used = ref 0 in
   let separator = ref 0 and separator_limits = ref 0 in
-  let validate = ref 0 and candidates = ref 0 and other = ref 0 in
+  let validate = ref 0 and candidates = ref 0 and prep = ref 0 and other = ref 0 in
   (* A required projection can reach its row limit in every replay of an
      item. Each replay has its own local counter. *)
   let stops = ref 0 and max_stops = 4 in
-  let emitted = ref false in
   let trace_summary () =
-    if not !emitted then (
-      emitted := true;
-      Trace.guard_work ~used:!used ~limit ~separator:!separator
-        ~separator_limits:!separator_limits ~validate:!validate
-        ~candidates:!candidates ~other:!other ~stops:!stops) in
+    Trace.guard_work ~used:!used ~limit ~separator:!separator
+      ~separator_limits:!separator_limits ~validate:!validate
+      ~candidates:!candidates ~prep:!prep ~other:!other ~stops:!stops in
   let bucket_of = function
     | Guard_separator -> separator
     | Guard_validate -> validate
     | Guard_candidate -> candidates
+    | Guard_candidate_prep -> prep
     | Guard_other_rows -> other in
   let spend_work kind =
     let bucket = bucket_of kind in
     fun n ->
       if n > limit - !used then (
         Trace.num_limit "guarded_abduction.work" !used limit;
-        trace_summary ();
         raise (Guard_search_limit guard_search_limit_msg));
       used := !used + n;
       bucket := !bucket + n in
@@ -1149,7 +1147,6 @@ let make_guard_search_budget () =
     incr stops;
     if !stops >= max_stops then (
       Trace.num_limit "guarded_abduction.projections" !stops max_stops;
-      trace_summary ();
       raise (Guard_search_limit guard_projection_limit_msg)) in
   {spend_work; separator_limit; projection_exhausted; trace_summary}
 
@@ -2604,13 +2601,13 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     match !retry_fuel with
     | Some _ -> spend_prep, spend_retry_fuel
     | None -> spend_prep, spend_prep in
-  let charge_guard spend = match !active_guard_budget with
+  let charge_guard kind spend = match !active_guard_budget with
     | None -> spend
     | Some budget ->
-      let spend_work = budget.spend_work Guard_candidate in
+      let spend_work = budget.spend_work kind in
       fun () -> spend (); spend_work 1 in
-  let spend_first = charge_guard spend_first
-  and spend_candidate = charge_guard spend_candidate in
+  let spend_first = charge_guard Guard_candidate_prep spend_first
+  and spend_candidate = charge_guard Guard_candidate spend_candidate in
   (* 1 *)
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
   and c_eqn' = List.map (subst_w ~cmp_v eqs_i) c_eqn in
