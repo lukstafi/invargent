@@ -16,8 +16,8 @@ external let array_length :
   ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
 external let n2i : ∀n. Integer n → Int = "fun i -> i"
-external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k = "fun i -> if i < 0 && i mod 2 <> 0 then i / 2 - 1 else i / 2"
-external let div4 : ∀n. Integer n → ∃k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer k = "fun i -> if i < 0 && i mod 4 <> 0 then i / 4 - 1 else i / 4"
+external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k = "fun i -> if i < 0 && i mod 2 <> 0 then i / 2 - 1 else i / 2"
+external let div4 : ∀n, k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer n → Integer k = "fun i -> if i < 0 && i mod 4 <> 0 then i / 4 - 1 else i / 4"
 external let n2f : ∀n. Integer n → Float = "float_of_int"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
 external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"
@@ -106,11 +106,8 @@ let fft px py = (* n must be a power of 2! *)
           loop2 (2 * id + j - n2) (4 * id)) in
       loop2 j (2 * n2) in
     ffor 1 n4 forbod; 
-    let n2' = div2 n2 in
-    let n4' = div2 n4 in
-    loop n2' n4' in
-  let n4 = div4 n in
-  loop n n4;
+    loop (div2 n2) (div2 n4) in
+  loop n (div4 n);
 
   let rec loop1 i0 i1 id =
     if n + 1 <= i1 then () else
@@ -129,7 +126,7 @@ let fft px py = (* n must be a power of 2! *)
 
   let rec loop1 j k =
     eif j <= k then j + k
-    else let k' = div2 k in loop1 (j - k) k' in
+    else loop1 (j - k) (div2 k) in
 
   let rec loop2 i j =
     if n <= i then () else (
@@ -138,7 +135,6 @@ let fft px py = (* n must be a power of 2! *)
         array_set px j (array_get px i); array_set px i (xt);
         let xt = array_get py j in
         array_set py j (array_get py i); array_set py i (xt));
-      let n2 = div2 n in
-      let j' = loop1 j n2 in
+      let j' = loop1 j (div2 n) in
       loop2 (i + 1) j') in
   loop2 1 1; n

@@ -12,9 +12,9 @@ external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
 external val n2i : ∀n. Integer n → Int
 
-external val div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1].Integer k
+external val div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k
 
-external val div4 : ∀n. Integer n → ∃k[4 k ≤ n ∧ n ≤ 4 k + 3].Integer k
+external val div4 : ∀n, k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer n → Integer k
 
 external val n2f : ∀n. Integer n → Float
 

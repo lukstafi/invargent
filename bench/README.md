@@ -174,7 +174,13 @@ The solver columns skip exports with existential heads. CoAR's PCSat reads them 
 
 ## Halving as floor division
 
-The fourteen DSolve fixtures previously refuted under exact halving (`liquid_heapsort`, the eight `liquid_bsearch*` fixtures, and the five `liquid_fft*` fixtures) now declare floor division, matching the LiquidHaskell ports. Because an existential result is opened only by `let`, `liquid_heapsort` and the four `fft` fixtures (`liquid_fft`, `liquid_fft_simpler`, `liquid_fft_full`, `liquid_fft_full_asserted`) also let-bind their inline `div2` and `div4` calls, as in `floor/liquid_heapsort.existential.letbound.gadt` and `floor/liquid_fft.existential.letbound.gadt`. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, keeping its contract refutation checked without counting against the `dsolve` tier. `floor_division.py` compares inference under the two contracts.
+The fourteen DSolve fixtures previously refuted under exact halving (`liquid_heapsort`, the eight `liquid_bsearch*` fixtures, and the five `liquid_fft*` fixtures) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, keeping its contract refutation checked without counting against the `dsolve` tier.
+
+`liquid_heapsort` and the eight `liquid_bsearch*` fixtures state the contract existentially, `div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k`. An existential result is opened only by `let`, so `liquid_heapsort` let-binds its inline `div2` call, as in `floor/liquid_heapsort.existential.letbound.gadt`.
+
+The five `liquid_fft*` fixtures state the contract universally, `div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k`, and otherwise keep the source of the exact version. The checker reads `k` as an integer, so the band admits one `k`, the floor. The search reads `k` as a rational and may choose any `k` in the band, so for these rows the integer argument is the checker's alone ([notes](floor/NOTES.md)). Their existential versions stay as `<name>_existential_floor.gadt`, also outside `programs.tsv`, with the inline `div2` and `div4` calls let-bound as in `floor/liquid_fft.existential.letbound.gadt`.
+
+`floor_division.py` compares inference under the two contracts.
 
 ```bash
 python3 bench/floor_division.py

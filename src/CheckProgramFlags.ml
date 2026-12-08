@@ -5,11 +5,12 @@
    note. Recognised tags (comma-separated, no whitespace or duplicates):
    "cyclic". Any other column count, empty tag segment, duplicate tag, or
    unknown tag fails closed.
-   Exact-division controls named [<base>_exact] stay outside the manifest
-   (a [*_exact] row in bench/programs.tsv is rejected); each must pair with
-   an existing [<base>] row in bench/programs.tsv and use the same compiler
-   flags as that row (an unpaired [*_exact] fixture or a flag mismatch fails
-   closed).
+   Division controls stay outside the manifest: [<base>_exact] declares
+   exact division and [<base>_existential_floor] declares floor division
+   with an existential result. A row named like a control is rejected. Each
+   control must pair with an existing [<base>] row in bench/programs.tsv and
+   use the same compiler flags as that row (an unpaired control or a flag
+   mismatch fails closed).
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
@@ -150,15 +151,22 @@ let () =
   let report format = Printf.ksprintf (fun message ->
       incr failures;
       Printf.eprintf "%s: %s\n" table message) format in
-  let exact_suffix = "_exact" in
-  let exact_len = String.length exact_suffix in
+  (* A control's kind, as the messages name it, and the row it pairs with. *)
+  let control name =
+    List.find_map (fun (suffix, kind) ->
+        if String.ends_with ~suffix name then
+          Some (kind, String.sub name 0 (String.length name - String.length suffix))
+        else None)
+      ["_exact", "exact"; "_existential_floor", "existential-floor"] in
   In_channel.with_open_text table (fun input ->
       In_channel.input_lines input |> List.iteri (fun i line ->
           if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
             match String.split_on_char '\t' line with
             | [name; _; flags; tags; _] when name <> "" ->
-              if String.ends_with ~suffix:exact_suffix name then
-                report "%s: exact control must stay outside the manifest" name;
+              (match control name with
+               | Some (kind, _) ->
+                 report "%s: %s control must stay outside the manifest" name kind
+               | None -> ());
               if Hashtbl.mem rows name then report "duplicate row for %s" name;
               validate_tags (report "%s") name tags;
               let expected = expected_flags name (Hashtbl.find_all fixtures name) in
@@ -173,16 +181,16 @@ let () =
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then
         let expected = expected_flags name (Hashtbl.find_all fixtures name) in
-        if String.ends_with ~suffix:exact_suffix name then (
-          let base = String.sub name 0 (String.length name - exact_len) in
-          match Hashtbl.find_opt rows base with
-          | None ->
-            report "%s: exact control has no matching row %s" name base
-          | Some base_actual ->
-            if not (flags_match expected base_actual) then
-              report "%s: exact control flags \"%s\" disagree with \"%s\" in row %s"
-                name (show_flags expected) (String.concat " " base_actual) base)
-        else
+        match control name with
+        | Some (kind, base) ->
+          (match Hashtbl.find_opt rows base with
+           | None ->
+             report "%s: %s control has no matching row %s" name kind base
+           | Some base_actual ->
+             if not (flags_match expected base_actual) then
+               report "%s: %s control flags \"%s\" disagree with \"%s\" in row %s"
+                 name kind (show_flags expected) (String.concat " " base_actual) base)
+        | None ->
           match expected with
           | [] -> ()
           | flags -> report "%s: missing row for flags \"%s\"" name (show_flags flags));

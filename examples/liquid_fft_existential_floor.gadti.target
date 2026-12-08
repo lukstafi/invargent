@@ -1,0 +1,73 @@
+datatype Array : type * int
+
+external val array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n)
+
+external val array_get :
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a
+
+external val array_set :
+   ∀n, k, a[0 ≤ k ∧ k + 1 ≤ n]. Array (a, n) → Integer k → a → ()
+
+external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
+
+external val n2i : ∀n. Integer n → Int
+
+external val div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1].Integer k
+
+external val div4 : ∀n. Integer n → ∃k[4 k ≤ n ∧ n ≤ 4 k + 3].Integer k
+
+external val n2f : ∀n. Integer n → Float
+
+external val equal : ∀a. a → a → Bool
+
+external val leq : ∀a. a → a → Bool
+
+external val less : ∀a. a → a → Bool
+
+external val abs : Float → Float
+
+external val cos : Float → Float
+
+external val sin : Float → Float
+
+external val neg : Float → Float
+
+external val minus : Float → Float → Float
+
+external val plus : Float → Float → Float
+
+external val mult : Float → Float → Float
+
+external val div : Float → Float → Float
+
+external val fl0 : Float
+
+external val fl05 : Float
+
+external val fl1 : Float
+
+external val fl2 : Float
+
+external val fl3 : Float
+
+external val fl4 : Float
+
+external val pi : Float
+
+external val two_pi : Float
+
+datatype Bounded : int * int
+
+datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
+
+external ffor : ∀k, n. Integer k → Integer n → (Bounded (k, n) → ()) → ()
+
+external val ref : ∀a. a → Ref a
+
+external val asgn : ∀a. Ref a → a → ()
+
+external val deref : ∀a. Ref a → a
+
+val fft :
+   ∀k, n[n + 1 ≤ k ∧ 1 ≤ n].
+   Array (Float, n + 1) → Array (Float, k) → Integer n

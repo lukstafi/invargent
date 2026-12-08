@@ -1664,6 +1664,15 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             self.assertEqual(len(rec_rows), len(rows))
 
 
+UNIVERSAL_FLOOR_ROWS = {
+    "liquid_fft_simpler",
+    "liquid_fft",
+    "liquid_fft_tests",
+    "liquid_fft_full",
+    "liquid_fft_full_asserted",
+}
+
+
 class FloorDivisionControlsTest(unittest.TestCase):
     def test_exact_controls_stay_outside_manifest_and_pair_with_dsolve_floor_rows(self):
         rows = evaluate.load_programs()
@@ -1715,15 +1724,29 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 floor_division.EXACT.search(floor_src),
                 f"{base}.gadt must not declare exact div2/div4",
             )
-            floor_lines = floor_src.splitlines()
-            for prim, divisor in exact_prims:
-                expected_prefix = (
-                    floor_division.FORMS["existential"](prim, divisor) + " = "
-                )
-                self.assertTrue(
-                    any(line.startswith(expected_prefix) for line in floor_lines),
-                    f"{base}.gadt must declare {expected_prefix!r}",
-                )
+            # The fft rows state the floor contract universally (#247) and
+            # keep the existential version as a second control.
+            existential_path = os.path.join(
+                evaluate.EXAMPLES, base + "_existential_floor.gadt")
+            universal = base in UNIVERSAL_FLOOR_ROWS
+            self.assertEqual(
+                os.path.exists(existential_path), universal,
+                f"{base}: an existential floor control goes with a universal row",
+            )
+            sources = {"universal" if universal else "existential": floor_src}
+            if universal:
+                self.assertNotIn(base + "_existential_floor", by_name)
+                sources["existential"] = read_text(existential_path)
+            for form, src in sorted(sources.items()):
+                lines = src.splitlines()
+                for prim, divisor in exact_prims:
+                    expected_prefix = (
+                        floor_division.FORMS[form](prim, divisor) + " = "
+                    )
+                    self.assertTrue(
+                        any(line.startswith(expected_prefix) for line in lines),
+                        f"the {form} version of {base} must declare {expected_prefix!r}",
+                    )
             self.assertEqual(
                 floor_division.baseline_source_path(base),
                 os.path.join(evaluate.EXAMPLES, exact_name + ".gadt"),
@@ -1796,6 +1819,49 @@ class FloorDivisionControlsTest(unittest.TestCase):
             self.assertIn(
                 "prog_exact: exact control must stay outside the manifest",
                 res_listed.stderr,
+            )
+
+            # An existential floor control follows the same three rules.
+            floor_ml = (
+                'let tests = [\n'
+                '  test_case ~test_annot:true "prog" ();\n'
+                '  test_case ~test_annot:true "prog_existential_floor" ();\n'
+                ']\n'
+            )
+            self.assertEqual(run_check(floor_ml, ok_tsv).returncode, 0)
+            res_floor_unpaired = run_check(
+                'let tests = [\n'
+                '  test_case "prog" ();\n'
+                '  test_case "orphan_existential_floor" ();\n'
+                ']\n',
+                "prog\tdsolve\t\t\t\n",
+            )
+            self.assertNotEqual(res_floor_unpaired.returncode, 0)
+            self.assertIn(
+                "existential-floor control has no matching row orphan",
+                res_floor_unpaired.stderr,
+            )
+            res_floor_mismatch = run_check(
+                'let tests = [\n'
+                '  test_case ~test_annot:true "prog" ();\n'
+                '  test_case "prog_existential_floor" ();\n'
+                ']\n',
+                ok_tsv,
+            )
+            self.assertNotEqual(res_floor_mismatch.returncode, 0)
+            self.assertIn(
+                'existential-floor control flags "" disagree with "-full_annot" in row prog',
+                res_floor_mismatch.stderr,
+            )
+            res_floor_listed = run_check(
+                floor_ml,
+                ok_tsv + "prog_existential_floor\tdsolve\t-full_annot\t\t\n",
+            )
+            self.assertNotEqual(res_floor_listed.returncode, 0)
+            self.assertIn(
+                "prog_existential_floor: existential-floor control must stay "
+                "outside the manifest",
+                res_floor_listed.stderr,
             )
 
 
