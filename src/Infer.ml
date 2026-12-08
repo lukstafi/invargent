@@ -3101,7 +3101,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
   let retryable fail =
     fail.refuted
     || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
-  (* Layer 2: source rewrites chained via [fail.last]. *)
+  (* Layer 2: source rewrites chained via [fail.last]. Compute each pure AST
+     rewrite before returning [Some thunk] so [Proposer] marks the switch
+     reached only when a rewrite applies. *)
   let layer2 =
     make_layer [
       {
@@ -3111,25 +3113,25 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
             | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
               when msg = "Answers do not converge" -> None
             | _ when retryable fail ->
-              Some (fun () ->
-                  match branch_packages fail.last.expr fail.last.tests with
-                  | None -> Nothing
-                  | Some (e', tests') ->
-                    let p' = { fail.last with expr = e'; tests = tests' } in
-                    Problem (p', function
-                        | Ok ans -> Keep ans
-                        | Error retry_fail ->
-                          Fail { (prefer_unreachable ~fail retry_fail) with last = p' }))
+              (match branch_packages fail.last.expr fail.last.tests with
+               | None -> None
+               | Some (e', tests') ->
+                 Some (fun () ->
+                     let p' = { fail.last with expr = e'; tests = tests' } in
+                     Problem (p', function
+                         | Ok ans -> Keep ans
+                         | Error retry_fail ->
+                           Fail { (prefer_unreachable ~fail retry_fail) with last = p' })))
             | _ -> None);
       };
       {
         switch = Some Strategy.name_consumed_matches;
         ask = On_failure (fun _p fail ->
             if retryable fail then
-              Some (fun () ->
-                  match name_consumed_matches fail.last.expr fail.last.tests with
-                  | None -> Nothing
-                  | Some (e', tests') ->
+              match name_consumed_matches fail.last.expr fail.last.tests with
+              | None -> None
+              | Some (e', tests') ->
+                Some (fun () ->
                     let p' = { fail.last with expr = e'; tests = tests' } in
                     Problem (p', function
                         | Ok ans -> Keep ans

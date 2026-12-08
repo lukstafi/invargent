@@ -2058,6 +2058,74 @@ let pick = efunction
                 Num_contradiction
                 (fun () -> ignore (infer_source ~check:false on_failure_src))));
       ];
+      "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
+        "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
+          let failing_src =
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          List.iter (fun (label, disabled) ->
+              let reached =
+                Strategy.without disabled (fun () ->
+                    assert_rejected label Num_contradiction
+                      (fun () -> ignore (infer_source ~check:false failing_src));
+                    Strategy.reached ()) in
+              assert_bool (label ^ ": branch_packages must stay unreached when no rewrite applies")
+                (not (List.memq Strategy.branch_packages reached));
+              assert_bool (label ^ ": name_consumed_matches must stay unreached when no rewrite applies")
+                (not (List.memq Strategy.name_consumed_matches reached)))
+            ["default failure", []; "all-disabled failure", ["all"]];
+          let recovered_src =
+            "datatype Packet : int\n" ^
+            "datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n" ^
+            "let f : ∀n[n ≤ -1]. Packet n → Bool = fun p -> assert false" in
+          let (_, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source recovered_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot;
+          assert_bool "higher-layer recovery must still reach value_patterns"
+            (List.memq Strategy.value_patterns reached);
+          assert_bool "branch_packages must stay unreached when attempt 1 fails with no rewrite"
+            (not (List.memq Strategy.branch_packages reached));
+          assert_bool "name_consumed_matches must stay unreached when attempt 1 fails with no rewrite"
+            (not (List.memq Strategy.name_consumed_matches reached)));
+        "applicable rewrites still mark reached and run (or report reached when disabled)" >:: (fun () ->
+          let packed_src = input_file (example_path "packed_closure" ^ ".gadt") in
+          let (_, annot_packed), reached_packed =
+            Strategy.without [] (fun () ->
+                let res = infer_source packed_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_packed;
+          assert_bool "branch_packages should be reached on packed_closure"
+            (List.memq Strategy.branch_packages reached_packed);
+          assert_bool "name_consumed_matches must stay unreached on packed_closure"
+            (not (List.memq Strategy.name_consumed_matches reached_packed));
+          let reached_packed_off =
+            Strategy.without ["branch_packages"] (fun () ->
+                assert_rejected "packed_closure without branch_packages" Type_mismatch
+                  (fun () -> ignore (infer_source ~check:false packed_src));
+                Strategy.reached ()) in
+          assert_bool "disabled branch_packages should still report reached when a rewrite applies"
+            (List.memq Strategy.branch_packages reached_packed_off);
+          assert_bool "name_consumed_matches stays unreached on packed_closure even when branch_packages is off"
+            (not (List.memq Strategy.name_consumed_matches reached_packed_off));
+          let obs_src = input_file (example_path "observed_coordinate" ^ ".gadt") in
+          let (_, annot_obs), reached_obs =
+            Strategy.without [] (fun () ->
+                let res = infer_source obs_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_obs;
+          assert_bool "branch_packages should be reached on observed_coordinate"
+            (List.memq Strategy.branch_packages reached_obs);
+          assert_bool "name_consumed_matches should be reached on observed_coordinate"
+            (List.memq Strategy.name_consumed_matches reached_obs);
+          let reached_obs_off =
+            Strategy.without ["name_consumed_matches"] (fun () ->
+                assert_rejected "observed_coordinate without name_consumed_matches" Num_budget
+                  (fun () -> ignore (infer_source ~check:false obs_src));
+                Strategy.reached ()) in
+          assert_bool "disabled name_consumed_matches should still report reached when a rewrite applies"
+            (List.memq Strategy.name_consumed_matches reached_obs_off));
+      ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
