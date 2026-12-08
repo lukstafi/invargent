@@ -1180,6 +1180,15 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         not (VarSet.subset vs scope) ||
         let local = List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
         impl (sat_local local) [a]) xbvs in
+  let integer_linear = function
+    | (NumDefs.Eq _ | NumDefs.Leq _) as atom ->
+      VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom atom)
+    | _ -> false in
+  let concluded_under prem =
+    concat_map
+      (fun (_, _, prem2, concl2) ->
+         if NumDefs.subformula prem2 prem then concl2 else [])
+      verif_brs_num in
   let neg_num ~stage ~allow_hints ans_num =
     if neg_cns_post = [] then [], [], [], 0, 0
     else
@@ -1191,10 +1200,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              (*[* Format.printf
                "abd-neg: verif_br prem=@ %a@\n%!" NumDefs.pr_formula
                prem; *]*)
-             let allconcl = concat_map
-                 (fun (_,_,prem2,concl2) ->
-                    if NumDefs.subformula prem2 prem then concl2 else [])
-                 verif_brs_num in
+             let allconcl = concluded_under prem in
              try Some (NumS.satisfiable_exn (ans_num @ prem @ allconcl))
              with Contradiction _ -> None)
           verif_brs_num in
@@ -1271,6 +1277,72 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           ~dropped:(pr_to_str NumDefs.pr_formula dropped));
       live_proposal, dead_hints, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
+  (* Drop integer-linear inequalities that the branch's premise and the
+     equations concluded under it already entail over the integers and not
+     over the rationals. Equations stay in [concl], so every answer still
+     entails them and therefore entails the dropped goals over the integers. *)
+  let brs_num =
+    if not run_num_abd then brs_num
+    else
+      let has_extremum =
+        List.exists (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false) in
+      let is_int_ineq = function
+        | NumDefs.Leq _ as atom ->
+          integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
+        | _ -> false in
+      let is_enforced nonrecursive_branch =
+        nonrecursive_branch || iter_no > 1 || !NumS.early_num_abduction in
+      (* Hypotheses for a branch with premise [prem]: all atoms concluded under
+         strictly weaker enforced premises (acyclic by strict subformula order,
+         so two branches can never discharge each other), plus equations
+         concluded under equivalent enforced premises (equations are never
+         dropped). *)
+      let hyps_under prem =
+        concat_map
+          (fun (nonrecursive_branch, _, prem2, concl2) ->
+             if not (is_enforced nonrecursive_branch) ||
+                not (NumDefs.subformula prem2 prem)
+             then []
+             else if NumDefs.subformula prem prem2 then
+               List.filter (function NumDefs.Eq _ -> true | _ -> false) concl2
+             else
+               List.filter (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false) concl2)
+          verif_brs_num in
+      let prove_integer_goals (nonrecursive_branch, chi_pos, prem, concl as br) =
+        if has_extremum prem || not (List.exists is_int_ineq concl) then br, []
+        else
+          let max_rows = !NumS.search_max_rows in
+          let hyps = prem @ hyps_under prem in
+          try
+            match NumS.satisfiable ~max_rows hyps with
+            | Left _ -> br, []
+            | Right rat_state ->
+              let unproved = List.filter (fun a ->
+                  is_int_ineq a && not (NumS.implies_cnj ~max_rows rat_state [a]))
+                  concl in
+              if unproved = [] then br, []
+              else
+                match NumS.satisfiable ~max_rows ~round_int:true hyps with
+                | Left _ -> br, []
+                | Right int_state ->
+                  let proved = List.filter (fun a ->
+                      NumS.implies_cnj ~max_rows ~round_int:true int_state [a])
+                      unproved in
+                  if proved = [] then br, []
+                  else
+                    let kept = List.filter (fun a ->
+                        not (List.exists (fun p -> p == a) proved))
+                        concl in
+                    (nonrecursive_branch, chi_pos, prem, kept), proved
+          with
+          | NumS.Projection_limit | NumS.Nonlinear_elimination -> br, []
+          | Failure msg when msg = "int_of_big_int" -> br, [] in
+      let brs_num, proved_lists = List.split (List.map prove_integer_goals brs_num) in
+      let proved = List.concat proved_lists in
+      if Trace.enabled () && proved <> [] then
+        Trace.num_proved ~iter_no ~site:trace_site
+          ~goals:(pr_to_str NumDefs.pr_formula proved);
+      brs_num in
   let live_proposal, dead_hints, live_origs, live_count, dead_count =
     if !neg_before_abd then neg_num ~stage:"search" ~allow_hints:run_num_abd []
     else [], [], [], 0, 0 in
@@ -1301,10 +1373,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             deadcode_flag := saved_deadcode;
             let nvs, ans_num = run_abd ~round_int live_proposal in
             nvs, ans_num, [] in
-        let integer_linear = function
-          | (NumDefs.Eq _ | NumDefs.Leq _) as atom ->
-            VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom atom)
-          | _ -> false in
         let integer_goal = function
           | A (Num_atom atom) ->
             integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
@@ -1319,10 +1387,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         with
         | Suspect (goal, _) as first
           when List.exists integer_goal goal && integer_linear_problem () ->
-          (* Keep successful rational answers. An integer quotient may
-             require the unit margin to establish even its first typing.
-             Package choices with extrema or rational keys keep their
-             existing search. *)
+          (* Keep the rounded retry for goals the pre-check cannot decide
+             beforehand, namely equations between locals and goals that
+             require atoms from the abduced answer. Package choices with
+             extrema or rational keys keep their existing search. *)
           let keep = NumS.keep_abd_failure first in
           let failed_deadcode = !deadcode_flag in
           deadcode_flag := saved_deadcode;
