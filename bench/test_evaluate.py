@@ -1895,6 +1895,76 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertIn("no_such_program", proc.stderr)
             self.assertEqual(read_text(existing_csv), "sentinel\n")
 
+    def test_recheck_and_render_modes_reject_program_and_tier_selections(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-render-select-", dir=temp_parent()
+        ) as scratch:
+            # Populate a valid existing CSV/MD pair for render modes so a
+            # missing refusal would succeed and overwrite the report instead of
+            # failing on a missing file.
+            populated = os.path.join(scratch, "populated")
+            os.makedirs(populated)
+            ablation_csv = os.path.join(populated, "ablation.csv")
+            ablation_md = os.path.join(populated, "ablation.md")
+            entry_csv = os.path.join(populated, "entry_any.csv")
+            entry_md = os.path.join(populated, "entry_any.md")
+            with open(ablation_csv, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n# strategies: combined_guards\n")
+                w = csv.writer(f)
+                w.writerow(["program", "tier", "strategy", "outcome", "time",
+                            "baseline", "baseline_time", "detail"])
+                w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
+                            "accepts", "0.01", "reached: combined_guards"])
+                w.writerow(["broader_guard", "sprint", "combined_guards", "rejects",
+                            "0.01", "accepts", "0.01", "failed"])
+            with open(ablation_md, "w", encoding="utf-8") as f:
+                f.write("sentinel ablation\n")
+            with open(entry_csv, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                w = csv.writer(f)
+                w.writerow(["program", "tier", "entries_differ", "answer_solves",
+                            "any_answer_solves", "any_answer_stops_at",
+                            "spacer", "spacer_model", "any_spacer"])
+                w.writerow(["broader_guard", "sprint", "no", "passes",
+                            "passes", "", "sat", "passes", "sat"])
+            with open(entry_md, "w", encoding="utf-8") as f:
+                f.write("sentinel entry\n")
+
+            cases = [
+                ("recheck_program", ["--recheck", "broader_guard"], "--recheck"),
+                ("recheck_tier", ["--recheck", "--tier", "dsolve"], "--recheck"),
+                ("recheck_both", ["--recheck", "--tier", "sprint", "broader_guard"], "--recheck"),
+                ("ablation_render_program", ["--ablation-render", "broader_guard"], "--ablation-render"),
+                ("ablation_render_tier", ["--ablation-render", "--tier", "dsolve"], "--ablation-render"),
+                ("ablation_render_both", ["--ablation-render", "--tier", "sprint", "broader_guard"], "--ablation-render"),
+                ("entry_any_render_program", ["--entry-any-render", "broader_guard"], "--entry-any-render"),
+                ("entry_any_render_tier", ["--entry-any-render", "--tier", "dsolve"], "--entry-any-render"),
+                ("entry_any_render_both", ["--entry-any-render", "--tier", "sprint", "broader_guard"], "--entry-any-render"),
+            ]
+            for label, extra_args, mode_flag in cases:
+                with self.subTest(label=label):
+                    fresh_out = os.path.join(scratch, label)
+                    proc = run_evaluate(["--out", fresh_out] + extra_args)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(mode_flag, proc.stderr, label)
+                    self.assertIn(
+                        "cannot be combined with program or --tier selection",
+                        proc.stderr,
+                        label,
+                    )
+                    self.assertFalse(os.path.exists(fresh_out), label)
+
+                    proc_pop = run_evaluate(["--out", populated] + extra_args)
+                    self.assertNotEqual(proc_pop.returncode, 0, label)
+                    self.assertIn(mode_flag, proc_pop.stderr, label)
+                    self.assertIn(
+                        "cannot be combined with program or --tier selection",
+                        proc_pop.stderr,
+                        label,
+                    )
+            self.assertEqual(read_text(ablation_md), "sentinel ablation\n")
+            self.assertEqual(read_text(entry_md), "sentinel entry\n")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

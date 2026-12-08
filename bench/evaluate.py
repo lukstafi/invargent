@@ -2062,6 +2062,16 @@ def main():
         requested_solvers = parse_solvers(args.solvers)
     except ValueError as e:
         ap.error(str(e))
+    for flag, active in (
+        ("--entry-any-render", args.entry_any_render),
+        ("--recheck", args.recheck),
+        ("--ablation-render", args.ablation_render),
+    ):
+        if active and (args.programs or args.tier):
+            ap.error(
+                "%s operates on the existing CSV in --out and cannot be "
+                "combined with program or --tier selection" % flag
+            )
     if args.entry_any_render:
         render_entry_any(args.out)
         return
