@@ -1,8 +1,6 @@
 (* In-place twin of [liquid_simplex_step_4_annotated.gadt]. [depart_var]
    and [init_ratio] stay local to [main_step3_test] and carry their types
-   where they are defined. As in the twin, [init_ratio] falls back on
-   [runtime_failure] where [liquid_simplex_step_4.gadt] has [assert false],
-   and [main_step3_test] is inferred. *)
+   where they are defined, while [main_step3_test] is inferred. *)
 
 external type Matrix : int * int =
   "(float, Bigarray.float64_elt, Bigarray.c_layout) Bigarray.Array2.t"

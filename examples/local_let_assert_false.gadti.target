@@ -1,0 +1,10 @@
+(** A single-clause [assert false] lambda bound by a local [let] keeps its
+    inferred type annotation so OCaml export can refute an uninhabited
+    argument type. *)
+datatype Eq : type * type
+
+datacons Refl : ∀b. Eq (b, b)
+
+val f : Eq (Int, Bool) → Bool
+
+val check_refl : ∀a. Eq (a, a) → Bool

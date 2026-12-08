@@ -1,11 +1,10 @@
 (* Annotated twin of [liquid_bsearch2_harder4.gadt].
-   Uses [liquid_bsearch2_harder3.gadt]'s existential floor [div2] (migrated
-   in #190; the original keeps the unsound exact [div2] of #147), switches
-   [bsearch] to [efunction], and hoists and types [look] (leaving [bsearch]
-   unannotated). [liquid_bsearch2_harder4_annotated_inplace.gadt] types [look]
-   where it is defined. Because inference uses rational arithmetic, [2 m <= hi + lo <=
-   2 m + 1] admits [m = -1/2] when [lo = hi = 0]; the [eif lo <= m] branch
-   exposes the integer bound, and z3 proves its [else assert false] unreachable. *)
+   Switches [bsearch] to [efunction] and hoists and types [look] (leaving
+   [bsearch] unannotated). [liquid_bsearch2_harder4_annotated_inplace.gadt]
+   types [look] where it is defined. Because inference uses rational arithmetic,
+   [2 m <= hi + lo <= 2 m + 1] admits [m = -1/2] when [lo = hi = 0]; the
+   [eif lo <= m] branch exposes the integer bound, and z3 proves its
+   [else assert false] unreachable. *)
 
 datatype Array : type * int
 external let array_make :

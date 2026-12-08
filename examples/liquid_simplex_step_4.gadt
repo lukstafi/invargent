@@ -60,7 +60,7 @@ let main_step3_test a =
       let c = matrix_get arr2 i j in
       eif less fl0 c then i, div (matrix_get arr2 i (n + (-1))) c
       else init_ratio arr2 m n j (i+1)
-    else assert false in
+    else runtime_failure "init_ratio: no variable found" in
 
   let j = enter_var a n 1 (matrix_get a 0 1) 2 in
   let i, r = init_ratio a m n j 1 in

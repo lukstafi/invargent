@@ -19,8 +19,6 @@ external let compare : ∀a. a → a → LinOrder =
               if c < 0 then LE else if c > 0 then GT else EQ"
 external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
 
-external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
-
 external look :
    ∀i, k, n, a[n + 1 ≤ i ∧ k ≤ n + 1 ∧ 0 ≤ k].
    a → Array (a, i) → Integer k → Integer n → ∃i[i≤n ∧

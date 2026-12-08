@@ -9,8 +9,6 @@ external let array_set :
 external let array_length :
   ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
-external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
-
 external let n2i : ∀n. Integer n → Int = "fun i -> i"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
 external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"

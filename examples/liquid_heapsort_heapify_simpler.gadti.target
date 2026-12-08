@@ -10,8 +10,6 @@ external val array_set :
 
 external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
-external val div2 : ∀n. Integer (2 n) → Integer n
-
 external val n2i : ∀n. Integer n → Int
 
 external val equal : ∀a. a → a → Bool
