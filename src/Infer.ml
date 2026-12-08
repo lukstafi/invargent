@@ -3808,7 +3808,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         guard_budget;
       } in
     let infer_one source remaining =
-      if Trace.enabled () then (match snd source with
+      if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _) -> Trace.item x
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
         | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)

@@ -1,8 +1,10 @@
-(** Search trace for diagnosing convergence and numeric abduction (#90).
+(** Search trace for diagnosing convergence and numeric abduction (#90, #275).
 
     Tracing is off by default so standard output and expectations stay
-    unchanged. The [-trace] flag sends each line to stderr and flushes
-    at once, so a run stopped mid-pass still shows where it was.
+    unchanged. The [-trace] flag sends per-pass and abduction lines to
+    stderr, and [-trace_answers] sends each pass's proposed predicate
+    answers; both flush at once so a run stopped mid-pass still shows
+    where it was.
 
     The sink is global state for the same reason as {!Strategy}: the
     sites lie in [Infer], [Invariants], and [NumS], with many callers
@@ -13,31 +15,49 @@
     higher), NO WARRANTY of correctness etc. *)
 
 let sink : (string -> unit) option ref = ref None
+let trace_search = ref false
+let trace_answers = ref false
 let solve_start = ref 0.0
 
-let enabled () = !sink <> None
+let enabled () = !sink <> None && !trace_search
+let answers_enabled () = !sink <> None && !trace_answers
+let any_enabled () = !sink <> None && (!trace_search || !trace_answers)
 
 let emit line =
   match !sink with
   | None -> ()
   | Some f -> f line
 
-let to_stderr () =
+let install_stderr () =
   sink := Some (fun line ->
       try Printf.eprintf "%s\n%!" line
       with Sys_error _ -> sink := None)
 
+let to_stderr () =
+  trace_search := true;
+  install_stderr ()
+
+let answers_to_stderr () =
+  trace_answers := true;
+  install_stderr ()
+
 (** Runs [f] while collecting every trace line it emits, then restores
-    the previous sink, also after an exception. *)
-let capture f =
+    the previous sink and flags, also after an exception. *)
+let capture ?(search=true) ?(answers=false) f =
   let saved_sink = !sink in
+  let saved_search = !trace_search in
+  let saved_answers = !trace_answers in
   let saved_start = !solve_start in
   let lines = ref [] in
-  sink := Some (fun line -> lines := line :: !lines);
+  sink := if search || answers then Some (fun line -> lines := line :: !lines) else None;
+  trace_search := search;
+  trace_answers := answers;
   solve_start := Sys.time ();
   Fun.protect
     ~finally:(fun () ->
         sink := saved_sink;
+        trace_search := saved_search;
+        trace_answers := saved_answers;
         solve_start := saved_start)
     (fun () ->
         let res = f () in
@@ -46,11 +66,11 @@ let capture f =
 let elapsed () = Sys.time () -. !solve_start
 
 let item name =
-  if enabled () then
+  if any_enabled () then
     emit (Printf.sprintf "TRACE item %s" name)
 
 let solve_begin () =
-  if enabled () then
+  if any_enabled () then
     solve_start := Sys.time ()
 
 let solve_retry name =
@@ -132,3 +152,15 @@ let neg_num ~iter_no ~site ~stage ~live ~dead ~kept ~dropped =
     let site_str = match site with None -> "" | Some s -> " site=" ^ s in
     emit (Printf.sprintf "TRACE neg_num pass=%d%s stage=%s live=%d dead=%d kept=[%s] dropped=[%s] t=%.3fs"
             iter_no site_str stage live dead (one_line kept) (one_line dropped) (elapsed ()))
+
+type answer_kind = Pre | Post
+
+let answer_kind_str = function
+  | Pre -> "pre"
+  | Post -> "post"
+
+let answer ~iter_no ~kind pred_id text =
+  if answers_enabled () then
+    let body = match one_line text with "" -> "true" | s -> s in
+    emit (Printf.sprintf "TRACE answer pass=%d kind=%s X%d = %s t=%.3fs"
+            iter_no (answer_kind_str kind) pred_id body (elapsed ()))
