@@ -60,6 +60,7 @@
   TraceTest)
  (libraries invargent_lib ounit2 unix)
  (deps
+  Main.exe
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)

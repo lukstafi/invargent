@@ -1597,6 +1597,110 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
+      "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
+        let exe = Filename.concat (Filename.dirname Sys.executable_name) "Main.exe" in
+        assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+        let run_cli args =
+          let out_file = Filename.temp_file "invargent_cli_278" ".txt" in
+          Fun.protect ~finally:(fun () ->
+              if Sys.file_exists out_file then Sys.remove out_file) (fun () ->
+              let fd =
+                Unix.openfile out_file
+                  [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+              let pid =
+                Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                    Unix.create_process exe (Array.of_list (exe :: args))
+                      Unix.stdin fd fd) in
+              let rec wait () =
+                try Unix.waitpid [] pid
+                with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
+              let _, status = wait () in
+              status, input_file out_file) in
+        let pr_status = function
+          | Unix.WEXITED n -> Printf.sprintf "WEXITED %d" n
+          | Unix.WSIGNALED n -> Printf.sprintf "WSIGNALED %d" n
+          | Unix.WSTOPPED n -> Printf.sprintf "WSTOPPED %d" n in
+        let write path text =
+          let channel = open_out path in
+          Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
+              output_string channel text; close_out channel) in
+        let remove_if_exists path =
+          if Sys.file_exists path then Sys.remove path in
+        let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
+        let bad_base = Filename.chop_suffix bad_source ".gadt" in
+        let ok_source = Filename.temp_file "invargent_278_ok" ".gadt" in
+        let ok_base = Filename.chop_suffix ok_source ".gadt" in
+        let cleanup base =
+          List.iter (fun ext -> remove_if_exists (base ^ ext))
+            [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"] in
+        Fun.protect ~finally:(fun () -> cleanup bad_base; cleanup ok_base) (fun () ->
+            write bad_source
+              "external let bad : Int = \"unbound_ocaml_identifier_278\"\n\
+               let x = bad\n";
+            (* Default run: writes .gadti and .ml, fails ocamlc (and fallback),
+               reports that the interface was written, and exits non-zero. *)
+            let status, out = run_cli [bad_source] in
+            assert_equal ~msg:("default run output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 2) status;
+            assert_bool "default run keeps .gadti"
+              (Sys.file_exists (bad_base ^ ".gadti"));
+            assert_bool "default run keeps .ml"
+              (Sys.file_exists (bad_base ^ ".ml"));
+            let wrote_msg =
+              Printf.sprintf
+                "InvarGenT: Wrote interface %s, but OCaml export %s did not compile."
+                (bad_base ^ ".gadti") (bad_base ^ ".ml") in
+            assert_bool ("missing interface-written message:\n" ^ out)
+              (contains out wrote_msg);
+            assert_bool ("missing opt-out hint:\n" ^ out)
+              (contains out
+                 "To skip OCaml export, use -no_ml; to skip compilation, use -no_verif.");
+            (* -full_annot skips fallback regeneration and still exits non-zero. *)
+            let status, out = run_cli ["-full_annot"; "-overwrite_ml"; bad_source] in
+            assert_equal ~msg:("-full_annot output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 2) status;
+            assert_bool ("-full_annot should not regenerate:\n" ^ out)
+              (not (contains out "Regenerated file"));
+            assert_bool ("-full_annot missing interface-written message:\n" ^ out)
+              (contains out wrote_msg);
+            (* -no_sig writes no .gadti and omits the interface clause. *)
+            remove_if_exists (bad_base ^ ".gadti");
+            let status, out = run_cli ["-no_sig"; "-overwrite_ml"; bad_source] in
+            assert_equal ~msg:("-no_sig output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 2) status;
+            assert_bool "-no_sig writes no .gadti"
+              (not (Sys.file_exists (bad_base ^ ".gadti")));
+            assert_bool ("-no_sig should not claim interface was written:\n" ^ out)
+              (not (contains out "Wrote interface"));
+            assert_bool ("-no_sig missing export failure message:\n" ^ out)
+              (contains out
+                 (Printf.sprintf "InvarGenT: OCaml export %s did not compile."
+                    (bad_base ^ ".ml")));
+            (* -no_ml skips export and compilation and exits 0. *)
+            remove_if_exists (bad_base ^ ".gadti");
+            remove_if_exists (bad_base ^ ".ml");
+            let status, out = run_cli ["-no_ml"; bad_source] in
+            assert_equal ~msg:("-no_ml output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 0) status;
+            assert_bool "-no_ml writes .gadti"
+              (Sys.file_exists (bad_base ^ ".gadti"));
+            assert_bool "-no_ml writes no .ml"
+              (not (Sys.file_exists (bad_base ^ ".ml")));
+            (* -no_verif writes .ml without running ocamlc and exits 0. *)
+            let status, out = run_cli ["-no_verif"; "-overwrite_ml"; bad_source] in
+            assert_equal ~msg:("-no_verif output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 0) status;
+            assert_bool "-no_verif writes .ml"
+              (Sys.file_exists (bad_base ^ ".ml"));
+            (* Neighbouring valid export compiles, exits 0, and runs under ocaml. *)
+            write ok_source
+              "external let ok : Int = \"42\"\n\
+               let x = ok\n";
+            let status, out = run_cli [ok_source] in
+            assert_equal ~msg:("valid export output:\n" ^ out) ~printer:pr_status
+              (Unix.WEXITED 0) status;
+            assert_equal ~msg:"valid export runs under ocaml" ~printer:string_of_int
+              0 (Sys.command ("ocaml -noinit " ^ Filename.quote (ok_base ^ ".ml")))));
       "every rotating field must accept the caller" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
         assert_rejects "the second field violates the next guard" Num_abduction
