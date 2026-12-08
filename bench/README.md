@@ -152,7 +152,7 @@ The solver columns skip exports with existential heads. CoAR's PCSat reads them 
 
 ## Halving as floor division
 
-The nine migrated non-FFT DSolve fixtures (`liquid_heapsort` and the eight `liquid_bsearch*` fixtures previously refuted under exact halving) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, keeping its contract refutation checked without counting against the `dsolve` tier; the five `liquid_fft*` fixtures still declare exact halving pending the FFT migration (#190). `floor_division.py` compares inference under the two contracts.
+The fourteen DSolve fixtures previously refuted under exact halving (`liquid_heapsort`, the eight `liquid_bsearch*` fixtures, and the five `liquid_fft*` fixtures) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, keeping its contract refutation checked without counting against the `dsolve` tier. `floor_division.py` compares inference under the two contracts.
 
 ```bash
 python3 bench/floor_division.py

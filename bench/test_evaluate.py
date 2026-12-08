@@ -1666,7 +1666,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
         by_name = {r[0]: r for r in rows}
         exact_paths = sorted(glob.glob(os.path.join(evaluate.EXAMPLES, "*_exact.gadt")))
         exact_names = {os.path.basename(p)[:-len(".gadt")] for p in exact_paths}
-        expected_non_fft = {
+        expected_exact = {
             "liquid_bsearch_simpler_exact",
             "liquid_bsearch_exact",
             "liquid_bsearch_harder_exact",
@@ -1676,10 +1676,17 @@ class FloorDivisionControlsTest(unittest.TestCase):
             "liquid_bsearch2_harder2_exact",
             "liquid_bsearch2_harder3_exact",
             "liquid_heapsort_exact",
+            "liquid_fft_simpler_exact",
+            "liquid_fft_exact",
+            "liquid_fft_tests_exact",
+            "liquid_fft_full_exact",
+            "liquid_fft_full_asserted_exact",
         }
-        self.assertTrue(
-            expected_non_fft.issubset(exact_names),
-            f"missing exact controls: {sorted(expected_non_fft - exact_names)}",
+        self.assertEqual(
+            exact_names,
+            expected_exact,
+            f"exact controls mismatch: missing={sorted(expected_exact - exact_names)} "
+            f"unexpected={sorted(exact_names - expected_exact)}",
         )
         for exact_name in sorted(exact_names):
             self.assertNotIn(
