@@ -552,7 +552,22 @@ let tests = "NumS" >::: [
       (satisfiable_sorted ~max_rows:8192 ~max_points:1 tilted);
     assert_bool "satisfiable_sorted keeps inhabited neighbor satisfiable"
       (satisfiable_sorted ~max_rows:8192
-         (numeric_formula "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0")));
+         (numeric_formula "0≤x ∧ x≤1 ∧ 0≤i ∧ i≤1 ∧ 1≤l ∧ l≤x+3 ∧ 4≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0"));
+    assert_bool "satisfiable_sorted refutes all-integer equations without exporting huge ratios"
+      (not (satisfiable_sorted ~max_rows:8192
+              (numeric_formula "i=10000000000 j ∧ j=10000000000 l ∧ 2 k=1")));
+    (* Row-budget exhaustion during bounded cover branching marks Uncovered as inexact. *)
+    with_search_rows 0 (fun () ->
+        assert_equal Covered
+          (common_result_check ~keys:VarSet.empty ~witnesses:VarSet.empty
+             ~admissions:[[]] ~post:[] (numeric_formula "2 i=1 ∧ 0≤j ∧ j≤1"));
+        match common_result_check ~keys:VarSet.empty ~witnesses:VarSet.empty
+                ~admissions:[[]] ~post:[]
+                (numeric_formula "0≤i ∧ i≤1 ∧ 1≤l ∧ 6≤3 i+4 l ∧ 3 i+4 l≤10 ∧ -5≤4 i + -3 l ∧ 4 i + -3 l≤0") with
+        | Uncovered { exact = false; _ } -> ()
+        | Covered -> assert_failure "expected row-budget exhaustion to fail closed"
+        | Uncovered { exact = true; _ } ->
+          assert_failure "row-budget exhaustion must not yield an exact Uncovered verdict"));
   "common_result_check distinguishes total and partial key unavailability" >:: (fun () ->
     let keys = VarSet.singleton (VNam (Num_sort, "x"))
     and witnesses = VarSet.singleton (VNam (Int_sort, "l")) in

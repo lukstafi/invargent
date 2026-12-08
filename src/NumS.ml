@@ -6273,29 +6273,37 @@ let integer_equalities_possible eqs =
 
 let bounded_integer_cover_points = 32
 
+let fvs_affine af acc =
+  CombMap.fold (fun vars _ acc ->
+      List.fold_left (fun acc (m, _) -> VarSet.union (Mon.vars m) acc) acc vars)
+    af acc
+
+let fvs_linear_state eqs bounds =
+  let vars =
+    MonMap.fold (fun m w acc ->
+        VarSet.union (Mon.vars m) (VarSet.union (fvs_w w) acc))
+      eqs VarSet.empty in
+  MonMap.fold (fun m (wl, wr) acc ->
+      VarSet.union (Mon.vars m) (fvs_affine wl (fvs_affine wr acc)))
+    bounds vars
+
 (* Decide whether a solved linear system over integer coordinates can still
    admit an integer tuple, using [integer_equalities_possible] and a bounded
    cover over the tightest directly bounded coordinate. Fails closed to [true]
-   on unbounded coordinates or budget exhaustion. *)
+   on unbounded coordinates or point-budget exhaustion; lets [Projection_limit]
+   propagate so callers can distinguish row-budget exhaustion from an exact
+   witness. *)
 let bounded_integer_cell_possible ~charge ~budget eqs bounds =
-  let fvs_affine af acc =
-    CombMap.fold (fun vars _ acc ->
-        List.fold_left (fun acc (m, _) -> VarSet.union (Mon.vars m) acc) acc vars)
-      af acc in
   let rec search eqs bounds =
     if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
     if not (integer_equalities_possible eqs) then false
     else
-      let pinned, all_vars =
-        MonMap.fold (fun m w (pinned, all) ->
-            let pinned = match Mon.as_var m with
-              | Some v -> VarSet.add v pinned | None -> pinned in
-            pinned, VarSet.union (Mon.vars m) (VarSet.union (fvs_w w) all))
-          eqs (VarSet.empty, VarSet.empty) in
-      let all_vars =
-        MonMap.fold (fun m (wl, wr) all ->
-            VarSet.union (Mon.vars m) (fvs_affine wl (fvs_affine wr all)))
-          bounds all_vars in
+      let pinned =
+        MonMap.fold (fun m _ acc ->
+            match Mon.as_var m with
+            | Some v -> VarSet.add v acc | None -> acc)
+          eqs VarSet.empty in
+      let all_vars = fvs_linear_state eqs bounds in
       if VarSet.exists (fun v -> var_sort v <> Int_sort) all_vars then true
       else
         let unpinned = VarSet.elements (VarSet.diff all_vars pinned) in
@@ -6367,12 +6375,10 @@ let integer_tuple_possible ~slack ~coordinates vars facts =
   List.exists (fun cell ->
       let constraints = concat_map sides (flatten_formula ~cmp_v:compare cell) in
       try
-        ignore (satisfiable_case_charged ~charge ~charge_branch:charge ~round_int:true
+        ignore (satisfiable_case_exn ~round_int:true
                   (bounded_integer_cell_possible ~charge ~budget) constraints);
         true
-      with
-      | Terms.Contradiction _ -> false
-      | Projection_limit -> true)
+      with Terms.Contradiction _ -> false)
     (project_exists ~vars:hidden facts)
 
 let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cnj =
@@ -6381,25 +6387,23 @@ let satisfiable_sorted ?max_rows ?(max_points = bounded_integer_cover_points) cn
   let accept eqs bounds =
     if state_has_nonlinear (eqs, bounds, [], []) then true
     else
-      let facts = formula_of_state (eqs, bounds, [], []) in
-      let vars = fvs_formula facts in
+      let vars = fvs_linear_state eqs bounds in
       let int_vars, num_vars = VarSet.partition (fun v -> var_sort v = Int_sort) vars in
       if VarSet.is_empty int_vars then true
       else if VarSet.is_empty num_vars then
         bounded_integer_cell_possible ~charge ~budget eqs bounds
       else
+        let facts = formula_of_state (eqs, bounds, [], []) in
         List.exists (fun cell ->
             try
-              ignore (satisfiable_case_charged ~charge ~charge_branch:charge
-                        ~round_int:true
+              ignore (satisfiable_case_charged ~charge ~round_int:true
                         (bounded_integer_cell_possible ~charge ~budget) cell);
               true
             with Terms.Contradiction _ -> false)
-          (project_exists_charged ~charge ~round_int:true ~charge_cases:true
+          (project_exists_charged ~charge ~round_int:true
              ~vars:num_vars facts) in
   try
-    ignore (satisfiable_case_charged ~charge ~charge_branch:charge ~round_int:true
-              accept cnj);
+    ignore (satisfiable_case_charged ~charge ~round_int:true accept cnj);
     true
   with
   | Terms.Contradiction _ -> false
@@ -6428,7 +6432,9 @@ let project_sorted_posts ~pre ~admissions slack ~witnesses posts =
   let integral cell = List.exists (fun admission ->
       match satisfiable (cell @ admission @ pre) with
       | Left _ -> false
-      | Right state -> sorted_point_possible ~slack state) admissions in
+      | Right state ->
+        try sorted_point_possible ~slack state
+        with Projection_limit -> true) admissions in
   concat_map (fun post ->
       let cells = project_exists ~vars:others post in
       if VarSet.is_empty (VarSet.inter integers (fvs_formula post)) then cells else
@@ -6487,8 +6493,9 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
     let realized state =
       if state_has_nonlinear state then raise Nonlinear_elimination;
       try realized ~slack:d state
-      with Failure msg when msg = "int_of_big_int" ->
-        exact := false; true in
+      with
+      | Projection_limit -> exact := false; true
+      | Failure msg when msg = "int_of_big_int" -> exact := false; true in
     let rec collect seen = function
       | lazy LazNil ->
         let seen = unique_sorted seen in
