@@ -5,6 +5,26 @@
 We cannot say in advance which programs it types.
 It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
 
+\paragraph{Search limits versus type expressiveness}
+Failure to infer a type does not separate what the search misses from what the type system cannot state.
+To separate the two, we wrote the intended types on eight skipped test-suite fixtures attributed to a weak search or unexpanded arguments and ran them with the checker under Z3's resource limit alone.
+Three of the eight carried stale fixture encodings that we aligned with sibling fixtures, and two lacked \texttt{efunction} on an existential result.
+With those fixes in place, all eight check against their written types, though one also needs a dead-branch test that the checker proves unreachable.
+None of the eight exceeds the type system or the checker.
+
+The eight fixtures split into three groups.
+One (\texttt{binary\_\allowbreak plus\_\allowbreak harder}) is not a search failure: unannotated inference already accepts and checks it, and the test suite skips it only for run time.
+Writing its type avoids that cost.
+Six hit the search alone: unannotated inference fails to find an answer, drops an existential postcondition to $\exists n.\,\Integer(n)$, or over-specializes a polymorphic type.
+The remaining fixture (\texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}) hits both the search and its rational relaxation of integer arithmetic.
+Even with floor division, \texttt{efunction}, and a written scheme on its local loop \texttt{look}, the search's rational solver admits a fractional midpoint $m = -1/2$ when $\mathit{lo} = \mathit{hi} = 0$.
+Adding a test $\mathit{lo} \le m$ with an $\kw{assert\ false}$ fallback exposes the integer bound to the search, and the checker proves the fallback unreachable over $\mathbb{Z}$.
+Removing the written types leaves all seven search-limited fixtures failing inference or losing the intended type, even with the aligned encodings, \texttt{efunction}, and the dead-branch test in place.
+
+Three of those seven needed written schemes on nested $\kw{let\ rec}$ helpers rather than on their enclosing functions alone: \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
+Earlier, the language accepted type schemes only on toplevel definitions and forced those helpers to be hoisted.
+Local $\kw{let\ rec}$ bindings now accept written schemes in place, and all three check without hoisting.
+
 \paragraph{The checker rejects answers that may be right}
 The solver leaves \NCheckerUndecided{} benchmark programs undecided.
 The witnesses of \S\ref{sec:undecided} can help the solver decide these obligations.
