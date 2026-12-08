@@ -158,6 +158,12 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+def read_text(path):
+    """Read a UTF-8 text file and close its handle."""
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def read_fixture(name):
     """Read raw bytes and SHA-256 hex digest of examples/<name>.gadt once."""
     with open(os.path.join(EXAMPLES, name + ".gadt"), "rb") as f:
@@ -318,7 +324,7 @@ SOLVERS = {
         "version": ["z3", "--version"],
         # z3 prints the model only on request.
         "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
-        "stdin": lambda path: open(path).read() + "\n(get-model)\n",
+        "stdin": lambda path: read_text(path) + "\n(get-model)\n",
     },
     # The same solver on the integer reading separates the solver from the
     # encoding.
@@ -327,7 +333,7 @@ SOLVERS = {
         "exe": "z3",
         "version": ["z3", "--version"],
         "cmd": lambda path, limit: ["z3", "-T:%d" % limit, "fp.engine=spacer", "-in"],
-        "stdin": lambda path: open(path).read() + "\n(get-model)\n",
+        "stdin": lambda path: read_text(path) + "\n(get-model)\n",
     },
     "eldarica": {
         "int": True, "model": True, "existential": False, "own_limit": True,
@@ -624,9 +630,9 @@ VAL = re.compile(r"^val ([\w']+) :\s*(?:∀[^\[.]*(?:\[([^\]]*)\])?\.)?", re.M)
 def root_preconditions(horn, gadti):
     """The roots the export gives an entry, and for each one with a
     constrained scheme, the constraint as the signature prints it."""
-    m = ENTRIES.search(open(horn).read())
+    m = ENTRIES.search(read_text(horn))
     roots = [] if not m or m.group(1) == "none" else m.group(1).split(", ")
-    vals = VAL.findall(open(gadti).read()) if os.path.exists(gadti) else []
+    vals = VAL.findall(read_text(gadti)) if os.path.exists(gadti) else []
     pres = []
     for root in dict.fromkeys(roots):
         same = [phi for name, phi in vals if name == root]
@@ -637,7 +643,7 @@ def root_preconditions(horn, gadti):
 
 
 def clauses_of(path):
-    return [l for l in open(path).read().splitlines() if not l.startswith("; Entries")]
+    return [l for l in read_text(path).splitlines() if not l.startswith("; Entries")]
 
 
 def checker_items(out):
@@ -662,7 +668,7 @@ def complete_horn(path):
     """Recognise the header counts and final command of InvarGenT's export."""
     if not os.path.exists(path):
         return False
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         text = f.read()
     return text.rstrip().endswith("\n(check-sat)") and all(
         HEADER[key].search(text) for key in ("rules", "existential", "quantified"))
@@ -808,7 +814,7 @@ def evaluate(row, args, solvers):
         if status == 0:
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
-            signature = open(got).read() if os.path.exists(got) else None
+            signature = read_text(got) if os.path.exists(got) else None
             if signature is not None:
                 vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
                 res["definitions"] = len(vals)
@@ -820,7 +826,7 @@ def evaluate(row, args, solvers):
             else:
                 res["expected_type"] = ("yes" if signature is not None and
                                         normalize(signature) ==
-                                        normalize(open(target).read()) else "no")
+                                        normalize(read_text(target)) else "no")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
             return res
         st = horn_stats(horn)
@@ -923,7 +929,7 @@ def infer_alone(row, args, disable, source_bytes):
             res["detail"] = (lines[-1:] or [""])[0][:160]
         else:
             res["verdict"] = "accepts"
-            res["signature"] = normalize(open(got).read()) if os.path.exists(got) else ""
+            res["signature"] = normalize(read_text(got)) if os.path.exists(got) else ""
         m = REACHED.search(out)
         # A run cut off by the time limit printed nothing: its reached set
         # is unknown.
@@ -1288,11 +1294,12 @@ def ablation_header(out):
         if header:
             return header
     lines = []
-    for line in open(os.path.join(out, "ablation.md")):
-        if line.startswith("- "):
-            lines.append(line[2:].rstrip("\n"))
-        elif lines:
-            break
+    with open(os.path.join(out, "ablation.md"), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("- "):
+                lines.append(line[2:].rstrip("\n"))
+            elif lines:
+                break
     return lines
 
 
@@ -1503,7 +1510,7 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None)
     if sys.platform == "darwin":
         cpu = first_line(["sysctl", "-n", "machdep.cpu.brand_string"])
     elif os.path.exists("/proc/cpuinfo"):
-        m = re.search(r"model name\s*:\s*(.*)", open("/proc/cpuinfo").read())
+        m = re.search(r"model name\s*:\s*(.*)", read_text("/proc/cpuinfo"))
         cpu = m.group(1) if m else "?"
     lines = [
         "date: " + datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1554,12 +1561,13 @@ def liquidhaskell_table():
     path = os.path.join(ROOT, "bench", "liquidhaskell.tsv")
     table = {}
     if os.path.exists(path):
-        for line in open(path):
-            if line.startswith("#") or not line.strip():
-                continue
-            f = line.rstrip("\n").split("\t")
-            table[f[0]] = {"port": f[1], "verdict": f[2], "lines": f[3],
-                           "checked": len(f) > 4 and f[4] == "yes"}
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                f_cols = line.rstrip("\n").split("\t")
+                table[f_cols[0]] = {"port": f_cols[1], "verdict": f_cols[2], "lines": f_cols[3],
+                                    "checked": len(f_cols) > 4 and f_cols[4] == "yes"}
     return table
 
 
@@ -1567,12 +1575,13 @@ def dsolve_table():
     """DSolve's published results, keyed by the example that translates
     each benchmark."""
     table = {}
-    for line in open(os.path.join(ROOT, "bench", "dsolve.tsv")):
-        if line.startswith("#") or not line.strip():
-            continue
-        f = line.rstrip("\n").split("\t")
-        table[f[1]] = {"program": f[0], "size_lines": f[2], "dml_lines": f[4],
-                       "dsolve_lines": f[6], "dsolve_chars": f[7], "time": f[8]}
+    with open(os.path.join(ROOT, "bench", "dsolve.tsv"), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            f_cols = line.rstrip("\n").split("\t")
+            table[f_cols[1]] = {"program": f_cols[0], "size_lines": f_cols[2], "dml_lines": f_cols[4],
+                                "dsolve_lines": f_cols[6], "dsolve_chars": f_cols[7], "time": f_cols[8]}
     return table
 
 

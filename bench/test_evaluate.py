@@ -24,6 +24,7 @@ Golem runs.
 """
 import csv
 import doctest
+import gc
 import glob
 import json
 import os
@@ -34,6 +35,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+import warnings
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -2022,6 +2024,46 @@ class DoctestTest(unittest.TestCase):
         result = doctest.testmod(evaluate, verbose=False)
         self.assertGreater(result.attempted, 0)
         self.assertEqual(result.failed, 0)
+
+    def test_evaluate_readers_emit_no_resource_warnings(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-readers-", dir=temp_parent()
+        ) as scratch:
+            horn = os.path.join(scratch, "p.smt2")
+            gadti = os.path.join(scratch, "p.gadti")
+            ablation_md = os.path.join(scratch, "ablation.md")
+            with open(horn, "w", encoding="utf-8") as f:
+                f.write(
+                    "; Clauses: 1 rules, 1 queries\n"
+                    "; Existential heads: 0\n"
+                    "; Quantified bodies: 0\n"
+                    "; Entries (-horn_entry any): f\n"
+                    "(check-sat)\n"
+                )
+            with open(gadti, "w", encoding="utf-8") as f:
+                f.write("val f : ∀n[0 ≤ n]. Integer n -> Integer n\n")
+            with open(ablation_md, "w", encoding="utf-8") as f:
+                f.write("# Ablation\n\n- invargent: deadbeef\n\nBody.\n")
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ResourceWarning)
+                evaluate.SOLVERS["spacer"]["stdin"](horn)
+                evaluate.SOLVERS["spacer_int"]["stdin"](horn)
+                evaluate.root_preconditions(horn, gadti)
+                evaluate.clauses_of(horn)
+                evaluate.complete_horn(horn)
+                evaluate.ablation_header(scratch)
+                evaluate.liquidhaskell_table()
+                evaluate.dsolve_table()
+                gc.collect()
+            resource_warnings = [
+                w for w in caught if issubclass(w.category, ResourceWarning)
+            ]
+            self.assertEqual(
+                resource_warnings,
+                [],
+                "\n".join(str(w.message) for w in resource_warnings),
+            )
 
 
 if __name__ == "__main__":
