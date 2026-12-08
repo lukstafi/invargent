@@ -1174,6 +1174,13 @@ let f = fun x ->
   let rec g : Integer n → Integer n = fun y -> y in
   g x
 |};
+        (* A pattern binding's written variables are bound nowhere around
+           its body. *)
+        assert_rejects "a pattern binding's written name" unbound {|
+let (a, b) : ∀n. (Integer n, Integer n) =
+  let rec g : Integer n → Integer n = fun y -> y in
+  (g 3, g 3)
+|};
         (* A sibling's ∀ does not reach a later local definition. *)
         assert_rejects "a sibling's quantified name" unbound {|
 let f : ∀k. Integer k → Integer k = fun x ->
@@ -1216,6 +1223,32 @@ let walk2 arr =
 |} in
         assert_scheme ~check:true "∀n, a[0 ≤ n]. Array (a, n) → ()" "walk" source;
         assert_scheme ~check:true "∀n, a[0 ≤ n]. Array (a, n) → ()" "walk2" source);
+      "#248: the source printout keeps a local scheme" >:: (fun () ->
+        let print source =
+          Terms.reset_state ();
+          Format.asprintf "%a" Terms.pr_program
+            (InvarGenT.parse (Lexing.from_string source)) in
+        let printed = print {|
+let rec f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : ∀k[0 ≤ k]. Integer k → Integer n = fun y -> x in
+  x
+test (let rec h : ∀m. Integer m → Integer m = fun y -> y in h 1)
+|} in
+        assert_bool printed (contains printed "∀k[0 ≤ k]");
+        assert_bool printed (contains printed "∀m.");
+        assert_equal ~printer:Fun.id printed (print printed));
+      "#248: local schemes take part in the source checks" >:: (fun () ->
+        assert_rejects "an order constant used before its declaration"
+          (Source "Order declaration must precede") {|
+let f = fun x ->
+  let rec g : ∀o[Low ≤ o]. Bool → Bool = fun y -> y in
+  g x
+order Low ≤ High
+|};
+        assert_rejects "an ill-sorted scheme in a test" (Source "Type arity mismatch for Integer") {|
+let rec f x = x
+test (let rec g : Integer = 1 in g)
+|});
       "#188: type-impossible GADT arms drop regardless of order and preserve live arms" >:: (fun () ->
         let saved_nodeadcode = !Defs.nodeadcode in
         Defs.nodeadcode := false;

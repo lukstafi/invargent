@@ -225,6 +225,10 @@ let make_leq loc t1 t2 =
      | _ ->
        raise (Report_toplevel ("Syntax error: incompatible operands for ≤", Some loc)))
 
+let scheme_uses_order (vs, phi, ty) =
+  List.exists (fun v -> var_sort v = Order_sort) vs
+  || formula_uses_order phi || typ_uses_order ty
+
 let struct_item_uses_order = function
   | OrderDecl _ | LatticeDecl _ -> false
   | TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _) ->
@@ -232,12 +236,14 @@ let struct_item_uses_order = function
   | ValConstr (_, _, vs, phi, args, _, ps, _) ->
     List.exists (fun v -> var_sort v = Order_sort) (vs @ ps)
     || formula_uses_order phi || List.exists typ_uses_order args
-  | PrimVal (_, _, (vs, phi, ty), _, _)
-  | LetVal (_, _, _, Some (vs, phi, ty), _)
-  | LetRecVal (_, _, _, Some (vs, phi, ty), _, _) ->
-    List.exists (fun v -> var_sort v = Order_sort) vs
-    || formula_uses_order phi || typ_uses_order ty
-  | LetVal (_, _, _, None, _) | LetRecVal (_, _, _, None, _, _) -> false
+  | PrimVal (_, _, sch, _, _) -> scheme_uses_order sch
+  | LetVal (_, _, e, sch, _) | LetRecVal (_, _, e, sch, _, _) as item ->
+    let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
+    (* A local written scheme counts as a use too. *)
+    let local = ref false in
+    List.iter (fun e -> ignore (map_written_schemes (fun _ _ _ sch ->
+        if scheme_uses_order sch then local := true; sch) VarSet.empty e)) (e :: tests);
+    !local || Option.fold ~none:false ~some:scheme_uses_order sch
 
 let finalize_program raw_items =
   let order_decls = List.filter_map (function
@@ -345,6 +351,8 @@ let finalize_program raw_items =
         PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
       | Ready (LetVal (doc, p, e, sch, loc)) ->
         let sch = Option.map (resolve_scheme loc) sch in
+        (* Inference binds the written variables of a pattern binding
+           nowhere around its body, so they do not reach local schemes. *)
         let bound = match p with PVar _ -> written_names sch | _ -> VarSet.empty in
         LetVal (doc, p, resolve_local_schemes bound e, sch, loc)
       | Ready (LetRecVal (doc, x, e, sch, tests, loc)) ->

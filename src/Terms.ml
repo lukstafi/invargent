@@ -1302,7 +1302,6 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
 
   aux ppf exp
 
-let pr_uexpr ppf = pr_expr (fun ppf _ -> fprintf ppf "") ppf
 let pr_iexpr ppf = pr_expr (fun ppf _ -> fprintf ppf "") ppf
 
 let collect_argtys ty =
@@ -1478,7 +1477,14 @@ let pr_opt_tests pr_ann ppf = function
     fprintf ppf "@\n@[<2>test@ %a@]"
       (pr_sep_list ";" (pr_expr pr_ann)) tests
 
-let pr_opt_utests = pr_opt_tests (fun ppf _ -> fprintf ppf "")
+(* A source expression prints the written scheme of each local [let rec]. *)
+let pr_written_scheme ppf = function
+  | LetRecNode (Some tysch) -> fprintf ppf ":@ %a@ " pr_typscheme tysch
+  | _ -> ()
+
+let pr_uexpr ppf = pr_expr pr_written_scheme ppf
+
+let pr_opt_utests = pr_opt_tests pr_written_scheme
 
 let next_var fvs sort =
   let letters = var_letters sort in
@@ -1823,8 +1829,9 @@ let check_source_sorts items =
         item
       | (LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc)) as item ->
         Option.iter (check_scheme_sorts lookup loc) sch;
-        ignore (map_written_schemes (fun _ _ lc sch ->
-            check_scheme_sorts lookup lc sch; sch) VarSet.empty e);
+        let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
+        List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
+            check_scheme_sorts lookup lc sch; sch) VarSet.empty e)) (e :: tests);
         item
       | item -> item) items
 
