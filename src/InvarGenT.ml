@@ -197,7 +197,7 @@ let main () =
     "-guard_abduction_work", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative work limit");
         NumS.guard_abduction_work := n),
-    "Limit on cumulative candidate and projection work in a guarded search (default 12000000)";
+    "Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
     "-num_search_rows", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative row limit");
         NumS.search_max_rows := n),

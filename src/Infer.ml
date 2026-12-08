@@ -4061,7 +4061,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let layers =
           base_layers @ [layer6] @ layer7 @ layer8 @ [guard_limit_boundary] @
           alias_layer @ extra_layers in
-        Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p
+        Fun.protect
+          ~finally:(fun () ->
+              Option.iter (fun b ->
+                  if Lazy.is_val b then NumS.trace_guard_search_budget (Lazy.force b))
+                guard_budget)
+          (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
         let avs, sig_vs, sig_cn, t = match defsig with
           | None ->
