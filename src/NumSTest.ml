@@ -1323,12 +1323,16 @@ let tests = "NumS" >::: [
     Fun.protect ~finally:(fun () ->
         nodeadcode := saved_nodeadcode;
         deadcode_flag := saved_deadcode) (fun () ->
-        let local_k = VNam (Num_sort, "k") in
-        let qk = {q with uni_v = (fun v -> v = local_k)} in
-        let bvs = vars_of_list [VNam (Num_sort, "i"); VNam (Num_sort, "j")] in
+        let prem1 = numeric_formula "min(1,i)<=0"
+        and concl1 = numeric_formula "i<=j"
+        and prem2 = numeric_formula "0<=k" in
+        let local_vs = fvs_formula prem2 in
+        let qk = {q with cmp_v = (fun _ _ -> Same_params);
+                         uni_v = (fun v -> VarSet.mem v local_vs)} in
+        let bvs = fvs_formula concl1 in
         let run req =
-          let b1 = true, [], numeric_formula "min(1,i)<=0", numeric_formula "i<=j" in
-          let b2 = true, [], numeric_formula "0<=k", numeric_formula req in
+          let b1 = true, [], prem1, concl1 in
+          let b2 = true, [], prem2, numeric_formula req in
           abd qk ~bvs ~xbvs:[] ~upward_of:qk.upward_of ~nonparam_vars:VarSet.empty
             ~discard:[] [b1; b2] in
         deadcode_flag := false;
@@ -1338,10 +1342,9 @@ let tests = "NumS" >::: [
         assert_bool "1<=i kills the min(1,i)<=0 branch under nodeadcode" rejected;
         let _, answer = run "0<=i" in
         assert_bool "0<=i keeps the min(1,i)<=0 branch live and satisfies its goal"
-          (implies_cnj (satisfiable_exn (numeric_formula "min(1,i)<=0" @ answer))
-             (numeric_formula "i<=j"));
+          (implies_cnj (satisfiable_exn (prem1 @ answer)) concl1);
         assert_bool "0<=i satisfies the second branch"
-          (implies_cnj (satisfiable_exn (numeric_formula "0<=k" @ answer))
+          (implies_cnj (satisfiable_exn (prem2 @ answer))
              (numeric_formula "0<=i"))));
 
   "validation checks dead code on premise-only variables under nodeadcode" >:: (fun () ->
