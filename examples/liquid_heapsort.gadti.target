@@ -10,7 +10,7 @@ external val array_set :
 
 external val array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n
 
-external val div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k
+external val div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1].Integer k
 
 external val n2i : ∀n. Integer n → Int
 
@@ -35,12 +35,15 @@ external val plus : Int → Int → Int
 external val int0 : Int
 
 val heapify :
-   ∀i, k, n, a[i ≤ k ∧ 0 ≤ n]. Integer i → Array (a, k) → Integer n → ()
+   ∀i, k, n, a[i ≤ k ∧ 0 ≤ n].
+   Integer i → Array (a, k) → Integer n → ()
 
 val buildheap : ∀k, n, a[k ≤ n]. Integer k → Array (a, n) → ()
 
 val heapsort :
-   ∀i, k, n, a[i ≤ k ∧ k ≤ n]. Integer i → Integer k → Array (a, n) → ()
+   ∀i, k, n, a[i ≤ k ∧ k ≤ n].
+   Integer i → Integer k → Array (a, n) → ()
 
 val print_array :
-   ∀i, k, n[0 ≤ n ∧ k ≤ i]. Array (String, i) → Integer n → Integer k → ()
+   ∀i, k, n[0 ≤ n ∧ k ≤ i].
+   Array (String, i) → Integer n → Integer k → ()

@@ -1665,7 +1665,6 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
 
 
 UNIVERSAL_FLOOR_ROWS = {
-    "liquid_heapsort",
     "liquid_fft_simpler",
     "liquid_fft",
     "liquid_fft_tests",
@@ -1725,8 +1724,8 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 floor_division.EXACT.search(floor_src),
                 f"{base}.gadt must not declare exact div2/div4",
             )
-            # The fft and heapsort rows state the floor contract universally
-            # (#247) and keep the existential version as a second control.
+            # The fft rows state the floor contract universally (#247) and
+            # keep the existential version as a second control.
             existential_path = os.path.join(
                 evaluate.EXAMPLES, base + "_existential_floor.gadt")
             universal = base in UNIVERSAL_FLOOR_ROWS

@@ -115,7 +115,7 @@ liquid_gauss_rowMax_annotated	sprint
 liquid_gauss_rowSwap	dsolve			
 liquid_gauss_simpler	dsolve			
 liquid_gauss_simpler_asserted	dsolve			
-liquid_heapsort	dsolve			Floor division (#190), universal contract (#247); controls are liquid_heapsort_exact and liquid_heapsort_existential_floor.
+liquid_heapsort	dsolve			Floor division (#190); exact control is liquid_heapsort_exact.
 liquid_heapsort_heapify	dsolve			
 liquid_heapsort_heapify_simpler	dsolve			
 liquid_heapsort_heapify_simpler2	dsolve			

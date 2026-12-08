@@ -3766,10 +3766,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort" ());
-      "liquid_heapsort-existential-floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_existential_floor" ());
       "liquid_heapsort-exact" >::
         (fun () ->
            skip_if !debug "debug";

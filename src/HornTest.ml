@@ -602,19 +602,11 @@ let () =
     "a local package takes the indices of the enclosing definition" >:: (fun () ->
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)
-        let source = CheckerTest.fixture_source "liquid_heapsort_existential_floor" in
+        let source = CheckerTest.fixture_source "liquid_heapsort" in
         let annot, _, text = export source in
         assert_header text "; post_3: Ex3 : Integer j → Ex3 (n, k, i), over j, n, k, i";
         assert_header text "; post_5: Ex5 : Integer j → Ex5 (n, k, i, m), over j, n, k, i, m";
         assert_header text "; Existential heads: 0.";
-        check_answer annot;
-        (* Under the universal floor contract div2 has no package, so the
-           numbering starts one lower, and the quotient index chosen at its
-           call is an existential head. *)
-        let annot, _, text = export (CheckerTest.fixture_source "liquid_heapsort") in
-        assert_header text "; post_2: Ex2 : Integer j → Ex2 (n, k, i), over j, n, k, i";
-        assert_header text "; post_4: Ex4 : Integer i → Ex4 (n, k, j), over i, n, k, j";
-        assert_header text "; Existential heads: 1.";
         check_answer annot);
 
     "an index chosen at a call without an equation is an existential head" >:: (fun () ->
