@@ -142,7 +142,7 @@ def run_one(name, flags, source, limit):
         else:
             res["outcome"] = "accepts"
             res["signature"] = signature(
-                open(os.path.join(work, name + ".gadti")).read())
+                ev.read_text(os.path.join(work, name + ".gadti")))
         return res
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -152,7 +152,7 @@ def edits(name, form):
     """The hand-edited variants of a program, fewest additions first."""
     found = []
     for path in glob.glob(os.path.join(FLOOR, "%s.%s.*.gadt" % (name, form))):
-        source = open(path).read()
+        source = ev.read_text(path)
         m = EDIT.match(source)
         found.append((m.group(1) if m else "edited", os.path.basename(path), source))
     return sorted(found, key=lambda e: (e[0].count(","), e[1]))
@@ -359,6 +359,7 @@ def main():
         selected = ev.select_programs(all_rows, args.programs, ["dsolve"])
     except ValueError as e:
         ap.error(str(e))
+    selected_names = {row[0] for row in selected}
     whole = [n for n in ev.dsolve_table()
              if not args.programs or n in args.programs]
     check_flags = [] if args.check_timeout is None else [
@@ -369,21 +370,30 @@ def main():
     rows.sort(key=lambda r: whole.index(r[0]) if r[0] in whole else len(whole))
     runnable = []
     for name, flags in rows:
-        with open(baseline_source_path(name), encoding="utf-8") as f:
-            source = f.read()
+        source = ev.read_text(baseline_source_path(name))
         prims = sorted(set(m.group(1) for m in EXACT.finditer(source)))
         if not prims and name not in whole:
             continue
         runnable.append((name, flags, source, prims))
-    if not runnable:
-        detail = (
-            ", ".join(repr(n) for n in dict.fromkeys(args.programs))
-            if args.programs else "dsolve tier"
-        )
-        ap.error(
-            "selection has no whole DSolve program or exact div2/div4 declaration: %s"
-            % detail
-        )
+    if args.programs:
+        runnable_names = {item[0] for item in runnable}
+        tier_by_name = {row[0]: row[1] for row in all_rows}
+        dropped = []
+        for name in dict.fromkeys(args.programs):
+            if name not in selected_names:
+                dropped.append(
+                    "%r (tier %r, not 'dsolve')" % (name, tier_by_name[name])
+                )
+            elif name not in runnable_names:
+                dropped.append(
+                    "%r (not a whole DSolve program and declares no exact div2/div4)"
+                    % name
+                )
+        if dropped:
+            ap.error("floor_division.py cannot run selected program(s): %s"
+                     % "; ".join(dropped))
+    elif not runnable:
+        ap.error("dsolve tier has no whole DSolve program or exact div2/div4 declaration")
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:

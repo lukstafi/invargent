@@ -1992,9 +1992,19 @@ class SelectionValidationTest(unittest.TestCase):
                 ("mixed_unknown", ["liquid_bcopy", "no_such_program"], ["unknown program(s)", "no_such_program"]),
                 ("non_dsolve_program", ["broader_guard"], ["selection matches no programs", "broader_guard", "dsolve"]),
                 (
+                    "mixed_non_dsolve",
+                    ["liquid_bcopy", "broader_guard"],
+                    ["cannot run selected program(s)", "'broader_guard'", "not 'dsolve'"],
+                ),
+                (
                     "dsolve_without_division_or_whole",
                     ["liquid_bcopy_simpler"],
-                    ["selection has no whole DSolve program or exact div2/div4 declaration", "liquid_bcopy_simpler"],
+                    ["cannot run selected program(s)", "'liquid_bcopy_simpler'", "exact div2/div4"],
+                ),
+                (
+                    "mixed_dsolve_without_division_or_whole",
+                    ["liquid_bcopy", "liquid_bcopy_simpler"],
+                    ["cannot run selected program(s)", "'liquid_bcopy_simpler'", "exact div2/div4"],
                 ),
             ]
             for label, prog_args, expected_fragments in cases:
@@ -2055,6 +2065,7 @@ class DoctestTest(unittest.TestCase):
                 evaluate.ablation_header(scratch)
                 evaluate.liquidhaskell_table()
                 evaluate.dsolve_table()
+                floor_division.edits("liquid_heapsort", "existential")
                 gc.collect()
             resource_warnings = [
                 w for w in caught if issubclass(w.category, ResourceWarning)
