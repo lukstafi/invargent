@@ -1598,7 +1598,7 @@ test (let rec g : Integer = 1 in g)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
-        let exe = Filename.concat (Filename.dirname Sys.executable_name) "Main.exe" in
+        let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
         assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
         let run_cli args =
           let out_file = Filename.temp_file "invargent_cli_278" ".txt" in

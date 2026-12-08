@@ -25,7 +25,8 @@
   HornTest
   StrategyTest
   ProposerTest
-  TraceTest)
+  TraceTest
+  MainExePath)
  (libraries num unix))
 
 (executable
@@ -34,6 +35,16 @@
  (package invargent)
  (modules Main)
  (libraries invargent_lib unix))
+
+; Make `Main.exe` a build dependency of `Tests.exe`, so targeted runs via
+; `dune exec src/Tests.exe -- -only-name ...` always build a fresh CLI binary.
+(rule
+ (target MainExePath.ml)
+ (deps Main.exe)
+ (action
+  (with-stdout-to
+   %{target}
+   (echo "let path = \"Main.exe\"\n"))))
 
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
@@ -44,6 +55,7 @@
  (package invargent)
  (modules
   Tests
+  MainExePath
   TermsTest
   InferTest
   OrderSTest
