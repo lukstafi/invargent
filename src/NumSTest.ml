@@ -21,8 +21,33 @@ let uni_v v = v=VNam (Type_sort, "tx")
 let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
          upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
 
+let make_q ?(same_params=[]) ~unis order =
+  let pos x =
+    let rec find idx = function
+      | [] -> None
+      | y :: rest -> if x = y then Some idx else find (idx + 1) rest in
+    find 0 order in
+  let cmp_v v1 v2 =
+    if List.exists (fun grp -> List.mem v1 grp && List.mem v2 grp) same_params
+    then Same_params
+    else match pos v1, pos v2 with
+      | Some i, Some j when i < j -> Left_of
+      | Some i, Some j when i > j -> Right_of
+      | _ -> Same_quant in
+  let uni_v x = List.mem x unis in
+  {q with cmp_v; uni_v}
+
 let numeric_formula s =
   sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
+
+let run_abd q ~bvs branches =
+  let branches = List.map (fun (prem, concl) ->
+      true, [],
+      (if prem = "" then [] else numeric_formula prem),
+      (if concl = "" then [] else numeric_formula concl))
+      branches in
+  snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+         ~nonparam_vars:VarSet.empty ~discard:[] branches)
 
 let sorted_result_possible ?alternatives ~keys ~witnesses ~admissions ~post pre =
   match common_result_check ?alternatives ~keys ~witnesses ~admissions ~post pre with
@@ -1298,12 +1323,16 @@ let tests = "NumS" >::: [
     Fun.protect ~finally:(fun () ->
         nodeadcode := saved_nodeadcode;
         deadcode_flag := saved_deadcode) (fun () ->
-        let local_k = VNam (Num_sort, "k") in
-        let qk = {q with uni_v = (fun v -> v = local_k)} in
-        let bvs = vars_of_list [VNam (Num_sort, "i"); VNam (Num_sort, "j")] in
+        let prem1 = numeric_formula "min(1,i)<=0"
+        and concl1 = numeric_formula "i<=j"
+        and prem2 = numeric_formula "0<=k" in
+        let local_vs = fvs_formula prem2 in
+        let qk = {q with cmp_v = (fun _ _ -> Same_params);
+                         uni_v = (fun v -> VarSet.mem v local_vs)} in
+        let bvs = fvs_formula concl1 in
         let run req =
-          let b1 = true, [], numeric_formula "min(1,i)<=0", numeric_formula "i<=j" in
-          let b2 = true, [], numeric_formula "0<=k", numeric_formula req in
+          let b1 = true, [], prem1, concl1 in
+          let b2 = true, [], prem2, numeric_formula req in
           abd qk ~bvs ~xbvs:[] ~upward_of:qk.upward_of ~nonparam_vars:VarSet.empty
             ~discard:[] [b1; b2] in
         deadcode_flag := false;
@@ -1313,10 +1342,9 @@ let tests = "NumS" >::: [
         assert_bool "1<=i kills the min(1,i)<=0 branch under nodeadcode" rejected;
         let _, answer = run "0<=i" in
         assert_bool "0<=i keeps the min(1,i)<=0 branch live and satisfies its goal"
-          (implies_cnj (satisfiable_exn (numeric_formula "min(1,i)<=0" @ answer))
-             (numeric_formula "i<=j"));
+          (implies_cnj (satisfiable_exn (prem1 @ answer)) concl1);
         assert_bool "0<=i satisfies the second branch"
-          (implies_cnj (satisfiable_exn (numeric_formula "0<=k" @ answer))
+          (implies_cnj (satisfiable_exn (prem2 @ answer))
              (numeric_formula "0<=i"))));
 
   "validation checks dead code on premise-only variables under nodeadcode" >:: (fun () ->
@@ -2204,26 +2232,6 @@ let tests = "NumS" >::: [
 
   "#179: abd projects rigid pattern indices out of Subopti goals" >:: (fun () ->
     let v name = VNam (Int_sort, name) in
-    let make_q ~unis order =
-      let pos x =
-        let rec find idx = function
-          | [] -> None
-          | y :: rest -> if x = y then Some idx else find (idx + 1) rest in
-        find 0 order in
-      let cmp_v v1 v2 = match pos v1, pos v2 with
-        | Some i, Some j when i < j -> Left_of
-        | Some i, Some j when i > j -> Right_of
-        | _ -> Same_quant in
-      let uni_v x = List.mem x unis in
-      {q with cmp_v; uni_v} in
-    let run_abd q ~bvs branches =
-      let branches = List.map (fun (prem, concl) ->
-          true, [],
-          (if prem = "" then [] else numeric_formula prem),
-          (if concl = "" then [] else numeric_formula concl))
-          branches in
-      snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-             ~nonparam_vars:VarSet.empty ~discard:[] branches) in
     let assert_abd_fails msg q ~bvs branches =
       match run_abd q ~bvs branches with
       | ans ->
@@ -2332,40 +2340,10 @@ let tests = "NumS" >::: [
     assert_bool "witness-only bound 5 <= k is found ahead of 160 parameter bounds"
       (implies_cnj (satisfiable_exn ans_many) (numeric_formula "k = 5")));
 
-  "#183: project_exists charges extremum branch visits against max_rows" >:: (fun () ->
+  "#183" >::: (
     let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
     (* Each atom encodes y_i = min(0, x_i): arms add only equations and one-sided
        bounds, so exploring all 2^k cases combines zero opposite bounds. *)
-    let optis k =
-      List.init k (fun i ->
-          let y = Lin (1, 1, mk_var "y" i) in
-          Opti (y, Add [y; Lin (-1, 1, mk_var "x" i)], dummy_loc)) in
-    let ys k = vars_of_list (List.init k (mk_var "y")) in
-    (* 2^(k+1) - 2 = 14 arm visits for k = 3. *)
-    let cells3 = project_exists ~max_rows:14 ~vars:(ys 3) (optis 3) in
-    assert_equal ~printer:string_of_int 8 (List.length cells3);
-    assert_raises Projection_limit (fun () ->
-        ignore (project_exists ~max_rows:13 ~vars:(ys 3) (optis 3)));
-    assert_raises Projection_limit (fun () ->
-        ignore (project_exists ~max_rows:20 ~vars:(ys 12) (optis 12))));
-
-  "#183: satisfiable and satisfiable_exn charge extremum branch visits against max_rows" >:: (fun () ->
-    let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
-    let optis k =
-      List.init k (fun i ->
-          let y = Lin (1, 1, mk_var "y" i) in
-          Opti (y, Add [y; Lin (-1, 1, mk_var "x" i)], dummy_loc)) in
-    (* A feasible path visits k arms with zero opposite-bound combinations. *)
-    assert_bool "12 feasible extrema fit in max_rows=12"
-      (Aux.is_right (satisfiable ~max_rows:12 (optis 12)));
-    assert_raises Projection_limit (fun () ->
-        ignore (satisfiable ~max_rows:11 (optis 12)));
-    ignore (satisfiable_exn ~max_rows:12 (optis 12));
-    assert_raises Projection_limit (fun () ->
-        ignore (satisfiable_exn ~max_rows:11 (optis 12))));
-
-  "#183: implies_cnj charges extremum branch visits against max_rows" >:: (fun () ->
-    let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
     let optis k =
       List.init k (fun i ->
           let y = Lin (1, 1, mk_var "y" i) in
@@ -2375,42 +2353,59 @@ let tests = "NumS" >::: [
     let neg_sub0 =
       Subopti (Lin (-1, 1, mk_var "y" 0),
                Add [Lin (-1, 1, mk_var "y" 0); Lin (1, 1, mk_var "x" 0)], dummy_loc) in
-    let st3 = satisfiable_exn (optis 3) in
-    assert_bool "implication over 3 extrema fits in max_rows=14"
-      (implies_cnj ~max_rows:14 st3 [neg_sub0]);
-    assert_raises Projection_limit (fun () ->
-        ignore (implies_cnj ~max_rows:13 st3 [neg_sub0]));
-    let st12 = satisfiable_exn (optis 12) in
-    assert_raises Projection_limit (fun () ->
-        ignore (implies_cnj ~max_rows:20 st12 [neg_sub0])));
-
-  "#183: conditional_satisfiable charges extremum branch visits against max_rows" >::: (
-    let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
-    let optis k =
-      List.init k (fun i ->
-          let y = Lin (1, 1, mk_var "y" i) in
-          Opti (y, Add [y; Lin (-1, 1, mk_var "x" i)], dummy_loc)) in
-    let suboptis k =
-      List.init k (fun i ->
-          Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
-    let neg_sub0 =
-      Subopti (Lin (-1, 1, mk_var "y" 0),
-               Add [Lin (-1, 1, mk_var "y" 0); Lin (1, 1, mk_var "x" 0)], dummy_loc) in
-    let impossible = [Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
     [
-      "sparse Subopti self-cover" >:: (fun () ->
-        assert_bool "3-extremum self-cover finishes within budget"
-          (not (conditional_satisfiable ~max_rows:150 (suboptis 3) [suboptis 3, impossible]));
-        (* For 5 sparse Subopti atoms checked against all 5 atoms, derived rows
-           plus the possible step stay under 400 without branch charging, while
-           charging extremum arm visits adds 5 + 5 * 62 = 315 and exceeds 400. *)
+      "project_exists charges extremum branch visits against max_rows" >:: (fun () ->
+        let ys k = vars_of_list (List.init k (mk_var "y")) in
+        (* 2^(k+1) - 2 = 14 arm visits for k = 3. *)
+        let cells3 = project_exists ~max_rows:14 ~vars:(ys 3) (optis 3) in
+        assert_equal ~printer:string_of_int 8 (List.length cells3);
         assert_raises Projection_limit (fun () ->
-            ignore (conditional_satisfiable ~max_rows:400 (suboptis 5) [suboptis 5, impossible])));
-      "sparse Opti zero-row cover" >:: (fun () ->
-        (* For 12 sparse Opti atoms covering neg_sub0, leaf proofs derive 0 rows
-           across all 4096 leaves (only 1 possible step without branch charging). *)
+            ignore (project_exists ~max_rows:13 ~vars:(ys 3) (optis 3)));
         assert_raises Projection_limit (fun () ->
-            ignore (conditional_satisfiable ~max_rows:20 (optis 12) [[neg_sub0], impossible])));
+            ignore (project_exists ~max_rows:20 ~vars:(ys 12) (optis 12))));
+
+      "satisfiable and satisfiable_exn charge extremum branch visits against max_rows" >:: (fun () ->
+        (* A feasible path visits k arms with zero opposite-bound combinations. *)
+        assert_bool "12 feasible extrema fit in max_rows=12"
+          (Aux.is_right (satisfiable ~max_rows:12 (optis 12)));
+        assert_raises Projection_limit (fun () ->
+            ignore (satisfiable ~max_rows:11 (optis 12)));
+        ignore (satisfiable_exn ~max_rows:12 (optis 12));
+        assert_raises Projection_limit (fun () ->
+            ignore (satisfiable_exn ~max_rows:11 (optis 12))));
+
+      "implies_cnj charges extremum branch visits against max_rows" >:: (fun () ->
+        let st3 = satisfiable_exn (optis 3) in
+        assert_bool "implication over 3 extrema fits in max_rows=14"
+          (implies_cnj ~max_rows:14 st3 [neg_sub0]);
+        assert_raises Projection_limit (fun () ->
+            ignore (implies_cnj ~max_rows:13 st3 [neg_sub0]));
+        let st12 = satisfiable_exn (optis 12) in
+        assert_raises Projection_limit (fun () ->
+            ignore (implies_cnj ~max_rows:20 st12 [neg_sub0])));
+
+      "conditional_satisfiable charges extremum branch visits against max_rows" >::: (
+        let suboptis k =
+          List.init k (fun i ->
+              Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
+        let impossible = [Leq (Cst (1, 1), Cst (0, 1), dummy_loc)] in
+        [
+          "sparse Subopti self-cover" >:: (fun () ->
+            (* For 3 sparse Subopti atoms checked against themselves, arm visits add
+               3 + 3 * 14 = 45, plus derived rows and the possible step, well under 150. *)
+            assert_bool "3-extremum self-cover finishes within budget"
+              (not (conditional_satisfiable ~max_rows:150 (suboptis 3) [suboptis 3, impossible]));
+            (* For 5 sparse Subopti atoms checked against all 5 atoms, derived rows
+               plus the possible step stay under 400 without branch charging, while
+               charging extremum arm visits adds 5 + 5 * 62 = 315 and exceeds 400. *)
+            assert_raises Projection_limit (fun () ->
+                ignore (conditional_satisfiable ~max_rows:400 (suboptis 5) [suboptis 5, impossible])));
+          "sparse Opti zero-row cover" >:: (fun () ->
+            (* For 12 sparse Opti atoms covering neg_sub0, leaf proofs derive 0 rows
+               across all 4096 leaves (only 1 possible step without branch charging). *)
+            assert_raises Projection_limit (fun () ->
+                ignore (conditional_satisfiable ~max_rows:20 (optis 12) [[neg_sub0], impossible])));
+        ]);
     ]);
 
   "#184: cross-branch witness preference respects source provenance" >:: (fun () ->
@@ -2418,27 +2413,8 @@ let tests = "NumS" >::: [
     let vx = v Num_sort "x" and vz = v Num_sort "z"
     and vy = v Num_sort "y" and vy1 = v Num_sort "y1" and vy2 = v Num_sort "y2"
     and vn = v Int_sort "n" and vw = v Num_sort "w" in
-    let make_q ~unis order =
-      let pos x =
-        let rec find idx = function
-          | [] -> None
-          | y :: rest -> if x = y then Some idx else find (idx + 1) rest in
-        find 0 order in
-      let cmp_v v1 v2 = match pos v1, pos v2 with
-        | Some i, Some j when i < j -> Left_of
-        | Some i, Some j when i > j -> Right_of
-        | _ -> Same_quant in
-      let uni_v x = List.mem x unis in
-      {q with cmp_v; uni_v} in
-    let run_abd q ~bvs branches =
-      let branches = List.map (fun (prem, concl) ->
-          true, [],
-          (if prem = "" then [] else numeric_formula prem),
-          (if concl = "" then [] else numeric_formula concl))
-          branches in
-      Trace.capture (fun () ->
-          snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-                 ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
+    let run_abd_traced q ~bvs branches =
+      Trace.capture (fun () -> run_abd q ~bvs branches) in
     let has_witness_order lines =
       let needle = "TRACE num_abd witness-order " in
       let n = String.length needle in
@@ -2447,7 +2423,7 @@ let tests = "NumS" >::: [
     (* 1. Earlier-branch source extremum survives in the accumulator and
        promotes x <= y ahead of derived 1/4 <= y in the later branch. *)
     let q_early = make_q ~unis:[vx] [vx; vy] in
-    let ans_early, lines_early = run_abd q_early ~bvs:(VarSet.singleton vx)
+    let ans_early, lines_early = run_abd_traced q_early ~bvs:(VarSet.singleton vx)
         ["", "min(y, 1 + -y) ≤ 0";
          "x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y"] in
     assert_bool "earlier-branch source extremum triggers witness-order"
@@ -2461,7 +2437,7 @@ let tests = "NumS" >::: [
     let q_late = make_q ~unis:[vn; vx] [vn; vx; vy1; vy; vy2] in
     let bvs_late = vars_of_list [vn; vx] in
     let check_late label alias_eqn extremum witness_zero =
-      let ans_late, lines_late = run_abd q_late ~bvs:bvs_late
+      let ans_late, lines_late = run_abd_traced q_late ~bvs:bvs_late
           ["x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y";
            "x ≤ 1/4 ∧ 0 ≤ n ∧ n ≤ 1", alias_eqn ^ " ∧ " ^ extremum] in
       assert_bool (label ^ ": later-branch source extremum triggers witness-order")
@@ -2475,7 +2451,7 @@ let tests = "NumS" >::: [
     (* 2b. Cross-branch alias chain: an earlier branch eliminates y2 -> y while
        a pending branch equates y2 = y1 with an extremum on y1. Solving the
        pending equations against eqs_acc0 connects y and y1. *)
-    let ans_chain, lines_chain = run_abd q_late ~bvs:bvs_late
+    let ans_chain, lines_chain = run_abd_traced q_late ~bvs:bvs_late
         ["", "y2 = y";
          "x ≤ 1/4", "y ≤ x + 1/2 ∧ x ≤ y";
          "x ≤ 1/4 ∧ 0 ≤ n ∧ n ≤ 1", "y2 = y1 ∧ min(y1, 1 + -y1) ≤ 0"] in
@@ -2490,19 +2466,14 @@ let tests = "NumS" >::: [
        the accumulator shares private witness y, but must not trigger
        witness-order in a later branch when no source extremum exists, even if
        an intervening branch repeats that pair under a premise that proves it. *)
-    let q_gen =
-      let base = make_q ~unis:[vn; vx; vz; vw] [vn; vx; vz; vy; vw] in
-      let cmp_v v1 v2 =
-        if (v1 = vn || v1 = vx || v1 = vz) && (v2 = vn || v2 = vx || v2 = vz)
-        then Same_params
-        else base.cmp_v v1 v2 in
-      {base with cmp_v} in
+    let q_gen = make_q ~same_params:[[vn; vx; vz]]
+        ~unis:[vn; vx; vz; vw] [vn; vx; vz; vy; vw] in
     let bvs_gen = vars_of_list [vn; vx; vz] in
     let saved_guard = !guard_choice in
     let run_gen branches =
       Fun.protect ~finally:(fun () -> guard_choice := saved_guard) (fun () ->
           guard_choice := Recover;
-          run_abd q_gen ~bvs:bvs_gen branches) in
+          run_abd_traced q_gen ~bvs:bvs_gen branches) in
     let ans_gen, lines_gen = run_gen
         ["w ≤ 0 ∧ w ≤ z", "w ≤ y";
          "0 ≤ z ∧ z ≤ 1/4 ∧ x ≤ 1/4", "x ≤ y"] in
@@ -2529,7 +2500,7 @@ let tests = "NumS" >::: [
     let q_disch = make_q ~unis:[vx; vz] [vx; vz; vy] in
     let bvs_disch = vars_of_list [vx; vz] in
     let check_disch label branches =
-      let ans_disch, lines_disch = run_abd q_disch ~bvs:bvs_disch branches in
+      let ans_disch, lines_disch = run_abd_traced q_disch ~bvs:bvs_disch branches in
       assert_bool (label ^ ": discharged extremum does not enter the answer")
         (not (has_subopti ans_disch));
       assert_bool (label ^ ": discharged extremum does not trigger witness-order")
@@ -2542,6 +2513,22 @@ let tests = "NumS" >::: [
     check_disch "later"
       ["x ≤ 1/4", "x ≤ y";
        "0 ≤ z ∧ 1 ≤ y", "min(y, 1 + -y) ≤ 0"]);
+
+  "no_scope_viol uses structural equality on repeated VNam in Subopti_w" >:: (fun () ->
+    let fresh_z () = VNam (Num_sort, String.make 1 'z') in
+    let z1 = fresh_z () and z2 = fresh_z () in
+    assert_bool "two VNam allocations must be physically distinct" (z1 != z2 && z1 = z2);
+    let q_z = make_q ~unis:[z1] [z1] in
+    assert_equal Same_quant (q_z.cmp_v z1 z2);
+    let goal =
+      [Subopti (Lin (1, 1, z1),
+                Add [Cst (1, 1); Lin (-1, 1, z2)], dummy_loc)] in
+    let _, ans = abd q_z ~bvs:(VarSet.singleton z1) ~xbvs:[]
+        ~upward_of:q_z.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
+        [true, [], [], goal] in
+    assert_bool "abduction accepts Subopti_w with repeated VNam under Same_quant"
+      (implies_cnj (satisfiable_exn ans) goal &&
+       implies_cnj (satisfiable_exn goal) ans));
 
 ]
 

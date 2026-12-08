@@ -90,11 +90,19 @@ let attempt_str ~retry ~split ~kept_dead =
     | Const_local -> "const-retry-local/" ^ split_mode_str split in
   if kept_dead then base ^ "+keep-dead" else base
 
-let num_abd ~iter_no ~site ~retry ~split ~kept_dead =
+let num_abd ~iter_no ~site ~retry ~split ~kept_dead ~round_int ?retry_budget () =
   if enabled () then
     let site_str = match site with None -> "" | Some s -> " site=" ^ s in
-    emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s t=%.3fs"
-            iter_no site_str (attempt_str ~retry ~split ~kept_dead) (elapsed ()))
+    let retry_str = match retry_budget with
+      | None -> ""
+      | Some (used, limit) -> Printf.sprintf " retry_used=%d retry_limit=%d" used limit in
+    emit (Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s round_int=%b%s t=%.3fs"
+            iter_no site_str (attempt_str ~retry ~split ~kept_dead) round_int retry_str (elapsed ()))
+
+let num_retry ~kind ~used ~limit ~exhausted =
+  if enabled () then
+    emit (Printf.sprintf "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b t=%.3fs"
+            kind used limit exhausted (elapsed ()))
 
 let num_limit check used limit =
   if enabled () then

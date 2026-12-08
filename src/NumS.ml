@@ -1053,7 +1053,7 @@ let no_scope_viol ~cmp_v ~upward_of ~bvs (vars, _, _) =
       (fun u ->
          (* Case of a parameter candidate. *)
          not (VarSet.mem u bvs) && cmp_v v u = Left_of ||
-         u == v || upward_of u v || cmp_v v u = Same_params)
+         u = v || upward_of u v || cmp_v v u = Same_params)
       all_vs
 
 let no_scope_viol_atom ~cmp_v ~upward_of ~bvs = function
@@ -1901,17 +1901,23 @@ exception Omit_trans
    a retry. Each premise equation multiplies the candidates by the number
    of coefficients, so the constants a retry adds to a premise can make one
    search try millions of them. *)
-let retry_fuel = ref None
+type retry_pool = { limit : int; mutable remaining : int }
+let retry_fuel : retry_pool option ref = ref None
 exception Retry_exhausted
 exception Candidates_exhausted
+
+let retry_pool_usage () =
+  match !retry_fuel with
+  | None -> None
+  | Some { limit; remaining } -> Some (limit - remaining, limit)
 
 let spend_retry_fuel () =
   match !retry_fuel with
   | None -> ()
-  | Some fuel when fuel <= 0 -> raise Retry_exhausted
-  | Some fuel -> retry_fuel := Some (fuel - 1)
+  | Some { remaining; _ } when remaining <= 0 -> raise Retry_exhausted
+  | Some pool -> pool.remaining <- pool.remaining - 1
 
-let with_retry_budget ?check ?limit f =
+let with_retry_pool ~kind ?check ?limit f =
   match !retry_fuel with
   | Some _ -> Some (f ())
   | None ->
@@ -1919,12 +1925,23 @@ let with_retry_budget ?check ?limit f =
       match limit with
       | Some n -> max 0 n
       | None -> max 0 (min !abd_timeout_count !abd_candidates_count) in
-    retry_fuel := Some limit;
-    Fun.protect ~finally:(fun () -> retry_fuel := None) (fun () ->
-        try Some (f ())
-        with Retry_exhausted ->
-          Option.iter (fun check -> Trace.num_limit check limit limit) check;
-          None)
+    let pool = { limit; remaining = limit } in
+    retry_fuel := Some pool;
+    let exhausted = ref false in
+    Fun.protect
+      ~finally:(fun () ->
+          retry_fuel := None;
+          Trace.num_retry ~kind ~used:(limit - pool.remaining) ~limit
+            ~exhausted:!exhausted)
+      (fun () ->
+          try Some (f ())
+          with Retry_exhausted ->
+            exhausted := true;
+            Option.iter (fun check -> Trace.num_limit check limit limit) check;
+            None)
+
+let with_retry_budget ?check ?limit f =
+  with_retry_pool ~kind:(Option.value check ~default:"retry") ?check ?limit f
 
 let abd_cands ~spend_first ~spend_candidate
     ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~b_of_v ~upward_of
@@ -3482,7 +3499,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
 
 (* FIXME: eliminate optis from premise, but first try simplifying
    them with both premise and conclusion of a branch. *)
-let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for q ~bvs ~xbvs
+let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
     ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v) ~upward_of
     ~nonparam_vars ~discard ?(iter_no=2) ?caller_checks brs =
   let brs0 = brs and discard0 = discard in
@@ -4019,13 +4036,15 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~split fixed_for
       abd_candidates_flag := exhausted;
       abd_fail_flag := failed in
     match
-      with_retry_budget ~limit:!abd_timeout_count (fun () ->
+      with_retry_pool ~kind:"keep-dead" ~limit:!abd_timeout_count (fun () ->
           let inner_split = ref want_split in
-          let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead ~split:inner_split fixed_for
+          let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead
+            ~kept_dead_budget ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
             ~discard:discard0 ~iter_no ?caller_checks brs0 in
           split := !inner_split;
           kept_dead := true;
+          kept_dead_budget := retry_pool_usage ();
           ans)
     with
     | Some ans -> ans
@@ -5456,8 +5475,8 @@ let abd_projection_limit_msg = "numerical abduction exhausted its projection row
    Every provider keeps its conclusion, including the unconditional ones. *)
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true)
     ~discard ?(iter_no=2) ?trace_site ?caller_checks ?(round_int=false) brs =
-  let run_split ~kept_dead split fixed_for =
-    abd_branches ~round_int ~kept_dead ~split fixed_for q ~bvs ~xbvs
+  let run_split ~kept_dead ~kept_dead_budget split fixed_for =
+    abd_branches ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
       ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
       ?caller_checks brs in
   (* Establishing witness equations first can leave no answer where the
@@ -5466,12 +5485,15 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
      ones fail, within the candidate budget of a retry. Keep the split
      attempt's failure and its hints when both fail. *)
   let run retry_kind fixed_for =
-    let split = ref true and kept_dead = ref false in
-    match run_split ~kept_dead split fixed_for with
+    let split = ref true and kept_dead = ref false and kept_dead_budget = ref None in
+    match run_split ~kept_dead ~kept_dead_budget split fixed_for with
     | ans ->
+      let retry_budget = match retry_pool_usage () with
+        | Some _ as b -> b
+        | None -> !kept_dead_budget in
       Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
         ~split:(if !split then Trace.Split else Trace.Unsplit)
-        ~kept_dead:!kept_dead;
+        ~kept_dead:!kept_dead ~round_int ?retry_budget ();
       ans
     | exception (Terms.Suspect _ as e)
       when !split && Strategy.on Strategy.unsplit_retry ->
@@ -5483,20 +5505,23 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
         abd_fail_flag := failed in
       let unsplit_kept_dead = ref false in
       let unsplit () =
-        run_split ~kept_dead:unsplit_kept_dead (ref false) fixed_for in
-      let ans =
-        try
-          match with_retry_budget ~limit:!abd_timeout_count unsplit with
-          | Some ans -> ans
-          | None -> raise e
-        with
-        | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
-          keep_split_failure (); raise e
-        | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
-        | exn -> keep_split_failure (); raise exn in
-      Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
-        ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead;
-      ans in
+        (* [unsplit] always runs inside the unsplit-fallback pool or an outer
+           pool, so [retry_pool_usage ()] already carries the active budget. *)
+        let ans = run_split ~kept_dead:unsplit_kept_dead
+            ~kept_dead_budget:(ref None) (ref false) fixed_for in
+        Trace.num_abd ~iter_no ~site:trace_site ~retry:retry_kind
+          ~split:Trace.Unsplit_fallback ~kept_dead:!unsplit_kept_dead
+          ~round_int ?retry_budget:(retry_pool_usage ()) ();
+        ans in
+      try
+        match with_retry_pool ~kind:"unsplit-fallback" ~limit:!abd_timeout_count unsplit with
+        | Some ans -> ans
+        | None -> raise e
+      with
+      | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
+        keep_split_failure (); raise e
+      | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
+      | exn -> keep_split_failure (); raise exn in
   match (try run Trace.Direct (fun _ -> MonMap.empty) with Terms.Suspect _ as first ->
     (* A retry may check as many candidates as one search may take steps.
        The retries that succeed in the examples check under a hundred
@@ -5510,8 +5535,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit -> None
       | Failure msg when msg = "int_of_big_int" -> None in
     let retry retry_kind fixed_for =
+      let kind = match retry_kind with
+        | Trace.Const_global -> "const-retry-global"
+        | Trace.Const_local -> "const-retry-local"
+        | Trace.Direct -> assert false in
       attempt (fun () ->
-          match with_retry_budget ~limit:!abd_timeout_count (fun () ->
+          match with_retry_pool ~kind ~limit:!abd_timeout_count (fun () ->
               run retry_kind fixed_for) with
           | Some answer -> Some answer
           | None -> exhausted := true; None) in
