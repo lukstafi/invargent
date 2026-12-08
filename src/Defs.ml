@@ -57,27 +57,31 @@ let interloc loc1 loc2 =
   not (loc1.end_pos.pos_cnum < loc2.beg_pos.pos_cnum ||
          loc1.beg_pos.pos_cnum > loc2.end_pos.pos_cnum)
 
-type sort = Int_sort | Num_sort | Type_sort | Order_sort
+type sort = Int_sort | Num_sort | Type_sort | Order_sort | Lattice_sort
 
 let sort_str = function
   | Int_sort -> "int"
   | Num_sort -> "num"
   | Type_sort -> "type"
   | Order_sort -> "order"
+  | Lattice_sort -> "lattice"
 
 
-let is_numeric_sort = function Int_sort | Num_sort -> true | Type_sort | Order_sort -> false
+let is_numeric_sort = function
+  | Int_sort | Num_sort -> true
+  | Type_sort | Order_sort | Lattice_sort -> false
 
 let subsort actual expected =
   actual = expected || (actual = Int_sort && expected = Num_sort)
 
-let all_sorts = [Type_sort; Int_sort; Num_sort; Order_sort]
+let all_sorts = [Type_sort; Int_sort; Num_sort; Order_sort; Lattice_sort]
 
 let var_letters = function
   | Type_sort -> "abcrst"
   | Int_sort -> "nkijml"
   | Num_sort -> "xyzw"
   | Order_sort -> "opq"
+  | Lattice_sort -> "efgh"
 
 (** Type variables remember the sort selected by their first letter. *)
 type var_name =
@@ -93,7 +97,12 @@ let var_str = function
   | VId _ as d when d = delta -> "δ"
   | VId _ as d when d = delta' -> "δ'"
   | VId (s, i) ->
-    let letter = match s with Int_sort -> 'n' | Num_sort -> 'x' | Type_sort -> 't' | Order_sort -> 'o' in
+    let letter = match s with
+      | Int_sort -> 'n'
+      | Num_sort -> 'x'
+      | Type_sort -> 't'
+      | Order_sort -> 'o'
+      | Lattice_sort -> 'e' in
     Char.escaped letter ^ string_of_int i
 
 module VarSet =

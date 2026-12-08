@@ -2,9 +2,11 @@
     solver running as a separate process on a pipe.
 
     The type sort is one algebraic datatype [Ty] with a constructor per
-    type constructor and arity in use, the numeric sort is [Real], and the
+    type constructor and arity in use, the numeric sort is [Real], the
     order sort is a finite enumeration datatype [Ord] of the program's
-    declared elements plus [O_Bot] and [O_Top].
+    declared elements plus [O_Bot] and [O_Top], and the lattice sort is
+    a bitvector sort [Lat] encoding the declared principal up-sets and
+    one symbolic up-set coordinate.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
@@ -24,7 +26,12 @@ let escape name =
     name;
   Buffer.contents b
 
-let sort_tag = function Type_sort -> "t" | Int_sort -> "i" | Num_sort -> "n" | Order_sort -> "o"
+let sort_tag = function
+  | Type_sort -> "t"
+  | Int_sort -> "i"
+  | Num_sort -> "n"
+  | Order_sort -> "o"
+  | Lattice_sort -> "l"
 
 let var_sym = function
   | VNam (s, n) -> "|" ^ sort_tag s ^ "_" ^ escape n ^ "|"
@@ -40,6 +47,7 @@ let smt_sort = function
   | Int_sort -> "Int"
   | Num_sort -> if !int_mode then "Int" else "Real"
   | Order_sort -> "Ord"
+  | Lattice_sort -> "Lat"
 
 let cns_sym name arity =
   match name with
@@ -81,6 +89,47 @@ let ord_term = function
   | OrderDefs.Top -> "O_Top"
   | OrderDefs.Const s -> ord_const_sym s
   | OrderDefs.OVar v -> var_sym v
+
+(** In Horn export mode, declared lattice constants print as
+    [(|LC_fn_<name>| |LC_cex_<name>|)] so each clause can universally
+    quantify its symbolic counterexample coordinate. *)
+let horn_lattice_mode = ref false
+
+let with_horn_lattice k =
+  let saved = !horn_lattice_mode in
+  horn_lattice_mode := true;
+  Fun.protect ~finally:(fun () -> horn_lattice_mode := saved) k
+
+let lat_const_sym name = "|LC_" ^ escape name ^ "|"
+let lat_fn_sym name = "|LC_fn_" ^ escape name ^ "|"
+let lat_cex_sym name = "|LC_cex_" ^ escape name ^ "|"
+
+let rec lat_term = function
+  | LatticeDefs.Bot -> "L_Bot"
+  | LatticeDefs.Top -> "L_Top"
+  | LatticeDefs.Const s ->
+    if !horn_lattice_mode then "(" ^ lat_fn_sym s ^ " " ^ lat_cex_sym s ^ ")"
+    else lat_const_sym s
+  | LatticeDefs.LVar v -> var_sym v
+  | LatticeDefs.Join (a, b) -> "(ljoin " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+  | LatticeDefs.Meet (a, b) -> "(lmeet " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+
+let lattice_cex_binders lattice =
+  List.map (fun name -> "(" ^ lat_cex_sym name ^ " Bool)")
+    (LatticeDefs.poset_elements lattice)
+
+let lattice_cex_axioms lattice =
+  let elements = Array.of_list (LatticeDefs.poset_elements lattice) in
+  let k = Array.length elements in
+  let acc = ref [] in
+  for i = 1 to k do
+    for j = 1 to k do
+      if i <> j && LatticeDefs.poset_leq_id lattice i j then
+        acc := ("(=> " ^ lat_cex_sym elements.(i - 1) ^ " "
+                ^ lat_cex_sym elements.(j - 1) ^ ")") :: !acc
+    done
+  done;
+  List.rev !acc
 
 exception Unprintable of atom
 
@@ -170,6 +219,10 @@ let ord_atom = function
   | OrderDefs.Eq (a, b, _) -> "(= " ^ ord_term a ^ " " ^ ord_term b ^ ")"
   | OrderDefs.Leq (a, b, _) -> "(oleq " ^ ord_term a ^ " " ^ ord_term b ^ ")"
 
+let lat_atom = function
+  | LatticeDefs.Eq (a, b, _) -> "(= " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+  | LatticeDefs.Leq (a, b, _) -> "(lleq " ^ lat_term a ^ " " ^ lat_term b ^ ")"
+
 (* The graph of a real-valued package witness. Its arguments are numeric
    types so the checker's ordinary formula substitution also reaches them. *)
 let conditional_key_pred = -2
@@ -235,6 +288,7 @@ and at_sort expected t =
       "(" ^ cns_sym c (List.length args) ^ " "
       ^ String.concat " " (List.map2 at_sort sorts args) ^ ")"
     | Alien (Order_term n) -> ord_term n
+    | Alien (Lattice_term n) -> lat_term n
     | Alien (Num_term _) -> assert false
 
 let atom = function
@@ -255,6 +309,7 @@ let atom = function
   | CFalse _ -> "false"
   | A (Num_atom a) -> num_atom a
   | A (Order_atom a) -> ord_atom a
+  | A (Lattice_atom a) -> lat_atom a
   | (PredVarU _ | PredVarB _ | NotEx _ | RetType _) as a -> raise (Unprintable a)
 
 let conj = function
@@ -288,8 +343,12 @@ let exists vs body =
 
 (** The constructors of [Ty]: for each one its name and the sorts of its
     arguments. [Fun] is always present. [order] supplies the finite
-    declared poset for [Ord] and [oleq]. *)
-let declare_types ?(order = OrderDefs.empty_poset) ctors =
+    declared poset for [Ord] and [oleq]. [lattice] supplies the declared
+    generators for [Lat], [ljoin], [lmeet], and [lleq]; when [horn] is
+    false, global symbolic up-set constants [|LC_cex_<c>|] and their
+    monotonicity axioms are emitted alongside [|LC_<c>|]. *)
+let declare_types ?(order = OrderDefs.empty_poset)
+    ?(lattice = LatticeDefs.empty_poset) ?(horn = false) ctors =
   (* A field symbol extends the quoted constructor symbol. *)
   let field sym i s =
     "(" ^ String.sub sym 0 (String.length sym - 1) ^ "." ^ string_of_int i
@@ -325,17 +384,62 @@ let declare_types ?(order = OrderDefs.empty_poset) ctors =
   let ord =
     "(declare-datatypes ((Ord 0)) ((" ^ ord_ctors ^ ")))\n\
      (define-fun oleq ((x Ord) (y Ord)) Bool " ^ oleq_body ^ ")\n" in
-  ord ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
+  let lat_elems = Array.of_list (LatticeDefs.poset_elements lattice) in
+  let k = Array.length lat_elems in
+  let m = if k = 0 then 1 else k + 1 in
+  let zeros = String.make m '0' and ones = String.make m '1' in
+  let lat_header =
+    Printf.sprintf
+      "(define-sort Lat () (_ BitVec %d))\n\
+       (define-fun L_Bot () Lat #b%s)\n\
+       (define-fun L_Top () Lat #b%s)\n\
+       (define-fun ljoin ((x Lat) (y Lat)) Lat (bvor x y))\n\
+       (define-fun lmeet ((x Lat) (y Lat)) Lat (bvand x y))\n\
+       (define-fun lleq ((x Lat) (y Lat)) Bool (= (bvor x y) y))\n"
+      m zeros ones in
+  let lat_consts =
+    if k = 0 then ""
+    else
+      let buf = Buffer.create 256 in
+      for i = 1 to k do
+        let name = lat_elems.(i - 1) in
+        let bits = String.init k (fun r ->
+            if LatticeDefs.poset_leq_id lattice (r + 1) i then '1' else '0') in
+        Buffer.add_string buf
+          (Printf.sprintf
+             "(define-fun %s ((b Bool)) Lat (concat (ite b #b1 #b0) #b%s))\n"
+             (lat_fn_sym name) bits)
+      done;
+      if not horn then (
+        for i = 0 to k - 1 do
+          Buffer.add_string buf
+            (Printf.sprintf "(declare-const %s Bool)\n" (lat_cex_sym lat_elems.(i)))
+        done;
+        List.iter (fun ax ->
+            Buffer.add_string buf (Printf.sprintf "(assert %s)\n" ax))
+          (lattice_cex_axioms lattice);
+        for i = 0 to k - 1 do
+          let name = lat_elems.(i) in
+          Buffer.add_string buf
+            (Printf.sprintf "(define-fun %s () Lat (%s %s))\n"
+               (lat_const_sym name) (lat_fn_sym name) (lat_cex_sym name))
+        done);
+      Buffer.contents buf in
+  ord ^ lat_header ^ lat_consts
+  ^ "(declare-datatypes ((Ty 0)) (((Fun (Fun.0 Ty) (Fun.1 Ty)) "
   ^ String.concat " " (List.map ctor ctors) ^ ")))"
 
 (** Whether an SMT-LIB token is a symbol [declare_types] defines: the sorts,
-    constructors, fields and functions of [Ty] and [Ord]. Kept beside
+    constructors, fields and functions of [Ty], [Ord], and [Lat]. Kept beside
     [declare_types] so that the two change together. *)
 let datatype_symbol tok =
-  List.mem tok ["Ty"; "Ord"; "Fun"; "Fun.0"; "Fun.1"; "O_Bot"; "O_Top"; "oleq"]
+  List.mem tok ["Ty"; "Ord"; "Lat"; "Fun"; "Fun.0"; "Fun.1";
+                "O_Bot"; "O_Top"; "oleq";
+                "L_Bot"; "L_Top"; "ljoin"; "lmeet"; "lleq"]
   || String.starts_with ~prefix:"|T_" tok
   || String.starts_with ~prefix:"|Ex" tok
   || String.starts_with ~prefix:"|OC_" tok
+  || String.starts_with ~prefix:"|LC_" tok
 
 (** Whether SMT-LIB text names a symbol [declare_types] defines. *)
 let mentions_datatypes text =

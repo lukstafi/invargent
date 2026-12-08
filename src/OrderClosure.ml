@@ -29,6 +29,80 @@ let transitive_cl edge_l =
               nodes) nodes) nodes;
   edges
 
+module StrMap = Map.Make (String)
+
+type poset_core = {
+  elements : string array;
+  index : int StrMap.t;
+  leq : bool array array;
+  chains : string list list;
+}
+
+let build_poset_core ?prev ~kind chains =
+  let elems_rev = ref (match prev with
+      | None -> []
+      | Some p -> List.rev (Array.to_list p.elements)) in
+  let index = ref (match prev with
+      | None -> StrMap.empty
+      | Some p -> p.index) in
+  let intern name =
+    match StrMap.find_opt name !index with
+    | Some id -> id
+    | None ->
+      let id = 1 + List.length !elems_rev in
+      elems_rev := name :: !elems_rev;
+      index := StrMap.add name id !index;
+      id in
+  let chain_ids = List.map (List.map intern) chains in
+  let elements = Array.of_list (List.rev !elems_rev) in
+  let size = Array.length elements + 2 in
+  let top = size - 1 in
+  let leq = Array.make_matrix size size false in
+  for i = 0 to size - 1 do
+    leq.(i).(i) <- true;
+    leq.(0).(i) <- true;
+    leq.(i).(top) <- true
+  done;
+  (match prev with
+   | None -> ()
+   | Some p ->
+     let k_old = Array.length p.elements in
+     for i = 1 to k_old do
+       for j = 1 to k_old do
+         if p.leq.(i).(j) then leq.(i).(j) <- true
+       done
+     done);
+  List.iter (fun ids ->
+      let rec add = function
+        | a :: (b :: _ as rest) ->
+          leq.(a).(b) <- true;
+          add rest
+        | _ -> () in
+      add ids) chain_ids;
+  for k = 0 to size - 1 do
+    for i = 0 to size - 1 do
+      if leq.(i).(k) then
+        for j = 0 to size - 1 do
+          if leq.(k).(j) then leq.(i).(j) <- true
+        done
+    done
+  done;
+  let cycle = ref None in
+  for i = 1 to top - 1 do
+    for j = i + 1 to top - 1 do
+      if !cycle = None && leq.(i).(j) && leq.(j).(i) then
+        cycle := Some (elements.(i - 1), elements.(j - 1))
+    done
+  done;
+  match !cycle with
+  | Some (a, b) ->
+    Error (Printf.sprintf "Cycle in %s declaration: %s and %s are mutually ≤" kind a b)
+  | None ->
+    let all_chains = match prev with
+      | None -> chains
+      | Some p -> p.chains @ chains in
+    Ok { elements; index = !index; leq; chains = all_chains }
+
 module type TERM = sig
   type t
   type poset

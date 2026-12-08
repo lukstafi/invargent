@@ -474,12 +474,13 @@ let abstract_choices (ovs, ophi, oty) (avs, aphi, aty) orig_e abs_e
             | _, WScheme _ -> false) refs
       | _ -> false) choices.packages in
   (* Numeric call witnesses can name variables eliminated during numeric
-     abstraction, while order variables and constraints survive intact. *)
+     abstraction, while order and lattice variables and constraints survive intact. *)
+  let is_index_sort s = s = Order_sort || s = Lattice_sort in
   let uses = List.filter (fun (_, (ws, refs)) ->
       ws <> [] &&
-      List.for_all (fun {wvar; _} -> var_sort wvar = Order_sort) ws &&
+      List.for_all (fun {wvar; _} -> is_index_sort (var_sort wvar)) ws &&
       List.for_all (function
-          | _, WScope v -> var_sort v = Order_sort
+          | _, WScope v -> is_index_sort (var_sort v)
           | _, (WScheme _ | WOpened _) -> true) refs) choices.uses in
   {choices with packages; uses}
 
@@ -509,7 +510,7 @@ let abstract_program annot =
           (match prov with
            | Written -> inferred_ex, tys @ fixed, nested @ inferred
            | Inferred -> inferred_ex, fixed, tys @ nested @ inferred)
-        | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
+        | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> inferred_ex, fixed, inferred)
       ([], [], []) annot in
   plan_ex_params ~inferred_ex ~fixed_tys ~inferred_tys;
   let rec go acc roots = function
@@ -574,7 +575,7 @@ let abstract_program annot =
         | ITypConstr (docu, (Extype i as name), _, loc) when Hashtbl.mem ex_params i ->
           let sorts = List.map typ_sort (new_params (Hashtbl.find ex_params i)) in
           ITypConstr (docu, name, sorts, loc), []
-        | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
+        | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> item, [] in
       go (item' :: acc) (List.rev_append item_roots roots) later in
   go [] [] annot
 
@@ -612,7 +613,7 @@ let reject_nonlinear_rational annot =
     | Fun (a, b) -> check_typ loc a; check_typ loc b
     | TCons (_, args) -> List.iter (check_typ loc) args
     | Alien (Num_term t) -> check_term loc t
-    | Alien (Order_term _) -> () in
+    | Alien (Order_term _ | Lattice_term _) -> () in
   let check_atom fallback_loc = function
     | A (Num_atom a) ->
       let loc =
@@ -632,7 +633,7 @@ let reject_nonlinear_rational annot =
     | PredVarB (_, t1, t2, lc) | RetType (t1, t2, lc) ->
       let loc = if lc = dummy_loc then fallback_loc else lc in
       check_typ loc t1; check_typ loc t2
-    | CFalse _ | A (Order_atom _) -> () in
+    | CFalse _ | A (Order_atom _ | Lattice_atom _) -> () in
   let check_scheme loc (_, phi, ty) =
     List.iter (check_atom loc) phi;
     check_typ loc ty in
@@ -657,7 +658,7 @@ let reject_nonlinear_rational annot =
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       check_expr a; check_expr b; check_expr c in
   List.iter (function
-      | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> ()
+      | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> ()
       | IValConstr (_, _, _, phi, args, _, c_args, _, loc) ->
         List.iter (check_atom loc) phi;
         List.iter (check_typ loc) args;
@@ -754,14 +755,33 @@ let normalize_head atom =
     PredVarU (id, TCons (c, args), loc), !eqs
   | _ -> assert false
 
-let clause kind prems goal_text goal ob =
+let clause ~lattice kind prems goal_text goal ob =
   let vars = free_vars prems goal in
   let body = Smt.formula prems in
+  let needs_cex =
+    !Smt.horn_lattice_mode
+    && LatticeDefs.poset_size lattice > 0
+    && (Smt.contains body "|LC_fn_" || Smt.contains goal_text "|LC_fn_") in
+  let body =
+    if not needs_cex then body else
+    match Smt.lattice_cex_axioms lattice with
+    | [] -> body
+    | ax ->
+      if body = "true" then Smt.conj ax
+      else Smt.conj (body :: ax) in
   let text = match kind with
     | Rule | Existential -> "(=> " ^ body ^ " " ^ goal_text ^ ")"
     | Query | Quantified_query ->
       "(=> (and " ^ body ^ " (not " ^ goal_text ^ ")) false)" in
-  {kind; vars; text = Smt.forall vars text; ob}
+  let text =
+    if needs_cex then
+      let var_bs = List.map (fun v ->
+          "(" ^ Smt.var_sym v ^ " " ^ Smt.smt_sort (var_sort v) ^ ")") vars in
+      let all_bs = var_bs @ Smt.lattice_cex_binders lattice in
+      if all_bs = [] then text
+      else "(forall (" ^ String.concat " " all_bs ^ ") " ^ text ^ ")"
+    else Smt.forall vars text in
+  {kind; vars; text; ob}
 
 (* Under [∀vs. prem ⟹ f], an equation of [prem] that binds a variable of
    [vs] substitutes it; a premise that no substitution satisfies makes the
@@ -871,7 +891,7 @@ let normalize_body =
         let a, eqs = normalize_head a in a :: eqs
       else [a])
 
-let rec clauses_of_obligation (ob : Checker.obligation) =
+let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker.obligation) =
   let all = VarSet.union (vars_of_list ob.univ)
       (VarSet.union (fvs_formula ob.prems) (Checker.fvs_f ob.goal)) in
   (* Every variable of an obligation is universal: equations in the
@@ -886,7 +906,7 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
   (* The steps above can expose implications and universals: split them
      into obligations of their own. *)
   if List.exists (function Checker.Imp _ | Checker.All _ -> true | _ -> false) rest
-  then List.concat_map clauses_of_obligation (Checker.split [] prems [] goal) else
+  then List.concat_map (clauses_of_obligation ~lattice) (Checker.split [] prems [] goal) else
   let pred_ls, cons_ls =
     List.partition (fun l -> Smt.is_pred_atom l.Checker.atom) ls in
   let cons_ls = List.concat_map (fun l ->
@@ -900,12 +920,12 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
       let head, eqs = normalize_head l.Checker.atom in
       let prems = prems @ eqs in
       let goal = Checker.Atoms [{l with Checker.atom = head}] in
-      clause Rule prems (Smt.atom head) goal (mk_ob prems goal)) pred_ls in
+      clause ~lattice Rule prems (Smt.atom head) goal (mk_ob prems goal)) pred_ls in
   let query = match cons_ls with
     | [] -> []
     | _ ->
       let goal = Checker.Atoms cons_ls in
-      [clause Query prems (Checker.smt_of goal) goal (mk_ob prems goal)] in
+      [clause ~lattice Query prems (Checker.smt_of goal) goal (mk_ob prems goal)] in
   (* That some instance of a predicate exists, [∃vs. P(vs)], is the
      inhabitation requirement the export turns off in the checker
      ([Checker.inhabited_obligations]); a published scheme that does not
@@ -925,7 +945,7 @@ let rec clauses_of_obligation (ob : Checker.obligation) =
   let quantified = List.filter_map (fun f ->
       if inhabitation f then None else
       let kind = if has_pred f then Existential else Quantified_query in
-      Some (clause kind prems (Checker.smt_of f) f (mk_ob prems f))) rest in
+      Some (clause ~lattice kind prems (Checker.smt_of f) f (mk_ob prems f))) rest in
   rules @ query @ quantified
 
 (** {2 Output} *)
@@ -963,17 +983,19 @@ let pr_header ppf ~source ~roots cls =
 
 (** The clauses of a program, and its roots. *)
 let clauses annot =
+  let lattice = lattice_of_annot_items annot in
   let items, roots, lookup = generate annot in
   let obligations = Checker.obligations_of items in
   let ctors = Checker.collect_constructors ~lookup obligations in
   let clauses = Smt.with_types ctors (fun () ->
-      List.concat_map clauses_of_obligation obligations) in
+      List.concat_map (clauses_of_obligation ~lattice) obligations) in
   clauses, roots, lookup
 
 let export ~source annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
-  let cls, roots, lookup = clauses annot in
+  let lattice = lattice_of_annot_items annot in
+  let cls, roots, lookup = Smt.with_horn_lattice (fun () -> clauses annot) in
   let ch = open_out !output_file in
   Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
       let ppf = Format.formatter_of_out_channel ch in
@@ -981,7 +1003,7 @@ let export ~source annot =
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
         Format.fprintf ppf "%s@\n"
-          (Smt.declare_types ~order
+          (Smt.declare_types ~order ~lattice ~horn:true
              (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
@@ -1056,6 +1078,9 @@ let check_model ?(full=false) annot =
         | ' ' | '\t' | '\n' | '\r' | '(' -> i
         | _ -> stop (i + 1) in
       String.sub rest 0 (stop 0) in
+  let defs = List.filter (fun d ->
+      let n = defined_name d in
+      not (Smt.datatype_symbol n || Smt.datatype_symbol ("|" ^ n ^ "|"))) defs in
   let names = List.map defined_name defs in
   List.iter (fun pr ->
       if not (List.mem (Smt.escape pr.name) names) then
@@ -1065,10 +1090,11 @@ let check_model ?(full=false) annot =
   let quantified = List.exists (fun d ->
       Smt.contains d "(forall" || Smt.contains d "(exists") defs in
   let order = order_of_annot_items annot in
+  let lattice = lattice_of_annot_items annot in
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := quantified;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~order ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items ~order ~lattice ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 
@@ -1078,6 +1104,7 @@ let check_model ?(full=false) annot =
 let check_answer annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
+  let lattice = lattice_of_annot_items annot in
   let cls, _, lookup = clauses annot in
   let defs = List.map (fun pr ->
       "(define-fun " ^ Smt.pred_sym pr.id ^ " "
@@ -1088,6 +1115,6 @@ let check_answer annot =
   let saved = !Checker.quantified_declarations in
   Checker.quantified_declarations := true;
   Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items ~order ~lookup ~declarations:defs items);
+    (fun () -> Checker.check_items ~order ~lattice ~lookup ~declarations:defs items);
   Format.printf "InvarGenT: The inferred answer solves the exported clauses \
                  (%d predicates)@\n%!" (List.length !preds)

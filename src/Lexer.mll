@@ -104,12 +104,19 @@ rule token = parse
   | "num"       { NUM }
   | "int"       { INT_SORT }
   | "order"     { ORDER }
+  | "lattice"   { LATTICE }
   | "type"      { TYPE }
   | "\\bot"     { BOT }
   | "⊥"         { BOT }
   | "top"       { TOP }
   | "\\top"     { TOP }
   | "⊤"         { TOP }
+  | "\\sqcup"   { JOIN }
+  | "⊔"         { JOIN }
+  | "\\/"       { JOIN }
+  | "\\sqcap"   { MEET }
+  | "⊓"         { MEET }
+  | "/\\"       { MEET }
   | "<="        { LESSEQUAL }
   | "≤"         { LESSEQUAL }
   | ';'         { SEMICOLON }
@@ -188,7 +195,9 @@ rule token = parse
       { LIDENT_ABCRST id }
   | (['i' 'j' 'k' 'l' 'm' 'n' 'w' 'x' 'y' 'z'] ident_body*) as id
       { LIDENT_NUMERIC id }
-  | (['d' 'e' 'f' 'g' 'h' 'u' 'v'] ident_body*) as id
+  | (['e' 'f' 'g' 'h'] ident_body*) as id
+      { LIDENT_EFGH id }
+  | (['d' 'u' 'v'] ident_body*) as id
       { LIDENT_RESERVED id }
   | (['o' 'p' 'q'] ident_body*) as id
       { LIDENT_OPQ id }

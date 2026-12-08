@@ -304,6 +304,12 @@ let rec pr_struct_items ~funtys ~lettys constrs ppf defined defining prog =
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>(* order@ %a *)@]@\n" OrderDefs.pr_chains chains;
     pr_struct_items ~funtys ~lettys constrs ppf defined defining prog
+  | ILatticeDecl (docu, chains, _)::prog ->
+    (match docu with
+     | None -> ()
+     | Some doc -> fprintf ppf "(**%s*)@\n" doc);
+    fprintf ppf "@[<2>(* lattice@ %a *)@]@\n" LatticeDefs.pr_chains chains;
+    pr_struct_items ~funtys ~lettys constrs ppf defined defining prog
   | ITypConstr (docu, c_n, sorts, loc)::prog ->
     if not (CNames.is_empty defining || CNames.mem c_n defining)
     then raise (Report_toplevel ("Undefined type constructor(s) "^

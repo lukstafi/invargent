@@ -68,7 +68,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let sb = (unify ~use_quants:false q (p_formula "ta = (Box tb)")).cnj_typ in
-    let validation = [fvs_sb sb, (sb, NumS.empty_state, OrderS.empty_state)] in
+    let validation = [fvs_sb sb, (sb, NumS.empty_state, OrderS.empty_state, LatticeS.empty_state)] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
   "an impossible interval yields no local restriction" >:: (fun () ->
@@ -80,7 +80,7 @@ let tests = "Abduction" >::: [
     let old_no_num_abduction = !no_num_abduction in
     no_num_abduction := true;
     Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let keys = p_formula
         ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
          "m = max(-1, 24 i + -19)") in
@@ -102,7 +102,7 @@ let tests = "Abduction" >::: [
       let old_no_num_abduction = !no_num_abduction in
       no_num_abduction := true;
       Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
-      let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+      let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
       let keys = p_formula
           ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
            "m = max(-1, 24 i + -19) ∧ 0 ≤ n ∧ n ≤ 3") in
@@ -134,7 +134,7 @@ let tests = "Abduction" >::: [
        revalidation must restore both admitted states. *)
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let i_var = VNam (Int_sort, "i") in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let check xbvs brs =
       Terms.reset_state ();
       Infer.reset_state ();
@@ -162,7 +162,7 @@ let tests = "Abduction" >::: [
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let i_var = VNam (Int_sort, "i") and m_var = VNam (Int_sort, "m") in
     let scope_i = VarSet.singleton i_var and scope_m = VarSet.singleton m_var in
     let domain = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
@@ -195,7 +195,7 @@ let tests = "Abduction" >::: [
 
   "unrelated owner scopes do not exhaust revalidation budget" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -223,7 +223,7 @@ let tests = "Abduction" >::: [
 
   "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -260,7 +260,7 @@ let tests = "Abduction" >::: [
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let bvs = VarSet.add (VNam (Int_sort, "n")) (VarSet.singleton (VNam (Int_sort, "i"))) in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ 0 ≤ n" in
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
@@ -281,7 +281,7 @@ let tests = "Abduction" >::: [
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let n_var = VNam (Int_sort, "n") in
     let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6 ∧ l = 0" in
     (* Negating m + l <= 4 has a larger formula size than negating n <= 0, so
@@ -302,7 +302,7 @@ let tests = "Abduction" >::: [
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let i_var = VNam (Int_sort, "i") in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
     (* The impossible guard can propose 1 <= i while the live guard requires
@@ -416,7 +416,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       upward_of = (fun _ _ -> true);
       b_renaming = (fun _ -> VarMap.empty);
     } in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()} in
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let br_concl = [
       A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o1, OrderDefs.OVar p1, lc)));
       Eqty (TVar o1, TVar o, lc);

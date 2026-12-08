@@ -152,6 +152,7 @@ let cns_str = function
 type alien_subterm =
   | Num_term of NumDefs.term
   | Order_term of OrderDefs.term
+  | Lattice_term of LatticeDefs.term
 
 type typ =
   | TVar of var_name
@@ -345,6 +346,7 @@ let rec typ_out t =
 let alien_term_size = function
   | Num_term t -> NumDefs.term_size t
   | Order_term t -> OrderDefs.term_size t
+  | Lattice_term t -> LatticeDefs.term_size t
 
 let typ_size = typ_fold
     {(typ_make_fold (fun i j -> i+j+1) 1)
@@ -353,10 +355,12 @@ let typ_size = typ_fold
 let fvs_alien_term = function
   | Num_term t -> NumDefs.fvs_term t
   | Order_term t -> OrderDefs.fvs_term t
+  | Lattice_term t -> LatticeDefs.fvs_term t
 
 let has_var_alien_term v = function
   | Num_term t -> NumDefs.has_var_term v t
   | Order_term t -> OrderDefs.has_var_term v t
+  | Lattice_term t -> LatticeDefs.has_var_term v t
 
 let fvs_typ = typ_fold
     {(typ_make_fold VarSet.union VarSet.empty)
@@ -387,6 +391,13 @@ let order_unbox ~t2 lc = function
     raise (Contradiction (Order_sort, "sort mismatch",
                           Some (t2, t), lc))
 
+let lattice_unbox ~t2 lc = function
+  | Alien (Lattice_term t) -> t
+  | TVar v when var_sort v = Lattice_sort -> LatticeDefs.LVar v
+  | t ->
+    raise (Contradiction (Lattice_sort, "sort mismatch",
+                          Some (t2, t), lc))
+
 let num_v_unbox v2 lc = function
   | Alien (Num_term t) -> t
   | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1,1,v)
@@ -401,11 +412,20 @@ let order_v_unbox v2 lc = function
     raise (Contradiction (Order_sort, "sort mismatch",
                           Some (TVar v2, t), lc))
 
+let lattice_v_unbox v2 lc = function
+  | Alien (Lattice_term t) -> t
+  | TVar v when var_sort v = Lattice_sort -> LatticeDefs.LVar v
+  | t ->
+    raise (Contradiction (Lattice_sort, "sort mismatch",
+                          Some (TVar v2, t), lc))
+
 let subst_alien_term sb = function
   | Num_term t ->
     Num_term (NumDefs.subst_term num_v_unbox sb t)
   | Order_term t ->
     Order_term (OrderDefs.subst_term order_v_unbox sb t)
+  | Lattice_term t ->
+    Lattice_term (LatticeDefs.subst_term lattice_v_unbox sb t)
 
 let subst_typ sb t =
   if VarMap.is_empty sb then t
@@ -418,6 +438,7 @@ let subst_typ sb t =
 let hvsubst_alien_term sb = function
   | Num_term t -> Num_term (NumDefs.hvsubst_term sb t)
   | Order_term t -> Order_term (OrderDefs.hvsubst_term sb t)
+  | Lattice_term t -> Lattice_term (LatticeDefs.hvsubst_term sb t)
 
 let hvsubst_typ sb =
   typ_map {typ_id_map with
@@ -504,6 +525,7 @@ let map_in_subst f =
 type alien_atom =
   | Num_atom of NumDefs.atom
   | Order_atom of OrderDefs.atom
+  | Lattice_atom of LatticeDefs.atom
 
 type atom =
   | Eqty of typ * typ * loc
@@ -519,6 +541,7 @@ let a_num a = A (Num_atom a)
 let fvs_alien_atom = function
   | Num_atom a -> NumDefs.fvs_atom a
   | Order_atom a -> OrderDefs.fvs_atom a
+  | Lattice_atom a -> LatticeDefs.fvs_atom a
 
 let fvs_atom = function
   | Eqty (t1, t2, _) ->
@@ -537,11 +560,13 @@ let prim_constr_var = function
   | RetType (TVar v, _, _) -> Some v
   | A (Num_atom a) -> NumDefs.prim_constr_var a
   | A (Order_atom a) -> OrderDefs.prim_constr_var a
+  | A (Lattice_atom a) -> LatticeDefs.prim_constr_var a
   | _ -> None
 
 let alien_atom_loc = function
-  | Num_atom a -> NumDefs.atom_loc a  
-  | Order_atom a -> OrderDefs.atom_loc a  
+  | Num_atom a -> NumDefs.atom_loc a
+  | Order_atom a -> OrderDefs.atom_loc a
+  | Lattice_atom a -> LatticeDefs.atom_loc a
 
 let atom_loc = function
   | Eqty (_, _, loc) | CFalse loc
@@ -553,6 +578,7 @@ let atom_loc = function
 let replace_loc_alien_atom loc = function
   | Num_atom a -> Num_atom (NumDefs.replace_loc_atom loc a)
   | Order_atom a -> Order_atom (OrderDefs.replace_loc_atom loc a)
+  | Lattice_atom a -> Lattice_atom (LatticeDefs.replace_loc_atom loc a)
 
 let replace_loc_atom loc = function
   | Eqty (t1, t2, _) -> Eqty (t1, t2, loc)
@@ -566,6 +592,7 @@ let replace_loc_atom loc = function
 let eq_alien_atom = function
   | Num_atom a1, Num_atom a2 -> NumDefs.eq_atom a1 a2
   | Order_atom a1, Order_atom a2 -> OrderDefs.eq_atom a1 a2
+  | Lattice_atom a1, Lattice_atom a2 -> LatticeDefs.eq_atom a1 a2
   | _ -> false
 
 let eq_atom a1 a2 =
@@ -592,6 +619,7 @@ let formula_diff cnj1 cnj2 =
 let subst_alien_atom sb = function
   | Num_atom a -> Num_atom (NumDefs.subst_atom num_v_unbox sb a)
   | Order_atom a -> Order_atom (OrderDefs.subst_atom order_v_unbox sb a)
+  | Lattice_atom a -> Lattice_atom (LatticeDefs.subst_atom lattice_v_unbox sb a)
 
 let subst_atom sb = function
   | Eqty (t1, t2, loc) -> Eqty (subst_typ sb t1, subst_typ sb t2, loc)
@@ -609,6 +637,8 @@ let hvsubst_alien_atom sb = function
     Num_atom (NumDefs.hvsubst_atom sb a)
   | Order_atom a ->
     Order_atom (OrderDefs.hvsubst_atom sb a)
+  | Lattice_atom a ->
+    Lattice_atom (LatticeDefs.hvsubst_atom sb a)
 
 let hvsubst_atom sb = function
   | Eqty (t1, t2, loc) -> Eqty (hvsubst_typ sb t1, hvsubst_typ sb t2, loc)
@@ -651,6 +681,7 @@ let subst_fo_atom sb = function
 let alien_atom_size = function
   | Num_atom a -> NumDefs.atom_size a
   | Order_atom a -> OrderDefs.atom_size a
+  | Lattice_atom a -> LatticeDefs.atom_size a
 
 let atom_size = function
   | Eqty (t1, t2, _) -> typ_size t1 + typ_size t2 + 1
@@ -667,14 +698,16 @@ type sep_formula = {
   cnj_typ : subst;
   cnj_num : NumDefs.formula;
   cnj_ord : OrderDefs.formula;
+  cnj_lat : LatticeDefs.formula;
   cnj_so : formula
 }
 
-type ('a, 'b, 'c, 'd) sep_sorts = {
+type ('a, 'b, 'c, 'd, 'e) sep_sorts = {
   at_typ : 'a;
   at_num : 'b;
   at_ord : 'c;
-  at_so : 'd
+  at_lat : 'd;
+  at_so : 'e
 }
 
 let fvs_formula phi =
@@ -700,6 +733,7 @@ let update_sep ?(typ_updated=false) ~more phi =
      else update_sb ~more_sb:more.cnj_typ phi.cnj_typ;
    cnj_num = more.cnj_num @ phi.cnj_num;
    cnj_ord = more.cnj_ord @ phi.cnj_ord;
+   cnj_lat = more.cnj_lat @ phi.cnj_lat;
    cnj_so = more.cnj_so @ phi.cnj_so}
 
 let typ_sort = function
@@ -707,64 +741,76 @@ let typ_sort = function
   | TVar (VNam (s, _) | VId (s, _)) -> s
   | Alien (Num_term t) -> NumDefs.term_sort t
   | Alien (Order_term _) -> Order_sort
+  | Alien (Lattice_term _) -> Lattice_sort
 
 let sep_formulas cnj =
-  let cnj_typ, cnj_num, cnj_ord, cnj_so = List.fold_left
-    (fun (cnj_typ, cnj_num, cnj_ord, cnj_so) ->
+  let cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so = List.fold_left
+    (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
       | (Eqty (TVar v, t, lc) | Eqty (t, TVar v, lc))
         when var_sort v = Type_sort ->
-        VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_so
+        VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
-        ::cnj_num, cnj_ord, cnj_so
+        ::cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
-        ::cnj_ord, cnj_so
+        ::cnj_ord, cnj_lat, cnj_so
+      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+        cnj_typ, cnj_num, cnj_ord,
+        LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
+        ::cnj_lat, cnj_so
       | Eqty _ -> assert false
-      | A (Num_atom a) -> cnj_typ, a::cnj_num, cnj_ord, cnj_so
-      | A (Order_atom a) -> cnj_typ, cnj_num, a::cnj_ord, cnj_so
+      | A (Num_atom a) -> cnj_typ, a::cnj_num, cnj_ord, cnj_lat, cnj_so
+      | A (Order_atom a) -> cnj_typ, cnj_num, a::cnj_ord, cnj_lat, cnj_so
+      | A (Lattice_atom a) -> cnj_typ, cnj_num, cnj_ord, a::cnj_lat, cnj_so
       | (PredVarU _ | PredVarB _ | NotEx _ | CFalse _ | RetType _) as a ->
-        cnj_typ, cnj_num, cnj_ord, a::cnj_so)
-    (VarMap.empty, [], [], []) cnj in
-  {cnj_typ; cnj_num; cnj_ord; cnj_so}
+        cnj_typ, cnj_num, cnj_ord, cnj_lat, a::cnj_so)
+    (VarMap.empty, [], [], [], []) cnj in
+  {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so}
 
 let sep_unsolved cnj =
   let new_notex = ref false in
-  let at_typ, at_num, at_ord, at_so = List.fold_left
-    (fun (cnj_typ, cnj_num, cnj_ord, cnj_so) ->
+  let at_typ, at_num, at_ord, at_lat, at_so = List.fold_left
+    (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
       | Eqty (t1, t2, loc) when typ_sort t1 = Type_sort ->
-        (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_so
+        (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
-        ::cnj_num, cnj_ord, cnj_so
+        ::cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
-        ::cnj_ord, cnj_so
+        ::cnj_ord, cnj_lat, cnj_so
+      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+        cnj_typ, cnj_num, cnj_ord,
+        LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
+        ::cnj_lat, cnj_so
       | Eqty _ -> assert false
-      | A (Num_atom a) -> cnj_typ, a::cnj_num, cnj_ord, cnj_so
-      | A (Order_atom a) -> cnj_typ, cnj_num, a::cnj_ord, cnj_so
+      | A (Num_atom a) -> cnj_typ, a::cnj_num, cnj_ord, cnj_lat, cnj_so
+      | A (Order_atom a) -> cnj_typ, cnj_num, a::cnj_ord, cnj_lat, cnj_so
+      | A (Lattice_atom a) -> cnj_typ, cnj_num, cnj_ord, a::cnj_lat, cnj_so
       | NotEx _ as a ->
-        new_notex := true; cnj_typ, cnj_num, cnj_ord, a::cnj_so
+        new_notex := true; cnj_typ, cnj_num, cnj_ord, cnj_lat, a::cnj_so
       | (PredVarU _ | PredVarB _ | CFalse _ | RetType _) as a ->
-        cnj_typ, cnj_num, cnj_ord, a::cnj_so)
-    ([], [], [], []) cnj in
-  !new_notex, {at_typ; at_num; at_ord; at_so}
+        cnj_typ, cnj_num, cnj_ord, cnj_lat, a::cnj_so)
+    ([], [], [], [], []) cnj in
+  !new_notex, {at_typ; at_num; at_ord; at_lat; at_so}
 
 let assoc_to_formula sb =
   List.fold_left (fun acc (v, (t,loc)) -> Eqty (TVar v, t, loc)::acc) [] sb
 let to_formula sb =
   VarMap.fold (fun v (t,loc) acc -> Eqty (TVar v, t, loc)::acc) sb []
 
-let unsep_formulas {cnj_typ; cnj_so; cnj_num; cnj_ord} =
+let unsep_formulas {cnj_typ; cnj_so; cnj_num; cnj_ord; cnj_lat} =
   cnj_so @ to_formula cnj_typ
   @ List.map (fun a -> A (Num_atom a)) cnj_num
   @ List.map (fun a -> A (Order_atom a)) cnj_ord
+  @ List.map (fun a -> A (Lattice_atom a)) cnj_lat
 
 let replace_loc loc phi =
   List.map (replace_loc_atom loc) phi
@@ -793,6 +839,7 @@ let predvar_id = ref 0
 
 type struct_item =
 | OrderDecl of string option * string list list * loc
+| LatticeDecl of string option * string list list * loc
 | TypConstr of string option * cns_name * sort list * loc
 | PrimTyp of string option * cns_name * sort list * string * loc
 | ValConstr of
@@ -861,6 +908,7 @@ type provenance =
 
 type annot_item =
 | IOrderDecl of string option * string list list * loc
+| ILatticeDecl of string option * string list list * loc
 | ITypConstr of string option * cns_name * sort list * loc
 | IPrimTyp of string option * cns_name * sort list * string * loc
 | IValConstr of
@@ -886,6 +934,7 @@ let rec enc_funtype res = function
 
 let typ_scheme_of_item ?(env=[]) = function
 | OrderDecl _ -> raise Not_found
+| LatticeDecl _ -> raise Not_found
 | TypConstr _ -> raise Not_found
 | PrimTyp _ -> raise Not_found
 | ValConstr (_, _, vs, phi, args, c_n, c_args, _) ->
@@ -908,6 +957,7 @@ let convert = function
 let alien_atom_sort = function
   | Num_atom _ -> Num_sort
   | Order_atom _ -> Order_sort
+  | Lattice_atom _ -> Lattice_sort
 
 let atom_sort = function
   | Eqty (t1, t2, lc) ->
@@ -1234,14 +1284,17 @@ let pr_unique_conjuncts () =
 let pr_alien_atom ppf = function
   | Num_atom a -> NumDefs.pr_atom ppf a
   | Order_atom a -> OrderDefs.pr_atom ppf a
+  | Lattice_atom a -> LatticeDefs.pr_atom ppf a
 
 let pr_alien_ty ppf = function
   | Num_term t -> NumDefs.pr_term ppf t
   | Order_term t -> OrderDefs.pr_term ppf t
+  | Lattice_term t -> LatticeDefs.pr_term ppf t
 
 let alien_no_parens = function
   | Num_term t -> NumDefs.term_no_parens t
   | Order_term t -> OrderDefs.term_no_parens t
+  | Lattice_term t -> LatticeDefs.term_no_parens t
 
 (* Using "X" because "script chi" is not available on all systems. *)
 let rec pr_atom_with pr_conj ppf = function
@@ -1424,11 +1477,26 @@ let check_order_term poset loc = function
     raise (Report_toplevel ("Undeclared order element " ^ name, Some loc))
   | _ -> ()
 
+let rec check_lattice_term ?(order = OrderDefs.empty_poset) ?future_lattice poset loc = function
+  | LatticeDefs.Bot | LatticeDefs.Top | LatticeDefs.LVar _ -> ()
+  | LatticeDefs.Const name ->
+    if OrderDefs.poset_mem order name then
+      raise (Report_toplevel ("Order element " ^ name ^ " cannot be used in a lattice term", Some loc))
+    else if not (LatticeDefs.poset_mem poset name) then
+      (match future_lattice with
+       | Some fl when LatticeDefs.poset_mem fl name ->
+         raise (Report_toplevel ("Lattice constant " ^ name ^ " used before its lattice declaration", Some loc))
+       | _ ->
+         raise (Report_toplevel ("Undeclared lattice constant " ^ name, Some loc)))
+  | LatticeDefs.Join (a, b) | LatticeDefs.Meet (a, b) ->
+    check_lattice_term ~order ?future_lattice poset loc a;
+    check_lattice_term ~order ?future_lattice poset loc b
+
 let rec check_order_consts_typ poset loc = function
   | TVar _ -> ()
   | Fun (a, b) -> check_order_consts_typ poset loc a; check_order_consts_typ poset loc b
   | TCons (_, args) -> List.iter (check_order_consts_typ poset loc) args
-  | Alien (Num_term _) -> ()
+  | Alien (Num_term _ | Lattice_term _) -> ()
   | Alien (Order_term t) -> check_order_term poset loc t
 
 let check_order_consts_atom poset loc = function
@@ -1440,66 +1508,182 @@ let check_order_consts_atom poset loc = function
   | A (Order_atom (OrderDefs.Eq (a, b, lc) | OrderDefs.Leq (a, b, lc))) ->
     let lc = if lc = dummy_loc then loc else lc in
     check_order_term poset lc a; check_order_term poset lc b
-  | A (Num_atom _) | CFalse _ -> ()
+  | A (Num_atom _ | Lattice_atom _) | CFalse _ -> ()
 
 let check_order_consts_scheme poset loc (_, phi, t) =
   check_order_consts_typ poset loc t;
   List.iter (check_order_consts_atom poset loc) phi
+
+let rec check_lattice_consts_typ poset loc = function
+  | TVar _ -> ()
+  | Fun (a, b) -> check_lattice_consts_typ poset loc a; check_lattice_consts_typ poset loc b
+  | TCons (_, args) -> List.iter (check_lattice_consts_typ poset loc) args
+  | Alien (Num_term _ | Order_term _) -> ()
+  | Alien (Lattice_term t) -> check_lattice_term poset loc t
+
+let check_lattice_consts_atom poset loc = function
+  | Eqty (a, b, lc) | PredVarB (_, a, b, lc) | RetType (a, b, lc) ->
+    let lc = if lc = dummy_loc then loc else lc in
+    check_lattice_consts_typ poset lc a; check_lattice_consts_typ poset lc b
+  | PredVarU (_, t, lc) | NotEx (t, lc) ->
+    check_lattice_consts_typ poset (if lc = dummy_loc then loc else lc) t
+  | A (Lattice_atom (LatticeDefs.Eq (a, b, lc) | LatticeDefs.Leq (a, b, lc))) ->
+    let lc = if lc = dummy_loc then loc else lc in
+    check_lattice_term poset lc a; check_lattice_term poset lc b
+  | A (Num_atom _ | Order_atom _) | CFalse _ -> ()
+
+let check_lattice_consts_scheme poset loc (_, phi, t) =
+  check_lattice_consts_typ poset loc t;
+  List.iter (check_lattice_consts_atom poset loc) phi
 
 let rec typ_uses_order = function
   | TVar v -> var_sort v = Order_sort
   | Fun (a, b) -> typ_uses_order a || typ_uses_order b
   | TCons (_, args) -> List.exists typ_uses_order args
   | Alien (Order_term _) -> true
-  | Alien (Num_term _) -> false
+  | Alien (Num_term _ | Lattice_term _) -> false
 
 let atom_uses_order = function
   | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
     typ_uses_order a || typ_uses_order b
   | PredVarU (_, t, _) | NotEx (t, _) -> typ_uses_order t
   | A (Order_atom _) -> true
-  | A (Num_atom _) | CFalse _ -> false
+  | A (Num_atom _ | Lattice_atom _) | CFalse _ -> false
 
 let formula_uses_order phi = List.exists atom_uses_order phi
 
-let rec resolve_order_typ poset loc = function
-  | TCons (CNam name, []) when OrderDefs.poset_mem poset name ->
+let rec typ_uses_lattice = function
+  | TVar v -> var_sort v = Lattice_sort
+  | Fun (a, b) -> typ_uses_lattice a || typ_uses_lattice b
+  | TCons (_, args) -> List.exists typ_uses_lattice args
+  | Alien (Lattice_term _) -> true
+  | Alien (Num_term _ | Order_term _) -> false
+
+let atom_uses_lattice = function
+  | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->
+    typ_uses_lattice a || typ_uses_lattice b
+  | PredVarU (_, t, _) | NotEx (t, _) -> typ_uses_lattice t
+  | A (Lattice_atom _) -> true
+  | A (Num_atom _ | Order_atom _) | CFalse _ -> false
+
+let formula_uses_lattice phi = List.exists atom_uses_lattice phi
+
+let coerce_bare_extremum_to_lattice = function
+  | Alien (Order_term OrderDefs.Bot) -> Alien (Lattice_term LatticeDefs.Bot)
+  | Alien (Order_term OrderDefs.Top) -> Alien (Lattice_term LatticeDefs.Top)
+  | t -> t
+
+let rec resolve_index_typ ?(lookup = fun _ -> None) ?future_lattice ~order ~lattice loc = function
+  | TCons (CNam name, []) when OrderDefs.poset_mem order name ->
     Alien (Order_term (OrderDefs.Const name))
-  | TCons (CNam name, _ :: _) when OrderDefs.poset_mem poset name ->
+  | TCons (CNam name, _ :: _) when OrderDefs.poset_mem order name ->
     raise (Report_toplevel ("Order element " ^ name ^ " takes no type arguments", Some loc))
+  | TCons (CNam name, []) when LatticeDefs.poset_mem lattice name ->
+    Alien (Lattice_term (LatticeDefs.Const name))
+  | TCons (CNam name, _ :: _) when LatticeDefs.poset_mem lattice name ->
+    raise (Report_toplevel ("Lattice constant " ^ name ^ " takes no type arguments", Some loc))
+  | TCons (CNam name, _)
+    when (match future_lattice with Some fl -> LatticeDefs.poset_mem fl name | None -> false) ->
+    raise (Report_toplevel ("Lattice constant " ^ name ^ " used before its lattice declaration", Some loc))
   | TCons (c, args) ->
-    TCons (c, List.map (resolve_order_typ poset loc) args)
+    let args = List.map (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc) args in
+    let args = match lookup c with
+      | Some sorts when List.length sorts = List.length args ->
+        List.map2 (fun expected arg ->
+            if expected = Lattice_sort then coerce_bare_extremum_to_lattice arg
+            else arg) sorts args
+      | _ -> args in
+    TCons (c, args)
   | Fun (a, b) ->
-    Fun (resolve_order_typ poset loc a, resolve_order_typ poset loc b)
+    Fun (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc a,
+         resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc b)
+  | Alien (Order_term (OrderDefs.Const name))
+    when LatticeDefs.poset_mem lattice name ->
+    Alien (Lattice_term (LatticeDefs.Const name))
+  | Alien (Order_term (OrderDefs.Const name))
+    when (match future_lattice with Some fl -> LatticeDefs.poset_mem fl name | None -> false) ->
+    raise (Report_toplevel ("Lattice constant " ^ name ^ " used before its lattice declaration", Some loc))
   | Alien (Order_term t) as ty ->
-    check_order_term poset loc t;
+    check_order_term order loc t;
+    ty
+  | Alien (Lattice_term t) as ty ->
+    check_lattice_term ~order ?future_lattice lattice loc t;
     ty
   | (TVar _ | Alien (Num_term _)) as ty -> ty
 
-let resolve_order_atom poset loc = function
+let order_term_to_lattice_opt ~order ?future_lattice ~lattice loc = function
+  | OrderDefs.Bot -> Some LatticeDefs.Bot
+  | OrderDefs.Top -> Some LatticeDefs.Top
+  | OrderDefs.Const name ->
+    if OrderDefs.poset_mem order name then
+      raise (Report_toplevel ("Cannot compare order and lattice terms", Some loc))
+    else (
+      check_lattice_term ~order ?future_lattice lattice loc (LatticeDefs.Const name);
+      Some (LatticeDefs.Const name))
+  | OrderDefs.OVar _ ->
+    raise (Report_toplevel ("Cannot compare order and lattice terms", Some loc))
+
+let is_lattice_const_in ?future_lattice lattice = function
+  | OrderDefs.Const name ->
+    LatticeDefs.poset_mem lattice name ||
+    (match future_lattice with Some fl -> LatticeDefs.poset_mem fl name | None -> false)
+  | _ -> false
+
+let resolve_index_atom ?(lookup = fun _ -> None) ?future_lattice ~order ~lattice loc = function
   | Eqty (a, b, lc) ->
     let use_lc = if lc = dummy_loc then loc else lc in
-    let a = resolve_order_typ poset use_lc a
-    and b = resolve_order_typ poset use_lc b in
+    let a = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc a
+    and b = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc b in
+    let a, b =
+      if typ_sort a = Lattice_sort then a, coerce_bare_extremum_to_lattice b
+      else if typ_sort b = Lattice_sort then coerce_bare_extremum_to_lattice a, b
+      else a, b in
     if typ_sort a = Order_sort && typ_sort b = Order_sort then
       A (Order_atom (OrderDefs.Eq (order_unbox ~t2:b lc a, order_unbox ~t2:a lc b, lc)))
+    else if typ_sort a = Lattice_sort && typ_sort b = Lattice_sort then
+      A (Lattice_atom (LatticeDefs.Eq (lattice_unbox ~t2:b lc a, lattice_unbox ~t2:a lc b, lc)))
     else Eqty (a, b, lc)
   | PredVarB (i, a, b, lc) ->
-    PredVarB (i, resolve_order_typ poset loc a, resolve_order_typ poset loc b, lc)
+    PredVarB (i,
+              resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc a,
+              resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc b, lc)
   | RetType (a, b, lc) ->
-    RetType (resolve_order_typ poset loc a, resolve_order_typ poset loc b, lc)
+    RetType (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc a,
+             resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc b, lc)
   | PredVarU (i, t, lc) ->
-    PredVarU (i, resolve_order_typ poset loc t, lc)
+    PredVarU (i, resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc t, lc)
   | NotEx (t, lc) ->
-    NotEx (resolve_order_typ poset loc t, lc)
-  | A (Order_atom (OrderDefs.Eq (a, b, lc) | OrderDefs.Leq (a, b, lc))) as atom ->
+    NotEx (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc t, lc)
+  | A (Order_atom (OrderDefs.Eq (a, b, lc) as oa))
+  | A (Order_atom (OrderDefs.Leq (a, b, lc) as oa)) as atom ->
     let use_lc = if lc = dummy_loc then loc else lc in
-    check_order_term poset use_lc a; check_order_term poset use_lc b;
+    if is_lattice_const_in ?future_lattice lattice a
+       || is_lattice_const_in ?future_lattice lattice b then
+      match order_term_to_lattice_opt ~order ?future_lattice ~lattice use_lc a,
+            order_term_to_lattice_opt ~order ?future_lattice ~lattice use_lc b with
+      | Some la, Some lb ->
+        (match oa with
+         | OrderDefs.Eq _ -> A (Lattice_atom (LatticeDefs.Eq (la, lb, lc)))
+         | OrderDefs.Leq _ -> A (Lattice_atom (LatticeDefs.Leq (la, lb, lc))))
+      | _ -> assert false
+    else (
+      check_order_term order use_lc a; check_order_term order use_lc b;
+      atom)
+  | A (Lattice_atom (LatticeDefs.Eq (a, b, lc) | LatticeDefs.Leq (a, b, lc))) as atom ->
+    let use_lc = if lc = dummy_loc then loc else lc in
+    check_lattice_term ~order ?future_lattice lattice use_lc a;
+    check_lattice_term ~order ?future_lattice lattice use_lc b;
     atom
   | (A (Num_atom _) | CFalse _) as atom -> atom
 
+let resolve_index_formula ?lookup ?future_lattice ~order ~lattice loc phi =
+  List.map (resolve_index_atom ?lookup ?future_lattice ~order ~lattice loc) phi
+
+let resolve_order_typ poset loc ty =
+  resolve_index_typ ~order:poset ~lattice:LatticeDefs.empty_poset loc ty
+
 let resolve_order_formula poset loc phi =
-  List.map (resolve_order_atom poset loc) phi
+  resolve_index_formula ~order:poset ~lattice:LatticeDefs.empty_poset loc phi
 
 let order_of_chains decls =
   match decls with
@@ -1519,6 +1703,23 @@ let order_of_struct_items items =
 let order_of_annot_items items =
   order_of_chains (List.filter_map (function
       | IOrderDecl (_, chains, loc) -> Some (chains, loc)
+      | _ -> None) items)
+
+let lattice_of_chains decls =
+  List.fold_left (fun acc (chains, loc) ->
+      match LatticeDefs.extend_poset acc chains with
+      | Ok p -> p
+      | Error msg -> raise (Report_toplevel (msg, Some loc)))
+    LatticeDefs.empty_poset decls
+
+let lattice_of_struct_items items =
+  lattice_of_chains (List.filter_map (function
+      | LatticeDecl (_, chains, loc) -> Some (chains, loc)
+      | _ -> None) items)
+
+let lattice_of_annot_items items =
+  lattice_of_chains (List.filter_map (function
+      | ILatticeDecl (_, chains, loc) -> Some (chains, loc)
       | _ -> None) items)
 
 let constructor_parameters lookup fresh name params loc =
@@ -1573,6 +1774,11 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>order@ %a@]" OrderDefs.pr_chains chains
+  | ILatticeDecl (docu, chains, _) ->
+    (match docu with
+     | None -> ()
+     | Some doc -> fprintf ppf "(**%s*)@\n" doc);
+    fprintf ppf "@[<2>lattice@ %a@]" LatticeDefs.pr_chains chains
   | ITypConstr (_, Extype _, _, _) when not !show_extypes -> ()
   | ITypConstr (docu, name, [], _) ->
     (match docu with
@@ -1712,6 +1918,8 @@ let pr_signature ppf p =
 let pr_struct_item ppf = function
   | OrderDecl (docu, chains, lc) ->
     pr_sig_item ppf (IOrderDecl (docu, chains, lc))
+  | LatticeDecl (docu, chains, lc) ->
+    pr_sig_item ppf (ILatticeDecl (docu, chains, lc))
   | TypConstr (docu, name, sorts, lc) ->
     pr_sig_item ppf (ITypConstr (docu, name, sorts, lc))
   | PrimTyp (docu, name, sorts, expansion, lc) ->
@@ -1881,31 +2089,49 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
     if use_quants then check_quant_viol v t loc;
     update_one_sb_check use_quants check_quant_viol v (t, loc) sb in
   let new_notex, cnj = sep_unsolved cnj in
-  let rec aux sb num_cn ord_cn = function
-    | [] -> sb, num_cn, ord_cn
+  let rec aux sb num_cn ord_cn lat_cn = function
+    | [] -> sb, num_cn, ord_cn, lat_cn
     | (t1, t2, loc)::cnj when t1 = t2 ->
-      aux sb num_cn ord_cn cnj
+      aux sb num_cn ord_cn lat_cn cnj
     | (t1, t2, loc)::cnj ->
       match subst_typ sb t1, subst_typ sb t2 with
-      | t1, t2 when t1 = t2 -> aux sb num_cn ord_cn cnj
+      | t1, t2 when t1 = t2 -> aux sb num_cn ord_cn lat_cn cnj
       | Alien (Num_term t1), Alien (Num_term t2) ->
-        aux sb (NumDefs.Eq (t1, t2, loc)::num_cn) ord_cn cnj
+        aux sb (NumDefs.Eq (t1, t2, loc)::num_cn) ord_cn lat_cn cnj
       | (TVar v, Alien (Num_term t)
         | Alien (Num_term t), TVar v) when is_numeric_sort (var_sort v) ->
-        aux sb NumDefs.(Eq (Lin (1,1,v), t, loc)::num_cn) ord_cn cnj
+        aux sb NumDefs.(Eq (Lin (1,1,v), t, loc)::num_cn) ord_cn lat_cn cnj
       | TVar v1, TVar v2
         when is_numeric_sort (var_sort v1) && is_numeric_sort (var_sort v2) ->
         aux sb NumDefs.(Eq (Lin (1,1,v1), Lin (1,1,v2), loc)::num_cn)
-          ord_cn cnj
+          ord_cn lat_cn cnj
       | Alien (Order_term t1), Alien (Order_term t2) ->
-        aux sb num_cn (OrderDefs.Eq (t1, t2, loc)::ord_cn) cnj
+        aux sb num_cn (OrderDefs.Eq (t1, t2, loc)::ord_cn) lat_cn cnj
       | (TVar v, Alien (Order_term t)
         | Alien (Order_term t), TVar v) when var_sort v = Order_sort ->
-        aux sb num_cn OrderDefs.(Eq (OVar v, t, loc)::ord_cn) cnj
+        aux sb num_cn OrderDefs.(Eq (OVar v, t, loc)::ord_cn) lat_cn cnj
       | TVar v1, TVar v2
         when var_sort v1 = Order_sort && var_sort v2 = Order_sort ->
-        aux sb num_cn OrderDefs.(Eq (OVar v1, OVar v2, loc)::ord_cn) cnj
+        aux sb num_cn OrderDefs.(Eq (OVar v1, OVar v2, loc)::ord_cn) lat_cn cnj
+      | Alien (Lattice_term t1), Alien (Lattice_term t2) ->
+        aux sb num_cn ord_cn (LatticeDefs.Eq (t1, t2, loc)::lat_cn) cnj
+      | (TVar v, Alien (Lattice_term t)
+        | Alien (Lattice_term t), TVar v) when var_sort v = Lattice_sort ->
+        aux sb num_cn ord_cn LatticeDefs.(Eq (LVar v, t, loc)::lat_cn) cnj
+      | TVar v1, TVar v2
+        when var_sort v1 = Lattice_sort && var_sort v2 = Lattice_sort ->
+        aux sb num_cn ord_cn LatticeDefs.(Eq (LVar v1, LVar v2, loc)::lat_cn) cnj
       | (Alien _ as t1, t2 | t1, (Alien _ as t2)) ->
+        raise
+          (Contradiction (Type_sort, "Type sort mismatch",
+                          Some (t1, t2), loc))
+      | (TVar v1 as t1, (TVar v2 as t2))
+        when var_sort v1 <> var_sort v2 ->
+        raise
+          (Contradiction (Type_sort, "Type sort mismatch",
+                          Some (t1, t2), loc))
+      | (TVar v as t1, t2 | t2, (TVar v as t1))
+        when var_sort v <> Type_sort ->
         raise
           (Contradiction (Type_sort, "Type sort mismatch",
                           Some (t1, t2), loc))
@@ -1923,8 +2149,8 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         (* A rigid variable can be the representative of an equality. *)
         let v, w =
           if use_quants && quant_viol q bvs v (TVar w) then w, v else v, w in
-        aux (bind sb v (TVar w) loc) num_cn ord_cn cnj
-      | (TVar v, t | t, TVar v) -> aux (bind sb v t loc) num_cn ord_cn cnj
+        aux (bind sb v (TVar w) loc) num_cn ord_cn lat_cn cnj
+      | (TVar v, t | t, TVar v) -> aux (bind sb v t loc) num_cn ord_cn lat_cn cnj
       | (TCons (f, f_args) as t1,
                               (TCons (g, g_args) as t2)) when f=g ->
         let more_cnj =
@@ -1933,10 +2159,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
             raise
               (Contradiction (Type_sort, "Type arity mismatch",
                               Some (t1, t2), loc)) in
-        aux sb num_cn ord_cn (List.map (fun (t1,t2)->t1,t2,loc) more_cnj @ cnj)
+        aux sb num_cn ord_cn lat_cn (List.map (fun (t1,t2)->t1,t2,loc) more_cnj @ cnj)
       | Fun (f1, a1), Fun (f2, a2) ->
         let more_cnj = [f1, f2, loc; a1, a2, loc] in
-        aux sb num_cn ord_cn (more_cnj @ cnj)
+        aux sb num_cn ord_cn lat_cn (more_cnj @ cnj)
       | (TCons (f, _) as t1,
                          (TCons (g, _) as t2)) ->
         (*[* Format.printf "unify: mismatch f=%s g=%s@ t1=%a@ t2=%a@\n%!"
@@ -1950,8 +2176,8 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         raise
           (Contradiction (Type_sort, "Type mismatch",
                           Some (t1, t2), loc)) in
-  let cnj_typ, cnj_num, cnj_ord =
-    aux sb cnj.at_num cnj.at_ord cnj.at_typ in
+  let cnj_typ, cnj_num, cnj_ord, cnj_lat =
+    aux sb cnj.at_num cnj.at_ord cnj.at_lat cnj.at_typ in
   if new_notex then List.iter
       (function
         | NotEx (t, loc) ->
@@ -1961,28 +2187,28 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
                                    Some (t, st), loc))        
            | _ -> ())
         | _ -> ()) cnj.at_so;
-  {cnj_typ; cnj_num; cnj_ord; cnj_so=cnj.at_so}
+  {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so=cnj.at_so}
 
 let solve_retypes ?use_quants ?bvs ~sb q cnj =
-  let rec aux sb num_cn ord_cn so_cn = function  
+  let rec aux sb num_cn ord_cn lat_cn so_cn = function  
     | RetType (TCons _ as t1, t2, loc)::cnj ->
       let res =
         unify ?use_quants ?bvs ~sb q [Eqty (t1, t2, loc)] in
       aux res.cnj_typ (res.cnj_num @ num_cn) (res.cnj_ord @ ord_cn)
-        (res.cnj_so @ so_cn) cnj
+        (res.cnj_lat @ lat_cn) (res.cnj_so @ so_cn) cnj
     | RetType (Fun (_, t1), t2, loc)::cnj ->
-      aux sb num_cn ord_cn so_cn (RetType (t1, t2, loc)::cnj)
+      aux sb num_cn ord_cn lat_cn so_cn (RetType (t1, t2, loc)::cnj)
     | RetType (TVar _ as t1, t2, loc)::cnj ->
       (match subst_typ sb t1, subst_typ sb t2 with
        | TCons _ as t1, t2 ->
          let res =
            unify ?use_quants ?bvs ~sb q [Eqty (t1, t2, loc)] in
          aux res.cnj_typ (res.cnj_num @ num_cn) (res.cnj_ord @ ord_cn)
-           (res.cnj_so @ so_cn) cnj
+           (res.cnj_lat @ lat_cn) (res.cnj_so @ so_cn) cnj
        | Fun (_, t1), t2 ->
-         aux sb num_cn ord_cn so_cn (RetType (t1, t2, loc)::cnj)
+         aux sb num_cn ord_cn lat_cn so_cn (RetType (t1, t2, loc)::cnj)
        | TVar _ as t1, t2 ->
-         aux sb num_cn ord_cn (RetType (t1, t2, loc)::so_cn) cnj
+         aux sb num_cn ord_cn lat_cn (RetType (t1, t2, loc)::so_cn) cnj
        | t1, t2 ->
          raise (Contradiction
                   (Type_sort, "Return type should be existential",
@@ -1991,17 +2217,18 @@ let solve_retypes ?use_quants ?bvs ~sb q cnj =
       raise (Contradiction
                (Type_sort, "Return type should be existential",
                 Some (t1, t2), loc))
-    | a::cnj -> aux sb num_cn ord_cn (a::so_cn) cnj
+    | a::cnj -> aux sb num_cn ord_cn lat_cn (a::so_cn) cnj
     | [] ->
-      {cnj_typ = sb; cnj_num = num_cn; cnj_ord = ord_cn; cnj_so = so_cn} in
-  aux sb [] [] [] cnj
+      {cnj_typ = sb; cnj_num = num_cn; cnj_ord = ord_cn; cnj_lat = lat_cn; cnj_so = so_cn} in
+  aux sb [] [] [] [] cnj
 
 let solve ?use_quants ?bvs ?sb q cnj =
   let res = unify ?use_quants ?bvs ?sb q cnj in
   let res' =
     solve_retypes ?use_quants ?bvs ~sb:res.cnj_typ q res.cnj_so in
   {res' with cnj_num = res'.cnj_num @ res.cnj_num;
-             cnj_ord = res'.cnj_ord @ res.cnj_ord}
+             cnj_ord = res'.cnj_ord @ res.cnj_ord;
+             cnj_lat = res'.cnj_lat @ res.cnj_lat}
 
 let subst_of_cnj ?(elim_uni=false) q cnj =
   let sb, cnj =
@@ -2041,12 +2268,13 @@ let cleanup q vs ans =
     else if c2 then Left_of
     else q.cmp_v v1 v2 in
   (* TODO: could use [unify] by treating [vs] as [Downstream] in [q.cmp_v] *)
-  let {cnj_typ=clean; cnj_num; cnj_ord; cnj_so} =
+  let {cnj_typ=clean; cnj_num; cnj_ord; cnj_lat; cnj_so} =
     unify ~use_quants:false {q with cmp_v} (to_formula ans) in
   let sb, ans = VarMap.partition
     (fun x _ -> List.mem x vs) clean in
   assert (cnj_num = []);
   assert (cnj_ord = []);
+  assert (cnj_lat = []);
   assert (cnj_so = []);
   let ansvs = fvs_sb ans in
   List.filter (flip VarSet.mem ansvs) vs, ans
@@ -2168,4 +2396,5 @@ let reset_state () =
   parser_last_typ := 0;
   parser_last_num := 0;
   OrderDefs.reset_order ();
+  LatticeDefs.reset_lattice ();
   setup_builtins ()

@@ -310,56 +310,66 @@ let pr_bchi_subst ppf chi_sb =
   pr_sep_list ";" (fun ppf (v,ans) ->
     Format.fprintf ppf "X(%s):=%a" (var_str v) pr_ans ans) ppf chi_sb
 
-type state = subst * NumS.state * OrderS.state
+type state = subst * NumS.state * OrderS.state * LatticeS.state
 
-let empty_state : state = VarMap.empty, NumS.empty_state, OrderS.empty_state
+let empty_state : state =
+  VarMap.empty, NumS.empty_state, OrderS.empty_state, LatticeS.empty_state
 
-let holds q ~avs (ty_st, num_st, ord_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
+let holds q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
   let num_st = NumS.holds q.op avs num_st cnj_num in
   let ord_st = OrderS.holds q.op avs ord_st cnj_ord in
-  ty_st, num_st, ord_st
+  let lat_st = LatticeS.holds q.op avs lat_st cnj_lat in
+  ty_st, num_st, ord_st, lat_st
 
-let satisfiable ?max_rows q (ty_st, num_st, ord_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
+let satisfiable ?max_rows q (ty_st, num_st, ord_st, lat_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   let num_st = NumS.satisfiable_exn ?max_rows ~state:num_st cnj_num in
   let ord_st = OrderS.satisfiable_exn ~state:ord_st cnj_ord in
-  ty_st, num_st, ord_st
+  let lat_st = LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
+  ty_st, num_st, ord_st, lat_st
 
-let implies q (ty_st, num_st, ord_st) cnj =
-  let {cnj_typ; cnj_num; cnj_ord; cnj_so=_} =
+let implies q (ty_st, num_st, ord_st, lat_st) cnj =
+  let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false q.op
       (subst_formula ty_st cnj) in
-  let {cnj_typ=res_ty; cnj_num=res_num; cnj_ord=res_ord; cnj_so=_} =
+  let {cnj_typ=res_ty; cnj_num=res_num; cnj_ord=res_ord; cnj_lat=res_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op
       (to_formula cnj_typ) in
   (*[* Format.printf
     "Invariants.implies: cnj_typ=%a;@ res_ty=%a;@ res_num=%a@\n%!"
     pr_subst cnj_typ pr_subst res_ty NumDefs.pr_formula res_num; *]*)
   (*[* let res = *]*)
-  VarMap.is_empty cnj_typ && res_num = [] && res_ord = []
+  VarMap.is_empty cnj_typ && res_num = [] && res_ord = [] && res_lat = []
   && NumS.implies_cnj num_st cnj_num && OrderS.implies_cnj ord_st cnj_ord
+  && LatticeS.implies_cnj lat_st cnj_lat
     (*[* in Format.printf "Invariants.implies: res=%b@\n%!" res; res *]*)
 
 (* 4, 6 *)
-let abductive_holds q ~avs ~bvs (ty_st, num_st, ord_st) cnj =
-  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_so=_} =
+let abductive_holds q ~avs ~bvs (ty_st, num_st, ord_st, lat_st) cnj =
+  let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
   (* No need to use avs. *)
   let num_st, more_num = NumS.abductive_holds
       q.op ~bvs num_st cnj_num in
   let ord_st, more_ord = OrderS.abductive_holds
       q.op ~bvs ord_st cnj_ord in
+  let lat_st, more_lat = LatticeS.abductive_holds
+      q.op ~bvs lat_st cnj_lat in
   (* 5 *)
   let old_num, more_num = List.partition
       (fun c -> List.exists (NumDefs.eq_atom c) cnj_num) more_num in
   let old_ord, more_ord = List.partition
       (fun c -> List.exists (OrderDefs.eq_atom c) cnj_ord) more_ord in
-  (ty_st, num_st, ord_st),
-  NumS.num_to_formula old_num @ OrderS.formula_of_sort old_ord,
+  let old_lat, more_lat = List.partition
+      (fun c -> List.exists (LatticeDefs.eq_atom c) cnj_lat) more_lat in
+  (ty_st, num_st, ord_st, lat_st),
+  NumS.num_to_formula old_num @ OrderS.formula_of_sort old_ord
+  @ LatticeS.formula_of_sort old_lat,
   NumS.num_to_formula more_num @ OrderS.formula_of_sort more_ord
+  @ LatticeS.formula_of_sort more_lat
 
 let reachable_assert_msg = "assert false is reachable"
 
@@ -402,14 +412,18 @@ let restore_solver_flags f =
 
 let check_neg_clause q ans (cnj, loc) =
   try
-    let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_so=_} =
+    let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_lat=lat_cn; cnj_so=_} =
       unify ~use_quants:false q.op (ans @ cnj) in
-    if num_cn = [] && ord_cn = [] then
+    if num_cn = [] && ord_cn = [] && lat_cn = [] then
       raise (NoAnswer (Type_sort, reachable_assert_msg, None, loc));
     let num_sat = num_cn = [] || Aux.is_right (NumS.satisfiable num_cn) in
     let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
-    if num_sat && ord_sat then
-      let sort = if ord_cn <> [] && num_cn = [] then Order_sort else Num_sort in
+    let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
+    if num_sat && ord_sat && lat_sat then
+      let sort =
+        if lat_cn <> [] && num_cn = [] && ord_cn = [] then Lattice_sort
+        else if ord_cn <> [] && num_cn = [] then Order_sort
+        else Num_sort in
       raise (NoAnswer (sort, reachable_assert_msg, None, loc))
   with Contradiction _ -> ()
 
@@ -424,12 +438,16 @@ let discard_of_sep ~empty_disc sort s_discard =
     | Int_sort | Num_sort ->
       {empty_disc with at_num = s_discard.cnj_num}
     | Order_sort ->
-      {empty_disc with at_ord = s_discard.cnj_ord} in
+      {empty_disc with at_ord = s_discard.cnj_ord}
+    | Lattice_sort ->
+      {empty_disc with at_lat = s_discard.cnj_lat} in
   if disc <> empty_disc || sort <> Type_sort then sort, disc
   else if s_discard.cnj_num <> [] then
     Num_sort, {empty_disc with at_num = s_discard.cnj_num}
   else if s_discard.cnj_ord <> [] then
     Order_sort, {empty_disc with at_ord = s_discard.cnj_ord}
+  else if s_discard.cnj_lat <> [] then
+    Lattice_sort, {empty_disc with at_lat = s_discard.cnj_lat}
   else sort, empty_disc
 
 let add_discard sort s_discard discard =
@@ -440,6 +458,44 @@ let add_discard sort s_discard discard =
     {discard with at_num = s_discard.at_num :: discard.at_num}
   | Order_sort ->
     {discard with at_ord = s_discard.at_ord :: discard.at_ord}
+  | Lattice_sort ->
+    {discard with at_lat = s_discard.at_lat :: discard.at_lat}
+
+(* Pure-lattice progress check for continuing past [!timeout_count] without
+   changing the timeout behavior of type, numeric, or order inference.
+   Returns [true] iff all non-lattice components are already converged and
+   the lattice component [(rol2, sol2, discard.at_lat)] visits a new semantic
+   state not previously recorded in [seen]. *)
+let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
+    ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat =
+  if dissoc_abdsj || dropped_from_sol then false else
+  let non_lat_part phi =
+    List.filter (function A (Lattice_atom _) -> false | _ -> true) phi in
+  let lat_part phi =
+    map_some (function A (Lattice_atom a) -> Some a | _ -> None) phi in
+  let non_lat_same_sol = List.for_all2 (fun (_, (_, a2)) (_, (_, a1)) ->
+      subformula (non_lat_part a2) (non_lat_part a1)) sol2 sol1 in
+  let non_lat_same_rol = List.for_all2 (fun (_, (_, a2)) (_, (_, a1)) ->
+      let n1 = non_lat_part a1 and n2 = non_lat_part a2 in
+      subformula n2 n1 && subformula n1 n2) rol2 rol1 in
+  if not (non_lat_same_sol && non_lat_same_rol) then false else
+  let snap_rol = List.map (fun (i, (_, a)) -> i, lat_part a) rol2 in
+  let snap_sol = List.map (fun (i, (_, a)) -> i, lat_part a) sol2 in
+  let has_lat =
+    List.exists (fun (_, l) -> l <> []) snap_rol
+    || List.exists (fun (_, l) -> l <> []) snap_sol in
+  if not has_lat then false else
+  let snap = snap_rol, snap_sol, List.length discard_lat in
+  let same_snap (r1, s1, d1) (r2, s2, d2) =
+    d1 = d2 &&
+    List.length r1 = List.length r2 &&
+    List.length s1 = List.length s2 &&
+    List.for_all2 (fun (i1, f1) (i2, f2) ->
+        i1 = i2 && LatticeS.equiv_formula f1 f2) r1 r2 &&
+    List.for_all2 (fun (i1, f1) (i2, f2) ->
+        i1 = i2 && LatticeS.equiv_formula f1 f2) s1 s2 in
+  if List.exists (same_snap snap) !seen then false
+  else (seen := snap :: !seen; true)
 
 let hidden_extremum_msg = Infer.hidden_extremum_msg
 let unreachable_arm_msg = Infer.unreachable_arm_msg
@@ -1359,7 +1415,7 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
     else if c2 then Left_of
     else q_ops.Defs.cmp_v v1 v2 in
   let q = {q_ops with cmp_v} in
-  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_so=_} =
+  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_lat=lat_ans; cnj_so=_} =
     unify ~use_quants:false q cnj in
   (*[* Format.printf "simplify: ty ";
   List.iter
@@ -1416,6 +1472,9 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
   let ord_sb, _, ord_ans =
     OrderS.separate_subst q ~keep:(VarSet.diff keepvs' vs) ~bvs
       ~no_csts:true ~apply:true ord_ans in
+  let lat_sb, _, lat_ans =
+    LatticeS.separate_subst q ~keep:(VarSet.diff keepvs' vs) ~bvs
+      ~no_csts:true ~apply:true lat_ans in
   (* Keep the same representative in the result type and its side constraints.
      In particular a local alias must not replace a captured parameter. *)
   (*[* Format.printf "simplify:@\nnum_sb=%a@\nnum_ans0=%a@\n%!"
@@ -1425,6 +1484,8 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
     (fun cnj -> (sep_formulas cnj).cnj_num) in
   let guard_ord = map_opt guard
     (fun cnj -> (sep_formulas cnj).cnj_ord) in
+  let guard_lat = map_opt guard
+    (fun cnj -> (sep_formulas cnj).cnj_lat) in
   let localvs =
     match initstep with
     | None | Some true -> None
@@ -1434,9 +1495,11 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
     NumS.simplify q ?keepvs ?localvs ?guard:guard_num VarSet.empty num_ans in
   let _, ord_ans' =
     OrderS.simplify q ?keepvs ?localvs ?guard:guard_ord VarSet.empty ord_ans in
+  let lat_surviving, lat_ans' =
+    LatticeS.simplify q ?keepvs ?localvs ?guard:guard_lat VarSet.empty lat_ans in
   (*[* Format.printf "simplify:@\nnum_ans=%a@\nnum_ans'=%a@\n%!"
     NumDefs.pr_formula num_ans NumDefs.pr_formula num_ans'; *]*)
-  let alien_sb = varmap_merge num_sb ord_sb in
+  let alien_sb = varmap_merge num_sb (varmap_merge ord_sb lat_sb) in
   let ty_ans = subst_sb ~sb:alien_sb ty_ans in
   let ty_sb, ty_ans =
     match keepvs with
@@ -1447,8 +1510,9 @@ let simplify q_ops ~bvs ?keepvs ?guard ?initstep (vs, cnj) =
       VarMap.partition (fun v _ -> VarSet.mem v vs) ty_ans in
   let ans = to_formula ty_ans
             @ NumS.formula_of_sort num_ans'
-            @ OrderS.formula_of_sort ord_ans' in
-  let vs = VarSet.inter vs (fvs_formula ans) in
+            @ OrderS.formula_of_sort ord_ans'
+            @ LatticeS.formula_of_sort lat_ans' in
+  let vs = VarSet.inter (add_vars lat_surviving vs) (fvs_formula ans) in
   (*[* Format.printf "simplify: vs=%a@ ty_sb=%a@ num_sb=%a@ ans=%a@\n%!"
     pr_vars vs pr_subst ty_sb pr_subst num_sb pr_formula ans; *]*)
   varmap_merge ty_sb alien_sb, (vs, ans)
@@ -1469,7 +1533,7 @@ let prune_redund q_ops ?localvs ?guard ~initstep (vs, cnj) =
     else if c2 then Left_of
     else q_ops.Defs.cmp_v v1 v2 in
   let q_ops = {q_ops with cmp_v} in
-  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_so=_} =
+  let {cnj_typ=ty_ans; cnj_num=num_ans; cnj_ord=ord_ans; cnj_lat=lat_ans; cnj_so=_} =
     unify ~use_quants:false q_ops cnj in
   (* We "cheat": eliminate variables introduced earlier, so that
      convergence check has easier job (i.e. just syntactic). *)
@@ -1489,17 +1553,22 @@ let prune_redund q_ops ?localvs ?guard ~initstep (vs, cnj) =
     (fun cnj -> (sep_formulas cnj).cnj_num) in
   let guard_ord = map_opt guard
     (fun cnj -> (sep_formulas cnj).cnj_ord) in
+  let guard_lat = map_opt guard
+    (fun cnj -> (sep_formulas cnj).cnj_lat) in
   let num_ans =
     NumS.prune_redundant q_ops ?localvs ?guard:guard_num ~initstep num_ans in
   let ord_ans =
     OrderS.prune_redundant q_ops ?localvs ?guard:guard_ord ~initstep ord_ans in
+  let lat_ans =
+    LatticeS.prune_redundant q_ops ?localvs ?guard:guard_lat ~initstep lat_ans in
   (*[* Format.printf "prune-simplified:@\nnum_ans=%a@\n%!"
     NumDefs.pr_formula num_ans; *]*)
   let ty_sb, ty_ans = VarMap.partition
       (fun v _ -> VarSet.mem v vs && v <> delta && v <> delta') ty_ans in
   let ans = to_formula ty_ans
             @ NumS.formula_of_sort num_ans
-            @ OrderS.formula_of_sort ord_ans in
+            @ OrderS.formula_of_sort ord_ans
+            @ LatticeS.formula_of_sort lat_ans in
   let vs = VarSet.inter vs (fvs_formula ans) in
   (*[* Format.printf "prune-simplify: vs=%a@ ty_sb=%a@ ans=%a@\n%!"
     pr_vars vs pr_subst ty_sb pr_formula ans; *]*)
@@ -1533,10 +1602,10 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
     "converge: check_only=%b@ vs1=%a@ vs2=%a@\ncnj1=%a@\ncnj2=%a\n%!"
     check_only pr_vars (vars_of_list vs1) pr_vars (vars_of_list vs2)
     pr_formula cnj1 pr_formula cnj2; *]*)
-  let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_so=c1_so} =
+  let {cnj_typ=c1_ty; cnj_num=c1_num; cnj_ord=c1_ord; cnj_lat=c1_lat; cnj_so=c1_so} =
     try unify ~use_quants:false q_ops cnj1 with
     | Contradiction (sort, _, _, _) as exn -> raise (Inconsistent_proposal (sort, exn)) in
-  let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_so=c2_so} =
+  let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_lat=c2_lat; cnj_so=c2_so} =
     unify ~use_quants:false q_ops cnj2 in
   let recover_param c_ty cnj =
     try match
@@ -1612,6 +1681,7 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
       VarMap.add (rename v) (hvsubst_typ names t, loc) sb) c2_ty VarMap.empty in
   let c2_num = List.map (NumDefs.hvsubst_atom names) c2_num in
   let c2_ord = List.map (OrderDefs.hvsubst_atom names) c2_ord in
+  let c2_lat = List.map (LatticeDefs.hvsubst_atom names) c2_lat in
   let vs2 = vars_of_list (List.map rename vs2) in
   let localvs = VarSet.diff vs2 pms_new in
   (*[* Format.printf "converge: initstep=%b localvs=%a@\n%!"
@@ -1620,6 +1690,8 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
       (fun cnj -> (sep_formulas cnj).cnj_num) in
   let guard_ord = map_opt guard
       (fun cnj -> (sep_formulas cnj).cnj_ord) in
+  let guard_lat = map_opt guard
+      (fun cnj -> (sep_formulas cnj).cnj_lat) in
   let c_num =
     if check_only
     then NumS.prune_redundant q_ops ~allow_weakening:initstep
@@ -1637,9 +1709,14 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
     if check_only
     then OrderS.prune_redundant q_ops ~localvs ?guard:guard_ord ~initstep c2_ord
     else OrderS.converge q_ops ~localvs ?guard:guard_ord ~initstep c1_ord c2_ord in
+  let c_lat =
+    if check_only
+    then LatticeS.prune_redundant q_ops ~localvs ?guard:guard_lat ~initstep c2_lat
+    else LatticeS.converge q_ops ~localvs ?guard:guard_lat ~initstep c1_lat c2_lat in
   let res = to_formula c2_ty
             @ NumS.formula_of_sort c_num
-            @ OrderS.formula_of_sort c_ord in
+            @ OrderS.formula_of_sort c_ord
+            @ LatticeS.formula_of_sort c_lat in
   let res_vs = fvs_formula res in
   let res_pms = VarSet.elements (VarSet.inter pms_new res_vs) in
   let res_tpar = TCons
@@ -1655,8 +1732,8 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
 
 let neg_constrns = ref true
 
-let empty_disc = {at_typ=[],VarMap.empty; at_num=[]; at_ord=[]; at_so=()}
-let empty_dl = {at_typ=[]; at_num=[]; at_ord=[]; at_so=()}
+let empty_disc = {at_typ=[],VarMap.empty; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
+let empty_dl = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
 
 (* A call can exclude an input pattern if every legal assignment strategy
    has a play reaching the call. Separate samples can use different plays. *)
@@ -1706,7 +1783,7 @@ let forced_call_guard (q : quant_ops) branches =
       let term_witness v (t, _) = q.uni_v v && VarSet.for_all (fun w ->
           visible v w || q.uni_v w && (fixed_indices || not (VarSet.mem w indices)))
           (fvs_typ t) in
-      solved.cnj_ord = [] && solved.cnj_so = [] &&
+      solved.cnj_ord = [] && solved.cnj_lat = [] && solved.cnj_so = [] &&
       VarMap.for_all term_witness solved.cnj_typ &&
       (if fixed_indices then is_right (NumS.satisfiable solved.cnj_num)
        else List.for_all (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false)
@@ -1771,6 +1848,10 @@ let check_recursive_guards q chi_rec branches chi_ids =
       TVar (fresh_var Order_sort)
     | Alien (Order_term _) ->
       TVar (fresh_var Order_sort)
+    | TVar v when var_sort v = Lattice_sort ->
+      TVar (fresh_var Lattice_sort)
+    | Alien (Lattice_term _) ->
+      TVar (fresh_var Lattice_sort)
     | TVar _ ->
       TVar (fresh_typ_var ())
     | TCons (c, args) ->
@@ -1816,7 +1897,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
       let u =
         try unify ~use_quants:false (q_protect b_root) raw_atoms
         with Contradiction _ -> raise Exit in
-      if u.cnj_ord <> [] then raise Exit;
+      if u.cnj_ord <> [] || u.cnj_lat <> [] then raise Exit;
       match NumS.satisfiable ~max_rows u.cnj_num with
       | Left _ -> raise Exit
       | Right num_state ->
@@ -1830,7 +1911,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
           try
             let u = unify ~use_quants:false (q_protect protected)
                 (subst_formula ty_sb extra_prem) in
-            if u.cnj_ord <> [] then false
+            if u.cnj_ord <> [] || u.cnj_lat <> [] then false
             else if VarMap.exists (fun v _ -> VarSet.mem v protected) u.cnj_typ then false
             else
               let residual = NumS.residual_premise_guards ~protected u.cnj_num in
@@ -2140,6 +2221,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
          raise retry_e
        | NoAnswer _ | Contradiction _ -> keep_original ())
     | _ -> retry () in
+  let seen_lat_states = ref [] in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
     Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
@@ -2851,9 +2933,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           | _ -> true) residual in
       match unproved with
       | a :: _ ->
-        let sort = match a with
-          | A (Num_atom _) -> Num_sort | A (Order_atom _) -> Order_sort
-          | _ -> Type_sort in
+        let sort = atom_sort a in
         Aux.Left (sort, NoAnswer (sort, "unproved postcondition residual",
                                   None, formula_loc unproved))
       | [] ->
@@ -2945,7 +3025,10 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       else (
         if iter_no = 1 && not finished1 && retry_proposal = None && discard = empty_dl then
           check_recursive_guards q chi_rec branches (List.map fst sol1);
-        if iter_no >= !timeout_count
+        if iter_no >= !timeout_count &&
+           not (pure_lattice_progress ~seen:seen_lat_states ~dissoc_abdsj
+                  ~dropped_from_sol:!dropped_from_sol
+                  ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat:discard.at_lat)
         then
           let unfinished1 =
             concat_map2
@@ -2985,6 +3068,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let start ?(call_inputs=[]) branches =
     initstep := true;
     fallback_postcond := false;
+    seen_lat_states := [];
     loop ~branches ~call_inputs ~jump_at:disj_step.(5) 0 empty_dl rolT solT [] in
   (* An external package opening may demand a type before its captured
      parameters are known. Keep the calls that constrain the input, infer
@@ -3100,8 +3184,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
         let residual_state = match replacement with
           | None -> residual_state
           | Some num ->
-            let ty_st, _, ord_st = residual_state in
-            ty_st, NumS.satisfiable_exn num, ord_st in
+            let ty_st, _, ord_st, lat_st = residual_state in
+            ty_st, NumS.satisfiable_exn num, ord_st, lat_st in
         List.iter (fun (cnj, loc) ->
             let reachable =
               try
@@ -3128,7 +3212,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
         let fail () = timeout_flag := saved_timeout; raise refusal in
         let keeps_guard rol sol =
           let phi = sb_atom_pred q false rol sol (owner_predicate q owner) in
-          let _, state, _ = satisfiable q empty_state phi in
+          let _, state, _, _ = satisfiable q empty_state phi in
           NumS.implies_cnj state instantiated in
         (try
            let id = q.find_chi owner in

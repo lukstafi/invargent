@@ -103,7 +103,7 @@ let freshen v =
 
 let conj = function [f] -> f | fs -> Conj fs
 let ex vs f = if vs = [] then f else Ex (vs, f)
-let sat_ex vs f = if vs = [] then f else SatEx (vs, f)
+let sat_ex vs f = match f with Conj [] | Atoms [] -> Conj [] | _ -> SatEx (vs, f)
 let all vs f = if vs = [] then f else All (vs, f)
 let imp prem f =
   match prem, f with
@@ -162,6 +162,15 @@ let typ_of_order = function
   | OrderDefs.OVar v -> TVar v
   | c -> Alien (Order_term c)
 
+let lattice_term_of = function
+  | Alien (Lattice_term t) -> Some t
+  | TVar v when var_sort v = Lattice_sort -> Some (LatticeDefs.LVar v)
+  | _ -> None
+
+let typ_of_lattice = function
+  | LatticeDefs.LVar v -> TVar v
+  | t -> Alien (Lattice_term t)
+
 let bound_atom args loc (l, r) =
   let term = function
     | None -> Some (NumDefs.Cst (0, 1))
@@ -182,6 +191,7 @@ let value_facts (invs : invariants) loc t =
 
 type state = {
   order : OrderDefs.poset;
+  lattice : LatticeDefs.poset;
   constructors : (cns_name, constructor) Hashtbl.t;
   lookup : cns_name -> sort list option;
   (* Annotation variable names in scope, mapped to checker variables. *)
@@ -229,6 +239,7 @@ let rec var_at_path t path =
   | TVar v, [] -> Some v
   | Alien (Num_term (NumDefs.Lin (1, 1, v))), [] -> Some v
   | Alien (Order_term (OrderDefs.OVar v)), [] -> Some v
+  | Alien (Lattice_term (LatticeDefs.LVar v)), [] -> Some v
   | TCons (_, args), i :: path when i >= 0 && i < List.length args ->
     var_at_path (List.nth args i) path
   | Fun (a, _), 0 :: path -> var_at_path a path
@@ -275,7 +286,8 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     let ph = resolve_refs st ~scheme:sb what loc refs in
     let params = fvs_typ ty in
     let witnessed_params = VarSet.of_list (List.filter_map (fun {wvar; _} ->
-        if var_sort wvar = Order_sort && VarSet.mem wvar params
+        if (var_sort wvar = Order_sort || var_sort wvar = Lattice_sort)
+           && VarSet.mem wvar params
         then VarMap.find_opt wvar sb else None) ws) in
     let allowed = ref (VarSet.of_list (List.filter_map (fun v ->
         if VarSet.mem v params then
@@ -289,7 +301,9 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     let defs = List.map (fun {wvar; wdef} ->
         let is_param = VarSet.mem wvar params in
         let v = match VarMap.find_opt wvar sb with
-          | Some v when (not is_param || var_sort wvar = Order_sort)
+          | Some v when (not is_param
+                         || var_sort wvar = Order_sort
+                         || var_sort wvar = Lattice_sort)
                         && not (VarSet.mem v !allowed) -> v
           | _ -> malformed what loc in
         let check fvs =
@@ -298,13 +312,17 @@ let instance_witnesses st x loc (vs, _, ty) sb =
           | WEq t ->
             let t = hvsubst_typ ph t in
             check (fvs_typ t);
-            (try check_order_consts_typ st.order loc t
+            (try
+               check_order_consts_typ st.order loc t;
+               check_lattice_consts_typ st.lattice loc t
              with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
-            (match num_term_of t, order_term_of t with
-             | Some n, _ when is_numeric_sort (var_sort v) ->
+            (match num_term_of t, order_term_of t, lattice_term_of t with
+             | Some n, _, _ when is_numeric_sort (var_sort v) ->
                A (Num_atom (NumDefs.Eq (lin v, n, loc)))
-             | _, Some ot when var_sort v = Order_sort ->
+             | _, Some ot, _ when var_sort v = Order_sort ->
                A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, ot, loc)))
+             | _, _, Some lt when var_sort v = Lattice_sort ->
+               A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, lt, loc)))
              | _ when var_sort v = typ_sort t -> Eqty (TVar v, t, loc)
              | _ -> malformed what loc)
           | WAbs u ->
@@ -485,7 +503,9 @@ let rec gen st env e t : f =
              gen st env e3 t])
   | Letrec (_, ((vs, phi, ty), _), x, e1, e2, loc) ->
     check_scheme_sorts st.lookup loc (vs, phi, ty);
-    (try check_order_consts_scheme st.order loc (vs, phi, ty)
+    (try
+       check_order_consts_scheme st.order loc (vs, phi, ty);
+       check_lattice_consts_scheme st.lattice loc (vs, phi, ty)
      with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
@@ -537,7 +557,8 @@ let rec gen st env e t : f =
            let ty = TCons (tag, List.map (hvsubst_typ ph) params) in
            (try
               check_type_sorts st.lookup loc ty;
-              check_order_consts_typ st.order loc ty
+              check_order_consts_typ st.order loc ty;
+              check_lattice_consts_typ st.lattice loc ty
             with Report_toplevel _ -> malformed what loc);
            check ty
          | WIfLt (a, b, yes, no) ->
@@ -635,16 +656,18 @@ let bound_schemes st p sch schs loc =
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
 
-let gen_item ?(invariants=[]) ?(assumed=ref false) ~order lookup constructors env item =
+let gen_item ?(invariants=[]) ?(assumed=ref false) ~order ~lattice lookup constructors env item =
   let st ctx choices =
-    {order; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
+    {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
   let check_sch loc sch =
     check_scheme_sorts lookup loc sch;
-    try check_order_consts_scheme order loc sch
+    try
+      check_order_consts_scheme order loc sch;
+      check_lattice_consts_scheme lattice loc sch
     with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc) in
   match item with
-  | IOrderDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
+  | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
     check_sch loc (vs, phi, TCons (tuple, TCons (c_n, c_args) :: args));
     let ps, eqs = constructor_parameters lookup fresh c_n c_args loc in
@@ -783,7 +806,7 @@ let rec overflowing_in_typ sb acc = function
   | Fun (a, b) -> overflowing_in_typ sb (overflowing_in_typ sb acc a) b
   | TCons (_, args) -> List.fold_left (overflowing_in_typ sb) acc args
   | Alien (Num_term t) -> overflowing_in_num_term sb acc t
-  | Alien (Order_term _) -> acc
+  | Alien (Order_term _ | Lattice_term _) -> acc
 
 let overflowing_in_atom sb acc = function
   | Eqty (t1, t2, _) | PredVarB (_, t1, t2, _) | RetType (t1, t2, _) ->
@@ -793,7 +816,7 @@ let overflowing_in_atom sb acc = function
   | A (Num_atom (NumDefs.Eq (a, b, _) | NumDefs.Leq (a, b, _)
                  | NumDefs.Opti (a, b, _) | NumDefs.Subopti (a, b, _))) ->
     overflowing_in_num_term sb (overflowing_in_num_term sb acc a) b
-  | A (Order_atom _) -> acc
+  | A (Order_atom _ | Lattice_atom _) -> acc
 
 let rec overflowing_in_f sb acc = function
   | Atoms ls ->
@@ -808,9 +831,11 @@ let eq_atom_of v rhs loc =
   | Some n when is_numeric_sort (var_sort v) ->
     A (Num_atom (NumDefs.Eq (lin v, n, loc)))
   | _ ->
-    match order_term_of rhs with
-    | Some t when var_sort v = Order_sort ->
+    match order_term_of rhs, lattice_term_of rhs with
+    | Some t, _ when var_sort v = Order_sort ->
       A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, t, loc)))
+    | _, Some t when var_sort v = Lattice_sort ->
+      A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, t, loc)))
     | _ -> Eqty (TVar v, rhs, loc)
 
 (* Remove the overflowing bindings [bad] from [sb], returning the pruned
@@ -913,7 +938,7 @@ let one_point_with ~blocked flex ls =
     if t1 = t2 then () else
     (* Two cases, not an or-pattern: a guard sees only the first match. *)
     let bindable v t =
-      (var_sort v = Type_sort || var_sort v = Order_sort)
+      (var_sort v = Type_sort || var_sort v = Order_sort || var_sort v = Lattice_sort)
       && var_sort v = typ_sort t
       && VarSet.mem v st.flex
       && not (VarSet.mem v st.blocked)
@@ -931,6 +956,12 @@ let one_point_with ~blocked flex ls =
     | t, Alien (Order_term (OrderDefs.OVar v)) when bindable v t ->
       if not (eliminate leaf v t) then
         residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual
+    | Alien (Lattice_term (LatticeDefs.LVar v)), t when bindable v t ->
+      if not (eliminate leaf v t) then
+        residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual
+    | t, Alien (Lattice_term (LatticeDefs.LVar v)) when bindable v t ->
+      if not (eliminate leaf v t) then
+        residual := {leaf with atom = Eqty (t1, t2, atom_loc leaf.atom)} :: !residual
     | TCons (f, a1), TCons (g, a2) when f = g && List.length a1 = List.length a2 ->
       List.iter2 (eq leaf) a1 a2
     | Fun (a1, r1), Fun (a2, r2) -> eq leaf a1 a2; eq leaf r1 r2
@@ -944,6 +975,8 @@ let one_point_with ~blocked flex ls =
         not (numeric leaf (Alien (Num_term a)) (Alien (Num_term b)))
       | A (Order_atom (OrderDefs.Eq (a, b, _))) ->
         eq leaf (typ_of_order a) (typ_of_order b); false
+      | A (Lattice_atom (LatticeDefs.Eq (a, b, _))) ->
+        eq leaf (typ_of_lattice a) (typ_of_lattice b); false
       | _ -> true) ls in
   let post_restored = ref [] in
   let subst_leaf_post = with_pruning ~get_sb:(fun () -> st.sb)
@@ -994,19 +1027,23 @@ let hoistable_var flex leaf =
           | _ -> None)
        | _ -> None)
     | _ -> None in
-  let type_or_ord_def v t =
-    (var_sort v = Type_sort || var_sort v = Order_sort)
+  let type_or_idx_def v t =
+    (var_sort v = Type_sort || var_sort v = Order_sort || var_sort v = Lattice_sort)
     && typ_sort t = var_sort v && VarSet.mem v flex
     && VarSet.is_empty (VarSet.inter flex (fvs_typ t)) in
   match leaf.atom with
   | A (Num_atom (NumDefs.Eq (a, b, _))) ->
     numeric_def (Alien (Num_term a)) (Alien (Num_term b))
   | A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, t, _)))
-    when type_or_ord_def v (typ_of_order t) -> Some v
+    when type_or_idx_def v (typ_of_order t) -> Some v
   | A (Order_atom (OrderDefs.Eq (t, OrderDefs.OVar v, _)))
-    when type_or_ord_def v (typ_of_order t) -> Some v
-  | Eqty (TVar v, t, _) when type_or_ord_def v t -> Some v
-  | Eqty (t, TVar v, _) when type_or_ord_def v t -> Some v
+    when type_or_idx_def v (typ_of_order t) -> Some v
+  | A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, t, _)))
+    when type_or_idx_def v (typ_of_lattice t) -> Some v
+  | A (Lattice_atom (LatticeDefs.Eq (t, LatticeDefs.LVar v, _)))
+    when type_or_idx_def v (typ_of_lattice t) -> Some v
+  | Eqty (TVar v, t, _) when type_or_idx_def v t -> Some v
+  | Eqty (t, TVar v, _) when type_or_idx_def v t -> Some v
   | Eqty (a, b, _) -> numeric_def a b
   | _ -> None
 
@@ -1015,6 +1052,7 @@ let rec simplify f =
   | Atoms ls -> Atoms (List.filter (fun l -> match l.atom with
       | Eqty (t1, t2, _) -> t1 <> t2
       | A (Order_atom (OrderDefs.Eq (t1, t2, _))) -> t1 <> t2
+      | A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) -> t1 <> t2
       | _ -> true) ls)
   | Conj fs ->
     (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
@@ -1070,7 +1108,7 @@ let rec simplify f =
         hoist (VarSet.remove v flex) (v :: hvs) (eq :: heqs) ls' in
     let flex', hvs, heqs, ls' = hoist flex [] [] ls in
     let flex, hvs, heqs, ls =
-      if hvs <> [] && (VarSet.is_empty flex' || rest <> [])
+      if not sat && hvs <> [] && (VarSet.is_empty flex' || rest <> [])
       then flex', hvs, heqs, ls'
       else flex, [], [], ls in
     let body = simplify (Conj (Atoms ls :: rest)) in
@@ -1080,9 +1118,13 @@ let rec simplify f =
     | _ -> all hvs (imp heqs body)
 
 (* Give each group of existentials only the conjuncts that mention it:
-   [(∃x. A) ∧ B] when [x] is not free in [B]. *)
+   [(∃x. A) ∧ B] when [x] is not free in [B]. Keep [SatEx] unsplit so a
+   ground or shared-model inhabitation query stays a single SAT check. *)
 and miniscope ~sat vs body =
-  if vs = [] then body else
+  if sat then
+    let fvs = fvs_f body in
+    sat_ex (List.filter (fun v -> VarSet.mem v fvs) vs) body
+  else if vs = [] then body else
   let conjuncts = match body with
     | Conj fs -> List.concat_map (function
         | Atoms ls -> List.map (fun l -> Atoms [l]) ls | f -> [f]) fs
@@ -1305,12 +1347,32 @@ let rec reject_unwitnessed_order_ex = function
     else
       Ex (vs, reject_unwitnessed_order_ex body)
 
+let rec unwitnessed_lattice_ex = function
+  | Atoms _ | SatEx _ -> None
+  | Conj fs -> List.find_map unwitnessed_lattice_ex fs
+  | Imp (_, g) | All (_, g) -> unwitnessed_lattice_ex g
+  | Ex (vs, body) ->
+    let lvs = List.filter (fun v -> var_sort v = Lattice_sort) vs in
+    if lvs <> [] then Some (lvs, leaves_of body)
+    else unwitnessed_lattice_ex body
+
+let rec reject_unwitnessed_lattice_ex = function
+  | (Atoms _ | SatEx _) as f -> f
+  | Conj fs -> Conj (List.map reject_unwitnessed_lattice_ex fs)
+  | Imp (p, g) -> Imp (p, reject_unwitnessed_lattice_ex g)
+  | All (vs, g) -> All (vs, reject_unwitnessed_lattice_ex g)
+  | Ex (vs, body) ->
+    if List.exists (fun v -> var_sort v = Lattice_sort) vs then
+      Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; what = ""}]
+    else
+      Ex (vs, reject_unwitnessed_lattice_ex body)
+
 let rec typ_has_nonlinear = function
   | TVar _ -> false
   | Fun (a, b) -> typ_has_nonlinear a || typ_has_nonlinear b
   | TCons (_, args) -> List.exists typ_has_nonlinear args
   | Alien (Num_term t) -> NumDefs.is_nonlinear_term t
-  | Alien (Order_term _) -> false
+  | Alien (Order_term _ | Lattice_term _) -> false
 
 let atom_has_nonlinear = function
   | A (Num_atom a) -> NumDefs.is_nonlinear_atom a
@@ -1321,7 +1383,7 @@ let atom_has_nonlinear = function
   | PredVarU (_, t, _) | NotEx (t, _) -> typ_has_nonlinear t
   | PredVarB (_, t1, t2, _) | RetType (t1, t2, _) ->
     typ_has_nonlinear t1 || typ_has_nonlinear t2
-  | CFalse _ | A (Order_atom _) -> false
+  | CFalse _ | A (Order_atom _ | Lattice_atom _) -> false
 
 let rec f_has_nonlinear = function
   | Atoms ls -> List.exists (fun l -> atom_has_nonlinear l.atom) ls
@@ -1661,12 +1723,42 @@ let unwitnessed_order_failure loc where answer =
     ^ failure_reason answer in
   msg, loc, (answer = Smt.Sat)
 
+let check_lattice_witness solver ob =
+  match unwitnessed_lattice_ex ob.goal with
+  | None -> None
+  | Some (_, ls) ->
+    match query solver ob (reject_unwitnessed_lattice_ex ob.goal) with
+    | Smt.Unsat -> None
+    | (Smt.Sat | Smt.Unknown _) as answer ->
+      let ls = if ls <> [] then ls else leaves_of ob.goal in
+      let loc, where = match ls with
+        | l :: _ ->
+          let w = match l.ctx.arm with
+            | None -> l.ctx.item
+            | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm l.ctx.item in
+          atom_loc l.atom, Some w
+        | [] -> dummy_loc, None in
+      Some (answer, loc, where)
+
+let unwitnessed_lattice_failure loc where answer =
+  let place = match where with
+    | None -> ""
+    | Some w -> ", in " ^ w in
+  let msg =
+    "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
+    ^ place
+    ^ failure_reason answer in
+  msg, loc, (answer = Smt.Sat)
+
 let diagnose ?(budget = new_diag_budget !timeout_ms) solver ob =
   match query solver ob ob.goal with
   | Smt.Unsat ->
     (match check_order_witness solver ob with
-     | None -> None
-     | Some (answer, loc, where) -> Some (unwitnessed_order_failure loc where answer))
+     | Some (answer, loc, where) -> Some (unwitnessed_order_failure loc where answer)
+     | None ->
+       match check_lattice_witness solver ob with
+       | Some (answer, loc, where) -> Some (unwitnessed_lattice_failure loc where answer)
+       | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget solver ob answer)
 
@@ -1711,6 +1803,7 @@ let annotated_sorts annot =
 type check_state = {
   order : OrderDefs.poset;
   has_order_decl : bool;
+  lattice : LatticeDefs.poset;
   sort_decls : (cns_name * sort list) list;
   constructors : (cns_name, var_name list * formula * typ list * cns_name * typ list) Hashtbl.t;
   env : (string * typ_scheme) list;
@@ -1719,6 +1812,7 @@ type check_state = {
 let empty_state () = {
   order = OrderDefs.empty_poset;
   has_order_decl = false;
+  lattice = LatticeDefs.empty_poset;
   sort_decls = [];
   constructors = builtin_constructors ();
   env = builtin_gamma;
@@ -1733,6 +1827,10 @@ let extend_state ?invariants st annot =
           let p = match OrderDefs.build_poset chains with
             | Ok p -> p
             | Error msg -> reject msg loc in
+          List.iter (fun name ->
+              if LatticeDefs.poset_mem st.lattice name then
+                reject ("constant " ^ name ^ " is declared in both order and lattice") loc)
+            (OrderDefs.poset_elements p);
           p, true
         | _ -> order, has_decl) (st.order, st.has_order_decl) annot in
   let sort_decls =
@@ -1742,16 +1840,28 @@ let extend_state ?invariants st annot =
         | _ -> acc) st.sort_decls annot in
   let lookup = index_sorts (List.rev sort_decls) in
   let constructors = Hashtbl.copy st.constructors in
-  let env, rev_items = List.fold_left (fun (env, acc) item ->
-      let assumed = ref false in
-      let env, fs = gen_item ?invariants ~assumed ~order lookup constructors env item in
-      env, List.rev_append (List.map (fun (x, f) -> x, f, !assumed) fs) acc)
-      (st.env, []) annot in
-  {order; has_order_decl; sort_decls; constructors; env}, lookup, List.rev rev_items
+  let lattice, env, rev_items = List.fold_left (fun (lattice, env, acc) item ->
+      match item with
+      | ILatticeDecl (_, chains, loc) ->
+        let p = match LatticeDefs.extend_poset lattice chains with
+          | Ok p -> p
+          | Error msg -> reject msg loc in
+        List.iter (fun name ->
+            if OrderDefs.poset_mem order name then
+              reject ("constant " ^ name ^ " is declared in both order and lattice") loc)
+          (LatticeDefs.poset_elements p);
+        p, env, acc
+      | _ ->
+        let assumed = ref false in
+        let env, fs = gen_item ?invariants ~assumed ~order ~lattice lookup constructors env item in
+        lattice, env,
+        List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice) fs) acc)
+      (st.lattice, st.env, []) annot in
+  {order; has_order_decl; lattice; sort_decls; constructors; env}, lookup, List.rev rev_items
 
 let generate_items ?invariants annot =
   let _, _, items = extend_state ?invariants (empty_state ()) annot in
-  items
+  List.map (fun (x, f, assumed, _) -> x, f, assumed) items
 
 let generate ?invariants annot =
   List.map (fun (x, f, _) -> x, f) (generate_items ?invariants annot)
@@ -1767,7 +1877,7 @@ let downgrade_incomplete complete failures =
    complete. Diagnosis is deferred until the failures to report are known
    in program order, so discarded or truncated failures spend none of
    [budget]. *)
-let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
+let check_retrying ~order ~lattice ~lookup ~budget ?declared solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
     | Some pair -> pair
@@ -1786,8 +1896,11 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
             match query solver ob ob.goal with
             | Smt.Unsat ->
               (match check_order_witness solver ob with
-               | None -> None
-               | Some (answer, loc, where) -> Some (`OrderWitness (ob, answer, loc, where)))
+               | Some (answer, loc, where) -> Some (`OrderWitness (ob, answer, loc, where))
+               | None ->
+                 match check_lattice_witness solver ob with
+                 | Some (answer, loc, where) -> Some (`LatticeWitness (ob, answer, loc, where))
+                 | None -> None)
             | (Smt.Sat | Smt.Unknown _) as answer -> Some (`Query (ob, answer)) in
           match fail_opt with
           | None -> go acc rest
@@ -1809,7 +1922,9 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget solver ob answer :: acc) rest
       | `OrderWitness (_, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_order_failure loc where answer :: acc) rest in
+        take (n - 1) (unwitnessed_order_failure loc where answer :: acc) rest
+      | `LatticeWitness (_, answer, loc, where) :: rest ->
+        take (n - 1) (unwitnessed_lattice_failure loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->
@@ -1822,16 +1937,17 @@ let check_retrying ~order ~lookup ~budget ?declared solver retry per_item =
           i, obligations_of [x, f]) again in
       let all = List.concat_map snd per_item in
       let deferred = List.concat_map (fun (raw, _) ->
-          List.map (function `Query (ob, _) | `OrderWitness (ob, _, _, _) -> ob) raw) first in
+          List.map (function
+              | `Query (ob, _) | `OrderWitness (ob, _, _, _) | `LatticeWitness (ob, _, _, _) -> ob) raw) first in
       stats.obligations <- stats.obligations + List.length all;
       (* The session starts again, so that it declares the type
          constructors of these obligations and any deferred failures, in
          the same transcript. *)
       Smt.reset solver;
       let ctors = collect_constructors ~lookup (all @ deferred) in
-      Option.iter (fun r -> r := Some (order, ctors)) declared;
+      Option.iter (fun r -> r := Some (order, lattice, ctors)) declared;
       Smt.with_types ctors @@ fun () ->
-      Smt.declare solver (Smt.declare_types ~order ctors);
+      Smt.declare solver (Smt.declare_types ~order ~lattice ctors);
       (* In program order, until the report is full. *)
       report (downgrade_incomplete complete (List.rev (snd (List.fold_left (fun (i, acc) (raw, again) ->
           let limit = max_reported - List.length acc in
@@ -1902,7 +2018,8 @@ let ctors_subset ~current needed =
       | Some (_, cur_sorts) -> cur_sorts = sorts
       | None -> false) needed
 
-let check_items_in_solver ?(order = OrderDefs.empty_poset) ~lookup ?(declarations=[]) ?retry ?declared solver items =
+let check_items_in_solver ?(order = OrderDefs.empty_poset)
+    ?(lattice = LatticeDefs.empty_poset) ~lookup ?(declarations=[]) ?retry ?declared solver items =
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
   let per_item = List.map (fun item -> obligations_of [item]) items in
@@ -1913,32 +2030,35 @@ let check_items_in_solver ?(order = OrderDefs.empty_poset) ~lookup ?(declaration
   let needed = collect_constructors ~lookup obligations in
   let ctors = match declared with
     | None ->
-      Smt.declare solver (Smt.declare_types ~order needed);
+      Smt.declare solver (Smt.declare_types ~order ~lattice needed);
       List.iter (Smt.declare solver) declarations;
       needed
     | Some dec_ref ->
       match !dec_ref with
-      | Some (cur_ord, cur)
-        when OrderDefs.poset_equal cur_ord order && ctors_subset ~current:cur needed -> cur
+      | Some (cur_ord, cur_lat, cur)
+        when OrderDefs.poset_equal cur_ord order
+             && LatticeDefs.poset_equal cur_lat lattice
+             && ctors_subset ~current:cur needed -> cur
       | cur_opt ->
         let merged = match cur_opt with
           | None -> needed
-          | Some (_, cur) -> merge_ctors cur needed in
+          | Some (_, _, cur) -> merge_ctors cur needed in
         if cur_opt <> None then Smt.reset solver;
-        Smt.declare solver (Smt.declare_types ~order merged);
+        Smt.declare solver (Smt.declare_types ~order ~lattice merged);
         List.iter (Smt.declare solver) declarations;
-        dec_ref := Some (order, merged);
+        dec_ref := Some (order, lattice, merged);
         merged in
   Smt.with_types ctors @@ fun () ->
   let budget = new_diag_budget !timeout_ms in
   match retry with
   | None -> check_all ~budget solver obligations
-  | Some retry -> check_retrying ~order ~lookup ~budget ?declared solver retry per_item
+  | Some retry -> check_retrying ~order ~lattice ~lookup ~budget ?declared solver retry per_item
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
     Horn export passes the definitions of its predicates here. *)
-let check_items ?(order = OrderDefs.empty_poset) ?(lookup = index_sorts []) ?(declarations=[]) ?retry ?solver_hint items =
+let check_items ?(order = OrderDefs.empty_poset) ?(lattice = LatticeDefs.empty_poset)
+    ?(lookup = index_sorts []) ?(declarations=[]) ?retry ?solver_hint items =
   let start = Unix.gettimeofday () in
   Fun.protect
     ~finally:(fun () ->
@@ -1946,20 +2066,59 @@ let check_items ?(order = OrderDefs.empty_poset) ?(lookup = index_sorts []) ?(de
     (fun () ->
       (* Even an empty check diagnoses a missing solver. *)
       with_solver ?hint:solver_hint (fun solver ->
-          check_items_in_solver ~order ~lookup ~declarations ?retry solver items))
+          check_items_in_solver ~order ~lattice ~lookup ~declarations ?retry solver items))
+
+(* Partition generated items into consecutive runs sharing the same
+   in-scope lattice poset, preserving each item's original index for
+   invariant-backed retry. *)
+let group_by_lattice items =
+  let rec go cur_lat cur_rev acc = function
+    | [] ->
+      let acc = if cur_rev = [] then acc else (cur_lat, List.rev cur_rev) :: acc in
+      List.rev acc
+    | (idx, x, f, assumed, lat) :: rest ->
+      if cur_rev = [] then go lat [idx, x, f, assumed] acc rest
+      else if LatticeDefs.poset_equal cur_lat lat then
+        go cur_lat ((idx, x, f, assumed) :: cur_rev) acc rest
+      else
+        go lat [idx, x, f, assumed] ((cur_lat, List.rev cur_rev) :: acc) rest in
+  go LatticeDefs.empty_poset [] []
+    (List.mapi (fun i (x, f, assumed, lat) -> i, x, f, assumed, lat) items)
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
 let check_program annot =
   let st, lookup, gen_items = extend_state (empty_state ()) annot in
-  let items = List.map (fun (x, f, _) -> x, f) gen_items in
-  let retry solver =
-    let invariants, complete = derive_invariants_status ~solver annot in
-    if !verbose then List.iter (fun inv ->
-        Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv) invariants;
-    generate_items ~invariants annot, complete in
-  check_items ~order:st.order ~lookup ~retry
-    ~solver_hint:"Use -no_check to skip the program check." items
+  let runs = group_by_lattice gen_items in
+  let start = Unix.gettimeofday () in
+  Fun.protect
+    ~finally:(fun () ->
+        stats.time <- stats.time +. (Unix.gettimeofday () -. start))
+    (fun () ->
+      with_solver ~hint:"Use -no_check to skip the program check." (fun solver ->
+          let declared = ref None in
+          let inv_cache = ref None in
+          let regen_all solver =
+            match !inv_cache with
+            | Some pair -> pair
+            | None ->
+              let invariants, complete = derive_invariants_status ~solver annot in
+              if !verbose then List.iter (fun inv ->
+                  Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
+                  invariants;
+              let _, _, all = extend_state ~invariants (empty_state ()) annot in
+              let pair = Array.of_list all, complete in
+              inv_cache := Some pair;
+              pair in
+          List.iter (fun (lat, run_items) ->
+              let retry solver =
+                let all_arr, complete = regen_all solver in
+                List.map (fun (idx, _, _, _) ->
+                    let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) run_items,
+                complete in
+              let items = List.map (fun (_, x, f, _) -> x, f) run_items in
+              check_items_in_solver ~order:st.order ~lattice:lat ~lookup ~retry
+                ~declared solver items) runs))
 
 (** A persistent checking session across the items of one program. It keeps
     one SMT solver process, evaluates each candidate against a tentative copy
@@ -1970,7 +2129,7 @@ type session = {
   solver_hint : string option;
   mutable state : check_state;
   mutable solver : Smt.solver option;
-  declared : (OrderDefs.poset * (cns_name * sort list) list) option ref;
+  declared : (OrderDefs.poset * LatticeDefs.poset * (cns_name * sort list) list) option ref;
   mutable invariants : (invariants * bool) option;
   mutable checked_any : bool;
 }
@@ -2013,24 +2172,38 @@ let check_candidate session candidate_items =
         stats.time <- stats.time +. (Unix.gettimeofday () -. start))
     (fun () ->
       let next_st, lookup, gen_items = extend_state session.state candidate_items in
-      let items = List.map (fun (x, f, _) -> x, f) gen_items in
-      if items <> [] then (
+      let runs = group_by_lattice gen_items in
+      if runs <> [] then (
         session.checked_any <- true;
         let solver = ensure_solver session in
-        let retry solver =
-          let invariants, complete = match session.invariants with
-            | Some pair -> pair
-            | None ->
-              let pair = derive_invariants_status ~solver session.declarations in
-              if !verbose then List.iter (fun inv ->
-                  Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
-                  (fst pair);
-              session.invariants <- Some pair;
-              pair in
-          let _, _, items_with_inv = extend_state ~invariants session.state candidate_items in
-          items_with_inv, complete in
+        let inv_items_cache = ref None in
+        let regen_all solver =
+          match !inv_items_cache with
+          | Some pair -> pair
+          | None ->
+            let invariants, complete = match session.invariants with
+              | Some pair -> pair
+              | None ->
+                let pair = derive_invariants_status ~solver session.declarations in
+                if !verbose then List.iter (fun inv ->
+                    Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
+                    (fst pair);
+                session.invariants <- Some pair;
+                pair in
+            let _, _, items_with_inv = extend_state ~invariants session.state candidate_items in
+            let pair = Array.of_list items_with_inv, complete in
+            inv_items_cache := Some pair;
+            pair in
         try
-          check_items_in_solver ~order:next_st.order ~lookup ~retry ~declared:session.declared solver items
+          List.iter (fun (lat, run_items) ->
+              let retry solver =
+                let all_arr, complete = regen_all solver in
+                List.map (fun (idx, _, _, _) ->
+                    let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) run_items,
+                complete in
+              let items = List.map (fun (_, x, f, _) -> x, f) run_items in
+              check_items_in_solver ~order:next_st.order ~lattice:lat ~lookup ~retry
+                ~declared:session.declared solver items) runs
         with Smt.Solver_failure msg -> solver_error ?hint:session.solver_hint msg))
 
 let commit_items session items =

@@ -169,7 +169,7 @@ let disjelim_typ q ~bvs ~target (* ~preserve *) brs =
     pr_vars bvs (var_str target) (pr_line_list "| " pr_subst) brs; *]*)
   let empty_brs = List.map (fun _ -> []) brs in
   let empty_eqs =
-    {at_typ=empty_brs; at_num=empty_brs; at_ord=empty_brs; at_so=()} in
+    {at_typ=empty_brs; at_num=empty_brs; at_ord=empty_brs; at_lat=empty_brs; at_so=()} in
   match brs with
   | [] -> assert false
   | [br] ->
@@ -264,11 +264,15 @@ let disjelim_typ q ~bvs ~target (* ~preserve *) brs =
       let ord_eqs, eqs = List.split
         (List.map (List.partition
                      (fun (_,(t,_)) -> typ_sort t = Order_sort)) eqs) in
+      let lat_eqs, eqs = List.split
+        (List.map (List.partition
+                     (fun (_,(t,_)) -> typ_sort t = Lattice_sort)) eqs) in
       assert (List.for_all (fun br -> br=[]) eqs);
       let eqs = {
         at_typ = ty_eqs;
         at_num = List.map NumS.sort_of_assoc num_eqs;
         at_ord = List.map OrderS.sort_of_assoc ord_eqs;
+        at_lat = List.map LatticeS.sort_of_assoc lat_eqs;
         at_so = ()} in
       usb, avs, ty_ans @ eqv_ans, eqs
 
@@ -352,6 +356,8 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
     NumS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false num_ans in
   let ord_sb, ord_osb, ord_ans =
     OrderS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false ans.at_ord in
+  let lat_sb, lat_lsb, lat_ans =
+    LatticeS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false ans.at_lat in
   let non_sb_vs = NumDefs.fvs_formula num_ans in
   (*[* Format.printf "disjelim-simplify:@ non_sb_vs=%a@ num_sb=%a@ \
                        num_ans=%a@\n%!"
@@ -371,8 +377,10 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
   let num_ans = List.map (NumDefs.nsubst_atom num_nsb) num_ans in
   let ord_osb_loc = VarMap.map (fun t -> t, dummy_loc) ord_osb in
   let ord_ans = List.map (OrderDefs.osubst_atom ord_osb_loc) ord_ans in
+  let lat_lsb_loc = VarMap.map (fun t -> t, dummy_loc) lat_lsb in
+  let lat_ans = List.map (LatticeDefs.lsubst_atom lat_lsb_loc) lat_ans in
   let ty_sb = varmap_of_assoc ty_sb in
-  let sb = update_sb ~more_sb:(varmap_merge num_sb ord_sb) ty_sb in
+  let sb = update_sb ~more_sb:(varmap_merge num_sb (varmap_merge ord_sb lat_sb)) ty_sb in
   let target_vs =
     VarSet.add target
       (vars_of_map (fvs_typ % subst_typ sb) target_rhs) in
@@ -382,6 +390,9 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
   let ord_ans = List.filter
       (fun a -> not (OrderDefs.taut_atom a))
       ord_ans in
+  let lat_ans = List.filter
+      (fun a -> not (LatticeDefs.taut_atom a))
+      lat_ans in
   let ty_ans =
     List.filter
       (function Eqty (t1, t2, _) when t1 = t2 -> false | _ -> true)
@@ -395,7 +406,9 @@ let simplify_dsjelim q ?previous_type initstep ~target ~param_bvs vs ans =
          (*[* Format.printf
            "dsj-simpl: c=%a@ cvs=%a@\n%!" pr_atom c pr_vars cvs; *]*)
          VarSet.exists (fun v -> VarSet.mem v cvs) target_vs)
-      (ty_ans @ NumS.formula_of_sort num_ans @ OrderS.formula_of_sort ord_ans) in
+      (ty_ans @ NumS.formula_of_sort num_ans
+       @ OrderS.formula_of_sort ord_ans
+       @ LatticeS.formula_of_sort lat_ans) in
   let ans_vs = fvs_formula ans in
   let vs = List.filter
       (fun v -> VarSet.mem v ans_vs && not (VarMap.mem v ty_sb))
@@ -456,12 +469,18 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
       let eqs_ord =
         List.map (List.map (OrderDefs.hvsubst_atom lift_rn))
           eqs.at_ord in
+      let eqs_lat =
+        List.map (List.map (LatticeDefs.hvsubst_atom lift_rn))
+          eqs.at_lat in
       let residuum_num =
         List.map (NumDefs.hvsubst_atom lift_rn)
           residuum.cnj_num in
       let residuum_ord =
         List.map (OrderDefs.hvsubst_atom lift_rn)
           residuum.cnj_ord in
+      let residuum_lat =
+        List.map (LatticeDefs.hvsubst_atom lift_rn)
+          residuum.cnj_lat in
       let brs_num = List.map
           (fun (prem, br) ->
              List.map (NumDefs.hvsubst_atom lift_rn) prem.cnj_num,
@@ -471,6 +490,11 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
           (fun (prem, br) ->
              List.map (OrderDefs.hvsubst_atom lift_rn) prem.cnj_ord,
              List.map (OrderDefs.hvsubst_atom lift_rn) br.cnj_ord)
+          brs in
+      let brs_lat = List.map
+          (fun (prem, br) ->
+             List.map (LatticeDefs.hvsubst_atom lift_rn) prem.cnj_lat,
+             List.map (LatticeDefs.hvsubst_atom lift_rn) br.cnj_lat)
           brs in
       (* Variables not in [q] will behave as rightmost. *)
       (* (3) *)
@@ -489,13 +513,23 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
           (fun (prem, a) b -> prem, residuum_num @ a @ b) brs_num eqs_num in
       let ord_brs = List.map2
           (fun (prem, a) b -> prem, residuum_ord @ a @ b) brs_ord eqs_ord in
-      let live_pairs = List.filter (fun ((np, nb), (op, ob)) ->
+      let lat_brs = List.map2
+          (fun (prem, a) b -> prem, residuum_lat @ a @ b) brs_lat eqs_lat in
+      let live_triples = List.filter (fun ((np, nb), ((op, ob), (lp, lb))) ->
           Aux.is_right (OrderS.satisfiable (op @ ob)) &&
+          Aux.is_right (LatticeS.satisfiable (lp @ lb)) &&
           Aux.is_right (NumS.satisfiable (np @ nb)))
-          (List.combine num_brs ord_brs) in
-      let num_brs, ord_brs =
-        if live_pairs <> [] then List.split live_pairs
-        else num_brs, ord_brs in
+          (List.combine num_brs (List.combine ord_brs lat_brs)) in
+      if live_triples = [] then
+        dissoc_vs <> [],
+        to_formula usb,
+        simplify_dsjelim q ?previous_type initstep ~target ~param_bvs
+          (dissoc_vs @ avs)
+          {at_typ=ty_ans; at_num=[]; at_ord=[]; at_lat=[]; at_so=()},
+        []
+      else
+      let num_brs, ord_lat_brs = List.split live_triples in
+      let ord_brs, lat_brs = List.split ord_lat_brs in
       let num_avs, num_abd, num_ans, num_dsj_brs =
         NumS.disjelim_indexed q ~previous ~target_vs
           ~preserve:keep_for_simpl ~bvs ~param_bvs
@@ -503,17 +537,28 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
       let ord_avs, ord_abd, ord_ans, ord_dsj_brs =
         OrderS.disjelim q ~target_vs
           ~preserve:keep_for_simpl ~initstep ord_brs in
+      let lat_avs, lat_abd, lat_ans, lat_dsj_brs =
+        LatticeS.disjelim q ~target_vs
+          ~preserve:keep_for_simpl ~initstep lat_brs in
       let ord_arr = Array.of_list ord_dsj_brs in
+      let lat_arr = Array.of_list lat_dsj_brs in
       let dsj_brs =
         match num_dsj_brs with
         | [] ->
-          List.filter_map (Option.map OrderS.formula_of_sort) ord_dsj_brs
+          List.filter_map (fun (o_opt, l_opt) ->
+              match o_opt, l_opt with
+              | Some of_, Some lf_ ->
+                Some (OrderS.formula_of_sort of_ @ LatticeS.formula_of_sort lf_)
+              | _ -> None)
+            (List.combine ord_dsj_brs lat_dsj_brs)
         | _ ->
           List.filter_map (fun (idx, nf) ->
-              match ord_arr.(idx) with
-              | None -> None
-              | Some of_ ->
-                Some (NumS.formula_of_sort nf @ OrderS.formula_of_sort of_))
+              match ord_arr.(idx), lat_arr.(idx) with
+              | Some of_, Some lf_ ->
+                Some (NumS.formula_of_sort nf
+                      @ OrderS.formula_of_sort of_
+                      @ LatticeS.formula_of_sort lf_)
+              | _ -> None)
             num_dsj_brs in
       (*[* Format.printf
         "disjelim: before simpl@ vs=%a@ ty_ans=%a@ num_ans=%a@\n\
@@ -524,15 +569,17 @@ let disjelim q ?previous_type ?(previous=[]) ?target ~bvs ~param_bvs (* ~preserv
       (* (4) *)
       (* Does not simplify redundancy. *)
       dissoc_vs <> [],
-      to_formula usb @ NumS.formula_of_sort num_abd @ OrderS.formula_of_sort ord_abd,
+      to_formula usb @ NumS.formula_of_sort num_abd
+      @ OrderS.formula_of_sort ord_abd
+      @ LatticeS.formula_of_sort lat_abd,
       simplify_dsjelim q ?previous_type initstep ~target ~param_bvs
-        (dissoc_vs @ num_avs @ ord_avs @ avs)
-        {at_typ=ty_ans; at_num=num_ans; at_ord=ord_ans; at_so=()},
+        (dissoc_vs @ num_avs @ ord_avs @ lat_avs @ avs)
+        {at_typ=ty_ans; at_num=num_ans; at_ord=ord_ans; at_lat=lat_ans; at_so=()},
       dsj_brs
     else
       dissoc_vs <> [],
       to_formula usb,
       simplify_dsjelim q ?previous_type initstep ~target ~param_bvs
         (dissoc_vs @ avs)
-        {at_typ=ty_ans; at_num=[]; at_ord=[]; at_so=()},
+        {at_typ=ty_ans; at_num=[]; at_ord=[]; at_lat=[]; at_so=()},
       []
