@@ -18,16 +18,44 @@ type term =
 
 module Mon = struct
   type t = var_name list
-  let compare = Stdlib.compare
+  let sort_tag = function
+    | Int_sort -> 0
+    | Num_sort -> 1
+    | Type_sort -> 2
+    | Order_sort -> 3
+    | Lattice_sort -> 4
+  (* Match [Stdlib.compare] on [var_name] without polymorphic C dispatch. *)
+  let compare_var v1 v2 =
+    if v1 == v2 then 0 else
+    match v1, v2 with
+    | VId (s1, i1), VId (s2, i2) ->
+      let c = Int.compare (sort_tag s1) (sort_tag s2) in
+      if c <> 0 then c else Int.compare i1 i2
+    | VNam (s1, n1), VNam (s2, n2) ->
+      let c = Int.compare (sort_tag s1) (sort_tag s2) in
+      if c <> 0 then c else String.compare n1 n2
+    | VNam _, VId _ -> -1
+    | VId _, VNam _ -> 1
+  let rec compare m1 m2 =
+    if m1 == m2 then 0 else
+    match m1, m2 with
+    | [v1], [v2] -> compare_var v1 v2
+    | [], [] -> 0
+    | [], _ -> -1
+    | _, [] -> 1
+    | v1 :: t1, v2 :: t2 ->
+      let c = compare_var v1 v2 in
+      if c <> 0 then c else compare t1 t2
   let of_var v = [v]
   let as_var = function [v] -> Some v | _ -> None
-  let mul m1 m2 = List.merge Stdlib.compare m1 m2
+  let mul m1 m2 = List.merge compare_var m1 m2
   let vars m = vars_of_list m
   let has_var v m = List.mem v m
   let degree m = List.length m
+  let is_nonlin = function _ :: _ :: _ -> true | _ -> false
   let is_int m = List.for_all (fun v -> var_sort v = Int_sort) m
   let hvsubst sb m =
-    List.sort Stdlib.compare
+    List.sort compare_var
       (List.map (fun v -> try VarMap.find v sb with Not_found -> v) m)
   let pr ppf m =
     Format.fprintf ppf "%s" (String.concat "*" (List.map var_str m))

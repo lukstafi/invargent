@@ -1409,6 +1409,160 @@ let tests = "NumS" >::: [
         assert_bool "live alternative satisfies k<=i ==> 1<=i"
           (implies_cnj (satisfiable_exn (a_prem2 @ avoid_ans)) a_concl2)));
 
+  "#237: premise-only validation peeling preserves dead-code detection" >:: (fun () ->
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        let concl1 = numeric_formula "0<=j" in
+        (* Under [Same_params], [make_cmp] sorts variable names in reverse
+           alphabetical order, so naming premise variables [n1]/[n2] and free
+           RHS variables [i]/[k] guarantees [eqs] pivots on the premise
+           variables ([n1 -> i], [n2 -> i], [n1 -> i + k]) and exercises both
+           peeling and shared-RHS retention directly. *)
+        let run_case prem1 extra_brs =
+          let local_vs =
+            List.fold_left (fun acc (p, _) -> VarSet.union acc (fvs_formula p))
+              VarSet.empty extra_brs in
+          let qc = {q with cmp_v = (fun _ _ -> Same_params);
+                           uni_v = (fun v -> VarSet.mem v local_vs)} in
+          let bvs =
+            List.fold_left (fun acc (_, c) -> VarSet.union acc (fvs_formula c))
+              (fvs_formula concl1) extra_brs in
+          let brs =
+            (true, [], prem1, concl1) ::
+            List.map (fun (p, c) -> true, [], p, c) extra_brs in
+          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[] brs in
+        let assert_dead msg prem1 extra_brs =
+          nodeadcode := true;
+          deadcode_flag := false;
+          let rejected =
+            try
+              let _, ans = run_case prem1 extra_brs in
+              assert_failure
+                (Printf.sprintf "%s: expected dead-code rejection, got %s"
+                   msg (Format.asprintf "%a" pr_formula ans))
+            with Terms.Suspect _ -> !deadcode_flag in
+          assert_bool msg rejected in
+        (* 1. Shared free RHS variable: n1 = i and n2 = i pivot on n1, n2 and kill n1<=0 /\ 1<=n2. *)
+        assert_dead "shared RHS equations kill premise-only n1<=0 /\\ 1<=n2"
+          (numeric_formula "n1<=0 ∧ 1<=n2")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "n2=i"];
+        (* 2. Equation linked to inequality: n1 = i and 1 <= i kill n1 <= 0. *)
+        assert_dead "equation linked to inequality kills premise-only n1<=0"
+          (numeric_formula "n1<=0")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "1<=i"];
+        (* 3. Equation linked only to [suboptis]: n1 = i and min(1 - i, 1 - k) <= 0
+              leave [ineqs] empty; under premise n1 = 0 /\ k = 0 both arms become 1 <= 0. *)
+        assert_dead "equation linked to subopti kills premise-only n1=0 /\\ k=0"
+          (numeric_formula "n1=0 ∧ k=0")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "min(1 + -i, 1 + -k) <= 0"];
+        (* 4. Triangular free-RHS equations stay live: n1 = i + k, n2 = i pivot on n1, n2
+              and peel in two passes, leaving n1<=0 /\ 1<=n2 live. *)
+        nodeadcode := true;
+        deadcode_flag := false;
+        let tri_prem = numeric_formula "n1<=0 ∧ 1<=n2" in
+        let _, tri_ans =
+          run_case tri_prem
+            [numeric_formula "0<=m", numeric_formula "n1=i+k";
+             numeric_formula "0<=l", numeric_formula "n2=i"] in
+        assert_bool "triangular free-RHS equations keep premise live and satisfy 0<=j"
+          (implies_cnj (satisfiable_exn (tri_prem @ tri_ans)) concl1);
+        (* 5. Multi-disjunct premise: killing one disjunct keeps the branch live.
+              Give the second branch a longer premise so min(i,k)<=0 is abduced first
+              and 1<=i is checked against both disjuncts in [validate]. *)
+        let disj_prem = numeric_formula "min(i,k)<=0" in
+        let _, disj_ans =
+          run_case disj_prem
+            [numeric_formula "0<=m ∧ 0<=m2 ∧ 0<=m3", numeric_formula "1<=i"] in
+        assert_bool "killing one disjunct of min(i,k)<=0 keeps branch live"
+          (implies_cnj (satisfiable_exn (disj_prem @ disj_ans)) concl1);
+        (* 6. Multi-disjunct premise: killing both disjuncts rejects under nodeadcode. *)
+        assert_dead "killing both disjuncts of min(i,k)<=0 rejects"
+          disj_prem
+          [numeric_formula "0<=m ∧ 0<=m2 ∧ 0<=m3", numeric_formula "1<=i";
+           numeric_formula "0<=l ∧ 0<=l2 ∧ 0<=l3", numeric_formula "1<=k"];
+        (* 7. Nonlinear candidate falls back to full validation and kills i = 0. *)
+        assert_dead "nonlinear candidate i * k = 1 kills premise-only i = 0"
+          (numeric_formula "i=0")
+          [numeric_formula "0<=m", numeric_formula "i * k = 1"]));
+
+  "#237: Mon.compare matches Stdlib.compare" >:: (fun () ->
+    let vars = [
+      VNam (Int_sort, "i"); VNam (Int_sort, "n");
+      VNam (Num_sort, "x"); VNam (Type_sort, "a");
+      VNam (Order_sort, "o"); VNam (Lattice_sort, "e");
+      VId (Int_sort, -1); VId (Int_sort, 0); VId (Int_sort, 7);
+      VId (Num_sort, 0); VId (Type_sort, 1);
+      VId (Order_sort, 2); VId (Lattice_sort, 3);
+    ] in
+    let mons =
+      [] ::
+      List.map (fun v -> [v]) vars @
+      [[VNam (Int_sort, "i"); VNam (Int_sort, "n")];
+       [VNam (Int_sort, "i"); VId (Int_sort, 0)];
+       [VId (Int_sort, 0); VId (Int_sort, 7)];
+       [VId (Int_sort, 0); VId (Int_sort, 0); VId (Int_sort, 7)]] in
+    let sign x = if x < 0 then -1 else if x > 0 then 1 else 0 in
+    List.iter (fun m1 ->
+        assert_equal ~printer:string_of_bool (List.length m1 >= 2) (Mon.is_nonlin m1);
+        List.iter (fun m2 ->
+            assert_equal ~printer:string_of_int
+              (sign (Stdlib.compare m1 m2))
+              (sign (Mon.compare m1 m2)))
+          mons)
+      mons);
+
+  "#237: substitution preserves pivot order under non-transitive cmp_v" >:: (fun () ->
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        let vi = VNam (Int_sort, "i")
+        and vj = VNam (Int_sort, "j")
+        and vk = VNam (Int_sort, "k")
+        and vm = VNam (Int_sort, "m") in
+        (* Non-transitive cycle: make_cmp orders i < j < k < i. *)
+        let cmp_v v1 v2 =
+          if v1 = v2 then Same_params
+          else match v1, v2 with
+            | a, b when (a = vi && b = vj) || (a = vj && b = vk) || (a = vk && b = vi) ->
+              Right_of
+            | a, b when (a = vj && b = vi) || (a = vk && b = vj) || (a = vi && b = vk) ->
+              Left_of
+            | _ -> Same_params in
+        let q_cyc = {q with cmp_v; uni_v = (fun v -> v = vm)} in
+        (* Group [i + (j + k)] so flattening merges [j] with [k] -> [j; k] and
+           then [i] before [j] -> [i; j; k]; removing [j = 0] must re-pivot
+           [i; k] to [k; i] to match [1 <= k + i]. *)
+        let prem1 =
+          Leq (Add [Lin (1, 1, vi); Add [Lin (1, 1, vj); Lin (1, 1, vk)]],
+               Cst (0, 1), dummy_loc) ::
+          numeric_formula "1 <= k + i"
+        and concl1 = numeric_formula "0 <= n"
+        and prem2 = numeric_formula "0 <= m"
+        and concl2 = numeric_formula "j = 0" in
+        let bvs = fvs_formula (concl1 @ concl2) in
+        nodeadcode := true;
+        deadcode_flag := false;
+        let rejected =
+          try
+            let _, ans =
+              abd q_cyc ~bvs ~xbvs:[] ~upward_of:q_cyc.upward_of
+                ~nonparam_vars:VarSet.empty ~discard:[]
+                [true, [], prem1, concl1; true, [], prem2, concl2] in
+            assert_failure
+              (Printf.sprintf
+                 "expected contradiction after j=0 under cyclic cmp_v, got %s"
+                 (Format.asprintf "%a" pr_formula ans))
+          with Terms.Suspect _ -> !deadcode_flag in
+        assert_bool "j=0 kills i+j+k<=0 /\\ 1<=k+i under non-transitive cmp_v"
+          rejected));
+
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
       let guard = numeric_formula premise and goal = numeric_formula conclusion in
