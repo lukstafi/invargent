@@ -1906,6 +1906,57 @@ let pick = efunction
       "#131: a written domain between the witness arms still has no witness" >:: (fun () ->
         assert_rejects "neither arm has a witness under the written bounds"
           Hidden_extremum (bounded_witness "min(y,1 + -y) ≤ 0" "1/8 ≤ x ∧ x ≤ 1/4"));
+      "#184: an earlier branch's source extremum keeps the witness arm through zero" >:: (fun () ->
+        let source domain =
+          "datatype Phantom : num\n" ^
+          "external let mk : ∀y[min(y,1 + -y) ≤ 0]. Num 0 → Phantom y = \"fun _ -> Obj.magic 0\"\n" ^
+          "external let rel : ∀x,y[x ≤ y ∧ y ≤ x + 1/2]. Num x → Phantom y → Bool = \"fun _ _ -> true\"\n" ^
+          "external let zero : Num 0 = \"0.\"\n" ^
+          "let f : ∀x[" ^ domain ^ "]. Num x → Bool = fun s -> let p = mk zero in rel s p" in
+        assert_scheme ~check:true
+          "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
+          (source "x ≤ 1/4" ^ "\nlet good = f zero");
+        assert_rejects "quarter is outside the projected domain"
+          Num_abduction
+          (source "x ≤ 1/4" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f quarter");
+        assert_rejects "neither arm has a witness under the written bounds"
+          Hidden_extremum (source "1/8 ≤ x ∧ x ≤ 1/4"));
+      "#184: an earlier branch's source extremum keeps the witness arm through minus one" >:: (fun () ->
+        let source =
+          "datatype Phantom : num\n" ^
+          "external let mk : ∀y[min(y,-y) ≤ -1]. Num 0 → Phantom y = \"fun _ -> Obj.magic 0\"\n" ^
+          "external let rel : ∀x,y[x ≤ y ∧ y ≤ x + 1/2]. Num x → Phantom y → Bool = \"fun _ _ -> true\"\n" ^
+          "external let zero : Num 0 = \"0.\"\n" ^
+          "let f : ∀x[x ≤ 0]. Num x → Bool = fun s -> let p = mk zero in rel s p" in
+        assert_scheme ~check:true
+          "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
+          (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
+        assert_rejects "zero is outside the projected domain"
+          Num_abduction (source ^ "\nlet outside = f zero"));
+      "#184: a later branch's source extremum keeps the witness arm across match arms" >:: (fun () ->
+        let source domain =
+          "datatype Phantom : num\n" ^
+          "datatype Tag : int\n" ^
+          "datacons A : Tag 0\n" ^
+          "datacons B : ∀n[0 ≤ n ∧ n ≤ 1]. Integer n ⟶ Tag n\n" ^
+          "external let mk : ∀y. Num 0 → Phantom y = \"fun _ -> Obj.magic 0\"\n" ^
+          "external let rel : ∀x,y[x ≤ y ∧ y ≤ x + 1/2]. Num x → Phantom y → Bool = \"fun _ _ -> true\"\n" ^
+          "external let ext : ∀y[min(y,1 + -y) ≤ 0]. Phantom y → Bool = \"fun _ -> true\"\n" ^
+          "external let zero : Num 0 = \"0.\"\n" ^
+          "let f : ∀n,x[" ^ domain ^ "]. Tag n → Num x → Bool = fun t s ->\n" ^
+          "  let p = mk zero in\n" ^
+          "  let ok = rel s p in\n" ^
+          "  match t with\n" ^
+          "  | A -> ok\n" ^
+          "  | B k -> ext p" in
+        assert_scheme ~check:true
+          "∀n, x[x ≤ 0 ∧ x ≤ (1/4)]. Tag n → Num x → Bool" "f"
+          (source "x ≤ 1/4" ^ "\nlet good = f (B 0) zero");
+        assert_rejects "quarter is outside the projected domain"
+          Num_abduction
+          (source "x ≤ 1/4" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f (B 0) quarter");
+        assert_rejects "neither arm has a witness under the written bounds"
+          Hidden_extremum (source "1/8 ≤ x ∧ x ≤ 1/4"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
         with_iterations 4 (fun () ->
           assert_rejects "the result 1 exceeds max (k-1, 1-k) at k = 1"
