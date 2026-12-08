@@ -555,13 +555,17 @@ let annotate_lam_clauses = function
   | _ -> !annotating_fun
 
 (* [evals_to_assert_false e] holds when evaluating [e] unconditionally reaches
-   [assert false] without crossing a function abstraction or branch.
+   [assert false] without crossing a bare function abstraction (an immediately
+   applied lambda or match qualifies when every arm reaches [assert false]).
    [ends_in_assert_false e] holds when every tail path of an arm ends in
    [assert false] (including single- or multi-arm functions/matches whose arms
    all end in [assert false]). Both match exhaustively over [Terms.expr]. *)
 let rec evals_to_assert_false = function
     | AssertFalse _ -> true
     | Var _ | Num _ | String _ | Lam _ | ExLam _ -> false
+    | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
+      evals_to_assert_false arg
+      || (cls <> [] && List.for_all (fun (_, _, e) -> evals_to_assert_false e) cls)
     | NumAdd (e1, e2, _) | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
       evals_to_assert_false e1 || evals_to_assert_false e2
     | NumCoef (_, e, _) | RuntimeFailure (e, _) | Letrec (_, _, _, _, e, _) ->
@@ -631,10 +635,19 @@ let rec refined_pattern = function
   | PAnd (a, b, _) -> refined_pattern a || refined_pattern b
   | Zero | One _ | PVar _ -> false
 
-let rec has_cons_pat = function
-  | PCons ((Extype _ | CNam "Tuple"), args, _) -> List.exists has_cons_pat args
-  | PCons (_, _, _) -> true
-  | PAnd (a, b, _) -> has_cons_pat a || has_cons_pat b
+let is_single_unrefined_cns k =
+  match Hashtbl.find_opt sigma k with
+  | Some (_, phi, _, c_n, _) when not (List.exists guard_atom phi) ->
+    Hashtbl.fold (fun k' (_, _, _, c_n', _) ok ->
+        ok && (k' = k || c_n' <> c_n))
+      sigma true
+  | _ -> false
+
+let rec refutable_pat = function
+  | PCons ((Extype _ | CNam "Tuple"), args, _) -> List.exists refutable_pat args
+  | PCons (k, args, _) ->
+    not (is_single_unrefined_cns k) || List.exists refutable_pat args
+  | PAnd (a, b, _) -> refutable_pat a || refutable_pat b
   | Zero | One _ | PVar _ -> false
 
 (* Give a consumed GADT match its own unary arrow predicate. The ordinary
@@ -1191,7 +1204,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A refutable constructor pattern in [let] is a one-arm match, so it
          gets the same unreachability check unless [e1] unconditionally
          evaluates to [assert false]. Irrefutable bindings skip [ArmCheck]. *)
-      let is_arm = has_cons_pat p && not (evals_to_assert_false e1) in
+      let is_arm = refutable_pat p && not (evals_to_assert_false e1) in
       let cn2, (p, _, e2) =
         aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf

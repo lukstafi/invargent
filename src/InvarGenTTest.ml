@@ -3231,22 +3231,54 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (header ^ "let f : T 1 → Bool → Bool = fun x b -> let (A n, y) = (x, b) in y");
         assert_rejects "constructor inside as-pattern let is rejected" Unreachable_arm
           (header ^ "let f : T 1 → Bool = fun x -> let (z as A n) = x in True");
-        (* A let whose RHS unconditionally evaluates to assert false stays exempt. *)
+        (* A let whose RHS unconditionally evaluates to assert false stays exempt,
+           including an immediate match whose arms all evaluate to assert false. *)
         assert_scheme ~check:true "Seed → Bool" "g"
           (pick_seed ^ header ^
            "let g = function Pick n when 1 <= n -> let A m = (let _ = 0 in assert false) in True | _ -> False");
-        (* An irrefutable tuple let inside a dead arm adds no extra ArmCheck report. *)
-        let tuple_in_dead =
-          pick_seed ^
-          "let g = function Pick n when 1 <= n -> let (a, b) = (n, n) in True | _ -> False" in
-        let seen = ref [] in
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = InvarGenT.parse (Lexing.from_string tuple_in_dead) in
-        let solver = InvarGenT.solve_checked_with
-            ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
-        ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
-        assert_equal ~printer:string_of_int 1 (List.length !seen));
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ header ^
+           "let g = function Pick n when 1 <= n -> let A m = (match True with _ -> assert false) in True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ header ^
+           "let g = function Pick n when 1 <= n -> let _ = (let A m = (match True with _ -> assert false) in True) in assert false | _ -> False");
+        assert_rejects "immediate match returning a lambda does not exempt real code" Unreachable_arm
+          (pick_seed ^
+           "let g = function Pick n when 1 <= n -> let unused = (match True with _ -> fun x -> assert false) in True | _ -> False");
+        (* An irrefutable single-constructor let binding stays exempt, while a
+           single constructor that refines an index or wraps a refutable field is checked. *)
+        let box_header = "datatype Box\ndatacons Wrap : Bool ⟶ Box\n" in
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ box_header ^
+           "let g = function Pick n when 1 <= n -> let _ = (let Wrap b = Wrap True in b) in assert false | _ -> False");
+        assert_rejects "single constructor with numeric refinement is still checked" Unreachable_arm
+          ("datatype Only : int\n" ^
+           "datacons Only : ∀k[k = 0]. Integer k ⟶ Only k\n" ^
+           "let f : Only 1 → Bool = fun x -> let Only n = x in True");
+        assert_rejects "single unrefined constructor wrapping a refutable field is still checked" Unreachable_arm
+          (header ^
+           "datatype WrapT : int\n" ^
+           "datacons WrapT : ∀k. T k ⟶ WrapT k\n" ^
+           "let f : WrapT 1 → Bool = fun w -> let WrapT (A n) = w in True");
+        (* Irrefutable tuple and single-constructor let bindings inside a dead arm
+           add no extra ArmCheck reports. *)
+        let count_reports source =
+          let seen = ref [] in
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let program = InvarGenT.parse (Lexing.from_string source) in
+          let solver = InvarGenT.solve_checked_with
+              ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
+          ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+          List.length !seen in
+        assert_equal ~printer:string_of_int 1
+          (count_reports
+             (pick_seed ^
+              "let g = function Pick n when 1 <= n -> let (a, b) = (n, n) in True | _ -> False"));
+        assert_equal ~printer:string_of_int 1
+          (count_reports
+             (pick_seed ^ box_header ^
+              "let g = function Pick n when 1 <= n -> let Wrap b = Wrap True in b | _ -> False")));
       "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false" >:: (fun () ->
         let tested_annotated_src =
           input_file (floor_path "liquid_bsearch.existential.tested_annotated" ^ ".gadt") in
