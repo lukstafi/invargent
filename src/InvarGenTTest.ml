@@ -2562,14 +2562,18 @@ external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer 
   "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
 external let same : ∀k. Integer k → Integer k → Bool = "fun a b -> a = b"
 |} in
-        (* Doubling the half gives back the argument only when it is even. *)
-        (match infer_source (div2 ^ "let exact x = let m = div2 x in same x (m + m)\n") with
-         | _ -> assert_failure "expected the checker to refute an exact quotient"
-         | exception Checker.Rejected { refuted = true; msg; _ } ->
-           assert_bool msg (contains msg "the definition of exact")
-         | exception Checker.Rejected { refuted = false; msg; _ } ->
-           Format.printf "@\nUndecided, passing (#39): exact quotient under the \
-                          universal floor contract@\n%s@\n%!" msg);
+        (* Doubling the half gives back the argument only when it is even.
+           The refutation must be definite, so the checker runs under the
+           solver's resource limit alone, as for a [must_decide] fixture. *)
+        let timeout = !Checker.timeout_ms in
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
+            match infer_source (div2 ^ "let exact x = let m = div2 x in same x (m + m)\n") with
+            | _ -> assert_failure "expected the checker to refute an exact quotient"
+            | exception Checker.Rejected { refuted = true; msg; _ } ->
+              assert_bool msg (contains msg "the definition of exact")
+            | exception Checker.Rejected { refuted = false; msg; _ } ->
+              assert_failure ("expected a definite refutation, got:\n" ^ msg));
         (* The half of an odd number rounds down. *)
         let sigs, annot = infer_source (div2 ^ {|
 let rec odd : ∀j. Integer j → Bool =

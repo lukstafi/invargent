@@ -43,6 +43,8 @@ The November note says that only the existential type tests floor division. That
 
 Under the universal contract `heapsort` and the five `fft` fixtures check with the signatures of their exact versions. They need no let-binding and no annotation, and the checker decides them under its resource limit alone (InvarGenT `5a337f8`, OCaml 5.5.1, Z3 5.4.1). The maintainer decided on December 8 (#247) that the DSolve tier states the contract this way for those six rows. Their existential versions stay as `examples/<name>_existential_floor.gadt`. Of those, `heapsort` and `fft_tests` check and the other four `fft` versions stop in search.
 
+The contract changes what the Horn export gives the solvers. Under the universal contract the quotient index chosen at a call is an existential head: `heapsort` has one, `fft` and `fft_simpler` four, `fft_full` and `fft_full_asserted` six, and `fft_tests` none, the same counts as in the exact versions. The ordinary CHC solvers do not take a problem with an existential head. The existential version of `heapsort` has none.
+
 `bsearch` keeps the existential contract. Under the universal one the search chooses the quotient and takes `k = lo`. Then `liquid_bsearch_harder`, `liquid_bsearch_simpler` and `liquid_bsearch2_simpler` are accepted with the small-input types described above, and the other five fixtures do not converge.
 
 **Why `bsearch` stops under the existential contract.** Two causes were observed at `5a337f8`, with a temporary print of each pass's invariant for `look key vec lo hi` on an array of size `n`.
