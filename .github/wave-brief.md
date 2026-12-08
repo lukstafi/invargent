@@ -83,6 +83,15 @@ verified by running and what you verified by reading.
   `<file>.gadti` and `<file>.ml` beside its input, so never run it on a path inside the worktree
   except through the test suite (CI fails a PR whose tests leave untracked files). `-no_check`
   turns the checker off, `-check_log <file>` writes the solver session.
+- **Every direct `invargent` run has a time bound.** The search need not terminate, and a worker
+  waiting on it looks the same as a worker at work: in the 12-07 wave one run held its worker for
+  seven hours before anyone looked. Prefix the command with `timeout -k 5 600`
+  (`/usr/bin/timeout` on both Macs), in a script or loop of yours as much as at the prompt. An
+  exit status of 124 means the bound ended the run. A status of 137 means the run outlived that
+  signal and was killed five seconds later, which a profiled run (`INVARGENT_PROFILE`) can do
+  while it writes its report. Either way, record "did not finish in 600 s" as the result, naming
+  the bound you passed, and go on. Use a longer bound only when the task part names one.
+  `bench/evaluate.py` caps each compiler run itself (`--infer-timeout`).
 - Both Macs have z3, Eldarica (`eld`) and Golem 0.9.0. Golem is in `~/.local/bin`. Lean 4.19
   is on `mac-studio`. See the task part for the environment Mathlib needs there.
   `macbook-pro` has no Lean. Regenerate tables on the box named in the task part.
