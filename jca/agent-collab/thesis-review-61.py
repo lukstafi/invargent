@@ -22,14 +22,16 @@ def coordinates(oblique):
     return (lambda i,j,k: (i,j,k)), (lambda u,v,t: (u,v,t))
 
 
-def form(f, names="xyz"):
+# Default stays "ijk" so callers in thesis-review-62.py and -63.py keep matching
+# their own quantifiers until those drivers are migrated.
+def form(f, names="ijk"):
     c = f(0,0,0)
     basis = [(1,0,0), (0,1,0), (0,0,1)]
     terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, names) if f(*e)!=c]
     return " + ".join(terms + ([str(c)] if c else [])) or "0"
 
 
-def node(f, names="xyz"):
+def node(f, names="ijk"):
     terms = [form(lambda i,j,k: f(i,j,k)[axis], names) for axis in range(3)]
     return "Node (" + ",".join(terms) + ")"
 
@@ -39,7 +41,7 @@ BACKWARD = (F(7,9), F(8,9), F(-4,9), F(7,9), F(33,32))
 REFLECTIONS = [(1,0,0,-1,F(65,64)), (F(7,9),F(8,9),F(4,9),F(-7,9),F(33,32))]
 
 
-def weighted_source(oblique, fields=(ROTATION,), *, names="xyz"):
+def weighted_source(oblique, fields=(ROTATION,), *, names="ijk"):
     uv, public = coordinates(oblique)
     px, py, pz = names
 
@@ -270,11 +272,8 @@ def native(exe,p,source,*,ok=True,ml=False,extra=()):
 
 def replay(exe):
     caller_plan_checks()
-    help_text = subprocess.run([exe,"-help"],text=True,capture_output=True,check=True).stdout
-    sorted_indices = "-num_is" not in help_text
-    names = ("x","y","z") if sorted_indices else ("i","j","k")
+    names, _, int_type = EARLIER["index_names"](exe)
     px, py, pz = names
-    int_type = "Integer" if sorted_indices else "Num"
     with TemporaryDirectory() as folder:
         p = Path(folder)/"node.gadt"
         for n in (2,3,4,8,12,18):
@@ -343,7 +342,7 @@ if __name__=="__main__":
     parser.add_argument("--source",action="store_true",help="print the affinely reindexed example")
     args = parser.parse_args()
     if args.source:
-        print(weighted_source(True),end="")
+        print(weighted_source(True, names=("x","y","z")),end="")
     if args.compiler:
         replay(args.compiler.resolve())
     elif not args.source:

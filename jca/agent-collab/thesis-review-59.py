@@ -267,20 +267,25 @@ def depth_for(p,t):
 
 
 def canonical_num_vars(source):
-    """Rename num-sort index variables per declaration for alpha-equivalence checks."""
+    """Rename num-sort index variables per line (each declaration here is one line)."""
     def norm(line):
         names = {}
         return re.sub(r"\b[xyzw]\d*\b", lambda m: names.setdefault(m.group(0), f"v{len(names)}"), line)
     return "".join(norm(line) for line in source.splitlines(keepends=True))
 
 
-def native_checks(exe):
+def index_names(exe):
+    """Return (public_names, family_var, integer_type) matching exe's index-sort syntax."""
     help_text=subprocess.run([exe,"-help"],text=True,capture_output=True,check=True).stdout
-    sorted_indices="-num_is" not in help_text
-    names=("x","y","z") if sorted_indices else ("i","j","k")
-    sym="w" if sorted_indices else "n"
+    if "-num_is" in help_text:
+        return ("i","j","k"), "n", "Num"
+    return ("x","y","z"), "w", "Integer"
+
+
+def native_checks(exe):
+    names,sym,int_type=index_names(exe)
     fixture=(HERE/"caller_cyclic_value.gadt").read_text()
-    if not sorted_indices:
+    if int_type=="Num":
         legacy={"x":"i","y":"j","z":"k","w":"n"}
         fixture=re.sub(r"\b[xyzw]\b",lambda m:legacy[m.group(0)],fixture)
     probe=fixture.split("let alias")[0]
