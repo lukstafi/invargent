@@ -15,8 +15,8 @@ Also covers row comparison across CSV schemas, export-only runs with a
 supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, toplevel or local, manifest tag validation, exact-division control pairing and
-CheckProgramFlags negative controls, `separate_precondition` ablation,
-`-no_cycles` ablation over tagged written direct cycles, `evaluate.py`
+CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation,
+`-no_cycles` and `cycle_written` ablation over written direct cycles, `evaluate.py`
 doctests, and CLI selection validation for programs, tiers, solvers,
 recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
@@ -52,6 +52,7 @@ import floor_division  # noqa: E402
 import pre_witness  # noqa: E402
 
 CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFlags.exe")
+CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTags.exe")
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
@@ -1467,27 +1468,156 @@ class EntryAnyControlsTest(unittest.TestCase):
 
 class ManifestTagsTest(unittest.TestCase):
     def test_live_manifest_tags_and_separate_precondition(self):
+        if not os.path.exists(CHECK_CYCLIC_EXE):
+            raise AssertionError(
+                f"{CHECK_CYCLIC_EXE} is missing; run `dune build` first"
+            )
         rows = evaluate.load_programs()
         by_name = {r[0]: r for r in rows}
         self.assertIn("separate_precondition", by_name)
         self.assertEqual(by_name["separate_precondition"][1], "sprint")
         self.assertEqual(by_name["separate_precondition"][3], "")
-        expected_cyclic = {
-            "affine_cyclic_values",
-            "caller_cyclic_value",
-            "fixed_orbit",
-            "folded_cyclic_value",
-            "folded_quadratic_cycle",
-            "inferred_folded_cycle",
-            "spectral_cyclic_value",
-            "weighted_prefix_cycle",
-            "word_guard_cycle",
-        }
         actual_cyclic = {
             r[0] for r in rows
             if "cyclic" in evaluate.parse_tags(r[3], program=r[0])
         }
-        self.assertEqual(actual_cyclic, expected_cyclic)
+        self.assertTrue(actual_cyclic, "expected at least one cyclic manifest row")
+        proc = subprocess.run(
+            [CHECK_CYCLIC_EXE, os.path.join(ROOT, "bench", "programs.tsv"), evaluate.EXAMPLES],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_planted_untagged_and_spurious_cyclic_rows_fail_closed(self):
+        if not os.path.exists(CHECK_CYCLIC_EXE):
+            raise AssertionError(
+                f"{CHECK_CYCLIC_EXE} is missing; run `dune build` first"
+            )
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-cyclic-tags-", dir=temp_parent()
+        ) as scratch:
+            examples_dir = os.path.join(scratch, "examples")
+            os.makedirs(examples_dir)
+            fixtures = {
+                "written_cycle": (
+                    "datatype Scale : num\n"
+                    "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n"
+                    "let rec forever : ∀z[z≤-1]. Scale z = Grow forever\n"
+                ),
+                "inferred_cycle": (
+                    "datatype Scale : num\n"
+                    "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n"
+                    "let rec forever = Grow forever\n"
+                ),
+                "unguarded_cycle": (
+                    "datatype Tower : int\n"
+                    "datacons Floor : Tower 0\n"
+                    "datacons Step : ∀n. Tower n ⟶ Tower (n+1)\n"
+                    "let rec spiral = Step spiral\n"
+                ),
+                "acyclic": "let id x = x\n",
+                "broken": "let rec =\n",
+                "liquid_quicksort": "let f a i = Array.get a i\n",
+            }
+            for name, src in fixtures.items():
+                with open(
+                    os.path.join(examples_dir, name + ".gadt"),
+                    "w",
+                    encoding="utf-8",
+                ) as f:
+                    f.write(src)
+
+            tsv = os.path.join(scratch, "programs.tsv")
+
+            def run_check(content):
+                with open(tsv, "w", encoding="utf-8") as f:
+                    f.write(content)
+                return subprocess.run(
+                    [CHECK_CYCLIC_EXE, tsv, examples_dir],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+
+            ok_manifest = (
+                "# comment\n"
+                "written_cycle\tsprint\t\tcyclic\t\n"
+                "inferred_cycle\tsprint\t\tcyclic\t\n"
+                "unguarded_cycle\tsprint\t\t\t\n"
+                "acyclic\tsprint\t\t\t\n"
+                "liquid_quicksort\tdsolve\t\t\t\n"
+            )
+            ok = run_check(ok_manifest)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            bad_cases = [
+                (
+                    "untagged written direct cycle",
+                    "written_cycle\tsprint\t\t\t\n",
+                    'written_cycle: direct constructor cycle is missing the "cyclic" tag',
+                ),
+                (
+                    "untagged inferred direct cycle",
+                    "inferred_cycle\tsprint\t\t\t\n",
+                    'inferred_cycle: direct constructor cycle is missing the "cyclic" tag',
+                ),
+                (
+                    "spurious cyclic tag on acyclic fixture",
+                    "acyclic\tsprint\t\tcyclic\t\n",
+                    'acyclic: tagged "cyclic" but has no direct constructor cycle',
+                ),
+                (
+                    "spurious cyclic tag on unguarded cycle",
+                    "unguarded_cycle\tsprint\t\tcyclic\t\n",
+                    'unguarded_cycle: tagged "cyclic" but has no direct constructor cycle',
+                ),
+                (
+                    "spurious cyclic tag on allowlisted unparseable fixture",
+                    "liquid_quicksort\tdsolve\t\tcyclic\t\n",
+                    "liquid_quicksort: failed to parse fixture",
+                ),
+                (
+                    "missing fixture",
+                    "missing_prog\tsprint\t\t\t\n",
+                    "missing_prog: missing fixture",
+                ),
+                (
+                    "unparseable non-allowlisted fixture",
+                    "broken\tsprint\t\t\t\n",
+                    "broken: failed to parse fixture",
+                ),
+                (
+                    "empty manifest",
+                    "# comment only\n",
+                    "manifest has no program rows",
+                ),
+            ]
+            for label, content, expected_err in bad_cases:
+                with self.subTest(label=label):
+                    res = run_check(content)
+                    self.assertNotEqual(res.returncode, 0, label)
+                    self.assertIn(expected_err, res.stderr, label)
+
+    def test_untagged_written_direct_cycle_reaches_cycle_written_for_no_cycles(self):
+        if not os.path.exists(evaluate.EXE):
+            raise AssertionError(
+                f"{evaluate.EXE} is missing; run `dune build` first"
+            )
+        source_bytes, _ = evaluate.read_fixture("fixed_orbit")
+        untagged_row = ["planted_written_cycle", "sprint", "-full_annot", "", ""]
+        args = types.SimpleNamespace(infer_timeout=180)
+        base = evaluate.infer_alone(untagged_row, args, [], source_bytes)
+        self.assertEqual(base["verdict"], "accepts")
+        self.assertIn("cycle_written", base["reached"])
+        self.assertTrue(evaluate.needs_no_cycles(untagged_row, base["reached"]))
+        off_switch = evaluate.infer_alone(untagged_row, args, ["cycle_written"], source_bytes)
+        self.assertEqual(off_switch["verdict"], "rejects")
+        off_plugin = evaluate.infer_alone(untagged_row, args, ["no_cycles"], source_bytes)
+        self.assertEqual(off_plugin["verdict"], "rejects")
 
     def test_malformed_manifest_rows_and_tags_fail_closed(self):
         bad_manifests = [
@@ -1559,13 +1689,14 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             self.assertNotIn(("separate_precondition", "no_cycles"), by_key)
             self.assertNotIn(("broader_guard", "no_cycles"), by_key)
 
-            # Written direct cycles reach no cycle_* switch, stay same under -disable all,
-            # and reject under -no_cycles because programs.tsv tags them cyclic.
+            # Written direct cycles reach cycle_written, so they reject under
+            # -disable cycle_written, -disable all, and -no_cycles.
             for prog in ("fixed_orbit", "folded_cyclic_value"):
                 base = by_key[(prog, "none")]
                 self.assertEqual(base["outcome"], "accepts", prog)
-                self.assertNotIn("cycle_", base["detail"], prog)
-                self.assertEqual(by_key[(prog, "all")]["outcome"], "same", prog)
+                self.assertIn("cycle_written", base["detail"], prog)
+                self.assertEqual(by_key[(prog, "cycle_written")]["outcome"], "rejects", prog)
+                self.assertEqual(by_key[(prog, "all")]["outcome"], "rejects", prog)
                 self.assertEqual(by_key[(prog, "no_cycles")]["outcome"], "rejects", prog)
 
             md = read_text(md_path)
@@ -1575,6 +1706,12 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
                 md,
             )
             self.assertNotIn("| separate_precondition | sprint |", md)
+            self.assertIn(
+                "| cycle_written | cyclic value: replay a written scheme on a direct "
+                "constructor cycle (Cycles.written_cycle) | 2 | 2 | "
+                "fixed_orbit (rejects), folded_cyclic_value (rejects) |",
+                md,
+            )
             self.assertIn(
                 "| no_cycles | disable the Cycles plugin (-no_cycles) | 2 | 2 | "
                 "fixed_orbit (rejects), folded_cyclic_value (rejects) |",

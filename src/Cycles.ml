@@ -1155,6 +1155,20 @@ let direct_cycle_match ~expect_written p =
        Some (docu, x, tag, args, lc, written, tests, loc, name, params, guard, fields))
   | _ -> None
 
+let program_has_direct_cycle prog =
+  List.exists (function
+      | [], Terms.LetRecVal (_, x, (Terms.Cons _ as e), written, tests, loc)
+        when not (Infer.has_signature_target written) ->
+        (match direct_cycle x e with
+         | None -> false
+         | Some (name, params, guard, fields) ->
+           match written with
+           | None -> true
+           | Some scheme ->
+             tests = [] && written_cycle name params guard fields scheme loc)
+      | _ -> false)
+    prog
+
 let layers () =
   if not !enabled then []
   else
@@ -1177,7 +1191,7 @@ let layers () =
           | _ -> None);
     } in
     let written_cycle_strat = {
-      switch = None;
+      switch = Some Strategy.cycle_written;
       ask = Instead (fun p ->
           match direct_cycle_match ~expect_written:true p with
           | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,

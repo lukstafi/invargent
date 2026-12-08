@@ -20,6 +20,7 @@
   InvariantsTest
   InvarGenTTest
   CheckProgramFlags
+  CheckCyclicTags
   CheckerTest
   HornTest
   StrategyTest
@@ -71,3 +72,11 @@
  (libraries compiler-libs.common)
  (deps InvarGenTTest.ml ../bench/programs.tsv)
  (action (run %{test} InvarGenTTest.ml ../bench/programs.tsv)))
+
+(test
+ (name CheckCyclicTags)
+ (modules CheckCyclicTags)
+ (package invargent)
+ (libraries invargent_lib)
+ (deps ../bench/programs.tsv (source_tree ../examples))
+ (action (run %{test} ../bench/programs.tsv ../examples)))

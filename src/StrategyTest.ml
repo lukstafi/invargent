@@ -67,6 +67,7 @@ let witnesses : (Strategy.t * string * change) list =
     unsplit_retry, "moving_floor_rising_test", r Num_abduction;
     fixed_for_retry, "guarded_client_key", r Num_budget;
     keep_discarded_retry, "kept_discarded_retry", Rejects_saying "discarded as dead code";
+    cycle_written, "fixed_orbit", r Num_budget;
     cycle_affine, "affine_cyclic_values", r Not_converging;
     cycle_planar, "weighted_prefix_cycle", r Num_abduction;
     cycle_word, "word_guard_cycle", r Num_abduction;
