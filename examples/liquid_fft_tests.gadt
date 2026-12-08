@@ -16,8 +16,8 @@ external let array_length :
   ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 
 external let n2i : ∀n. Integer n → Int = "fun i -> i"
-external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k = "fun i -> if i < 0 && i mod 2 <> 0 then i / 2 - 1 else i / 2"
-external let div4 : ∀n. Integer n → ∃k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer k = "fun i -> if i < 0 && i mod 4 <> 0 then i / 4 - 1 else i / 4"
+external let div2 : ∀n, k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer n → Integer k = "fun i -> if i < 0 && i mod 2 <> 0 then i / 2 - 1 else i / 2"
+external let div4 : ∀n, k[4 k ≤ n ∧ n ≤ 4 k + 3]. Integer n → Integer k = "fun i -> if i < 0 && i mod 4 <> 0 then i / 4 - 1 else i / 4"
 external let n2f : ∀n. Integer n → Float = "float_of_int"
 external let equal : ∀a. a → a → Bool = "fun x y -> x = y"
 external let leq : ∀a. a → a → Bool = "fun x y -> x <= y"

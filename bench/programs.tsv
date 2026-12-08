@@ -14,6 +14,8 @@
 # and they stay here as rejections.
 # Exact-division controls (*_exact in examples/ and src/InvarGenTTest.ml) stay
 # outside this manifest so their contract refutations stay outside tier counts.
+# So do the existential floor controls (*_existential_floor) of the rows that
+# state floor division universally (#247).
 affine_cyclic_values	sprint	-full_annot	cyclic	
 affine_tag	sprint			
 avl_delmin_simpler	gadt			
@@ -95,12 +97,12 @@ liquid_bsearch_harder	dsolve			Floor division (#190): todo in the test suite; ex
 liquid_bsearch_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_simpler_exact.
 liquid_dotprod	dsolve			
 liquid_dotprod_simpler	dsolve			
-liquid_fft	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_fft_exact.
+liquid_fft	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_exact and liquid_fft_existential_floor.
 liquid_fft_ffor	dsolve			
-liquid_fft_full	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_fft_full_exact.
-liquid_fft_full_asserted	dsolve	-same_with_assertions		Floor division (#190): todo in the test suite; exact control is liquid_fft_full_asserted_exact.
-liquid_fft_simpler	dsolve	-same_with_assertions		Floor division (#190): todo in the test suite; exact control is liquid_fft_simpler_exact.
-liquid_fft_tests	dsolve			Floor division (#190); exact control is liquid_fft_tests_exact.
+liquid_fft_full	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_full_exact and liquid_fft_full_existential_floor.
+liquid_fft_full_asserted	dsolve	-same_with_assertions		Floor division (#190), universal contract (#247); controls are liquid_fft_full_asserted_exact and liquid_fft_full_asserted_existential_floor.
+liquid_fft_simpler	dsolve	-same_with_assertions		Floor division (#190), universal contract (#247); controls are liquid_fft_simpler_exact and liquid_fft_simpler_existential_floor.
+liquid_fft_tests	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_tests_exact and liquid_fft_tests_existential_floor.
 liquid_gauss	dsolve			
 liquid_gauss2	dsolve	-prefer_bound_to_local		
 liquid_gauss_asserted	dsolve			
@@ -113,7 +115,7 @@ liquid_gauss_rowMax_annotated	sprint
 liquid_gauss_rowSwap	dsolve			
 liquid_gauss_simpler	dsolve			
 liquid_gauss_simpler_asserted	dsolve			
-liquid_heapsort	dsolve			Floor division (#190); exact control is liquid_heapsort_exact.
+liquid_heapsort	dsolve			Floor division (#190), universal contract (#247); controls are liquid_heapsort_exact and liquid_heapsort_existential_floor.
 liquid_heapsort_heapify	dsolve			
 liquid_heapsort_heapify_simpler	dsolve			
 liquid_heapsort_heapify_simpler2	dsolve			
