@@ -1195,12 +1195,13 @@ let layers () =
       ask = Instead (fun p ->
           match direct_cycle_match ~expect_written:true p with
           | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,
-                  name, params, guard, fields)
-            when written_cycle name params guard fields scheme loc ->
+                  name, params, guard, fields) ->
             Some (fun () ->
-                let fc = build_cycle_candidate ~reusable:false
-                    docu x tag args lc written loc scheme in
-                Answer (Infer.direct_answer fc))
+                if written_cycle name params guard fields scheme loc then
+                  let fc = build_cycle_candidate ~reusable:false
+                      docu x tag args lc written loc scheme in
+                  Answer (Infer.direct_answer fc)
+                else Nothing)
           | _ -> None);
     } in
     (* One coordinated strategy over inferred direct cycles so [direct_cycle]
