@@ -25,7 +25,7 @@ def coordinates(oblique):
 def form(f):
     c = f(0,0,0)
     basis = [(1,0,0), (0,1,0), (0,0,1)]
-    terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, "ijk") if f(*e)!=c]
+    terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, "xyz") if f(*e)!=c]
     return " + ".join(terms + ([str(c)] if c else [])) or "0"
 
 
@@ -55,11 +55,11 @@ def weighted_source(oblique, fields=(ROTATION,)):
     rhs = "Step node" if len(fields)==1 else "Fork (node,node)"
     return "\n".join([
         "datatype Node : num * num * num",
-        f"datacons {constructor} : ∀i,j,k[{guard}≤0]. {children} ⟶ Node (i,j,k)",
+        f"datacons {constructor} : ∀x,y,z[{guard}≤0]. {children} ⟶ Node (x,y,z)",
         "let rec node = "+rhs, "let alias = node",
         "let root : " + node(lambda i,j,k: public(2,0,1)) + " = alias",
-        "let box : ∀i,j[-1≤i ∧ i≤1 ∧ -1≤j ∧ j≤1]. " + node(lambda i,j,k: public(i,j,1)) + " = alias",
-        "let ray : ∀i,k[1≤k ∧ -k≤i ∧ i≤k]. " + node(lambda i,j,k: public(i,0,k)) + " = alias",
+        "let box : ∀x,y[-1≤x ∧ x≤1 ∧ -1≤y ∧ y≤1]. " + node(lambda i,j,k: public(i,j,1)) + " = alias",
+        "let ray : ∀x,z[1≤z ∧ -z≤x ∧ x≤z]. " + node(lambda i,j,k: public(i,0,k)) + " = alias",
     ]) + "\n"
 
 
@@ -142,20 +142,20 @@ def prefix_source():
     rate = F(65,64)
     horizon,depth,H,normals = plan_folds([(F(-51,25),0,1)],[],2,[ROTATION])
     assert (horizon,depth,H)==(3,5,8)
-    guards = ["0≤k"] + [f"{u} i + {v} j≤1+{s} k" for u,v,s in normals]
-    rows = guards+["i≤i0","-i≤i0","j≤j0","-j≤j0"]
-    gens = ["i","j","k","i0","j0"]
+    guards = ["0≤z"] + [f"{u} x + {v} y≤1+{s} z" for u,v,s in normals]
+    rows = guards+["x≤x0","-x≤x0","y≤y0","-y≤y0"]
+    gens = ["x","y","z","x0","y0"]
     for level in range(1,depth+1):
         a = F(1,2**level)
         c,s = (1-2*a*a)/(1+2*a*a), 2*a/(1+2*a*a)
-        x,y = f"i{level-1}",f"j{level-1}"
-        xx,yy = f"i{level}",f"j{level}"
+        x,y = f"x{level-1}",f"y{level-1}"
+        xx,yy = f"x{level}",f"y{level}"
         gens.extend([xx,yy])
         rows.extend([f"{xx}={c} {x}+{2*s} {y}",f"{c} {y}+{-s} {x}≤{yy}",f"{-c} {y}+{s} {x}≤{yy}"])
-    rows.extend([f"{c} {yy}≤{s} {xx}",f"{xx}+{2*a} {yy}≤{H} k",
-                 f"{xx}+{2*a} {yy}≤1+{rate**horizon} k"])
+    rows.extend([f"{c} {yy}≤{s} {xx}",f"{xx}+{2*a} {yy}≤{H} z",
+                 f"{xx}+{2*a} {yy}≤1+{rate**horizon} z"])
     source = weighted_source(False).split("let rec")[0]
-    return (source+"let rec node : ∀"+",".join(gens)+"["+" ∧ ".join(rows)+"]. Node (i,j,k) = Step node\n"
+    return (source+"let rec node : ∀"+",".join(gens)+"["+" ∧ ".join(rows)+"]. Node (x,y,z) = Step node\n"
             +"let root : Node (-51/25,0,1) = node\n")
 
 
@@ -311,19 +311,19 @@ def replay(exe):
         print("A three-guard prefix and a single fold chain cover a caller outside the one-step cap.")
         source = EARLIER["folded_source"](EARLIER["rotation"](F(1,2)),2,F(1,7),1)
         native(exe,p,source)
-        native(exe,p,source.replace("3/5 i + -4/5 j,4/5 i + 3/5 j,2 k","10,0,1"),ok=False)
-        outside = source.replace("∀k[1/7≤k]. Probe (1,0,k) = probe","Probe (10,0,1) = probe")
+        native(exe,p,source.replace("3/5 x + -4/5 y,4/5 x + 3/5 y,2 z","10,0,1"),ok=False)
+        outside = source.replace("∀z[1/7≤z]. Probe (1,0,z) = probe","Probe (10,0,1) = probe")
         native(exe,p,outside,ok=False)
-        partial = native(exe,p,source.replace("Probe (1,0,k) = probe","Probe (10,0,k) = probe"))
+        partial = native(exe,p,source.replace("Probe (1,0,z) = probe","Probe (10,0,z) = probe"))
         assert re.search(r"∀(\w+)\[9 ≤ \1\]\. Probe \(10, 0, \1\)",signature(partial,"use"))
         print("The native checker rejected a nonclosing field and an uncovered caller.")
         largest = (1<<62)-1  # OCaml's signed integer on the 64-bit builds used above.
-        decl = f'external let scale : ∀i. Num i → Num ({largest} i + {largest} i) = "fun _ -> 0"\n'
-        native(exe,p,decl+"let wrong : Num (-2) = scale 1\n",ok=False)
-        native(exe,p,decl+"let at_origin : Num 0 = scale 0\n")
+        decl = f'external let scale : ∀i. Integer i → Integer ({largest} i + {largest} i) = "fun _ -> 0"\n'
+        native(exe,p,decl+"let wrong : Integer (-2) = scale 1\n",ok=False)
+        native(exe,p,decl+"let at_origin : Integer 0 = scale 0\n")
         constructors = ("datatype Input : num\ndatacons One : Input 1\ndatacons Origin : Input 0\n"
                         "datatype Output : num\n"
-                        f"datacons Scaled : ∀i. Input i ⟶ Output ({largest} i + {largest} i)\n")
+                        f"datacons Scaled : ∀x. Input x ⟶ Output ({largest} x + {largest} x)\n")
         native(exe,p,constructors+"let wrong : Output (-2) = Scaled One\n",ok=False)
         interface = native(exe,p,constructors+"let at_origin : Output 0 = Scaled Origin\n")
         assert "val at_origin : Output 0" in interface

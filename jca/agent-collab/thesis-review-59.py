@@ -6,6 +6,7 @@ from fractions import Fraction as F
 from itertools import combinations_with_replacement, product
 from math import lcm
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -221,23 +222,23 @@ def measurements():
 def folded_source(cs, rate, eps, depth, fixed=False):
     """Emit the lifted typing. Tight folds supply fresh witnesses at each opening."""
     c,s=cs
-    private=[v+str(j) for j in range(depth+1) for v in ("i","j")]
-    atoms=["i≤i0","-i≤i0","j≤j0","-j≤j0",f"{eps}≤k"]
+    private=[v+str(j) for j in range(depth+1) for v in ("x","y")]
+    atoms=["x≤x0","-x≤x0","y≤y0","-y≤y0",f"{eps}≤z"]
     if fixed:
-        atoms=[f"{c} i + {-s} j≤i0",f"{-c} i + {s} j≤i0",
-               f"{s} i + {c} j≤j0",f"{-s} i + {-c} j≤j0","1≤k","i≤1+k"]
+        atoms=[f"{c} x + {-s} y≤x0",f"{-c} x + {s} y≤x0",
+               f"{s} x + {c} y≤y0",f"{-s} x + {-c} y≤y0","1≤z","x≤1+z"]
     for j in range(1,depth+1):
         a=F(1,2**j)
         u,v=rotation(a)
-        x,y=f"i{j-1}",f"j{j-1}"
-        atoms.extend([f"i{j}={u} {x} + {v} {y}",
-                      f"{u} {y} + {-v} {x}≤j{j}",f"{v} {x} + {-u} {y}≤j{j}"])
-    rhs=f"1+{rate} k" if fixed else "1+k"
-    atoms.extend([f"j{depth}≤{v/u} i{depth}",f"i{depth} + {a} j{depth}≤{rhs}"])
-    use="let use : Probe (2,0,1) = probe\n" if fixed else f"let use : ∀k[{eps}≤k]. Probe (1,0,k) = probe\n"
+        x,y=f"x{j-1}",f"y{j-1}"
+        atoms.extend([f"x{j}={u} {x} + {v} {y}",
+                      f"{u} {y} + {-v} {x}≤y{j}",f"{v} {x} + {-u} {y}≤y{j}"])
+    rhs=f"1+{rate} z" if fixed else "1+z"
+    atoms.extend([f"y{depth}≤{v/u} x{depth}",f"x{depth} + {a} y{depth}≤{rhs}"])
+    use="let use : Probe (2,0,1) = probe\n" if fixed else f"let use : ∀z[{eps}≤z]. Probe (1,0,z) = probe\n"
     return ("datatype Probe : num * num * num\n"
-            f"datacons Spin : ∀i,j,k[i≤1+k]. Probe ({c} i + {-s} j,{s} i + {c} j,{rate} k) ⟶ Probe (i,j,k)\n"
-            "let rec probe : ∀i,j,k,"+",".join(private)+"["+" ∧ ".join(atoms)+"]. Probe (i,j,k) = Spin probe\n"
+            f"datacons Spin : ∀x,y,z[x≤1+z]. Probe ({c} x + {-s} y,{s} x + {c} y,{rate} z) ⟶ Probe (x,y,z)\n"
+            "let rec probe : ∀x,y,z,"+",".join(private)+"["+" ∧ ".join(atoms)+"]. Probe (x,y,z) = Spin probe\n"
             +use)
 
 
@@ -264,6 +265,12 @@ def depth_for(p,t):
     return d
 
 
+def canonical_num_vars(source):
+    """Rename num-sort index variables by first appearance for alpha-equivalence checks."""
+    names = {}
+    return re.sub(r"\b[xyzw]\d*\b", lambda m: names.setdefault(m.group(0), f"v{len(names)}"), source)
+
+
 def native_checks(exe):
     fixture=(HERE/"caller_cyclic_value.gadt").read_text()
     probe=fixture.split("let alias")[0]
@@ -284,7 +291,7 @@ def native_checks(exe):
             invoke(exe,p,depth_for((x,y),t) is not None,["-no_ml","-no_sig"])
             count+=1
         for d in [1,3,6,9,12]:
-            p.write_text(probe+f"let alias = probe\nlet family : ∀n[1/{2**d}≤n]. Probe (1,0,n) = alias\n")
+            p.write_text(probe+f"let alias = probe\nlet family : ∀w[1/{2**d}≤w]. Probe (1,0,w) = alias\n")
             invoke(exe,p,True,["-no_ml","-no_sig"])
         p.write_text(fixture+"let wrong : Branch (0,3,1/4) = both\n")
         invoke(exe,p,False,["-no_ml","-no_sig"])
@@ -292,7 +299,7 @@ def native_checks(exe):
             delta=F(1,2*4**layers)
             src=folded_source(rotation(F(1,2)),2,delta/(1-delta),layers)
             if layers==3:
-                assert src==(HERE/"folded_cyclic_value.gadt").read_text()
+                assert canonical_num_vars(src)==canonical_num_vars((HERE/"folded_cyclic_value.gadt").read_text())
             p.write_text(src)
             invoke(exe,p,True,["-no_ml","-no_sig"])
         cs,rate,layers=family(2)
