@@ -1415,6 +1415,11 @@ let tests = "NumS" >::: [
         nodeadcode := saved_nodeadcode;
         deadcode_flag := saved_deadcode) (fun () ->
         let concl1 = numeric_formula "0<=j" in
+        (* Under [Same_params], [make_cmp] sorts variable names in reverse
+           alphabetical order, so naming premise variables [n1]/[n2] and free
+           RHS variables [i]/[k] guarantees [eqs] pivots on the premise
+           variables ([n1 -> i], [n2 -> i], [n1 -> i + k]) and exercises both
+           peeling and shared-RHS retention directly. *)
         let run_case prem1 extra_brs =
           let local_vs =
             List.fold_left (fun acc (p, _) -> VarSet.union acc (fvs_formula p))
@@ -1440,30 +1445,31 @@ let tests = "NumS" >::: [
                    msg (Format.asprintf "%a" pr_formula ans))
             with Terms.Suspect _ -> !deadcode_flag in
           assert_bool msg rejected in
-        (* 1. Shared free RHS variable: i = n and k = n imply i = k, killing i<=0 /\ 1<=k. *)
-        assert_dead "shared RHS equations kill premise-only i<=0 /\\ 1<=k"
-          (numeric_formula "i<=0 ∧ 1<=k")
-          [numeric_formula "0<=m", numeric_formula "i=n";
-           numeric_formula "0<=l", numeric_formula "k=n"];
-        (* 2. Equation linked to inequality: i = n and 1 <= n kill i <= 0. *)
-        assert_dead "equation linked to inequality kills premise-only i<=0"
-          (numeric_formula "i<=0")
-          [numeric_formula "0<=m", numeric_formula "i=n";
-           numeric_formula "0<=l", numeric_formula "1<=n"];
-        (* 3. Equation linked only to [suboptis]: i = n and min(1 - n, 1 - k) <= 0
-              leave [ineqs] empty; under premise i = 0 /\ k = 0 both arms become 1 <= 0. *)
-        assert_dead "equation linked to subopti kills premise-only i=0 /\\ k=0"
-          (numeric_formula "i=0 ∧ k=0")
-          [numeric_formula "0<=m", numeric_formula "i=n";
-           numeric_formula "0<=l", numeric_formula "min(1 + -n, 1 + -k) <= 0"];
-        (* 4. Triangular free-RHS equations stay live: i = n + k2, k = n leaves i<=0 /\ 1<=k live. *)
+        (* 1. Shared free RHS variable: n1 = i and n2 = i pivot on n1, n2 and kill n1<=0 /\ 1<=n2. *)
+        assert_dead "shared RHS equations kill premise-only n1<=0 /\\ 1<=n2"
+          (numeric_formula "n1<=0 ∧ 1<=n2")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "n2=i"];
+        (* 2. Equation linked to inequality: n1 = i and 1 <= i kill n1 <= 0. *)
+        assert_dead "equation linked to inequality kills premise-only n1<=0"
+          (numeric_formula "n1<=0")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "1<=i"];
+        (* 3. Equation linked only to [suboptis]: n1 = i and min(1 - i, 1 - k) <= 0
+              leave [ineqs] empty; under premise n1 = 0 /\ k = 0 both arms become 1 <= 0. *)
+        assert_dead "equation linked to subopti kills premise-only n1=0 /\\ k=0"
+          (numeric_formula "n1=0 ∧ k=0")
+          [numeric_formula "0<=m", numeric_formula "n1=i";
+           numeric_formula "0<=l", numeric_formula "min(1 + -i, 1 + -k) <= 0"];
+        (* 4. Triangular free-RHS equations stay live: n1 = i + k, n2 = i pivot on n1, n2
+              and peel in two passes, leaving n1<=0 /\ 1<=n2 live. *)
         nodeadcode := true;
         deadcode_flag := false;
-        let tri_prem = numeric_formula "i<=0 ∧ 1<=k" in
+        let tri_prem = numeric_formula "n1<=0 ∧ 1<=n2" in
         let _, tri_ans =
           run_case tri_prem
-            [numeric_formula "0<=m", numeric_formula "i=n+n2";
-             numeric_formula "0<=l", numeric_formula "k=n"] in
+            [numeric_formula "0<=m", numeric_formula "n1=i+k";
+             numeric_formula "0<=l", numeric_formula "n2=i"] in
         assert_bool "triangular free-RHS equations keep premise live and satisfy 0<=j"
           (implies_cnj (satisfiable_exn (tri_prem @ tri_ans)) concl1);
         (* 5. Multi-disjunct premise: killing one disjunct keeps the branch live.
@@ -1510,6 +1516,52 @@ let tests = "NumS" >::: [
               (sign (Mon.compare m1 m2)))
           mons)
       mons);
+
+  "#237: substitution preserves pivot order under non-transitive cmp_v" >:: (fun () ->
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        let vi = VNam (Int_sort, "i")
+        and vj = VNam (Int_sort, "j")
+        and vk = VNam (Int_sort, "k")
+        and vm = VNam (Int_sort, "m") in
+        (* Non-transitive cycle: make_cmp orders i < j < k < i. *)
+        let cmp_v v1 v2 =
+          if v1 = v2 then Same_params
+          else match v1, v2 with
+            | a, b when (a = vi && b = vj) || (a = vj && b = vk) || (a = vk && b = vi) ->
+              Right_of
+            | a, b when (a = vj && b = vi) || (a = vk && b = vj) || (a = vi && b = vk) ->
+              Left_of
+            | _ -> Same_params in
+        let q_cyc = {q with cmp_v; uni_v = (fun v -> v = vm)} in
+        (* Group [i + (j + k)] so flattening merges [j] with [k] -> [j; k] and
+           then [i] before [j] -> [i; j; k]; removing [j = 0] must re-pivot
+           [i; k] to [k; i] to match [1 <= k + i]. *)
+        let prem1 =
+          Leq (Add [Lin (1, 1, vi); Add [Lin (1, 1, vj); Lin (1, 1, vk)]],
+               Cst (0, 1), dummy_loc) ::
+          numeric_formula "1 <= k + i"
+        and concl1 = numeric_formula "0 <= n"
+        and prem2 = numeric_formula "0 <= m"
+        and concl2 = numeric_formula "j = 0" in
+        let bvs = fvs_formula (concl1 @ concl2) in
+        nodeadcode := true;
+        deadcode_flag := false;
+        let rejected =
+          try
+            let _, ans =
+              abd q_cyc ~bvs ~xbvs:[] ~upward_of:q_cyc.upward_of
+                ~nonparam_vars:VarSet.empty ~discard:[]
+                [true, [], prem1, concl1; true, [], prem2, concl2] in
+            assert_failure
+              (Printf.sprintf
+                 "expected contradiction after j=0 under cyclic cmp_v, got %s"
+                 (Format.asprintf "%a" pr_formula ans))
+          with Terms.Suspect _ -> !deadcode_flag in
+        assert_bool "j=0 kills i+j+k<=0 /\\ 1<=k+i under non-transitive cmp_v"
+          rejected));
 
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =

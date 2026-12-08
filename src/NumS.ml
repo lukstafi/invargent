@@ -589,45 +589,46 @@ let subst_mon_by_vars ~cmp_v loc eqs m =
     ([], !/1, loc) m
 
 (* Single-pass substitution returning [None] when [eqs] touches no monomial
-   in [vars]. Untouched terms stay in their normalized [cmp_mon cmp_v] order
-   and merge once with the substituted terms instead of folding [sum_w] over
-   every entry. *)
+   in [vars]. When any term changes, fold [sum_w] in the original left-to-right
+   order so non-transitive quantifier orders keep the exact same pivot. *)
 let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
   if MonMap.is_empty eqs || vars = [] then None else
   let apply_exact (m, k) =
     match MonMap.find_opt m eqs with
     | Some w_m -> mult k w_m
     | None -> [m, k], !/0, loc in
-  let rec loop untouched_rev touched_acc changed = function
+  let expand_entry (m, k) =
+    match MonMap.find_opt m eqs with
+    | Some w_m -> Some (mult k w_m)
+    | None ->
+      if Mon.is_nonlin m && List.exists (fun v -> MonMap.mem [v] eqs) m then
+        let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
+        let expanded =
+          List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
+            ([], prod_cst, loc) prod_mons in
+        Some (mult k expanded)
+      else None in
+  let rec finish acc = function
     | [] ->
-      if not changed then None
-      else if untouched_rev = [] then
-        let res_vars, res_cst, _ = touched_acc in
-        Some (res_vars, res_cst +/ cst, loc)
-      else
-        let res_vars, res_cst, _ =
-          sum_w ~cmp_v (List.rev untouched_rev, cst, loc) touched_acc in
-        Some (res_vars, res_cst, loc)
-    | (m, k as mk) :: rest ->
-      (match MonMap.find_opt m eqs with
-       | Some w_m ->
-         let term = mult k w_m in
-         let touched_acc =
-           if changed then sum_w ~cmp_v touched_acc term else term in
-         loop untouched_rev touched_acc true rest
-       | None ->
-         if Mon.is_nonlin m && List.exists (fun v -> MonMap.mem [v] eqs) m then
-           let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
-           let expanded =
-             List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
-               ([], prod_cst, loc) prod_mons in
-           let term = mult k expanded in
-           let touched_acc =
-             if changed then sum_w ~cmp_v touched_acc term else term in
-           loop untouched_rev touched_acc true rest
-         else
-           loop (mk :: untouched_rev) touched_acc changed rest) in
-  loop [] ([], !/0, loc) false vars
+      let res_vars, res_cst, _ = acc in
+      Some (res_vars, res_cst, loc)
+    | mk :: rest ->
+      let term = match expand_entry mk with
+        | Some t -> t
+        | None -> [mk], !/0, loc in
+      finish (sum_w ~cmp_v acc term) rest in
+  let rec scan untouched_rev = function
+    | [] -> None
+    | mk :: rest ->
+      (match expand_entry mk with
+       | None -> scan (mk :: untouched_rev) rest
+       | Some term ->
+         let prefix =
+           List.fold_left
+             (fun acc u -> sum_w ~cmp_v acc ([u], !/0, loc))
+             ([], cst, loc) (List.rev untouched_rev) in
+         finish (sum_w ~cmp_v prefix term) rest) in
+  scan [] vars
 
 let subst_w ~cmp_v (eqs : w_subst) (w : w) : w =
   match subst_w_opt ~cmp_v eqs w with
