@@ -12,6 +12,8 @@
 # exercises -no_cycles on it).
 # Six sprint examples lost their targets in #38: inference now rejects them,
 # and they stay here as rejections.
+# Exact-division controls (*_exact in examples/ and src/InvarGenTTest.ml) stay
+# outside this manifest so their contract refutations stay outside tier counts.
 affine_cyclic_values	sprint	-full_annot	cyclic	
 affine_tag	sprint			
 avl_delmin_simpler	gadt			
@@ -78,16 +80,16 @@ lattice_guard	sprint	-num_abduction_timeout 40		assert false form (#74). Rationa
 limit_result_keys	sprint	-num_abduction_timeout 40		assert false form (#74)
 liquid_bcopy	dsolve			
 liquid_bcopy_simpler	dsolve			
-liquid_bsearch	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder1	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder2	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch2_harder3	dsolve	-full_annot		Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_exact.
+liquid_bsearch2	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_exact.
+liquid_bsearch2_harder1	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder1_exact.
+liquid_bsearch2_harder2	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder2_exact.
+liquid_bsearch2_harder3	dsolve	-full_annot		Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder3_exact.
 liquid_bsearch2_harder4	dsolve			todo in the test suite
-liquid_bsearch2_simpler	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch2_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_simpler_exact.
 liquid_bsearch2_simpler2	dsolve			
-liquid_bsearch_harder	dsolve			Exact division can require a fractional index at an odd argument (#147).
-liquid_bsearch_simpler	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_bsearch_harder	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_harder_exact.
+liquid_bsearch_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_simpler_exact.
 liquid_dotprod	dsolve			
 liquid_dotprod_simpler	dsolve			
 liquid_fft	dsolve			Exact division can require a fractional index at an odd argument (#147).
@@ -106,7 +108,7 @@ liquid_gauss_rowMax_2	dsolve
 liquid_gauss_rowSwap	dsolve			
 liquid_gauss_simpler	dsolve			
 liquid_gauss_simpler_asserted	dsolve			
-liquid_heapsort	dsolve			Exact division can require a fractional index at an odd argument (#147).
+liquid_heapsort	dsolve			Floor division (#190); exact control is liquid_heapsort_exact.
 liquid_heapsort_heapify	dsolve			
 liquid_heapsort_heapify_simpler	dsolve			
 liquid_heapsort_heapify_simpler2	dsolve			

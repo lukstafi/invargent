@@ -152,12 +152,12 @@ The solver columns skip exports with existential heads. CoAR's PCSat reads them 
 
 ## Halving as floor division
 
-The examples declare halving as exact, `div2 : ∀n. Integer (2 n) → Integer n`, and the LiquidHaskell ports state floor division. `floor_division.py` compares inference under the two contracts.
+The nine migrated non-FFT DSolve fixtures (`liquid_heapsort` and the eight `liquid_bsearch*` fixtures previously refuted under exact halving) now declare floor division, matching the LiquidHaskell ports. Each exact-division original stays beside its floor version as `<name>_exact.gadt` outside `programs.tsv`, keeping its contract refutation checked without counting against the `dsolve` tier; the five `liquid_fft*` fixtures still declare exact halving pending the FFT migration (#190). `floor_division.py` compares inference under the two contracts.
 
 ```bash
 python3 bench/floor_division.py
 ```
 
-The script takes each program of the `dsolve` tier that declares an exact-division primitive, replaces the declaration with a floor-division type, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. Use `--check-timeout MS` to select the checker limit per obligation.
+The script takes each program of the `dsolve` tier — reading `<name>_exact.gadt` as the exact baseline when present — replaces exact `div2`/`div4` declarations with floor-division types, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. Use `--check-timeout MS` to select the checker limit per obligation.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The experiment notes](floor/NOTES.md) record the original run at `72d7d32` and the run with integer elimination.

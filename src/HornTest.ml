@@ -603,10 +603,9 @@ let () =
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)
         let source = CheckerTest.fixture_source "liquid_heapsort" in
-        let source = CheckerTest.replace_once source ~sub:"loop (div2 size - 1)"
-            ~by:"loop (size - 1)" in
         let annot, _, text = export source in
-        assert_header text "; post_2: Ex2 : Integer j → Ex2 (n, k, i), over j, n, k, i";
+        assert_header text "; post_3: Ex3 : Integer j → Ex3 (n, k, i), over j, n, k, i";
+        assert_header text "; post_5: Ex5 : Integer j → Ex5 (n, k, i, m), over j, n, k, i, m";
         assert_header text "; Existential heads: 0.";
         check_answer annot);
 

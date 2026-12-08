@@ -22,7 +22,7 @@ external val compare : ∀a. a → a → LinOrder
 
 external val equal : ∀a. a → a → Bool
 
-external val div2 : ∀n. Integer (2 n) → Integer n
+external val div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1].Integer k
 
 val bsearch :
    ∀n, a[0 ≤ n].

@@ -14,13 +14,15 @@ Temporary outputs go to $RUNNER_TEMP when set.
 Also covers row comparison across CSV schemas, export-only runs with a
 supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
-definition, manifest tag validation, `separate_precondition` ablation,
+definition, manifest tag validation, exact-division control pairing and
+CheckProgramFlags negative controls, `separate_precondition` ablation,
 `-no_cycles` ablation over tagged written direct cycles, and CLI selection
 validation for programs, tiers, and solvers.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
 import csv
+import glob
 import json
 import os
 import shutil
@@ -42,7 +44,10 @@ FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
+import floor_division  # noqa: E402
 import pre_witness  # noqa: E402
+
+CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFlags.exe")
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
@@ -1653,6 +1658,134 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["first_outcome"], "not run")
             self.assertEqual(rec_by_key[("liquid_bcopy", "no_cycles")]["outcome"], "same")
             self.assertEqual(len(rec_rows), len(rows))
+
+
+class FloorDivisionControlsTest(unittest.TestCase):
+    def test_exact_controls_stay_outside_manifest_and_pair_with_dsolve_floor_rows(self):
+        rows = evaluate.load_programs()
+        by_name = {r[0]: r for r in rows}
+        exact_paths = sorted(glob.glob(os.path.join(evaluate.EXAMPLES, "*_exact.gadt")))
+        exact_names = {os.path.basename(p)[:-len(".gadt")] for p in exact_paths}
+        expected_non_fft = {
+            "liquid_bsearch_simpler_exact",
+            "liquid_bsearch_exact",
+            "liquid_bsearch_harder_exact",
+            "liquid_bsearch2_simpler_exact",
+            "liquid_bsearch2_exact",
+            "liquid_bsearch2_harder1_exact",
+            "liquid_bsearch2_harder2_exact",
+            "liquid_bsearch2_harder3_exact",
+            "liquid_heapsort_exact",
+        }
+        self.assertTrue(
+            expected_non_fft.issubset(exact_names),
+            f"missing exact controls: {sorted(expected_non_fft - exact_names)}",
+        )
+        for exact_name in sorted(exact_names):
+            self.assertNotIn(
+                exact_name,
+                by_name,
+                f"exact control {exact_name} must stay outside bench/programs.tsv",
+            )
+            base = exact_name[:-len("_exact")]
+            self.assertIn(base, by_name, f"exact control {exact_name} has no manifest twin {base}")
+            self.assertEqual(by_name[base][1], "dsolve", base)
+            exact_src = read_text(os.path.join(evaluate.EXAMPLES, exact_name + ".gadt"))
+            floor_src = read_text(os.path.join(evaluate.EXAMPLES, base + ".gadt"))
+            exact_prims = [
+                (m.group(1), int(m.group(2)))
+                for m in floor_division.EXACT.finditer(exact_src)
+            ]
+            self.assertTrue(
+                exact_prims,
+                f"{exact_name}.gadt must declare exact div2/div4",
+            )
+            self.assertFalse(
+                floor_division.EXACT.search(floor_src),
+                f"{base}.gadt must not declare exact div2/div4",
+            )
+            floor_lines = floor_src.splitlines()
+            for prim, divisor in exact_prims:
+                expected_prefix = (
+                    floor_division.FORMS["existential"](prim, divisor) + " = "
+                )
+                self.assertTrue(
+                    any(line.startswith(expected_prefix) for line in floor_lines),
+                    f"{base}.gadt must declare {expected_prefix!r}",
+                )
+            self.assertEqual(
+                floor_division.baseline_source_path(base),
+                os.path.join(evaluate.EXAMPLES, exact_name + ".gadt"),
+            )
+        self.assertEqual(
+            floor_division.baseline_source_path("liquid_bcopy"),
+            os.path.join(evaluate.EXAMPLES, "liquid_bcopy.gadt"),
+        )
+
+    def test_check_program_flags_enforces_exact_control_pairing_and_flags(self):
+        if not os.path.exists(CHECK_FLAGS_EXE):
+            raise AssertionError(
+                f"{CHECK_FLAGS_EXE} is missing; run `dune build` first"
+            )
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-check-flags-", dir=temp_parent()
+        ) as scratch:
+            ml = os.path.join(scratch, "suite.ml")
+            tsv = os.path.join(scratch, "programs.tsv")
+
+            def run_check(ml_src, tsv_src):
+                with open(ml, "w", encoding="utf-8") as f:
+                    f.write(ml_src)
+                with open(tsv, "w", encoding="utf-8") as f:
+                    f.write(tsv_src)
+                return subprocess.run(
+                    [CHECK_FLAGS_EXE, ml, tsv],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+
+            ok_ml = (
+                'let tests = [\n'
+                '  test_case ~test_annot:true "prog" ();\n'
+                '  test_case ~test_annot:true "prog_exact" ();\n'
+                ']\n'
+            )
+            ok_tsv = "prog\tdsolve\t-full_annot\t\t\n"
+            res = run_check(ok_ml, ok_tsv)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            unpaired_ml = (
+                'let tests = [\n'
+                '  test_case "prog" ();\n'
+                '  test_case "orphan_exact" ();\n'
+                ']\n'
+            )
+            res_unpaired = run_check(unpaired_ml, "prog\tdsolve\t\t\t\n")
+            self.assertNotEqual(res_unpaired.returncode, 0)
+            self.assertIn("exact control has no matching row orphan", res_unpaired.stderr)
+
+            mismatch_ml = (
+                'let tests = [\n'
+                '  test_case ~test_annot:true "prog" ();\n'
+                '  test_case "prog_exact" ();\n'
+                ']\n'
+            )
+            res_mismatch = run_check(mismatch_ml, ok_tsv)
+            self.assertNotEqual(res_mismatch.returncode, 0)
+            self.assertIn(
+                'exact control flags "" disagree with "-full_annot" in row prog',
+                res_mismatch.stderr,
+            )
+
+            listed_exact_tsv = ok_tsv + "prog_exact\tdsolve\t-full_annot\t\t\n"
+            res_listed = run_check(ok_ml, listed_exact_tsv)
+            self.assertNotEqual(res_listed.returncode, 0)
+            self.assertIn(
+                "prog_exact: exact control must stay outside the manifest",
+                res_listed.stderr,
+            )
 
 
 class SelectionValidationTest(unittest.TestCase):
