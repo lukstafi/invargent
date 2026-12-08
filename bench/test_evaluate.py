@@ -1766,6 +1766,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
         )
 
     def test_no_non_control_fixture_declares_exact_division(self):
+        # Broader than floor_division.EXACT, which stays anchored to column-one
+        # single-line declarations for the rewriter; this guard also catches
+        # exact div2/div4 declarations split across lines or using ASCII arrows.
         exact_decl = re.compile(
             r"\bexternal\s+let\s+div([24])\s*:\s*(?:∀|\\forall|forall)\s*"
             r"([A-Za-z_][A-Za-z0-9_']*)\s*\.\s*Integer\s*\(\s*\1\s+\2\s*\)\s*"
