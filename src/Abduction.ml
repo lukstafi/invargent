@@ -1290,17 +1290,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         | NumDefs.Leq _ as atom ->
           integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
         | _ -> false in
-      let is_enforced nonrecursive_branch =
-        nonrecursive_branch || iter_no > 1 || !NumS.early_num_abduction in
-      (* Hypotheses for a branch with premise [prem]: all atoms concluded under
-         strictly weaker enforced premises (acyclic by strict subformula order,
-         so two branches can never discharge each other), plus equations
-         concluded under equivalent enforced premises (equations are never
-         dropped). *)
       let hyps_under prem =
         concat_map
           (fun (nonrecursive_branch, _, prem2, concl2) ->
-             if not (is_enforced nonrecursive_branch) ||
+             if not (NumS.branch_enforced ~iter_no nonrecursive_branch) ||
                 not (NumDefs.subformula prem2 prem)
              then []
              else if NumDefs.subformula prem prem2 then

@@ -7,6 +7,8 @@
 *)
 
 let early_num_abduction = ref (* false *)true
+let branch_enforced ~iter_no nonrecursive_branch =
+  nonrecursive_branch || iter_no > 1 || !early_num_abduction
 let abd_rotations = ref (* 2 *)3(* 4 *)
 let abd_prune_at = ref (* 4 *)6(* 10 *)
 let abd_timeout_count = ref (* 500 *)1000(* 5000 *)
@@ -3858,7 +3860,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     List.iter
       (fun (nonrecursive_branch, chi_pos, d_eqs, d_ineqs, (d_eqn, d_ineqn),
             (c_eqn, c_ineqn, c_optis, c_suboptis)) ->
-         if iter_no > 1 || !early_num_abduction || nonrecursive_branch then
+         if branch_enforced ~iter_no nonrecursive_branch then
            match solve ~charge:(search_row_charge "abd_branches.check_discarded")
                    ~eqs ~ineqs ~optis ~suboptis
                    ~eqn:(deferred @ unsubst d_eqs @ d_eqn)
@@ -3902,10 +3904,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   (* We currently do not make use of negative constraints. *)
   let neg_validate _ = 0 in
   let brs, unproc_brs =
-    if iter_no > 1 || !early_num_abduction
-    then brs, []
-    else List.partition
-        (fun (nonrecursive_branch, _, _, _, _) -> nonrecursive_branch) brs in
+    List.partition
+      (fun (nonrecursive_branch, _, _, _, _) ->
+         branch_enforced ~iter_no nonrecursive_branch) brs in
   let brs = List.map
       (fun (_, chi_pos, prem_suboptis, prem, concl) -> prem_suboptis, prem, concl)
       brs in
@@ -5550,7 +5551,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       abd_candidates_flag := first_exhausted;
       raise first in
     let active = List.filter (fun (ordinary,_,_,_) ->
-        ordinary || iter_no > 1 || !early_num_abduction) brs in
+        branch_enforced ~iter_no ordinary) brs in
     let given = concat_map (function _,_,[],c -> c | _ -> []) active in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
     if VarSet.is_empty used then give_up ();

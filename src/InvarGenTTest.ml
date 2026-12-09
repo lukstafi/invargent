@@ -3293,29 +3293,33 @@ let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
           (not (List.exists (fun l -> contains l "TRACE num_proved ") weak_lines));
         Checker.check_program weak_annot;
         (* 3. Mixed branch: 0 <= m is proved by rounding while m + 1 <= n is
-           not entailed and stays on rational abduction. *)
+           not entailed and stays on rational abduction, adding only the upper
+           bound without strengthening the written precondition on lo/hi. *)
         let mixed_src = decls ^ {|
 let rec half_upper : ∀k, i, n[k ≤ i ∧ 0 ≤ k]. Integer k → Integer i → Integer n → Bool =
   fun lo hi bound ->
     let m = div2 (hi + lo) in
     if nonneg m then leq_bound m bound else False
-test (half_upper 0 0 1)
 |} in
         let (mixed_sigs, mixed_annot), mixed_lines =
           Trace.capture (fun () -> infer_source ~check:true mixed_src) in
         let mixed_actual =
           Terms.pr_to_str Terms.pr_typscheme (List.assoc "half_upper" mixed_sigs) in
-        assert_bool ("half_upper should keep 0 <= k <= i and add the upper bound, got: " ^ mixed_actual)
-          (signature_tokens mixed_actual <>
-           signature_tokens "∀k, i, n[k ≤ i ∧ 0 ≤ k]. Integer k → Integer i → Integer n → Bool");
+        assert_bool ("half_upper should keep 0 <= i <= k and add only k + 1 <= n, got: " ^ mixed_actual)
+          (signature_tokens mixed_actual =
+           signature_tokens "∀i, k, n[i ≤ k ∧ 0 ≤ i ∧ k + 1 ≤ n]. Integer i → Integer k → Integer n → Bool");
         assert_bool "mixed branch should emit TRACE num_proved for 0 <= m"
           (List.exists (fun l -> contains l "TRACE num_proved ") mixed_lines);
         assert_bool "mixed branch should not use round_int=true"
           (not (List.exists (fun l -> contains l "round_int=true") mixed_lines));
-        check_and_run mixed_annot;
-        (* 4. Fractional integer witness guard: [2 m = 1] has no integer witness,
-           so [m <= 0] must not be vacuously proved from its rounded negation
-           [m >= 1] and the program must fail in search even with the checker off. *)
+        Checker.check_program mixed_annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (half_upper 0 0 1); assert (half_upper 1 3 4)"
+          mixed_annot));
+      "#274: fractional integer equation does not vacuously prove a contradicting inequality" >:: (fun () ->
+        (* [2 m = 1] has no integer witness, so [m <= 0] must not be vacuously
+           proved from its rounded negation [m >= 1], and the program must fail
+           in search even with the checker off. *)
         let frac_src = {|
 external let odd_half : ∀m[2 m = 1 ∧ m ≤ 0]. Integer 0 → Integer m = "fun _ -> 0"
 let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
@@ -4058,7 +4062,7 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch_harder_exact" ());
       "liquid_bsearch2-simpler" >::
         (fun () ->
-           todo "#190: floor division stops in search (answers do not converge)";
+           todo "#247: converges with the rational upper bound n + (3/2) <= i instead of n + 1 <= i (stopped with Answers do not converge before #274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler" ());
       "liquid_bsearch2-simpler-exact" >::

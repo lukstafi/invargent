@@ -23,6 +23,10 @@ val guard_choice : search_mode ref
 val abd_rotations : int ref
 (** Start abduction on all branches rather than only non-recursive. *)
 val early_num_abduction : bool ref
+(** Whether numeric abduction enforces a branch at pass [iter_no]:
+    non-recursive branches, passes past pass 1, or whenever
+    {!early_num_abduction} is set. *)
+val branch_enforced : iter_no:int -> bool -> bool
 (** Keep less than N elements in abduction sums (default <6). *)
 val abd_prune_at : int ref
 val abd_timeout_count : int ref
@@ -293,7 +297,8 @@ val satisfiable_exn :
     nonlinear terms, or row/point budget exhaustion. *)
 val satisfiable_sorted : ?max_rows:int -> ?max_points:int -> NumDefs.formula -> bool
 (** Like {!satisfiable_sorted}, sharing [charge] with other checks and returning
-    [on_limit] (default [true]) on nonlinear terms or budget exhaustion. *)
+    [on_limit] (default [true]) on nonlinear terms or row-budget exhaustion;
+    unbounded coordinates and point-budget exhaustion still answer [true]. *)
 val satisfiable_sorted_charged :
   charge:(int -> unit) -> ?on_limit:bool -> ?max_points:int -> NumDefs.formula -> bool
 (* States computed by [satisfiable] should be used, to match the variable
