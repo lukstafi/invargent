@@ -1781,6 +1781,7 @@ def recheck_timeouts(args):
         # The default run again, for the signature the rechecked cells are
         # compared with.
         base = infer_alone(row, args, [], sources[name])
+        none_rerun = False
         for r in records:
             if r["program"] != name or not timed_out(r):
                 continue
@@ -1791,6 +1792,7 @@ def recheck_timeouts(args):
             count += 1
             if r["strategy"] == "none":
                 again, outcome = base, base["verdict"]
+                none_rerun = True
             else:
                 again = infer_alone(row, args, [r["strategy"]], sources[name])
                 outcome = compare(base, again)
@@ -1802,6 +1804,7 @@ def recheck_timeouts(args):
             r["budget_hints"] = format_budget_hints(again["budget_hints"])
             if r["strategy"] == "none":
                 r["baseline"] = outcome
+                r["baseline_time"] = "%.2f" % base["time"]
                 r["detail"] = "reached: " + ("unknown" if base["reached"] is None
                                              else ",".join(base["reached"]))
             else:
@@ -1811,6 +1814,8 @@ def recheck_timeouts(args):
         for r in records:
             if r["program"] == name:
                 r["baseline"] = base["verdict"]
+                if none_rerun:
+                    r["baseline_time"] = "%.2f" % base["time"]
         # A default run that finishes now, where it timed out before, has no
         # strategy cells yet: run the strategies it reached, and all of them.
         if not any(r["program"] == name and r["strategy"] != "none" for r in records):

@@ -776,6 +776,11 @@ class EvaluateSmokeTest(unittest.TestCase):
                 return recs
 
             # Positive control: valid provenance, one timed-out strategy cell.
+            _, _, orig_rows = evaluate.read_csv_with_header(csv_path)
+            orig_none_time = next(
+                r["time"] for r in orig_rows
+                if r["program"] == "broader_guard" and r["strategy"] == "none"
+            )
             pos_dir = os.path.join(out, "pos")
             os.makedirs(pos_dir)
             pos_csv, pos_md = rewrite_csv(pos_dir, mutate_rows=mark_timeout)
@@ -789,6 +794,10 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(
                 cell["fixture_sha256"], evaluate.fixture_sha256("broader_guard")
             )
+            self.assertEqual(by_key[("broader_guard", "none")]["time"], orig_none_time)
+            for r in pos_rows:
+                if r["program"] == "broader_guard":
+                    self.assertEqual(r["baseline_time"], orig_none_time, r["strategy"])
             self.assertTrue(any(l.startswith("recheck (`--recheck`):") for l in pos_hdr))
             md_after = read_text(pos_md)
             render = run_evaluate(["--no-build", "--ablation-render", "--out", pos_dir])
@@ -806,7 +815,9 @@ class EvaluateSmokeTest(unittest.TestCase):
                     if r["program"] == "broader_guard":
                         if r["strategy"] == "none":
                             r["outcome"] = "timeout"
+                            r["time"] = "180.00"
                             r["baseline"] = "timeout"
+                            r["baseline_time"] = "180.00"
                             r["detail"] = "reached: unknown"
                             kept.append(r)
                     else:
@@ -817,10 +828,12 @@ class EvaluateSmokeTest(unittest.TestCase):
             recheck_rec = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
             self.assertEqual(recheck_rec.returncode, 0, recheck_rec.stderr)
             _, _, rec_rows = evaluate.read_csv_with_header(rec_csv)
-            inserted = [
-                r for r in rec_rows
-                if r["program"] == "broader_guard" and r["strategy"] != "none"
-            ]
+            broader_rows = [r for r in rec_rows if r["program"] == "broader_guard"]
+            none_row = next(r for r in broader_rows if r["strategy"] == "none")
+            self.assertNotEqual(none_row["time"], "180.00")
+            for r in broader_rows:
+                self.assertEqual(r["baseline_time"], none_row["time"], r["strategy"])
+            inserted = [r for r in broader_rows if r["strategy"] != "none"]
             self.assertTrue(inserted)
             for r in inserted:
                 self.assertEqual(r["first_outcome"], "not run")
@@ -829,6 +842,35 @@ class EvaluateSmokeTest(unittest.TestCase):
                 )
             recheck_again = run_evaluate(["--no-build", "--recheck", "--out", rec_dir])
             self.assertEqual(recheck_again.returncode, 0, recheck_again.stderr)
+
+            # Positive control: if strategy rows already exist beside a timed-out
+            # default, recovering `none` updates baseline_time on every row too.
+            rec_existing_dir = os.path.join(out, "recover_existing")
+            os.makedirs(rec_existing_dir)
+
+            def timeout_default_with_existing_rows(recs):
+                for r in recs:
+                    if r["program"] == "broader_guard":
+                        r["baseline"] = "timeout"
+                        r["baseline_time"] = "180.00"
+                        if r["strategy"] == "none":
+                            r["outcome"] = "timeout"
+                            r["time"] = "180.00"
+                            r["detail"] = "reached: unknown"
+                return recs
+
+            rec_ex_csv, _ = rewrite_csv(
+                rec_existing_dir, mutate_rows=timeout_default_with_existing_rows
+            )
+            recheck_ex = run_evaluate(["--no-build", "--recheck", "--out", rec_existing_dir])
+            self.assertEqual(recheck_ex.returncode, 0, recheck_ex.stderr)
+            _, _, rec_ex_rows = evaluate.read_csv_with_header(rec_ex_csv)
+            broader_ex = [r for r in rec_ex_rows if r["program"] == "broader_guard"]
+            none_ex = next(r for r in broader_ex if r["strategy"] == "none")
+            self.assertNotEqual(none_ex["time"], "180.00")
+            self.assertGreater(len(broader_ex), 1)
+            for r in broader_ex:
+                self.assertEqual(r["baseline_time"], none_ex["time"], r["strategy"])
 
             # Negative controls: each must fail closed BEFORE any write.
             def assert_refused(label, expected_msg, mutate_header=None, mutate_rows=None):
