@@ -1194,8 +1194,9 @@ let layers () =
       switch = Some Strategy.cycle_written;
       ask = Instead (fun p ->
           (* Check [problem_peek_enabled] without marking reached so
-             [-disable cycle_written] skips [written_cycle] replay, and
-             return [None] when [written_cycle] is false so [cycle_written]
+             [-disable cycle_written] keeps skipping [written_cycle] replay
+             (and [direct_cycle_match]) now that replay runs before [Some],
+             and return [None] when [written_cycle] is false so [cycle_written]
              is marked reached only when a written cycle applies. *)
           if not (Infer.problem_peek_enabled p Strategy.cycle_written) then None
           else

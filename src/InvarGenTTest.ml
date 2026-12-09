@@ -2592,7 +2592,7 @@ let pick = efunction
             ["ncm-only default", []; "ncm-only disabled", ["name_consumed_matches"]]);
       ];
       "#319: written_cycle_strat marks cycle_written reached only when written_cycle applies" >::: [
-        "non-applicable written cycles leave cycle_written unreached" >:: (fun () ->
+        "non-variable result index leaves cycle_written unreached" >:: (fun () ->
           let const_arg_src =
             "datatype Scale : num\n" ^
             "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
@@ -2607,7 +2607,8 @@ let pick = efunction
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "fixed" schemes));
               assert_bool (label ^ ": cycle_written must stay unreached on non-variable index")
                 (not (List.memq Strategy.cycle_written reached)))
-            ["const-arg default", []; "const-arg disabled", ["cycle_written"]];
+            ["const-arg default", []; "const-arg disabled", ["cycle_written"]]);
+        "repeated result parameter leaves cycle_written unreached" >:: (fun () ->
           let repeated_param_src =
             "datatype Pair : num * num\n" ^
             "datacons Mk : ∀x,y[x≤0 ∧ y≤0]. Pair (x, y) ⟶ Pair (x, y)\n" ^
@@ -2618,7 +2619,8 @@ let pick = efunction
                 res, Strategy.reached ()) in
           InvarGenT.check_annotated annot_pair;
           assert_bool "cycle_written must stay unreached on repeated result parameter"
-            (not (List.memq Strategy.cycle_written reached_pair));
+            (not (List.memq Strategy.cycle_written reached_pair)));
+        "non-inductive written domain leaves cycle_written unreached" >:: (fun () ->
           let non_inductive_src =
             "datatype Scale : num\n" ^
             "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
@@ -2634,7 +2636,7 @@ let pick = efunction
             ["non-inductive default", [];
              "non-inductive disabled", ["cycle_written"];
              "non-inductive all-disabled", ["all"]]);
-        "applicable written cycles mark cycle_written reached when enabled and skip replay when disabled" >:: (fun () ->
+        "applicable written cycles mark cycle_written reached when enabled and leave it unreached when disabled" >:: (fun () ->
           let orbit_src = input_file (example_path "fixed_orbit" ^ ".gadt") in
           let (_, annot_orbit), reached_orbit =
             Strategy.without [] (fun () ->
