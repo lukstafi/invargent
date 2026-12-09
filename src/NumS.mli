@@ -191,7 +191,9 @@ val trace_guard_search_budget : guard_search_budget -> unit
     {!with_retry_budget}. Every branch
     and guard proposal in that retry must consist of linear atoms over
     integer variables. The gate preserves the search for rational keys
-    and package choices involving extrema. *)
+    and package choices involving extrema.
+    The leading [bool] of each branch tuple is ignored; every branch is
+    enforced on every pass. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->

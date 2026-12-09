@@ -2733,8 +2733,10 @@ let tests = "NumS" >::: [
             match run () with
             | _ -> assert_failure "abduction returned an answer"
             | exception Terms.Contradiction (Num_sort, msg, _, _) -> msg))) in
-    let first, _ = rejection ["keep_discarded_retry"] in
+    let first, first_lines = rejection ["keep_discarded_retry"] in
     assert_bool first (String.starts_with ~prefix:"A branch discarded as dead code" first);
+    assert_bool ("pass 1 hit a row limit:\n" ^ String.concat "\n" first_lines)
+      (not (List.exists (String.starts_with ~prefix:"TRACE num_limit ") first_lines));
     let retried, lines = rejection [] in
     assert_equal ~printer:Fun.id first retried;
     assert_row_stop ~check:"abd_branches.validate" ~used:2 ~limit:2 lines;
