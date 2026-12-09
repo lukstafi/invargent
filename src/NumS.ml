@@ -8388,10 +8388,11 @@ let sparse_separating_guard ~variables ~live ~forbidden_states ~fuel ~accept loc
     of_size 1
 
 let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
+  let live = List.map snd verif_cns in
   (*[* Format.printf "NumS.negation_elim:@\nneg_cns=@ %a@\n%!"
     (pr_line_list "| " pr_formula) (List.map (fun (cnj, _, _) -> cnj) neg_cns); *]*)
   (*[* Format.printf "verif_cns=@ %a@\n%!"
-    (pr_line_list "| " pr_state) verif_cns; *]*)
+    (pr_line_list "| " pr_state) live; *]*)
   if neg_cns = [] then [] else
   (* Pre-solve any forbidden branch the caller has not already solved: drop
      branches proved unsatisfiable so syntactic negation, [choose], and
@@ -8419,12 +8420,30 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
           loop (((bad, loc), None) :: kept) states true rest in
     loop [] [] false neg_cns in
   if neg_cns = [] then [] else
+  let contradicted state d =
+    try ignore (satisfiable_exn ~state d); false
+    with Terms.Contradiction _ -> true in
   let validated_num d =
     List.fold_left
-      (fun count state ->
-         try ignore (satisfiable_exn ~state d); count
-         with Terms.Contradiction _ -> count + 1)
-      0 verif_cns in
+      (fun count state -> if contradicted state d then count + 1 else count)
+      0 live in
+  let killed prem d =
+    try contradicted (Lazy.force prem) d
+    with Terms.Contradiction _ -> true in
+  let score d =
+    let broken, refuted =
+      List.fold_left
+        (fun (broken, refuted as acc) (prem, full) ->
+           if not (contradicted full d) then acc
+           else
+             broken + 1,
+             if killed prem d then refuted else refuted + 1)
+        (0, 0) verif_cns in
+    broken, refuted, formula_size d in
+  let better (b1, r1, s1) (b2, r2, s2) =
+    b1 < b2 || (b1 = b2 && (r1 < r2 || (r1 = r2 && s1 > s2))) in
+  let strictly_better_br (b1, r1, _) (b2, r2, _) =
+    b1 < b2 || (b1 = b2 && r1 < r2) in
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let cmp_v v1 v2 =
@@ -8455,24 +8474,80 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
          let guard_cnj, cnj = List.partition
              (fun a -> VarSet.exists uni_v (fvs_atom a)) cnj in
          prune_redund ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
-  let try_candidate ?dN ((_, selN, selS) as acc) d =
-    let dN = match dN with Some n -> n | None -> validated_num d
-    and dS = formula_size d in
-    if dN < selN ||
-       dN=selN && dS > selS
-    then (d, dN, dS) else acc in
+  let try_candidate ?(cmp=better) ?key ((_, sel) as acc) d =
+    let key = match key with Some k -> k | None -> score d in
+    if cmp key sel then (d, key) else acc in
+  let try_leq ?cmp loc acc lhs rhs =
+    let w = NumDefs.diff lhs rhs in
+    let k = denom w in
+    match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
+    | None -> acc
+    | Some lhs -> try_candidate ?cmp acc [Leq (lhs, Cst (-1, 1), loc)] in
+  (* An equality in [cnj] (for example from sibling-branch enrichment) can
+     make [NumS.simplify] rewrite a guard inequality onto a different variable.
+     When direct atoms still break a live branch, stream deduplicated
+     inequalities obtained by eliminating one shared linear variable using a
+     linear equation in [cnj], bounded by [!abd_timeout_count], and adopt a
+     rewrite only when it strictly improves [(broken, refuted)] so larger
+     rewrites never displace a direct candidate on an equal score. *)
+  let try_rewritten_leqs loc cnj acc =
+    let eq_rows = map_some (function
+        | Eq (lhs, rhs, lc) ->
+          let vars, _, _ as row =
+            diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
+          if vars <> [] && List.for_all (fun (m, _) -> List.length m = 1) vars
+          then Some row else None
+        | _ -> None) cnj in
+    if eq_rows = [] then acc
+    else
+      let seen = Hashtbl.create 16 in
+      let leq_rows = map_some (function
+          | Leq (lhs, rhs, lc) ->
+            let row =
+              diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
+            (match expand_atom_opt false row with
+             | Some (Leq (l, r, _)) -> Hashtbl.replace seen (l, r) ()
+             | _ -> ());
+            Some row
+          | _ -> None) cnj in
+      let budget = ref !abd_timeout_count in
+      let best = ref acc in
+      let exception Rewrite_done in
+      let stop () =
+        !budget <= 0 ||
+        match !best with _, (0, _, _) -> true | _ -> false in
+      (try
+         List.iter (fun (eq_vars, _, _ as eq_w) ->
+             List.iter (fun (ineq_vars, _, _ as ineq_w) ->
+                 List.iter (fun (m, c_eq) ->
+                     if stop () then raise Rewrite_done;
+                     match m with
+                     | [_] when c_eq <>/ !/0 ->
+                       (match List.assoc_opt m ineq_vars with
+                        | Some c_in when c_in <>/ !/0 ->
+                          decr budget;
+                          let elim_w =
+                            sum_w ~cmp_v ineq_w (mult (minus_num (c_in // c_eq)) eq_w) in
+                          let elim_vars, _, _ = elim_w in
+                          if elim_vars <> [] then
+                            (match expand_atom_opt false elim_w with
+                             | Some (Leq (lhs, rhs, _))
+                               when not (Hashtbl.mem seen (lhs, rhs)) ->
+                               Hashtbl.add seen (lhs, rhs) ();
+                               best := try_leq ~cmp:strictly_better_br loc !best lhs rhs
+                             | _ -> ())
+                        | _ -> ())
+                     | _ -> ()) eq_vars) leq_rows) eq_rows
+       with Rewrite_done -> ());
+      !best in
+  let n_live = List.length live in
   let res = concat_map (fun (cnj,loc) ->
-         let d, _, _ = List.fold_left
+         let acc = List.fold_left
              (fun acc c ->
                 (*[* Format.printf "NumS.negation_elim: try c=@ %a@\n%!"
                   pr_atom c; *]*)
                 match c with
-                  | Leq (lhs, rhs, _) ->
-                    let w = NumDefs.diff lhs rhs in
-                    let k = denom w in
-                    (match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
-                     | None -> acc
-                     | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)])
+                  | Leq (lhs, rhs, _) -> try_leq loc acc lhs rhs
                   | Eq (lhs, rhs, _) ->
                     let w = NumDefs.diff lhs rhs in
                     let k = denom w in
@@ -8481,8 +8556,8 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
                       | None -> acc, false
                       | Some lhs1 ->
                         let d1 = [Leq (lhs1, Cst (-1, 1), loc)] in
-                        let d1N = validated_num d1 in
-                        try_candidate ~dN:d1N acc d1, d1N = 0 in
+                        let (d1N, _, _) as key = score d1 in
+                        try_candidate ~key acc d1, d1N = 0 in
                     if d1_zero then acc
                     else
                       (match NumDefs.scale_term_big_int k w with
@@ -8498,7 +8573,11 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
                          [Leq (lhs1, Cst (-1, 1), loc);
                           Leq (lhs2, Cst (-1, 1), loc)]
                      | _ -> acc))
-             ([], List.length verif_cns, 0) cnj in
+             ([], (n_live, n_live, 0)) cnj in
+         let d, _ =
+           match acc with
+           | _, (0, _, _) -> acc
+           | _ -> try_rewritten_leqs loc cnj acc in
          (*[* Format.printf "NumS.negation_elim: selected d=@ %a@\n%!"
            pr_formula d; *]*)
          d) public in
@@ -8512,7 +8591,7 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
         | Some state -> satisfiable ~state formula
         | None -> satisfiable (formula @ bad) in
       match sat with Left _ -> true | Right _ -> false) neg_cns in
-  if verif_cns = [] || (validated_num res = 0 && excludes res) then res else
+  if live = [] || (validated_num res = 0 && excludes res) then res else
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1,1,gap) and zero = Cst (0,1) in
   let positive loc a b = Leq (Add [b;epsilon],a,loc) in
@@ -8540,7 +8619,7 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
                 next in
               choose (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | Not_found -> None)) alternatives in
-  try match choose verif_cns [] choices with
+  try match choose live [] choices with
     | Some formula -> formula
     | None ->
       if hit_limit then (
@@ -8553,13 +8632,14 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
           let chosen = List.map (fun w -> Leq (epsilon,w,loc)) forms in
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-          if List.for_all has_margin verif_cns then specialize chosen 1 else None in
-        (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden_states
+          if List.for_all has_margin live then specialize chosen 1 else None in
+        (match sparse_separating_guard ~variables ~live ~forbidden_states
                  ~fuel:(ref !abd_timeout_count) ~accept loc with
          | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
 let negation_elim q ~bvs ~verif_cns neg_cns =
+  let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
   negation_elim_pre_solved q ~bvs ~verif_cns
     (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)
 

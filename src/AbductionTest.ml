@@ -487,6 +487,47 @@ let tests = "Abduction" >::: [
            contains l "kept=[] " &&
            contains l "dropped=[] ") lines));
 
+  "neg_num prefers a premise-killing guard over a conclusion-refuting negation (#323)" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let n_var = VNam (Int_sort, "n") and m_var = VNam (Int_sort, "m") in
+    let bvs = VarSet.add m_var (VarSet.singleton n_var) in
+    let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
+    let saved_nodeadcode = !Defs.nodeadcode in
+    Defs.nodeadcode := false;
+    Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        let check label q_case brs neg =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let _, _, (_, answer) =
+            abd q_case ~bvs ~xbvs:[] ~upward_of:q_case.upward_of ~nonparam_vars:VarSet.empty
+              ~discard:empty_discard brs [neg, dummy_loc] in
+          let ans_num = num_of answer in
+          let msg = label ^ ": got " ^ pr_to_str pr_formula answer in
+          assert_bool (msg ^ " must exclude the negative guard")
+            (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of neg))));
+          assert_bool (msg ^ " must imply n ≤ 0")
+            (NumS.implies_cnj (NumS.satisfiable_exn ans_num) (num_of (p_formula "n ≤ 0")));
+          assert_bool (msg ^ " must admit n = 0 ∧ m = 1")
+            (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 0 ∧ m = 1")))) in
+        (* Direct branch premises. *)
+        check "direct premises" q
+          [true, [], p_formula "1 ≤ n", p_formula "m = n";
+           true, [], p_formula "n ≤ 0", p_formula "m = 1"]
+          (p_formula "1 ≤ n ∧ m = n");
+        (* Local guard variables bound by an enclosing unconditional branch,
+           matching Infer's lowering of [if 1 <= n]. *)
+        let q_enc =
+          {q with cmp_v = (fun v1 v2 ->
+               match VarSet.mem v1 bvs, VarSet.mem v2 bvs with
+               | true, false -> Left_of
+               | false, true -> Right_of
+               | _ -> Same_quant)} in
+        check "enclosing guard bindings" q_enc
+          [true, [], [], p_formula "k = n ∧ l = 1 ∧ i = k + 1 ∧ j = 1";
+           true, [], p_formula "l ≤ k", p_formula "m = k";
+           true, [], p_formula "i ≤ j", p_formula "m = 1"]
+          (p_formula "k = n ∧ l = 1 ∧ i = k + 1 ∧ j = 1 ∧ l ≤ k ∧ m = k")));
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";

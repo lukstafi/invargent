@@ -1183,10 +1183,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     | (NumDefs.Eq _ | NumDefs.Leq _) as atom ->
       VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom atom)
     | _ -> false in
-  let concluded_under prem =
+  let concluded_under ?(strict=false) prem =
     concat_map
       (fun (_, _, prem2, concl2) ->
-         if NumDefs.subformula prem2 prem then concl2 else [])
+         if NumDefs.subformula prem2 prem &&
+            (not strict || not (NumDefs.subformula prem prem2))
+         then concl2 else [])
       verif_brs_num in
   let neg_num ~stage ans_num =
     if neg_cns_post = [] then [], [], 0, 0
@@ -1200,7 +1202,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                "abd-neg: verif_br prem=@ %a@\n%!" NumDefs.pr_formula
                prem; *]*)
              let allconcl = concluded_under prem in
-             try Some (NumS.satisfiable_exn (ans_num @ prem @ allconcl))
+             try
+               let full = NumS.satisfiable_exn (ans_num @ prem @ allconcl) in
+               let prem_st =
+                 if allconcl = [] then Lazy.from_val full
+                 else lazy (
+                   (* Keep conclusions from strictly weaker enclosing premises
+                      so local guard bindings (such as [if 1 <= n]) remain
+                      connected to input variables, while excluding this
+                      branch's own conclusions. *)
+                   let enclosing = concluded_under ~strict:true prem in
+                   NumS.satisfiable_exn (ans_num @ prem @ enclosing)) in
+               Some (prem_st, full)
              with Contradiction _ -> None)
           verif_brs_num in
       (* Filter out already solved negative constraints and pure-order guards. *)
