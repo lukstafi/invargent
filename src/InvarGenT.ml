@@ -257,7 +257,8 @@ let main () =
     "Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
      in (intermediate and final) postconditions (default 4)";
     "-iterations_timeout", Arg.Set_int Invariants.timeout_count,
-    (Printf.sprintf "Last main algorithm iteration, counting from zero (default %d)"
+    (Printf.sprintf
+       "Last main algorithm iteration, counting from zero; retries count toward it (default %d)"
        !Invariants.timeout_count);
     "-stronger_pruning", Arg.Set NumS.strong_int_pruning,
     "Allow weaker answers by pruning integer inequalities whose violations \

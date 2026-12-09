@@ -5618,6 +5618,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
            let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
            let saved_flags = Defs.save_solver_flags () in
            Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+               (* Skip item-level replays so this pins one [Invariants.solve]
+                  call in a few seconds; each replay runs a fresh [start]. *)
                Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
                    let check ~limit ~expect_retry ~expect_timeout_pass =
                      let flag, trace =
