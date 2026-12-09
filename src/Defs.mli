@@ -32,7 +32,7 @@ val iter_timeout_flag : bool ref
 val unfinished_postcond_flag : bool ref
 
 (** Diagnostic flags set by abduction and invariant search, read by the CLI
-    after a failure unwinds. Kept in {!Defs} so {!Proposer}, {!Invariants},
+    after a failure unwinds. Kept in {!Defs} so [Proposer], [Invariants],
     and every sort share one snapshot without module cycles. *)
 type solver_flags = {
   deadcode : bool;

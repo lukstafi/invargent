@@ -86,7 +86,7 @@ val join_cycle_guards :
     that {!layers} handles (an inferred direct cycle, or a written direct cycle
     without [test] items whose written scheme passes {!replay_cycle}).
     Requires {!val:Terms.sigma} to hold the program's constructors, as left by
-    {!InvarGenT.parse}. *)
+    [InvarGenT.parse]. *)
 val program_has_direct_cycle : Infer.program -> bool
 
 (** Outermost {!Proposer} layers for cyclic values and cyclic alias reuse.
