@@ -43,7 +43,8 @@ The intended use is to infer the types of a few definitions at a time and to kee
 \paragraph{Linear reasoning in monomials}
 Indices admit polynomial products of arbitrary degree, such as the $n \cdot m$ length of a flattened rectangular matrix, and the solver distributes linear substitutions through them while reasoning linearly in the monomials.
 It does not synthesize nonlinear invariants or multiply inequalities, so polynomial signatures are checked when written rather than discovered from scratch.
-The rational reading of integers is discussed in \S\ref{sec:threats}.
+The search's linear solver works over $\mathbb{Q}$ by default (supplemented by integer rounding), while the checker certifies integer indices over $\mathbb{Z}$~(\S\ref{sec:eval-liquid}).
+\S\ref{sec:threats} discusses native integer overflow and floating-point rounding.
 
 \section{Conclusion}
 
