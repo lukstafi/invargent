@@ -597,8 +597,9 @@ let subst_mon_by_vars ~cmp_v loc eqs m =
     ([], !/1, loc) m
 
 (* Single-pass substitution returning [None] when [eqs] touches no monomial
-   in [vars]. When any term changes, fold [sum_w] in the original left-to-right
-   order so non-transitive quantifier orders keep the exact same pivot. *)
+   in [vars]. Because [cmp_v] is a strict total order, untouched terms stay
+   in their normalized [cmp_mon cmp_v] order and merge once with the
+   substituted terms instead of folding [sum_w] over every entry. *)
 let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
   if MonMap.is_empty eqs || vars = [] then None else
   let apply_exact (m, k) =
@@ -616,27 +617,29 @@ let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
             ([], prod_cst, loc) prod_mons in
         Some (mult k expanded)
       else None in
-  let rec finish acc = function
+  let rec loop untouched_rev touched_acc changed = function
     | [] ->
-      let res_vars, res_cst, _ = acc in
-      Some (res_vars, res_cst, loc)
-    | mk :: rest ->
-      let term = match expand_entry mk with
-        | Some t -> t
-        | None -> [mk], !/0, loc in
-      finish (sum_w ~cmp_v acc term) rest in
-  let rec scan untouched_rev = function
-    | [] -> None
+      if not changed then None
+      else if untouched_rev = [] then
+        let res_vars, res_cst, _ = touched_acc in
+        Some (res_vars, res_cst +/ cst, loc)
+      else
+        let touched_vars, touched_cst, _ = touched_acc in
+        if touched_vars = [] then
+          Some (List.rev untouched_rev, touched_cst +/ cst, loc)
+        else
+          let res_vars, res_cst, _ =
+            sum_w ~cmp_v (List.rev untouched_rev, cst, loc) touched_acc in
+          Some (res_vars, res_cst, loc)
     | mk :: rest ->
       (match expand_entry mk with
-       | None -> scan (mk :: untouched_rev) rest
        | Some term ->
-         let prefix =
-           List.fold_left
-             (fun acc u -> sum_w ~cmp_v acc ([u], !/0, loc))
-             ([], cst, loc) (List.rev untouched_rev) in
-         finish (sum_w ~cmp_v prefix term) rest) in
-  scan [] vars
+         let touched_acc =
+           if changed then sum_w ~cmp_v touched_acc term else term in
+         loop untouched_rev touched_acc true rest
+       | None ->
+         loop (mk :: untouched_rev) touched_acc changed rest) in
+  loop [] ([], !/0, loc) false vars
 
 let subst_w ~cmp_v (eqs : w_subst) (w : w) : w =
   match subst_w_opt ~cmp_v eqs w with
@@ -671,17 +674,26 @@ let subst_ineqs ~cmp_v eqs ineqs = List.map
 let sb_touches_mon sb m =
   MonMap.mem m sb || (Mon.is_nonlin m && List.exists (fun v -> MonMap.mem [v] sb) m)
 
+(* A row solved for [m] stays solved while [m] strictly precedes its sorted
+   RHS monomials and no RHS monomial is touched by the active equations. Under
+   a total [cmp_m], checking the head monomial suffices for the order half. *)
+let displaced ~cmp_m ~check_keys ~is_key m (mons, _, _) =
+  (match mons with
+   | (m0, _) :: _ -> cmp_m m0 m <= 0
+   | [] -> false) ||
+  (check_keys && List.exists (fun (m', _) -> is_key m') mons)
+
 (* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
-   or turns its right-hand side into a row mentioning any key of [eqs] (such as
-   [m] itself under factor substitution). Otherwise update the right-hand side
-   in place so non-transitive quantifier orderings never cycle. *)
+   or displaces its pivot / introduces an active key of [eqs]. Because [cmp_v]
+   is transitive, re-pivoting cannot cycle. *)
 let apply_sb_to_eqs ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
-  (* When [sb] is small and linear, check once whether any RHS in [sb] can
-     introduce a key of [eqs] instead of probing [eqs] per updated entry. *)
+  let cmp_m = cmp_mon cmp_v in
+  (* For linear rows, a key of [eqs] can enter [rhs'] only from an RHS of [sb];
+     check [sb] once instead of probing [eqs] per updated entry. *)
   let sb_rhs_hits_eqs =
     MonMap.exists (fun _ (mons, _, _) ->
-        List.exists (fun (m', _) -> MonMap.mem m' eqs) mons) sb in
+        List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
   let popped = ref [] in
   let kept =
     MonMap.filter_map (fun m (_, _, rhs_loc as rhs) ->
@@ -693,9 +705,9 @@ let apply_sb_to_eqs ~cmp_v ~sb eqs =
         else
           match subst_w_opt ~cmp_v sb rhs with
           | None -> Some rhs
-          | Some (mons', _, _ as rhs') ->
-            if (sb_rhs_hits_eqs || w_has_nonlinear rhs) &&
-               List.exists (fun (m', _) -> MonMap.mem m' eqs) mons' then (
+          | Some rhs' ->
+            if displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear rhs)
+                ~is_key:(sb_touches_mon eqs) m rhs' then (
               let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
               if not (zero_p sub) then popped := sub :: !popped;
               None)
@@ -710,7 +722,11 @@ let subst_one ~cmp_v (m, w) arg =
   | Some w' -> w'
 
 let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
+  let cmp_m = cmp_mon cmp_v in
   let sb = MonMap.singleton m_sb w_sb in
+  let acc_touches m' =
+    List.mem_assoc m' acc ||
+    (Mon.is_nonlin m' && List.exists (fun v -> List.mem_assoc [v] acc) m') in
   let kept, popped =
     List.fold_left (fun (kept, popped) (m, (_, _, rhs_loc as rhs)) ->
         if sb_touches_mon sb m then
@@ -721,8 +737,8 @@ let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
         else
           match subst_w_opt ~cmp_v sb rhs with
           | None -> (m, rhs) :: kept, popped
-          | Some (mons', _, _ as rhs') ->
-            if List.exists (fun (m', _) -> List.mem_assoc m' acc) mons' then
+          | Some rhs' ->
+            if displaced ~cmp_m ~check_keys:true ~is_key:acc_touches m rhs' then
               let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
               if zero_p sub then kept, popped
               else kept, sub :: popped
@@ -1372,9 +1388,12 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let eqs_implicits = ref [] in
   let round_rows rows =
     if round_int then List.map round_closed_row rows else rows in
-  let apply_sb_to_ineqs sb ineqs =
+  let apply_sb_to_ineqs ~eqs sb ineqs =
     if MonMap.is_empty sb || MonMap.is_empty ineqs then ineqs, [] else
     let cmp_m = cmp_mon cmp_v in
+    let sb_rhs_hits_eqs =
+      MonMap.exists (fun _ (mons, _, _) ->
+          List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
     let popped = ref [] in
     let kept =
       MonMap.filter_map (fun m (wl, wr) ->
@@ -1391,10 +1410,8 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
             None)
           else
             let needs_pop w w' =
-              let mons', _, _ = w' in
-              List.mem_assoc m mons' ||
-              ((Mon.is_nonlin m || w_has_nonlinear w || w_has_nonlinear w') &&
-               List.exists (fun (m', _) -> MonMap.mem m' eqs || cmp_m m' m < 0) mons') in
+              displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear w)
+                ~is_key:(sb_touches_mon eqs) m w' in
             let sub_side ~is_lhs ohs af popped =
               CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
                   let w = mons, cst, lc in
@@ -1419,7 +1436,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
             else Some (wl', wr'))
         ineqs in
     kept, !popped in
-  let ineqs, ineqs'_popped = apply_sb_to_ineqs eqs' ineqs in
+  let ineqs, ineqs'_popped = apply_sb_to_ineqs ~eqs eqs' ineqs in
   let more_eqn, more_ineqn, more_optis, more_suboptis =
     split_flatten ~charge ~cmp_v cnj in
   let more_eqn', more_ineqn', more_optis', more_suboptis' =
@@ -1488,7 +1505,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     else apply_sb_to_eqs ~cmp_v ~sb:eqn eqs in
   eqs_implicits := eqs_popped @ !eqs_implicits;
   (* inequalities [left <= m] and [m <= right] *)
-  let ineqs, more_ineqn = apply_sb_to_ineqs eqn ineqs in
+  let ineqs, more_ineqn = apply_sb_to_ineqs ~eqs eqn ineqs in
   let ineqn = List.sort cmp_w (more_ineqn @ ineqn) in
   let project m (vars, cst, loc as lhs) rhs =
     if equal_w ~cmp_v lhs rhs
