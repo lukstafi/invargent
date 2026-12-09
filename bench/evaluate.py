@@ -52,7 +52,7 @@ changes, and per program, the strategies it needs.
 With --reached-only, the script runs only the default run of each selected
 program with `-no_check -no_verif -no_ml -reached`, prints per-strategy
 reached counts to stderr, and writes reached.csv (program, tier, verdict,
-time, reached strategies, normalized signature SHA-256, detail, flags,
+time, sorted reached strategies, normalized signature SHA-256, detail, flags,
 fixture SHA-256, tags) to `--out` without running the per-strategy or
 `-disable all` / `-no_cycles` ablation cells. Use bench/compare.py to diff
 two reached.csv runs.
@@ -1039,7 +1039,10 @@ def write_reached(rows, names, base, args, tc, hashes=None):
             flags = normalize_flags(row[2])
             fhash = hashes[row[0]]
             tags = normalize_tags(row[3], program=row[0])
-            reached = "unknown" if b["reached"] is None else ",".join(b["reached"])
+            # Sort and deduplicate so strategy declaration reordering across
+            # revisions does not surface as a reached-set diff in compare.py.
+            reached = ("unknown" if b["reached"] is None
+                       else ",".join(sorted(set(b["reached"]))))
             w.writerow([row[0], row[1], b["verdict"], "%.2f" % b["time"],
                         reached, signature_sha256(b["signature"]),
                         b["detail"], flags, fhash, tags])

@@ -1713,7 +1713,7 @@ class ManifestTagsTest(unittest.TestCase):
             self.assertEqual([r["program"] for r in records], [row[0] for row in rows])
             by_name = {r["program"]: r for r in records}
             self.assertEqual(by_name["prog_accept_reached"]["verdict"], "accepts")
-            self.assertEqual(by_name["prog_accept_reached"]["reached"], "guard_erasure,cycle_written")
+            self.assertEqual(by_name["prog_accept_reached"]["reached"], "cycle_written,guard_erasure")
             self.assertEqual(
                 by_name["prog_accept_reached"]["signature_sha256"],
                 evaluate.signature_sha256("val f : Int -> Int"),
@@ -1789,7 +1789,10 @@ class ManifestTagsTest(unittest.TestCase):
                 d = direct[prog]
                 r = by_prog[prog]
                 self.assertEqual(r["verdict"], d["verdict"], prog)
-                expected_reached = "unknown" if d["reached"] is None else ",".join(d["reached"])
+                expected_reached = (
+                    "unknown" if d["reached"] is None
+                    else ",".join(sorted(set(d["reached"])))
+                )
                 self.assertEqual(r["reached"], expected_reached, prog)
                 self.assertEqual(
                     r["signature_sha256"], evaluate.signature_sha256(d["signature"]), prog
