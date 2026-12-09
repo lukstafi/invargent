@@ -1188,7 +1188,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          if NumDefs.subformula prem2 prem then concl2 else [])
       verif_brs_num in
   let neg_num ~stage ans_num =
-    if neg_cns_post = [] then [], [], [], 0, 0
+    if neg_cns_post = [] then [], [], 0, 0
     else
       (* Branches to verify disjuncts from negative
          constraints. Coalesce facts from subsumed branches. *)
@@ -1250,7 +1250,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          [sorted_live] need no exclusion; skip [NumS.negation_elim] and
          [sparse_separating_guard] on [dead_neg] so impossible guards neither
          spend separator work nor inject conflicting hints. *)
-      let dead_hints = [] in
       let live_count = List.length live_neg
       and dead_count = List.length dead_neg in
       if Trace.enabled () && num_neg_cns <> [] then (
@@ -1260,7 +1259,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           ~live:live_count ~dead:dead_count
           ~kept:(pr_to_str NumDefs.pr_formula kept)
           ~dropped:(pr_to_str NumDefs.pr_formula dropped));
-      live_proposal, dead_hints, live_origs, live_count, dead_count in
+      live_proposal, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
   (* Drop integer-linear inequalities that the branch's premise and the
      equations concluded under it already entail over the integers and not
@@ -1330,13 +1329,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              if orig_concl <> [] then proved_br :: acc else acc)
           verif_brs_num proved_verif [] in
       proved_verif, pruned_brs in
-  let live_proposal, dead_hints, live_origs, live_count, dead_count =
+  let live_proposal, live_origs, live_count, dead_count =
     if !neg_before_abd then neg_num ~stage:"search" []
-    else [], [], [], 0, 0 in
-  let search_neg = live_proposal @ dead_hints in
+    else [], [], 0, 0 in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
-  let nvs, ans_num, used_live_proposal, used_dead_hints =
-    if not run_num_abd then [], [], [], []
+  let nvs, ans_num, used_search_neg =
+    if not run_num_abd then [], [], []
     else
       try
         (* [tvs] includes alien variables! *)
@@ -1353,16 +1351,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         let hit_num_budget () =
           !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag in
         let choose round_int =
-          try
-            let nvs, ans_num = run_abd ~round_int search_neg in
-            nvs, ans_num, live_proposal, dead_hints
-          with
-          | (Contradiction _ | Suspect _) when live_proposal <> [] && dead_hints <> [] ->
-            (* An independent dead hint can conflict with a live proposal. *)
-            deadcode_flag := saved_deadcode;
-            NumS.clear_abd_flags ();
-            let nvs, ans_num = run_abd ~round_int live_proposal in
-            nvs, ans_num, live_proposal, [] in
+          let nvs, ans_num = run_abd ~round_int live_proposal in
+          nvs, ans_num, live_proposal in
         let integer_goal = function
           | A (Num_atom atom) ->
             integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
@@ -1412,10 +1402,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           | (Contradiction _ | Suspect _) as exn ->
             Error (exn, hit_num_budget ()) in
         NumS.clear_abd_flags ();
-        match solve_with search_neg choose with
+        match solve_with live_proposal choose with
         | Ok res -> res
         | Error (first, budget_stopped)
-          when search_neg <> [] && discard.at_num = [] && not budget_stopped ->
+          when live_proposal <> [] && discard.at_num = [] && not budget_stopped ->
           (* A negative proposal from [neg_num] can contradict the positive
              obligations (for example, negating a return-type equality forced
              by a live arm) or be mutually inconsistent across arms. When
@@ -1433,7 +1423,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              try
                solve_with [] (fun round_int ->
                    let nvs, ans_num = run_abd ~required:false ~round_int [] in
-                   nvs, ans_num, [], [])
+                   nvs, ans_num, [])
              with NoAnswer _ -> Error (first, true)
            with
            | Ok res -> res
@@ -1523,7 +1513,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      untouched. Bound optional weakening by [-num_search_rows] and a check
      budget so cleanup stays fast and falls back to the last validated answer
      on limit exhaustion. *)
-  let used_search_neg = used_live_proposal @ used_dead_hints in
   let nvs, ans_num =
     if not (!neg_before_abd && run_num_abd) || used_search_neg = [] || discard.at_num <> []
     then nvs, ans_num
@@ -1709,10 +1698,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              during search (for instance turning 0 <= i <= 1 and
              min(i, 1 - i) <= 0 into i = 1, or 0 <= m into 5 <= m), so no
              subset of [trimmed] proves the positive obligations. When [trimmed]
-             still implies a dead hint or a local live-proposal atom, re-abduce
-             without those atoms and adopt a strictly weaker answer that still
-             excludes all live guards, preserves owner-scope obligations, and
-             introduces no new unexportable extremum. *)
+             still implies a local live-proposal atom, re-abduce without those
+             atoms and adopt a strictly weaker answer that still excludes all
+             live guards, preserves owner-scope obligations, and introduces no
+             new unexportable extremum. *)
           let try_reabduce (nvs_cur, ans_cur) dropped_pool reduced_neg =
             if dropped_pool = [] then nvs_cur, ans_cur
             else
@@ -1759,7 +1748,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                         with Contradiction _ | Suspect _ | NoAnswer _
                            | NumS.Projection_limit | Reval_budget -> nvs_cur, ans_cur)
               with NumS.Projection_limit | Reval_budget -> nvs_cur, ans_cur in
-          let nvs, trimmed = try_reabduce (nvs, trimmed) used_dead_hints live_proposal in
           let live_input, live_local = List.partition all_input live_proposal in
           let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
           trace_answer trimmed;
@@ -1770,7 +1758,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let ans_typ = to_formula ans_typ in
   let final_num =
     if not !neg_before_abd then
-      let live_post, _, _, _, _ = neg_num ~stage:"post" ans_num in
+      let live_post, _, _, _ = neg_num ~stage:"post" ans_num in
       live_post @ ans_num
     else if run_num_abd then ans_num
     else live_proposal @ ans_num in
