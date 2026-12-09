@@ -257,10 +257,12 @@ let conditional_key_atom v a b yes no loc =
     are a tuple so that substitution reaches them. *)
 let predicates : (int, string * sort list) Hashtbl.t = Hashtbl.create 16
 
-let pred_sym id =
+let pred_name id =
   match Hashtbl.find_opt predicates id with
-  | Some (name, _) -> "|" ^ escape name ^ "|"
-  | None -> "|P" ^ string_of_int id ^ "|"
+  | Some (name, _) -> escape name
+  | None -> "P" ^ string_of_int id
+
+let pred_sym id = "|" ^ pred_name id ^ "|"
 
 let pred_atom id args loc = PredVarU (id, TCons (tuple, args), loc)
 

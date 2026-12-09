@@ -1404,631 +1404,17 @@ let rec has_real_existential = function
     List.exists (fun v -> var_sort v = Num_sort || var_sort v = Type_sort) vs
     || has_real_existential g
 
-(** Summary of opaque SMT-LIB declarations (such as [-horn_model]
-    [define-fun]s) needed by [query]'s rational-vs-real soundness guard.
-
-    Recognised forms (closed, fail-closed):
-    - Top-level: each declaration string must parse as a single
-      [(define-fun <sym> ((<param> <sort>) ...) <ret-sort> <body>)] with
-      SMT-LIB whitespace, [;] line comments, simple or [|quoted|] symbols,
-      integer/decimal literals (at most 1000 digits), [#b]/[#x] bitvector
-      literals, and parenthesis depth at most 4096. Any other command,
-      trailing token, parse error, duplicate function name, or redefinition
-      of a built-in operator fails closed globally ([unsafe_decl_facts] in
-      [global]), affecting every obligation.
-    - Per-predicate scoping: each valid [define-fun] accumulates its own
-      [decl_facts] merged transitively with every earlier [define-fun] it
-      references. [query] merges [global] with the facts of every predicate
-      referenced by the obligation (failing closed if a referenced predicate
-      is missing while declarations are non-empty).
-    - Sorts: [Real], [Int], [Bool], [Ty], [Ord], [Lat], and
-      [(_ BitVec <k>)] with [k > 0]. Any other sort fails closed
-      ([unsafe_decl_facts]).
-    - Terms accepted without setting [has_nonlinear_real]: bound variables,
-      numeric and bitvector literals, [true]/[false], [Ord]/[Lat] constants
-      ([O_Bot], [O_Top], [L_Bot], [L_Top], [OC_*], [LC_*], [LC_cex_*]),
-      earlier [define-fun]s from the same list (matching arity and compatible
-      argument sorts; nullary constant helpers retain their folded constant),
-      boolean connectives ([not], [and], [or], [=>], [xor], [ite], [=],
-      [distinct]), comparisons ([<], [<=], [>], [>=]), linear arithmetic
-      ([+], [-], [abs], [to_real], [to_int], [is_int], [div], [mod],
-      [((_ divisible <k>) <int>)] with [k > 0], [*] on [Int] or with at most
-      one non-constant factor when [Real] is involved, [/] whose divisors all
-      fold to nonzero rational constants within a 4096-bit folding cap),
-      order/lattice/bitvector operations ([oleq], [lleq], [lleq_k*],
-      [leq_k*], [ljoin], [lmeet], [bvor], [bvand], [bvnot], [concat],
-      [LC_fn_*]), [Ty] constructors ([Fun], [T_*/<n>], [Ex<id>/<n>] without
-      field-selector dots), parallel [let], [forall]/[exists], and term
-      annotations [(! <body> ...)] whose attributes are drawn solely from
-      non-semantic solver hints ([:weight <numeral>], [:qid <sym>],
-      [:skolemid <sym>], [:pattern (<terms>)], [:no-pattern <term>]).
-      [forall]/[exists] set [has_quantifier], and set [has_real_quantifier]
-      when any binder has sort [Real], [Ty], or an unrecognised sort.
-    - Known quantifier-free nonlinear [Real] operations ([*] with two or more
-      non-constant numeric factors when [Real] is involved, and [/] with a
-      non-constant, zero, or over-cap divisor) set [has_nonlinear_real] only.
-      Constant folding stops conservatively before exceeding 4096 bits,
-      degrading the folded result to non-constant [K_int]/[K_linear_real].
-    - Deliberately unrecognised constructs (e.g., Z3 [lambda], [^] or other
-      unallowlisted operators/functions, [Ty] field selectors, annotated
-      terms with other attributes such as [:named], indexed terms other than
-      [(_ divisible k)], [as], [match], string literals, duplicate
-      parameters/binders, sort mismatches, and unbound symbols) fail closed
-      as [unsafe_decl_facts] (setting [has_nonlinear_real], [has_quantifier],
-      and [has_real_quantifier]) because opaque constructs such as Z3
-      [lambda] equality can hide [Real] quantification. *)
-type decl_facts = {
-  has_nonlinear_real : bool;
-  has_quantifier : bool;
-  has_real_quantifier : bool;
-}
-
-let empty_decl_facts = {
-  has_nonlinear_real = false;
-  has_quantifier = false;
-  has_real_quantifier = false;
-}
-
-let unsafe_decl_facts = {
-  has_nonlinear_real = true;
-  has_quantifier = true;
-  has_real_quantifier = true;
-}
-
-let merge_decl_facts a b = {
-  has_nonlinear_real = a.has_nonlinear_real || b.has_nonlinear_real;
-  has_quantifier = a.has_quantifier || b.has_quantifier;
-  has_real_quantifier = a.has_real_quantifier || b.has_real_quantifier;
-}
-
-type decl_summary = {
-  global : decl_facts;
-  by_name : (string, decl_facts) Hashtbl.t;
-  has_decls : bool;
-}
-
-let empty_decl_summary = {
-  global = empty_decl_facts;
-  by_name = Hashtbl.create 0;
-  has_decls = false;
-}
-
-let decl_facts_of_summary summary =
-  Hashtbl.fold (fun _ f acc -> merge_decl_facts acc f) summary.by_name summary.global
-
-let decl_facts_for_pred summary name =
-  match Hashtbl.find_opt summary.by_name name with
-  | Some f -> merge_decl_facts summary.global f
-  | None -> if summary.has_decls then unsafe_decl_facts else summary.global
-
-module Decl_analyzer = struct
-  type sexpr =
-    | Sym of string
-    | Int_lit of string
-    | Dec_lit of string * string
-    | Bv_lit
-    | Str_lit
-    | List of sexpr list
-
-  let is_digit = function '0'..'9' -> true | _ -> false
-  let is_hex = function '0'..'9' | 'a'..'f' | 'A'..'F' -> true | _ -> false
-  let is_sym_char = function
-    | 'A'..'Z' | 'a'..'z' | '0'..'9'
-    | '~' | '!' | '@' | '$' | '%' | '^' | '&' | '*' | '_'
-    | '-' | '+' | '=' | '<' | '>' | '.' | '?' | '/' -> true
-    | _ -> false
-
-  let is_delim s i =
-    i >= String.length s ||
-    match s.[i] with ' ' | '\t' | '\n' | '\r' | '(' | ')' | ';' -> true | _ -> false
-
-  type token =
-    | LParen
-    | RParen
-    | Atom of sexpr
-
-  let tokenize s =
-    let n = String.length s in
-    let rec skip_ws i =
-      if i >= n then n else
-      match s.[i] with
-      | ' ' | '\t' | '\n' | '\r' -> skip_ws (i + 1)
-      | ';' ->
-        let rec skip_line j =
-          if j >= n then n
-          else if s.[j] = '\n' then skip_ws (j + 1)
-          else skip_line (j + 1) in
-        skip_line (i + 1)
-      | _ -> i in
-    let rec scan i acc =
-      let i = skip_ws i in
-      if i >= n then Ok (List.rev acc) else
-      match s.[i] with
-      | '(' -> scan (i + 1) (LParen :: acc)
-      | ')' -> scan (i + 1) (RParen :: acc)
-      | '|' ->
-        let rec close j =
-          if j >= n || s.[j] = '\\' then None
-          else if s.[j] = '|' then Some j
-          else close (j + 1) in
-        (match close (i + 1) with
-         | None -> Error ()
-         | Some stop ->
-           scan (stop + 1) (Atom (Sym (String.sub s (i + 1) (stop - i - 1))) :: acc))
-      | '"' ->
-        let rec close j =
-          if j >= n then None
-          else if s.[j] = '"' then
-            if j + 1 < n && s.[j + 1] = '"' then close (j + 2)
-            else Some j
-          else close (j + 1) in
-        (match close (i + 1) with
-         | None -> Error ()
-         | Some stop -> scan (stop + 1) (Atom Str_lit :: acc))
-      | '#' ->
-        if i + 2 >= n then Error () else
-        let pred = match s.[i + 1] with
-          | 'b' -> Some (function '0' | '1' -> true | _ -> false)
-          | 'x' -> Some is_hex
-          | _ -> None in
-        (match pred with
-         | None -> Error ()
-         | Some ok ->
-           let rec digits j = if j < n && ok s.[j] then digits (j + 1) else j in
-           let stop = digits (i + 2) in
-           if stop = i + 2 || not (is_delim s stop) then Error ()
-           else scan stop (Atom Bv_lit :: acc))
-      | '0'..'9' ->
-        let rec digits j = if j < n && is_digit s.[j] then digits (j + 1) else j in
-        let j = digits i in
-        if j < n && s.[j] = '.' then
-          let k = digits (j + 1) in
-          if k = j + 1 || not (is_delim s k) then Error ()
-          else
-            let a = String.sub s i (j - i)
-            and b = String.sub s (j + 1) (k - j - 1) in
-            scan k (Atom (Dec_lit (a, b)) :: acc)
-        else if is_delim s j then
-          scan j (Atom (Int_lit (String.sub s i (j - i))) :: acc)
-        else Error ()
-      | ':' ->
-        let rec rest j = if j < n && is_sym_char s.[j] then rest (j + 1) else j in
-        let stop = rest (i + 1) in
-        if stop = i + 1 || not (is_delim s stop) then Error ()
-        else scan stop (Atom (Sym (String.sub s i (stop - i))) :: acc)
-      | c when is_sym_char c ->
-        let rec rest j = if j < n && is_sym_char s.[j] then rest (j + 1) else j in
-        let stop = rest (i + 1) in
-        if not (is_delim s stop) then Error ()
-        else scan stop (Atom (Sym (String.sub s i (stop - i))) :: acc)
-      | _ -> Error () in
-    scan 0 []
-
-  let max_depth = 4096
-  let max_lit_digits = 1000
-  let max_const_bits = 4096
-
-  let parse_one s =
-    match tokenize s with
-    | Error () -> Error ()
-    | Ok toks ->
-      let rec parse_expr depth = function
-        | _ when depth > max_depth -> Error ()
-        | Atom e :: rest -> Ok (e, rest)
-        | LParen :: rest -> parse_list (depth + 1) [] rest
-        | RParen :: _ | [] -> Error ()
-      and parse_list depth acc = function
-        | RParen :: rest -> Ok (List (List.rev acc), rest)
-        | [] -> Error ()
-        | toks ->
-          match parse_expr depth toks with
-          | Error () -> Error ()
-          | Ok (e, rest) -> parse_list depth (e :: acc) rest in
-      match parse_expr 0 toks with
-      | Ok (e, []) -> Ok e
-      | _ -> Error ()
-
-  type decl_sort =
-    | S_real
-    | S_int
-    | S_bool
-    | S_ty
-    | S_other
-    | S_unknown
-
-  type expr_kind =
-    | K_const_int of Num.num
-    | K_int
-    | K_const_real of Num.num
-    | K_linear_real
-    | K_bool
-    | K_other
-
-  let num_bits q =
-    let r = Num.ratio_of_num q in
-    max (Big_int.num_bits_big_int (Ratio.numerator_ratio r))
-        (Big_int.num_bits_big_int (Ratio.denominator_ratio r))
-
-  let num_of_int_lit s =
-    if String.length s > max_lit_digits then None
-    else Some (Num.num_of_big_int (Big_int.big_int_of_string s))
-
-  let is_positive_numeral s =
-    String.exists (fun c -> c <> '0') s
-
-  let num_of_dec_lit a b =
-    if String.length a + String.length b > max_lit_digits then None
-    else
-      let num_bi = Big_int.big_int_of_string (a ^ b) in
-      let den_bi = Big_int.power_int_positive_int 10 (String.length b) in
-      Some (Num.div_num (Num.num_of_big_int num_bi) (Num.num_of_big_int den_bi))
-
-  let add_bounded a b =
-    if num_bits a + num_bits b + 1 > max_const_bits then None
-    else
-      let c = Num.add_num a b in
-      if num_bits c > max_const_bits then None else Some c
-
-  let sub_bounded a b =
-    if num_bits a + num_bits b + 1 > max_const_bits then None
-    else
-      let c = Num.sub_num a b in
-      if num_bits c > max_const_bits then None else Some c
-
-  let mul_bounded a b =
-    if num_bits a + num_bits b > max_const_bits then None
-    else
-      let c = Num.mult_num a b in
-      if num_bits c > max_const_bits then None else Some c
-
-  let div_bounded a b =
-    if Num.sign_num b = 0 || num_bits a + num_bits b > max_const_bits then None
-    else
-      let c = Num.div_num a b in
-      if num_bits c > max_const_bits then None else Some c
-
-  let fold_bounded f init xs =
-    List.fold_left (fun acc x ->
-        match acc with
-        | None -> None
-        | Some a -> f a x) (Some init) xs
-
-  let parse_sort = function
-    | Sym "Real" -> S_real
-    | Sym "Int" -> S_int
-    | Sym "Bool" -> S_bool
-    | Sym "Ty" -> S_ty
-    | Sym ("Ord" | "Lat") -> S_other
-    | List [Sym "_"; Sym "BitVec"; Int_lit k] when is_positive_numeral k -> S_other
-    | _ -> S_unknown
-
-  let kind_of_sort = function
-    | S_real -> K_linear_real
-    | S_int -> K_int
-    | S_bool -> K_bool
-    | S_ty | S_other -> K_other
-    | S_unknown -> K_linear_real
-
-  let is_int_kind = function K_const_int _ | K_int -> true | _ -> false
-  let is_numeric_kind = function
-    | K_const_int _ | K_int | K_const_real _ | K_linear_real -> true
-    | _ -> false
-
-  let compat_with_sort s k =
-    match s, k with
-    | S_real, (K_const_int _ | K_int | K_const_real _ | K_linear_real) -> true
-    | S_int, (K_const_int _ | K_int) -> true
-    | S_bool, K_bool -> true
-    | (S_ty | S_other), K_other -> true
-    | _ -> false
-
-  let builtin_names = [
-    "define-fun"; "let"; "forall"; "exists"; "_"; "!"; "as"; "match";
-    "true"; "false"; "not"; "and"; "or"; "=>"; "xor"; "ite"; "="; "distinct";
-    "<"; "<="; ">"; ">="; "+"; "-"; "*"; "/"; "div"; "mod"; "abs";
-    "to_real"; "to_int"; "is_int";
-    "O_Bot"; "O_Top"; "oleq"; "L_Bot"; "L_Top"; "ljoin"; "lmeet"; "lleq";
-    "bvor"; "bvand"; "bvnot"; "concat"; "Fun";
-  ]
-
-  let all_digits s i stop =
-    let rec go j = j >= stop || (is_digit s.[j] && go (j + 1)) in
-    i < stop && go i
-
-  let is_ty_ctor_sym ~arity s =
-    if s = "Fun" then arity = 2
-    else if not (String.contains s '.') then
-      match String.rindex_opt s '/' with
-      | Some slash when all_digits s (slash + 1) (String.length s) ->
-        let valid_head =
-          String.starts_with ~prefix:"T_" s && slash > 2
-          || (String.starts_with ~prefix:"Ex" s && all_digits s 2 slash) in
-        if not valid_head then false else
-        (match int_of_string_opt (String.sub s (slash + 1) (String.length s - slash - 1)) with
-         | Some n -> n = arity
-         | None -> false)
-      | _ -> false
-    else false
-
-  let is_lat_scoped_op s =
-    let check prefix =
-      String.starts_with ~prefix s
-      && all_digits s (String.length prefix) (String.length s) in
-    check "lleq_k" || check "leq_k"
-
-  type def_entry = {
-    param_sorts : decl_sort list;
-    ret_sort : decl_sort;
-    const_val : expr_kind option;
-    facts : decl_facts;
-  }
-
-  let analyze declarations =
-    if declarations = [] then empty_decl_summary else
-    let global = ref empty_decl_facts in
-    let by_name : (string, decl_facts) Hashtbl.t = Hashtbl.create 16 in
-    let defined : (string, def_entry) Hashtbl.t = Hashtbl.create 16 in
-    let analyze_one decl =
-      match parse_one decl with
-      | Ok (List [Sym "define-fun"; Sym name; List params; ret_e; body])
-        when not (List.mem name builtin_names) && not (Hashtbl.mem defined name) ->
-        let facts = ref empty_decl_facts in
-        let add_facts f = facts := merge_decl_facts !facts f in
-        let mark_nonlinear () =
-          facts := { !facts with has_nonlinear_real = true } in
-        let fail_closed () = add_facts unsafe_decl_facts in
-        let rec check_expr env = function
-          | Int_lit s ->
-            (match num_of_int_lit s with
-             | Some q -> K_const_int q
-             | None -> K_int)
-          | Dec_lit (a, b) ->
-            (match num_of_dec_lit a b with
-             | Some q -> K_const_real q
-             | None -> K_linear_real)
-          | Bv_lit -> K_other
-          | Str_lit -> fail_closed (); K_linear_real
-          | Sym s ->
-            (match List.assoc_opt s env with
-             | Some k -> k
-             | None ->
-               match Hashtbl.find_opt defined s with
-               | Some ({ param_sorts = []; ret_sort; const_val; facts = callee_facts }) ->
-                 add_facts callee_facts;
-                 (match const_val with
-                  | Some k -> k
-                  | None -> kind_of_sort ret_sort)
-               | Some _ -> fail_closed (); K_linear_real
-               | None ->
-                 if s = "true" || s = "false" || String.starts_with ~prefix:"LC_cex_" s then K_bool
-                 else if s = "O_Bot" || s = "O_Top" || s = "L_Bot" || s = "L_Top"
-                         || String.starts_with ~prefix:"OC_" s
-                         || (String.starts_with ~prefix:"LC_" s
-                             && not (String.starts_with ~prefix:"LC_fn_" s))
-                         || is_ty_ctor_sym ~arity:0 s then K_other
-                 else (fail_closed (); K_linear_real))
-          | List [] -> fail_closed (); K_linear_real
-          | List (Sym "let" :: List bindings :: [body]) ->
-            let seen = Hashtbl.create (List.length bindings) in
-            let ok = ref (bindings <> []) in
-            let new_bindings = List.filter_map (function
-                | List [Sym v; e] ->
-                  let k = check_expr env e in
-                  if Hashtbl.mem seen v then (ok := false; None)
-                  else (Hashtbl.add seen v (); Some (v, k))
-                | other ->
-                  ignore (check_expr env other);
-                  ok := false;
-                  None) bindings in
-            if not !ok then fail_closed ();
-            check_expr (new_bindings @ env) body
-          | List (Sym ("forall" | "exists") :: rest) ->
-            facts := { !facts with has_quantifier = true };
-            (match rest with
-             | [List binders; body] ->
-               let seen = Hashtbl.create (List.length binders) in
-               let ok = ref (binders <> []) in
-               let bound = List.filter_map (function
-                   | List [Sym v; sort_e] ->
-                     let s = parse_sort sort_e in
-                     (match s with
-                      | S_real | S_ty -> facts := { !facts with has_real_quantifier = true }
-                      | S_unknown -> fail_closed ()
-                      | S_int | S_bool | S_other -> ());
-                     if Hashtbl.mem seen v then (ok := false; None)
-                     else (Hashtbl.add seen v (); Some (v, kind_of_sort s))
-                   | _ ->
-                     ok := false;
-                     None) binders in
-               if not !ok then fail_closed ();
-               let bk = check_expr (bound @ env) body in
-               if bk <> K_bool then fail_closed ();
-               K_bool
-             | _ ->
-               fail_closed ();
-               List.iter (fun e -> ignore (check_expr env e)) rest;
-               K_bool)
-          | List (Sym "!" :: body :: attrs) when attrs <> [] ->
-            let rec check_attrs = function
-              | [] -> true
-              | Sym ":weight" :: Int_lit _ :: rest -> check_attrs rest
-              | Sym (":qid" | ":skolemid") :: Sym _ :: rest -> check_attrs rest
-              | Sym ":pattern" :: List _ :: rest -> check_attrs rest
-              | Sym ":no-pattern" :: _ :: rest -> check_attrs rest
-              | _ -> false in
-            if not (check_attrs attrs) then fail_closed ();
-            check_expr env body
-          | List [List [Sym "_"; Sym "divisible"; Int_lit k]; e]
-            when is_positive_numeral k ->
-            let k = check_expr env e in
-            if not (is_int_kind k) then fail_closed ();
-            K_bool
-          | List (Sym op :: args) ->
-            let ks = List.map (check_expr env) args in
-            (match op, ks with
-             | "not", [K_bool] -> K_bool
-             | ("and" | "or"), (_ :: _ as ks) when List.for_all ((=) K_bool) ks -> K_bool
-             | ("=>" | "xor"), (_ :: _ :: _ as ks) when List.for_all ((=) K_bool) ks -> K_bool
-             | "ite", [K_bool; t; e] ->
-               (match t, e with
-                | K_bool, K_bool -> K_bool
-                | (K_const_int _ | K_int), (K_const_int _ | K_int) -> K_int
-                | a, b when is_numeric_kind a && is_numeric_kind b -> K_linear_real
-                | K_other, K_other -> K_other
-                | _ -> fail_closed (); K_linear_real)
-             | ("=" | "distinct"), (_ :: _ :: _ as ks) ->
-               let all_ok =
-                 List.for_all ((=) K_bool) ks
-                 || List.for_all is_numeric_kind ks
-                 || List.for_all ((=) K_other) ks in
-               if not all_ok then fail_closed ();
-               K_bool
-             | ("<" | "<=" | ">" | ">="), (_ :: _ :: _ as ks) ->
-               if not (List.for_all is_numeric_kind ks) then fail_closed ();
-               K_bool
-             | "+", (_ :: _ as ks) when List.for_all is_numeric_kind ks ->
-               if List.for_all (function K_const_int _ -> true | _ -> false) ks then
-                 let qs = List.map (function K_const_int q -> q | _ -> assert false) ks in
-                 (match fold_bounded add_bounded (Num.num_of_int 0) qs with
-                  | Some q -> K_const_int q
-                  | None -> K_int)
-               else if List.for_all is_int_kind ks then K_int
-               else if List.for_all (function K_const_int _ | K_const_real _ -> true | _ -> false) ks then
-                 let qs = List.map (function
-                     | K_const_int q | K_const_real q -> q | _ -> assert false) ks in
-                 (match fold_bounded add_bounded (Num.num_of_int 0) qs with
-                  | Some q -> K_const_real q
-                  | None -> K_linear_real)
-               else K_linear_real
-             | "-", (first :: rest as ks) when List.for_all is_numeric_kind ks ->
-               let fold_sub q0 qs =
-                 if qs = [] then Some (Num.minus_num q0)
-                 else fold_bounded sub_bounded q0 qs in
-               if List.for_all (function K_const_int _ -> true | _ -> false) ks then
-                 let q0 = match first with K_const_int q -> q | _ -> assert false in
-                 let qs = List.map (function K_const_int q -> q | _ -> assert false) rest in
-                 (match fold_sub q0 qs with Some q -> K_const_int q | None -> K_int)
-               else if List.for_all is_int_kind ks then K_int
-               else if List.for_all (function K_const_int _ | K_const_real _ -> true | _ -> false) ks then
-                 let val_of = function K_const_int q | K_const_real q -> q | _ -> assert false in
-                 (match fold_sub (val_of first) (List.map val_of rest) with
-                  | Some q -> K_const_real q
-                  | None -> K_linear_real)
-               else K_linear_real
-             | "*", (_ :: _ as ks) when List.for_all is_numeric_kind ks ->
-               if List.for_all (function K_const_int _ -> true | _ -> false) ks then
-                 let qs = List.map (function K_const_int q -> q | _ -> assert false) ks in
-                 (match fold_bounded mul_bounded (Num.num_of_int 1) qs with
-                  | Some q -> K_const_int q
-                  | None -> K_int)
-               else if List.for_all is_int_kind ks then K_int
-               else
-                 let non_const = List.fold_left (fun n -> function
-                     | K_const_int _ | K_const_real _ -> n
-                     | K_int | K_linear_real -> n + 1
-                     | K_bool | K_other -> n + 2) 0 ks in
-                 if non_const = 0 then
-                   let qs = List.map (function
-                       | K_const_int q | K_const_real q -> q | _ -> assert false) ks in
-                   (match fold_bounded mul_bounded (Num.num_of_int 1) qs with
-                    | Some q -> K_const_real q
-                    | None -> K_linear_real)
-                 else if non_const = 1 then K_linear_real
-                 else (mark_nonlinear (); K_linear_real)
-             | "/", (first :: (_ :: _ as divs)) when List.for_all is_numeric_kind (first :: divs) ->
-               let nonzero_const = function
-                 | K_const_int q | K_const_real q when Num.sign_num q <> 0 -> Some q
-                 | _ -> None in
-               let div_qs = List.map nonzero_const divs in
-               if List.exists Option.is_none div_qs then (mark_nonlinear (); K_linear_real)
-               else
-                 (match first with
-                  | K_const_int q | K_const_real q ->
-                    (match fold_bounded div_bounded q (List.map Option.get div_qs) with
-                     | Some r -> K_const_real r
-                     | None -> K_linear_real)
-                  | K_int | K_linear_real -> K_linear_real
-                  | K_bool | K_other -> assert false)
-             | ("div" | "mod"), [a; b] when is_int_kind a && is_int_kind b -> K_int
-             | "abs", [K_const_int q] -> K_const_int (Num.abs_num q)
-             | "abs", [K_int] -> K_int
-             | "abs", [K_const_real q] -> K_const_real (Num.abs_num q)
-             | "abs", [K_linear_real] -> K_linear_real
-             | "to_real", [K_const_int q] -> K_const_real q
-             | "to_real", [K_int] -> K_linear_real
-             | "to_int", [k] when is_numeric_kind k -> K_int
-             | "is_int", [k] when is_numeric_kind k -> K_bool
-             | ("oleq" | "lleq"), [K_other; K_other] -> K_bool
-             | op, [K_other; K_other] when is_lat_scoped_op op -> K_bool
-             | ("ljoin" | "lmeet" | "bvor" | "bvand" | "concat"), (_ :: _ :: _ as ks)
-               when List.for_all ((=) K_other) ks -> K_other
-             | "bvnot", [K_other] -> K_other
-             | op, [K_bool] when String.starts_with ~prefix:"LC_fn_" op -> K_other
-             | op, ks when is_ty_ctor_sym ~arity:(List.length ks) op -> K_other
-             | op, ks ->
-               (match Hashtbl.find_opt defined op with
-                | Some ({ param_sorts; ret_sort; facts = callee_facts; _ })
-                  when List.length param_sorts = List.length ks
-                       && List.for_all2 compat_with_sort param_sorts ks ->
-                  add_facts callee_facts;
-                  kind_of_sort ret_sort
-                | _ -> fail_closed (); K_linear_real))
-          | List (head :: args) ->
-            ignore (check_expr env head);
-            List.iter (fun a -> ignore (check_expr env a)) args;
-            fail_closed ();
-            K_linear_real in
-        let ret = parse_sort ret_e in
-        if ret = S_unknown then fail_closed ();
-        let seen = Hashtbl.create (List.length params) in
-        let ok = ref true in
-        let param_info = List.filter_map (function
-            | List [Sym v; sort_e] ->
-              let s = parse_sort sort_e in
-              if s = S_unknown then fail_closed ();
-              if Hashtbl.mem seen v then (ok := false; None)
-              else (Hashtbl.add seen v (); Some (v, s))
-            | _ -> ok := false; None) params in
-        if not !ok then fail_closed ();
-        let env = List.map (fun (v, s) -> v, kind_of_sort s) param_info in
-        let bk = check_expr env body in
-        if not (compat_with_sort ret bk) then fail_closed ();
-        let const_val =
-          if params = [] && !ok && !facts = empty_decl_facts then
-            match ret, bk with
-            | S_real, (K_const_int q | K_const_real q) -> Some (K_const_real q)
-            | S_int, K_const_int q -> Some (K_const_int q)
-            | _ -> None
-          else None in
-        Hashtbl.replace by_name name !facts;
-        if !ok && ret <> S_unknown then
-          Hashtbl.add defined name {
-            param_sorts = List.map snd param_info;
-            ret_sort = ret;
-            const_val;
-            facts = !facts;
-          }
-      | _ -> global := unsafe_decl_facts in
-    List.iter analyze_one declarations;
-    { global = !global; by_name; has_decls = true }
-end
-
-let analyze_declarations = Decl_analyzer.analyze
-
-let pred_name_of_id id =
-  match Hashtbl.find_opt Smt.predicates id with
-  | Some (name, _) -> Smt.escape name
-  | None -> "P" ^ string_of_int id
-
 let facts_for_obligation summary ob goal =
-  if not summary.has_decls then summary.global else
-  let acc = ref summary.global in
+  if not (SmtDecls.has_decls summary) then SmtDecls.global_facts summary else
+  let acc = ref (SmtDecls.global_facts summary) in
   let seen = Hashtbl.create 8 in
-  let add_atom = function
-    | PredVarU (id, TCons (c, _), _) when id >= 0 && c = tuple ->
+  let add_atom a =
+    match a with
+    | PredVarU (id, _, _) when Smt.is_pred_atom a ->
       if not (Hashtbl.mem seen id) then (
         Hashtbl.add seen id ();
-        acc := merge_decl_facts !acc (decl_facts_for_pred summary (pred_name_of_id id)))
+        acc := SmtDecls.merge_facts !acc
+            (SmtDecls.facts_for_pred summary (Smt.pred_name id)))
     | _ -> () in
   let rec add_f = function
     | Atoms ls -> List.iter (fun l -> add_atom l.atom) ls
@@ -2039,7 +1425,7 @@ let facts_for_obligation summary ob goal =
   add_f goal;
   !acc
 
-let query ?deadline ?(decl_summary = empty_decl_summary) solver ob goal =
+let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
@@ -2250,7 +1636,7 @@ let diag_query ~decl_summary budget solver ob make_goal =
 
 (* The description of a failing obligation whose initial check returned
    [answer], with a location. All follow-up queries draw from [budget]. *)
-let diagnose_failure ~budget ?(decl_summary = empty_decl_summary) solver ob answer =
+let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob answer =
   let list ?decided ?blamed ppf ls =
     Format.pp_print_list (fun ppf l ->
         Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom)
@@ -2343,7 +1729,7 @@ let eliminate_premise_eqs ob =
     let goal', _, _ = subst_f_pruning sb ob.goal in
     simplify goal'
 
-let check_term_witness ?(decl_summary = empty_decl_summary) sort solver ob =
+let check_term_witness ?(decl_summary = SmtDecls.empty_summary) sort solver ob =
   let goal = eliminate_premise_eqs ob in
   match unwitnessed_ex sort goal with
   | None -> None
@@ -2373,7 +1759,7 @@ let unwitnessed_failure sort loc where answer =
     | _ -> assert false in
   detail ^ place ^ failure_reason answer, loc, (answer = Smt.Sat)
 
-let check_term_witnesses ?(decl_summary = empty_decl_summary) solver ob =
+let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary) solver ob =
   match check_term_witness ~decl_summary Order_sort solver ob with
   | Some (answer, loc, where) -> Some (Order_sort, answer, loc, where)
   | None ->
@@ -2381,7 +1767,7 @@ let check_term_witnesses ?(decl_summary = empty_decl_summary) solver ob =
     | Some (answer, loc, where) -> Some (Lattice_sort, answer, loc, where)
     | None -> None
 
-let diagnose ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = empty_decl_summary) solver ob =
+let diagnose ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.empty_summary) solver ob =
   match query ~decl_summary solver ob ob.goal with
   | Smt.Unsat ->
     (match check_term_witnesses ~decl_summary solver ob with
@@ -2395,7 +1781,7 @@ let max_reported = 4
 
 (* The failures of [obligations], until [limit] failures. *)
 let failures_of ?(limit=max_reported) ?(budget = new_diag_budget !timeout_ms)
-    ?(decl_summary = empty_decl_summary) solver obligations =
+    ?(decl_summary = SmtDecls.empty_summary) solver obligations =
   List.rev (List.fold_left (fun acc ob ->
       if List.length acc >= limit then acc else
       match diagnose ~budget ~decl_summary solver ob with
@@ -2417,7 +1803,7 @@ let report failures =
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
 
-let check_all ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = empty_decl_summary) solver obligations =
+let check_all ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.empty_summary) solver obligations =
   report (failures_of ~budget ~decl_summary solver obligations)
 
 (* The items of [annot] in order, each with whether it assumes an
@@ -2509,7 +1895,7 @@ let downgrade_incomplete complete failures =
    complete. Diagnosis is deferred until the failures to report are known
    in program order, so discarded or truncated failures spend none of
    [budget]. *)
-let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = empty_decl_summary)
+let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.empty_summary)
     ?declared solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
@@ -2677,7 +2063,7 @@ let check_items_in_solver ?(order = OrderDefs.empty_poset)
         List.iter (Smt.declare solver) declarations;
         dec_ref := Some (order, lattice, merged);
         merged in
-  let decl_summary = analyze_declarations declarations in
+  let decl_summary = SmtDecls.analyze declarations in
   Smt.with_types ctors @@ fun () ->
   let budget = new_diag_budget !timeout_ms in
   match retry with

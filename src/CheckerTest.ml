@@ -1330,9 +1330,9 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
            assert_failure ("expected refuted, got undecided:\n" ^ msg)));
 
     "#257: Checker.query rational-vs-real guard sees opaque declarations" >:: (fun () ->
-        let all_facts decls = Checker.decl_facts_of_summary (Checker.analyze_declarations decls) in
-        (* 1. Unit tests of [Checker.analyze_declarations]. *)
-        assert_equal Checker.empty_decl_facts (all_facts []);
+        let all_facts decls = SmtDecls.facts_of_summary (SmtDecls.analyze decls) in
+        (* 1. Unit tests of [SmtDecls.analyze]. *)
+        assert_equal SmtDecls.empty_facts (all_facts []);
         let linear_real = [
           "(define-fun |coeff| () Real 2.0)";
           "(define-fun |helper| ((x Real)) Bool (<= (* (- (/ 1.0 |coeff|)) x) 1.0))";
@@ -1342,7 +1342,7 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
                     (<= (+ (* c x) (* |coeff| x) (/ x |coeff|) (to_real n)) (abs x)) \
                     (= (to_int x) n) (is_int x))))";
         ] in
-        assert_equal Checker.empty_decl_facts (all_facts linear_real);
+        assert_equal SmtDecls.empty_facts (all_facts linear_real);
         let int_nonlinear = [
           "(define-fun |p_int| ((n Int) (m Int)) Bool \
              (forall ((k Int)) \
@@ -1351,26 +1351,26 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
                   :weight 0)))";
         ] in
         assert_equal
-          { Checker.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = false }
+          { SmtDecls.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = false }
           (all_facts int_nonlinear);
         let linear_real_quant = [
           "(define-fun |p| ((x Real)) Bool ( exists ((y Real)) (<= x y)))";
         ] in
         assert_equal
-          { Checker.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = true }
+          { SmtDecls.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = true }
           (all_facts linear_real_quant);
         (* Scoped per-predicate facts: unused nonlinear helper does not taint a linear predicate,
            while a caller of that helper inherits its facts transitively. *)
-        let scoped_summary = Checker.analyze_declarations [
+        let scoped_summary = SmtDecls.analyze [
           "(define-fun |unused_sq| ((x Real)) Real (* x x))";
           "(define-fun |lin_p| ((x Real)) Bool (= (* 2.0 x) 1.0))";
           "(define-fun |bad_p| ((x Real)) Bool (= (|unused_sq| x) 2.0))";
         ] in
-        assert_equal Checker.empty_decl_facts
-          (Checker.decl_facts_for_pred scoped_summary "lin_p");
+        assert_equal SmtDecls.empty_facts
+          (SmtDecls.facts_for_pred scoped_summary "lin_p");
         assert_equal
-          { Checker.has_nonlinear_real = true; has_quantifier = false; has_real_quantifier = false }
-          (Checker.decl_facts_for_pred scoped_summary "bad_p");
+          { SmtDecls.has_nonlinear_real = true; has_quantifier = false; has_real_quantifier = false }
+          (SmtDecls.facts_for_pred scoped_summary "bad_p");
         (* Repeated constant squaring in nested [let]s stays bounded and does not blow up memory. *)
         let nested_squares =
           let rec chain i k body =
@@ -1416,7 +1416,7 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
           "unclosed define-fun", ["(define-fun |p| ((x Real)) Bool (= (* x x) 2.0)"];
         ] in
         List.iter (fun (label, decls) ->
-            assert_equal ~msg:label Checker.unsafe_decl_facts (all_facts decls))
+            assert_equal ~msg:label SmtDecls.unsafe_facts (all_facts decls))
           opaque_cases;
 
         (* 2. End-to-end [Checker.check_items ~declarations] checks across all branches of [query]. *)
