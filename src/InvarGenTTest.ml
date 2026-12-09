@@ -2341,6 +2341,92 @@ let pick = efunction
                 Num_contradiction
                 (fun () -> ignore (infer_source ~check:false on_failure_src))));
       ];
+      "#258: constructor_value_bounds handles concrete-type equalities in constructor guards" >::: [
+        "concrete-type equality in constructor guard does not crash enabled value_patterns" >:: (fun () ->
+          let weird =
+            "datatype Weird : int\n" ^
+            "datacons W : ∀n[Bool = Bool]. Integer n ⟶ Weird n\n" in
+          let on_answer_src =
+            weird ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          let on_failure_src =
+            weird ^
+            "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          let overflow_src =
+            "datatype Weird : int\n" ^
+            "datacons W : ∀n, k, m, l[k = 1000000000 * m ∧ m = 1000000000 * l ∧ l = 1000000000 * n ∧ Bool = Bool]. Integer n ⟶ Weird n\n" ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          List.iter (fun (label, src) ->
+              let (schemes, annot), reached =
+                Strategy.without [] (fun () ->
+                    let res = infer_source src in
+                    res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+              assert_bool (label ^ ": value_patterns must stay unreached without bounds")
+                (not reached);
+              InvarGenT.check_annotated annot;
+              assert_equal ~msg:label ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)))
+            ["on-answer concrete equality", on_answer_src;
+             "overflow fallback keeps raw concrete equality", overflow_src];
+          let reached =
+            Strategy.without [] (fun () ->
+                assert_rejected "on-failure concrete equality rejects without crashing"
+                  Num_contradiction
+                  (fun () -> ignore (infer_source ~check:false on_failure_src));
+                List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "on-failure concrete equality: value_patterns must stay unreached"
+            (not reached));
+        "numeric bounds alongside concrete-type equalities are still derived" >:: (fun () ->
+          let check label expected source =
+            let (schemes, annot), reached =
+              Strategy.without [] (fun () ->
+                  let res = infer_source source in
+                  res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+            assert_bool (label ^ ": value_patterns should be reached") reached;
+            InvarGenT.check_annotated annot;
+            assert_equal ~msg:label ~printer:(fun s -> s) expected
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)) in
+          check "explicit bound beside Bool = Bool"
+            "∀n[n + 1 ≤ 0]. Weird n → Bool"
+            ("datatype Weird : int\n" ^
+             "datacons W : ∀n[0 ≤ n ∧ Bool = Bool]. Integer n ⟶ Weird n\n" ^
+             "let f : ∀n[n ≤ -1]. Weird n → Bool = fun w -> assert false");
+          check "index equality inside concrete-type equality"
+            "∀n[n + 1 ≤ 0]. Weird n → Bool"
+            ("datatype Weird : int\n" ^
+             "datacons W : ∀n, m[Integer n = Integer m ∧ 0 ≤ m]. Integer n ⟶ Weird n\n" ^
+             "let f : ∀n[n ≤ -1]. Weird n → Bool = fun w -> assert false");
+          check "field type aliased by constructor guard"
+            "∀n[n + 1 ≤ 0]. Outer n → Bool"
+            ("datatype Box : int\n" ^
+             "datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n\n" ^
+             "datatype Outer : int\n" ^
+             "datacons Wrap : ∀n, a[a = Box n]. a ⟶ Outer n\n" ^
+             "let f : ∀n[n ≤ -1]. Outer n → Bool = fun o -> assert false"));
+        "polynomial expansion limit in constructor bounds does not abort unrelated inference" >:: (fun () ->
+          let vars = List.init 65 (fun i -> Printf.sprintf "n%d" i) in
+          let binders = String.concat ", " ("n" :: "a" :: "m" :: vars) in
+          let sum = String.concat " + " vars in
+          let source =
+            "datatype Box : int\n" ^
+            "datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n\n" ^
+            "datatype Big : int\n" ^
+            Printf.sprintf
+              "datacons Pack : ∀%s[a = Box (m * m) ∧ m = %s]. a ⟶ Big n\n"
+              binders sum ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          let (schemes, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source source in
+                res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "unrelated function must not reach value_patterns" (not reached);
+          InvarGenT.check_annotated annot;
+          assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
+            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
+      ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
           let failing_src =
