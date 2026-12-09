@@ -1239,7 +1239,9 @@
     from the previous iteration propagated. The solver runs at least
     iterations 0, 1, and 2 before returning an answer. It stops earlier if
     retries exhaust the budget during those initial iterations, or if a bound
-    below 2 is reached before iteration 1 stabilizes.
+    below 2 is reached before iteration 1 stabilizes. Once non-lattice
+    constraints have converged, pure-lattice progress may continue past this
+    limit until the finite lattice state space stabilizes or repeats.
 
     <item*|<verbatim|-richer_answers>>Keep some equations in term abduction
     answers even if redundant. Try keeping an initial guess out of a list of
@@ -1294,9 +1296,10 @@
     <verbatim|.ml> file.
 
     <item*|<verbatim|-check_rlimit>>Base resource limit for each solver query
-    of the independent SMT checker (default 1000000). Because resource counts
-    do not depend on machine speed or load, this limit gives reproducible
-    verdicts across machines for a given solver version. Under
+    of the independent SMT checker (default 1000000). Resource counts do not
+    depend on machine speed or load, so queries bounded by the resource limit
+    alone (for example with <verbatim|-check_timeout 0>) give the same
+    verdict across machines for a given solver version. Under
     <verbatim|z3>, the checker scales this base limit per tactic step (ten
     times for plain queries, <verbatim|default>, and <verbatim|qsat>; one
     hundred times for <verbatim|qe>).
@@ -1310,8 +1313,10 @@
     <verbatim|qe>, preceded by <verbatim|default> when needed), so one
     obligation can take up to three times <verbatim|-check_timeout>. When a
     program check fails, its follow-up diagnosis queries share a single
-    budget of <verbatim|-check_timeout> milliseconds, with each query and
-    portfolio step getting at most what remains. With
+    budget of <verbatim|-check_timeout> milliseconds. Under <verbatim|z3>,
+    each diagnosis query and portfolio step gets at most what remains; under
+    <verbatim|cvc5>, the checker tests the deadline before starting a query,
+    but a started query keeps its session per-query limit. With
     <verbatim|-check_timeout 0>, no solver step has a wall-clock limit and
     diagnosis has no wall-clock budget. The solver's resource limit
     (<verbatim|-check_rlimit>) alone bounds each query.
