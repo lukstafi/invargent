@@ -94,7 +94,8 @@ They may not occur as the type of a function argument.
 \and
 \inferrule[LetRec]
   {\sigma = \forall \bar{\alpha}\,[D].\,\tau_1 \\ \Gamma' = \Gamma\{x \mapsto \sigma\} \\ \bar{\alpha} \mathrel{\#} \FV(C, \Gamma) \\
-   C \wedge D, \Gamma' \vdash e_1 : \tau_1 \\ C \vDash \exists \bar{\alpha}.\,D \\ C, \Gamma' \vdash e_2 : \tau}
+   C \wedge D, \Gamma' \vdash e_1 : \tau_1 \\ C \vDash \exists \bar{\alpha}.\,D \\ C, \Gamma' \vdash e_2 : \tau \\
+   \text{$e_1$ a value}}
   {C, \Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau}
 \and
 \inferrule[ExLetIn]
@@ -119,9 +120,12 @@ The search uses them as negative information.
 
 \rulename{LetRec} gives the definition a scheme and uses the scheme at every occurrence, including those inside the definition.
 The recursion is polymorphic, and the rule asks that the scheme's constraint be satisfiable, so that a contradictory precondition cannot make the body vacuously well typed.
+Following the thesis's $\mu x.v$ for a value $v$~\cite{thesis}, the right-hand side $e_1$ must be a syntactic value.
 
-A toplevel definition is a $\kw{let\ rec}$ whose scope is the rest of the program, and a program is well typed when every toplevel definition is.
+A toplevel definition has the rest of the program as its scope, and a program is well typed when every toplevel definition is.
+A toplevel $\kw{let\ rec}$ follows \rulename{LetRec}, while a non-recursive toplevel $\kw{let}$ generalizes its type only when its right-hand side is a syntactic value.
 Primitives are declared with their types (\texttt{external}), and these declarations are axioms.
+With updatable arrays behind \texttt{external}, generalizing a call such as \texttt{array\_make 1 f} would be unsound, because one cell could be written at one index or type and read at another.
 
 \subsection{From typing to constraints}
 
