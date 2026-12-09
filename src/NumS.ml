@@ -8728,29 +8728,25 @@ let add_cst t j k =
   | t -> Add [t; Cst (j, k)]
 
 let expand_of_cst_opt lhs rhs cst =
-  let s = sign_num cst in
-  if s = 0 then Some (lhs, rhs)
-  else if s > 0 then
-    match source_fraction_opt cst with
-    | Some (j, k) -> Some (add_cst lhs j k, rhs)
-    | None ->
-      (* -min_int exceeds max_int on the left, so write min_int on the right. *)
-      match source_fraction_opt (minus_num cst) with
-      | Some (j, k) -> Some (lhs, add_cst rhs j k)
-      | None -> None
-  else
-    match source_fraction_opt (minus_num cst) with
-    | Some (j, k) -> Some (lhs, add_cst rhs j k)
-    | None ->
-      (* min_int cannot be negated to the right without wrapping; keep it on the left. *)
-      match source_fraction_opt cst with
-      | Some (j, k) -> Some (add_cst lhs j k, rhs)
-      | None -> None
+  let left () = Option.map (fun (j, k) -> add_cst lhs j k, rhs) (source_fraction_opt cst)
+  and right () = Option.map (fun (j, k) -> lhs, add_cst rhs j k) (source_fraction_opt (minus_num cst)) in
+  match sign_num cst with
+  | 0 -> Some (lhs, rhs)
+  | s when s > 0 ->
+    (match left () with
+     | Some _ as r -> r
+     | None ->
+       (* -min_int exceeds max_int on the left, so write min_int on the right. *)
+       right ())
+  | _ ->
+    (match right () with
+     | Some _ as r -> r
+     | None ->
+       (* min_int cannot be negated to the right without wrapping; keep it on the left. *)
+       left ())
 
 let cst_fits_expand cst =
-  sign_num cst = 0
-  || source_fraction_opt cst <> None
-  || source_fraction_opt (minus_num cst) <> None
+  num_fits_int cst || num_fits_int (minus_num cst)
 
 let transitive_cl q cnj =
   let cmp_v = make_cmp q in
