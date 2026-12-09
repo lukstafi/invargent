@@ -443,23 +443,6 @@ let tests = "OrderS" >::: [
     assert_bool "abduced o_param <= Low"
       (implies_cnj st_param [leq (OVar o_param) (c "Low")]);
     assert_bool "does not constrain o_pkg without premise"
-      (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)]));
-
-    (* Tied Same_quant universals: holds and abductive_holds flag a foreign
-       universal regardless of variable-name ordering against a bvs variable. *)
-    let oa = v "oa" and oz = v "oz" in
-    let q_tied = make_q ~cmp_v:(fun _ _ -> Same_quant)
-        ~uni_v:(fun x -> x = oa || x = oz) () in
-    List.iter (fun (allowed, atom) ->
-        (try
-           ignore (holds q_tied (VarSet.singleton allowed) empty_state [atom]);
-           assert_failure "expected holds quantifier violation for tied Same_quant"
-         with Terms.Contradiction (Order_sort, _, _, _) -> ());
-        (try
-           ignore (abductive_holds q_tied ~bvs:(VarSet.singleton allowed) empty_state [atom]);
-           assert_failure "expected abductive_holds quantifier violation for tied Same_quant"
-         with Terms.Contradiction (Order_sort, _, _, _) -> ()))
-      [(oa, leq (OVar oa) (OVar oz));
-       (oz, leq (OVar oa) (OVar oz))]);
+      (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
 
 ]

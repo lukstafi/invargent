@@ -233,9 +233,9 @@ let implies_cnj ?poset st cnj =
 
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
-let rightmost_vars q vs =
-  VarSet.filter (fun v ->
-      not (VarSet.exists (fun w -> q.cmp_v w v = Right_of) vs)) vs
+let rightmost_var q vs =
+  let elems = VarSet.elements vs in
+  maximum ~leq:(fun v1 v2 -> q.cmp_v v1 v2 <> Right_of) elems
 
 let all_implied_leqs cl =
   let poset = Cl.poset cl in
@@ -281,15 +281,14 @@ let collapse_storeable poset state atoms =
 
 let quantifier_consequences q state cl =
   let poset = Cl.poset cl in
-  List.concat_map (fun a ->
-      if implies_atom ~poset state a then []
+  List.filter_map (fun a ->
+      if implies_atom ~poset state a then None
       else
         let vs = fvs_atom a in
-        if VarSet.is_empty vs then []
+        if VarSet.is_empty vs then None
         else
-          let rvs = rightmost_vars q vs in
-          if VarSet.is_empty rvs || not (VarSet.for_all q.uni_v rvs) then []
-          else List.map (fun v -> v, a) (VarSet.elements rvs))
+          let v = rightmost_var q vs in
+          if q.uni_v v then Some (v, a) else None)
     (all_implied_leqs cl)
 
 let holds q avs state cnj =
