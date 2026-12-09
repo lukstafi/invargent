@@ -385,4 +385,81 @@ let tests = "OrderS" >::: [
          (OVar o1, OVar oy) (u, w)
      | [] -> assert_failure "expected non-empty ranked candidates"));
 
+  "#318: OrderS.abd rejects quantifier-violating candidates on foreign universals" >:: (fun () ->
+    let p = poset_exn [["Low"; "Mid"; "High"]] in
+    with_order p @@ fun () ->
+    let o_param = v "o0" and o_pkg = v "o1" and o_call = v "o2" in
+    let order_rank x =
+      if x = o_param then 0
+      else if x = o_pkg then 1
+      else if x = o_call then 2
+      else 3 in
+    let cmp_order a b =
+      let ra = order_rank a and rb = order_rank b in
+      if ra < rb then Left_of
+      else if ra > rb then Right_of
+      else Same_quant in
+    let q_pkg = make_q ~cmp_v:cmp_order ~uni_v:(fun x -> x = o_pkg) () in
+    let prem = [leq (c "Low") (OVar o_pkg); leq (OVar o_pkg) (c "High")] in
+    (* Opened-package call: o_pkg is universal (not in bvs), o_call is
+       existential to its right. Ranking tries High <= o_call before
+       o_pkg <= o_call, so validate_cand must reject High <= o_call /\ o_call <= o_pkg
+       and backtrack to o_pkg = o_call. *)
+    let _, ans = abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], prem, [eq (OVar o_pkg) (OVar o_call)])] in
+    let st = holds q_pkg VarSet.empty empty_state ans in
+    assert_bool "abduced answer entails o_pkg = o_call"
+      (implies_cnj st [eq (OVar o_pkg) (OVar o_call)]);
+
+    (* Two-branch backtracking: branch 1 could pick High <= o_call, forcing
+       branch 2 to backtrack across branches when o_call <= o_pkg would
+       derive High <= o_pkg. *)
+    let _, ans_two = abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], prem, [leq (OVar o_pkg) (OVar o_call)]);
+         (true, [], prem, [leq (OVar o_call) (OVar o_pkg)])] in
+    let st_two = holds q_pkg VarSet.empty empty_state ans_two in
+    assert_bool "two-branch answer entails o_pkg = o_call"
+      (implies_cnj st_two [eq (OVar o_pkg) (OVar o_call)]);
+
+    (* Negative control: requiring High <= o_call alongside o_pkg = o_call
+       cannot be solved without constraining foreign universal o_pkg. *)
+    (try
+       ignore (abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
+                 ~nonparam_vars:VarSet.empty ~discard:[]
+                 [(true, [], prem, [eq (OVar o_pkg) (OVar o_call); leq (c "High") (OVar o_call)])]);
+       assert_failure "expected Suspect when only quantifier-violating answers exist"
+     with Terms.Suspect _ -> ());
+
+    (* Interaction with bvs: o_param in bvs sits left of foreign universal
+       o_pkg, so o_param <= o_pkg is rejected while o_param <= Low is allowed. *)
+    let q_param = make_q ~cmp_v:cmp_order ~uni_v:(fun x -> x = o_param || x = o_pkg) () in
+    let bvs = VarSet.singleton o_param in
+    let _, ans_param = abd q_param ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], prem, [eq (OVar o_pkg) (OVar o_call); leq (OVar o_param) (OVar o_call)])] in
+    let st_param = holds q_param bvs empty_state ans_param in
+    assert_bool "abduced o_param <= Low"
+      (implies_cnj st_param [leq (OVar o_param) (c "Low")]);
+    assert_bool "does not constrain o_pkg without premise"
+      (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)]));
+
+    (* Tied Same_quant universals: holds and abductive_holds flag a foreign
+       universal regardless of variable-name ordering against a bvs variable. *)
+    let oa = v "oa" and oz = v "oz" in
+    let q_tied = make_q ~cmp_v:(fun _ _ -> Same_quant)
+        ~uni_v:(fun x -> x = oa || x = oz) () in
+    List.iter (fun (allowed, atom) ->
+        (try
+           ignore (holds q_tied (VarSet.singleton allowed) empty_state [atom]);
+           assert_failure "expected holds quantifier violation for tied Same_quant"
+         with Terms.Contradiction (Order_sort, _, _, _) -> ());
+        (try
+           ignore (abductive_holds q_tied ~bvs:(VarSet.singleton allowed) empty_state [atom]);
+           assert_failure "expected abductive_holds quantifier violation for tied Same_quant"
+         with Terms.Contradiction (Order_sort, _, _, _) -> ()))
+      [(oa, leq (OVar oa) (OVar oz));
+       (oz, leq (OVar oa) (OVar oz))]);
+
 ]

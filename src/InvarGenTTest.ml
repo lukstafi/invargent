@@ -6357,6 +6357,91 @@ let coupled_lat_ok = need_mix True
         InvarGenT.check_annotated annot_cl;
         let sig_cl = Format.asprintf "%a" Terms.pr_signature annot_cl in
         assert_bool sig_cl (contains sig_cl "val coupled_lat_ok : Bool"));
+      "#318: opening an order-indexed existential package infers, checks, and runs" >:: (fun () ->
+        let order_pkg_src = {|
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+datacons LLow : Level Low
+datacons LMid : Level Mid
+datacons LHigh : Level High
+
+external let poly_lvl : ∀o. Level o → Bool = "fun _ -> true"
+external let use_hidden_ord : ∀o, p[o ≤ p ∧ p ≤ High]. Level o → Bool = "fun _ -> true"
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let use_rel : ∀o, p[o ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
+external let use_rel_rev : ∀o, p[p ≤ o]. Level o → Level p → Bool = "fun _ _ -> true"
+
+let pick_pkg = efunction True -> LLow | False -> LHigh
+let opened_rigid_ord = fun b -> let x = pick_pkg b in poly_lvl x
+let opened_hidden_ord = fun b -> let x = pick_pkg b in use_hidden_ord x
+let opened_between_ord = fun b -> let x = pick_pkg b in use_between x
+let opened_param_upper = fun b y -> let x = pick_pkg b in use_rel x y
+let opened_param_lower = fun b y -> let x = pick_pkg b in use_rel_rev x y
+|} in
+        let _, annot = infer_source order_pkg_src in
+        InvarGenT.check_annotated annot;
+        let sig_s = Format.asprintf "%a" Terms.pr_signature annot in
+        List.iter (fun expected ->
+            assert_bool ("missing " ^ expected ^ " in:\n" ^ sig_s)
+              (contains sig_s expected))
+          ["val opened_rigid_ord : Bool → Bool";
+           "val opened_hidden_ord : Bool → Bool";
+           "val opened_between_ord : Bool → Bool";
+           "val opened_param_upper : ∀o[High ≤ o]. Bool → Level o → Bool";
+           "val opened_param_lower : ∀o[o ≤ Low]. Bool → Level o → Bool"];
+        ignore (compile_exported_ml
+                  ~run_suffix:
+                    "let () = assert (opened_rigid_ord true && opened_rigid_ord false \
+                     && opened_hidden_ord true && opened_between_ord false \
+                     && opened_param_upper true LHigh && opened_param_lower false LLow)"
+                  annot);
+
+        (* Negative control: a consumer requiring High cannot take an opened
+           package whose postcondition only guarantees Low <= o <= High. *)
+        assert_rejects "opened order package rejected when consumer requires High"
+          Order_abduction {|
+order Low ≤ Mid ≤ High
+datatype Level : order
+datacons LLow : Level Low
+datacons LHigh : Level High
+external let need_high : ∀o[High ≤ o]. Level o → Bool = "fun _ -> true"
+let pick_pkg = efunction True -> LLow | False -> LHigh
+let bad_opened_ord = fun b -> let x = pick_pkg b in need_high x
+|};
+
+        (* Non-lattice poset (Relay bowtie): opening a package into a
+           polymorphic consumer and a valid upper-bounded consumer succeeds,
+           while an unsatisfied lower bound is rejected. *)
+        let relay_pkg_src = {|
+order A ≤ C, A ≤ D, B ≤ C, B ≤ D
+datatype Tag : order
+datacons TA : Tag A
+datacons TB : Tag B
+external let poly_tag : ∀o. Tag o → Bool = "fun _ -> true"
+external let use_below_c : ∀o[o ≤ C]. Tag o → Bool = "fun _ -> true"
+let pick_ab = efunction True -> TA | False -> TB
+let opened_relay_poly = fun b -> let x = pick_ab b in poly_tag x
+let opened_relay_c = fun b -> let x = pick_ab b in use_below_c x
+|} in
+        let _, annot_r = infer_source relay_pkg_src in
+        InvarGenT.check_annotated annot_r;
+        let sig_r = Format.asprintf "%a" Terms.pr_signature annot_r in
+        List.iter (fun expected ->
+            assert_bool ("missing " ^ expected ^ " in:\n" ^ sig_r)
+              (contains sig_r expected))
+          ["val opened_relay_poly : Bool → Bool";
+           "val opened_relay_c : Bool → Bool"];
+        assert_rejects "opened relay package rejected when consumer requires A <= o"
+          Order_abduction {|
+order A ≤ C, A ≤ D, B ≤ C, B ≤ D
+datatype Tag : order
+datacons TA : Tag A
+datacons TB : Tag B
+external let need_a : ∀o[A ≤ o]. Tag o → Bool = "fun _ -> true"
+let pick_ab = efunction True -> TA | False -> TB
+let bad_relay = fun b -> let x = pick_ab b in need_a x
+|});
       "#219: solved-type witness fail-closed boundaries and negative controls" >:: (fun () ->
         (* Negative control 1: unsatisfiable order call through a let stays rejected. *)
         assert_rejects "use_between (let y = LBot in y) rejected" Order_abduction {|
