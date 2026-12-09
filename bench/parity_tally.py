@@ -13,18 +13,22 @@ checker timeout (`--check-timeout`; `must_decide` fixtures always use
 `-check_timeout 0`, matching `InvarGenTTest.ml`).
 
 Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
-`Checker: [undecided]`, legacy `Checker:` headlines, and `evaluate.classify_rejection`),
-the generated `<program>.gadti`, and `examples/<program>.gadti.target` when
-present. Compares accepted signatures after `evaluate.normalize` (whitespace
-collapse, matching `results.csv`'s `expected_type`). Deliberately does not
-compile or run exported OCaml, run CHC solvers, execute inline unit tests in
-`InvarGenTTest.ml`, judge which side of a disagreement is preferable (#350), or
-write any file inside the checkout unless `--out` points there.
+`Checker: [undecided]`, legacy `Checker:` verdict headlines, and
+`evaluate.classify_rejection`), the generated `<program>.gadti`, and
+`examples/<program>.gadti.target` when present. Any other `Checker:` line on a
+non-zero exit (such as a missing SMT solver or a solver protocol failure) is
+classified as a tool error. Compares accepted signatures after
+`evaluate.normalize` (whitespace collapse, matching `results.csv`'s
+`expected_type`). Deliberately does not compile or run exported OCaml, run CHC
+solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
+disagreement is preferable (#350), or write any file inside the checkout unless
+`--out` points there.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors such as an
-unsupported `-new_search`, or exit 0 without `.gadti`). A completed tally exits
-0 even when the two searches disagree.
+unsupported `-new_search`, checker solver infrastructure failures, or exit 0
+without `.gadti`). A completed tally exits 0 even when the two searches
+disagree.
 """
 import argparse
 import collections
@@ -58,6 +62,7 @@ CLI_OPTION_ERROR = re.compile(
     r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
+LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
 
 BOTH_SAME_CLASS = {
     "rejects": "both_reject",
@@ -232,8 +237,12 @@ def classify_run(status, out, signature, flags, target_text):
             if legacy in ("refuted", "undecided"):
                 base["outcome"] = "checker_" + legacy
                 base["checker_verdict"] = legacy
-            else:
+            elif LEGACY_GROUPED_CHECKER.fullmatch(checker[0]):
                 base["outcome"] = "checker_other"
+            else:
+                # Any other Checker: line on a failing run (missing SMT solver,
+                # solver protocol failure, or encoding error) is a tool error.
+                base["outcome"] = "error"
             base["detail"] = checker[0][:160]
         return base
 

@@ -20,7 +20,11 @@
    With [--list <source> <table>], runs the same check, also reads literal
    [expected_rejections] and [must_decide] bindings from [<source>], and
    prints a tab-separated listing of every fixture in [<source>] or [<table>]
-   (program, in_suite, in_manifest, flags, expected_rejection, must_decide). *)
+   (program, in_suite, in_manifest, flags, expected_rejection, must_decide).
+   In [--list] mode, [todo] is recognised only as the direct head of a
+   sequence ([todo ...; ...]) or [let] binding inside [tests] (bare [todo]
+   values are refused; conditional or indirect [todo] calls are outside the
+   scan). Plain check mode leaves [todo] expressions untouched. *)
 open Asttypes
 open Parsetree
 
@@ -118,7 +122,7 @@ let parse_source path =
       Location.init lexbuf path;
       Parse.implementation lexbuf)
 
-let read_fixtures path ast =
+let read_fixtures ~check_todo path ast =
   let fixtures = Hashtbl.create 256 in
   let make_iterator under_todo on_todo =
     {Ast_iterator.default_iterator with expr = (fun self expr ->
@@ -140,9 +144,10 @@ let read_fixtures path ast =
            List.iter (fun (_, arg) -> self.expr self arg) args
          | Pexp_ident {txt = Lident ("test_case" | "run_example"); _} ->
            refuse expr.pexp_loc "apply the fixture helper directly"
-         | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident "todo"; _}; _}, args) ->
+         | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident "todo"; _}; _}, args)
+           when check_todo ->
            List.iter (fun (_, arg) -> self.expr self arg) args
-         | Pexp_ident {txt = Lident "todo"; _} ->
+         | Pexp_ident {txt = Lident "todo"; _} when check_todo ->
            refuse expr.pexp_loc "apply todo directly before a fixture call"
          | _ -> Ast_iterator.default_iterator.expr self expr)} in
   let rec iter_todo =
@@ -258,7 +263,7 @@ let () =
       Printf.eprintf "Usage: %s [--list] <InvarGenTTest.ml> <programs.tsv>\n" Sys.argv.(0);
       exit 2 in
   let ast = parse_source source in
-  let fixtures = read_fixtures source ast in
+  let fixtures = read_fixtures ~check_todo:list_mode source ast in
   let rows = Hashtbl.create 256 in
   let failures = ref 0 in
   let report format = Printf.ksprintf (fun message ->

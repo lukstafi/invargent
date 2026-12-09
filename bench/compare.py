@@ -19,9 +19,11 @@ With --ablation (for CSVs carrying a strategy column):
   treating `"reached: unknown"` as unknown and any other or malformed
   `detail` text as raw strings;
 - with --ignore-strategies, drops rows for the named strategies from both
-  sides (reporting the count once) and strips those names from both
-  `# strategies:` sets and every `none`-row `reached:` set before comparing.
-  The reserved row names `none` and `all` cannot be set aside.
+  sides (reporting the count once), warns on any name absent from both tables'
+  `# strategies:` headers, rows, and `none`-row `reached:` sets, and strips
+  those names from both `# strategies:` sets and every `none`-row `reached:`
+  list before comparing. The reserved row names `none` and `all` cannot be set
+  aside.
 Non-`none` `detail` text, live fixtures, `programs.tsv` and rendered reports
 are deliberately outside this mode's parsing.
 """
@@ -126,8 +128,6 @@ def format_filtered_reached(kind, val, raw, ignored_strategies):
 def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
     left_fields, left_rows, left_meta = left
     right_fields, right_rows, right_meta = right
-    if ablation and ("strategy" not in left_fields or "strategy" not in right_fields):
-        raise ValueError("--ablation requires CSVs with a strategy column")
     shared = sorted((left_fields & right_fields) - KEYS - INPUTS)
     old_flags = ev.normalize_flags(left_meta.get("ablation_flags", ""))
     new_flags = ev.normalize_flags(right_meta.get("ablation_flags", ""))
@@ -136,6 +136,19 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     old_strategies = set(ev.split_strategies(left_meta.get("strategies", "")))
     new_strategies = set(ev.split_strategies(right_meta.get("strategies", "")))
     if ablation and ignored_strategies:
+        known_strategies = (
+            old_strategies
+            | new_strategies
+            | {k[1] for k in left_rows}
+            | {k[1] for k in right_rows}
+        )
+        for rows in (left_rows, right_rows):
+            for (_, strat), row in rows.items():
+                if strat == "none" and "detail" in row:
+                    kind, val = parse_reached_detail(row["detail"])
+                    if kind == "set":
+                        known_strategies.update(val)
+        unmatched = sorted(ignored_strategies - known_strategies)
         left_kept = {k: v for k, v in left_rows.items() if k[1] not in ignored_strategies}
         right_kept = {k: v for k, v in right_rows.items() if k[1] not in ignored_strategies}
         left_dropped = len(left_rows) - len(left_kept)
@@ -146,6 +159,11 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             f"(dropped {left_dropped + right_dropped} rows: "
             f"{left_dropped} baseline, {right_dropped} rerun)"
         )
+        if unmatched:
+            print(
+                "Warning: set-aside strategies not present in either table: "
+                + ", ".join(unmatched)
+            )
     limits_changed = False
     for field in LIMITS:
         old, new = left_meta.get(field), right_meta.get(field)

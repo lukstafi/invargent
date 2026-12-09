@@ -515,6 +515,14 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("field changed: detail ('reached: unknown' -> 'reached: b')", proc.stdout)
         self.assertIn("verdict changed: outcome ('timeout' -> 'accepts')", proc.stdout)
+        self.assertNotIn("Warning: set-aside strategies not present", proc.stdout)
+
+        typo = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "typo_strat")
+        self.assertEqual(typo.returncode, 0, typo.stderr)
+        self.assertIn(
+            "Warning: set-aside strategies not present in either table: typo_strat",
+            typo.stdout,
+        )
 
         for args, message in (
             (("--ignore-strategies", "a"), "--ignore-strategies requires --ablation"),
@@ -4264,6 +4272,24 @@ class ParityTallyTest(unittest.TestCase):
             self.assertNotEqual(bad2.returncode, 0)
             self.assertIn("not in tests", bad2.stderr)
 
+            # Bare `todo` fails closed in --list mode while plain check mode stays unchanged.
+            bare_todo = ok_ml.replace('todo "known"; ', 'let _ = todo in ')
+            with open(ml, "w", encoding="utf-8") as f:
+                f.write(bare_todo)
+            with open(tsv, "w", encoding="utf-8") as f:
+                f.write(ok_tsv)
+            plain_ok = subprocess.run(
+                [CHECK_FLAGS_EXE, ml, tsv],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(plain_ok.returncode, 0, plain_ok.stderr)
+            list_bad = subprocess.run(
+                [CHECK_FLAGS_EXE, "--list", ml, tsv],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(list_bad.returncode, 0)
+            self.assertIn("apply todo directly", list_bad.stderr)
+
     def test_classify_run_and_pair_on_canned_cli_outputs(self):
         target = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
 
@@ -4337,6 +4363,18 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(checker_other["outcome"], "checker_other")
         self.assertEqual(checker_other["checker_verdict"], "")
 
+        for solver_err in (
+            "Checker: the SMT solver `z3 -in` is not installed or not in PATH. "
+            "Install z3 or choose a solver with -check_solver.\n",
+            "Checker: z3 stopped responding\n",
+            'Checker: z3: (error "line 1 column 1: unexpected end of file")\n',
+        ):
+            with self.subTest(solver_err=solver_err):
+                err = parity_tally.classify_run(2, solver_err, None, [], target)
+                self.assertEqual(err["outcome"], "error")
+                self.assertEqual(err["checker_verdict"], "")
+                self.assertEqual(parity_tally.classify_pair(err, err), "tool_error")
+
         timed_out = parity_tally.classify_run(None, "", None, [], target)
         self.assertEqual(timed_out["outcome"], "timeout")
 
@@ -4398,6 +4436,9 @@ class ParityTallyTest(unittest.TestCase):
                         sys.exit(0)
                     if mode == "unknown_option" and is_new:
                         print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
+                        sys.exit(2)
+                    if mode == "missing_solver":
+                        print("Checker: the SMT solver `z3 -in` is not installed or not in PATH.")
                         sys.exit(2)
                     if name == "liquid_bsearch_simpler_exact":
                         print("Checker: [refuted] 1 obligation fails:")
@@ -4500,6 +4541,21 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertNotEqual(bad_opt.returncode, 0)
             self.assertIn("tool error on fixture(s): broader_guard", bad_opt.stderr)
+
+            # Negative control: missing SMT solver on both sides is a tool error,
+            # not both_checker_other with exit 0.
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("missing_solver")
+            bad_solver = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "broader_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad_solver.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", bad_solver.stderr)
 
 
 class DoctestTest(unittest.TestCase):
