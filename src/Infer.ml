@@ -500,31 +500,32 @@ let constr_gen_pat p tau =
   
 type envfrag = VarSet.t * formula * (string * typ) list
 
-let envfrag_x (vs1, phi1, env1) (vs2, phi2, env2) =
-  VarSet.union vs1 vs2, phi1 @ phi2, env1 @ env2
-let envfrag_empty = VarSet.empty, [], []
+let envfrag_x (vs1, eqs1, phi1, env1) (vs2, eqs2, phi2, env2) =
+  VarSet.union vs1 vs2, eqs1 @ eqs2, phi1 @ phi2, env1 @ env2
+let envfrag_empty = VarSet.empty, [], [], []
 let typ_to_sch (x, ty) = x, ([], [], ty)
 
-let rec envfrag_gen_pat count p t =
+let envfrag_gen_pat_split count p t =
   let rec aux t = function
     | Zero | One _ -> envfrag_empty
-    | PVar (x, _) -> VarSet.empty, [], [x, t]
+    | PVar (x, _) -> VarSet.empty, [], [], [x, t]
     | PAnd (p1, p2, _) ->
       envfrag_x (aux t p1) (aux t p2)
     | PCons (CNam "Tuple", ps, loc) ->
       let argvs = List.map (fun _ -> fresh_typ_var ()) ps in
       let argtys = List.map (fun v -> TVar v) argvs in
       let res = TCons (tuple, argtys) in
-      let ef0 = vars_of_list argvs, [Eqty (res, t, loc)], [] in
+      let eq = Eqty (res, t, loc) in
+      let ef0 = vars_of_list argvs, [eq], [eq], [] in
       (*[* Format.printf "envfrag_gen_pat: [%d]@ bs=%a@\n%!"
-        count pr_vars (fst3 ef0); *]*)
+        count pr_vars (vars_of_list argvs); *]*)
       List.fold_left envfrag_x ef0 (List.map2 aux argtys ps)
     | PCons (k, ps, loc) ->
       let scheme =
         try Hashtbl.find sigma k
         with Not_found -> raise
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
-      let vs, phi, args, c_n, c_args = freshen_cns_scheme scheme in
+      let vs, cphi, args, c_n, c_args = freshen_cns_scheme scheme in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -533,13 +534,19 @@ let rec envfrag_gen_pat count p t =
                 (cns_str k) (List.length args) (List.length ps),
               Some loc));
       let res = TCons (c_n, List.map (fun v->TVar v) c_args) in
-      let ef0 = vars_of_list vs, Eqty (res, t, loc)::phi, [] in
+      let eq = Eqty (res, t, loc) in
+      let ef0 = vars_of_list vs, [eq], eq :: cphi, [] in
       (*[* Format.printf
         "envfrag_gen_pat: [%d]@ bs=%a@ phi=%a@ args=%a c_args=%a@\n%!"
-        count pr_vars (fst3 ef0) pr_formula phi
+        count pr_vars (vars_of_list vs) pr_formula (eq::cphi)
         pr_ty (TCons (tuple, args)) pr_vars (vars_of_list c_args); *]*)
       List.fold_left envfrag_x ef0 (List.map2 aux args ps) in
+  ignore count;
   aux t p
+
+let envfrag_gen_pat count p t =
+  let bs, _, phi, env = envfrag_gen_pat_split count p t in
+  bs, phi, env
 
 let rec single_assert_false = function
     | AssertFalse _ -> true
@@ -1587,11 +1594,45 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
 let constr_gen_letrec ?paired_openings ?package_openings ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
+let rec erase_index_args extra = function
+  | TVar v as t when var_sort v = Type_sort -> t
+  | (TVar _ | Alien _) as t ->
+    let v' = fresh_var (typ_sort t) in
+    extra := VarSet.add v' !extra;
+    TVar v'
+  | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
+  | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
+
 let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
+  let is_arm = refutable_pat p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
-  let bs, exphi, env = envfrag_gen_pat 0 p ta in
+  let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
   let (cn, e), elim_cell, preserve = gen_expr ?package_openings ~erase_bodies gamma e ta in
-  bs, exphi, env, cn_and pcns cn,
+  (* OCaml retains GADT type indices on toplevel [let] patterns even when
+     index-sort contradictions are allowed, so enforce type-level pattern
+     equations unconditionally while erasing index arguments. *)
+  let type_cn =
+    let type_bs, _, type_phi, _ = envfrag_gen_pat_split 0 p ta in
+    let extra = ref VarSet.empty in
+    let type_eqs = List.filter_map (function
+        | Eqty (t1, t2, lc) when typ_sort t1 = Type_sort && typ_sort t2 = Type_sort ->
+          Some (Eqty (erase_index_args extra t1, erase_index_args extra t2, lc))
+        | _ -> None) type_phi in
+    if type_eqs = [] then And []
+    else
+      let vs = VarSet.union type_bs !extra in
+      if VarSet.is_empty vs then A type_eqs else Ex (vs, A type_eqs) in
+  let arm_cn =
+    if is_arm then
+      (* Fresh pattern binders keep [bs] out of [prenexize]'s universal set,
+         which [separate_subst] would drop when solving [exphi]. *)
+      let arm_bs, arm_prem, _ = envfrag_gen_pat 0 p ta in
+      if arm_prem = [] then And []
+      else
+        let check = impl arm_prem (ArmCheck (pat_loc p)) in
+        if VarSet.is_empty arm_bs then check else All (arm_bs, check)
+    else And [] in
+  is_arm, bs, exeqs, exphi, env, cn_and (cn_and pcns type_cn) (cn_and cn arm_cn),
   (p, e), elim_cell, preserve
 
 type solution =
@@ -1670,7 +1711,7 @@ let infer_prog_mockup (prog : program) =
           let ta = TVar a in
           VarSet.singleton a, [], [], ta
         | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
-      let bs, exphi, env, cn, _cl, _elim_cell, preserve =
+      let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
         constr_gen_let ~erase_bodies gamma p e t in
       let preserve = add_vars preserve
         (VarSet.union (fvs_typ t)
@@ -4791,7 +4832,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           try
             uses_pos_assertions := false;
             let package_openings = ref [] in
-            let bs, exphi, env, cn, (pat, e), elim_cell, preserve =
+            let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
               constr_gen_let ~package_openings ~erase_bodies:p.guards p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)
@@ -4816,7 +4857,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let e, scopes = annotate_expr_with_scopes q sb sb_chi nice_sb top_names e in
               let exphi = subst_formula sb exphi in
               let exsb, exphi =
-                separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi in
+                try separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi
+                with Contradiction (sort, _, _, _) when is_arm && sort <> Type_sort ->
+                  (* An unreachable refutable pattern allowed through by
+                     [-allow_dead_code] or [on_unreachable_arm] still needs
+                     structural bindings for its pattern variables. *)
+                  separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q
+                    (subst_formula sb exeqs) in
               let exsb = update_sb ~more_sb:exsb sb in
               let ex_items = update_new_ex_types q packages sb sb_chi in
               let more_items = ref [] in
