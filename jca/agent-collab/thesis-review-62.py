@@ -526,11 +526,17 @@ def caller_policy_example():
     print('Public affine openings exist on both caller triangles and fail on their whole square.')
 
 
-SQUARE = """datatype Square : num * num
-datacons Fork : ∀i,j[0≤i ∧ i≤1 ∧ 0≤j ∧ j≤1]. Square (1 + -1 j,i) * Square (1/2 i + 1/2 j,1/2 i + 1/2 j) ⟶ Square (i,j)
-let rec square : ∀i,j,k0,k1,k2,k3[0≤k0 ∧ 0≤k1 ∧ 0≤k2 ∧ 0≤k3 ∧ 1=k0+k1+k2+k3 ∧ i=k2+k3 ∧ j=k1+k3]. Square (i,j) = Fork (square,square)
-let box : ∀i,j[0≤i ∧ i≤1 ∧ 0≤j ∧ j≤1]. Square (i,j) = square
+def square_source(sorted_indices=True):
+    px, py = ('x', 'y') if sorted_indices else ('i', 'j')
+    p = 'x' if sorted_indices else 'k'
+    return f"""datatype Square : num * num
+datacons Fork : ∀{px},{py}[0≤{px} ∧ {px}≤1 ∧ 0≤{py} ∧ {py}≤1]. Square (1 + -1 {py},{px}) * Square (1/2 {px} + 1/2 {py},1/2 {px} + 1/2 {py}) ⟶ Square ({px},{py})
+let rec square : ∀{px},{py},{p}0,{p}1,{p}2,{p}3[0≤{p}0 ∧ 0≤{p}1 ∧ 0≤{p}2 ∧ 0≤{p}3 ∧ 1={p}0+{p}1+{p}2+{p}3 ∧ {px}={p}2+{p}3 ∧ {py}={p}1+{p}3]. Square ({px},{py}) = Fork (square,square)
+let box : ∀{px},{py}[0≤{px} ∧ {px}≤1 ∧ 0≤{py} ∧ {py}≤1]. Square ({px},{py}) = square
 """
+
+
+SQUARE = square_source(True)
 
 
 def native(exe, hex_fields, exact):
@@ -538,6 +544,10 @@ def native(exe, hex_fields, exact):
     import runpy
     import z3
     lib = runpy.run_path(str(Path(__file__).with_name('thesis-review-61.py')))
+    sorted_indices = replay_support.sorted_indices(exe)
+    names, _, _ = replay_support.index_names(exe)
+    px = names[0]
+    square_src = square_source(sorted_indices)
     z, check = lib['z'], lib['check']
     build, signature, scheme = lib['native'], lib['signature'], lib['scheme']
     rot = lib['ROTATION']
@@ -545,10 +555,10 @@ def native(exe, hex_fields, exact):
     with TemporaryDirectory() as folder:
         p = Path(folder)/'node.gadt'
         def source(fields, callers, oblique=False):
-            return lib['weighted_source'](oblique, fields).split('let root')[0]+callers+'\n'
-        square = build(exe, p, SQUARE, ml=True)
+            return lib['weighted_source'](oblique, fields, names=names).split('let root')[0]+callers+'\n'
+        square = build(exe, p, square_src, ml=True)
         assert 'Square' in signature(square, 'box')
-        build(exe, p, SQUARE+'let outside : Square (2,0) = square\n', ok=False)
+        build(exe, p, square_src+'let outside : Square (2,0) = square\n', ok=False)
         fields = [(*m[0], *m[1], r) for m, r in hex_fields]
         src = source(fields, 'let edge : Node (1,0,0) = alias')
         result = build(exe, p, src)
@@ -570,11 +580,11 @@ def native(exe, hex_fields, exact):
             flat = [(*m[0], *m[1], rate) for m, rate in branches]
             uv, public = lib['coordinates'](True)
             def form(normal, offset, slope):
-                return lib['form'](lambda i,j,k: dot(normal, uv(i,j,k)[:2])-offset-slope*uv(i,j,k)[2])+'≤0'
+                return lib['form'](lambda i,j,k: dot(normal, uv(i,j,k)[:2])-offset-slope*uv(i,j,k)[2], names)+'≤0'
             guards = ' ∧ '.join(form(a,c,k) for a,c,k in atom_list)
             base = source(flat, '', oblique=True).replace('Fork (node,node)', 'Fork ('+','.join(['node']*len(flat))+')')
             left, end = base.index('['), base.index(']')
-            origin = lib['node'](lambda i,j,k: public(0,0,2))
+            origin = lib['node'](lambda i,j,k: public(0,0,2), names)
             src = base[:left+1]+guards+base[end:]+'let adm : '+origin+' = alias\n'
             result = build(exe, p, src)
             pub, rows = scheme(signature(result, 'node'))
@@ -595,7 +605,7 @@ def native(exe, hex_fields, exact):
             check(z3.unsat, z3.Xor(actual, z3.And(expected)))
         print('Both noncommuting dihedral exports equal the independently unfolded three-guard formula.')
         callers = ('let root : Node (-51/25,0,1) = alias\n'
-                   'let ray : ∀i[0≤i]. Node (-26/25 i,0,i+1) = alias')
+                   f'let ray : ∀{px}[0≤{px}]. Node (-26/25 {px},0,{px}+1) = alias')
         for fields in ([rot], [rot, backwards]):
             flags = ('-term_abduction_timeout', '1') if len(fields) > 1 else ()
             src = source(fields, callers)

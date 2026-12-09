@@ -63,9 +63,16 @@ def main():
     parser.add_argument("--trace", type=Path, help="executable with the pass-trace and interface patches")
     args = parser.parse_args()
     exe = args.invargent.resolve(strict=True)
-    packed = (HERE / "local_packed_guard.gadt").read_text()
-    opposite = (HERE / "opposite_package.gadt").read_text()
-    coordinate = (HERE / "state_coordinate.gadt").read_text()
+    sorted_indices = replay_support.sorted_indices(exe)
+    num_sort = "int" if sorted_indices else "num"
+    num_ty = "Integer" if sorted_indices else "Num"
+    ml_ty = "integer" if sorted_indices else "num"
+    down = replay_support.int_source(DOWN, sorted_indices)
+    up = replay_support.int_source(UP, sorted_indices)
+    note_decl = replay_support.int_source(NOTE, sorted_indices)
+    packed = replay_support.int_source((HERE / "local_packed_guard.gadt").read_text(), sorted_indices)
+    opposite = replay_support.int_source((HERE / "opposite_package.gadt").read_text(), sorted_indices)
+    coordinate = replay_support.int_source((HERE / "state_coordinate.gadt").read_text(), sorted_indices)
     dead, calls = arm(packed)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -87,64 +94,76 @@ def main():
         check("undefined", packed.replace("f (First Box)", "f unknown"), error="Undefined variable")
         check("local_package", packed.replace("let ok =", "let internal = efunction x -> x in let ok ="))
         note = "(match returned with r when 0 <= r -> note r | _ -> False)"
-        mixed = packed.replace("external let seed", NOTE + "external let seed").replace(
+        mixed = packed.replace("external let seed", note_decl + "external let seed").replace(
             dead, "let a = " + dead + " in let b = " + note + " in " + dead.replace("1 <= r", "2 <= r"))
         check("two_dead_one_live", mixed + "\nlet ticks = note 73\n")
         check("wrong_live_body", mixed.replace("note r |", "same Box Mark |"), error="Type mismatch")
-        flag = '''datatype Flag : num
+        flag = f'''datatype Flag : {num_sort}
 datacons Pos : ∀i[1≤i]. Flag i
 datacons Other : ∀i. Flag i
-external let flag : ∀i. Num i → Flag i = "fun n -> if n >= 1 then Pos else Other"
+external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos else Other"
 '''
         flagged = packed.replace("external let seed", flag + "external let seed").replace(
             "match returned with r when 1 <= r", "match flag returned with Pos")
         check("refined_numeric_pattern", flagged)
-        typed = type_guard(packed)
+        typed = replay_support.int_source(type_guard(packed), sorted_indices)
         check("refined_type_pattern", typed)
         check("possible_type_pattern", typed.replace("= relay KMark", "= relay KBox"),
               error="Quantifier violation")
         bounded = packed.replace("S d -> relay n d", "S d -> let x = relay n d in step x")
-        decreases = bounded.replace("external let seed", DOWN + "external let seed")
+        decreases = bounded.replace("external let seed", down + "external let seed")
         check("before_decreasing_retry", decreases, budget=9, error="Answers do not converge")
         check("decreasing", decreases, budget=10)
-        assert "(*∀'k, 'n[k ≤ n].*)(* k *) num -> (* n *) ex3" in (root / "decreasing.ml").read_text()
-        increasing = bounded.replace("external let seed", UP + "external let seed")
+        assert f"(*∀'k, 'n[k ≤ n].*)(* k *) {ml_ty} -> (* n *) ex3" in (root / "decreasing.ml").read_text()
+        increasing = bounded.replace("external let seed", up + "external let seed")
         check("increasing", increasing, error="term abduction failed")
-        reaches_one = increasing.replace("external let seed", NOTE + "external let seed").replace(
+        reaches_one = increasing.replace("external let seed", note_decl + "external let seed").replace(
             calls, "      note r\n") + "\nlet ticks = note 73\n"
         check("increasing_reaches_one", reaches_one)
         check("joint_opposites", opposite)
         raised = separate(opposite)
-        assert "val relay : ∀n. Num (-n) → Num n → Nat → ∃.Num (-n)" in check("opposites", raised)
-        assert "val relay : ∀n. Num (-n) → Num n → Nat → ∃.Num n" in check(
+        assert f"val relay : ∀n. {num_ty} (-n) → {num_ty} n → Nat → ∃.{num_ty} (-n)" in check("opposites", raised)
+        assert f"val relay : ∀n. {num_ty} (-n) → {num_ty} n → Nat → ∃.{num_ty} n" in check(
             "opposites_reversed", raised.replace("relay n m", "relay m n"))
         for name, result in (("opposites", "-n"), ("opposites_reversed", "n")):
-            assert f"(* {result} *) num -> (* n *) ex1" in (root / (name + ".ml")).read_text()
+            assert f"(* {result} *) {ml_ty} -> (* n *) ex1" in (root / (name + ".ml")).read_text()
         for budget in (0, 1, 2, 3, 6, 11, 10000):
             error = ("Answers do not converge" if budget == 0 else
                      "numerical abduction failed" if budget < 3 else None)
             check(f"coordinate_{budget}", coordinate, budget=budget, error=error)
         check("coordinate_alone", coordinate.partition("\ntest (")[0])
         if args.before_placement:
+            prior = args.before_placement.resolve(strict=True)
+            prior_coord = replay_support.int_source(coordinate, replay_support.sorted_indices(prior))
             for budget in (1, 10000):
-                check(f"prior_coordinate_{budget}", coordinate, budget=budget,
-                      binary=args.before_placement.resolve(strict=True), error="numerical abduction failed")
-        keyed = coordinate.replace("run state =", "run : ∀i. State i → Nat → ∃.Num i = fun state ->")
-        assert "val run : ∀n. State n → Nat → ∃.Num n" in check("coordinate_written", keyed)
-        merged = keyed.replace("∃.Num i", "∃j[0≤j ∧ j≤1].Num j")
+                check(f"prior_coordinate_{budget}", prior_coord, budget=budget,
+                      binary=prior, error="numerical abduction failed")
+        keyed = coordinate.replace("run state =", f"run : ∀i. State i → Nat → ∃.{num_ty} i = fun state ->")
+        assert f"val run : ∀n. State n → Nat → ∃.{num_ty} n" in check("coordinate_written", keyed)
+        merged = keyed.replace(f"∃.{num_ty} i", f"∃j[0≤j ∧ j≤1].{num_ty} j")
         check("coordinate_merged", merged, error="numerical abduction failed")
         check("merged_harmless", merged.replace("0 -> 2", "0 -> 1"))
         if args.before:
             old = args.before.resolve(strict=True)
-            check("old_joint", packed, budget=10000, binary=old, error="Type mismatch")
-            check("old_type_guard", typed, binary=old, error="Type mismatch")
+            old_sorted = replay_support.sorted_indices(old)
+            check("old_joint", replay_support.int_source(packed, old_sorted), budget=10000, binary=old, error="Type mismatch")
+            check("old_type_guard", replay_support.int_source(typed, old_sorted), binary=old, error="Type mismatch")
         if args.trace:
             traced = args.trace.resolve(strict=True)
+            traced_sorted = replay_support.sorted_indices(traced)
+
+            def trace_path(name):
+                src_path = root / (name + ".gadt")
+                if traced_sorted == sorted_indices:
+                    return src_path
+                dst = root / ("trace_" + name + ".gadt")
+                dst.write_text(replay_support.int_source(src_path.read_text(), traced_sorted))
+                return dst
 
             def events(name, budget):
                 result = subprocess.run([traced, "-inform", "-full_annot", "-no_verif",
                                          "-no_ml", "-no_sig", "-iterations_timeout", str(budget),
-                                         root / (name + ".gadt")], stdout=subprocess.PIPE,
+                                         trace_path(name)], stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, check=True, timeout=60)
                 item, marker, _ = result.stdout.partition("val f :")
                 assert marker, result.stdout
@@ -156,12 +175,13 @@ external let flag : ∀i. Num i → Flag i = "fun n -> if n >= 1 then Pos else O
             assert sum(k == "enter" for k, _ in path) == 34
             assert path[-12:] == [(k, str(i)) for i in range(6) for k in ("enter", "update")]
             assert events("decreasing", 11)[-1] == ("update", "9")
-            rc, cuts, passes = previous["trace"](traced, root / "coordinate_1.gadt", 1)
+            coord_trace = trace_path("coordinate_1")
+            rc, cuts, passes = previous["trace"](traced, coord_trace, 1)
             assert rc and not cuts
             assert passes == [("enter", 0), ("update", 0), ("enter", 1), ("fail", 1)] * 2
-            assert previous["trace"](traced, root / "coordinate_1.gadt", 10000) == (rc, cuts, passes)
+            assert previous["trace"](traced, coord_trace, 10000) == (rc, cuts, passes)
             observed = subprocess.run([traced, "-full_annot", "-no_sig", "-no_ml", "-no_verif",
-                                       root / "coordinate_1.gadt"], capture_output=True, text=True,
+                                       coord_trace], capture_output=True, text=True,
                                       env=dict(os.environ, JCA_TRACE_INTERFACE="1"), timeout=60)
             candidates = re.findall(r"INTERFACE 1 (.*?) CALLS (.*?) END_INTERFACE",
                                     " ".join(observed.stderr.split()))

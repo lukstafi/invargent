@@ -48,12 +48,18 @@ The keywords after `revision` are data for replay-all.py: `compiler` is
 the option that takes it; `options` are flags the replay adds because they
 need nothing beyond that executable. With JCA_SAVE_PROGRAMS set to a
 directory, each compiled program is copied there with its options, in either
-mode, for timing and bisection without the driver.
+mode, for timing and bisection without the driver. When JCA_CHECK_TIMEOUT_MS
+is set (by replay-all.py `--check-timeout`), saved `.args` files prepend
+`-check_timeout <ms>` and compiler subprocess timeouts are raised to leave
+headroom for checker queries. `sorted_indices` and `index_names` probe
+`-help` for `-num_is` once per compiler so drivers can emit either post-#158
+sorted index syntax or legacy pre-#158 syntax.
 """
 import ast
 import builtins
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -64,9 +70,92 @@ import types
 
 REVISION_VARIABLE = "JCA_COMPILER_REVISION"
 SAVE_VARIABLE = "JCA_SAVE_PROGRAMS"
+CHECK_TIMEOUT_VARIABLE = "JCA_CHECK_TIMEOUT_MS"
 SUMMARY_PREFIX = "replay:"
 
+DEFAULT_CHECK_TIMEOUT_MS = 10000
+BASE_COMPILER_TIMEOUT_S = 60
+# Headroom for Checker.max_reported (4) timed-out queries plus the shared
+# diagnosis budget; passing obligations and invariant retries are not bounded
+# by this.
+CHECKER_HEADROOM_MULTIPLIER = 5
+RLIMIT_ONLY_HEADROOM_S = 300
+
 _active = False
+_sorted_indices_cache = {}
+
+
+def sorted_indices(compiler):
+    """Return True when compiler distinguishes int and num index sorts (post-#158)."""
+    resolved = Path(shutil.which(str(compiler)) or compiler).resolve()
+    try:
+        st = resolved.stat()
+        key = (str(resolved), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(resolved), None, None)
+    if key not in _sorted_indices_cache:
+        help_text = subprocess.run([compiler, "-help"], text=True, capture_output=True, check=True).stdout
+        _sorted_indices_cache[key] = "-num_is" not in help_text
+    return _sorted_indices_cache[key]
+
+
+def index_names(compiler):
+    """Return (public_names, family_var, integer_type) matching compiler's index-sort syntax."""
+    if sorted_indices(compiler):
+        return ("x", "y", "z"), "w", "Integer"
+    return ("i", "j", "k"), "n", "Num"
+
+
+def int_source(source, sorted_flag):
+    """Rewrite int/Integer vs legacy num/Num syntax for integer-index programs."""
+    src_sort, dst_sort = ("num", "int") if sorted_flag else ("int", "num")
+    src_ty, dst_ty = ("Num", "Integer") if sorted_flag else ("Integer", "Num")
+    lines = []
+    for line in source.splitlines(keepends=True):
+        if line.startswith("datatype ") and ":" in line:
+            head, kind = line.split(":", 1)
+            line = head + ":" + re.sub(rf"\b{src_sort}\b", dst_sort, kind)
+        lines.append(re.sub(rf"\b{src_ty}\b", dst_ty, line))
+    return "".join(lines)
+
+
+def _env_check_timeout_ms():
+    raw = os.environ.get(CHECK_TIMEOUT_VARIABLE)
+    if raw is None or not raw.strip():
+        return None
+    value = int(raw)
+    if value < 0:
+        raise ValueError(f"{CHECK_TIMEOUT_VARIABLE} must be non-negative: {raw!r}")
+    return value
+
+
+def _effective_check_timeout_ms(args, *, default_ms=None):
+    items = [str(a) for a in args]
+    if "-no_check" in items:
+        return None
+    timeout_ms = None
+    for i, arg in enumerate(items):
+        if arg == "-check_timeout" and i + 1 < len(items):
+            try:
+                timeout_ms = int(items[i + 1])
+            except ValueError:
+                pass
+    if timeout_ms is not None:
+        return timeout_ms
+    env_ms = _env_check_timeout_ms()
+    return env_ms if env_ms is not None else default_ms
+
+
+def compiler_timeout(base_timeout, extra=(), *, default_ms=None):
+    """Raise a compiler subprocess timeout (seconds) for the active checker timeout."""
+    if base_timeout is None:
+        return None
+    timeout_ms = _effective_check_timeout_ms(extra, default_ms=default_ms)
+    if timeout_ms is None:
+        return base_timeout
+    headroom = (RLIMIT_ONLY_HEADROOM_S if timeout_ms <= 0
+                else (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000)
+    return max(base_timeout, BASE_COMPILER_TIMEOUT_S + headroom)
 
 
 def same_revision(expected, actual):
@@ -83,8 +172,9 @@ def guard(name, file, *, revision, compiler, options=()):
     actual = os.environ.get(REVISION_VARIABLE)
     save = os.environ.get(SAVE_VARIABLE)
     if not actual or same_revision(revision, actual):
-        if save:
-            subprocess.run = _Saver(Path(file), Path(save)).wrap(subprocess.run)
+        if save or _env_check_timeout_ms() is not None:
+            saver = _Saver(Path(file), Path(save)) if save else None
+            subprocess.run = _wrap_compiler_run(subprocess.run, saver)
         return
     _Replay(Path(file), revision, actual, save).run(sys.modules["__main__"])
 
@@ -112,6 +202,9 @@ class _Saver:
         self.lock = threading.Lock()
 
     def save(self, source, options):
+        timeout_ms = _env_check_timeout_ms()
+        if timeout_ms is not None:
+            options = f"-check_timeout {timeout_ms} {options}".strip()
         with self.lock:
             self.count += 1
             stem = f"{self.driver.stem}-{self.count:03d}-{source.stem}"
@@ -119,13 +212,17 @@ class _Saver:
         shutil.copyfile(source, self.directory / (stem + ".gadt"))
         (self.directory / (stem + ".args")).write_text(options + "\n", encoding="utf-8")
 
-    def wrap(self, original):
-        def run(args, *rest, **kwargs):
-            source = _program_file(args)
-            if source is not None:
-                self.save(source, _options(args, source))
-            return original(args, *rest, **kwargs)
-        return run
+
+def _wrap_compiler_run(original, saver=None):
+    def run(args, *rest, **kwargs):
+        source = _program_file(args)
+        if source is not None:
+            if saver is not None:
+                saver.save(source, _options(args, source))
+            if "timeout" in kwargs and kwargs["timeout"] is not None:
+                kwargs["timeout"] = compiler_timeout(kwargs["timeout"], args[1:])
+        return original(args, *rest, **kwargs)
+    return run
 
 
 class _Program:
@@ -323,6 +420,8 @@ class _Replay:
             program = _Program(0, f"{source.stem} {options}".strip())
             if self.saver:
                 self.saver.save(source, options)
+            if "timeout" in kwargs and kwargs["timeout"] is not None:
+                kwargs["timeout"] = compiler_timeout(kwargs["timeout"], args[1:])
             start = time.monotonic()
             try:
                 result = self.launch(original, args, rest, kwargs)

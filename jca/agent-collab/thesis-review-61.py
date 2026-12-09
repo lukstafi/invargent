@@ -23,16 +23,14 @@ def coordinates(oblique):
     return (lambda i,j,k: (i,j,k)), (lambda u,v,t: (u,v,t))
 
 
-# Default stays "ijk" so callers in thesis-review-62.py and -63.py keep matching
-# their own quantifiers until those drivers are migrated.
-def form(f, names="ijk"):
+def form(f, names="xyz"):
     c = f(0,0,0)
     basis = [(1,0,0), (0,1,0), (0,0,1)]
     terms = [f"{f(*e)-c} {name}" for e,name in zip(basis, names) if f(*e)!=c]
     return " + ".join(terms + ([str(c)] if c else [])) or "0"
 
 
-def node(f, names="ijk"):
+def node(f, names="xyz"):
     terms = [form(lambda i,j,k: f(i,j,k)[axis], names) for axis in range(3)]
     return "Node (" + ",".join(terms) + ")"
 
@@ -42,7 +40,7 @@ BACKWARD = (F(7,9), F(8,9), F(-4,9), F(7,9), F(33,32))
 REFLECTIONS = [(1,0,0,-1,F(65,64)), (F(7,9),F(8,9),F(4,9),F(-7,9),F(33,32))]
 
 
-def weighted_source(oblique, fields=(ROTATION,), *, names="ijk"):
+def weighted_source(oblique, fields=(ROTATION,), *, names="xyz"):
     uv, public = coordinates(oblique)
     px, py, pz = names
 
@@ -260,29 +258,13 @@ def verify_export(public,rows,oblique,fields):
     check(z3.unsat, k>=1,i>=-k,i<=k,z3.Not(admit((i,z(0),k))))
 
 
-DEFAULT_CHECK_TIMEOUT_MS = 10000
-BASE_NATIVE_TIMEOUT_S = 60
-# Headroom for Checker.max_reported (4) timed-out queries plus the shared
-# diagnosis budget; passing obligations and the invariant retry are not
-# bounded by this.
-CHECKER_HEADROOM_MULTIPLIER = 5
-RLIMIT_ONLY_TIMEOUT_S = 360
-
-
 def native_timeout(extra=()):
     """Subprocess cap (seconds) with inference and checker-query headroom."""
-    timeout_ms = None
-    # Match the compiler's left-to-right option precedence if a caller passes
-    # -check_timeout in extra, overriding replay-all.py's wrapper.
-    for i, arg in enumerate(extra):
-        if arg == "-check_timeout" and i + 1 < len(extra):
-            timeout_ms = int(extra[i + 1])
-    if timeout_ms is None:
-        raw = os.environ.get("JCA_CHECK_TIMEOUT_MS")
-        timeout_ms = int(raw) if raw else DEFAULT_CHECK_TIMEOUT_MS
-    if timeout_ms <= 0:
-        return RLIMIT_ONLY_TIMEOUT_S
-    return BASE_NATIVE_TIMEOUT_S + (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000
+    return replay_support.compiler_timeout(
+        replay_support.BASE_COMPILER_TIMEOUT_S,
+        extra,
+        default_ms=replay_support.DEFAULT_CHECK_TIMEOUT_MS,
+    )
 
 
 def native(exe,p,source,*,ok=True,ml=False,extra=()):
@@ -340,7 +322,7 @@ def replay_scenario(exe,p,names,oblique,fields):
 
 def replay(exe):
     caller_plan_checks()
-    names, _, int_type = EARLIER["index_names"](exe)
+    names, _, int_type = replay_support.index_names(exe)
     px, py, pz = names
     with TemporaryDirectory() as folder:
         p = Path(folder)/"node.gadt"

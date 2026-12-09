@@ -9,7 +9,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def program(cap, limit, upward, shift):
+def program(cap, limit, upward, shift, *, sorted_indices=True):
+    sort = "int" if sorted_indices else "num"
+    num_ty = "Integer" if sorted_indices else "Num"
     if upward:
         payload = f"0≤k ∧ k≤n+1 ∧ k≤m+{cap}"
         demand = f"0≤n ∧ n≤max(0, m+{limit})"
@@ -26,10 +28,10 @@ def program(cap, limit, upward, shift):
 datacons Z : Nat
 datacons S : Nat ⟶ Nat
 
-datatype StepResult : num * num
-datacons B : ∀m, n, k [{payload}]. Num k ⟶ StepResult (m, n)
+datatype StepResult : {sort} * {sort}
+datacons B : ∀m, n, k [{payload}]. {num_ty} k ⟶ StepResult (m, n)
 datacons Zero : ∀m, n. StepResult (m, n)
-external let step : ∀m, n [{demand}]. Num m → Num n → StepResult (m, n) =
+external let step : ∀m, n [{demand}]. {num_ty} m → {num_ty} n → StepResult (m, n) =
   "fun m n -> {runtime}"
 
 let rec climb d m = efunction
@@ -49,13 +51,14 @@ def main():
     solver, ocaml = args.solver.resolve(), shutil.which(args.ocaml)
     if not ocaml:
         parser.error(f"OCaml executable missing: {args.ocaml}")
+    sorted_indices = replay_support.sorted_indices(solver)
     for cap, limit in [(19, 20), (3, 5), (0, 0), (-2, -1)]:
         for upward in (True, False):
             for step in (-1, 0, 1):
                 shift = (limit - cap + step) * (1 if upward else -1)
                 with TemporaryDirectory() as tmp:
                     source = Path(tmp, "climb.gadt")
-                    source.write_text(program(cap, limit, upward, shift), encoding="utf-8")
+                    source.write_text(program(cap, limit, upward, shift, sorted_indices=sorted_indices), encoding="utf-8")
                     run = subprocess.run([solver, "-no_verif", source],
                                          capture_output=True, text=True, timeout=60)
                     if step <= 0:

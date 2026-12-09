@@ -215,8 +215,26 @@ def numeric(driver):
 
 
 def programs(compiler, before):
-    pair = (HERE/"coherent_negative_guards.gadt").read_text()
-    maximum = (HERE/"negative_max_face.gadt").read_text()
+    sorted_indices = replay_support.sorted_indices(compiler)
+    px, py = ("x", "y") if sorted_indices else ("i", "j")
+    raw_pair = (HERE/"coherent_negative_guards.gadt").read_text()
+    raw_maximum = (HERE/"negative_max_face.gadt").read_text()
+
+    def pair_for(exe):
+        if replay_support.sorted_indices(exe):
+            return raw_pair
+        return (raw_pair.replace("∀x[2 x=1]. Gate x", "∀i[2 i=1]. Gate i")
+                .replace("∀x,y[x+y=0]. PairGate (x,y)", "∀i,j[i+j=0]. PairGate (i,j)")
+                .replace("∀x,y[x≤0 ∧ y≤0]. PairGate (x,y)", "∀i,j[i≤0 ∧ j≤0]. PairGate (i,j)")
+                .replace("∀x,y[x≤0]. PairGate (x,y)", "∀i,j[i≤0]. PairGate (i,j)"))
+
+    def maximum_for(exe):
+        if replay_support.sorted_indices(exe):
+            return raw_maximum.replace("∀i,j[min|max(i,j)]. Gate (i,j)", "∀x,y[min|max(x,y)]. Gate (x,y)")
+        return raw_maximum
+
+    pair = pair_for(compiler)
+    maximum = maximum_for(compiler)
     with TemporaryDirectory() as temp:
         def run(exe, name, source, succeeds, error="No answer in num", runtime_failure=False):
             path = Path(temp)/(name+".gadt")
@@ -237,38 +255,47 @@ def programs(compiler, before):
             assert subprocess.run(["ocaml", ml], check=True, text=True, capture_output=True).stdout == "true\n"
             return " ".join(path.with_suffix(".gadti").read_text().split())
         if before:
-            run(before, "before_half", pair.split("datatype PairGate")[0], False)
-            run(before, "before_pair", "datatype PairGate"+pair.split("datatype PairGate")[1], False)
-            run(before, "before_max", maximum, False)
+            before_pair = pair_for(before)
+            before_max = maximum_for(before)
+            run(before, "before_half", before_pair.split("datatype PairGate")[0], False)
+            run(before, "before_pair", "datatype PairGate"+before_pair.split("datatype PairGate")[1], False)
+            run(before, "before_max", before_max, False)
         signature = run(compiler, "pair", pair, True)
         assert "val accept : Gate (1/2) → Bool" in signature
-        assert "val keep : ∀k, n[1 ≤ n]. PairGate (n, k) → Bool" in signature
+        expected_keep = ("val keep : ∀x, y[1 ≤ x]. PairGate (x, y) → Bool" if sorted_indices
+                         else "val keep : ∀k, n[1 ≤ n]. PairGate (n, k) → Bool")
+        assert expected_keep in signature, signature
         sig = run(compiler, "maximum", maximum, True)
-        assert "k + (1/4) ≤ 0 ∧ n + (1/4) ≤ 0" in sig
+        expected_max = "y + (1/4) ≤ 0 ∧ x + (1/4) ≤ 0" if sorted_indices else "k + (1/4) ≤ 0 ∧ n + (1/4) ≤ 0"
+        assert expected_max in sig, sig
         for n, call in enumerate(["accept Zero", "accept Unit", "keep Low", "keep Edge"]):
             run(compiler, f"bad{n}", pair+"\nlet bad = "+call+"\n", False)
         incompatible = "Contradiction in num: Incompatible numeric alternatives"
         run(compiler, "bad_max", maximum+"\nlet bad = accept Bad\n", False, incompatible)
-        def declared(bound):
+        def declared(bound, *, exe=compiler):
+            vx, vy = ("x", "y") if replay_support.sorted_indices(exe) else ("i", "j")
             return ('datatype Gate : num * num\n'
-                    'datacons Bad : ∀i,j[min|max(i,j)]. Gate (i,j)\n'
-                    f'external let require : ∀i,j[i≤-1 ∧ j≤{bound}]. Gate (i,j) → Bool = "fun _ -> true"\n'
+                    f'datacons Bad : ∀{vx},{vy}[min|max({vx},{vy})]. Gate ({vx},{vy})\n'
+                    f'external let require : ∀{vx},{vy}[{vx}≤-1 ∧ {vy}≤{bound}]. Gate ({vx},{vy}) → Bool = "fun _ -> true"\n'
                     'let sample = require Bad\n')
-        annotated = maximum.replace(
-            "let accept = function Live -> True | Bad -> assert false",
-            "let accept : ∀i,j[i≤-1/4 ∧ j≤-1/4]. Gate (i,j) → Bool = function Live -> True")
+        def annotated_for(exe):
+            vx, vy = ("x", "y") if replay_support.sorted_indices(exe) else ("i", "j")
+            return maximum_for(exe).replace(
+                "let accept = function Live -> True | Bad -> assert false",
+                f"let accept : ∀{vx},{vy}[{vx}≤-1/4 ∧ {vy}≤-1/4]. Gate ({vx},{vy}) → Bool = function Live -> True")
+        annotated = annotated_for(compiler)
         unsafe = annotated+"\nlet bad = accept Bad\n"
         run(compiler, "annotated_live", annotated, True)
         run(compiler, "annotated_bad", unsafe, False, incompatible)
         if before:
-            run(before, "previous_match_failure", unsafe, True, runtime_failure=True)
-            run(before, "previous_empty_residual", declared(-1), True)
+            run(before, "previous_match_failure", annotated_for(before)+"\nlet bad = accept Bad\n", True, runtime_failure=True)
+            run(before, "previous_empty_residual", declared(-1, exe=before), True)
         run(compiler, "empty_residual", declared(-1), False, incompatible)
         run(compiler, "feasible_alternative", declared(0), True)
         diagonal = ("datatype Gate : num * num\n"
                     "datacons East : Gate (1,0)\ndatacons North : Gate (0,1)\n"
-                    "datacons Bad : ∀i,j[i≤0 ∧ j≤0]. Gate (i,j)\n"
-                    "let accept : ∀i,j[1≤i+j]. Gate (i,j) → Bool = "
+                    f"datacons Bad : ∀{px},{py}[{px}≤0 ∧ {py}≤0]. Gate ({px},{py})\n"
+                    f"let accept : ∀{px},{py}[1≤{px}+{py}]. Gate ({px},{py}) → Bool = "
                     "function East -> True | North -> True | Bad -> assert false\n"
                     "let east = accept East\nlet sample = accept North\n")
         run(compiler, "written_oblique", diagonal, True)

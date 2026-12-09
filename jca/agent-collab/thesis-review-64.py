@@ -172,13 +172,16 @@ def differential(block):
 def native(exe, retained, outside):
     from tempfile import TemporaryDirectory
     lib = runpy.run_path(str(HERE/'thesis-review-61.py'))
+    names, pt, _ = replay_support.index_names(exe)
+    px, py, pz = names
+    vars4 = f'{px},{py},{pz},{pt}'
     def guard(a,c,r):
-        return ' + '.join(f'{v} {x}' for v,x in zip(a,'ijk') if v)+f'≤{c} + {r} n'
+        return ' + '.join(f'{v} {x}' for v,x in zip(a,names) if v)+f'≤{c} + {r} {pt}'
     rows = ' ∧ '.join(guard(a,c,r) for a,c,r in retained)
     source = ('datatype Node : num * num * num * num\n'
-              'datacons Step : ∀i,j,k,n[i+k≤1+n ∧ j + -1 k≤-1+n]. '
-              'Node (3/5 i + -4/5 j,4/5 i + 3/5 j,k,2 n) ⟶ Node (i,j,k,n)\n'
-              f'let rec node : ∀i,j,k,n[{rows}]. Node (i,j,k,n) = Step node\n'
+              f'datacons Step : ∀{vars4}[{px}+{pz}≤1+{pt} ∧ {py} + -1 {pz}≤-1+{pt}]. '
+              f'Node (3/5 {px} + -4/5 {py},4/5 {px} + 3/5 {py},{pz},2 {pt}) ⟶ Node ({vars4})\n'
+              f'let rec node : ∀{vars4}[{rows}]. Node ({vars4}) = Step node\n'
               'let centre : Node (0,0,1,0) = node\n')
     with TemporaryDirectory() as folder:
         p = Path(folder)/'fixed.gadt'
@@ -186,7 +189,7 @@ def native(exe, retained, outside):
         lib['native'](exe,p,source+'let wrong : Node ('+','.join(map(str,outside))+') = node\n',ok=False)
         # Check binding and alias over every public tuple, also without a caller annotation.
         direct = source.split('let rec node')[0]
-        demand = f'let whole : ∀i,j,k,n[{rows}]. Node (i,j,k,n) = node\n'
+        demand = f'let whole : ∀{vars4}[{rows}]. Node ({vars4}) = node\n'
         binding = direct+'let rec node = Step node\n'
         import z3
         x,y,z,t = z3.Reals('ix iy iz it')

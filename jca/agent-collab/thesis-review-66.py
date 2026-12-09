@@ -52,16 +52,18 @@ def fold_checks():
     print('For N = 1 through 128 at powers of two, Z3 checked projection, fresh child openings and both boundary callers.')
 
 
-def source(m):
+def source(m, *, sorted_indices=True):
     n = 2**m
-    z, x = 'i','j'
+    z0, x = ('x', 'y') if sorted_indices else ('i', 'j')
+    prefix = 'x' if sorted_indices else 'i'
+    z = z0
     variables = [z,x]
     rows = [f'{z}≤{n}']
     # x minus the affine parts accumulated by all folds.
     offset = []
     while n>1:
         c = n//2
-        u = 'i'+str(len(variables))
+        u = prefix+str(len(variables))
         variables.append(u)
         rows += [f'{z} + {-c}≤{u}', f'{c} + -1 {z}≤{u}']
         offset.extend([f'{2*c} {z}',str(-c*c)])
@@ -70,8 +72,8 @@ def source(m):
     rows.extend([base+'≤'+x,base+' + 2 '+z+' + -1≤'+x])
     n = 2**m
     head = ('datatype Curve : num * num\n'
-            'datacons Step : ∀i,j[0≤j]. Curve (i + -1,j + -2 i + 1) ⟶ Curve (i,j)\n')
-    binding = 'let rec curve : ∀'+','.join(variables)+'['+' ∧ '.join(rows)+']. Curve (i,j) = Step curve\n'
+            f'datacons Step : ∀{z0},{x}[0≤{x}]. Curve ({z0} + -1,{x} + -2 {z0} + 1) ⟶ Curve ({z0},{x})\n')
+    binding = 'let rec curve : ∀'+','.join(variables)+'['+' ∧ '.join(rows)+f']. Curve ({z0},{x}) = Step curve\n'
     return head,binding,f'let root : Curve ({n},{n*n}) = curve\n',f'let wrong : Curve ({n},{n*n-1}) = curve\n'
 
 
@@ -101,10 +103,12 @@ def graph_checks():
 
 def native(exe):
     lib = runpy.run_path(str(HERE/'thesis-review-61.py'))
+    sorted_indices = replay_support.sorted_indices(exe)
+    z0, x = ('x', 'y') if sorted_indices else ('i', 'j')
     with TemporaryDirectory() as folder:
         p = Path(folder)/'curve.gadt'
         for m in (1,4,10,18):
-            head,binding,root,wrong = source(m)
+            head,binding,root,wrong = source(m, sorted_indices=sorted_indices)
             alias = 'let alias = curve\n'
             demand = root.replace('= curve','= alias')
             bare = head+'let rec curve = Step curve\n'+alias
@@ -119,8 +123,8 @@ def native(exe):
                 unsat(z3.Xor(lifted(expected),lifted(lib['signature'](text,name))))
             lib['native'](exe,p,head+binding+root)
             lib['native'](exe,p,bare+wrong,ok=False)
-        head,binding,root,wrong = source(2)
-        damaged = binding.rsplit(' ∧ ',1)[0]+']. Curve (i,j) = Step curve\n'
+        head,binding,root,wrong = source(2, sorted_indices=sorted_indices)
+        damaged = binding.rsplit(' ∧ ',1)[0]+f']. Curve ({z0},{x}) = Step curve\n'
         lib['native'](exe,p,head+damaged+wrong,ok=False)
     print('Native binding and alias equal the written lift at N=2,16,1024,262144; all four late violations were rejected.')
 

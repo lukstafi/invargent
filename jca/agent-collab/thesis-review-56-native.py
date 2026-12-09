@@ -38,7 +38,18 @@ def checks(exe, before, folder):
     def run(src, **kwargs):
         return compile_source(exe,src,folder,**kwargs)
 
-    values = (HERE/"constructor_value_bounds.gadt").read_text()
+    sorted_indices = replay_support.sorted_indices(exe)
+    px, py = ("x", "y") if sorted_indices else ("i", "j")
+
+    def adapt_fixtures(target_sorted):
+        vals = (HERE/"constructor_value_bounds.gadt").read_text()
+        cycs = (HERE/"affine_cyclic_values.gadt").read_text()
+        if not target_sorted:
+            vals = replay_support.int_source(vals, False)
+            cycs = re.sub(r"\b[xyz]\b", lambda m: {"x": "i", "y": "j", "z": "n"}[m.group(0)], cycs)
+        return vals, cycs
+
+    values, cycles = adapt_fixtures(sorted_indices)
     ml,sig = run(values,execute=True,check="let () = assert (checked && cyclic && loaded)")
     append = ml.split("let rec append",1)[1].split("let empty",1)[0]
     assert append.count("function")==1 and "fun l -> l" in append and "append xs l" in append
@@ -48,31 +59,31 @@ def checks(exe, before, folder):
     late = values+"\ndatacons Owed : Cargo (-1)\n"
     assert "[0 ≤" in run(late).split("val unpack :",1)[1].split("val ",1)[0]
     run(late+"let bad = unpack Owed\n",expect=False)
-    order = """datatype Interval : num * num
-datacons Pair : ∀i,j[i≤j]. Num i * Num j ⟶ Interval(i,j)
+    order = f"""datatype Interval : num * num
+datacons Pair : ∀{px},{py}[{px}≤{py}]. Num {px} * Num {py} ⟶ Interval({px},{py})
 datatype Reversed : num * num
-datacons Rev : ∀i,j. Interval(i,j) ⟶ Reversed(j,i)
-external let consume : ∀i,j[j≤i]. Reversed(i,j) → Bool = "fun _ -> true"
-let check : ∀i,j. Reversed(i,j) → Bool = fun r -> consume r
+datacons Rev : ∀{px},{py}. Interval({px},{py}) ⟶ Reversed({py},{px})
+external let consume : ∀{px},{py}[{py}≤{px}]. Reversed({px},{py}) → Bool = "fun _ -> true"
+let check : ∀{px},{py}. Reversed({px},{py}) → Bool = fun r -> consume r
 """
     assert re.search(r"val check : ∀[^.\[]+\. Reversed",run(order))
     run(order+"datacons Other : Reversed(0,1)\nlet bad = check Other\n",expect=False)
 
-    cycles = (HERE/"affine_cyclic_values.gadt").read_text()
     _, sig = run(cycles,execute=True)
     assert "val ring : Orbit (0, 0)" in sig
     for bad,expression in [("Scale 0","forever"),("Sum (1,-2)","sum"),("Axes (-1,0)","fork"),
                            ("Orbit (1,0)","ring"),("Mirror 4","mirror"),("Cross (2,2)","cross")]:
         run(cycles+f"\nlet bad : {bad} = {expression}\n",expect=False)
-    drift = """datatype Tree : num
-datacons Fork : ∀n[n≤5]. Tree (n+1) * Tree (n+ -1) ⟶ Tree n
+    drift = f"""datatype Tree : num
+datacons Fork : ∀{px}[{px}≤5]. Tree ({px}+1) * Tree ({px}+ -1) ⟶ Tree {px}
 let rec ring = Fork (ring,ring)
 """
     run(drift,expect=False,diagnostic="No index satisfies every unfolding")
     if before:
-        for case in [values,cycles]:
+        b_values, b_cycles = adapt_fixtures(replay_support.sorted_indices(before))
+        for case in [b_values,b_cycles]:
             compile_source(before,case,folder,expect=False)
-        mirror = cycles.split("datatype Mirror",1)[1].split("let left",1)[0]
+        mirror = b_cycles.split("datatype Mirror",1)[1].split("let left",1)[0]
         assert "val mirror : Mirror 0" in compile_source(before,"datatype Mirror"+mirror,folder)
     print("Unchanged append body, runtime cycle, late constructor, argument order and curve controls passed.")
 
@@ -80,11 +91,12 @@ let rec ring = Fork (ring,ring)
 def scalar_replay(exe,folder):
     theory = runpy.run_path(str(HERE/"thesis-review-56.py"))
     affine, edge = theory["affine_domains"], theory["AffineEdge"]
-    rows = {"n≤3":[((1,),3)], "-1≤n":[((-1,),1)], "-1≤n ∧ n≤3":[((-1,),1),((1,),3)]}
+    v = "x" if replay_support.sorted_indices(exe) else "n"
+    rows = {f"{v}≤3":[((1,),3)], f"-1≤{v}":[((-1,),1)], f"-1≤{v} ∧ {v}≤3":[((-1,),1),((1,),3)]}
     compared = 0
     for scale,offset,guard in product(range(-2,3),range(3),rows):
         program = f"""datatype Ring : num
-datacons Wrap : ∀n[{guard}]. Ring ({scale} n+{offset}) ⟶ Ring n
+datacons Wrap : ∀{v}[{guard}]. Ring ({scale} {v}+{offset}) ⟶ Ring {v}
 let rec ring = Wrap ring
 """
         family = affine(0,{0:rows[guard]},[edge(0,0,((scale,),),(offset,))],{(-1,),(1,)})
@@ -98,10 +110,11 @@ let rec ring = Wrap ring
 def plane_replay(exe,folder):
     theory = runpy.run_path(str(HERE/"thesis-review-56.py"))
     affine, edge = theory["affine_domains"], theory["AffineEdge"]
+    px, py = ("x", "y") if replay_support.sorted_indices(exe) else ("i", "j")
     directions = {(1,0),(-1,0),(0,1),(0,-1)}
     guard = {0:[((1,0),2),((0,-1),1)]}
     def child(matrix, shift):
-        indices = [f"{a} i + {b} j + {d}" for (a,b),d in zip(matrix,shift,strict=True)]
+        indices = [f"{a} {px} + {b} {py} + {d}" for (a,b),d in zip(matrix,shift,strict=True)]
         return "Plane (" + ",".join(indices) + ")"
     count = 0
     for scale,offset,branch in product([-2,-1,0,1,2],[-1,1],[False,True]):
@@ -112,7 +125,7 @@ def plane_replay(exe,folder):
         fields = " * ".join(child(m,t) for m,t in maps)
         body = "Wrap (knot,knot)" if branch else "Wrap knot"
         code = f"""datatype Plane : num * num
-datacons Wrap : ∀i,j[i≤2 ∧ -1≤j]. {fields} ⟶ Plane (i,j)
+datacons Wrap : ∀{px},{py}[{px}≤2 ∧ -1≤{py}]. {fields} ⟶ Plane ({px},{py})
 let rec knot = {body}
 """
         for i,j in [(-2,-1),(-1,0),(0,0),(0,2),(1,-1),(1,1),(2,3),(3,2)]:

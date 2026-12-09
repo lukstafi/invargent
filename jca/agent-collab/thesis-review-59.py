@@ -274,16 +274,8 @@ def canonical_num_vars(source):
     return "".join(norm(line) for line in source.splitlines(keepends=True))
 
 
-def index_names(exe):
-    """Return (public_names, family_var, integer_type) matching exe's index-sort syntax."""
-    help_text=subprocess.run([exe,"-help"],text=True,capture_output=True,check=True).stdout
-    if "-num_is" in help_text:
-        return ("i","j","k"), "n", "Num"
-    return ("x","y","z"), "w", "Integer"
-
-
 def native_checks(exe):
-    names,sym,int_type=index_names(exe)
+    names,sym,int_type=replay_support.index_names(exe)
     fixture=(HERE/"caller_cyclic_value.gadt").read_text()
     if int_type=="Num":
         legacy={"x":"i","y":"j","z":"k","w":"n"}
