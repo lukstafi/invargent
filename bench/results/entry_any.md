@@ -27,14 +27,14 @@ With the default index sorts, InvarGenT's answer solves the `any` clauses for 44
 
 An unsat verdict comes with no certificate that InvarGenT checks. The integer reading restricts rational indices to integers. An unsat verdict on that reading also rules out a solution on the default export.
 
-| tier | problems | entry clauses change | answer stops at an entry | unsat by some solver | unsat by every solver | spacer, inferred | spacer, any | spacer_int, inferred | spacer_int, any | eldarica, inferred | eldarica, any | golem, inferred | golem, any |
+| tier | problems | export text differs | answer stops at an entry | unsat by some solver | unsat by every solver | spacer, inferred | spacer, any | spacer_int, inferred | spacer_int, any | eldarica, inferred | eldarica, any | golem, inferred | golem, any |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | dsolve | 62 | 62 | 61 | 61 | 61 | 62 / 0 / 0 | 1 / 61 / 0 | 62 / 0 / 0 | 1 / 61 / 0 | 62 / 0 / 0 | 1 / 61 / 0 | 62 / 0 / 0 | 1 / 61 / 0 |
 | gadt | 14 | 11 | 1 | 1 | 1 | 11 / 0 / 3 | 10 / 1 / 3 | 11 / 0 / 3 | 10 / 1 / 3 | 14 / 0 / 0 | 13 / 1 / 0 | 14 / 0 / 0 | 13 / 1 / 0 |
 | sprint | 47 | 20 | 14 | 14 | 14 | 32 / 0 / 15 | 26 / 14 / 7 | 32 / 0 / 15 | 26 / 14 / 7 | 35 / 0 / 12 | 29 / 14 / 4 | 43 / 0 / 4 | 29 / 14 / 4 |
 | all | 123 | 93 | 76 | 76 | 76 | 105 / 0 / 18 | 37 / 76 / 10 | 105 / 0 / 18 | 37 / 76 / 10 | 111 / 0 / 12 | 43 / 76 / 4 | 119 / 0 / 4 | 43 / 76 / 4 |
 
-A solver's cell counts sat / unsat / undecided, where undecided is unknown, a timeout or an error. "Entry clauses change" counts the problems whose two exports differ, which happens when a root's inferred scheme has a numeric constraint. "Answer stops at an entry" counts those where InvarGenT's answer solves the default clauses and no longer solves the `any` clauses, using the default index sorts.
+A solver's cell counts sat / unsat / undecided, where undecided is unknown, a timeout or an error. "Export text differs" counts the problems whose two exported clause files differ textually (including binder numbering, even when no root has a numeric precondition). "Answer stops at an entry" counts those where InvarGenT's answer solves the default clauses and no longer solves the `any` clauses, using the default index sorts.
 
 ## Cross-check against InvarGenT's answer
 

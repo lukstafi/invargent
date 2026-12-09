@@ -122,7 +122,7 @@ Once those calls are \texttt{let}-bound, both \texttt{heapsort} and \texttt{fft}
 Under the universal contract, \texttt{heapsort} and all five \texttt{fft} fixtures check without \texttt{let}-binding or annotations (8 of the 15 division-calling tier programs check in generated form, while \texttt{bsearch} fails to converge).
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
-The compiler checked every variant under the stated types of the external primitives.
+Whenever inference returned an answer, the checker verified it under the stated types of the external primitives.
 \pending{Have the ports reviewed by a LiquidHaskell user. Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
 
 \subsection{Q4: CHC solvers}
