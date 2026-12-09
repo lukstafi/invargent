@@ -327,3 +327,70 @@ module Make (T : TERM) = struct
       | Some g -> List.filter (fun (u, v, _) -> not (implies_eq g u v)) eqs in
     eqs, leqs
 end
+
+let rank_goal_candidates (type term)
+    ?(compare : term -> term -> int = Stdlib.compare)
+    ?(normalize = fun t -> t)
+    ?(term_size = fun _ -> 1)
+    ~bvs ~nonparam_vars ~fvs ~is_ext
+    ~consts_above ~consts_below ~exact_weak_bonus
+    ~implies_leq ~scope_ok ~is_taut ~pool (a, b) =
+  let module PairSet = Set.Make (struct
+      type t = term * term
+      let compare (u1, v1) (u2, v2) =
+        match compare u1 u2 with
+        | 0 -> compare v1 v2
+        | c -> c
+    end) in
+  let a = normalize a and b = normalize b in
+  let pool = List.sort_uniq compare (a :: b :: pool) in
+  let uppers_of_a = List.filter (fun u -> implies_leq a u) pool in
+  let lowers_of_b = List.filter (fun v -> implies_leq v b) pool in
+  let is_const t = VarSet.is_empty (fvs t) in
+  let non_bvs_count t =
+    VarSet.fold (fun x acc ->
+        if VarSet.mem x bvs then acc else acc + 1) (fvs t) 0 in
+  let nonparam_count t =
+    VarSet.fold (fun x acc ->
+        if VarSet.mem x nonparam_vars then acc + 1 else acc) (fvs t) 0 in
+  let score u v =
+    let new_ext =
+      (if is_ext u && compare u a <> 0 then 1 else 0)
+      + (if is_ext v && compare v b <> 0 then 1 else 0) in
+    let nb = non_bvs_count u + non_bvs_count v in
+    let has_nb = if nb > 0 then 1 else 0 in
+    let np = nonparam_count u + nonparam_count v in
+    (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
+       under [implies_leq]) over strict inequality jumps ([a < u] or [v < b]),
+       so recursive rotations do not over-strengthen [A ≤ v] into [u ≤ v]. *)
+    let strict_jumps =
+      (if implies_leq u a then 0 else 1)
+      + (if implies_leq b v then 0 else 1) in
+    let exact = if compare u a = 0 && compare v b = 0 then 0 else 1 in
+    let ext = (if is_ext u then 1 else 0) + (if is_ext v then 1 else 0) in
+    let kind = match is_const u, is_const v with
+      | false, false -> 0
+      | true, false | false, true -> 1
+      | true, true -> 2 in
+    (* Prefer smaller u (closer to a) and larger v (closer to b): weaker atom. *)
+    let u_weak =
+      if is_const u then -(consts_above u)
+      else if compare u a = 0 then -exact_weak_bonus else 0 in
+    let v_weak =
+      if is_const v then -(consts_below v)
+      else if compare v b = 0 then -exact_weak_bonus else 0 in
+    (new_ext, has_nb, np, strict_jumps, exact, nb, ext, kind, u_weak + v_weak,
+     term_size u + term_size v, compare u v) in
+  let cands = ref [] in
+  let seen_pairs = ref PairSet.empty in
+  List.iter (fun u ->
+      let nu = normalize u in
+      List.iter (fun v ->
+          let nv = normalize v in
+          if not (PairSet.mem (nu, nv) !seen_pairs) && scope_ok nu nv then (
+            seen_pairs := PairSet.add (nu, nv) !seen_pairs;
+            if not (is_taut nu nv) then
+              cands := (score nu nv, (nu, nv)) :: !cands))
+        lowers_of_b) uppers_of_a;
+  let sorted = List.sort (fun (s1, _) (s2, _) -> Stdlib.compare s1 s2) !cands in
+  List.map snd sorted

@@ -521,4 +521,29 @@ let tests = "LatticeS" >::: [
       (Printf.sprintf "expected 0 < pool_size <= %d, got %d"
          !witness_pool_limit !last_witness_pool_size)
       (!last_witness_pool_size > 0 && !last_witness_pool_size <= !witness_pool_limit));
+
+  "abduction prefers parameter variables over nonparam_vars and equality-preserving bounds over strict jumps" >:: (fun () ->
+    let p = poset_exn [["A"]; ["B"]] in
+    with_lattice p @@ fun () ->
+    let e1 = v "e1" and e2 = v "e2" and e2_loc = v "e2_loc" and f_np = v "f_np" in
+    let q = make_q ~uni_v:(fun x -> x = e1 || x = e2 || x = f_np) () in
+    let bvs = VarSet.of_list [e1; e2; f_np] in
+    (* Equality-preserving rewrite [A <= e2] beats strict jump [e1 <= e2]. *)
+    let _, ans_rot = abd q ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], [leq (c "A") (LVar e1); eq (LVar e2_loc) (LVar e2)],
+          [leq (c "A") (LVar e2_loc)])] in
+    assert_bool "abduced A <= e2" (List.exists (eq_atom (leq (c "A") (LVar e2))) ans_rot);
+    assert_bool "did not over-strengthen to e1 <= e2"
+      (not (List.exists (eq_atom (leq (LVar e1) (LVar e2))) ans_rot));
+    (* Parameter variable [e2] beats [nonparam_vars] variable [f_np] when both are
+       equal to [e2_loc] in the premise. *)
+    let _, ans_np = abd q ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:(VarSet.singleton f_np) ~discard:[]
+        [(true, [], [eq (LVar e2_loc) (LVar f_np); eq (LVar e2_loc) (LVar e2)],
+          [leq (c "A") (LVar e2_loc)])] in
+    assert_bool "abduced parameter bound A <= e2"
+      (List.exists (eq_atom (leq (c "A") (LVar e2))) ans_np);
+    assert_bool "avoided nonparam bound A <= f_np"
+      (not (List.exists (eq_atom (leq (c "A") (LVar f_np))) ans_np)));
 ]
