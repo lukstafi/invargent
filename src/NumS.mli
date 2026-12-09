@@ -432,10 +432,11 @@ val separate_subst :
 
 (** Build a strict total variable order for one numeric solve from [q.cmp_v],
     ordering rightmost quantifier variables first and breaking ties within a
-    block by [within] (default reverse variable name). The closure ranks
-    variables on first sight, matches the raw quantifier order on every total
-    preorder, preserves every explicit [Left_of]/[Right_of] edge of a strict
-    partial order, and breaks cycles deterministically. *)
+    block by [within] (a strict total order, default reverse variable name).
+    The closure ranks variables on first sight, matches the raw quantifier
+    order on every total preorder, preserves every explicit
+    [Left_of]/[Right_of] edge of a strict partial order, and breaks cycles
+    deterministically. *)
 val make_cmp :
   ?within:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.quant_ops -> Defs.var_name -> Defs.var_name -> int

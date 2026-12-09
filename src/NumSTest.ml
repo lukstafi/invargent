@@ -2045,6 +2045,41 @@ let tests = "NumS" >::: [
     assert_bool "cyclic separate_subst terminates and produces substitution"
       (not (VarMap.is_empty cyc_sb) || cyc_rem <> []));
 
+  "#246: imported state rekeys across comparator and partial-order extensions" >:: (fun () ->
+    let vi = VNam (Int_sort, "i")
+    and vj = VNam (Int_sort, "j")
+    and vk = VNam (Int_sort, "k")
+    and vm = VNam (Int_sort, "m") in
+    (* 1. [satisfiable ~state] and [implies_cnj] on a state built by [holds] under a different order. *)
+    let q_ord = make_q ~unis:[] [vk; vj; vi; vm] in
+    let st_holds = holds q_ord VarSet.empty empty_state (numeric_formula "m <= i + j + k") in
+    (match satisfiable ~state:st_holds (numeric_formula "i = 0 ∧ j + k + 1 <= m") with
+     | Left _ -> ()
+     | Right _ ->
+       assert_failure "expected contradiction extending holds state under state_cmp_v");
+    assert_bool "implies_cnj matches holds state regardless of monomial order"
+      (implies_cnj st_holds (numeric_formula "m <= k + j + i"));
+    (* 2. Incremental [holds] under a partial-order oracle whose fresh closure ranks [i, j] differently. *)
+    let q_part = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_quant
+          else if v1 = vm then Right_of
+          else if v2 = vm then Left_of
+          else if v1 = vi && v2 = vk then Right_of
+          else if v1 = vk && v2 = vi then Left_of
+          else Same_quant);
+    } in
+    let st_part = holds q_part VarSet.empty empty_state (numeric_formula "k <= j ∧ m = i + j") in
+    let contradicted =
+      try ignore (holds q_part VarSet.empty st_part (numeric_formula "m = i + j + 1")); false
+      with Terms.Contradiction _ -> true in
+    assert_bool "extending partial-order holds state detects contradiction" contradicted;
+    (* 3. [empty_q] fast path matches reverse variable name order. *)
+    let cmp_empty = make_cmp empty_q in
+    assert_equal ~msg:"empty_q matches reverse name order"
+      (compare vj vi) (cmp_empty vi vj));
+
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
       let guard = numeric_formula premise and goal = numeric_formula conclusion in

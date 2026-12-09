@@ -3568,6 +3568,9 @@ let make_cmp ?(within = fun v1 v2 -> compare v2 v1) q =
   (* Order: variables more to the right in the quantifier should be more
      to the left in the sum. Keep a per-closure chain of ranked variables so
      the returned comparator is a strict total order for every [q]. *)
+  if q.cmp_v == Defs.empty_q.cmp_v then
+    fun v1 v2 -> if v1 == v2 then 0 else within v1 v2
+  else
   let ranks = Hashtbl.create 16 in
   let ordered = ref [||] in
   let count = ref 0 in
@@ -5823,17 +5826,49 @@ let formula_of_state (eqs, ineqs, optis, suboptis) =
 let state_cmp_v v1 v2 = compare v2 v1
 let state_cmp_w = order_rows state_cmp_v
 
+let state_ordered ~cmp_v (eqs, ineqs, optis, suboptis) =
+  let cmp_m = cmp_mon cmp_v in
+  let rec sorted_mons = function
+    | [] | [_] -> true
+    | (m1, _) :: ((m2, _) :: _ as rest) -> cmp_m m1 m2 < 0 && sorted_mons rest in
+  let sorted_w (mons, _, _) = sorted_mons mons in
+  let pivoted m mons =
+    (match mons with [] -> true | (m0, _) :: _ -> cmp_m m m0 < 0) &&
+    sorted_mons mons in
+  MonMap.for_all (fun m (mons, _, _) -> pivoted m mons) eqs &&
+  MonMap.for_all (fun m (wl, wr) ->
+      CombMap.for_all (fun mons _ -> pivoted m mons) wl &&
+      CombMap.for_all (fun mons _ -> pivoted m mons) wr)
+    ineqs &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) optis &&
+  List.for_all (fun (w1, w2) -> sorted_w w1 && sorted_w w2) suboptis
+
+(* Normalize and re-solve an imported state only when its stored pivots or
+   monomial lists do not already follow [cmp_v] (for example, a [holds] state
+   passed to [satisfiable], or a partial-order [holds] state extended under a
+   fresh [make_cmp] closure). *)
+let rekey_state ?charge ~cmp_v ~cmp_w ((eqs, ineqs, optis, suboptis) as state) =
+  if state_ordered ~cmp_v state then state
+  else
+    let eqn = List.map (norm_w ~cmp_v) (unsubst eqs)
+    and ineqn = List.map (norm_w ~cmp_v) (unsolve ineqs)
+    and norm2 (w1, w2) = norm_w ~cmp_v w1, norm_w ~cmp_v w2 in
+    let optis = List.map norm2 optis
+    and suboptis = List.map norm2 suboptis in
+    solve ?charge ~eqn ~ineqn ~optis ~suboptis ~cmp_v ~cmp_w (fun _ -> false)
+
 let state_has_case ?round_int ?charge accepts (eqs, bounds, optis, suboptis) =
   exists_linear_case ?round_int ?charge ~cmp_v:state_cmp_v ~cmp_w:state_cmp_w (fun _ -> false) accepts eqs bounds
     (choice_arms ~cmp_v:state_cmp_v ~intro_cho_ineq:false optis suboptis)
 
 let satisfiable_case_charged ~charge ?round_int ?state accepts cnj =
-  let eqs, ineqs, optis, suboptis = match state with
-    | None -> None, None, None, None
-    | Some (eqs, ineqs, optis, suboptis) ->
-      Some eqs, Some ineqs, Some optis, Some suboptis in
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
+  let eqs, ineqs, optis, suboptis = match state with
+    | None -> None, None, None, None
+    | Some st ->
+      let eqs, ineqs, optis, suboptis = rekey_state ~charge ~cmp_v ~cmp_w st in
+      Some eqs, Some ineqs, Some optis, Some suboptis in
   let eqs, ineqs, optis, suboptis =
     solve ~charge ?round_int ?eqs ?ineqs ?optis ?suboptis ~cnj ~cmp_v ~cmp_w uni_v in
   if not (state_has_case ~charge ?round_int accepts (eqs,ineqs,optis,suboptis)) then (
@@ -6215,12 +6250,15 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
         | Failure msg when msg = "int_of_big_int" -> None) [!/1; !/(-1)]
   with Not_found -> []
 
-let implies_cnj_charged ~charge ?round_int (eqs, ineqs, optis, suboptis) cnj =
+let implies_cnj_charged ~charge ?round_int state cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
-  let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~charge ~cmp_v cnj in
-  implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
-    c_eqn c_ineqn c_optis c_suboptis
+  try
+    let eqs, ineqs, optis, suboptis = rekey_state ~charge ~cmp_v ~cmp_w state in
+    let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~charge ~cmp_v cnj in
+    implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
+      c_eqn c_ineqn c_optis c_suboptis
+  with Terms.Contradiction _ -> true
 
 let implies_cnj ?max_rows ?round_int state cnj =
   implies_cnj_charged ~charge:(row_charge max_rows) ?round_int state cnj
@@ -7757,16 +7795,18 @@ let guarded_interval_call ?(checks=[]) ~inputs ~key ~result ~bands ~post pre loc
   with Not_found | Nonlinear_elimination | Terms.Contradiction _ -> []
      | Failure msg when msg = "int_of_big_int" -> []
 
-let holds q avs (eqs, ineqs, optis, suboptis : state) cnj : state =
+let holds q avs (state : state) cnj : state =
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
+  let eqs, ineqs, optis, suboptis = rekey_state ~cmp_v ~cmp_w state in
   let state, _, _, _, _ = solve_scoped ~use_quants:(Fail_viol avs)
       ~eqs ~ineqs ~optis ~suboptis ~cnj ~cmp_v ~cmp_w q.uni_v in
   state
 
-let abductive_holds q ~bvs (eqs, ineqs, optis, suboptis : state) cnj =
+let abductive_holds q ~bvs (state : state) cnj =
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
+  let eqs, ineqs, optis, suboptis = rekey_state ~cmp_v ~cmp_w state in
   let state, _, _, _, quant_viol_cnj =
     solve_scoped ~use_quants:(Store_viol bvs)
       ~eqs ~ineqs ~optis ~suboptis ~cnj ~cmp_v ~cmp_w q.uni_v in
