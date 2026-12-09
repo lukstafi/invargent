@@ -684,6 +684,66 @@ let tests = "NumS" >::: [
     let answer = negation_elim q ~bvs:VarSet.empty ~verif_cns:live [unsat_split, dummy_loc] in
     assert_equal ~msg:"negation_elim must return [] when all forbidden guards are unsatisfiable"
       ~printer:(Format.asprintf "%a" pr_formula) [] answer);
+  "guarded budget caps repeated separating_guard row limits without breaking unsat checks (#251)" >:: (fun () ->
+    let i = VNam (Int_sort, "i")
+    and j = VNam (Int_sort, "j")
+    and k = VNam (Int_sort, "k") in
+    let vars3 = vars_of_list [i; j; k] in
+    let live3 = [satisfiable_exn (numeric_formula "i= -10 ∧ j= -10 ∧ k= -10")] in
+    let heavy_forbidden = [
+      numeric_formula
+        "0≤i ∧ i≤10 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 \
+         ∧ i+j≤15 ∧ i+k≤15 ∧ j+k≤15 ∧ i+j+k≤20 \
+         ∧ -1 i+j≤5 ∧ i + -1 j≤5 ∧ -1 i+k≤5 ∧ i + -1 k≤5 \
+         ∧ -1 j+k≤5 ∧ j + -1 k≤5",
+      dummy_loc
+    ] in
+    let live_pos = [satisfiable_exn (numeric_formula "i=1")] in
+    let simple_forbidden = [numeric_formula "i≤0", dummy_loc] in
+    let unsat_split = numeric_formula "0≤i ∧ i≤1 ∧ min(i+1,2 + -i)≤0" in
+    let live_unsat = List.map (fun s -> satisfiable_exn (numeric_formula s)) ["i= -1"; "i=2"] in
+    let budget = make_guard_search_budget () in
+    let (), lines = Trace.capture (fun () ->
+        with_guard_search_budget budget (fun () ->
+            for attempt = 1 to 4 do
+              let fuel = ref 100 in
+              let res = separating_guard ~variables:vars3 ~live:live3
+                  ~forbidden:heavy_forbidden ~fuel ~accept:(fun forms -> Some forms) dummy_loc in
+              assert_equal ~msg:(Printf.sprintf "heavy call %d hits the row cap" attempt) None res;
+              assert_bool (Printf.sprintf "heavy call %d must run before the cap" attempt) (!fuel < 100)
+            done;
+            let fuel_after = ref 100 in
+            let skipped = separating_guard ~variables:(VarSet.singleton i) ~live:live_pos
+                ~forbidden:simple_forbidden ~fuel:fuel_after
+                ~accept:(fun forms -> Some forms) dummy_loc in
+            assert_equal ~msg:"separator search must stop once the cap is reached" None skipped;
+            assert_equal ~msg:"capped separator search must not spend fuel"
+              ~printer:string_of_int 100 !fuel_after;
+            let unsat_ans = negation_elim q ~bvs:VarSet.empty ~verif_cns:live_unsat
+                [unsat_split, dummy_loc] in
+            assert_equal ~msg:"unsatisfiable forbidden check stays active after separator cap"
+              ~printer:(Format.asprintf "%a" pr_formula) [] unsat_ans);
+        trace_guard_search_budget budget) in
+    let sep_limit_lines = List.filter
+        (String.starts_with ~prefix:"TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
+        lines in
+    assert_equal ~msg:"expected exactly one separator limit trace line"
+      ~printer:string_of_int 1 (List.length sep_limit_lines);
+    let guard_lines = List.filter (String.starts_with ~prefix:"TRACE guard_work ") lines in
+    assert_equal ~printer:string_of_int 1 (List.length guard_lines);
+    let sep_lim =
+      Scanf.sscanf (List.hd guard_lines)
+        "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+        (fun _ _ _ sl _ _ _ _ _ _ -> sl) in
+    assert_equal ~msg:"separator_limits must stay capped at 4"
+      ~printer:string_of_int 4 sep_lim;
+    (* A fresh budget still finds the simple separator. *)
+    with_guard_search_budget (make_guard_search_budget ()) (fun () ->
+        match separating_guard ~variables:(VarSet.singleton i) ~live:live_pos
+                ~forbidden:simple_forbidden ~fuel:(ref 100)
+                ~accept:(fun forms -> Some forms) dummy_loc with
+        | Some (_ :: _) -> ()
+        | _ -> assert_failure "fresh guarded budget must still find a simple separator"));
   "native equations must have a simultaneous integral solution" >:: (fun () ->
     let possible pre =
       sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty
