@@ -1683,6 +1683,33 @@ let fvs_w_atom = function
 let fvs_w_formula = List.fold_left
     (fun acc a -> VarSet.union (fvs_w_atom a) acc) VarSet.empty
 
+let varset_intersects s1 s2 =
+  VarSet.exists (fun v -> VarSet.mem v s2) s1
+
+(* Each multi-variable equation couples its variables symmetrically; a
+   single-variable binding [x = c] links no two distinct variables. *)
+let eqs_var_groups (eqs : w_subst) =
+  MonMap.fold (fun m rhs acc ->
+      let vs = VarSet.union (Mon.vars m) (fvs_w rhs) in
+      if VarSet.cardinal vs > 1 then vs :: acc else acc) eqs []
+
+let w_list_var_groups ws =
+  List.fold_left (fun acc w ->
+      let vs = fvs_w w in
+      if VarSet.cardinal vs > 1 then vs :: acc else acc) [] ws
+
+let close_vs_with_groups groups vs =
+  if groups = [] || VarSet.is_empty vs then vs
+  else
+    let rec fix cur rem =
+      let next, rest =
+        List.fold_left (fun (acc, rest) g ->
+            if varset_intersects acc g then VarSet.union acc g, rest
+            else acc, g :: rest) (cur, []) rem in
+      if VarSet.cardinal next = VarSet.cardinal cur then cur
+      else fix next rest in
+    fix vs groups
+
 type t_br_state = (int ref * int) * (int * Terms.hvsubst) list *
                 num_solution * num_solution
 type t_validation = (VarSet.t * t_br_state) list
@@ -3091,6 +3118,8 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~qcmp_v ~cmp_w
       *]*)
       let passes = ref false in
       let bh_ineqs = complete_ineqs ~cmp_v b_ineqs in
+      let eqs_acc0_groups =
+        if MonMap.is_empty eqs_acc0 then [] else eqs_var_groups eqs_acc0 in
       (* Extrema arrive in [optin]/[suboptin] with empty [new_eqn]/[new_ineqn];
          [validate_vs] below includes their variables for [validate]. *)
       let try_trans validation
@@ -3147,21 +3176,15 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~qcmp_v ~cmp_w
         (* 7b *)
         if crosses_xparams ~cmp_v:qcmp_v ~bvs new_vs then raise Omit_trans;
         if not !verif_incremental then (
-          (* An extremum enters the answer without passing through [new_ineqn];
-             include both raw and [eqs_acc]-substituted variables so rotated or
-             aliased extrema still trigger conclusion validation. *)
+          (* An extremum enters the answer without passing through [new_ineqn].
+             Close through pre-update [eqs_acc0] so constant-collapse steps like
+             [n43 -> n76] + [n76 = 0] keep erased aliases visible to [validate]. *)
           let validate_vs =
-            if optin = [] && suboptin = [] then all_new_vs
-            else
-              let ext = optin @ suboptin in
-              let ext_vs = vars_of_map fvs_2w ext in
-              let ext_vs =
-                if MonMap.is_empty eqs_acc then ext_vs
-                else
-                  VarSet.union ext_vs
-                    (vars_of_map
-                       (fun p -> fvs_2w (subst_2w ~cmp_v eqs_acc p)) ext) in
-              VarSet.union all_new_vs ext_vs in
+            let raw_vs =
+              if optin = [] && suboptin = [] then all_new_vs
+              else VarSet.union all_new_vs (vars_of_map fvs_2w (optin @ suboptin)) in
+            if eqs_acc0_groups = [] then raw_vs
+            else close_vs_with_groups eqs_acc0_groups raw_vs in
           ignore (validate validate_vs
                     (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)));
         passes := true;
@@ -3798,12 +3821,6 @@ module JCA = Joint.JointAbduction (NumAbd)
 let empty_renaming = Hashtbl.create 0
 let empty_b_of_v v = v
 
-let fvs_br_concl (_, _, _, _,
-            (c_eqn, c_ineqn, c_optis, c_suboptis)) =
-  VarSet.union
-    (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
-    (vars_of_map (vars_of_map fvs_2w) [c_optis; c_suboptis])
-
 let fvs_br_prem (_, _, _, (d_eqn, d_ineqn), _) =
   vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
 
@@ -3846,6 +3863,8 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     match branch state [] with
     | None -> false
     | Some _ -> List.for_all proves checks in
+  let eqs_groups =
+    lazy (if MonMap.is_empty eqs then [] else eqs_var_groups eqs) in
   let checked remaining bounds pairs =
     let candidate, new_eqn, new_ineqn, _, _ =
       solve_scoped ~use_quants:(Fail_viol bvs)
@@ -3855,7 +3874,11 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
         (vars_of_map fvs_2w pairs) in
     if crosses_xparams ~cmp_v:q.cmp_v ~bvs (VarSet.inter added bvs)
        || not (proves_all candidate) then None
-    else (validate added candidate; Some candidate) in
+    else
+      let groups = Lazy.force eqs_groups in
+      let validate_vs =
+        if groups = [] then added else close_vs_with_groups groups added in
+      (validate validate_vs candidate; Some candidate) in
   (* Pull an affine guard back through a call. If one arm is stationary
      and the other changes by a fixed increment, its sign suffices to
      preserve the disjunction at every depth. *)
@@ -4042,7 +4065,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     let eqn = d_opti_eqn @ o_eqn @ d_eqn
                     and ineqn = d_extremum_bounds @ o_ineqn @ d_ineqn in
                     Some (nonrecursive_branch, chi_pos, d_suboptis,
-                          d_eqs, d_ineqs, (eqn, ineqn), concl)
+                          d_eqs, d_opti_eqn, d_ineqs, (eqn, ineqn), concl)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
@@ -4079,7 +4102,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
          let contr_exc = ref None in
          let res = map_some
              (fun ((nonrecursive_branch, chi_pos, prem_suboptis,
-                    d_eqs, d_ineqs, (d_eqn, d_ineqn),
+                    d_eqs, d_opti_eqn, d_ineqs, (d_eqn, d_ineqn),
                     (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
                let br =
                  try
@@ -4089,7 +4112,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                    let (g_eqn, g_ineqn, g_optis, g_suboptis) =
                      List.fold_left
                        (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
-                         ((_, _, _, _, _, (d2_eqn, d2_ineqn),
+                         ((_, _, _, _, _, _, (d2_eqn, d2_ineqn),
                            (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
                          if br == br2 then g_acc
                          else if implies_case ~charge:(search_row_charge "abd_branches.guard_implies")
@@ -4123,7 +4146,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                          Some point
                        with Terms.Contradiction _ -> None in
                    Some ((nonrecursive_branch, chi_pos, prem_suboptis, (d_eqn, d_ineqn),
-                          (c_eqn, c_ineqn, c_optis, c_suboptis)), sample)
+                          (c_eqn, c_ineqn, c_optis, c_suboptis)),
+                         (d_eqs, d_opti_eqn), sample)
                  with Terms.Contradiction _ as e ->
                    discarded := (nonrecursive_branch, chi_pos, d_eqs, d_ineqs,
                                  (d_eqn, d_ineqn),
@@ -4143,13 +4167,20 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            let brs_live = ref false in
-           List.map (fun (br, sample) ->
-               let (_, _, _, (d_eqn, d_ineqn), _) = br in
+           List.map (fun (br, (d_eqs, d_opti_eqn), sample) ->
+               let (_, _, _, (d_eqn, d_ineqn), concl) = br in
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
-               br, (fvs_br_concl br, fvs_br_prem br, br_prem_nonlin,
-                    brs_r, brs_live, brs_n, br), sample) res)
+               let br_d_eq_groups =
+                 let g1 = if MonMap.is_empty d_eqs then [] else eqs_var_groups d_eqs in
+                 if d_opti_eqn = [] then g1 else w_list_var_groups d_opti_eqn @ g1 in
+               let br_d_eq_all_vs =
+                 List.fold_left VarSet.union VarSet.empty br_d_eq_groups in
+               let br_vs =
+                 close_vs_with_groups br_d_eq_groups (fvs_sep_w_formula concl) in
+               br, (br_vs, br_d_eq_groups, br_d_eq_all_vs, fvs_br_prem br,
+                    br_prem_nonlin, brs_r, brs_live, brs_n, br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
@@ -4249,17 +4280,27 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
        @\n%!"
       pr_w_subst eqs pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)
     (* TODO: introduce use-site substitutions *)
+    let cand_eq_groups =
+      if MonMap.is_empty eqs then [] else eqs_var_groups eqs in
+    let cand_added_vs =
+      if cand_eq_groups = [] then added_vs
+      else close_vs_with_groups cand_eq_groups added_vs in
     let reset_brs () =
-      List.iter (fun (_, _, _, brs_r, brs_live, brs_n, _) ->
+      List.iter (fun (_, _, _, _, _, brs_r, brs_live, brs_n, _) ->
           brs_r := brs_n; brs_live := false) validate_brs in
     try
       List.iter
-        (fun (br_vs, br_prem_vs, br_prem_nonlin, brs_r, brs_live,
-              (_ (*[* as brs_n *]*)),
+        (fun (br_vs, br_d_eq_groups, br_d_eq_all_vs, br_prem_vs, br_prem_nonlin,
+              brs_r, brs_live, (_ (*[* as brs_n *]*)),
               (_, chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
           let touches_concl =
-            VarSet.exists (fun v -> VarSet.mem v br_vs) added_vs in
+            varset_intersects cand_added_vs br_vs ||
+            (cand_eq_groups <> [] && br_d_eq_groups <> [] &&
+             varset_intersects cand_added_vs br_d_eq_all_vs &&
+             varset_intersects
+               (close_vs_with_groups (br_d_eq_groups @ cand_eq_groups) cand_added_vs)
+               br_vs) in
           if !verif_all_brs || chi_pos <> [] || touches_concl then (
             let prem_state =
               (*[* Format.printf
@@ -4290,8 +4331,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
               if !verif_all_brs || touches_concl ||
-                 VarSet.exists (fun v -> VarSet.mem v br_vs)
-                   (fvs_sep_w_formula u)
+                 (let u_vs = fvs_sep_w_formula u in
+                  not (VarSet.is_empty u_vs) &&
+                  (varset_intersects u_vs br_vs ||
+                   (not (MonMap.is_empty eqs) &&
+                    varset_intersects
+                      (close_vs_with_groups (eqs_var_groups eqs) u_vs) br_vs)))
               then (
                 try
                   let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
@@ -4374,7 +4419,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       (List.rev !discarded) in
   let validation =
     map_some
-      (fun (br_vs, _, _, brs_r, _, brs_n,
+      (fun (br_vs, _, _, _, _, brs_r, _, brs_n,
             (_, chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
@@ -4518,7 +4563,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       let int_rhs (vs, c, _) =
         is_integer_num c &&
         List.for_all (fun (m, k) -> Mon.degree m <= 1 && is_integer_num k) vs in
-      let check_branch (_, j_prem_vs, j_prem_nonlin, _, _, brs_n,
+      let check_branch (_, _, _, j_prem_vs, j_prem_nonlin, _, _, brs_n,
                         (_, _, _, (jd_eqn, jd_ineqn), _)) =
         if brs_n <> 1 || j_prem_nonlin then false
         else

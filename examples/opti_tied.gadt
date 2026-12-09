@@ -1,0 +1,18 @@
+(* Regression fixture for #331: candidate alias in [eqs] (n1 = n2) links
+   branch A's requirement on n2 to branch B's conclusion on n1. *)
+datatype Branch : int
+datacons A00 : ∀m. Branch m
+datacons A0 : ∀m. Branch m
+datacons B : ∀m [m ≤ 0]. Branch m
+datacons A : ∀m, j1, j2 [0 ≤ j1 ∧ 0 ≤ j2]. Integer j1 * Integer j2 ⟶ Branch m
+external let tie : ∀m. Branch m → Integer m → Branch m = "fun b _ -> b"
+external let eq_int : ∀n1, n2 [n1 = n2]. Integer n1 → Integer n2 → Bool = "fun _ _ -> true"
+external let need_max1 : ∀n, m [1 ≤ max(n, m)]. Integer n → Integer m → Bool = "fun _ _ -> true"
+external let need_pos : ∀n [1 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let need_opti : ∀n, k [0 = max(n, k)]. Integer n → Integer k → Bool = "fun _ _ -> true"
+let f = fun br m n1 n2 k ->
+  match tie br m with
+  | A00 -> eq_int n1 n2
+  | A0 -> need_max1 n1 m
+  | B -> need_pos n1
+  | A (_, _) -> need_opti n2 k

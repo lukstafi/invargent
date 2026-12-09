@@ -1,0 +1,15 @@
+(* Regression fixture for #331: pattern-bound index in [d_eqs] links branch B's
+   inequality conclusion [1 <= n_pat] to branch A's [Opti_w] candidate on n. *)
+datatype Branch : int * int
+datacons A0 : ∀m, n. Branch (m, n)
+datacons B : ∀m, n [m ≤ 0]. Integer n ⟶ Branch (m, n)
+datacons A : ∀m, n, j1, j2 [0 ≤ j1 ∧ 0 ≤ j2]. Integer j1 * Integer j2 ⟶ Branch (m, n)
+external let tie : ∀m, n. Branch (m, n) → Integer m → Integer n → Branch (m, n) = "fun b _ _ -> b"
+external let need_max1 : ∀n, m [1 ≤ max(n, m)]. Integer n → Integer m → Bool = "fun _ _ -> true"
+external let need_pos : ∀n [1 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let need_opti : ∀n, k [0 = max(n, k)]. Integer n → Integer k → Bool = "fun _ _ -> true"
+let f = fun br m n k ->
+  match tie br m n with
+  | A0 -> need_max1 n m
+  | B x -> need_pos x
+  | A (_, _) -> need_opti n k
