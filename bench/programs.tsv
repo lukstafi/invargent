@@ -236,6 +236,7 @@ separate_precondition	sprint	-allow_dead_code
 separated_result_keys	sprint			assert false form (#74). Inference rejects: no key chosen before the opening excludes the guard (#38)
 separating_pair	sprint			
 shared_result_allowance	sprint			
+shared_result_allowance_2	sprint			
 shifted_capped_climb	sprint			
 signed_tag	sprint			
 simple_eval	gadt			

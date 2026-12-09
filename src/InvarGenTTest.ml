@@ -3501,6 +3501,40 @@ let pick = efunction
         run_example "fractional_guard_result";
       "recursive suppliers share an allowance across three result indices" >::
         run_example "shared_result_allowance";
+      "#334: shared allowance of two needs affine_retry's three-coordinate projection" >::
+        run_example "shared_result_allowance_2";
+      "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
+        let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
+        let (sigs, _), (reached, trace) =
+          Strategy.without [] (fun () ->
+            let res, trace = Trace.capture (fun () -> infer_source ~check:false source) in
+            res, (Strategy.reached (), trace)) in
+        assert_bool "default run must reach affine_retry"
+          (List.memq Strategy.affine_retry reached);
+        assert_bool "default run must stop at affine_retry without falling through to joint_retry"
+          (not (List.memq Strategy.joint_retry reached));
+        assert_bool "integer entailment must not discharge the allowance-2 total bound"
+          (not (List.exists (starts_with "TRACE num_proved ") trace));
+        assert_bool "first attempt must fail to converge before affine_retry recovers"
+          (List.exists (starts_with "TRACE solve timeout ") trace &&
+           List.exists (starts_with "TRACE solve converged ") trace);
+        let default_run =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs) in
+        let (sigs_no_affine, _), reached_no_affine =
+          Strategy.without ["affine_retry"] (fun () ->
+            let res = infer_source ~check:false source in
+            res, Strategy.reached ()) in
+        assert_bool "disabling affine_retry alone falls through to joint_retry"
+          (List.memq Strategy.joint_retry reached_no_affine);
+        let no_affine_run =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs_no_affine) in
+        assert_bool "joint_retry recovers the same affine-fit signature"
+          (signature_tokens default_run = signature_tokens no_affine_run);
+        Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+          assert_rejected
+            "without affine_retry and joint_retry the allowance-2 fixture must not converge"
+            Not_converging
+            (fun () -> ignore (infer_source ~check:false source))));
       "a native argument keeps a separating key available after doubling" >::
         test_case ~num_abd_timeout:40 "moving_native_menu";
       "the argument and recursive result are jointly integral" >::
