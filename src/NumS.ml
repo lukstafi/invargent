@@ -997,24 +997,17 @@ let taut_ineq (vars, cst, _) = vars = [] && cst <=/ !/0
 let taut_strict_ineq (vars, cst, _) = vars = [] && cst </ !/0
 
 (* Transitive closure modulo constants, keeping the largest (tightest)
-   constant offset for every pair of nodes. Also records in [rep_edges] the
-   tightest offset satisfying [rep_fits] per pair so an unrepresentable tighter
-   derivation (such as +2*max_int) does not hide a representable bound on the
-   same pair. *)
-let ineq_transitive_cl_with_fallback ~cmp_v ~rep_fits edge_l =
+   constant offset for every pair of nodes. *)
+let ineq_transitive_cl ~cmp_v edge_l =
   let edges = Hashtbl.create 8 in
-  let rep_edges = Hashtbl.create 8 in
   let nodes = Hashtbl.create 8 in
   let add_node t loc =
     if loc <> dummy_loc || not (Hashtbl.mem nodes t) then
       Hashtbl.replace nodes t loc in
   let add_tighter key (cst, _ as entry) =
-    (match Hashtbl.find_opt edges key with
-     | Some (old_cst, _) when old_cst >=/ cst -> ()
-     | _ -> Hashtbl.replace edges key entry);
-    match Hashtbl.find_opt rep_edges key with
+    match Hashtbl.find_opt edges key with
     | Some (old_cst, _) when old_cst >=/ cst -> ()
-    | _ -> if rep_fits key cst then Hashtbl.replace rep_edges key entry in
+    | _ -> Hashtbl.replace edges key entry in
   List.iter
     (fun (t1, t2, cst, loc) ->
        add_node t1 loc;
@@ -1048,11 +1041,16 @@ let ineq_transitive_cl_with_fallback ~cmp_v ~rep_fits edge_l =
                 nodes)
          nodes)
     nodes;
-  edges, rep_edges
+  edges
 
-let ineq_transitive_cl ~cmp_v edge_l =
-  fst (ineq_transitive_cl_with_fallback ~cmp_v
-         ~rep_fits:(fun _ _ -> false) edge_l)
+(* Largest representable integer/exact constant offset <= [cst], when one
+   exists. An inequality [lhs + cst <= rhs] implies [lhs + r <= rhs] for any
+   [r <= cst]; when [cst < min_int], no representable offset is implied. *)
+let representable_lower_bound cst =
+  if num_fits_int cst then Some cst
+  else if cst >/ !/max_int then Some !/max_int
+  else if cst </ !/min_int then None
+  else Some (floor_num cst)
 
 (* Transitive closure modulo constants in exact rationals. *)
 let w_transitive_cl edge_l =
@@ -1107,20 +1105,21 @@ let pr_transitive_cl (type k t)
 
 module TermSideTable : SideTable = struct
   type key = term * term
-  type t = (key, num * loc) Hashtbl.t * (key, num * loc) Hashtbl.t
+  type t = (var_name -> var_name -> int) * (key, num * loc) Hashtbl.t
   let build ~cmp_v ws =
-    let rep_fits key cst =
-      can_expand_w (unexpand_sides_cst ~cmp_v (key, cst, dummy_loc)) in
-    ineq_transitive_cl_with_fallback ~cmp_v ~rep_fits
-      (List.map expand_sides_cst ws)
-  let find_opt (edges, _) k = Hashtbl.find_opt edges k
-  let fold f (edges, rep_edges) acc =
+    cmp_v, ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
+  let find_opt (_, edges) k = Hashtbl.find_opt edges k
+  let fold f (cmp_v, edges) acc =
     Hashtbl.fold
-      (fun k (cst, _ as entry) acc ->
+      (fun k (cst, lc as entry) acc ->
          let entry =
-           match Hashtbl.find_opt rep_edges k with
-           | Some (rcst, _ as rentry) when rcst <>/ cst -> rentry
-           | _ -> entry in
+           if num_fits_int cst ||
+              can_expand_w (unexpand_sides_cst ~cmp_v (k, cst, lc)) then
+             entry
+           else
+             match representable_lower_bound cst with
+             | Some rcst -> rcst, lc
+             | None -> entry in
          f k entry acc)
       edges acc
   let unsplit = unexpand_sides_cst
@@ -9052,9 +9051,7 @@ let transitive_cl q cnj =
   let eqs = List.rev eqs and ineqs = List.rev ineqs and other = List.rev other in
   let eqs = ineq_transitive_cl ~cmp_v eqs in
   let cmp_v v1 v2 = Stdlib.compare v1 v2 in
-  let ineqs, ineqs_rep =
-    ineq_transitive_cl_with_fallback ~cmp_v
-      ~rep_fits:(fun _ cst -> cst_fits_expand cst) ineqs in
+  let ineqs = ineq_transitive_cl ~cmp_v ineqs in
   let cnj = Hashtbl.fold
       (fun (i,j) (cst, lc) cnj ->
          if i<j then
@@ -9064,14 +9061,14 @@ let transitive_cl q cnj =
          else cnj)
       eqs [] in
   let cnj = Hashtbl.fold
-      (fun (i,j as key) (cst, lc) cnj ->
+      (fun (i,j) (cst, lc) cnj ->
          match expand_of_cst_opt i j cst with
          | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
          | None ->
-           match Hashtbl.find_opt ineqs_rep key with
-           | Some (rcst, rlc) ->
+           match representable_lower_bound cst with
+           | Some rcst ->
              (match expand_of_cst_opt i j rcst with
-              | Some (lhs, rhs) -> Leq (lhs, rhs, rlc)::cnj
+              | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
               | None -> cnj)
            | None -> cnj)
       ineqs cnj in

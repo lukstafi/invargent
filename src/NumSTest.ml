@@ -526,43 +526,89 @@ let tests = "NumS" >::: [
           (is_right (satisfiable (out @ numeric_formula "i = 0 ∧ j = 0 ∧ n = 1")));
         assert_bool "input implies closure"
           (implies_cnj (satisfiable_exn atoms) out));
-      "unrepresentable tighter path preserves representable fallback and exact closure" >:: (fun () ->
-        let l = v "l" in
-        (* i + M <= j and j + M <= n derive unrepresentable i + 2*M <= n,
-           which must neither drop representable i <= n nor lose the exact
-           +2*M offset needed to cancel n <= l + M into i + M <= l. *)
-        let check_tcl label s =
+      "unrepresentable tighter path preserves representable lower bound and exact closure" >:: (fun () ->
+        let ms1 = string_of_int (max_int - 1) in
+        let l = v "l" and l1 = v "l1" and l2 = v "l2" in
+        (* i + M <= j and j + M <= n derive unrepresentable i + 2*M <= n.
+           Exact closure keeps +2*M so cancellation n <= l + M yields i + M <= l,
+           while output and TermSideTable.fold clamp > max_int to max_int so
+           every downstream node (like l1 after n <= l1) keeps a representable
+           bound independent of pivot order. *)
+        let check_tcl label s target expected =
           let atoms = numeric_formula s in
           let out = transitive_cl q atoms in
-          let direct_in = List.filter (fun a ->
-              VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out in
-          assert_bool (label ^ ": representable i <= n fallback survives")
-            (direct_in <> [] &&
-             implies_cnj (satisfiable_exn direct_in) (numeric_formula "i ≤ n"));
-          let direct_il = List.filter (fun a ->
-              VarSet.equal (fvs_atom a) (vars_of_list [i; l])) out in
-          assert_bool (label ^ ": exact +2*M still cancels n <= l + M to i + M <= l")
-            (direct_il <> [] &&
-             implies_cnj (satisfiable_exn direct_il)
-               (numeric_formula ("i + " ^ ms ^ " ≤ l")));
+          let direct = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; target])) out in
+          assert_bool (label ^ ": direct edge implies " ^ expected)
+            (direct <> [] &&
+             implies_cnj (satisfiable_exn direct) (numeric_formula expected));
           assert_bool (label ^ ": input implies closure")
             (implies_cnj (satisfiable_exn atoms) out) in
         check_tcl "direct i <= n"
-          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms);
-        check_tcl "transitive i <= k <= n"
-          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l + " ^ ms);
-        let preserve = vars_of_list [i; j; k; n; m] in
-        let check_disj label br1 =
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms)
+          n "i ≤ n";
+        check_tcl "exact cancellation to l"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms)
+          l ("i + " ^ ms ^ " ≤ l");
+        (* Multi-hop downstream propagation in both j/k orientations. *)
+        check_tcl "downstream j-tighter"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l1")
+          l1 "i ≤ l1";
+        check_tcl "downstream k-tighter"
+          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n ∧ n ≤ l1")
+          l1 "i ≤ l1";
+        (* Two-sided wide prefix followed by k <= n (Codex inline counterexample). *)
+        let wide_prefix = [
+          Leq (Add [vi; Cst (max_int, 1)], Add [Lin (1, 1, k); Cst (-max_int, 1)], dummy_loc);
+          Leq (vi, Lin (1, 1, k), dummy_loc);
+          Leq (Lin (1, 1, k), vn, dummy_loc);
+        ] in
+        let out_wide = transitive_cl q wide_prefix in
+        let direct_wide = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out_wide in
+        assert_bool "wide prefix propagates representable i <= n"
+          (direct_wide <> [] &&
+           implies_cnj (satisfiable_exn direct_wide) (numeric_formula "i ≤ n"));
+        assert_bool "wide prefix input implies closure"
+          (implies_cnj (satisfiable_exn wide_prefix) out_wide);
+        (* Fractional denominator overflow in (0, 1) floors soundly to 0. *)
+        check_tcl "fractional positive overflow"
+          ("i + 1/" ^ ms ^ " ≤ j ∧ j + 1/" ^ ms1 ^ " ≤ n")
+          n "i ≤ n";
+        (* Multi-hop downstream disjelim in both j/k orientations. *)
+        let preserve_hop = vars_of_list [i; j; k; n; m; l1] in
+        let check_disj_hop label br1 goal =
           let brs = [[], numeric_formula br1; [], numeric_formula "i ≤ m"] in
           let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
-              ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~preserve:preserve_hop ~bvs:VarSet.empty ~param_bvs:VarSet.empty
               ~guess:false ~initstep:false brs in
-          assert_bool (label ^ ": representable fallback yields i <= max(n, m)")
-            (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")) in
-        check_disj "disjelim j-tighter transitive i <= k <= n"
-          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n");
-        check_disj "disjelim k-tighter transitive i <= j <= n"
-          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n"));
+          assert_bool (label ^ ": yields " ^ goal)
+            (implies_cnj (satisfiable_exn ans) (numeric_formula goal)) in
+        check_disj_hop "disjelim j-tighter downstream"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l1")
+          "i ≤ max(l1, m)";
+        check_disj_hop "disjelim k-tighter downstream"
+          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n ∧ n ≤ l1")
+          "i ≤ max(l1, m)";
+        (* Already-representable norm_by_gcd edge 2*i + 2*M <= 2*n keeps i + M <= n. *)
+        let preserve_gcd = vars_of_list [i; j; n; m] in
+        let brs_gcd = [
+          [], numeric_formula ("2 i + " ^ ms ^ " ≤ 2 j ∧ 2 j + " ^ ms ^ " ≤ 2 n");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let _, _, ans_gcd, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_gcd ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_gcd in
+        assert_bool "norm_by_gcd edge 2*i + 2*M <= 2*n is not weakened"
+          (implies_cnj (satisfiable_exn ans_gcd)
+             (numeric_formula ("i ≤ max(n + -" ^ ms ^ ", m)")));
+        (* Gated-FW order counterexample in both l1/l2 orientations. *)
+        check_tcl "gated-FW order l1/l2"
+          ("i ≤ l1 ∧ i + " ^ ms ^ " ≤ l2 ∧ l2 ≤ l1 ∧ l1 + " ^ ms ^ " ≤ n")
+          n ("i + " ^ ms ^ " ≤ n");
+        check_tcl "gated-FW order l2/l1"
+          ("i ≤ l2 ∧ i + " ^ ms ^ " ≤ l1 ∧ l1 ≤ l2 ∧ l2 + " ^ ms ^ " ≤ n")
+          n ("i + " ^ ms ^ " ≤ n"));
     ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
