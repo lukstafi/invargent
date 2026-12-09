@@ -195,6 +195,162 @@ let tests = "NumS" >::: [
         assert_bool ("unrepresentable bound mentioning " ^ var_str v ^ " must be skipped")
           (not (has_var v)))
       [l1; l2]);
+  "#250: disjelim handles projected faces and guards past max_int" >::: (
+    let ms = string_of_int max_int in
+    let ms1 = string_of_int (max_int - 1) in
+    let v s = VNam (Int_sort, s) in
+    let i = v "i" and j = v "j" and k = v "k" and l = v "l" and m = v "m" and n = v "n" in
+    let k0 = v "k0" and k1 = v "k1" and k2 = v "k2" and k3 = v "k3" in
+    let l1 = v "l1" and l2 = v "l2" in
+    [
+      "projected polytope face constant past max_int" >:: (fun () ->
+        (* Eliminating local j across two max_int offsets produces a projected
+           polytope face with constant -2*max_int; disjelim drops the
+           unrepresentable face from dsj_brs while keeping representable bounds
+           and both polytopes. *)
+        let brs_poly = [
+          [], numeric_formula
+            ("i ≤ j + " ^ ms ^ " ∧ j ≤ " ^ ms ^ " k0 + " ^ ms ^ " k1 + " ^ ms ^ " k2 + k3 + " ^ ms ^
+             " ∧ i ≤ l1");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let bvs_poly = vars_of_list [m; k0; k1; k2; k3; l1] in
+        let preserve_poly = VarSet.add i bvs_poly in
+        let _, _, ans_poly, dsj_poly = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_poly ~bvs:bvs_poly ~param_bvs:bvs_poly
+            ~guess:false ~initstep:false brs_poly in
+        assert_equal ~printer:string_of_int 2 (List.length dsj_poly);
+        assert_bool "polytope case keeps representable subopti bound i <= max(l1, m)"
+          (implies_cnj (satisfiable_exn ans_poly) (numeric_formula "i ≤ max(l1, m)")));
+      "shared unrepresentable inequality in ineqn" >:: (fun () ->
+        (* The ridge between i <= -(M-1) and M <= k produces the unrepresentable
+           face i <= k - (2*M - 1) in ineqn, which together with k <= M implies
+           i <= -(M-1). Filtering ineqn before nonredundant keeps i <= -(M-1). *)
+        let brs_ineq = [
+          [], numeric_formula ("i ≤ -" ^ ms1 ^ " ∧ k = " ^ ms);
+          [], numeric_formula ("i ≤ -" ^ ms ^ " ∧ " ^ ms1 ^ " ≤ k ∧ k ≤ " ^ ms);
+        ] in
+        let preserve_ineq = vars_of_list [i; k] in
+        let _, _, ans_ineq, _ = disjelim q ~target_vs:(vars_of_list [i; k])
+            ~preserve:preserve_ineq ~bvs:preserve_ineq ~param_bvs:preserve_ineq
+            ~guess:false ~initstep:false brs_ineq in
+        let st_ineq = satisfiable_exn ans_ineq in
+        assert_bool "unrepresentable ridge in ineqn does not prune i <= -(M-1)"
+          (implies_cnj st_ineq (numeric_formula ("i ≤ -" ^ ms1)));
+        assert_bool "representable bounds on k survive alongside dropped ridge"
+          (implies_cnj st_ineq (numeric_formula (ms1 ^ " ≤ k ∧ k ≤ " ^ ms))));
+      "shared unrepresentable equation in common_equations" >:: (fun () ->
+        (* intersect_equations derives the unrepresentable common equation
+           i = k - (2*M - 1), which together with M-1 <= k <= M implies both
+           -M <= i and i <= -(M-1). Filtering common_equations before
+           nonredundant keeps all four representable box bounds. *)
+        let brs_eq = [
+          [], numeric_formula ("i = -" ^ ms1 ^ " ∧ k = " ^ ms);
+          [], numeric_formula ("i = -" ^ ms ^ " ∧ k = " ^ ms1);
+        ] in
+        let preserve_eq = vars_of_list [i; k] in
+        let _, _, ans_eq, _ = disjelim q ~target_vs:(vars_of_list [i; k])
+            ~preserve:preserve_eq ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_eq in
+        let st_eq = satisfiable_exn ans_eq in
+        assert_bool "unrepresentable common equation does not prune bounds on i"
+          (implies_cnj st_eq (numeric_formula ("-" ^ ms ^ " ≤ i ∧ i ≤ -" ^ ms1)));
+        assert_bool "unrepresentable common equation does not prune bounds on k"
+          (implies_cnj st_eq (numeric_formula (ms1 ^ " ≤ k ∧ k ≤ " ^ ms))));
+      "projected face variable coefficient denominator past max_int" >:: (fun () ->
+        (* Eliminating local k produces a projected face with denominator
+           M*(M-1) exceeding max_int; transitive closure stays in exact rationals
+           and keeps representable bounds. *)
+        let brs_coef = [
+          [], numeric_formula
+            ("i + 1/" ^ ms ^ " j ≤ k ∧ k ≤ l1 + l2 + 1/" ^ ms1 ^ " j + " ^ ms ^ " ∧ i ≤ n");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let preserve_coef = vars_of_list [i; j; m; l1; l2; n] in
+        let _, _, ans_coef, dsj_coef = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_coef ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_coef in
+        assert_equal ~printer:string_of_int 2 (List.length dsj_coef);
+        assert_bool "overflowing variable coefficient still preserves i <= max(n, m)"
+          (implies_cnj (satisfiable_exn ans_coef) (numeric_formula "i ≤ max(n, m)")));
+      "projected equation variable coefficient denominator past max_int" >:: (fun () ->
+        (* Eliminating local k from branch equations produces a row in brs_eqn
+           with denominator M*(M-1) exceeding max_int; opti transitive closure
+           stays in exact rationals and still discovers n = min(l1, l2). *)
+        let brs_eq_coef = [
+          [], numeric_formula
+            ("i + 1/" ^ ms ^ " j = k ∧ k = l1 + 1/" ^ ms1 ^ " j ∧ n = l1 ∧ l1 ≤ l2");
+          [], numeric_formula "n = l2 ∧ l2 ≤ l1";
+        ] in
+        let preserve_eq_coef = vars_of_list [i; j; l1; l2; n] in
+        let _, _, ans_eq_coef, dsj_eq_coef = disjelim q
+            ~target_vs:(vars_of_list [i; n])
+            ~preserve:preserve_eq_coef ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_eq_coef in
+        assert_equal ~printer:string_of_int 2 (List.length dsj_eq_coef);
+        assert_bool "overflowing equation coefficient still preserves n = min(l1, l2)"
+          (implies_cnj (satisfiable_exn ans_eq_coef) (numeric_formula "n = min(l1, l2)")));
+      "unrepresentable validate order guard under initstep" >:: (fun () ->
+        (* Under initstep, validate does not emit an arm whose order guard
+           -k - 2*max_int <= 0 cannot fit in int, falling back to the
+           representable subopti instead. Two branches with 0 <= k make the
+           reverse ordering fail in a majority of regions so validate enters
+           the guarded-arm selection path. *)
+        let brs_guard = [
+          [], numeric_formula ("0 ≤ k ∧ i ≤ k + l + " ^ ms);
+          [], numeric_formula ("1 ≤ k ∧ i ≤ k + l + " ^ ms);
+          [], numeric_formula ("i ≤ l + -" ^ ms);
+        ] in
+        let param_bvs_guard = vars_of_list [k; l] in
+        let preserve_guard = vars_of_list [i; k; l] in
+        let _, abd_guard, ans_guard, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_guard ~bvs:preserve_guard ~param_bvs:param_bvs_guard
+            ~guess:false ~initstep:true brs_guard in
+        assert_equal [] abd_guard;
+        assert_bool "unrepresentable order guard falls back cleanly to i <= max(k + l + M, l - M)"
+          (implies_cnj (satisfiable_exn ans_guard)
+             (numeric_formula ("i ≤ max(k + l + " ^ ms ^ ", l + -" ^ ms ^ ")")));
+        assert_bool "fallback does not assert unguarded i <= k + l + M"
+          (not (implies_cnj (satisfiable_exn ans_guard)
+                  (numeric_formula ("i ≤ k + l + " ^ ms)))));
+      "min_int common equation survives negated orientation" >:: (fun () ->
+        (* When a common equation has constant -min_int = max_int + 1 in the
+           initial orientation (n - i - min_int = 0), orient_expandable_eq and
+           expand_atom_opt flip it to i - n + min_int = 0 instead of dropping it. *)
+        let min_s = string_of_int min_int in
+        let brs_min = [
+          [], numeric_formula ("n = i + " ^ min_s ^ " ∧ 0 ≤ i");
+          [], numeric_formula ("n = i + " ^ min_s ^ " ∧ i ≤ 0");
+        ] in
+        let preserve_min = vars_of_list [i; n] in
+        let _, _, ans_min, dsj_min = disjelim q ~target_vs:(VarSet.singleton n)
+            ~preserve:preserve_min ~bvs:preserve_min ~param_bvs:preserve_min
+            ~guess:false ~initstep:false brs_min in
+        let expected = numeric_formula ("n = i + " ^ min_s) in
+        assert_bool "common equation n = i + min_int is preserved in ans"
+          (implies_cnj (satisfiable_exn ans_min) expected);
+        List.iter (fun br ->
+            assert_bool "projected polytope preserves n = i + min_int"
+              (implies_cnj (satisfiable_exn br) expected))
+          dsj_min);
+      "exact transitive closure replaces looser oversized path with tighter one" >:: (fun () ->
+        (* In exact mode (triggered by an unrelated M*(M-1) variable coefficient),
+           if region 1 has both a looser path i <= j + M, j <= n + M (sum 2*M)
+           and a tighter path i <= k, k <= n (sum 0), exact closure replaces the
+           oversized edge so i <= max(n, m) is still generated. *)
+        let brs_tight = [
+          [], numeric_formula
+            ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n" ^
+             " ∧ l1 + 1/" ^ ms ^ " l2 ≤ k0 ∧ k0 ≤ 1/" ^ ms1 ^ " l2");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let preserve_tight = vars_of_list [i; j; k; n; m; l1; l2] in
+        let _, _, ans_tight, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_tight ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_tight in
+        assert_bool "tighter path i <= n survives alongside oversized i <= n + 2*M"
+          (implies_cnj (satisfiable_exn ans_tight) (numeric_formula "i ≤ max(n, m)")));
+    ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with

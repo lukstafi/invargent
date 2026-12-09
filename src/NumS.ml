@@ -263,6 +263,12 @@ let wset_partition_map f ws =
 
 module CombMap = Map.Make (struct type t = (mon * num) list
                            let compare = compare_comb end)
+module CombPairMap = Map.Make (struct
+    type t = (mon * num) list * (mon * num) list
+    let compare (a1, b1) (a2, b2) =
+      let c = compare_comb a1 a2 in
+      if c <> 0 then c else compare_comb b1 b2
+  end)
 type affine = (num * loc) CombMap.t
 let affine_to_ineqn af =
   CombMap.fold (fun vars (cst, lc) acc -> (vars, cst, lc)::acc)
@@ -741,9 +747,26 @@ let frac_of_num k =
 
 let num_fits_int k = source_fraction_opt k <> None
 
-let can_expand_w w =
-  let vars, cst, _ = norm_by_gcd w in
+let row_fits_int (vars, cst, _) =
   num_fits_int cst && List.for_all (fun (_, c) -> num_fits_int c) vars
+
+let row_vars_fit_sides (vars, _, _) =
+  List.for_all (fun (_, c) -> num_fits_int (abs_num c)) vars
+
+let row_fits_sides (vars, cst, _ as row) =
+  num_fits_int (abs_num cst) && row_vars_fit_sides row
+
+let can_expand_w w = row_fits_int (norm_by_gcd w)
+
+let orient_expandable_eq w =
+  if can_expand_w w then Some w
+  else
+    let neg = mult !/(-1) w in
+    if can_expand_w neg then Some neg else None
+
+let expandable_row ~equ w =
+  if equ then orient_expandable_eq w
+  else if can_expand_w w then Some w else None
 
 let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
 
@@ -791,6 +814,26 @@ let expand_sides_cst (vars, cst, loc) =
     | ts -> Add ts in
   pack left_vars, pack right_vars, cst, loc
 
+let unexpand_sides_cst ~cmp_v ((lhs, rhs), cst, lc) =
+  let lhs_w = flatten_term ~cmp_v lc lhs in
+  let rhs_w = flatten_term ~cmp_v lc rhs in
+  let lhs_mons, lhs_cst, _ = lhs_w in
+  diff ~cmp_v (lhs_mons, cst +/ lhs_cst, lc) rhs_w
+
+let canon_comb vars =
+  List.filter (fun (_, c) -> c <>/ !/0)
+    (map_reduce ~cmp_k:Mon.compare (+/) (!/0) vars)
+
+let split_sides_w (vars, cst, loc) =
+  let left, right = partition_map (fun (m, c) ->
+      if c >/ !/0 then Left (m, c) else Right (m, minus_num c))
+      (List.filter (fun (_, c) -> c <>/ !/0) vars) in
+  canon_comb left, canon_comb right, cst, loc
+
+let unsplit_sides_w ~cmp_v ((lhs, rhs), cst, lc) =
+  let combined = lhs @ List.map (fun (m, c) -> m, minus_num c) rhs in
+  norm_w ~cmp_v (combined, cst, lc)
+
 let expand_sides (vars, cst, _) =
   let left_vars, right_vars = split_signed_vars vars in
   let left_cst, right_cst =
@@ -808,22 +851,22 @@ let expand_sides (vars, cst, _) =
 let expand_cst cst =
   let j, k = frac_of_num cst in Cst (j, k)
 
-let unexpand_sides_cst ~cmp_v ((lhs, rhs), cst, lc) =
-  let lhs_w = flatten_term ~cmp_v lc lhs in
-  let rhs_w = flatten_term ~cmp_v lc rhs in
-  let lhs_mons, lhs_cst, _ = lhs_w in
-  diff ~cmp_v (lhs_mons, cst +/ lhs_cst, lc) rhs_w
-
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
   diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
 
-let expand_atom equ (_,_,loc as w) =
-  let row = norm_by_gcd w in
-  let left,right = try expand_sides row with Failure msg when msg="int_of_big_int" ->
+let expand_atom_row equ (_, _, loc as row) =
+  let left, right =
+    if row_fits_sides row then expand_sides row
+    else
       (* min_int is writable on the left even when its magnitude cannot be
          written on the right. Keep its original sign. *)
-      expand_w row,Cst (0,1) in
+      expand_w row, Cst (0,1) in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
+
+let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
+
+let expand_atom_opt equ w =
+  map_opt (expandable_row ~equ w) (expand_atom equ)
 
 (* Internal elimination uses unbounded rationals. A row is already known to
    be contradictory here; attaching printable source terms is optional. *)
@@ -900,9 +943,9 @@ let ans_to_num_formula (eqs, ineqs, optis, suboptis) =
   @ List.map expand_opti optis
   @ List.map expand_subopti suboptis
 
-let eqineq_to_num_formula (eqn, ineqn) =
-  List.map (expand_atom true) eqn
-  @ List.map (expand_atom false) ineqn
+let eqineq_to_num_formula_representable (eqn, ineqn) =
+  map_some (expand_atom_opt true) eqn
+  @ map_some (expand_atom_opt false) ineqn
 
 let cnj_to_num_formula (eqn, ineqn, optis, suboptis) =
   List.map (expand_atom true) eqn
@@ -984,12 +1027,80 @@ let ineq_transitive_cl ~cmp_v edge_l =
               nodes) nodes) nodes;
   edges
 
-let pr_transitive_cl ~cmp_v ppf edges =
-  let ineqn = Hashtbl.fold
+(* Transitive closure modulo constants in exact rationals. *)
+let w_transitive_cl edge_l =
+  let add_tighter key (cst, loc) edges =
+    match CombPairMap.find_opt key edges with
+    | Some (old_cst, _) when old_cst >=/ cst -> edges
+    | _ -> CombPairMap.add key (cst, loc) edges in
+  let nodes, edges =
+    List.fold_left (fun (nodes, edges) (t1, t2, cst, loc) ->
+        let nodes = CombMap.add t2 dummy_loc (CombMap.add t1 loc nodes) in
+        let edges = add_tighter (t1, t2) (cst, loc) edges in
+        nodes, edges)
+      (CombMap.empty, CombPairMap.empty) edge_l in
+  let edges =
+    CombMap.fold (fun i lc edges ->
+        add_tighter (i, i) (!/0, lc) edges)
+      nodes edges in
+  let node_keys = List.map fst (CombMap.bindings nodes) in
+  List.fold_left (fun edges k ->
+      List.fold_left (fun edges i ->
+          match CombPairMap.find_opt (i, k) edges with
+          | None -> edges
+          | Some (c1, lc1) ->
+            List.fold_left (fun edges j ->
+                match CombPairMap.find_opt (k, j) edges with
+                | None -> edges
+                | Some (c2, lc2) ->
+                  add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2) edges)
+              edges node_keys)
+        edges node_keys)
+    edges node_keys
+
+(* Transitive-closure table for [disjelim_aux]. Keeps the legacy [Hashtbl]
+   key order when every variable coefficient fits in [int], and switches to
+   exact [Num] keys when any coefficient exceeds [max_int] or equals [min_int]. *)
+module type SideTable = sig
+  type key
+  type t
+  val build : cmp_v:(var_name -> var_name -> int) -> w list -> t
+  val find_opt : t -> key -> (num * loc) option
+  val fold : (key -> num * loc -> 'a -> 'a) -> t -> 'a -> 'a
+  val unsplit : cmp_v:(var_name -> var_name -> int) -> key * num * loc -> w
+end
+
+let pr_transitive_cl (type k t)
+    (module S : SideTable with type key = k and type t = t) ~cmp_v ppf edges =
+  let ineqn = S.fold
     (fun key (cst, lc) ineqn ->
-      unexpand_sides_cst ~cmp_v (key, cst, lc)::ineqn)
+      S.unsplit ~cmp_v (key, cst, lc)::ineqn)
     edges [] in
   pr_ineqn ppf ineqn
+
+module TermSideTable : SideTable = struct
+  type key = term * term
+  type t = (key, num * loc) Hashtbl.t
+  let build ~cmp_v ws =
+    ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
+  let find_opt tbl k = Hashtbl.find_opt tbl k
+  let fold = Hashtbl.fold
+  let unsplit = unexpand_sides_cst
+end
+
+module ExactSideTable : SideTable = struct
+  type key = (mon * num) list * (mon * num) list
+  type t = (num * loc) CombPairMap.t
+  let build ~cmp_v:_ ws =
+    w_transitive_cl (List.map split_sides_w ws)
+  let find_opt tbl k = CombPairMap.find_opt k tbl
+  let fold = CombPairMap.fold
+  let unsplit = unsplit_sides_w
+end
+
+let choose_side_table all_fit =
+  if all_fit then (module TermSideTable : SideTable)
+  else (module ExactSideTable : SideTable)
 
 (* [b ≤ 0] implies [a ≤ 0] by itself exactly when [a - b] is a
    nonpositive constant: the rows share their linear part and [a] has the
@@ -4710,9 +4821,11 @@ let prune_redundant q ?(allow_weakening=false) ?localvs ?(guard=[]) ~initstep cn
   prune_redund ~allow_weakening ~cmp_v ~cmp_w (more_guard @ guard) cnj
 
 
-let ptope_mem ptope w_key w_c =
-  try w_c <=/ fst (Hashtbl.find ptope w_key)
-  with Not_found -> false
+let ptope_mem (type k t) (module S : SideTable with type key = k and type t = t)
+    ptope w_key w_c =
+  match S.find_opt ptope w_key with
+  | Some (c, _) -> w_c <=/ c
+  | None -> false
 
 (* Currently, [initstep] is only used to generate more -- redundant --
    [subopti] atoms. *)
@@ -4935,11 +5048,14 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
           proves (eqs, ineqs)
         with Terms.Contradiction _ -> false in
       let params = fvs_w order in
-      if List.for_all proves polytopes then Some (Right ([], arm))
-      else if initstep && VarSet.cardinal params = 1 &&
+      let expandable_arm = expandable_row ~equ:equation arm in
+      if List.for_all proves polytopes then
+        map_opt expandable_arm (fun arm -> Right ([], arm))
+      else if initstep && expandable_arm <> None && can_expand_w order &&
+          VarSet.cardinal params = 1 &&
           VarSet.subset params param_bvs && VarSet.is_empty (VarSet.inter params target_vs) &&
           List.for_all under_order polytopes
-      then Some (Right ([order], arm))
+      then map_opt expandable_arm (fun arm -> Right ([order], arm))
       (* Defer mixed-parameter guesses until the result interface settles. *)
       else if guess && List.exists (fun w ->
           VarSet.cardinal (VarSet.diff (fvs_w w) target_vs) > 1) [w1; w2]
@@ -5000,6 +5116,10 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
       common_equations @ List.filter (fun row ->
           not (zero_p (subst_w ~cmp_v known row))) common
     | _ -> common_equations in
+  (* Drop unrepresentable equations before redundancy checks so they neither
+     fail export nor cause representable inequalities to be pruned away.
+     Try both orientations so a [min_int] constant is not lost to [-min_int]. *)
+  let common_equations = map_some orient_expandable_eq common_equations in
   (*[* Format.printf
     "NumS.disjelim: polytope-ineqs=@\n%a@\nfaces=@\n%a@\nequations=@\n%a@\n%!"
     (pr_line_list "| " pr_ineqs) (List.map snd polytopes)
@@ -5121,8 +5241,11 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
         (List.filter (fun w -> not (zero_p (sum_w ~cmp_v e w))) tl)
     | e::tl -> idemp (e::ineqn) tl
     | [] -> ineqn in
-  (* Rather than using convex hull, we get the common equations directly. *)
-  let ineqn = idemp [] (List.sort nonq_cmp_w result) in
+  (* Rather than using convex hull, we get the common equations directly.
+     Keep [result] unfiltered for exact rational transitive closure below, and
+     filter [ineqn] before redundancy checks so an unrepresentable face cannot
+     prune a representable one. *)
+  let ineqn = List.filter can_expand_w (idemp [] (List.sort nonq_cmp_w result)) in
   (*[* Format.printf "NumS.disjelim: solution@\neqn=%a@\nineqn=%a@\n%!"
     pr_eqn common_equations pr_ineqn ineqn; *]*)
   let check_redund face ptope =
@@ -5152,44 +5275,45 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     | [] -> p1 in
   let ineqn = nonredundant [] ineqn in
   let ineqn = List.fold_left (fun known cap ->
-      if check false cap && not (check_redund cap known)
+      if can_expand_w cap && check false cap && not (check_redund cap known)
       then nonredundant [] (cap::known) else known) ineqn
       (aggregate_result_caps ~cmp_v ~uni_v:q.uni_v ~result_indices ~param_bvs polytopes ineqn) in
   (*[* Format.printf "NumS.disjelim: nonredundant@\nineqn=%a@\n%!"
     pr_ineqn ineqn; *]*)
   (* Generating opti atoms. *)
-  let brs_eqs = List.map
+  let brs_eqn = List.map
       (fun (_, _, (eqs, _)) ->
          let eqn = eqn_of_eqs eqs in
-         let eqn = eqn @ List.map (mult !/(-1)) eqn in
-         ineq_transitive_cl ~cmp_v (List.map expand_sides_cst eqn))
+         eqn @ List.map (mult !/(-1)) eqn)
       ptopes in
+  let (module OptS : SideTable) = choose_side_table
+      (List.for_all (List.for_all row_vars_fit_sides) brs_eqn &&
+       List.for_all row_vars_fit_sides result) in
+  let brs_eqs = List.map (OptS.build ~cmp_v) brs_eqn in
   (*[* let pr_hasheqs ppf h =
-    let eqs = Hashtbl.fold
-        (fun (lhs, rhs) (cst, lc) eqs ->
-           Eq (Add [lhs; expand_cst cst], rhs, lc)::eqs) h [] in
-    pr_formula ppf eqs in
+    let eqs = OptS.fold
+        (fun w_key (cst, lc) eqs ->
+           OptS.unsplit ~cmp_v (w_key, cst, lc)::eqs) h [] in
+    pr_eqn ppf eqs in
     Format.printf "NumS.disjelim: brs_eqs=@\n%a@\n%!"
     (pr_line_list "| " pr_hasheqs) brs_eqs; *]*)
   (* Transitive closure of resulting equations and inequalities. *)
-  let result = List.map expand_sides_cst result in
-  let result = ineq_transitive_cl ~cmp_v result in
-  let result = Hashtbl.fold
+  let result = OptS.build ~cmp_v result in
+  let result = OptS.fold
       (fun w_key (cst, loc) cnj -> (w_key, cst, loc)::cnj) result [] in
   let opt_cands = map_some
-      (fun ((w_lhs, w_rhs as w_key), w_cst, w_lc as w) ->
+      (fun (w_key, w_cst, _ as w) ->
          let inds = mapi_some
              (fun i eqs ->
-                try
-                  let e_cst, e_lc = Hashtbl.find eqs w_key in
-                  if e_cst =/ w_cst then Some i else None
-                with Not_found -> None)
+                match OptS.find_opt eqs w_key with
+                | Some (e_cst, _) when e_cst =/ w_cst -> Some i
+                | _ -> None)
              brs_eqs in
          if inds=[] then None
          else Some (w, ints_of_list inds))
       result in
-  (*[* let pr_opt_cand ppf (((w_lhs, w_rhs), w_cst, w_lc), inds) =
-    Format.fprintf ppf "%a:@ %s" pr_atom (Eq (w_lhs, w_rhs, w_lc))
+  (*[* let pr_opt_cand ppf ((w_key, w_cst, w_lc), inds) =
+    Format.fprintf ppf "%a:@ %s" pr_w (OptS.unsplit ~cmp_v (w_key, w_cst, w_lc))
       (String.concat "," (List.map string_of_int
                             (Ints.elements inds))) in
     Format.printf "NumS.disjelim: opt_cands=@\n%a@\n%!"
@@ -5202,13 +5326,13 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
          then Some (w1, w2) else None)
       (triangle opt_cands) in
   (*[* let unexpand_opti (dsj1, dsj2) =
-    unexpand_sides_cst ~cmp_v dsj1, unexpand_sides_cst ~cmp_v dsj2 in
+    OptS.unsplit ~cmp_v dsj1, OptS.unsplit ~cmp_v dsj2 in
   Format.printf "NumS.disjelim: initial optis=@\n%a@\n%!"
     pr_optis (List.map unexpand_opti optis); *]*)
   let optis = List.map
       (fun (dsj1, dsj2) ->
-         unexpand_sides_cst ~cmp_v dsj1,
-         unexpand_sides_cst ~cmp_v dsj2)
+         OptS.unsplit ~cmp_v dsj1,
+         OptS.unsplit ~cmp_v dsj2)
       optis in
   (* TODO: redundant conversion, remove [unexpand_sides] and
      [expand_opti] and implement [is_directed]? *)
@@ -5239,11 +5363,9 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
   (*[* Format.printf "NumS.disjelim: filtered optis=@\n%a@\n%!"
     pr_optis optis; *]*)
   (* Generating subopti atoms. *)
-  let ptopes_ineqs = List.map
-      (fun ptope ->
-         let p_ineqs = List.map expand_sides_cst ptope in
-         ineq_transitive_cl ~cmp_v p_ineqs)
-      faces in
+  let (module SubS : SideTable) = choose_side_table
+      (List.for_all (List.for_all row_vars_fit_sides) faces) in
+  let ptopes_ineqs = List.map (SubS.build ~cmp_v) faces in
   let add_subopti_cand c suboptis =
     (*[*
       let wf_of_choice = function
@@ -5300,10 +5422,10 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
             suboptis in               
   let suboptis =
     if ptopes_ineqs = [] then []
-    else Hashtbl.fold
+    else SubS.fold
         (fun w_key (cst, lc) suboptis ->
            add_subopti_cand
-             (Left (unexpand_sides_cst ~cmp_v (w_key, cst, lc),
+             (Left (SubS.unsplit ~cmp_v (w_key, cst, lc),
                     w_key, lc))
              suboptis)
         (List.hd ptopes_ineqs) [] in
@@ -5319,15 +5441,15 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
              Format.printf
              "NumS.disjelim: subopti step@\nleft=%a;@ right=%a@\nptope=%a@\n%!"
              pr_ineqn left pr_suboptis right
-             (pr_transitive_cl ~cmp_v) ptope; *]*)
+             (pr_transitive_cl (module SubS) ~cmp_v) ptope; *]*)
            List.fold_left (fun suboptis ->
                function
                | Left (_, w_c, _ as w, w_key, lc) as cand ->
-                 if ptope_mem ptope w_key w_c then cand::suboptis
-                 else Hashtbl.fold
+                 if ptope_mem (module SubS) ptope w_key w_c then cand::suboptis
+                 else SubS.fold
                      (fun w2_key (cst2, lc2) suboptis ->
                         let w2 =
-                          unexpand_sides_cst ~cmp_v (w2_key, cst2, lc2) in
+                          SubS.unsplit ~cmp_v (w2_key, cst2, lc2) in
                         match direct_opti (w, w2) with
                         | Some (_, ovs, _, _, _)
                           when not (!primary_only_target &&
@@ -5353,7 +5475,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                  let aux w w_key w' w'_key
                      w3_key (cst3, lc3) suboptis =
                    let w3 =
-                     unexpand_sides_cst ~cmp_v (w3_key, cst3, lc3) in
+                     SubS.unsplit ~cmp_v (w3_key, cst3, lc3) in
                    match direct_opti (w, w3) with
                    | Some (_, ovs, _, _, _)
                      when not (!primary_only_target &&
@@ -5371,11 +5493,11 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                           (Right (w3, w', w3_key, w'_key, lc)) suboptis
                       | _ -> suboptis)
                    | _ -> suboptis in
-                 if ptope_mem ptope w1_key w1_c ||
-                    ptope_mem ptope w2_key w2_c
+                 if ptope_mem (module SubS) ptope w1_key w1_c ||
+                    ptope_mem (module SubS) ptope w2_key w2_c
                  then cand::suboptis
-                 else Hashtbl.fold (aux w1 w1_key w2 w2_key) ptope
-                     (Hashtbl.fold (aux w2 w2_key w1 w1_key) ptope
+                 else SubS.fold (aux w1 w1_key w2 w2_key) ptope
+                     (SubS.fold (aux w2 w2_key w1 w1_key) ptope
                         suboptis))
              [] suboptis)
         suboptis (List.tl ptopes_ineqs) in
@@ -5482,7 +5604,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
     List.map expand_subopti suboptis @
     List.map (expand_atom true) (more_eqn @ common_equations)
   @ List.map (expand_atom false) (more_ineqn @ ineqn),
-  List.combine region_idxs (List.map (eqineq_to_num_formula % un_ans) polytopes)
+  List.combine region_idxs
+    (List.map (eqineq_to_num_formula_representable % un_ans) polytopes)
 
 let cleanup ~preserve cnj =
   List.filter
