@@ -89,14 +89,21 @@ let check_model ?full ?entry ?int annot model =
 let check_answer ?int annot =
   with_settings ?int (fun () -> Horn.check_answer annot)
 
-let export_and_check_annot ?header ?(validate_model=false) annot =
+let export_and_check_annot ?entry ?(headers = []) ?ex_heads
+    ?(expected_verdict = "sat") ?(validate_model = false) annot =
+  if validate_model && expected_verdict <> "sat" then
+    invalid_arg
+      "export_and_check_annot: validate_model requires expected_verdict = \"sat\"";
   Checker.check_program annot;
-  with_export_annot annot (fun file text ->
-      Option.iter (assert_header text) header;
+  with_export_annot ?entry annot (fun file text ->
+      List.iter (assert_header text) headers;
+      Option.iter (fun n ->
+          assert_header text (Printf.sprintf "; Existential heads: %d." n))
+        ex_heads;
       check_answer annot;
-      with_spacer file (fun answer model ->
-          assert_equal ~printer:Fun.id "sat" answer;
-          if validate_model then check_model annot model))
+      with_spacer file (fun verdict model ->
+          assert_equal ~printer:Fun.id expected_verdict verdict;
+          if validate_model then check_model ?entry annot model))
 
 (* Program with a shadowed [h] surviving abstraction inside an unrewritten
    existential parameter [Ex1 ex_param] under constraint [1 <= h]. *)
@@ -551,7 +558,8 @@ let () =
         let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
         let lin v = NumDefs.Lin (1, 1, v) in
         let cst i = NumDefs.Cst (i, 1) in
-        let export_and_check ?header annot = export_and_check_annot ?header annot in
+        let export_and_check ?header annot =
+          export_and_check_annot ~headers:(Option.to_list header) annot in
         (* Reproducer from #186: [loop] shadows [f]'s [h] in its constraint. *)
         let reproducer =
           let local_sch = [k; h], [leq (cst 0) (lin h); leq (lin k) (lin h)],
@@ -653,15 +661,8 @@ let () =
         let loop_sch = [k; h], [leq (cst 0) (lin h); leq (lin h) (lin k)],
                        Fun (num_v k, unit_t) in
         let check_case ?entry ~headers ~ex_heads ~expected_verdict annot =
-          Checker.check_program annot;
-          with_export_annot ?entry annot (fun file text ->
-              List.iter (assert_header text) headers;
-              assert_header text (Printf.sprintf "; Existential heads: %d." ex_heads);
-              check_answer annot;
-              with_spacer file (fun verdict model ->
-                  assert_equal ~printer:Fun.id expected_verdict verdict;
-                  if expected_verdict = "sat" then
-                    check_model ?entry annot model)) in
+          export_and_check_annot ?entry ~headers ~ex_heads ~expected_verdict
+            ~validate_model:(expected_verdict = "sat") annot in
         let mk_nested ~outer_f ~g_prov ~call_loop =
           let loop_body =
             Lam (None,
@@ -837,7 +838,7 @@ let () =
            numeric sum whose break hint must not split the SMT-LIB header comment. *)
         let h_plus_1 = num (NumDefs.Add [lin h; cst 1]) in
         export_and_check_annot ~validate_model:true
-          ~header:"; inv_f_loop: f_loop : Ex1 (h + 1) → (), over h\n"
+          ~headers:["; inv_f_loop: f_loop : Ex1 (h + 1) → (), over h\n"]
           (surviving_ex_shadow ~h h_plus_1);
         assert_equal ~printer:Fun.id "Ex1 (h + 1)"
           (Horn.typ_str (TCons (Extype 1, [h_plus_1])));
@@ -870,7 +871,7 @@ let () =
            ITypConstr (None, CNam "Cap", [Defs.Lattice_sort], loc);
            ILetVal (None, PVar ("f", loc), f_body, f_sch, ["f", f_sch], no_choices, Inferred, loc)] in
         export_and_check_annot ~validate_model:true
-          ~header:("; pre_f: f : Cap (" ^ expected_join ^ ") → Integer h → (), over h\n")
+          ~headers:["; pre_f: f : Cap (" ^ expected_join ^ ") → Integer h → (), over h\n"]
           long_lat_annot;
         assert_equal ~printer:Fun.id expected_join (Horn.typ_str long_join_ty));
 
