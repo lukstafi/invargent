@@ -5393,7 +5393,7 @@ let bad_bot = use_between (let y = LBot in y)
 
         assert_checker_witness ~label:"unreferenceable GADT compound lattice index"
           ~substr:"lattice existential requires a term witness" {|
-lattice A
+lattice A, B
 datatype Cap : lattice
 datatype WrapJoin
 datacons WrapJoin : ∀e. Cap (e ⊔ A) ⟶ WrapJoin
