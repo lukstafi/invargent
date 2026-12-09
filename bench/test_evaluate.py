@@ -3568,6 +3568,76 @@ class BudgetHintsTest(unittest.TestCase):
             )
             self.assertEqual(by_strat["all"]["budget_hints"], "")
 
+    def test_ablation_automatic_retry_preserves_budget_hints(self):
+        # When a parallel run times out and the automatic serial retry rejects
+        # with budget hints, ablation.csv keeps the retry's detail and hints.
+        rows = [["binary_plus_harder", "gadt", "", "", ""]]
+        calls = {}
+
+        def fake_infer_alone(row, args, disable, source_bytes):
+            key = tuple(disable)
+            calls[key] = calls.get(key, 0) + 1
+            if not disable:
+                return {
+                    "verdict": "accepts", "time": 0.10, "signature": "val f : Integer 0",
+                    "reached": ["fixed_for_retry"], "detail": "", "budget_hints": [],
+                }
+            if disable == ["fixed_for_retry"] and calls[key] == 1:
+                return {
+                    "verdict": "timeout", "time": 180.0, "signature": None,
+                    "reached": None, "detail": "", "budget_hints": [],
+                }
+            return {
+                "verdict": "rejects", "time": 0.40, "signature": None,
+                "reached": ["fixed_for_retry"],
+                "detail": "No answer in num: numerical abduction failed",
+                "budget_hints": [
+                    "-num_abduction_timeout",
+                    "-num_abduction_candidates",
+                    "-num_abduction_fail",
+                ],
+            }
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-ablation-retry-hints-", dir=temp_parent()
+        ) as out:
+            args = types.SimpleNamespace(
+                infer_timeout=180, jobs=1, out=out, ablation_full=False
+            )
+            tc = [
+                "date: 2026-12-09T00:00:00",
+                "invargent: deadbeef",
+                "compiler_sha256: " + "a" * 64,
+                "ocaml: 5.5.1",
+                "z3: Z3 version 5.4.1 - 64 bit",
+                "box: test-box",
+                "machine: test",
+            ]
+            stderr_buf = io.StringIO()
+            with mock.patch.object(
+                evaluate, "strategies", return_value=["fixed_for_retry"]
+            ), mock.patch.object(
+                evaluate, "read_fixture",
+                side_effect=lambda name: (name.encode("utf-8"), "h_" + name),
+            ), mock.patch.object(
+                evaluate, "infer_alone", side_effect=fake_infer_alone
+            ), contextlib.redirect_stderr(stderr_buf):
+                evaluate.ablation(rows, args, tc)
+
+            _, _, records = evaluate.read_csv_with_header(
+                os.path.join(out, "ablation.csv"), strict=True
+            )
+            by_strat = {r["strategy"]: r for r in records}
+            retry_row = by_strat["fixed_for_retry"]
+            self.assertEqual(retry_row["outcome"], "unstable (timeout, then rejects)")
+            self.assertEqual(
+                retry_row["detail"], "No answer in num: numerical abduction failed"
+            )
+            self.assertEqual(
+                retry_row["budget_hints"],
+                "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
+            )
+
     def test_ablation_and_recheck_live_budget_hints(self):
         if not os.path.exists(evaluate.EXE):
             raise AssertionError(

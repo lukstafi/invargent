@@ -1533,10 +1533,16 @@ def ablation(rows, args, tc):
     for (name, s), r in off.items():
         outcome = compare(base[name], r)
         if outcome != "same":
-            again = compare(
-                base[name], infer_alone(by_name[name], args, [s], sources[name]))
+            retry = infer_alone(by_name[name], args, [s], sources[name])
+            again = compare(base[name], retry)
             if again != outcome:
                 outcome = "unstable (%s, then %s)" % (outcome, again)
+                if r["verdict"] in ("timeout", "killed") and retry["verdict"] == "rejects":
+                    r = dict(
+                        r,
+                        detail=r["detail"] or retry["detail"],
+                        budget_hints=retry["budget_hints"],
+                    )
         cells[(name, s)] = (outcome, r)
     tc = tc + [load_average_line(load_start)]
     write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
