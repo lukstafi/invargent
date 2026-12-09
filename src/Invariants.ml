@@ -3205,6 +3205,10 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     | NumS.Projection_limit -> None in
   try
     let rec settle ((pass, ans_res, rol, sol) as answer) =
+      (* The fixpoint loop converged; post-convergence refusals (reachable
+         asserts, unreachable arms, hidden extrema) must not inherit budget or
+         dead-code flags left behind by earlier passes. *)
+      Defs.clear_solver_flags ();
       (* An inconsistent residual would make every assert-false guard
          appear unreachable. *)
       let residual_state = satisfiable q empty_state ans_res in

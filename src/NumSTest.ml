@@ -3674,6 +3674,35 @@ let tests = "NumS" >::: [
     assert_bool "unit-coefficient witness keeps relational n <= l + 2 instead of n <= 3"
       (equiv "n ≤ l + 2" ans_unit));
 
+  "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
+    let saved_flags = save_abd_flags ()
+    and saved_nodeadcode = !nodeadcode
+    and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        restore_abd_flags saved_flags;
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        nodeadcode := true;
+        let vn = VNam (Int_sort, "n") in
+        let q = make_q ~unis:[vn] [vn] in
+        let bvs = VarSet.singleton vn in
+        (* 1. Contradictory premise raises Contradiction before Joint.abd runs. *)
+        abd_fail_flag := true;
+        (match abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[]
+                 [true, [], numeric_formula "n = 0 ∧ n = 1", numeric_formula "0 ≤ n"] with
+         | _ -> assert_failure "expected Contradiction on unsatisfiable premise"
+         | exception Terms.Contradiction _ ->
+           assert_bool "early Contradiction must clear stale abd_fail_flag"
+             (not !abd_fail_flag));
+        (* 2. Empty branch list succeeds without calling Joint.abd. *)
+        abd_fail_flag := true;
+        let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] [] in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
+        assert_bool "empty branch list must clear stale abd_fail_flag"
+          (not !abd_fail_flag)));
+
 ]
 
 

@@ -38,7 +38,7 @@ let debug_dep = ref 0
 
 module JointAbduction (P : ABD_PARAMS) = struct
 
-  let abd ?(probe = fun f -> f ()) args ~discard (init_validation : P.validation)
+  let abd ?(probe = fun f -> f ()) ?probe_acc args ~discard (init_validation : P.validation)
       ~validate ~neg_validate
       init_acc brs =
     P.abd_fail_flag := false;
@@ -55,12 +55,13 @@ module JointAbduction (P : ABD_PARAMS) = struct
           (List.map atom_loc concl) in
       if exhausted || discarded then (
         (* [abd_simple] is heuristic, so a clean [None] on [(init_acc,
-           init_discard)] shows only that it found no answer for that branch
-           alone within its budgets. In that case, keep [abd_fail_flag] clear
+           init_discard)] (or [probe_acc], when forced unconditional equations
+           are supplied) shows only that it found no answer for that branch
+           within its budgets. In that case, keep [abd_fail_flag] clear
            and discard timeout/candidate flags set only while backtracking over
            discarded accumulators. *)
         let saved = Defs.save_solver_flags () in
-        let unsolvable b =
+        let unsolvable_from acc b =
           probe (fun () ->
               Defs.term_abd_timeout_flag := false;
               Defs.num_abd_timeout_flag := false;
@@ -69,7 +70,7 @@ module JointAbduction (P : ABD_PARAMS) = struct
               Defs.deadcode_flag := false;
               match P.abd_simple args ~discard:init_discard
                       ~validation:init_validation ~validate ~neg_validate
-                      init_acc b with
+                      acc b with
               | None ->
                 let hit_budget =
                   !Defs.term_abd_timeout_flag || !Defs.num_abd_timeout_flag
@@ -96,6 +97,11 @@ module JointAbduction (P : ABD_PARAMS) = struct
               | exception _ ->
                 Defs.restore_solver_flags saved;
                 false) in
+        let unsolvable b =
+          unsolvable_from init_acc b ||
+          (match probe_acc with
+           | Some acc -> unsolvable_from acc b
+           | None -> false) in
         let is_unsolvable =
           unsolvable br ||
           (match !culprit with
@@ -139,7 +145,11 @@ module JointAbduction (P : ABD_PARAMS) = struct
 
     and check_aside fails best discard acc validation
         done_brs = function
-      | [] -> acc
+      | [] ->
+        (* Discard timeout/candidate/deadcode flags set only on abandoned
+           branch orderings once joint abduction finds an answer. *)
+        Defs.restore_solver_flags saved_entry;
+        acc
       | br::aside_brs as all_aside ->
         (*[* let ddepth = incr debug_dep; !debug_dep in *]*)
         (*[* Format.printf
