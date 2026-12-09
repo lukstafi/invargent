@@ -42,6 +42,16 @@ let merge_num_budget_flags ~saved (f : solver_flags) : solver_flags = {
   num_fail = saved.num_fail || f.num_fail;
 }
 
+(* Each [Abduction.abd] attempt resets its own abduction flags; preserve
+   loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
+   replacing the seven per-attempt abduction flags with the latest attempt's. *)
+let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_flags = {
+  call with
+  deadcode = base.deadcode || call.deadcode;
+  iter_timeout = base.iter_timeout || call.iter_timeout;
+  unfinished_postcond = base.unfinished_postcond || call.unfinished_postcond;
+}
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (_ : Sort.NUM)
@@ -171,6 +181,7 @@ module Make
               | PredVarB (i, _, _, _) -> is_rec_exchi i
               | _ -> false) prem) in
         { is_nonrec; prem; concl }) brs in
+    let allow_fractional = Host.allow_fractional branches in
     let init_solution =
       List.fold_left (fun acc i ->
           let p = Quantifier.pred_of_id q i in
@@ -481,13 +492,14 @@ module Make
           let abd_res =
             Host.abd q.op ~bvs ~xbvs ~orig_ren
               ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
+              ~allow_fractional
               ~round:st.rounds ~trace_site:"main" ~recover_caller
               ~discard:st.discard abd_brs neg_cns1 in
           match abd_res with
           | Error f ->
-            Step_backtrack { f with flags = merge_flags flags f.flags }
+            Step_backtrack { f with flags = replace_abd_flags ~base:flags ~call:f.flags }
           | Ok ((_cand_bvs, alien_eqs, (vs, ans)), abd_flags) ->
-            let flags = merge_flags flags abd_flags in
+            let flags = replace_abd_flags ~base:flags ~call:abd_flags in
             let split_res =
               try
                 if settings.check_negatives && facts.check_negatives then
@@ -599,13 +611,15 @@ module Make
                           match
                             Host.abd q'.op ~bvs:recbvs ~xbvs ~orig_ren
                               ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
+                              ~allow_fractional
                               ~round:st.rounds ~trace_site:"postcond"
                               ~recover_caller:false ~discard:st.discard pbrs []
                           with
                           | Ok ((_, p_alien_eqs, (p_vs, dans_ans)), p_flags) ->
                             assert (VarMap.is_empty p_alien_eqs);
                             assert (p_vs = []);
-                            postcond_flags := merge_flags !postcond_flags p_flags;
+                            postcond_flags :=
+                              replace_abd_flags ~base:!postcond_flags ~call:p_flags;
                             postcond_forcing := dans_ans @ !postcond_forcing
                           | Error _ ->
                             (* Discard postcondition-abduction failure flags,
@@ -872,7 +886,7 @@ module Make
           None
         with
         | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
-        | _ -> None in
+        | Sort.Charge_limit -> None in
       let settle_flags = ref flags in
       try
         let residual_state = MS.satisfiable q MS.empty_state ans_res in

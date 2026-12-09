@@ -63,16 +63,18 @@ module Num_sort : Sort.S
     NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows f
 
   let finite_equiv = None
+  let make_cmp q_ops = Some (NumS.make_cmp q_ops)
 
   let satisfiable ?charge_label ?state f =
     match charge_label with
     | None -> NumS.satisfiable ?state f
     | Some label ->
-      NumS.satisfiable_charged ~charge:(NumS.traced_row_charge label) ?state f
+      try NumS.satisfiable_charged ~charge:(NumS.traced_row_charge label) ?state f
+      with NumS.Projection_limit -> Aux.Left Sort.Charge_limit
 
   let implies_cnj state f = NumS.implies_cnj state f
-  let holds q avs st f = NumS.holds q avs st f
-  let abductive_holds q ~bvs st f = NumS.abductive_holds q ~bvs st f
+  let holds ?cmp_v q avs st f = NumS.holds ?cmp_v q avs st f
+  let abductive_holds ?cmp_v q ~bvs st f = NumS.abductive_holds ?cmp_v q ~bvs st f
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, nsb, rem =
@@ -96,14 +98,8 @@ module Num_sort : Sort.S
 
   let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
       brs =
-    let avs, abd_f, ans, indexed =
-      NumS.disjelim_indexed q ?previous ~target_vs ~preserve ~bvs ~param_bvs
-        ~guess ~initstep brs in
-    let n = List.length brs in
-    let arr = Array.make n None in
-    List.iter (fun (idx, f) ->
-        if idx >= 0 && idx < n then arr.(idx) <- Some f) indexed;
-    avs, abd_f, ans, Array.to_list arr
+    NumS.disjelim_indexed q ?previous ~target_vs ~preserve ~bvs ~param_bvs
+      ~guess ~initstep brs
 
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
     NumS.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2
@@ -128,11 +124,12 @@ module Order_sort : Sort.S
 
   let satisfiable_sorted f = Aux.is_right (OrderS.satisfiable f)
   let finite_equiv = None
+  let make_cmp _ = None
 
   let satisfiable ?charge_label:_ ?state f = OrderS.satisfiable ?state f
   let implies_cnj state f = OrderS.implies_cnj state f
-  let holds = OrderS.holds
-  let abductive_holds = OrderS.abductive_holds
+  let holds ?cmp_v:_ = OrderS.holds
+  let abductive_holds ?cmp_v:_ = OrderS.abductive_holds
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, _, rem =
@@ -152,7 +149,10 @@ module Order_sort : Sort.S
 
   let disjelim q ?previous:_ ~target_vs ~preserve ~bvs:_ ~param_bvs:_ ~guess:_
       ~initstep brs =
-    OrderS.disjelim q ~target_vs ~preserve ~initstep brs
+    let avs, abd_f, ans, opts =
+      OrderS.disjelim q ~target_vs ~preserve ~initstep brs in
+    avs, abd_f, ans,
+    Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts
 
   let converge q ?recover_caps:_ ?localvs ?guard ?suppliers:_ ~initstep c1 c2 =
     OrderS.converge q ?localvs ?guard ~initstep c1 c2
@@ -177,11 +177,12 @@ module Lattice_sort : Sort.S
 
   let satisfiable_sorted f = Aux.is_right (LatticeS.satisfiable f)
   let finite_equiv = Some (fun f1 f2 -> LatticeS.equiv_formula f1 f2)
+  let make_cmp _ = None
 
   let satisfiable ?charge_label:_ ?state f = LatticeS.satisfiable ?state f
   let implies_cnj state f = LatticeS.implies_cnj state f
-  let holds = LatticeS.holds
-  let abductive_holds = LatticeS.abductive_holds
+  let holds ?cmp_v:_ = LatticeS.holds
+  let abductive_holds ?cmp_v:_ = LatticeS.abductive_holds
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, _, rem =
@@ -201,7 +202,10 @@ module Lattice_sort : Sort.S
 
   let disjelim q ?previous:_ ~target_vs ~preserve ~bvs:_ ~param_bvs:_ ~guess:_
       ~initstep brs =
-    LatticeS.disjelim q ~target_vs ~preserve ~initstep brs
+    let avs, abd_f, ans, opts =
+      LatticeS.disjelim q ~target_vs ~preserve ~initstep brs in
+    avs, abd_f, ans,
+    Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts
 
   let converge q ?recover_caps:_ ?localvs ?guard ?suppliers:_ ~initstep c1 c2 =
     LatticeS.converge q ?localvs ?guard ~initstep c1 c2
@@ -240,7 +244,20 @@ module Host : Sort.HOST with type discard = Abduction.discarded = struct
 
   let is_solver_limit = Invariants.is_solver_limit_with
 
-  let abd q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars ~round
+  let allow_fractional (brs : Problem.raw_branch list) =
+    let written_frac =
+      Aux.concat_map (fun (br : Problem.raw_branch) ->
+          Aux.map_some (function
+              | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as a))
+                when not (Abduction.is_integral_num_atom a) -> Some a
+              | _ -> None)
+            (br.prem @ br.concl))
+        brs in
+    if written_frac = [] then fun _ -> false
+    else fun a -> List.exists (NumDefs.eq_atom a) written_frac
+
+  let abd q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
+      ~allow_fractional ~round
       ~trace_site ~recover_caller ~discard brs neg_cns =
     let raw_brs = List.map (fun (br : Problem.abd_branch) ->
         br.is_nonrec,
@@ -249,7 +266,7 @@ module Host : Sort.HOST with type discard = Abduction.discarded = struct
     match
       with_captured_flags (fun () ->
           Abduction.abd q ~bvs ~xbvs:(to_int_xbvs xbvs) ~orig_ren
-            ~b_of_v ~upward_of ~nonparam_vars ~iter_no:round
+            ~b_of_v ~upward_of ~nonparam_vars ~allow_fractional ~iter_no:round
             ~trace_site ~recover_caller ~discard raw_brs neg_cns)
     with
     | Ok (res, flags) -> Ok (res, flags)

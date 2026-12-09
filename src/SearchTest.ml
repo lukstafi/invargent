@@ -235,8 +235,9 @@ let tests = "Search" >::: [
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
           let sort_discards _ _ = []
           let is_solver_limit _ _ = false
+          let allow_fractional _ _ = false
           let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
-              ~nonparam_vars:_ ~round ~trace_site:_ ~recover_caller:_
+              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_ ~recover_caller:_
               ~discard:_ _ _ =
             incr abd_calls;
             if round = 0 then
@@ -316,6 +317,7 @@ let tests = "Search" >::: [
              SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
                ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
                ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
+               ~allow_fractional:(fun _ -> false)
                ~round:2 ~trace_site:"test" ~recover_caller:false
                ~discard:SearchAdapters.Host.no_discard brs []
            with
@@ -345,6 +347,7 @@ let tests = "Search" >::: [
             SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
               ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
               ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
+              ~allow_fractional:(fun _ -> false)
               ~round:2 ~trace_site:"test" ~recover_caller:false
               ~discard:SearchAdapters.Host.no_discard brs []
           with
@@ -454,4 +457,93 @@ let rec id = function Z -> Z | S x -> S (id x)
     run_new_search_fixture "order_security";
   "New_search fixture: lattice sort (lattice_guard)" >::
     run_new_search_fixture "lattice_guard";
+
+  "New_search preserves #313 fractional-premise allowlist" >:: (fun () ->
+      let frac_loop_src = {|
+external let at_most_three_halves : ∀n[2 n ≤ 3]. Integer n → Bool = "fun _ -> true"
+external let at_most_succ : ∀n, k[n ≤ k + 1]. Integer n → Integer k → Bool = "fun _ _ -> true"
+let f b n =
+  let rec loop k =
+    if b then at_most_succ n k else loop k in
+  if at_most_three_halves n then loop 0 else False
+|} in
+      let fl_sigs, fl_annot =
+        infer_source_with ~search:InvarGenT.New_search ~check:true frac_loop_src in
+      let fl_actual =
+        Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" fl_sigs) in
+      assert_bool
+        ("New_search fractional-premise loop should tighten past n <= 3/2, got: " ^ fl_actual)
+        (signature_tokens fl_actual =
+         signature_tokens "∀n[n ≤ 0]. Bool → Integer n → Bool");
+      Checker.check_program fl_annot;
+      let written_frac_src = {|
+external let mk_half : ∀x. Num x → ∃n[n ≤ 1/2 ∧ x ≤ n]. Integer n = "fun _ -> 0"
+external let nonpos : ∀n[n ≤ 0]. Integer n → Bool = "fun n -> n <= 0"
+let check_half : ∀x. Num x → Bool = fun x ->
+  let n = mk_half x in nonpos n
+|} in
+      let wf_sigs, wf_annot =
+        infer_source_with ~search:InvarGenT.New_search ~check:true written_frac_src in
+      let wf_actual =
+        Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
+      assert_bool
+        ("New_search written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
+        (signature_tokens wf_actual =
+         signature_tokens "∀x. Num x → Bool");
+      Checker.check_program wf_annot);
+
+  "NumDefs.ratio compares large quotients without fixed-width overflow" >:: (fun () ->
+      let big1 = 1 lsl 32 in
+      let big2 = 1 lsl 33 in
+      let r1 =
+        NumDefs.div_ratio (NumDefs.ratio_of_pair big1 1)
+          (NumDefs.ratio_of_pair 1 big1) in
+      let r2 =
+        NumDefs.div_ratio (NumDefs.ratio_of_pair big2 1)
+          (NumDefs.ratio_of_pair 1 big1) in
+      assert_bool "2^64 must not equal 2^65" (not (NumDefs.equal_ratio r1 r2));
+      assert_bool "2^64 must equal itself" (NumDefs.equal_ratio r1 r1));
+
+  "clean later abduction pass clears stale per-attempt budget flags" >:: (fun () ->
+      let module Mock_sorts = struct let sorts = [] end in
+      let b = Terms.fresh_typ_var () in
+      let module Mock_host : Sort.HOST with type discard = int = struct
+        type discard = int
+        let no_discard = 0
+        let is_empty_discard d = d = 0
+        let cut _ _ _ = None
+        let sort_discards _ _ = []
+        let is_solver_limit _ _ = false
+        let allow_fractional _ _ = false
+        let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
+            ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
+            ~recover_caller:_ ~discard:_ _ _ =
+          if round = 0 then
+            (* Pass 0 succeeds after an internal timeout flag was raised. *)
+            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                { Defs.empty_solver_flags with num_timeout = true })
+          else
+            (* Later passes succeed cleanly; stale num_timeout must clear. *)
+            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                Defs.empty_solver_flags)
+        let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let module Mock_legacy : Sort.LEGACY = struct
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+      end in
+      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let brs = [
+        [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
+        [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
+      ] in
+      match S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
+              Defs.empty_q [] (Hashtbl.create 1) brs with
+      | Ok res ->
+        assert_bool "stale num_timeout from pass 0 must be cleared by clean later passes"
+          (not res.flags.num_timeout)
+      | Error (f, _) ->
+        assert_failure ("expected mock convergence, got: " ^ Printexc.to_string f.exn));
 ]

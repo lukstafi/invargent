@@ -4,6 +4,11 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+(** Raised or returned in [Aux.Left] by {!S.satisfiable} when a charged
+    row-budget check exhausts its limit (distinct from [Terms.Contradiction]
+    and unexpected runtime failures). *)
+exception Charge_limit
+
 (** Uniform interface for a non-term constraint sort ([OrderS], [LatticeS],
     [NumS]).
 
@@ -45,15 +50,21 @@ module type S = sig
       fixpoint progress past [Settings.t.budget]. *)
   val finite_equiv : (formula -> formula -> bool) option
 
+  (** Optional per-pass variable comparator cached across one [split] pass
+      (used by the numeric sort to avoid re-ranking on every atom). *)
+  val make_cmp : Defs.quant_ops -> (Defs.var_name -> Defs.var_name -> int) option
+
   val satisfiable :
     ?charge_label:string -> ?state:state -> formula -> (exn, state) Aux.choice
 
   val implies_cnj : state -> formula -> bool
 
   val holds :
+    ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
     Defs.quant_ops -> Defs.VarSet.t -> state -> formula -> state
 
   val abductive_holds :
+    ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
     Defs.quant_ops -> bvs:Defs.VarSet.t -> state -> formula -> state * formula
 
   val separate_subst :
@@ -110,7 +121,7 @@ module type S = sig
     guess:bool ->
     initstep:bool ->
     (formula * formula) list ->
-    Defs.var_name list * formula * formula * formula option list
+    Defs.var_name list * formula * formula * (int * formula) list
 
   val converge :
     Defs.quant_ops ->
@@ -175,6 +186,11 @@ module type HOST = sig
   (** Whether [exn] with diagnostic [flags] is an explicit solver budget stop. *)
   val is_solver_limit : Defs.solver_flags -> exn -> bool
 
+  (** Build the allowlist of written fractional numeric atoms from the original
+      branches (#313) so inferred fractional bounds are not rounded by the
+      integer pre-check. *)
+  val allow_fractional : Problem.raw_branch list -> (NumDefs.atom -> bool)
+
   (** Multi-sort abduction. [round] is passed solely for the legacy [Abduction]
       adapter; both [Ok] and [Error] return explicit {!Defs.solver_flags}. *)
   val abd :
@@ -185,6 +201,7 @@ module type HOST = sig
     b_of_v:(Defs.var_name -> Defs.var_name) ->
     upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
     nonparam_vars:Defs.VarSet.t ->
+    allow_fractional:(NumDefs.atom -> bool) ->
     round:int ->
     trace_site:string ->
     recover_caller:bool ->

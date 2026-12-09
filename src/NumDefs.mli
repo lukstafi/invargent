@@ -123,3 +123,11 @@ val pr_nsubst :
   Format.formatter -> term Defs.VarMap.t -> unit
 
 val term_no_parens : term -> bool
+
+(** Exact rational coefficient arithmetic for witness alignment without
+    fixed-width overflow. *)
+type ratio
+val ratio_of_pair : int -> int -> ratio
+val div_ratio : ratio -> ratio -> ratio
+val inv_ratio : ratio -> ratio
+val equal_ratio : ratio -> ratio -> bool

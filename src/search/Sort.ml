@@ -4,6 +4,8 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+exception Charge_limit
+
 module type S = sig
   val sort : Defs.sort
   val handles_sort : Defs.sort -> bool
@@ -21,15 +23,19 @@ module type S = sig
   val satisfiable_sorted : formula -> bool
   val finite_equiv : (formula -> formula -> bool) option
 
+  val make_cmp : Defs.quant_ops -> (Defs.var_name -> Defs.var_name -> int) option
+
   val satisfiable :
     ?charge_label:string -> ?state:state -> formula -> (exn, state) Aux.choice
 
   val implies_cnj : state -> formula -> bool
 
   val holds :
+    ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
     Defs.quant_ops -> Defs.VarSet.t -> state -> formula -> state
 
   val abductive_holds :
+    ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
     Defs.quant_ops -> bvs:Defs.VarSet.t -> state -> formula -> state * formula
 
   val separate_subst :
@@ -86,7 +92,7 @@ module type S = sig
     guess:bool ->
     initstep:bool ->
     (formula * formula) list ->
-    Defs.var_name list * formula * formula * formula option list
+    Defs.var_name list * formula * formula * (int * formula) list
 
   val converge :
     Defs.quant_ops ->
@@ -135,6 +141,7 @@ module type HOST = sig
   val cut : Defs.sort -> Terms.formula -> discard -> (Defs.sort * discard) option
   val sort_discards : Defs.sort -> discard -> Terms.formula list
   val is_solver_limit : Defs.solver_flags -> exn -> bool
+  val allow_fractional : Problem.raw_branch list -> (NumDefs.atom -> bool)
 
   val abd :
     Defs.quant_ops ->
@@ -144,6 +151,7 @@ module type HOST = sig
     b_of_v:(Defs.var_name -> Defs.var_name) ->
     upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
     nonparam_vars:Defs.VarSet.t ->
+    allow_fractional:(NumDefs.atom -> bool) ->
     round:int ->
     trace_site:string ->
     recover_caller:bool ->

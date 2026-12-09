@@ -3,7 +3,8 @@
    Scope and boundary (closed, syntactic parsetree check):
    - Reads every [.ml] file passed on the command line (src/search/*.ml).
    - Walks every module structure item across top-level modules, submodules,
-     and functor bodies (Pmod_structure, Pmod_functor, Pmod_constraint).
+     included/opened structures, and functor bodies (Pmod_structure,
+     Pmod_functor, Pmod_constraint, Pstr_include, Pstr_open).
    - Rejects at module/functor structure-item evaluation level (outside
      function bodies Pexp_function):
        * calls to [ref], [Stdlib.ref], [Hashtbl.create], [Atomic.make],
@@ -161,6 +162,8 @@ let check_ast ast =
         | Pstr_module mb -> check_module_expr mb.pmb_expr
         | Pstr_recmodule mbs ->
           List.iter (fun mb -> check_module_expr mb.pmb_expr) mbs
+        | Pstr_include incl -> check_module_expr incl.pincl_mod
+        | Pstr_open od -> check_module_expr od.popen_expr
         | _ -> ()) items in
   check_structure ast;
   List.rev !errors
@@ -194,6 +197,8 @@ let run_self_tests () =
   must_reject "functor-body ref" "module F (X : sig end) = struct let r = ref false end";
   must_reject "top-level array literal" "let a = [| 1; 2 |]";
   must_reject "top-level Hashtbl.create" "let h = Hashtbl.create 4";
+  must_reject "included struct ref" "include struct let cache = ref [] end";
+  must_reject "opened struct ref" "open struct let cache = ref [] end";
   must_reject "global Defs flag read" "let f () = !Defs.deadcode_flag";
   must_reject "global Defs save_solver_flags" "let f () = Defs.save_solver_flags ()";
   must_accept "function-local Hashtbl.create"

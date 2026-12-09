@@ -20,6 +20,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
   val empty_state : Sort.solver_state
 
   val holds :
+    ?cmps:(Defs.var_name -> Defs.var_name -> int) option list ->
     Quantifier.t -> avs:Defs.VarSet.t ->
     Sort.solver_state -> Terms.formula -> Sort.solver_state
 
@@ -37,6 +38,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     Quantifier.t -> Sort.solver_state -> Terms.formula -> bool
 
   val abductive_holds :
+    ?cmps:(Defs.var_name -> Defs.var_name -> int) option list ->
     Quantifier.t -> avs:Defs.VarSet.t -> bvs:Defs.VarSet.t ->
     Sort.solver_state -> Terms.formula ->
     Sort.solver_state * Terms.formula * Terms.formula

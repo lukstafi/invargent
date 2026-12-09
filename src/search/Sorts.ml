@@ -21,37 +21,6 @@ type finite_history = finite_snapshot list
 
 let empty_finite_history = []
 
-(* Exact rational helpers over [int] coefficients for [converge]'s witness
-   alignment without adding a [num] dependency to [invargent_search]. *)
-let rec gcd64 a b =
-  if b = 0L then a else gcd64 b (Int64.rem a b)
-
-let norm_rat a b =
-  let a = Int64.of_int a and b = Int64.of_int b in
-  let a, b = if b < 0L then Int64.neg a, Int64.neg b else a, b in
-  let g = gcd64 (Int64.abs a) b in
-  Int64.div a g, Int64.div b g
-
-let equal_rat (a1, b1) (a2, b2) =
-  let n1, d1 = norm_rat a1 b1 in
-  let n2, d2 = norm_rat a2 b2 in
-  n1 = n2 && d1 = d2
-
-let div_rat (c, d) (a, b) =
-  let c, d = norm_rat c d in
-  let a, b = norm_rat a b in
-  let g1 = gcd64 (Int64.abs c) (Int64.abs a) in
-  let g2 = gcd64 b d in
-  let num = Int64.mul (Int64.div c g1) (Int64.div b g2) in
-  let den = Int64.mul (Int64.div d g2) (Int64.div a g1) in
-  let num, den = if den < 0L then Int64.neg num, Int64.neg den else num, den in
-  let g = gcd64 (Int64.abs num) den in
-  Int64.div num g, Int64.div den g
-
-let inv_rat (n, d) =
-  let n, d = if n < 0L then Int64.neg d, Int64.neg n else d, n in
-  n, d
-
 module Make (L : sig val sorts : Sort.packed list end) = struct
   let empty_state : Sort.solver_state = {
     typ = VarMap.empty;
@@ -61,11 +30,19 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         L.sorts;
   }
 
-  let holds (q : Quantifier.t) ~avs (st : Sort.solver_state) cnj =
+  let make_cmps q_ops =
+    List.map (fun (Sort.Sort (module S)) -> S.make_cmp q_ops) L.sorts
+
+  let holds ?cmps (q : Quantifier.t) ~avs (st : Sort.solver_state) cnj =
     let sep = Terms.solve ~use_quants:true ~sb:st.typ q.op cnj in
-    let sorts = List.map (fun (Sort.State ((module S), s_st)) ->
-        Sort.State ((module S), S.holds q.op avs s_st (S.part sep)))
-        st.sorts in
+    let cmps = match cmps with
+      | Some cs -> cs
+      | None -> List.map (fun _ -> None) st.sorts in
+    let sorts = List.map2 (fun (Sort.State ((module S), s_st)) cmp_v ->
+        let part = S.part sep in
+        if part = [] then Sort.State ((module S), s_st)
+        else Sort.State ((module S), S.holds ?cmp_v q.op avs s_st part))
+        st.sorts cmps in
     { Sort.typ = sep.cnj_typ; sorts }
 
   let satisfiable ?charge_label (q : Quantifier.t) (st : Sort.solver_state) cnj =
@@ -96,21 +73,28 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         S.part res = [] && S.implies_cnj s_st (S.part sep))
       st.sorts
 
-  let abductive_holds (q : Quantifier.t) ~avs:_ ~bvs (st : Sort.solver_state) cnj =
+  let abductive_holds ?cmps (q : Quantifier.t) ~avs:_ ~bvs (st : Sort.solver_state) cnj =
     let sep = Terms.solve ~use_quants:true ~sb:st.typ q.op cnj in
+    let cmps = match cmps with
+      | Some cs -> cs
+      | None -> List.map (fun _ -> None) st.sorts in
     let sorts, old_parts, more_parts =
-      List.fold_right (fun (Sort.State ((module S), s_st)) (st_acc, old_acc, more_acc) ->
-          let cnj_s = S.part sep in
-          let s_st', derived_s = S.abductive_holds q.op ~bvs s_st cnj_s in
-          let cnj_terms = S.formula_of_sort cnj_s in
-          let derived_terms = S.formula_of_sort derived_s in
-          let old_s, more_s =
-            List.partition (fun c -> List.exists (Terms.eq_atom c) cnj_terms)
-              derived_terms in
-          Sort.State ((module S), s_st') :: st_acc,
-          old_s @ old_acc,
-          more_s @ more_acc)
-        st.sorts ([], [], []) in
+      List.fold_right2
+        (fun (Sort.State ((module S), s_st)) cmp_v (st_acc, old_acc, more_acc) ->
+           let cnj_s = S.part sep in
+           if cnj_s = [] then
+             Sort.State ((module S), s_st) :: st_acc, old_acc, more_acc
+           else
+             let s_st', derived_s = S.abductive_holds ?cmp_v q.op ~bvs s_st cnj_s in
+             let cnj_terms = S.formula_of_sort cnj_s in
+             let derived_terms = S.formula_of_sort derived_s in
+             let old_s, more_s =
+               List.partition (fun c -> List.exists (Terms.eq_atom c) cnj_terms)
+                 derived_terms in
+             Sort.State ((module S), s_st') :: st_acc,
+             old_s @ old_acc,
+             more_s @ more_acc)
+        st.sorts cmps ([], [], []) in
     { Sort.typ = sep.cnj_typ; sorts }, old_parts, more_parts
 
   let check_neg_clause (q : Quantifier.t) ans (cnj, loc) =
@@ -230,8 +214,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           negbs in
       let init_res = List.filter
           (fun c -> not (List.exists (List.memq c % snd) ans_cand)) ans0 in
+      (* Share one per-sort variable order across this pass's [holds] and
+         per-atom [abductive_holds] calls; [q.add_b_vs_of] only runs after. *)
+      let cmps = make_cmps q.op in
       let init_state =
-        try holds q ~avs empty_state init_res
+        try holds ~cmps q ~avs empty_state init_res
         with Contradiction _ as e -> raise (convert e) in
       let (context, _, ans_res), ans_ps_and_more =
         fold_map
@@ -241,7 +228,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                  (fun (context, state, ans_res) c ->
                     try
                       let state', old_ans, more_ans =
-                        abductive_holds q ~avs ~bvs state [c] in
+                        abductive_holds ~cmps q ~avs ~bvs state [c] in
                       let more_ans =
                         List.filter (fun a -> not (implies q context [a]))
                           more_ans in
@@ -423,7 +410,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         when is_numeric_sort (var_sort w) && a = b -> pair v w acc
       | Alien (Num_term (NumDefs.Lin (a, b, v))),
         Alien (Num_term (NumDefs.Lin (c, d, w)))
-        when a <> 0 && c <> 0 && equal_rat (a, b) (c, d) -> pair v w acc
+        when a <> 0 && c <> 0
+             && NumDefs.equal_ratio (NumDefs.ratio_of_pair a b)
+                  (NumDefs.ratio_of_pair c d) -> pair v w acc
       | TVar v, Alien (Order_term (OrderDefs.OVar w))
         when var_sort v = Order_sort -> pair v w acc
       | Alien (Order_term (OrderDefs.OVar v)), TVar w
@@ -451,15 +440,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let outer_equations locals atoms =
       varmap_of_assoc (map_some NumDefs.(function
         | Eq (Lin (a, b, v), Lin (c, d, w), _) when a <> 0 && c <> 0 ->
-          let ratio = div_rat (c, d) (a, b) in
+          let ratio = div_ratio (ratio_of_pair c d) (ratio_of_pair a b) in
           if VarSet.mem w locals && not (VarSet.mem v locals) then
             Some (v, (ratio, w))
           else if VarSet.mem v locals && not (VarSet.mem w locals) then
-            Some (w, (inv_rat ratio, v))
+            Some (w, (inv_ratio ratio, v))
           else None
         | _ -> None) atoms) in
     let _, names = match_bindings
-        (fun (a, v) (b, w) acc -> if a = b then pair v w acc else acc)
+        (fun (a, v) (b, w) acc ->
+           if NumDefs.equal_ratio a b then pair v w acc else acc)
         (outer_equations (vars_of_list vs1) sep1.cnj_num)
         (outer_equations (vars_of_list vs2) sep2.cnj_num) acc in
     let rename v = try VarMap.find v names with Not_found -> v in
