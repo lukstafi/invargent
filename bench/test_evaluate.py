@@ -1349,10 +1349,35 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
             self.assertIn("**Of the 1 problems, 1 received an unsat verdict", md)
-            self.assertIn("| tier | problems | entry clauses change |", md)
-            self.assertIn("differ up to bound-variable renaming, which happens when a root's inferred scheme has a numeric constraint", md)
-            self.assertNotIn("export text differs", md)
+            self.assertIn("| tier | problems | export text differs |", md)
+            self.assertIn("differ textually (including binder numbering", md)
+            self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
+
+            # With the alpha-normalized provenance marker, --entry-any-render
+            # restores the "entry clauses change" label and caption.
+            alpha_dir = os.path.join(out, "alpha")
+            os.makedirs(alpha_dir)
+            with open(os.path.join(alpha_dir, "entry_any.csv"), "w", newline="") as f:
+                f.write("# invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794\n")
+                f.write("# clause_comparison: alpha-normalized\n")
+                rows = csv.writer(f)
+                rows.writerow(["program", "tier", "entries_differ", "answer_solves",
+                               "any_answer_solves", "any_answer_stops_at", "spacer",
+                               "spacer_model", "any_spacer"])
+                rows.writerow(["constructor_value_bounds", "sprint", "yes", "fails",
+                               "fails", "the definition of unpack; the entry of use",
+                               "sat", "passes", "unsat"])
+            proc_alpha = run_evaluate(["--entry-any-render", "--out", alpha_dir], env=env)
+            self.assertEqual(proc_alpha.returncode, 0, proc_alpha.stderr)
+            md_alpha = read_text(os.path.join(alpha_dir, "entry_any.md"))
+            self.assertIn("- clause_comparison: alpha-normalized", md_alpha)
+            self.assertIn("| tier | problems | entry clauses change |", md_alpha)
+            self.assertIn(
+                "differ up to bound-variable renaming, which happens when a root's inferred scheme has a numeric constraint",
+                md_alpha,
+            )
+            self.assertNotIn("export text differs", md_alpha)
 
     def test_entry_any_render_fails_closed_on_malformed_csv(self):
         with tempfile.TemporaryDirectory(
@@ -1428,6 +1453,20 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertNotEqual(res5.returncode, 0)
             self.assertIn("malformed CSV row", res5.stderr)
             self.assertEqual(read_text(existing_md), "existing report\n")
+
+            # 6. Unknown clause_comparison provenance value fails closed.
+            bad_cmp = os.path.join(out, "bad_cmp")
+            os.makedirs(bad_cmp)
+            with open(os.path.join(bad_cmp, "entry_any.csv"), "w") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("# clause_comparison: bogus\n")
+                f.write("program,tier,entries_differ,answer_solves,any_answer_solves,"
+                        "any_answer_stops_at,spacer,any_spacer\n")
+                f.write("p,sprint,no,passes,passes,,sat,sat\n")
+            res6 = run_evaluate(["--entry-any-render", "--out", bad_cmp])
+            self.assertNotEqual(res6.returncode, 0)
+            self.assertIn("unknown clause_comparison mode", res6.stderr)
+            self.assertFalse(os.path.exists(os.path.join(bad_cmp, "entry_any.md")))
 
     def test_recheck_checks_binary_before_strategies(self):
         with tempfile.TemporaryDirectory(
@@ -1722,7 +1761,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertEqual(evaluate.clauses_of(free_a), evaluate.clauses_of(free_b))
             self.assertNotEqual(evaluate.clauses_of(free_a), evaluate.clauses_of(bound_c))
 
-            # 4. Malformed SMT-LIB fails closed.
+            # 4. Malformed SMT-LIB and non-symbol binders fail closed.
             bad_cases = [
                 ("unclosed_paren.smt2", "(assert (forall ((x Int)) true)\n"),
                 ("extra_paren.smt2", "(check-sat))\n"),
@@ -1732,12 +1771,42 @@ class EntryAnyControlsTest(unittest.TestCase):
                 ("dup_binders.smt2", "(assert (forall ((x Int) (x Int)) (= x 0)))\n"),
                 ("bad_binder.smt2", "(assert (forall ((x)) true))\n"),
                 ("bad_arity.smt2", "(assert (forall ((x Int))))\n"),
+                ("numeral_binder.smt2", "(assert (forall ((0 Int)) (= 0 0)))\n"),
+                ("decimal_binder.smt2", "(assert (forall ((1.5 Real)) (= 1.5 1.5)))\n"),
+                ("bv_binder.smt2", "(assert (forall ((#b01 (_ BitVec 2))) (= #b01 #b01)))\n"),
+                ("keyword_binder.smt2", "(assert (forall ((:k Int)) (= :k 0)))\n"),
+                ("string_binder.smt2", '(assert (forall (("s" Int)) (= "s" 0)))\n'),
+                ("reserved_binder.smt2", "(assert (forall ((forall Int)) true))\n"),
+                ("empty_quoted_binder.smt2", "(assert (forall ((|| Int)) true))\n"),
             ]
             for fname, text in bad_cases:
                 with self.subTest(malformed=fname):
                     p = write_smt(fname, text)
                     with self.assertRaises(ValueError):
                         evaluate.clauses_of(p)
+
+            # 5. A malformed assertion in an export that still satisfies
+            #    complete_horn must be recorded on the row rather than aborting.
+            bad_export = (
+                "; Clauses: 1 rules, 0 queries.\n"
+                "; Existential heads: 0.\n"
+                "; Quantified bodies: 0.\n"
+                "; Entries (-horn_entry any): climb\n"
+                "(assert (forall ((x Int)) true)\n"
+                "(check-sat)\n"
+            )
+
+            def fake_bad_export(cmd, path, res_arg, args_arg, work_arg):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(bad_export)
+                return 0, "", True
+
+            res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
+            with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
+                 mock.patch.object(evaluate, "solve", side_effect=fake_solve):
+                evaluate.entry_any(res_bad, "climb", st, inf, ["spacer"], [], work, args)
+            self.assertEqual(res_bad["entries_differ"], "")
+            self.assertIn("clause comparison failed:", res_bad["any_export_note"])
 
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
@@ -1752,15 +1821,23 @@ class EntryAnyControlsTest(unittest.TestCase):
                 "capped_climb",
             ])
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            rows = {
-                r["program"]: r
-                for r in read_csv_rows(os.path.join(out, "entry_any.csv"))
-            }
+            csv_path = os.path.join(out, "entry_any.csv")
+            header, _, csv_rows = evaluate.read_csv_with_header(csv_path)
+            meta = evaluate.parse_header_meta(header)
+            self.assertEqual(meta.get("clause_comparison"), "alpha-normalized")
+            rows = {r["program"]: r for r in csv_rows}
             self.assertEqual(rows["capped_climb"]["root_preconditions"], "")
             self.assertEqual(rows["capped_climb"]["entries_differ"], "no")
             md = read_text(os.path.join(out, "entry_any.md"))
+            self.assertIn("- clause_comparison: alpha-normalized", md)
             self.assertIn("| tier | problems | entry clauses change |", md)
             self.assertIn("| sprint | 1 | 0 |", md)
+            # Re-rendering from CSV preserves the "entry clauses change" report.
+            os.unlink(os.path.join(out, "entry_any.md"))
+            env = dict(os.environ, PATH=out)
+            rerender = run_evaluate(["--entry-any-render", "--out", out], env=env)
+            self.assertEqual(rerender.returncode, 0, rerender.stderr)
+            self.assertEqual(read_text(os.path.join(out, "entry_any.md")), md)
 
 
 class ManifestTagsTest(unittest.TestCase):

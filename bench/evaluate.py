@@ -92,11 +92,14 @@ export's header and SMT-LIB S-expressions, top-level `val` signatures for
 display, and checker diagnostics for the answer cross-check. To compare
 default and `any` exports, `clauses_of` parses SMT-LIB 2 S-expressions
 (ignoring `;` comments and whitespace), alpha-normalizes `forall`,
-`exists`, and `let` binders (ordering quantifier binders by first free
-occurrence in the body and unused binders by sort), and fails closed on
-malformed syntax or binder lists; it does not rewrite `define-fun`
-parameters, sort expressions, term attributes (`!`), `match` binders, or
-operator operand order. It displays root
+`exists`, and `let` binders (requiring symbol binder names, ordering
+quantifier binders by first free occurrence in the body and unused
+binders by sort), and raises `ValueError` on malformed syntax or binder
+lists; `entry_any` records such a parse failure in `any_export_note` and
+leaves `entries_differ` blank so one bad export cannot abort the run.
+`clauses_of` does not rewrite `define-fun` parameters, sort expressions,
+term attributes (`!`), `match` binders, or operator operand order. It
+displays root
 preconditions only for names with a single signature. A passing `any`
 check predicts sat. Only a passing default check and reported failures
 at entry obligations predict unsat. An export is usable once its clause
@@ -112,12 +115,15 @@ entry_any.csv in --out without invoking InvarGenT or any CHC solver. It
 reads only the leading `#` provenance header and CSV rows of entry_any.csv,
 requires a non-empty provenance header and complete `<solver>`/`any_<solver>`
 column pairs for at least one known solver, preserves the recorded solver
-provenance verbatim, decodes per-reading diagnostic lists from
-`any_answer_stops_at_json` and `any_answer_stops_at_int_json` (failing
-closed on duplicate or malformed CSV columns/rows, partial `*_json` schemas,
-malformed JSON, or non-empty text without matching JSON, and falling back
-to bracket-aware `"; "` splitting only on legacy CSVs lacking both
-`*_json` columns), and recomputes `any_expected` and `any_expected_int`
+provenance verbatim, reads the optional `clause_comparison` provenance
+marker (`alpha-normalized` selects the "entry clauses change" label and
+caption; absent or `raw` retains "export text differs" for older CSVs; any
+duplicate or unknown value fails closed), decodes per-reading diagnostic
+lists from `any_answer_stops_at_json` and `any_answer_stops_at_int_json`
+(failing closed on duplicate or malformed CSV columns/rows, partial `*_json`
+schemas, malformed JSON, or non-empty text without matching JSON, and
+falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
+both `*_json` columns), and recomputes `any_expected` and `any_expected_int`
 from those structured diagnostics. It does not re-verify solver models,
 consult programs.tsv, or rewrite entry_any.csv.
 """
@@ -346,6 +352,7 @@ def read_csv_with_header(path, *, strict=False):
 PROVENANCE_META_KEYS = frozenset({
     "date", "invargent", "compiler_sha256", "ocaml", "z3", "box", "machine",
     "strategies", "ablation_flags", "ablation_mode", "limit", "limits",
+    "clause_comparison",
 })
 
 
@@ -766,10 +773,30 @@ def _smt_parse_sexps(text):
     return stack[0]
 
 
+_SMT_SIMPLE_SYMBOL = re.compile(
+    r"^[A-Za-z~!@$%^&*_\-+=<>.?/][A-Za-z0-9~!@$%^&*_\-+=<>.?/]*$"
+)
+_SMT_RESERVED = frozenset({
+    "_", "!", "as", "let", "exists", "forall", "match", "par",
+    "BINARY", "DECIMAL", "HEXADECIMAL", "NUMERAL", "STRING",
+})
+
+
+def _smt_is_symbol(tok):
+    """Whether `tok` is an SMT-LIB 2 symbol (non-empty quoted `|...|` or
+    non-reserved simple symbol), rejecting numerals, decimals, bitvectors,
+    keywords, and string literals."""
+    if not isinstance(tok, str) or not tok:
+        return False
+    if tok.startswith("|") and tok.endswith("|"):
+        return len(tok) >= 3
+    return bool(_SMT_SIMPLE_SYMBOL.match(tok)) and tok not in _SMT_RESERVED
+
+
 def _smt_binding_pairs(expr):
     """Validate `(forall|exists|let ((v rhs) ...) body)` and return
-    `(head, [(v, rhs), ...], body)`, failing closed on malformed or
-    duplicate binders."""
+    `(head, [(v, rhs), ...], body)`, failing closed on malformed,
+    non-symbol, or duplicate binders."""
     head = expr[0]
     if len(expr) != 3 or not isinstance(expr[1], list) or not expr[1]:
         raise ValueError("malformed SMT-LIB %s form" % head)
@@ -777,7 +804,7 @@ def _smt_binding_pairs(expr):
     seen = set()
     for binding in expr[1]:
         if (not isinstance(binding, list) or len(binding) != 2
-                or not isinstance(binding[0], str) or binding[0].startswith('"')):
+                or not _smt_is_symbol(binding[0])):
             raise ValueError("malformed SMT-LIB %s binder" % head)
         name = binding[0]
         if name in seen:
@@ -987,7 +1014,15 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     roots, pres = root_preconditions(horn_any, os.path.join(work, name + ".gadti"))
     res["roots"] = ", ".join(roots)
     res["root_preconditions"] = "; ".join(pres)
-    res["entries_differ"] = "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
+    try:
+        res["entries_differ"] = (
+            "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
+        )
+    except ValueError as e:
+        res["entries_differ"] = ""
+        note = "clause comparison failed: %s" % e
+        previous = res.get("any_export_note")
+        res["any_export_note"] = previous + "; " + note if previous else note
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
         status, out, complete = export(
@@ -2081,10 +2116,24 @@ def disagreements(rs, solvers):
     return found
 
 
+def entry_any_clause_comparison(header):
+    """Read the `clause_comparison` provenance marker from an entry_any header.
+
+    Returns `'alpha-normalized'` or `'raw'` (the default for older CSVs that
+    lack the marker), failing closed on unknown or duplicate values.
+    """
+    meta = parse_header_meta(header, keys=frozenset({"clause_comparison"}))
+    mode = meta.get("clause_comparison", "raw")
+    if mode not in ("alpha-normalized", "raw"):
+        raise ValueError("unknown clause_comparison mode %r" % mode)
+    return mode
+
+
 def entry_any_markdown(rs, solvers, tc, args=None):
     header = list(tc)
     if args is not None and not any(l.startswith("limits: ") for l in header):
         header.append(limits_line(args))
+    alpha_compare = entry_any_clause_comparison(header) == "alpha-normalized"
     ints = [s for s in solvers if SOLVERS[s]["int"]]
     unsat_some = [r for r in rs if any(r.get("any_" + s) == "unsat" for s in solvers)]
     unsat_all = [r for r in unsat_some if all(r.get("any_" + s) == "unsat" for s in solvers)]
@@ -2144,7 +2193,8 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             + (" The integer reading restricts rational indices to integers. An unsat "
                "verdict on that reading also rules out a solution on the default "
                "export." if ints else ""), ""]
-    head = ["tier", "problems", "entry clauses change", "answer stops at an entry",
+    diff_col = "entry clauses change" if alpha_compare else "export text differs"
+    head = ["tier", "problems", diff_col, "answer stops at an entry",
             "unsat by some solver", "unsat by every solver"]
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
@@ -2161,11 +2211,21 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         for s in solvers:
             cells += [tally(ts, s), tally(ts, "any_" + s)]
         out.append("| " + " | ".join(cells) + " |")
+    if alpha_compare:
+        diff_caption = (
+            "\"Entry clauses change\" counts the problems whose two exports "
+            "differ up to bound-variable renaming, which happens when a root's "
+            "inferred scheme has a numeric constraint. "
+        )
+    else:
+        diff_caption = (
+            "\"Export text differs\" counts the problems whose two exported "
+            "clause files differ textually (including binder numbering, even "
+            "when no root has a numeric precondition). "
+        )
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
-            "unknown, a timeout or an error. \"Entry clauses change\" counts the "
-            "problems whose two exports differ up to bound-variable renaming, "
-            "which happens when a root's inferred scheme has a numeric constraint. "
-            "\"Answer stops at an entry\" counts those where InvarGenT's answer "
+            "unknown, a timeout or an error. " + diff_caption
+            + "\"Answer stops at an entry\" counts those where InvarGenT's answer "
             "solves the default clauses and no longer solves the `any` clauses, "
             "using the default index sorts.", ""]
     out += ["## Cross-check against InvarGenT's answer", ""]
@@ -2290,6 +2350,8 @@ def write_entry_any(results, solvers, tc, args):
     header = list(tc)
     if args is not None and not any(l.startswith("limits: ") for l in header):
         header.append(limits_line(args))
+    if not any(l.startswith("clause_comparison: ") for l in header):
+        header.append("clause_comparison: alpha-normalized")
     with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
@@ -2344,6 +2406,7 @@ def render_entry_any(out_dir):
                  "must be present (or neither, for a legacy CSV)" % path)
     has_json = has_real_json and has_int_json
     try:
+        entry_any_clause_comparison(header)
         for r in records:
             if None in r or any(v is None for v in r.values()):
                 raise ValueError("malformed CSV row for %r"
