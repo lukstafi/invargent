@@ -3953,6 +3953,124 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
         let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
         assert_bool actual (signature_tokens "Tag B → Bool" = signature_tokens actual);
         check_and_run annot);
+      "#262: reachable assert false paired with integer-returning arm names assert false" >:: (fun () ->
+        let check_message ?check label expected_sort expected_text source =
+          let saved_file = !Defs.current_file_name
+          and saved_deadcode = !Defs.deadcode_flag
+          and saved_term_to = !Abduction.abd_timeout_flag
+          and saved_term_fail = !Abduction.abd_fail_flag
+          and saved_num_flags = NumS.save_abd_flags () in
+          Defs.current_file_name := "<inline source>";
+          Defs.deadcode_flag := false;
+          Abduction.abd_timeout_flag := false;
+          Abduction.abd_fail_flag := false;
+          NumS.clear_abd_flags ();
+          Fun.protect
+            ~finally:(fun () ->
+                Defs.current_file_name := saved_file;
+                Defs.deadcode_flag := saved_deadcode;
+                Abduction.abd_timeout_flag := saved_term_to;
+                Abduction.abd_fail_flag := saved_term_fail;
+                NumS.restore_abd_flags saved_num_flags)
+            (fun () ->
+               match infer_source ?check source with
+               | _ -> assert_failure (label ^ ": expected reachable assert false rejection")
+               | exception (Terms.NoAnswer (sort, msg, None, _) as exn) ->
+                 assert_equal ~msg:label ~printer:Defs.sort_str expected_sort sort;
+                 assert_equal ~msg:label ~printer:(fun s -> s)
+                   Invariants.reachable_assert_msg msg;
+                 assert_equal ~msg:label ~printer:(fun s -> s) expected_text
+                   (Terms.pr_to_str Terms.pr_exception exn);
+                 assert_bool (label ^ ": term timeout flag should stay clear")
+                   (not !Abduction.abd_timeout_flag);
+                 assert_bool (label ^ ": term fail flag should stay clear")
+                   (not !Abduction.abd_fail_flag);
+                 assert_bool (label ^ ": num timeout flag should stay clear")
+                   (not !NumS.abd_timeout_flag);
+                 assert_bool (label ^ ": num candidates flag should stay clear")
+                   (not !NumS.abd_candidates_flag);
+                 assert_bool (label ^ ": num fail flag should stay clear")
+                   (not !NumS.abd_fail_flag);
+                 assert_bool (label ^ ": deadcode flag should stay clear")
+                   (not !Defs.deadcode_flag)
+               | exception exn ->
+                 assert_failure (label ^ ": unexpected " ^
+                                 Terms.pr_to_str Terms.pr_exception exn)) in
+        let repro1 =
+          "datatype A\n\
+           datacons A : A\n\
+           datacons B : A\n\
+           let f = function A -> assert false | B -> 1" in
+        let repro1_expected =
+          "File \"<inline source>\", line 4, characters 22-34:\n\
+           No answer in type: assert false is reachable\n" in
+        check_message "integer-returning arm default" Defs.Type_sort repro1_expected repro1;
+        check_message ~check:false "integer-returning arm -no_check" Defs.Type_sort repro1_expected repro1;
+        let repro2 =
+          "let f = fun x -> match True with True -> assert false | False -> 1" in
+        let repro2_expected =
+          "File \"<inline source>\", line 1, characters 41-53:\n\
+           No answer in type: assert false is reachable\n" in
+        check_message "match True with integer-returning arm" Defs.Type_sort repro2_expected repro2;
+        check_message "return index tied to argument" Defs.Num_sort
+          "File \"<inline source>\", line 4, characters 31-43:\n\
+           No answer in num: assert false is reachable\n"
+          ("datatype A\n\
+            datacons A : A\n\
+            datacons B : A\n\
+            let f = fun n -> function A -> assert false | B -> n + 1");
+        check_message "mixed excludable guard and unavoidable assert false" Defs.Num_sort
+          "File \"<inline source>\", line 1, characters 77-89:\n\
+           No answer in num: assert false is reachable\n"
+          "let f = fun n -> match True with True when n <= 0 -> assert false | False -> assert false | _ -> 1";
+        check_message "exhaustive contradictory numeric guards" Defs.Num_sort
+          "File \"<inline source>\", line 1, characters 32-44:\n\
+           No answer in num: assert false is reachable\n"
+          "let f = fun n -> if n <= 0 then assert false else if 0 <= n then assert false else True";
+        (* Conflicting positive integer-returning arms still report numerical abduction failure. *)
+        assert_rejects "conflicting integer arms" Num_abduction
+          ("datatype A\n\
+            datacons A : A\n\
+            datacons B : A\n\
+            datacons C : A\n\
+            let f = function A -> assert false | B -> 1 | C -> 2");
+        (* A numeric abduction budget stop is not converted into a false reachable assert false. *)
+        let saved_to = !NumS.abd_timeout_count
+        and saved_cands = !NumS.abd_candidates_count
+        and saved_num_flags = NumS.save_abd_flags () in
+        NumS.abd_timeout_count := 1;
+        NumS.abd_candidates_count := 1;
+        NumS.clear_abd_flags ();
+        Fun.protect
+          ~finally:(fun () ->
+              NumS.abd_timeout_count := saved_to;
+              NumS.abd_candidates_count := saved_cands;
+              NumS.restore_abd_flags saved_num_flags)
+          (fun () ->
+             assert_rejects "budget stop on valid guarded function" Num_budget
+               "let f = fun n -> match True with True when n <= 0 -> assert false | _ -> 1");
+        (* Neighbouring programs with integer-returning arms whose assert false is unreachable
+           stay accepted and execute cleanly. *)
+        let gadt_int_ok =
+          "datatype Tag : int\n\
+           datacons T0 : Tag 0\n\
+           datacons T1 : Tag 1\n\
+           let f = function T0 -> assert false | T1 -> 1\n\
+           external let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"\n\
+           let ok = check (f T1)" in
+        let sigs, annot = infer_source gadt_int_ok in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+        assert_bool actual (signature_tokens "∀n[1 ≤ n]. Tag n → Integer 1" = signature_tokens actual);
+        check_and_run annot;
+        let guarded_int_ok =
+          "let f = fun n -> match True with True when n <= 0 -> assert false | _ -> 1\n\
+           external let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"\n\
+           let ok = check (f 1)" in
+        let sigs, annot = infer_source guarded_int_ok in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+        assert_bool actual
+          (signature_tokens "∀n[1 ≤ n]. Integer n → Integer 1" = signature_tokens actual);
+        check_and_run annot);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =
