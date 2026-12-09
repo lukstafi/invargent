@@ -2240,7 +2240,11 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       keep ()
     | exception Failure msg when msg = "int_of_big_int" -> keep () in
   let seen_lat_states = ref [] in
+  (* Count every [loop] entry so [finish] retries cannot cycle below
+     [!timeout_count] without advancing [iter_no]. *)
+  let pass_count = ref 0 in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
+    incr pass_count;
     last_pass := iter_no;
     last_solve_pass := iter_no;
     Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
@@ -2759,10 +2763,21 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                "solve-finish: ultimately sort=%s@ disc_ty=%a@ disc_num=%a@\n%!"
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
+             let lattice_progress =
+               sort = Lattice_sort && !pure_lattice_budget_bypass &&
+               not (List.exists (LatticeS.equiv_formula s_discard.at_lat)
+                      discard.at_lat) in
              let discard = add_discard sort s_discard discard in
              let retry () =
-               loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
-                 ~jump_at iter_no discard rol1 sol1 ans_res in
+               if !pass_count > !timeout_count && not lattice_progress then
+                 let loc = match e with
+                   | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
+                     when lc <> dummy_loc -> lc
+                   | _ -> formula_loc more_discard in
+                 exhausted loc
+               else
+                 loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
+                   ~jump_at iter_no discard rol1 sol1 ans_res in
              if is_reachable_assert e then
                preserve_reachable_assert orig_err retry
              else if sort = Type_sort then (
@@ -3076,7 +3091,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       else (
         if iter_no = 1 && not finished1 && retry_proposal = None && discard = empty_dl then
           check_recursive_guards q chi_rec branches (List.map fst sol1);
-        if iter_no >= !timeout_count &&
+        if (iter_no >= !timeout_count || !pass_count > !timeout_count) &&
            not (pure_lattice_progress ~seen:seen_lat_states ~dissoc_abdsj
                   ~dropped_from_sol:!dropped_from_sol
                   ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat:discard.at_lat)
@@ -3121,6 +3136,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     initstep := true;
     fallback_postcond := false;
     seen_lat_states := [];
+    pass_count := 0;
     loop ~branches ~call_inputs ~jump_at:disj_step.(5) 0 empty_dl rolT solT [] in
   (* An external package opening may demand a type before its captured
      parameters are known. Keep the calls that constrain the input, infer
@@ -3141,7 +3157,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                     (fun () -> start ~call_inputs producers) with
             | Aux.Left _ as res -> res, None
             | Aux.Right (pass, _, rol, sol) ->
-              if pass >= !timeout_count then
+              if pass >= !timeout_count || !pass_count > !timeout_count then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
               loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [], Some (rol, sol) in
           let previous = if callers = [] then err, None else propose [] in
@@ -3232,7 +3248,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (* An inconsistent residual would make every assert-false guard
          appear unreachable. *)
       let residual_state = satisfiable q empty_state ans_res in
-      let can_export = check_only = [] && pass < !timeout_count in
+      let can_export =
+        check_only = [] && pass < !timeout_count && !pass_count <= !timeout_count in
       match check_hidden_extrema q ~can_export ~written ~brs rol sol ans_res with
       | Covered replacement ->
         let residual_state = match replacement with

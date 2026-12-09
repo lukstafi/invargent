@@ -5613,6 +5613,42 @@ let check_half : ∀x. Num x → Bool = fun x ->
            todo "#207, #249 (search): unannotated times out in search (cycling in pass 8 retry / pass 9); with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails";
            skip_if !debug "debug";
            test_case "liquid_simplex_step_4" ());
+      "#339: liquid_simplex_step_4 stops at -iterations_timeout across pass 8 retry" >::
+        (fun () ->
+           let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
+           let saved_flags = Defs.save_solver_flags () in
+           Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+               Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+                   let check ~limit ~expect_retry ~expect_timeout_pass =
+                     let flag, trace =
+                       with_iterations limit (fun () ->
+                           Trace.capture (fun () ->
+                               assert_rejected
+                                 (Printf.sprintf
+                                    "liquid_simplex_step_4 stops at -iterations_timeout %d"
+                                    limit)
+                                 Not_converging
+                                 (fun () -> ignore (infer_source ~check:false src));
+                               !Invariants.timeout_flag)) in
+                     let passes = List.filter (starts_with "TRACE pass ") trace in
+                     assert_bool "iteration timeout flag must be set" flag;
+                     assert_equal ~msg:"retry presence" ~printer:string_of_bool
+                       expect_retry
+                       (List.exists (starts_with "TRACE pass 8 retry ") passes);
+                     assert_bool
+                       (Printf.sprintf "expected TRACE solve timeout pass=%d, got:\n%s"
+                          expect_timeout_pass (String.concat "\n" trace))
+                       (List.exists
+                          (starts_with
+                             (Printf.sprintf "TRACE solve timeout pass=%d "
+                                expect_timeout_pass))
+                          trace);
+                     assert_bool
+                       (Printf.sprintf "expected at most %d passes, got %d"
+                          (limit + 1) (List.length passes))
+                       (List.length passes <= limit + 1) in
+                   check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
+                   check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
       "liquid_simplex_step_4_annotated" >::
         (fun () ->
            skip_if !debug "debug";
