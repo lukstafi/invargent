@@ -1,0 +1,18 @@
+(** An occurs-check equality such as [Eq (a, List a)] is not refutable by
+    OCaml's wildcard refutation case, so export falls back to
+    [assert false]. *)
+datatype Eq : type * type
+
+datacons Refl : ∀b. Eq (b, b)
+
+datatype List : type
+
+datacons Nil : ∀a. List a
+
+datacons Cons : ∀a.a * List a ⟶ List a
+
+val f_poly : ∀a. Eq (a, List a) → Bool
+
+val f_direct : ∀a. Eq (a, List a) → Bool
+
+val check_refl : ∀a. Eq (a, a) → Bool

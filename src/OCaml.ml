@@ -160,7 +160,9 @@ type ocaml_ctx = {
   next_var : int ref;
 }
 
-exception Ocaml_type_clash
+type clash_kind = Head_clash | Occurs_clash
+
+exception Ocaml_type_clash of clash_kind
 
 let fresh_ovar ctx =
   incr ctx.next_var;
@@ -268,7 +270,7 @@ let rec unify_oty ~prim_typs eqs t1 t2 =
     (* Keep [eqs] acyclic: an occurrence only beneath an external alias stays
        opaque without recording a cyclic substitution. *)
     (match occurs_kind ~prim_typs eqs id t with
-     | Direct -> raise Ocaml_type_clash
+     | Direct -> raise (Ocaml_type_clash Occurs_clash)
      | Under_prim -> eqs
      | No_occur -> IntMap.add id t eqs)
   (* External type aliases may be non-injective or alias any OCaml type,
@@ -279,9 +281,10 @@ let rec unify_oty ~prim_typs eqs t1 t2 =
     let eqs = unify_oty ~prim_typs eqs a1 a2 in
     unify_oty ~prim_typs eqs b1 b2
   | OCons (c1, args1), OCons (c2, args2) when c1 = c2 ->
-    if List.length args1 <> List.length args2 then raise Ocaml_type_clash
+    if List.length args1 <> List.length args2 then
+      raise (Ocaml_type_clash Head_clash)
     else List.fold_left2 (unify_oty ~prim_typs) eqs args1 args2
-  | _ -> raise Ocaml_type_clash
+  | _ -> raise (Ocaml_type_clash Head_clash)
 
 let rec check_pat ~anchored ctx eqs pat scrut_ty =
   match pat with
@@ -330,8 +333,11 @@ let rec is_uninhabited ctx ~depth ~visited eqs ty =
        | Some [ci] ->
          let visited = CNames.add c_n visited in
          let c_args, c_res = instantiate_constr ctx ci in
+         (* OCaml does not refute occurs-check cycles, so only a head clash
+            proves a constructor impossible for [_ -> .]. *)
          (match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
-          | exception Ocaml_type_clash -> true
+          | exception Ocaml_type_clash Head_clash -> true
+          | exception Ocaml_type_clash Occurs_clash -> false
           | eqs' ->
             List.exists
               (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs') c_args)
@@ -342,7 +348,8 @@ let rec is_uninhabited ctx ~depth ~visited eqs ty =
          List.for_all (fun ci ->
              let _, c_res = instantiate_constr ctx ci in
              match unify_oty ~prim_typs:ctx.prim_typs eqs t c_res with
-             | exception Ocaml_type_clash -> true
+             | exception Ocaml_type_clash Head_clash -> true
+             | exception Ocaml_type_clash Occurs_clash -> false
              | _ -> false)
            cns)
     | _ -> false
@@ -403,7 +410,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
                | None -> eqs, false
                | Some (aty, a_anch) ->
                  try unify_oty ~prim_typs:ctx.prim_typs eqs aty ty, anch && a_anch
-                 with Ocaml_type_clash -> eqs, false)
+                 with Ocaml_type_clash _ -> eqs, false)
              (eqs, true) args arg_tys in
        Some (apply_eqs eqs' res_ty, anchored))
   | App (f, arg, _) ->
@@ -416,7 +423,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
             | None -> eqs, false
             | Some (aty, a_anch) ->
               try unify_oty ~prim_typs:ctx.prim_typs eqs aty a, a_anch
-              with Ocaml_type_clash -> eqs, false in
+              with Ocaml_type_clash _ -> eqs, false in
           Some (apply_eqs eqs' r, f_anch && arg_anch)
         | _ -> None)
      | None -> None)
@@ -434,7 +441,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
     let eqs', env' =
       match check_pat ~anchored:e1_anch ctx eqs p e1_ty with
       | eqs', bindings -> eqs', bindings @ env
-      | exception Ocaml_type_clash -> eqs, env in
+      | exception Ocaml_type_clash _ -> eqs, env in
     infer_oty ctx env' eqs' scope_tvars e2
   | Lam _ | ExLam _ | AssertFalse _ | RuntimeFailure _ -> None
 
@@ -514,7 +521,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
                (not (is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs refined)
                 || is_uninhabited ctx ~depth:3 ~visited:CNames.empty eqs st) in
              refined, anchored
-           | exception Ocaml_type_clash -> st, st_anch)
+           | exception Ocaml_type_clash _ -> st, st_anch)
         | Some (st, st_anch), None -> st, st_anch
         | None, Some (at, _) -> at, false
         | None, None -> OVar (fresh_ovar ctx), false in
@@ -574,7 +581,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
       let eqs', env' =
         match check_pat ~anchored:e1_anch ctx eqs p' e1_ty with
         | eqs', bindings -> eqs', bindings @ env
-        | exception Ocaml_type_clash -> eqs, env in
+        | exception Ocaml_type_clash _ -> eqs, env in
       let e2' = aux ~anchored ~expected env' eqs' scope_tvars id_names e2 in
       Letin (docu, p', e1', e2', loc)
     | ExLam (ety_id, cls, loc) ->
@@ -596,7 +603,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     let live_with_env =
       List.filter_map (fun ((p, _, _) as cl) ->
           match check_pat ~anchored:scrut_anchored ctx eqs p scrut_oty with
-          | exception Ocaml_type_clash -> None
+          | exception Ocaml_type_clash _ -> None
           | eqs', bindings -> Some (cl, eqs', bindings))
         cls in
     if live_with_env = [] then
@@ -922,7 +929,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
         else
           match check_pat ~anchored:vdef ctx IntMap.empty p oty with
           | _, bindings -> bindings @ env
-          | exception Ocaml_type_clash -> env in
+          | exception Ocaml_type_clash _ -> env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
   | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
     let _, vs_ids, scope_tvars, id_names, oty =
