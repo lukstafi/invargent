@@ -1861,13 +1861,13 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
     | Letrec (docu, (ns, prov), x, e1, e2, lc) ->
-      let vs_nice, local_sb, vs, nice_sb, ((_, phi, res) as tysch) =
+      let vs_nice, local_sb, vs, nice_sb, tysch =
         typ_sch ws.ren_names ws.nice_sb ns in
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
          already in scope enter [st.ren] for both [e1] and [e2], while the
          generalized variables [vs] enter [st.ren] only for [e1]. *)
-      let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ res)) vs in
-      let outer = VarSet.filter (fun v -> not (VarSet.mem v ws.ren_names)) free in
+      let outer, _ =
+        letrec_scope ~in_scope:(fun v -> VarSet.mem v ws.ren_names) tysch in
       let eliminated =
         VarMap.filter (fun v _ ->
             v <> delta && List.mem v vs_nice && not (VarSet.mem v vs))
@@ -3343,9 +3343,6 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
      and [WScheme] for unwitnessed parameters of a single-site component.
 
    Boundary (fail closed and loud):
-   - Calls to a local [let rec] are skipped for witness emission because
-     [Checker.gen] binds local [let rec] to pre-renamed [%]-variables; any
-     unwitnessed local [let rec] call fails loudly in [Checker].
    - Witnessing [Checker]'s private [constructor_parameters] variable for a
      discarded constructor with a compound result index is outside [uses].
    - When no term over legal references and constants satisfies the constraints
@@ -3416,7 +3413,6 @@ type witness_site = {
 type witness_env_entry =
   | WMono of typ
   | WPoly of typ_scheme
-  | WLocal_rec of typ_scheme
 
 type witness_formula =
   | WAtoms of formula
@@ -3456,8 +3452,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs tys))) in
   let close (vs, phi, ty) = closed_vars vs phi [ty], phi, ty in
   let is_idx_sort s = s = Order_sort || s = Lattice_sort in
-  let scheme_has_idx (vs, phi, ty) =
-    List.exists (fun v -> is_idx_sort (var_sort v)) (closed_vars vs phi [ty]) in
+  let scheme_has_idx (vs, _, _) =
+    List.exists (fun v -> is_idx_sort (var_sort v)) vs in
   let typ_of_order = function
     | OrderDefs.OVar v -> TVar v
     | t -> Alien (Order_term t) in
@@ -3566,11 +3562,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       (match List.assoc_opt x env with
        | None -> WConj []
        | Some (WMono ty) -> WAtoms [Eqty (ty, t, loc)]
-       | Some (WLocal_rec (vs, phi, ty)) ->
-         let ws, sb = renaming vs in
-         let phi' = replace_loc loc (hvsubst_formula sb phi) in
-         let ty' = hvsubst_typ sb ty in
-         WEx (ws, [], WAtoms (Eqty (ty', t, loc) :: phi'))
        | Some (WPoly ((vs, phi, ty) as sch)) ->
          let ws, sb = renaming vs in
          let phi' = replace_loc loc (hvsubst_formula sb phi) in
@@ -3578,7 +3569,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
          let sites =
            if scheme_has_idx sch then
              [{ ws_id = fresh_site_id (); ws_key = x; ws_loc = loc; ws_orig_vs = vs;
-                ws_orig_params = fvs_typ ty; ws_inst_sb = sb; ws_phi = phi' }]
+                ws_orig_params = VarSet.inter (vars_of_list vs) (fvs_typ ty);
+                ws_inst_sb = sb; ws_phi = phi' }]
            else [] in
          WEx (ws, sites, WAtoms (Eqty (ty', t, loc) :: phi')))
     | Num (i, loc) ->
@@ -3650,18 +3642,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   gen ren opened_envs env e1 (TVar a1);
                   gen ren opened_envs env e2 (TVar a2);
                   gen ren opened_envs env e3 t])
-    | Letrec (_, ((vs, phi, ty), _, _), x, e1, e2, _) ->
-      let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))
-          (vars_of_list vs) in
-      let outer = VarSet.filter (fun v -> not (VarMap.mem v ren)) free in
-      let witnesses, witness_sb = renaming (VarSet.elements outer) in
-      let ren_e2 = VarMap.union (fun _ v _ -> Some v) witness_sb ren in
-      let ren_free = VarMap.filter (fun v _ -> not (List.mem v vs)) ren_e2 in
-      let sch = vs, hvsubst_formula ren_free phi, hvsubst_typ ren_free ty in
-      let ws, own = renaming vs in
-      let ren_def = VarMap.union (fun _ v _ -> Some v) own ren_e2 in
-      let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
-      let env' = (x, WLocal_rec sch) :: env in
+    | Letrec (_, (sch0, _, _), x, e1, e2, _) ->
+      let { lr_witnesses = witnesses; lr_ren_e2 = ren_e2; lr_ren_def = ren_def;
+            lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
+        letrec_bind ~renaming ren sch0 in
+      let env' = (x, WPoly sch) :: env in
       let body =
         WConj [WScope_frame (ren_def,
                              WAll (ws, phi_def, None,

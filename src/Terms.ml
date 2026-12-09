@@ -1026,6 +1026,34 @@ let rec var_at_path t path =
   | Fun (_, r), 1 :: rest -> var_at_path r rest
   | _ -> None
 
+let letrec_scope ~in_scope (vs, phi, ty) =
+  let vs_set = vars_of_list vs in
+  let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) vs_set in
+  let outer = VarSet.filter (fun v -> not (in_scope v)) free in
+  outer, vs_set
+
+type letrec_binding = {
+  lr_witnesses : var_name list;
+  lr_ren_e2 : hvsubst;
+  lr_ren_def : hvsubst;
+  lr_sch : typ_scheme;
+  lr_ws : var_name list;
+  lr_phi_def : formula;
+  lr_ty_def : typ;
+}
+
+let letrec_bind ~renaming ren ((vs, phi, ty) as sch) =
+  let outer, vs_set = letrec_scope ~in_scope:(fun v -> VarMap.mem v ren) sch in
+  let lr_witnesses, witness_sb = renaming (VarSet.elements outer) in
+  let lr_ren_e2 = VarMap.union (fun _ v _ -> Some v) witness_sb ren in
+  let ren_free = VarMap.filter (fun v _ -> not (VarSet.mem v vs_set)) lr_ren_e2 in
+  let lr_sch = vs, hvsubst_formula ren_free phi, hvsubst_typ ren_free ty in
+  let lr_ws, own = renaming vs in
+  let lr_ren_def = VarMap.union (fun _ v _ -> Some v) own lr_ren_e2 in
+  let lr_phi_def = hvsubst_formula lr_ren_def phi in
+  let lr_ty_def = hvsubst_typ lr_ren_def ty in
+  { lr_witnesses; lr_ren_e2; lr_ren_def; lr_sch; lr_ws; lr_phi_def; lr_ty_def }
+
 type annot_item =
 | IOrderDecl of string option * string list list * loc
 | ILatticeDecl of string option * string list list * loc

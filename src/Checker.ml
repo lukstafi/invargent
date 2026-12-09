@@ -510,15 +510,9 @@ let rec gen st env e t : f =
      with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
     (* A variable of the scheme that is neither generalized nor in scope
        stands for a type of the enclosing code: a witness chosen here. *)
-    let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty))
-        (vars_of_list vs) in
-    let outer = VarSet.filter (fun v -> not (VarMap.mem v st.ren)) free in
-    let witnesses, witness_sb = renaming (VarSet.elements outer) in
-    let ren = VarMap.union (fun _ v _ -> Some v) witness_sb st.ren in
-    let ws, own = renaming vs in
-    let ren_def = VarMap.union (fun _ v _ -> Some v) own ren in
-    let phi_def = hvsubst_formula ren_def phi and ty_def = hvsubst_typ ren_def ty in
-    let sch = ws, phi_def, ty_def in
+    let { lr_witnesses = witnesses; lr_ren_e2 = ren; lr_ren_def = ren_def;
+          lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
+      letrec_bind ~renaming st.ren (vs, phi, ty) in
     let env = (x, sch) :: env in
     (* A witness is chosen, here or by an enclosing [let rec], so a type
        that mentions one is not universally quantified. *)

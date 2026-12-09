@@ -2542,4 +2542,207 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
         let _, _, restored = Checker.one_point (vars_of_list [k]) [eq_leaf; bound_leaf] in
         assert_bool "backed-out defining equation keeps Bound_scheme kind"
           (List.exists (fun l -> l.Checker.kind = Checker.Bound_scheme) restored));
+    "#317: local let rec call witnesses and Checker.gen / solved_index_witnesses parity" >:: (fun () ->
+        let rec find_var_locs target acc = function
+          | Var (x, loc) -> if x = target then loc :: acc else acc
+          | Num _ | String _ | AssertFalse _ -> acc
+          | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _)
+          | Letrec (_, _, _, a, b, _) ->
+            find_var_locs target (find_var_locs target acc a) b
+          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> find_var_locs target acc a
+          | Cons (_, es, _) -> List.fold_left (find_var_locs target) acc es
+          | Lam (_, cls, _) | ExLam (_, cls, _) ->
+            List.fold_left (fun acc (_, gs, e) ->
+                let acc = List.fold_left (fun acc (a, b) ->
+                    find_var_locs target (find_var_locs target acc a) b) acc gs in
+                find_var_locs target acc e) acc cls
+          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+            find_var_locs target (find_var_locs target (find_var_locs target acc a) b) c in
+        let single_use_loc target items =
+          let locs = List.concat_map (function
+              | ILetRecVal (_, _, e, _, _, _, _, _)
+              | ILetVal (_, _, e, _, _, _, _, _) -> find_var_locs target [] e
+              | _ -> []) items in
+          match locs with
+          | [loc] -> loc
+          | _ -> assert_failure (Printf.sprintf "expected one use of %s, found %d"
+                                   target (List.length locs)) in
+        let with_uses uses items =
+          List.map (function
+              | ILetRecVal (d, x, e, s, t, ch, p, l) ->
+                ILetRecVal (d, x, e, s, t, {ch with uses}, p, l)
+              | ILetVal (d, pat, e, s, ss, ch, p, l) ->
+                ILetVal (d, pat, e, s, ss, {ch with uses}, p, l)
+              | item -> item) items in
+        let expect_refuted label substr items =
+          match Checker.check_program items with
+          | () -> assert_failure ("checker accepted " ^ label)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool (label ^ ": expected '" ^ substr ^ "' in:\n" ^ msg)
+              (contains msg substr)
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ " was undecided:\n" ^ msg) in
+        let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p")
+        and q = VNam (Order_sort, "q") and n = num_v "n" and m = num_v "m"
+        and u = num_v "u" in
+        (* 1. Direct Checker.gen checks on local let rec call witnesses:
+              valid witnesses pass quantifier-free; wrong ones are refuted;
+              out-of-scope or non-scheme variables are rejected as malformed. *)
+        let ord_param_items = annotated {|
+order Low ≤ High
+datatype Level : order
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+let rec f : Bool → Bool = fun _ ->
+  let rec h : ∀o[Low ≤ o]. Bool → Level o = fun b -> make_lvl b in
+  let _ = h True in True
+|} in
+        let h_loc = single_use_loc "h" ord_param_items in
+        let good_ord = with_uses
+            [("h", h_loc), ([{wvar = o; wdef = WEq (Alien (Order_term (OrderDefs.Const "Low")))}], [])]
+            ord_param_items in
+        (match counted good_ord with
+         | None, 0 -> ()
+         | None, qn -> assert_failure (Printf.sprintf "expected 0 quantifiers, got %d" qn)
+         | Some (_, msg), _ -> assert_failure ("expected accepted:\n" ^ msg));
+        let wrong_ord = with_uses
+            [("h", h_loc), ([{wvar = o; wdef = WEq (Alien (Order_term OrderDefs.Bot))}], [])]
+            ord_param_items in
+        expect_refuted "wrong local let rec order witness" "requirement of h" wrong_ord;
+        let bad_wvar = with_uses
+            [("h", h_loc), ([{wvar = q; wdef = WEq (Alien (Order_term (OrderDefs.Const "Low")))}], [])]
+            ord_param_items in
+        expect_refuted "non-scheme wvar in local let rec witness"
+          "witness for h is malformed" bad_wvar;
+        let leaked_scope = with_uses
+            [("h", h_loc), ([{wvar = o; wdef = WEq (TVar q)}], [(q, WScope o)])]
+            ord_param_items in
+        expect_refuted "WScope referencing local let rec's own vs in e2"
+          "witness for h is malformed" leaked_scope;
+        (* Numeric call witness on a local let rec also resolves against annotated vs:
+           the witness eliminates the call's existential quantifier while leaving only
+           [h]'s own inhabitation obligation under [∀n]. *)
+        let num_local_items = annotated {|
+let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x ->
+  let rec h : ∀n, m[0 ≤ m ∧ m ≤ n]. Integer n → Bool = fun _ -> True in
+  h x
+|} in
+        let h_num_loc = single_use_loc "h" num_local_items in
+        let good_num = with_uses
+            [("h", h_num_loc), ([{wvar = m; wdef = WEq (TVar u)}], [(u, WScope n)])]
+            num_local_items in
+        let without_v, q_without = counted num_local_items in
+        assert_equal None without_v;
+        (match counted good_num with
+         | None, q_with ->
+           assert_equal ~msg:"witness must eliminate the call quantifier"
+             ~printer:string_of_int (q_without - 1) q_with
+         | Some (_, msg), _ -> assert_failure ("expected numeric local witness accepted:\n" ^ msg));
+
+        (* 2. Direct parity test between Infer.solved_index_witnesses and Checker.gen:
+              verify the unwitnessed item is rejected for lacking a term witness, then
+              run solved_index_witnesses on the exact annotated items Checker.gen checks,
+              attach the emitted uses, and assert Checker accepts them. *)
+        let check_parity ~label ~expect_h items =
+          expect_refuted (label ^ " (unwitnessed control)")
+            "existential requires a term witness" items;
+          let saved_ord = OrderDefs.current_order () in
+          let saved_lat = LatticeDefs.current_lattice () in
+          Fun.protect
+            ~finally:(fun () ->
+                OrderDefs.set_order saved_ord;
+                LatticeDefs.set_lattice saved_lat)
+            (fun () ->
+                let typ_sorts = Hashtbl.create 16 in
+                let cns_table = Hashtbl.create 16 in
+                Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);
+                Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
+                let gamma = ref [] in
+                let lat = ref LatticeDefs.empty_poset in
+                let h_count = ref 0 in
+                let items' = List.map (function
+                    | IOrderDecl (_, chains, _) as item ->
+                      (match OrderDefs.build_poset chains with
+                       | Ok poset -> OrderDefs.set_order poset
+                       | Error msg -> assert_failure msg);
+                      item
+                    | ILatticeDecl (_, chains, _) as item ->
+                      (match LatticeDefs.extend_poset !lat chains with
+                       | Ok poset -> lat := poset; LatticeDefs.set_lattice poset
+                       | Error msg -> assert_failure msg);
+                      item
+                    | (ITypConstr (_, c, sorts, _) | IPrimTyp (_, c, sorts, _, _)) as item ->
+                      Hashtbl.replace typ_sorts c sorts;
+                      item
+                    | IValConstr (_, k, vs, phi, args, c_n, c_args, _, _) as item ->
+                      Hashtbl.replace cns_table k (vs, phi, args, c_n, c_args);
+                      item
+                    | IPrimVal (_, x, sch, _, _) as item ->
+                      gamma := (x, sch) :: !gamma;
+                      item
+                    | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
+                      let gamma_item = (x, sch) :: !gamma in
+                      let uses = Infer.solved_index_witnesses
+                          ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
+                          ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
+                      h_count := !h_count + List.length (List.filter (fun ((k, _), _) -> k = "h") uses);
+                      gamma := gamma_item;
+                      ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
+                    | item -> item) items in
+                assert_equal ~msg:(label ^ ": witness count for h")
+                  ~printer:string_of_int expect_h !h_count;
+                match Checker.check_program items' with
+                | () -> ()
+                | exception Checker.Rejected { msg; _ } ->
+                  assert_failure (Printf.sprintf "%s: Checker rejected:\n%s" label msg)) in
+        check_parity ~label:"order param in e2" ~expect_h:1 ord_param_items;
+        check_parity ~label:"order hidden in e2" ~expect_h:1 (annotated {|
+order Low ≤ High
+datatype Level : order
+datacons LHigh : Level High
+let rec f : Bool → Bool = fun _ ->
+  let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
+  h LHigh
+|});
+        check_parity ~label:"lattice enclosing WScope in e2" ~expect_h:1 (annotated {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+let rec f : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Bool = fun _ -> True in
+  h x
+|});
+        check_parity ~label:"shadowed order variable across e1 and e2" ~expect_h:2 (annotated {|
+order Low ≤ Mid ≤ High
+datatype Level : order
+let rec f : ∀o[Mid ≤ o]. Level o → Bool = fun a ->
+  let rec h : ∀o, p[Low ≤ o ∧ o ≤ p ∧ p ≤ o]. Bool → Level o → Bool =
+    fun flag x -> if flag then h False x else True in
+  h True a
+|});
+        (* Unquantified free variable [q] in local [let rec] scheme: enters [outer] /
+           [witnesses] and [ren_e2] via [Terms.letrec_bind] in both passes. *)
+        let outer_decls = annotated {|
+order Low ≤ High
+datatype Level : order
+|} in
+        let lc1 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 10 } } in
+        let level v = TCons (CNam "Level", [TVar v]) in
+        let bool_typ = TCons (booltype, []) in
+        let ord_leq a b = A (Order_atom (OrderDefs.Leq (OrderDefs.OVar a, OrderDefs.OVar b, dummy_loc))) in
+        let outer_item =
+          ILetRecVal (None, "f",
+                      Lam (None,
+                           [PVar ("a", dummy_loc), [],
+                            Letrec (None,
+                                    (([p], [ord_leq q p; ord_leq p q], Fun (level q, bool_typ)),
+                                     true, Inferred),
+                                    "h",
+                                    Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc),
+                                    App (Var ("h", lc1), Var ("a", dummy_loc), dummy_loc),
+                                    dummy_loc)],
+                           dummy_loc),
+                      ([o], [A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Low", OrderDefs.OVar o, dummy_loc)))],
+                       Fun (level o, bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        check_parity ~label:"local let rec outer free witness variable" ~expect_h:1
+          (outer_decls @ [outer_item]));
   ]

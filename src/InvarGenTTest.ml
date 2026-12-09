@@ -6565,18 +6565,67 @@ datatype WrapJoin
 datacons WrapJoin : ∀e. Cap (e ⊔ A) ⟶ WrapJoin
 external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 let bad_wrap = function WrapJoin x -> consume x
-|};
-
-        (* Negative control 3: calls to a local let rec with an unconstrained order
-           variable are outside the witness boundary and fail closed loudly (never malformed). *)
-        assert_checker_witness ~label:"local let rec order witness boundary"
-          ~substr:"order existential requires a term witness" {|
-order Low ≤ High
+|});
+      "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
+        let uses_for name annot =
+          List.concat_map (function
+              | Terms.ILetVal (_, _, _, _, _, ch, _, _)
+              | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
+                List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
+              | _ -> []) annot in
+        let local_ord_src = {|
+order Low ≤ Mid ≤ High
 datatype Level : order
-external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
-let bad_local_rec =
+datacons LHigh : Level High
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> LHigh"
+let local_rec_param =
   let rec h : ∀o[Low ≤ o]. Bool → Level o = fun b -> make_lvl b in
   let _ = h True in True
+let rec outer_scope : ∀o[Low ≤ o]. Level o → Bool = fun a ->
+  let rec h : ∀p[o ≤ p]. Level o → Level p = fun _ -> make_lvl True in
+  let _ = h a in True
+let rec outer_shadow : ∀o[Mid ≤ o]. Level o → Bool = fun a ->
+  let rec h : ∀o, p[Low ≤ o ∧ o ≤ p]. Bool → Level o → Level p =
+    fun flag x ->
+      if flag then let _ = h False x in make_lvl True
+      else make_lvl True in
+  let _ = h True a in True
+|} in
+        let _, annot_o = infer_source local_ord_src in
+        check_and_run annot_o;
+        assert_equal ~msg:"expected 4 local let rec call witnesses for h"
+          ~printer:string_of_int 4 (List.length (uses_for "h" annot_o));
+        let sig_o = Format.asprintf "%a" Terms.pr_signature annot_o in
+        List.iter (fun expected ->
+            assert_bool ("missing " ^ expected ^ " in:\n" ^ sig_o)
+              (contains sig_o expected))
+          ["val local_rec_param : Bool";
+           "val outer_scope : ∀o[Low ≤ o]. Level o → Bool";
+           "val outer_shadow : ∀o[Mid ≤ o]. Level o → Bool"];
+        let local_lat_src = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let local_rec_lat =
+  let rec h : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = fun b -> make_cap_ab b in
+  let _ = h True in True
+let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|} in
+        let _, annot_l = infer_source local_lat_src in
+        check_and_run annot_l;
+        assert_equal ~msg:"expected 2 local let rec lattice call witnesses for h"
+          ~printer:string_of_int 2 (List.length (uses_for "h" annot_l));
+        (* Unsatisfiable local let rec order call still fails closed. *)
+        assert_rejects "unsatisfiable local let rec order call rejected" Order_abduction {|
+order Low ≤ High
+datatype Level : order
+datacons LBot : Level ⊥
+let bad_local_bot =
+  let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
+  h LBot
 |});
     ]
 

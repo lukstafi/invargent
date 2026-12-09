@@ -68,6 +68,20 @@ val recursive_answer :
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
+val solved_index_witnesses :
+  typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
+  cns_table:(Terms.cns_name,
+             Defs.var_name list * Terms.formula * Terms.typ list *
+             Terms.cns_name * Terms.typ list) Hashtbl.t ->
+  extra_items:Terms.annot_item list ->
+  gamma:(string * Terms.typ_scheme) list ->
+  elim_extypes:(Terms.pat * int option) list ->
+  pkg_ws:(Terms.pat * (Terms.package_witness * Terms.wrefs)) list ->
+  scheme:Terms.typ_scheme ->
+  e:Terms.texpr ->
+  ?tests:Terms.texpr list ->
+  unit ->
+  ((string * Defs.loc) * (Terms.witness list * Terms.wrefs)) list
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)
