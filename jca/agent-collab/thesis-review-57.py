@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 import z3
 
 PAIRS = tuple(combinations_with_replacement(range(3), 2))
-NAMES = ("i", "j", "k", "l", "m", "n")
+LEGACY_NAMES = ("i", "j", "k", "l", "m", "n")
+NUM_NAMES = ("x", "y", "z", "w", "x1", "y1")
+NAMES = NUM_NAMES
 START = (0, 1, 1)
 
 
@@ -42,26 +44,27 @@ def trace(q):
     return q[0]+q[3]+q[5]
 
 
-def linear(row):
+def linear(row, names=NAMES):
     terms = []
-    for coeff, name in zip(row, NAMES, strict=True):
+    for coeff, name in zip(row, names, strict=True):
         if coeff:
             terms.append(name if coeff==1 else f"{coeff} {name}")
     return " + ".join(terms) or "0"
 
 
-def source(tiles, annotation=""):
+def source(tiles, annotation="", names=NAMES):
     fields = []
     for words in tiles:
-        indices = ",".join(linear(row) for row in square_map(tile(*words)))
+        indices = ",".join(linear(row, names) for row in square_map(tile(*words)))
         fields.append(f"Orbit ({indices})")
-    variables = ",".join(NAMES)
+    variables = ",".join(names)
     rec_args = ",".join(["ring"]*len(tiles))
+    a, _, _, d, _, f = names
     return f"""datatype Orbit : {' * '.join(['num']*6)}
-datacons Fork : ∀{variables}[1≤i+l+n]. {' * '.join(fields)} ⟶ Orbit ({variables})
+datacons Fork : ∀{variables}[1≤{a}+{d}+{f}]. {' * '.join(fields)} ⟶ Orbit ({variables})
 let rec ring{annotation} = Fork ({rec_args})
 datatype Seen
-datacons Observe : ∀n[1≤n]. Orbit (0,0,0,n,n,n) ⟶ Seen
+datacons Observe : ∀{f}[1≤{f}]. Orbit (0,0,0,{f},{f},{f}) ⟶ Seen
 let observed = Observe ring
 """
 
@@ -166,15 +169,19 @@ def ray_contract(maps, guard, root):
     return scale,[(guard,1)]+[(r,scale*b) for r,b in zip(parts,lower,strict=True)]
 
 
-def annotated_example():
+def annotated_example(names=NAMES):
     # For these tiles a+2b/3 is preserved. In the six lifted indices its
     # square gives the equality below. Each child has b scaled by at most 1/4.
-    ann = (" : ∀i,j,k,l,m,n[i+4/3 j+4/9 l=4 ∧ j+2/3 l≤6 ∧ 0≤l ∧ 0≤n"
-           " ∧ 1≤i+l+n]. Orbit (i,j,k,l,m,n)")
-    return source([("2","0"),("22","0")],ann)
+    a, b, _, d, _, f = names
+    variables = ",".join(names)
+    ann = (f" : ∀{variables}[{a}+4/3 {b}+4/9 {d}=4 ∧ {b}+2/3 {d}≤6 ∧ 0≤{d} ∧ 0≤{f}"
+           f" ∧ 1≤{a}+{d}+{f}]. Orbit ({variables})")
+    return source([("2","0"),("22","0")], ann, names=names)
 
 
 def native_check(exe, folder):
+    names = NUM_NAMES if replay_support.sorted_indices(exe) else LEGACY_NAMES
+    variables = ",".join(names)
     def check(program, works):
         path = Path(folder)/"orbit.gadt"
         path.write_text(program)
@@ -194,11 +201,11 @@ def native_check(exe, folder):
     maps = [square_map(tile(*words)) for words in tiles]
     scale,rows = ray_contract(maps,(1,0,0,1,0,1),pair(START,START))
     assert scale==F(9,2)
-    annotation = " : ∀i,j,k,l,m,n["+" ∧ ".join(f"{b}≤{linear(r)}" for r,b in rows)
-    inferred = source(tiles,annotation+"]. Orbit (i,j,k,l,m,n)")
+    annotation = f" : ∀{variables}["+" ∧ ".join(f"{b}≤{linear(r, names)}" for r,b in rows)
+    inferred = source(tiles, annotation+f"]. Orbit ({variables})", names=names)
     check(inferred+f"let at_scale : Orbit (0,0,0,{scale},{scale},{scale}) = ring\n",True)
-    check(annotated_example(),True)
-    check(source([("0","0"),("2","0")]),False)
+    check(annotated_example(names),True)
+    check(source([("0","0"),("2","0")], names=names),False)
     print("The compiler accepted the written and synthesized schemes, ran both cyclic heaps, and rejected the shrinking ray.")
 
 
@@ -241,7 +248,7 @@ def main():
     examples = [[("2","0"),("22","0")], [("2","0"),("0","2")],
                 [("0","02"),("00","002")]]
     # The last example delays the mismatch. The upper word contains only zeros.
-    assert annotated_example() == Path(__file__).with_name("scaled_orbit.gadt").read_text()
+    assert annotated_example(LEGACY_NAMES) == Path(__file__).with_name("scaled_orbit.gadt").read_text()
     check_routing()
     check_ray_jump()
     total = sum(verify_certificate(tiles) for tiles in examples)

@@ -303,6 +303,8 @@ def native(exe):
     from tempfile import TemporaryDirectory
     import z3
     lib = runpy.run_path(str(HERE / 'thesis-review-61.py'))
+    names, _, _ = replay_support.index_names(exe)
+    pz = names[2]
     rot = (F(3,5),F(-4,5),F(4,5),F(3,5),1)
     expand = (1,0,0,1,2)
     h = (F(1,2),F(-3,2),F(1,2),F(1,2),1)
@@ -310,12 +312,12 @@ def native(exe):
     with TemporaryDirectory() as folder:
         p = Path(folder)/'held.gadt'
         for fields in ([rot,expand], [*reflect,expand], [h,expand]):
-            source = lib['weighted_source'](True, fields).split('let root')[0]
+            source = lib['weighted_source'](True, fields, names=names).split('let root')[0]
             source = source.replace('Fork (node,node)', 'Fork ('+','.join(['node']*len(fields))+')')
             # More than one alias exercises transport of the exact checked scheme.
             source += 'let again = alias\n'
             _, public = lib['coordinates'](True)
-            source += 'let axis : ∀k[0≤k]. '+lib['node'](lambda i,j,k:public(0,0,k))+' = again\n'
+            source += f'let axis : ∀{pz}[0≤{pz}]. '+lib['node'](lambda i,j,k:public(0,0,k), names)+' = again\n'
             result = lib['native'](exe, p, source)
             printed = lib['signature'](result, 'node')
             assert printed == lib['signature'](result,'alias') == lib['signature'](result,'again')
@@ -332,7 +334,7 @@ def native(exe):
                 expected = z3.And(t >= 0, *hexguards)
             else:
                 expected = z3.And(t >= 0, u == 0, v == 0)
-                wrong = lib['node'](lambda i,j,k:public(F(1,4),0,20))
+                wrong = lib['node'](lambda i,j,k:public(F(1,4),0,20), names)
                 lib['native'](exe, p, source+'let wrong : '+wrong+' = again\n', ok=False)
             lib['check'](z3.unsat, z3.Xor(actual, expected))
     print('Native slack-preserving steps: two infinite actions give exactly the slack axis; the finite action gives its full hexagon.')

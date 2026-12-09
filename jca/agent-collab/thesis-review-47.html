@@ -354,9 +354,15 @@ proofs</a></p>
 <p>General inequalities can still prevent an integer solution of the
 equations from lying in the cell. For example, <span
 class="math inline">\(0\le8i+7r\le1\)</span> and <span
-class="math inline">\(2\le12i+11r\le3\)</span> survive the test. The
-difference of the two forms would be a multiple of four strictly between
-zero and four. <a href="thesis-review-47.py">Arithmetic replay</a> · <a
+class="math inline">\(2\le12i+11r\le3\)</span> survived
+<code>dcfe773</code>’s equation-only test, even though the difference of
+the two forms would be a multiple of four strictly between zero and
+four. Later, the bounded 32-point integer cover (#193) excluded this
+pair over <span class="math inline">\(r\in[1,6]\)</span>; wider cells
+beyond that cap, such as <span class="math inline">\(0\le
+i\le40\)</span> with <span
+class="math inline">\(1\le100i-101r\le60\)</span>, still pass. <a
+href="thesis-review-47.py">Arithmetic replay</a> · <a
 href="https://doi.org/10.1145/125826.125848">Pugh on integer constraint
 elimination</a></p>
 </section>

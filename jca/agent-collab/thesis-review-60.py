@@ -13,7 +13,9 @@ from tempfile import TemporaryDirectory
 import z3
 
 A = (F(1), F(0), F(1))
-COORDS = ("i", "j", "k")
+LEGACY_COORDS = ("i", "j", "k", "l", "m")
+NUM_COORDS = ("x", "y", "z", "w", "x1")
+COORDS = NUM_COORDS[:3]
 
 
 def action(matrix, v):
@@ -219,25 +221,28 @@ def check_families():
     print("Five symbolic families distinguished joint coverage, a later unsafe field and the recession obstruction.")
 
 
-def source(rows,switched,caller):
-    bounds = ["1≤l"]
+def source(rows,switched,caller,coords=NUM_COORDS):
+    px,py,pz,pl = coords[:4]
+    bounds = [f"1≤{pl}"]
     for normal,rate in rows.items():
-        lhs = " + ".join(f"{q} {name}" for q,name in zip(normal,COORDS) if q)
-        bounds.append(f"{lhs}≤1+{rate} l")
-    rotated = "Node (3/5 i + -4/5 j,4/5 i + 3/5 j,k,2 l)"
-    fields = rotated+" * Node (i,j,-k,2 l)" if switched else rotated
+        lhs = " + ".join(f"{q} {name}" for q,name in zip(normal,coords[:3]) if q)
+        bounds.append(f"{lhs}≤1+{rate} {pl}")
+    rotated = f"Node (3/5 {px} + -4/5 {py},4/5 {px} + 3/5 {py},{pz},2 {pl})"
+    fields = rotated+f" * Node ({px},{py},-{pz},2 {pl})" if switched else rotated
     body = "Step (node,node)" if switched else "Step node"
     return ("datatype Node : num * num * num * num\n"
-            f"datacons Step : ∀i,j,k,l[i+k≤1+l]. {fields} ⟶ Node (i,j,k,l)\n"
-            f"let rec node : ∀i,j,k,l[{' ∧ '.join(bounds)}]. Node (i,j,k,l) = {body}\n"
+            f"datacons Step : ∀{px},{py},{pz},{pl}[{px}+{pz}≤1+{pl}]. {fields} ⟶ Node ({px},{py},{pz},{pl})\n"
+            f"let rec node : ∀{px},{py},{pz},{pl}[{' ∧ '.join(bounds)}]. Node ({px},{py},{pz},{pl}) = {body}\n"
             f"let start : Node ({caller}) = node\n")
 
 
 def native(exe,rows):
+    coords = NUM_COORDS if replay_support.sorted_indices(exe) else LEGACY_COORDS
+    px,py,pz,pl,pm = coords
     with TemporaryDirectory() as tmp:
         p = Path(tmp)/"switched.gadt"
         for caller,ok in [("1,0,1,1",True),("2,0,1,1",False)]:
-            p.write_text(source(rows,True,caller))
+            p.write_text(source(rows,True,caller,coords=coords))
             cmd = [exe,"-inform","-overwrite_ml","-full_annot",p]
             r = subprocess.run(cmd,text=True,capture_output=True,timeout=45)
             assert (r.returncode==0)==ok,(r.stdout,r.stderr)
@@ -249,10 +254,11 @@ def native(exe,rows):
             else:
                 assert "Contradiction" in r.stdout+r.stderr or "No answer" in r.stdout+r.stderr
         # One guarded predecessor of the one-sided box covers a whole negative-axis ray.
-        base = source({},False,"1,0,0,1")
-        face = "1≤l ∧ i+k≤1+l ∧ 3/5 i + -4/5 j≤l ∧ -3/5 i + 4/5 j≤l ∧ 4/5 i + 3/5 j≤l ∧ -4/5 i + -3/5 j≤l ∧ k≤l"
-        p.write_text(base.replace("∀i,j,k,l[1≤l]","∀i,j,k,l["+face+"]")+
-                     "let axis : ∀m[0≤m]. Node (1,0,-m,1) = node\n")
+        base = source({},False,"1,0,0,1",coords=coords)
+        face = (f"1≤{pl} ∧ {px}+{pz}≤1+{pl} ∧ 3/5 {px} + -4/5 {py}≤{pl} ∧ -3/5 {px} + 4/5 {py}≤{pl} "
+                f"∧ 4/5 {px} + 3/5 {py}≤{pl} ∧ -4/5 {px} + -3/5 {py}≤{pl} ∧ {pz}≤{pl}")
+        p.write_text(base.replace(f"∀{px},{py},{pz},{pl}[1≤{pl}]",f"∀{px},{py},{pz},{pl}["+face+"]")+
+                     f"let axis : ∀{pm}[0≤{pm}]. Node (1,0,-{pm},1) = node\n")
         r = subprocess.run([exe,"-inform","-no_ml","-no_sig",p],capture_output=True,text=True,timeout=30)
         assert r.returncode==0,(r.stdout,r.stderr)
     print("The native checker verified the written switched type, the ground boundary and both heap pointers; it rejected the outside caller and accepted the unbounded axial family.")

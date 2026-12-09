@@ -6,6 +6,7 @@ from fractions import Fraction as F
 from itertools import product
 from functools import cmp_to_key
 from pathlib import Path
+import re
 import runpy
 import subprocess
 from tempfile import TemporaryDirectory
@@ -17,7 +18,9 @@ previous = runpy.run_path(str(HERE/"thesis-review-57.py"))
 tile, square, pair = (previous[k] for k in ("tile","square_map","pair"))
 dot, apply, trace = (previous[k] for k in ("dot","apply","trace"))
 START = pair((0,1,1),(0,1,1)) + (1,0)
-NAMES = (*previous["NAMES"],"i1","j1")
+LEGACY_NAMES = (*previous["LEGACY_NAMES"],"i1","j1")
+NUM_NAMES = (*previous["NUM_NAMES"],"z1","w1")
+NAMES = NUM_NAMES
 ZERO = (0,)*8
 TRACE = (1,0,0,1,0,1,0,0)
 H = (1,F(4,3),0,F(4,9),0,0,0,0)
@@ -60,25 +63,34 @@ def certificate():
         yield plus(side,F(-1,2),H),1
 
 
-def linear(row):
-    return " + ".join(v if k==1 else f"{k} {v}" for k,v in zip(row,NAMES,strict=True) if k) or "0"
+def linear(row, names=NAMES):
+    return " + ".join(v if k==1 else f"{k} {v}" for k,v in zip(row,names,strict=True) if k) or "0"
 
 
-def fixed_source(tiles, annotated):
-    variables = ",".join(NAMES)
+def fixed_source(tiles, annotated, names=NAMES):
+    variables = ",".join(names)
     def image(a):
-        return "Fixed ("+",".join(map(linear,a))+")"
+        return "Fixed ("+",".join(linear(row, names) for row in a)+")"
     data = list(maps(tiles))
     fields = " * ".join(image(a) for a in data)
     annotation = ""
     if annotated:
-        guard = " ∧ ".join(f"{linear(row)}≤{b}" for row,b in certificate())
+        guard = " ∧ ".join(f"{linear(row, names)}≤{b}" for row,b in certificate())
         annotation = f" : ∀{variables}[{guard}]. Fixed ({variables})"
+    a, _, _, d, _, f, g, _ = names
     return f"""datatype Fixed : {' * '.join(['num']*8)}
-datacons Fork : ∀{variables}[i1≤1+i+l+n]. {fields} ⟶ Fixed ({variables})
+datacons Fork : ∀{variables}[{g}≤1+{a}+{d}+{f}]. {fields} ⟶ Fixed ({variables})
 let rec knot{annotation} = Fork ({','.join(['knot']*len(data))})
 let at_start : Fixed ({','.join(map(str,START))}) = knot
 """
+
+
+def canonical_num_vars(source):
+    """Rename num-sort index variables per line (each declaration here is one line)."""
+    def norm(line):
+        seen = {}
+        return re.sub(r"\b[xyzw]\d*\b", lambda m: seen.setdefault(m.group(0), f"v{len(seen)}"), line)
+    return "".join(norm(line) for line in source.splitlines(keepends=True))
 
 
 def linear_checks():
@@ -243,27 +255,36 @@ def caller_checks():
     assert caller_depth([([(0,0,1)],[(1,-1,1)])])==0
 
 
-def probe_scheme(depth):
+def probe_scheme(depth, names=("x","y","z")):
     """Emit the closed induction scheme and its exact lower slack at (1,0)."""
+    px, py, pz = names
     guards=[]
     def side(x,y,rhs):
-        lhs=" + ".join(f"{a} {name}" for a,name in [(x,"i"),(y,"j")] if a)
+        lhs=" + ".join(f"{a} {name}" for a,name in [(x,px),(y,py)] if a)
         guards.append(f"{lhs}≤{rhs}")
     c,s=F(1),F(0)
     for j in range(depth):
-        side(c,-s,f"1 + {2**j} k")
+        side(c,-s,f"1 + {2**j} {pz}")
         c,s=turn((c,s))
     for x,y in [(c,-s),(-c,s),(s,c),(-s,-c)]:
-        side(x,y,f"{2**depth} k")
+        side(x,y,f"{2**depth} {pz}")
     bound=max(abs(c),abs(s))/2**depth
     decl=("datatype Probe : num * num * num\n"
-          "datacons Spin : ∀i,j,k[i≤1+k]. Probe (3/5 i + -4/5 j,4/5 i + 3/5 j,2 k) ⟶ Probe (i,j,k)\n")
-    return decl+"let rec probe : ∀i,j,k["+" ∧ ".join(guards)+"]. Probe (i,j,k) = Spin probe\n",bound
+          f"datacons Spin : ∀{px},{py},{pz}[{px}≤1+{pz}]. Probe (3/5 {px} + -4/5 {py},4/5 {px} + 3/5 {py},2 {pz}) ⟶ Probe ({px},{py},{pz})\n")
+    return decl+f"let rec probe : ∀{px},{py},{pz}["+" ∧ ".join(guards)+f"]. Probe ({px},{py},{pz}) = Spin probe\n",bound
 
 
 def native_heap(exe, folder, name, assertion):
+    sorted_indices=replay_support.sorted_indices(exe)
     path=Path(folder)/(name+".gadt")
-    path.write_text((HERE/path.name).read_text())
+    text=(HERE/path.name).read_text()
+    if name=="split_orbit" and sorted_indices:
+        remap=dict(zip(previous["LEGACY_NAMES"], previous["NUM_NAMES"], strict=True))
+        text=re.sub(r"\b(?:i|j|k|l|m|n)\b", lambda m: remap[m.group(0)], text)
+    elif name=="fixed_orbit" and not sorted_indices:
+        remap=dict(zip(("x","z","x1","y1","z1","w1","y","w"), LEGACY_NAMES, strict=True))
+        text=re.sub(r"\b[xyzw]\d*\b", lambda m: remap[m.group(0)], text)
+    path.write_text(text)
     build=subprocess.run([exe,"-inform","-overwrite_ml","-full_annot",path],
                          text=True,capture_output=True,timeout=40)
     assert build.returncode==0, build.stderr+build.stdout
@@ -275,6 +296,9 @@ def native_heap(exe, folder, name, assertion):
 
 def native_schemes(exe, folder):
     """Compare exported typings at ground tuples with independent linear descriptions."""
+    sorted_indices=replay_support.sorted_indices(exe)
+    names=("x","y","z") if sorted_indices else ("i","j","k")
+    px,py,pz=names
     path=Path(folder)/"point.gadt"
     def compile_program(src, expected):
         path.write_text(src)
@@ -285,9 +309,9 @@ def native_schemes(exe, folder):
         return run.stdout
 
     def program(rates,guard):
-        fields=",".join(f"{k} {v}" for k,v in zip(rates,"ijk",strict=True))
-        return (f"datatype D : num * num * num\ndatacons A : ∀i,j,k[i+j+k≤{guard}]. "
-                f"D ({fields}) ⟶ D (i,j,k)\nlet rec v = A v\n")
+        fields=",".join(f"{k} {v}" for k,v in zip(rates,names,strict=True))
+        return (f"datatype D : num * num * num\ndatacons A : ∀{px},{py},{pz}[{px}+{py}+{pz}≤{guard}]. "
+                f"D ({fields}) ⟶ D ({px},{py},{pz})\nlet rec v = A v\n")
     def feasible(*constraints):
         solver=z3.Solver()
         solver.add(*constraints)
@@ -326,14 +350,17 @@ def native_schemes(exe, folder):
     for p in [(0,0,1),(-1,-1,-1),(2,2,2)]:
         compile_program(src+"let at : D ("+",".join(map(str,p))+") = v\n",sum(p)<=1)
     spectral=(HERE/"spectral_cyclic_value.gadt").read_text()
+    if not sorted_indices:
+        remap=dict(zip(previous["NUM_NAMES"], previous["LEGACY_NAMES"], strict=True))
+        spectral=re.sub(r"\b[xyzw]\d*\b", lambda m: remap[m.group(0)], spectral)
     info=compile_program(spectral,True)
     assert info.count("val ring :")==1 and "val middle :" in info
     for b in [F(5,2),F(8,3),F(9,2),10]:
         compile_program(spectral+f"let boundary : Orbit (0,0,0,{b},{b},{b}) = ring\n",b>=F(8,3))
     print(f"{count} ground typings matched rational hull or signed-component checks. The sharp scale passed.")
     for depth in [0,2,4,6,8,12]:
-        src,bound=probe_scheme(depth)
-        compile_program(src+f"let starts : ∀k[{bound}≤k]. Probe (1,0,k) = probe\n",True)
+        src,bound=probe_scheme(depth, names)
+        compile_program(src+f"let starts : ∀{pz}[{bound}≤{pz}]. Probe (1,0,{pz}) = probe\n",True)
         compile_program(src+f"let outside : Probe (1,0,{bound/2}) = probe\n",False)
     print("Six generated probe schemes admitted their symbolic caller families and rejected smaller ground slacks.")
 
@@ -351,7 +378,7 @@ def main():
     assert probe_depth((F(0),F(0)),F(0))==0
     assert probe_depth((F(2),F(0)),F(1,4)) is None
     print("Exact polygon checks force at least 34 public facets at slack 2^-768.")
-    assert fixed_source(YES,True)==(HERE/"fixed_orbit.gadt").read_text()
+    assert canonical_num_vars(fixed_source(YES,True))==canonical_num_vars((HERE/"fixed_orbit.gadt").read_text())
     if args.compiler:
         exe=args.compiler.resolve()
         with TemporaryDirectory() as folder:
