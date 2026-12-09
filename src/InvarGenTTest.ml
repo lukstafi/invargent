@@ -37,23 +37,7 @@ let floor_dir () =
   if Sys.file_exists "./bench/floor" then "./bench/floor"
   else "../bench/floor"
 
-(* Closed list of every [bench/floor/*.gadt] variant pinned by a verdict test
-   in this suite (#329). Non-[.gadt] files (such as NOTES.md) are ignored. *)
-let pinned_floor_variants = [
-  "liquid_bsearch.existential.annotated";
-  "liquid_bsearch.existential.tested";
-  "liquid_bsearch.existential.tested_annotated";
-  "liquid_bsearch.universal.annotated";
-  "liquid_bsearch_harder.universal";
-  "liquid_fft.existential.annotated";
-  "liquid_fft.existential.hoisted";
-  "liquid_fft.existential.letbound";
-  "liquid_heapsort.existential.letbound";
-]
-
 let floor_path name =
-  if not (List.mem name pinned_floor_variants) then
-    invalid_arg ("unlisted bench/floor variant: " ^ name);
   Filename.concat (floor_dir ()) name
 
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
@@ -709,7 +693,28 @@ let with_iterations n k =
   Invariants.timeout_count := n;
   Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
 
-let tests = "InvarGenT" >::: [
+let tests =
+  (* Every bench/floor verdict test registers its fixture name(s) here when
+     the suite is constructed; the #329 coverage test compares that registered
+     set against every [bench/floor/*.gadt] file on disk (non-[.gadt] files
+     such as NOTES.md are ignored). *)
+  let floor_variants_registered = ref [] in
+  let floor_test names label f =
+    floor_variants_registered := List.rev_append names !floor_variants_registered;
+    label >:: (fun () ->
+      let used = ref [] in
+      let read name =
+        if not (List.mem name names) then
+          invalid_arg ("unregistered bench/floor variant: " ^ name);
+        used := name :: !used;
+        input_file (floor_path name ^ ".gadt") in
+      f read;
+      assert_equal
+        ~msg:(label ^ ": registered bench/floor variant was not read")
+        ~printer:(String.concat ", ")
+        (List.sort_uniq String.compare names)
+        (List.sort_uniq String.compare !used)) in
+  "InvarGenT" >::: [
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
         let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
@@ -4064,9 +4069,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (count_reports
              (pick_seed ^ box_header ^
               "let g = function Pick n when 1 <= n -> let Wrap b = Wrap True in b | _ -> False")));
-      "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false" >:: (fun () ->
+      floor_test
+        ["liquid_bsearch.existential.tested_annotated";
+         "liquid_bsearch.existential.tested"]
+        "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false"
+        (fun read_floor ->
         let tested_annotated_src =
-          input_file (floor_path "liquid_bsearch.existential.tested_annotated" ^ ".gadt") in
+          read_floor "liquid_bsearch.existential.tested_annotated" in
         let sigs, annot = infer_source ~check:true tested_annotated_src in
         Checker.check_program annot;
         let check_sig name expected =
@@ -4109,7 +4118,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            signatures, checks, and runs; its pre-#254 original reaches #205's
            post-convergence arm check on line 38. *)
         let tested_src =
-          input_file (floor_path "liquid_bsearch.existential.tested" ^ ".gadt") in
+          read_floor "liquid_bsearch.existential.tested" in
         let sigs_t, annot_t = infer_source ~check:true tested_src in
         Checker.check_program annot_t;
         let check_sig_t name expected =
@@ -4143,9 +4152,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | exception exn ->
               assert_failure ("original tested: unexpected " ^
                               Terms.pr_to_str Terms.pr_exception exn)));
-      "#274: annotated existential floor bsearch proves its written precondition without a cut" >:: (fun () ->
+      floor_test ["liquid_bsearch.existential.annotated"]
+        "#274: annotated existential floor bsearch proves its written precondition without a cut"
+        (fun read_floor ->
         let annotated_src =
-          input_file (floor_path "liquid_bsearch.existential.annotated" ^ ".gadt") in
+          read_floor "liquid_bsearch.existential.annotated" in
         let (sigs, annot), lines =
           Trace.capture (fun () -> infer_source ~check:true annotated_src) in
         Checker.check_program annot;
@@ -4254,13 +4265,15 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
           `Rejected frac_outcome;
         assert_bool "fractional integer witness must not emit TRACE num_proved"
           (not (List.exists (fun l -> contains l "TRACE num_proved ") frac_lines)));
-      "#313: universal liquid_bsearch_harder is accepted with Array (a, 1)" >:: (fun () ->
+      floor_test ["liquid_bsearch_harder.universal"]
+        "#313: universal liquid_bsearch_harder is accepted with Array (a, 1)"
+        (fun read_floor ->
         (* Regression fixture for the universal floor variant of
            liquid_bsearch_harder: fractional intermediate bounds such as
            [n <= 3/2] must not be rounded inside [prove_integer_goals] to
            drop the tightening goal [n <= 1]. *)
         let uni_src =
-          input_file (floor_path "liquid_bsearch_harder.universal" ^ ".gadt") in
+          read_floor "liquid_bsearch_harder.universal" in
         let (sigs, annot), lines =
           Trace.capture (fun () -> infer_source ~check:true uni_src) in
         Checker.check_program annot;
@@ -4335,19 +4348,22 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 Some (Filename.chop_suffix file ".gadt")
               else None)
           |> List.sort String.compare in
-        let pinned = List.sort String.compare pinned_floor_variants in
+        let registered =
+          List.sort_uniq String.compare !floor_variants_registered in
         assert_equal
-          ~msg:"bench/floor/*.gadt variants must match pinned_floor_variants"
+          ~msg:"bench/floor/*.gadt variants must match registered floor verdict tests"
           ~printer:(String.concat ", ")
-          pinned on_disk);
-      "#329: bench/floor universal annotated bsearch stops without converging" >:: (fun () ->
-        let src =
-          input_file (floor_path "liquid_bsearch.universal.annotated" ^ ".gadt") in
+          registered on_disk);
+      floor_test ["liquid_bsearch.universal.annotated"]
+        "#329: bench/floor universal annotated bsearch stops without converging"
+        (fun read_floor ->
+        let src = read_floor "liquid_bsearch.universal.annotated" in
         assert_rejected "liquid_bsearch.universal.annotated" Not_converging
           (fun () -> ignore (infer_source ~check:true src)));
-      "#329: bench/floor existential letbound heapsort checks and runs" >:: (fun () ->
-        let src =
-          input_file (floor_path "liquid_heapsort.existential.letbound" ^ ".gadt") in
+      floor_test ["liquid_heapsort.existential.letbound"]
+        "#329: bench/floor existential letbound heapsort checks and runs"
+        (fun read_floor ->
+        let src = read_floor "liquid_heapsort.existential.letbound" in
         let sigs, annot = infer_source ~check:true src in
         Checker.check_program annot;
         let check_sig name expected =
@@ -4375,11 +4391,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
             "  heapsort 8 8 data;\n" ^
             "  assert (data = [|1; 1; 2; 3; 4; 5; 6; 9|])")
           annot));
-      "#329: bench/floor existential letbound fft checks" >:: (fun () ->
+      floor_test ["liquid_fft.existential.letbound"]
+        "#329: bench/floor existential letbound fft checks"
+        (fun read_floor ->
         (* Note: this fft floor variant takes more than a few seconds; keep it
            unskipped so CI catches floor-division table regressions. *)
-        let src =
-          input_file (floor_path "liquid_fft.existential.letbound" ^ ".gadt") in
+        let src = read_floor "liquid_fft.existential.letbound" in
         let sigs, annot = infer_source ~check:true src in
         Checker.check_program annot;
         let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
@@ -4388,11 +4405,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
         assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
           (equal_signature_tokens expected actual);
         ignore (compile_exported_ml annot));
-      "#329: bench/floor existential annotated fft checks" >:: (fun () ->
+      floor_test ["liquid_fft.existential.annotated"]
+        "#329: bench/floor existential annotated fft checks"
+        (fun read_floor ->
         (* Note: this fft floor variant takes more than a few seconds; keep it
            unskipped so CI catches floor-division table regressions. *)
-        let src =
-          input_file (floor_path "liquid_fft.existential.annotated" ^ ".gadt") in
+        let src = read_floor "liquid_fft.existential.annotated" in
         let sigs, annot = infer_source ~check:true src in
         Checker.check_program annot;
         let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
@@ -4401,11 +4419,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
         assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
           (equal_signature_tokens expected actual);
         ignore (compile_exported_ml annot));
-      "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation" >:: (fun () ->
+      floor_test ["liquid_fft.existential.hoisted"]
+        "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
+        (fun read_floor ->
         (* Note: this fft floor variant takes more than a few seconds; keep it
            unskipped so CI catches floor-division table regressions. *)
-        let src =
-          input_file (floor_path "liquid_fft.existential.hoisted" ^ ".gadt") in
+        let src = read_floor "liquid_fft.existential.hoisted" in
         match infer_source ~check:true src with
         | _ ->
           assert_failure
