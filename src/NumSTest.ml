@@ -2450,7 +2450,21 @@ let tests = "NumS" >::: [
     (* 3. [empty_q] fast path matches reverse variable name order. *)
     let cmp_empty = make_cmp empty_q in
     assert_equal ~msg:"empty_q matches reverse name order"
-      (compare vj vi) (cmp_empty vi vj));
+      (compare vj vi) (cmp_empty vi vj);
+    (* 4. Reusing one [make_cmp] closure across incremental [holds] and
+       [abductive_holds] calls preserves both results and contradictions. *)
+    let cmp_part = make_cmp q_part in
+    let st_shared = holds ~cmp_v:cmp_part q_part VarSet.empty empty_state
+        (numeric_formula "k <= j ∧ m = i + j") in
+    let st_shared, viol =
+      abductive_holds ~cmp_v:cmp_part q_part ~bvs:(vars_of_list [vi; vj])
+        st_shared (numeric_formula "i <= j") in
+    assert_equal ~msg:"no quantifier violation for non-universal variables" [] viol;
+    let shared_contr =
+      try ignore (abductive_holds ~cmp_v:cmp_part q_part ~bvs:VarSet.empty
+                    st_shared (numeric_formula "m = i + j + 1")); false
+      with Terms.Contradiction _ -> true in
+    assert_bool "shared comparator still detects contradiction" shared_contr);
 
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =

@@ -4161,6 +4161,79 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
           `Rejected frac_outcome;
         assert_bool "fractional integer witness must not emit TRACE num_proved"
           (not (List.exists (fun l -> contains l "TRACE num_proved ") frac_lines)));
+      "#313: universal liquid_bsearch_harder is accepted with Array (a, 1)" >:: (fun () ->
+        (* Regression fixture for the universal floor variant of
+           liquid_bsearch_harder: fractional intermediate bounds such as
+           [n <= 3/2] must not be rounded inside [prove_integer_goals] to
+           drop the tightening goal [n <= 1]. *)
+        let uni_src =
+          input_file (floor_path "liquid_bsearch_harder.universal" ^ ".gadt") in
+        let (sigs, annot), lines =
+          Trace.capture (fun () -> infer_source ~check:true uni_src) in
+        Checker.check_program annot;
+        let actual =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "bsearch" sigs) in
+        assert_bool
+          ("universal liquid_bsearch_harder: expected Array (a, 1), got: " ^ actual)
+          (signature_tokens actual =
+           signature_tokens "∀a. a → Array (a, 1) → Answer a");
+        assert_bool "universal liquid_bsearch_harder must not emit TRACE num_proved"
+          (not (List.exists (fun l -> contains l "TRACE num_proved ") lines));
+        ignore (compile_exported_ml
+          ~run_suffix:(
+            "let () =\n" ^
+            "  assert (bsearch 3 [|3|] = Found 3);\n" ^
+            "  assert (bsearch 2 [|3|] = NotFound)")
+          annot));
+      "#313: fractional premises do not drop tightening goals in prove_integer_goals" >:: (fun () ->
+        (* Fast negative control: on a 2-pass fractional-premise loop,
+           [prove_integer_goals] must not round [n <= 3/2] from pass 1 to drop
+           [n <= k + 1] at [k = 0] on pass 3, so rational abduction tightens
+           the precondition to an integer bound instead of keeping [n <= 3/2]. *)
+        let frac_loop_src = {|
+external let at_most_three_halves : ∀n[2 n ≤ 3]. Integer n → Bool = "fun _ -> true"
+external let at_most_succ : ∀n, k[n ≤ k + 1]. Integer n → Integer k → Bool = "fun _ _ -> true"
+let f b n =
+  let rec loop k =
+    if b then at_most_succ n k else loop k in
+  if at_most_three_halves n then loop 0 else False
+|} in
+        let (fl_sigs, fl_annot), fl_lines =
+          Trace.capture (fun () -> infer_source ~check:true frac_loop_src) in
+        let fl_actual =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" fl_sigs) in
+        assert_bool
+          ("fractional-premise loop should tighten past n <= 3/2, got: " ^ fl_actual)
+          (signature_tokens fl_actual =
+           signature_tokens "∀n[n ≤ 0]. Bool → Integer n → Bool");
+        assert_bool "fractional-premise loop must not emit TRACE num_proved"
+          (not (List.exists (fun l -> contains l "TRACE num_proved ") fl_lines));
+        Checker.check_program fl_annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (f true 0)" fl_annot);
+        (* 3. Mixed-sort written fractional premise: an opened package with
+           written [n <= 1/2] alongside a rational bound [x <= n] must still
+           discharge [n <= 0] in [prove_integer_goals] even though the
+           rational variable blocks [abd.rounded_retry]. *)
+        let written_frac_src = {|
+external let mk_half : ∀x. Num x → ∃n[n ≤ 1/2 ∧ x ≤ n]. Integer n = "fun _ -> 0"
+external let nonpos : ∀n[n ≤ 0]. Integer n → Bool = "fun n -> n <= 0"
+let check_half : ∀x. Num x → Bool = fun x ->
+  let n = mk_half x in nonpos n
+|} in
+        let (wf_sigs, wf_annot), wf_lines =
+          Trace.capture (fun () -> infer_source ~check:true written_frac_src) in
+        let wf_actual =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
+        assert_bool
+          ("written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
+          (signature_tokens wf_actual =
+           signature_tokens "∀x. Num x → Bool");
+        assert_bool "written fractional premise should emit TRACE num_proved"
+          (List.exists (fun l -> contains l "TRACE num_proved ") wf_lines);
+        Checker.check_program wf_annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (check_half 0.0)" wf_annot));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name

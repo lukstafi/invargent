@@ -3682,9 +3682,19 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~qcmp_v ~cmp_w
             match complete_hidden_witness_bounds () with
             | [] -> None
             | extra_d_ineqn ->
+              (* Cap optional witness completion below the full projection limit
+                 so dense branches fall back to [base_premise] before
+                 Fourier-Motzkin coefficients blow up. *)
+              let hwb_limit = min !search_max_rows 1024 in
+              let hwb_charge =
+                charge_guard_rows ~kind:(search_row_kind "abd_simple.solve")
+                  (row_charge
+                     ~on_limit:(fun used ->
+                         Trace.num_limit "abd_simple.solve" used hwb_limit)
+                     (Some hwb_limit)) in
               let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _ =
                 solve_get_eqn ~use_quants:Ignore_viol
-                  ~charge:(search_row_charge "abd_simple.solve")
+                  ~charge:hwb_charge
                   ~eqs:d_eqs0 ~eqs':MonMap.empty ~ineqs:d_ineqs0
                   ~eqn:[] ~ineqn:extra_d_ineqn
                   ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
@@ -8102,16 +8112,16 @@ let guarded_interval_call ?(checks=[]) ~inputs ~key ~result ~bands ~post pre loc
   with Not_found | Nonlinear_elimination | Terms.Contradiction _ -> []
      | Failure msg when msg = "int_of_big_int" -> []
 
-let holds q avs (state : state) cnj : state =
-  let cmp_v = make_cmp q in
+let holds ?cmp_v q avs (state : state) cnj : state =
+  let cmp_v = match cmp_v with Some c -> c | None -> make_cmp q in
   let cmp_w = order_rows cmp_v in
   let eqs, ineqs, optis, suboptis = rekey_state ~cmp_v ~cmp_w state in
   let state, _, _, _, _ = solve_scoped ~use_quants:(Fail_viol avs)
       ~eqs ~ineqs ~optis ~suboptis ~cnj ~cmp_v ~cmp_w q.uni_v in
   state
 
-let abductive_holds q ~bvs (state : state) cnj =
-  let cmp_v = make_cmp q in
+let abductive_holds ?cmp_v q ~bvs (state : state) cnj =
+  let cmp_v = match cmp_v with Some c -> c | None -> make_cmp q in
   let cmp_w = order_rows cmp_v in
   let eqs, ineqs, optis, suboptis = rekey_state ~cmp_v ~cmp_w state in
   let state, _, _, _, quant_viol_cnj =

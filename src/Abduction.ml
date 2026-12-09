@@ -924,8 +924,18 @@ let dropped_atoms raw kept =
       | None -> aux remaining (a::acc) rest in
   aux kept [] raw
 
+let rec is_integral_num_term = function
+  | NumDefs.Cst (i, j) | NumDefs.Lin (i, j, _) -> j <> 0 && i mod j = 0
+  | NumDefs.Add ts | NumDefs.Mul ts -> List.for_all is_integral_num_term ts
+
+let is_integral_num_atom = function
+  | NumDefs.Eq (t1, t2, _) | NumDefs.Leq (t1, t2, _) ->
+    is_integral_num_term t1 && is_integral_num_term t2
+  | NumDefs.Opti _ | NumDefs.Subopti _ -> false
+
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
-    ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[]) ~discard brs neg_brs =
+    ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[])
+    ?(allow_fractional=fun _ -> true) ~discard brs neg_brs =
   Defs.clear_abduction_flags ();
   let dissociate = iter_no <= 0 in
   (* Do not change the order and no. of branches afterwards. *)
@@ -1275,12 +1285,17 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           ~dropped:(pr_to_str NumDefs.pr_formula dropped));
       live_proposal, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
-  (* Drop integer-linear inequalities that a branch's premise, the equations
-     concluded under equivalent enforced premises, and the equations and
-     inequalities concluded under strictly weaker enforced premises already
-     entail over the integers and not over the rationals. Equations stay in
-     [concl], and strictly weaker premises form a strict subformula order, so
-     every answer still entails the dropped goals over the integers. *)
+  (* Drop integer-linear inequalities that a branch's integral premise atoms,
+     the integral equations concluded under equivalent enforced premises, and
+     the integral equations and inequalities concluded under strictly weaker
+     enforced premises already entail over the integers and not over the
+     rationals. Filtering non-integral rational atoms (such as fractional
+     bounds from an earlier rational pass) out of the integer-entailment
+     hypotheses keeps the fixpoint loop from dropping the goal that tightens
+     them, while the vacuity guard still checks the full [hyps]. Equations
+     stay in [concl], and strictly weaker premises form a strict subformula
+     order, so every answer still entails the dropped goals over the
+     integers. *)
   let proved_verif_brs_num, brs_num =
     if not run_num_abd then verif_brs_num, brs_num
     else
@@ -1290,6 +1305,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         | NumDefs.Leq _ as atom ->
           integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
         | _ -> false in
+      let enforced_verif_brs_num =
+        List.filter
+          (fun (nonrecursive_branch, _, _, _) ->
+             NumS.branch_enforced ~iter_no nonrecursive_branch)
+          verif_brs_num in
       (* Hypotheses for a branch with premise [prem]: equations and
          inequalities concluded under strictly weaker enforced premises
          (acyclic by strict subformula order, so two branches can never
@@ -1297,45 +1317,50 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
          enforced premises (equations are never dropped). *)
       let hyps_under prem =
         concat_map
-          (fun (nonrecursive_branch, _, prem2, concl2) ->
-             if not (NumS.branch_enforced ~iter_no nonrecursive_branch) ||
-                not (NumDefs.subformula prem2 prem)
+          (fun (_, _, prem2, concl2) ->
+             if not (NumDefs.subformula prem2 prem)
              then []
              else if NumDefs.subformula prem prem2 then
                List.filter (function NumDefs.Eq _ -> true | _ -> false) concl2
              else
                List.filter (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false) concl2)
-          verif_brs_num in
+          enforced_verif_brs_num in
       let charge = NumS.search_row_charge "abd.prove_integer_goals" in
       let prove_integer_goals (nonrecursive_branch, chi_pos, prem, concl as br) =
         if has_extremum prem || not (List.exists is_int_ineq concl) then br, []
         else
           let hyps = prem @ hyps_under prem in
-          try
-            match NumS.satisfiable_charged ~charge hyps with
-            | Left _ -> br, []
-            | Right rat_state ->
-              let unproved = List.filter (fun a ->
-                  is_int_ineq a && not (NumS.implies_cnj_charged ~charge rat_state [a]))
-                  concl in
-              if unproved = [] then br, []
-              else if not (NumS.satisfiable_sorted_charged ~charge ~on_limit:false hyps) then br, []
-              else
-                match NumS.satisfiable_charged ~charge ~round_int:true hyps with
-                | Left _ -> br, []
-                | Right int_state ->
-                  let proved = List.filter (fun a ->
-                      NumS.implies_cnj_charged ~charge ~round_int:true int_state [a])
-                      unproved in
-                  if proved = [] then br, []
-                  else
-                    let kept = List.filter (fun a ->
-                        not (List.exists (fun p -> p == a) proved))
-                        concl in
-                    (nonrecursive_branch, chi_pos, prem, kept), proved
-          with
-          | NumS.Projection_limit | NumS.Nonlinear_elimination -> br, []
-          | Failure msg when msg = "int_of_big_int" -> br, [] in
+          let int_hyps =
+            List.filter
+              (fun a -> is_integral_num_atom a || allow_fractional a)
+              hyps in
+          if int_hyps = [] then br, []
+          else
+            try
+              match NumS.satisfiable_charged ~charge hyps with
+              | Left _ -> br, []
+              | Right rat_state ->
+                let unproved = List.filter (fun a ->
+                    is_int_ineq a && not (NumS.implies_cnj_charged ~charge rat_state [a]))
+                    concl in
+                if unproved = [] then br, []
+                else
+                  match NumS.satisfiable_charged ~charge ~round_int:true int_hyps with
+                  | Left _ -> br, []
+                  | Right int_state ->
+                    let proved = List.filter (fun a ->
+                        NumS.implies_cnj_charged ~charge ~round_int:true int_state [a])
+                        unproved in
+                    if proved = [] then br, []
+                    else if not (NumS.satisfiable_sorted_charged ~charge ~on_limit:false hyps) then br, []
+                    else
+                      let kept = List.filter (fun a ->
+                          not (List.exists (fun p -> p == a) proved))
+                          concl in
+                      (nonrecursive_branch, chi_pos, prem, kept), proved
+            with
+            | NumS.Projection_limit | NumS.Nonlinear_elimination -> br, []
+            | Failure msg when msg = "int_of_big_int" -> br, [] in
       let proved_verif, proved_lists =
         List.split (List.map prove_integer_goals verif_brs_num) in
       let proved = List.concat proved_lists in

@@ -290,10 +290,12 @@ type state = subst * NumS.state * OrderS.state * LatticeS.state
 let empty_state : state =
   VarMap.empty, NumS.empty_state, OrderS.empty_state, LatticeS.empty_state
 
-let holds q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
+let holds ?num_cmp q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
-  let num_st = NumS.holds q.op avs num_st cnj_num in
+  let num_st =
+    if cnj_num = [] then num_st
+    else NumS.holds ?cmp_v:num_cmp q.op avs num_st cnj_num in
   let ord_st = OrderS.holds q.op avs ord_st cnj_ord in
   let lat_st = LatticeS.holds q.op avs lat_st cnj_lat in
   ty_st, num_st, ord_st, lat_st
@@ -328,12 +330,13 @@ let implies q (ty_st, num_st, ord_st, lat_st) cnj =
     (*[* in Format.printf "Invariants.implies: res=%b@\n%!" res; res *]*)
 
 (* 4, 6 *)
-let abductive_holds q ~avs ~bvs (ty_st, num_st, ord_st, lat_st) cnj =
+let abductive_holds ?num_cmp q ~avs ~bvs (ty_st, num_st, ord_st, lat_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:true ~sb:ty_st q.op cnj in
   (* No need to use avs. *)
-  let num_st, more_num = NumS.abductive_holds
-      q.op ~bvs num_st cnj_num in
+  let num_st, more_num =
+    if cnj_num = [] then num_st, []
+    else NumS.abductive_holds ?cmp_v:num_cmp q.op ~bvs num_st cnj_num in
   let ord_st, more_ord = OrderS.abductive_holds
       q.op ~bvs ord_st cnj_ord in
   let lat_st, more_lat = LatticeS.abductive_holds
@@ -1258,8 +1261,11 @@ let split do_postcond ~avs ans negchi_locs ~bvs ~cand_bvs q =
         (fun c -> not (List.exists (List.memq c % snd) ans_cand)) ans0 in
     (*[* Format.printf "split-loop-6: ans0=@\n%a@\ninit_res=%a@\n%!"
       pr_formula ans0 pr_formula init_res; *]*)
+    (* Share one [make_cmp] order across this pass's [holds] and per-atom
+       [abductive_holds] calls; [q.add_b_vs_of] only runs after the loop. *)
+    let num_cmp = NumS.make_cmp q.op in
     let init_state =
-      try holds q ~avs empty_state init_res
+      try holds ~num_cmp q ~avs empty_state init_res
       with Contradiction _ as e -> raise (convert e) in
     (* 5, 7 *)
     (* TODO: would it be better to implement it through
@@ -1275,7 +1281,7 @@ let split do_postcond ~avs ans negchi_locs ~bvs ~cand_bvs q =
                      (fun c ->
                         try
                           let state', old_ans, more_ans =
-                            abductive_holds q ~avs ~bvs !state [c] in
+                            abductive_holds ~num_cmp q ~avs ~bvs !state [c] in
                           state := state';
                           let more_ans = List.filter
                               (fun c -> not (implies q !context [c]))
@@ -2139,6 +2145,22 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
              | _ -> false) prem),
          prem, concl)
       brs in
+  (* Written fractional numeric atoms (from contracts, constructors, or opened
+     packages) remain admissible in pre-abduction integer entailment, while
+     fractional bounds inferred on earlier passes are excluded so rational
+     abduction still tightens them. *)
+  let written_frac =
+    concat_map
+      (fun (_, prem, concl) ->
+         map_some (function
+             | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as a))
+               when not (Abduction.is_integral_num_atom a) -> Some a
+             | _ -> None)
+           (prem @ concl))
+      brs in
+  let allow_fractional =
+    if written_frac = [] then fun _ -> false
+    else fun a -> List.exists (NumDefs.eq_atom a) written_frac in
   let bparams iter_no =
     if iter_no = 0 && not !early_postcond_abd then q.get_recbvs ()
     else
@@ -2678,6 +2700,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           (* A failed guess at an earlier approximation can become part of
              a solution after widening. A retry at this pass keeps its cuts. *)
           Abduction.abd q.op ~bvs ~xbvs ~orig_ren ~call_inputs
+            ~allow_fractional
             ~recover_caller:(rol1 <> [] && retry_proposal = None && not !initstep &&
                              not old_initstep && iter_no >= jump_at)
             ~b_of_v:q.find_b_of_v ~upward_of
@@ -2903,6 +2926,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                      let _, alien_eqs, (vs, dans_ans) =
                        Abduction.abd q'.op ~bvs:recbvs ~xbvs ~nonparam_vars
                          ~orig_ren ~b_of_v:q.find_b_of_v ~upward_of
+                         ~allow_fractional
                          ~iter_no ~trace_site:"postcond" ~discard brs [] in
                      assert (VarMap.is_empty alien_eqs); assert (vs = []);
                      postcond_forcing := dans_ans @ !postcond_forcing
