@@ -18,7 +18,9 @@ definition, toplevel or local, manifest tag validation, exact-division control p
 CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
 over written direct cycles, ablation `budget_hints` extraction and recording,
 `--reached-only` default-run reached counts and
-`compare.py` diffs, `evaluate.py` doctests, and CLI selection validation for
+`compare.py` diffs (including `--ablation` and `--ignore-strategies`),
+`CheckProgramFlags --list` and `parity_tally.py` classification and CSV
+diffing, `evaluate.py` doctests, and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
@@ -50,10 +52,12 @@ COMPARE_PY = os.path.join(BENCH_DIR, "compare.py")
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 GEN_NUMBERS_PY = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+PARITY_TALLY_PY = os.path.join(BENCH_DIR, "parity_tally.py")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
+import parity_tally  # noqa: E402
 import pre_witness  # noqa: E402
 
 CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFlags.exe")
@@ -77,9 +81,9 @@ def read_csv_rows(path):
     return rows
 
 
-def run_compare(baseline, rerun):
+def run_compare(baseline, rerun, *extra_args):
     return subprocess.run(
-        [sys.executable, "-B", COMPARE_PY, baseline, rerun],
+        [sys.executable, "-B", COMPARE_PY, *extra_args, baseline, rerun],
         cwd=ROOT, capture_output=True, text=True, timeout=15,
     )
 
@@ -316,11 +320,11 @@ class CompareTest(unittest.TestCase):
         self.baseline = os.path.join(out, "baseline.csv")
         self.rerun = os.path.join(out, "rerun.csv")
 
-    def compare(self, baseline, rerun):
+    def compare(self, baseline, rerun, *extra_args):
         for path, content in ((self.baseline, baseline), (self.rerun, rerun)):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-        return run_compare(self.baseline, self.rerun)
+        return run_compare(self.baseline, self.rerun, *extra_args)
 
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
@@ -408,6 +412,133 @@ class CompareTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(message, proc.stderr)
                 self.assertEqual(proc.stdout, "")
+
+    def test_ablation_sets_aside_removed_strategy_and_keeps_verdict_change(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,baseline,first_outcome,detail,time\n"
+            'p,none,,h1,accepts,accepts,,"reached: a,b",0.10\n'
+            "p,a,,h1,same,accepts,,,0.10\n"
+            "p,b,,h1,same,accepts,,,0.10\n"
+            "p,all,,h1,same,accepts,,,0.10\n"
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,baseline,first_outcome,detail,time\n"
+            'p,none,,h1,accepts,accepts,,"reached: b",0.20\n'
+            "p,b,,h1,rejects,accepts,,,0.20\n"
+            "p,all,,h1,same,accepts,,,0.20\n"
+        )
+        proc = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "a")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Strategies set aside: a (dropped 1 rows: 1 baseline, 0 rerun)", proc.stdout)
+        self.assertNotIn("Strategies changed:", proc.stdout)
+        self.assertNotIn("Baseline only: p [a]", proc.stdout)
+        self.assertNotIn("p [none]", proc.stdout)
+        self.assertNotIn("p [all]", proc.stdout)
+        self.assertIn("p [b]\n  verdict changed: outcome ('same' -> 'rejects')", proc.stdout)
+        self.assertIn("Paired rows: 3. Unpaired rows: 0.", proc.stdout)
+        self.assertIn("Pairs with input warnings or non-timing differences: 1.", proc.stdout)
+
+    def test_ablation_reached_delta_and_order_insensitivity(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: a,b"\n'
+            'q,none,,h2,accepts,"reached: b,a"\n'
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: b,c"\n'
+            'q,none,,h2,accepts,"reached: a,b"\n'
+        )
+        proc = self.compare(baseline, rerun, "--ablation")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("p [none]\n  reached changed: gained c; lost a", proc.stdout)
+        self.assertNotIn("q [none]", proc.stdout)
+        self.assertIn("Pairs with input warnings or non-timing differences: 1.", proc.stdout)
+
+        # Pure reordering on both rows leaves no differences.
+        same_set = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: b,a"\n'
+            'q,none,,h2,accepts,"reached: a,b"\n'
+        )
+        proc_same = self.compare(baseline, same_set, "--ablation")
+        self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+        self.assertIn("No row differences.", proc_same.stdout)
+
+    def test_ablation_reports_strategy_metadata_change_once(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b\n"
+            "program,strategy,flags,fixture_sha256,outcome\n"
+            "p,all,,h1,same\n"
+            "q,all,,h2,same\n"
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome\n"
+            "p,all,,h1,same\n"
+            "q,all,,h2,same\n"
+        )
+        proc = self.compare(baseline, rerun, "--ablation")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.count("Strategies changed: added c; removed a"), 1)
+        self.assertNotIn("strategies disabled by all", proc.stdout)
+        self.assertNotIn("p [all]", proc.stdout)
+        self.assertNotIn("q [all]", proc.stdout)
+        self.assertNotIn("No row differences.", proc.stdout)
+
+    def test_ablation_unknown_reached_and_invalid_flags(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,timeout,"reached: unknown"\n'
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: a,b"\n'
+        )
+        proc = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "a")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("field changed: detail ('reached: unknown' -> 'reached: b')", proc.stdout)
+        self.assertIn("verdict changed: outcome ('timeout' -> 'accepts')", proc.stdout)
+        self.assertNotIn("Warning: set-aside strategies not present", proc.stdout)
+
+        typo = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "typo_strat")
+        self.assertEqual(typo.returncode, 0, typo.stderr)
+        self.assertIn(
+            "Warning: set-aside strategies not present in either table: typo_strat",
+            typo.stdout,
+        )
+
+        for args, message in (
+            (("--ignore-strategies", "a"), "--ignore-strategies requires --ablation"),
+            (("--ablation", "--ignore-strategies", "none"), "reserved ablation row"),
+            (("--ablation", "--ignore-strategies", "all"), "reserved ablation row"),
+            (("--ablation", "--ignore-strategies", "a,,b"), "malformed strategy name"),
+        ):
+            with self.subTest(args=args):
+                bad = self.compare(baseline, rerun, *args)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(message, bad.stderr)
+
+        non_ablation = "program,flags,fixture_sha256,invargent\np,,h1,accepts\n"
+        bad_schema = self.compare(non_ablation, non_ablation, "--ablation")
+        self.assertNotEqual(bad_schema.returncode, 0)
+        self.assertIn("strategy column", bad_schema.stderr)
 
 
 class ResultsMarkdownTest(unittest.TestCase):
@@ -4056,6 +4187,375 @@ class BudgetHintsTest(unittest.TestCase):
             self.assertNotEqual(res_missing.returncode, 0)
             self.assertIn("missing CSV columns: budget_hints", res_missing.stderr)
             self.assertEqual(read_text(missing_csv), before_csv)
+
+
+class ParityTallyTest(unittest.TestCase):
+    def test_check_program_flags_list_mode_and_negative_controls(self):
+        if not os.path.exists(CHECK_FLAGS_EXE):
+            raise AssertionError(
+                f"{CHECK_FLAGS_EXE} is missing; run `dune build` first"
+            )
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-check-flags-list-", dir=temp_parent()
+        ) as scratch:
+            ml = os.path.join(scratch, "suite.ml")
+            tsv = os.path.join(scratch, "programs.tsv")
+
+            def run_list(ml_src, tsv_src):
+                with open(ml, "w", encoding="utf-8") as f:
+                    f.write(ml_src)
+                with open(tsv, "w", encoding="utf-8") as f:
+                    f.write(tsv_src)
+                return subprocess.run(
+                    [CHECK_FLAGS_EXE, "--list", ml, tsv],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+
+            ok_ml = (
+                'let expected_rejections : (string * string) list = [\n'
+                '  "prog_exact", "#147";\n'
+                ']\n'
+                'let must_decide = ["prog_md"]\n'
+                'let tests = [\n'
+                '  test_case ~prefer_guess:true "prog" ();\n'
+                '  test_case ~test_annot:true ~prefer_guess:true "prog" ();\n'
+                '  test_case ~prefer_guess:true "prog_exact" ();\n'
+                '  run_example "prog_md";\n'
+                '  (fun () -> todo "known"; test_case "prog_todo" ());\n'
+                ']\n'
+            )
+            ok_tsv = (
+                "prog\tdsolve\t-prefer_guess\t\t\n"
+                "prog_md\tsprint\t\t\t\n"
+                "manifest_only\tgadt\t\t\t\n"
+            )
+            res = run_list(ok_ml, ok_tsv)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            rows = parity_tally.parse_fixture_listing(res.stdout)
+            by_name = {r["program"]: r for r in rows}
+            self.assertEqual(
+                set(by_name),
+                {"manifest_only", "prog", "prog_exact", "prog_md", "prog_todo"},
+            )
+            self.assertEqual(by_name["prog"]["in_suite"], "active")
+            self.assertEqual(by_name["prog"]["in_manifest"], "1")
+            self.assertEqual(by_name["prog"]["flags"], "-prefer_guess")
+            self.assertEqual(by_name["prog_exact"]["in_manifest"], "0")
+            self.assertEqual(by_name["prog_exact"]["expected_rejection"], "#147")
+            self.assertEqual(by_name["prog_md"]["must_decide"], "1")
+            self.assertEqual(by_name["prog_todo"]["in_suite"], "todo")
+            self.assertEqual(by_name["manifest_only"]["in_suite"], "none")
+            self.assertEqual(by_name["manifest_only"]["in_manifest"], "1")
+
+            # Scope filtering on the parsed listing.
+            self.assertEqual(
+                [r["program"] for r in parity_tally.select_fixtures(rows, scope="suite")],
+                ["prog", "prog_exact", "prog_md"],
+            )
+            self.assertEqual(
+                [r["program"] for r in parity_tally.select_fixtures(rows, scope="manifest")],
+                ["manifest_only", "prog", "prog_md"],
+            )
+
+            # Negative control: missing expected_rejections fails --list.
+            no_er = ok_ml.replace("expected_rejections", "other_list")
+            bad = run_list(no_er, ok_tsv)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("missing expected_rejections", bad.stderr)
+
+            # Negative control: expected_rejections entry absent from tests fails.
+            dangling = ok_ml.replace('"prog_exact", "#147"', '"ghost_exact", "#147"')
+            bad2 = run_list(dangling, ok_tsv)
+            self.assertNotEqual(bad2.returncode, 0)
+            self.assertIn("not in tests", bad2.stderr)
+
+            # Bare `todo` fails closed in --list mode while plain check mode stays unchanged.
+            bare_todo = ok_ml.replace('todo "known"; ', 'let _ = todo in ')
+            with open(ml, "w", encoding="utf-8") as f:
+                f.write(bare_todo)
+            with open(tsv, "w", encoding="utf-8") as f:
+                f.write(ok_tsv)
+            plain_ok = subprocess.run(
+                [CHECK_FLAGS_EXE, ml, tsv],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(plain_ok.returncode, 0, plain_ok.stderr)
+            list_bad = subprocess.run(
+                [CHECK_FLAGS_EXE, "--list", ml, tsv],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(list_bad.returncode, 0)
+            self.assertIn("apply todo directly", list_bad.stderr)
+
+    def test_classify_run_and_pair_on_canned_cli_outputs(self):
+        target = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+
+        acc_exact = parity_tally.classify_run(
+            0, "", "val f :\n  ∀n[0 ≤ n].   Integer n → Integer n\n", [], target,
+        )
+        self.assertEqual(acc_exact["outcome"], "accepts")
+        self.assertEqual(acc_exact["checker_verdict"], "accepted")
+        self.assertEqual(acc_exact["target_match"], "yes")
+
+        acc_diff = parity_tally.classify_run(
+            0, "", "val f : ∀n[1 ≤ n]. Integer n → Integer n\n", [], target,
+        )
+        self.assertEqual(acc_diff["outcome"], "accepts")
+        self.assertEqual(acc_diff["target_match"], "no")
+
+        acc_no_target = parity_tally.classify_run(
+            0, "", "val f : Int -> Int\n", ["-no_check"], None,
+        )
+        self.assertEqual(acc_no_target["checker_verdict"], "")
+        self.assertEqual(acc_no_target["target_match"], "no target")
+
+        rej_search = parity_tally.classify_run(
+            2,
+            "No answer in num: numerical abduction failed\n"
+            "Perhaps increase the -num_abduction_timeout parameter.\n",
+            None, [], target,
+        )
+        self.assertEqual(rej_search["outcome"], "rejects")
+        self.assertEqual(rej_search["rejection_kind"], "search_failure")
+        self.assertEqual(rej_search["detail"], "No answer in num: numerical abduction failed")
+
+        rej_val = parity_tally.classify_run(
+            2,
+            "The definition of x is not a value, so its type cannot be generalized over a\n",
+            None, [], None,
+        )
+        self.assertEqual(rej_val["outcome"], "rejects")
+        self.assertEqual(rej_val["rejection_kind"], "value_restriction")
+
+        refuted = parity_tally.classify_run(
+            2,
+            'File "p.gadt", line 1, characters 0-1:\n'
+            "Checker: [refuted] 1 obligation fails:\n"
+            "To skip this check, use -no_check.\n",
+            None, [], target,
+        )
+        self.assertEqual(refuted["outcome"], "checker_refuted")
+        self.assertEqual(refuted["checker_verdict"], "refuted")
+        self.assertTrue(refuted["detail"].startswith("Checker: [refuted]"))
+
+        undecided = parity_tally.classify_run(
+            2,
+            "Checker: [undecided] solver ran out of its limit\n"
+            "To skip this check, use -no_check.\n",
+            None, [], target,
+        )
+        self.assertEqual(undecided["outcome"], "checker_undecided")
+        self.assertEqual(undecided["checker_verdict"], "undecided")
+
+        legacy_refuted = parity_tally.classify_run(
+            2,
+            "Checker: these conclusions cannot hold together with the others sharing their choice of types:\n",
+            None, [], target,
+        )
+        self.assertEqual(legacy_refuted["outcome"], "checker_refuted")
+
+        checker_other = parity_tally.classify_run(
+            2, "Checker: 4 obligations fail:\n", None, [], target,
+        )
+        self.assertEqual(checker_other["outcome"], "checker_other")
+        self.assertEqual(checker_other["checker_verdict"], "")
+
+        for solver_err in (
+            "Checker: the SMT solver `z3 -in` is not installed or not in PATH. "
+            "Install z3 or choose a solver with -check_solver.\n",
+            "Checker: z3 stopped responding\n",
+            'Checker: z3: (error "line 1 column 1: unexpected end of file")\n',
+        ):
+            with self.subTest(solver_err=solver_err):
+                err = parity_tally.classify_run(2, solver_err, None, [], target)
+                self.assertEqual(err["outcome"], "error")
+                self.assertEqual(err["checker_verdict"], "")
+                self.assertEqual(parity_tally.classify_pair(err, err), "tool_error")
+
+        timed_out = parity_tally.classify_run(None, "", None, [], target)
+        self.assertEqual(timed_out["outcome"], "timeout")
+
+        killed = parity_tally.classify_run(-9, "", None, [], target)
+        self.assertEqual(killed["outcome"], "killed")
+        self.assertEqual(killed["detail"], "signal 9")
+
+        missing_sig = parity_tally.classify_run(0, "", None, [], target)
+        self.assertEqual(missing_sig["outcome"], "error")
+
+        unknown_opt = parity_tally.classify_run(
+            2,
+            "invargent: unknown option '-new_search'.\nUsage: invargent [OPTIONS] source.gadt\n",
+            None, [], target,
+        )
+        self.assertEqual(unknown_opt["outcome"], "error")
+        self.assertIn("unknown option '-new_search'", unknown_opt["detail"])
+
+        # Pair classifications across all categories.
+        self.assertEqual(parity_tally.classify_pair(acc_exact, acc_exact), "same_type")
+        self.assertEqual(parity_tally.classify_pair(acc_exact, acc_diff), "different_type")
+        self.assertEqual(parity_tally.classify_pair(acc_exact, rej_search), "new_rejects")
+        self.assertEqual(parity_tally.classify_pair(acc_exact, timed_out), "new_timeout")
+        self.assertEqual(parity_tally.classify_pair(acc_exact, refuted), "new_checker_refuted")
+        self.assertEqual(parity_tally.classify_pair(acc_exact, undecided), "new_checker_undecided")
+        self.assertEqual(parity_tally.classify_pair(rej_search, acc_exact), "old_rejects")
+        self.assertEqual(parity_tally.classify_pair(timed_out, acc_exact), "old_timeout")
+        self.assertEqual(parity_tally.classify_pair(refuted, acc_exact), "old_checker_refuted")
+        self.assertEqual(parity_tally.classify_pair(undecided, acc_exact), "old_checker_undecided")
+        self.assertEqual(parity_tally.classify_pair(rej_search, rej_search), "both_reject")
+        self.assertEqual(parity_tally.classify_pair(refuted, refuted), "both_checker_refuted")
+        self.assertEqual(parity_tally.classify_pair(undecided, undecided), "both_checker_undecided")
+        self.assertEqual(parity_tally.classify_pair(timed_out, timed_out), "both_timeout")
+        self.assertEqual(
+            parity_tally.classify_pair(refuted, rej_search),
+            "both_fail:checker_refuted_vs_rejects",
+        )
+        self.assertEqual(parity_tally.classify_pair(acc_exact, missing_sig), "tool_error")
+
+    def test_cli_with_fake_compiler_and_compare_diff(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-cli-", dir=temp_parent()
+        ) as scratch:
+            calls_log = os.path.join(scratch, "calls.jsonl")
+            mode_file = os.path.join(scratch, "mode.txt")
+            compiler = os.path.join(scratch, "fake_invargent")
+            with open(compiler, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\n")
+                f.write(textwrap.dedent(f"""\
+                    import json, os, sys
+                    argv = sys.argv[1:]
+                    with open({calls_log!r}, "a", encoding="utf-8") as log:
+                        log.write(json.dumps(argv) + "\\n")
+                    gadt = argv[-1]
+                    name = gadt[:-5]
+                    is_new = "-new_search" in argv
+                    mode = open({mode_file!r}, encoding="utf-8").read().strip()
+                    if mode == "missing_gadti":
+                        sys.exit(0)
+                    if mode == "unknown_option" and is_new:
+                        print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
+                        sys.exit(2)
+                    if mode == "missing_solver":
+                        print("Checker: the SMT solver `z3 -in` is not installed or not in PATH.")
+                        sys.exit(2)
+                    if name == "liquid_bsearch_simpler_exact":
+                        print("Checker: [refuted] 1 obligation fails:")
+                        sys.exit(2)
+                    if name == "broader_guard" and is_new and mode == "before":
+                        print("No answer in num: numerical abduction failed")
+                        sys.exit(2)
+                    target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
+                    sig = open(target_path, encoding="utf-8").read()
+                    with open(name + ".gadti", "w", encoding="utf-8") as out:
+                        out.write(sig)
+                    sys.exit(0)
+                """))
+            os.chmod(compiler, 0o755)
+
+            csv_before = os.path.join(scratch, "before.csv")
+            csv_after = os.path.join(scratch, "after.csv")
+            selected = [
+                "broader_guard",
+                "moving_interval_guard",
+                "liquid_bsearch_simpler_exact",
+            ]
+
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("before")
+            rel_compiler = os.path.relpath(compiler, ROOT)
+            proc1 = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", rel_compiler, "--jobs", "1",
+                    "--check-timeout", "45000", "--out", csv_before,
+                    *selected,
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc1.returncode, 0, proc1.stderr)
+            self.assertIn("same_type: 1", proc1.stdout)
+            self.assertIn("new_rejects: 1", proc1.stdout)
+            self.assertIn("both_checker_refuted: 1", proc1.stdout)
+
+            # Verify must_decide received -check_timeout 0 while others got 45000.
+            recorded = [
+                json.loads(line)
+                for line in read_text(calls_log).splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(recorded), 6)
+            for argv in recorded:
+                prog = argv[-1][:-5]
+                idx = argv.index("-check_timeout")
+                expected_ct = "0" if prog == "moving_interval_guard" else "45000"
+                self.assertEqual(argv[idx + 1], expected_ct, argv)
+
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("after")
+            proc2 = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "--check-timeout", "45000", "--out", csv_after,
+                    *selected,
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertIn("same_type: 2", proc2.stdout)
+
+            # compare.py pairs the two tally CSVs cleanly by program.
+            diff = run_compare(csv_before, csv_after)
+            self.assertEqual(diff.returncode, 0, diff.stderr)
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", diff.stdout)
+            self.assertIn("verdict changed: outcome ('new_rejects' -> 'same_type')", diff.stdout)
+            self.assertNotIn("input unknown:", diff.stdout)
+
+            # Negative control: exit 0 without writing .gadti is a tool error.
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("missing_gadti")
+            bad = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "broader_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", bad.stderr)
+
+            # Negative control: compiler rejecting -new_search as an unknown
+            # option is a tool error, not a search regression.
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("unknown_option")
+            bad_opt = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "broader_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad_opt.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", bad_opt.stderr)
+
+            # Negative control: missing SMT solver on both sides is a tool error,
+            # not both_checker_other with exit 0.
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("missing_solver")
+            bad_solver = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "broader_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad_solver.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", bad_solver.stderr)
 
 
 class DoctestTest(unittest.TestCase):
