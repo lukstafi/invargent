@@ -1154,6 +1154,7 @@ let ok = submit (CBoth (CRead, CWrite)) 2
           goal = Checker.Atoms [{
             Checker.atom = bogus_atom;
             ctx = { Checker.item = "bogus"; arm = None };
+            kind = Checker.Other;
             what = "bogus";
           }];
         } in
@@ -1204,4 +1205,36 @@ let later_ok = need_pos 2
                | exception Checker.Rejected { refuted = true; _ } -> ()
                | exception Checker.Rejected { refuted = false; msg; _ } ->
                  assert_failure ("expected refuted, got undecided:\n" ^ msg))));
+    "Horn.clauses_of_obligation filters inhabitation by leaf.kind, not leaf.what" >:: (fun () ->
+        let saved_preds = Hashtbl.fold (fun k v acc -> (k, v) :: acc) Smt.predicates [] in
+        Fun.protect
+          ~finally:(fun () ->
+              Hashtbl.reset Smt.predicates;
+              List.iter (fun (k, v) -> Hashtbl.replace Smt.predicates k v) saved_preds)
+          (fun () ->
+              Hashtbl.reset Smt.predicates;
+              Hashtbl.replace Smt.predicates 0 ("p_test", [Defs.Int_sort]);
+              let n = Defs.VNam (Defs.Int_sort, "n") in
+              let atom = Smt.pred_atom 0 [Terms.TVar n] Defs.dummy_loc in
+              let ctx = { Checker.item = "test"; arm = None } in
+              let mk_ob ~sat kind what =
+                let leaf = { Checker.atom; ctx; kind; what } in
+                let goal = if sat then Checker.SatEx ([n], Checker.Atoms [leaf])
+                  else Checker.Ex ([n], Checker.Atoms [leaf]) in
+                { Checker.univ = []; prems = []; goal } in
+              List.iter (fun sat ->
+                  List.iter (fun kind ->
+                      assert_equal []
+                        (Horn.clauses_of_obligation (mk_ob ~sat kind "requirement of foo")))
+                    [Checker.Inhabitation; Checker.Bound_scheme];
+                  List.iter (fun what ->
+                      match Horn.clauses_of_obligation (mk_ob ~sat Checker.Other what) with
+                      | [{ Horn.kind = Horn.Existential; _ }] -> ()
+                      | cls ->
+                        assert_failure
+                          (Printf.sprintf
+                             "expected 1 Existential clause for Other leaf (%s), got %d"
+                             what (List.length cls)))
+                    ["requirement"; "satisfiability of the type of foo"])
+                [false; true]));
   ]

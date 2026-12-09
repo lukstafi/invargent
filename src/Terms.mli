@@ -265,6 +265,9 @@ type choices = {
 
 val no_choices : choices
 
+(** The variable at a path in a type: an argument index at each step. *)
+val var_at_path : typ -> int list -> Defs.var_name option
+
 (** Represents both signature items and annotated structure items to
     be printed as OCaml source code. *)
 type annot_item =

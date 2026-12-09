@@ -175,7 +175,8 @@ let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
 let is_num_typ t = is_numeric_sort (typ_sort t)
 
-let leaf atom = {Checker.atom; ctx = {Checker.item = ""; arm = None}; what = ""}
+let leaf atom =
+  {Checker.atom; ctx = {Checker.item = ""; arm = None}; kind = Checker.Other; what = ""}
 
 let rec ex_uses acc = function
   | TVar _ | Alien _ -> acc
@@ -1004,14 +1005,16 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
   (* That some instance of a predicate exists, [∃vs. P(vs)], is the
      inhabitation requirement the export turns off in the checker
      ([Checker.inhabited_obligations]); a published scheme that does not
-     mention the definition's indices asks it too ([Checker.is_inhabitation_label]).
+     mention the definition's indices asks it too ([Checker.Bound_scheme]).
      Real call and entry obligations are never dropped, even when a predicate's
      only parameters are hidden binders. Entries are what keep a predicate from
      being vacuously false. *)
   let inhabitation = function
-    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}])
-      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}]))
-      when id >= 0 && c = tuple && Checker.is_inhabitation_label what ->
+    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _);
+                                       kind = Checker.Inhabitation | Checker.Bound_scheme; _}])
+      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _);
+                                           kind = Checker.Inhabitation | Checker.Bound_scheme; _}]))
+      when id >= 0 && c = tuple ->
       (* The arguments are distinct bound variables: nothing relates them.
          [∃n. P (n, -n)] is a real requirement, not this. *)
       let vars = List.filter_map num_var_of args in
