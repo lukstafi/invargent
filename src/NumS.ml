@@ -2859,7 +2859,8 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       *]*)
       let passes = ref false in
       let bh_ineqs = complete_ineqs ~cmp_v b_ineqs in
-      (* FIXME: do opti or subopti atoms make it to here? *)
+      (* Extrema arrive in [optin]/[suboptin] with empty [new_eqn]/[new_ineqn];
+         [validate_vs] below includes their variables for [validate]. *)
       let try_trans validation
           (((eqs_acc, ineqs_acc, optis_acc, suboptis_acc),
             new_eqn, new_ineqn, _, _), optin, suboptin, src_optis_in, src_suboptis_in) =
@@ -2904,9 +2905,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         *]*)
         let all_new_vs =
           VarSet.union (vars_of_map fvs_w new_eqn)
-            ((* VarSet.union *) (vars_of_map fvs_w new_ineqn)
-            (* (VarSet.union (vars_of_map fvs_2w optin) *)
-            (*    (vars_of_map fvs_2w suboptin)) *)) in
+            (vars_of_map fvs_w new_ineqn) in
         let new_vs = VarSet.inter bvs all_new_vs in
         (*[* Format.printf
           "NumS.abd_simple: [%d] approaching 7. new_vs=@ %a\
@@ -2915,9 +2914,24 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         *]*)
         (* 7b *)
         if crosses_xparams ~cmp_v:qcmp_v ~bvs new_vs then raise Omit_trans;
-        if not !verif_incremental then
-          ignore (validate all_new_vs
-                    (eqs_acc, ineqs_acc, optis_acc, suboptis_acc));
+        if not !verif_incremental then (
+          (* An extremum enters the answer without passing through [new_ineqn];
+             include both raw and [eqs_acc]-substituted variables so rotated or
+             aliased extrema still trigger conclusion validation. *)
+          let validate_vs =
+            if optin = [] && suboptin = [] then all_new_vs
+            else
+              let ext = optin @ suboptin in
+              let ext_vs = vars_of_map fvs_2w ext in
+              let ext_vs =
+                if MonMap.is_empty eqs_acc then ext_vs
+                else
+                  VarSet.union ext_vs
+                    (vars_of_map
+                       (fun p -> fvs_2w (subst_2w ~cmp_v eqs_acc p)) ext) in
+              VarSet.union all_new_vs ext_vs in
+          ignore (validate validate_vs
+                    (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)));
         passes := true;
         (*[* Format.printf
           "NumS.abd_simple: [%d] 7a. validated@\n%!" ddepth; *]*)
@@ -3812,18 +3826,32 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
               if !verif_all_brs || touches_concl ||
                  VarSet.exists (fun v -> VarSet.mem v br_vs)
                    (fvs_sep_w_formula u)
-              then
-                let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
-                  solve ~charge:(search_row_charge "abd_branches.validate") ~eqs ~ineqs
-                    ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
-                    ~optis:(optis @ u_optis @ c_optis)
-                    ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
-                    ~cmp_v ~cmp_w q.uni_v in
-                (*[* Format.printf
-                  "br_eqs=%a@\nbr_ineqs=%a@\nbr_optis=%a@\nbr_suboptis=%a@\n%!"
-                  pr_w_subst br_eqs pr_ineqs br_ineqs pr_optis br_optis
-                  pr_suboptis br_suboptis; *]*)
-                ()
+              then (
+                try
+                  let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
+                    solve ~charge:(search_row_charge "abd_branches.validate") ~eqs ~ineqs
+                      ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
+                      ~optis:(optis @ u_optis @ c_optis)
+                      ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
+                      ~cmp_v ~cmp_w q.uni_v in
+                  (*[* Format.printf
+                    "br_eqs=%a@\nbr_ineqs=%a@\nbr_optis=%a@\nbr_suboptis=%a@\n%!"
+                    pr_w_subst br_eqs pr_ineqs br_ineqs pr_optis br_optis
+                    pr_suboptis br_suboptis; *]*)
+                  ()
+                with Terms.Contradiction _ as e ->
+                  (* Under [-allow_dead_code], an unreachable premise hidden
+                     behind remaining extrema does not require a consistent
+                     conclusion. *)
+                  if !nodeadcode || (optis = [] && suboptis = []) ||
+                     (try
+                        exists_linear_case
+                          ~charge:(search_row_charge "abd_branches.validate")
+                          ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
+                          eqs ineqs
+                          (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis)
+                      with Projection_limit -> true)
+                  then raise e)
             | Left e ->
               if !nodeadcode then (
                 decr brs_r;

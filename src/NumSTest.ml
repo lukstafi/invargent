@@ -1519,6 +1519,143 @@ let tests = "NumS" >::: [
           (numeric_formula "i=0")
           [numeric_formula "0<=m", numeric_formula "i * k = 1"]));
 
+  "#259: abd_simple passes optin and suboptin variables to validate" >:: (fun () ->
+    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+    Fun.protect ~finally:(fun () ->
+        nodeadcode := saved_nodeadcode;
+        deadcode_flag := saved_deadcode) (fun () ->
+        nodeadcode := true;
+        let run_brs ~unis brs =
+          let qc = {q with cmp_v = (fun _ _ -> Same_params);
+                           uni_v = (fun v -> VarSet.mem v unis)} in
+          let bvs =
+            List.fold_left (fun acc (_, c) ->
+                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
+              VarSet.empty brs in
+          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
+          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[] brs in
+        let assert_suspect msg ~unis brs expected_concl =
+          deadcode_flag := false;
+          match run_brs ~unis brs with
+          | _, ans ->
+            assert_failure
+              (Printf.sprintf "%s: expected Suspect refusal, got %s"
+                 msg (Format.asprintf "%a" pr_formula ans))
+          | exception Terms.Suspect (goal, _) ->
+            let goal_num =
+              Aux.map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) goal in
+            assert_equal ~msg:(msg ^ ": unexpected suspect goal atom count")
+              ~printer:string_of_int
+              (List.length expected_concl) (List.length goal_num);
+            assert_bool (msg ^ ": suspect goal matches failing extremum branch")
+              (implies_cnj (satisfiable_exn goal_num) expected_concl &&
+               implies_cnj (satisfiable_exn expected_concl) goal_num) in
+        (* 1. Subopti_w: branch B (1<=i /\ 0<=k ==> k=0) is discharged by A0
+           (min(i,k)<=0); A's Subopti_w min(1-k,i)<=0 contradicts B's conclusion
+           k=0 while B's inequality premise still passes solve without splitting. *)
+        let sub_unis = fvs_formula (numeric_formula "0<=m ∧ 0<=m2 ∧ 0<=m3") in
+        let sub_bad_concl = numeric_formula "min(1 + -k, i) <= 0" in
+        assert_suspect "Subopti_w contradicting non-recursive conclusion is refused"
+          ~unis:sub_unis
+          [[], numeric_formula "min(i, k) <= 0";
+           numeric_formula "1 <= i ∧ 0 <= k", numeric_formula "k = 0";
+           numeric_formula "0 <= m ∧ 0 <= m2 ∧ 0 <= m3", sub_bad_concl]
+          sub_bad_concl;
+        let _, sub_ok = run_brs ~unis:sub_unis
+            [[], numeric_formula "min(i, k) <= 0";
+             numeric_formula "1 <= i ∧ 0 <= k", numeric_formula "k = 0";
+             numeric_formula "0 <= m ∧ 0 <= m2 ∧ 0 <= m3", numeric_formula "min(-k, i) <= 0"] in
+        assert_bool "Subopti_w neighbour keeps B live (1<=i /\\ k=0)"
+          (Aux.is_right (satisfiable (sub_ok @ numeric_formula "1 <= i ∧ k = 0")));
+        assert_bool "Subopti_w neighbour implies both extrema"
+          (implies_cnj (satisfiable_exn sub_ok) (numeric_formula "min(i, k) <= 0 ∧ min(-k, i) <= 0"));
+        (* 2. Opti_w: branch B (m<=0 ==> 1<=n) is discharged by A0 (1<=max(n,m));
+           A's Opti_w 0=max(n,k) adds n<=0, contradicting B's conclusion 1<=n. *)
+        let opt_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2") in
+        let opt_bad_concl = numeric_formula "0 = max(n, k)" in
+        assert_suspect "Opti_w contradicting non-recursive conclusion is refused"
+          ~unis:opt_unis
+          [[], numeric_formula "1 <= max(n, m)";
+           numeric_formula "m <= 0", numeric_formula "1 <= n";
+           numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
+          opt_bad_concl;
+        let _, opt_ok = run_brs ~unis:opt_unis
+            [[], numeric_formula "1 <= max(n, m)";
+             numeric_formula "m <= 0", numeric_formula "1 <= n";
+             numeric_formula "0 <= j1 ∧ 0 <= j2", numeric_formula "0 = max(n + -1, k)"] in
+        assert_bool "Opti_w neighbour keeps B live (n=1 /\\ m=0 /\\ k=0)"
+          (Aux.is_right (satisfiable (opt_ok @ numeric_formula "n = 1 ∧ m = 0 ∧ k = 0")));
+        assert_bool "Opti_w neighbour implies both extrema"
+          (implies_cnj (satisfiable_exn opt_ok) (numeric_formula "1 <= max(n, m) ∧ 0 = max(n + -1, k)"));
+        (* 3. Rotated/aliased Opti_w: both B (l <= 0 /\ n1 = 2 ==> 4 <= m) and
+           B2 (j2 <= 0 ==> 4 <= n1) are discharged by A0 (with 1 <= m <= 4,
+           2 <= n1 <= 4, n <= m) without adding lower bounds above 2. Branch A
+           runs with empty eqs_i (staying unsplit): B refutes m <= n1 (since
+           n1 = 2 conflicts with 4 <= m), forcing m <= n which derives implicit
+           equality n -> m in eqs_acc. Every rotation of 0 = max(n1 - 2, n1 - 2 + k)
+           with c <> -1 contradicts B or B2, while rotation c = -1 yields raw
+           Opti_w (n - 2, n - 2 + k) with no implicit equality (1 <= m <= 2)
+           and raw variables {n, k} disjoint from B ({m}) and B2 ({n1}).
+           solve_scoped rewrites n -> m onto m <= 2, contradicting B (4 <= m)
+           only when eqs_acc-substituted variables reach validate. *)
+        let v name = VNam (Int_sort, name) in
+        let alias_params = [v "m"; v "l"; v "n"; v "n1"; v "k"; v "j2"]
+        and alias_unis = [v "j1"; v "j3"] in
+        let q_alias =
+          make_q ~same_params:[alias_params] ~unis:alias_unis
+            (alias_params @ alias_unis) in
+        let bvs_alias = vars_of_list alias_params in
+        let run_alias brs =
+          abd q_alias ~bvs:bvs_alias ~xbvs:[] ~upward_of:q_alias.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[]
+            (List.map (fun (p, c) -> true, [], p, c) brs) in
+        let alias_a0 =
+          numeric_formula
+            "1 <= m ∧ m <= 4 ∧ 2 <= n1 ∧ n1 <= 4 ∧ n <= m ∧ 4 <= max(m, l) ∧ 4 <= max(n1, j2)" in
+        let alias_bad_concl =
+          numeric_formula "m <= n ∧ 0 = max(n1 + -2, n1 + -2 + k)" in
+        (match run_alias
+                 [[], alias_a0;
+                  numeric_formula "l <= 0 ∧ n1 = 2", numeric_formula "4 <= m";
+                  numeric_formula "j2 <= 0", numeric_formula "4 <= n1";
+                  numeric_formula "n1 = n ∧ 0 <= j1 ∧ 0 <= j3", alias_bad_concl] with
+         | _, ans ->
+           assert_failure
+             (Printf.sprintf
+                "aliased rotated Opti_w: expected Suspect refusal, got %s"
+                (Format.asprintf "%a" pr_formula ans))
+         | exception Terms.Suspect _ -> ());
+        let _, alias_ok = run_alias
+            [[], alias_a0;
+             numeric_formula "l <= 0 ∧ n1 = 2", numeric_formula "4 <= m";
+             numeric_formula "j2 <= 0", numeric_formula "4 <= n1";
+             numeric_formula "n1 = n ∧ 0 <= j1 ∧ 0 <= j3",
+             numeric_formula "m <= n ∧ 0 = max(n1 + -4, n1 + -4 + k)"] in
+        assert_bool "aliased Opti_w neighbour keeps B live (m=4 /\\ l=0 /\\ n=4 /\\ n1=2 /\\ j2=4 /\\ k=2)"
+          (Aux.is_right (satisfiable
+                           (alias_ok @ numeric_formula "m = 4 ∧ l = 0 ∧ n = 4 ∧ n1 = 2 ∧ j2 = 4 ∧ k = 2")));
+        assert_bool "aliased Opti_w neighbour keeps B2 live (m=4 /\\ l=4 /\\ n=4 /\\ n1=4 /\\ j2=0 /\\ k=0)"
+          (Aux.is_right (satisfiable
+                           (alias_ok @ numeric_formula "m = 4 ∧ l = 4 ∧ n = 4 ∧ n1 = 4 ∧ j2 = 0 ∧ k = 0")));
+        (* 4. Under -allow_dead_code, validate confirms premise satisfiability
+           across remaining extrema before rejecting a conclusion contradiction:
+           the unreachable branch B in opti_bad is accepted, while a live branch
+           (0 <= m ==> 1 <= n, satisfiable at m=1, n=0, k=0) is still refused. *)
+        nodeadcode := false;
+        let _, dead_ok = run_brs ~unis:opt_unis
+            [[], numeric_formula "1 <= max(n, m)";
+             numeric_formula "m <= 0", numeric_formula "1 <= n";
+             numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl] in
+        assert_bool "-allow_dead_code accepts Opti_w when B is unreachable behind extrema"
+          (implies_cnj (satisfiable_exn dead_ok) (numeric_formula "1 <= max(n, m) ∧ 0 = max(n, k)"));
+        assert_suspect "-allow_dead_code still refuses Opti_w against a live branch conclusion"
+          ~unis:opt_unis
+          [[], numeric_formula "1 <= max(n, m)";
+           numeric_formula "0 <= m", numeric_formula "1 <= n";
+           numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
+          opt_bad_concl));
+
   "#237: Mon.compare matches Stdlib.compare" >:: (fun () ->
     let vars = [
       VNam (Int_sort, "i"); VNam (Int_sort, "n");
