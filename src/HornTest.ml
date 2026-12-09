@@ -656,7 +656,8 @@ let () =
            constraint, and [g] references [h] free. When [loop] is called,
            keeping [h] in [loop] prevents capture by [f]'s [h] (which would
            refute [check_answer] and make Spacer return unsat for written [g]);
-           the call [loop 0] then chooses [h] via one existential head. *)
+           the call [loop 0] then chooses [h] via one existential head, so
+           Spacer returns unknown and [check_answer] verifies the clauses. *)
         check_case
           ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n"]
           ~ex_heads:1 ~expected_verdict:"unknown"

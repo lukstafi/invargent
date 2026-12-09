@@ -413,10 +413,19 @@ let mono (x, t) = x, ([], [], t)
 
 (* Some instance of a definition's scheme satisfies its constraint. Without
    this a contradictory scheme would make the body's obligation vacuous. *)
+let inhabited_what_prefix = "satisfiability of the type of "
+let bound_scheme_what = "requirement"
+
+(* Whether a leaf label belongs to an inhabitation obligation ([inhabited] or
+   [bound_schemes]), as opposed to a real call or entry requirement. *)
+let is_inhabitation_label what =
+  what = bound_scheme_what
+  || String.starts_with ~prefix:inhabited_what_prefix what
+
 let inhabited st name sch loc =
   if not !inhabited_obligations then Conj [] else
   let us, phi, _ = instantiate sch in
-  sat_ex us (leaves st.ctx ("satisfiability of the type of " ^ name)
+  sat_ex us (leaves st.ctx (inhabited_what_prefix ^ name)
                (replace_loc loc phi))
 
 let rec gen st env e t : f =
@@ -654,7 +663,7 @@ let bound_schemes st p sch schs loc =
          universal: a hidden type cannot become the scheme's. *)
       let ctx = {st.ctx with item = "the type of " ^ x} in
       all xws (imp (hvsubst_formula xsb xphi)
-                 (ex us (Conj [leaves ctx "requirement" uphi;
+                 (ex us (Conj [leaves ctx bound_scheme_what uphi;
                                all bs (imp prem
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs

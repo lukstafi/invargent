@@ -1001,18 +1001,14 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
   (* That some instance of a predicate exists, [∃vs. P(vs)], is the
      inhabitation requirement the export turns off in the checker
      ([Checker.inhabited_obligations]); a published scheme that does not
-     mention the definition's indices asks it too ([what = "requirement"]).
-     Real call and entry obligations ([what = "requirement of ..."] or
-     ["entry"]) are never dropped, even when a predicate's only parameters are
-     hidden binders. Entries are what keep a predicate from being vacuously
-     false. *)
-  let is_inhabitation_what what =
-    what = "requirement"
-    || String.starts_with ~prefix:"satisfiability of the type of " what in
+     mention the definition's indices asks it too ([Checker.is_inhabitation_label]).
+     Real call and entry obligations are never dropped, even when a predicate's
+     only parameters are hidden binders. Entries are what keep a predicate from
+     being vacuously false. *)
   let inhabitation = function
     | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}])
       | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}]))
-      when id >= 0 && c = tuple && is_inhabitation_what what ->
+      when id >= 0 && c = tuple && Checker.is_inhabitation_label what ->
       (* The arguments are distinct bound variables: nothing relates them.
          [∃n. P (n, -n)] is a real requirement, not this. *)
       let vars = List.filter_map num_var_of args in
