@@ -29,9 +29,11 @@ The unknowns $\tup\alpha$ are existential and to the left of all
 $\tup\beta_i$. A type scheme for the function assigns to each index a term
 over quantified type variables, so it is a tuple pattern, and it is sound if
 it satisfies relevance. The definition of a solution
-in~\cite[Definition~3.5]{Stafiniak15} also requires that an implication with
-a satisfiable premise keeps one under the answer, so that no case of the
-match is dead code. That is consistency.
+in~\cite[Definition~3.5]{Stafiniak15} also requires that an implication
+with a satisfiable premise keeps one under the answer. A case whose premise
+is unsatisfiable on its own may stay dead. For every other case the
+requirement is consistency. We call such a case \emph{live}: it is
+reachable at some instance of the inferred type.
 
 A match with crossing premises arises from two constructors that refine
 different indices.
@@ -72,49 +74,104 @@ The result indices of $K_i$ spell out the solutions of the premise $D_i$.
 The argument type of $U_i$ spells out the solutions of the conclusion
 $C_i$ among them.
 
-The declarations add the type constructors $T$, $E_1$, $E_2$ and $R$ to the
-types that an inferred scheme may mention. Let $\Sigma^+$ be $\Sigma$ with
-these four symbols.
+A type may mention every type constructor that is declared, and the
+function arrow. Let $\Sigma^+$ be $\Sigma$ with the symbols $T$, $E_1$,
+$E_2$, $R$ and ${\to}$.
 
 \begin{proposition}\label{prop:translation}
-The typing constraint of $\mathit{pgm}(I)$ has a solution in which both
-cases are live if and only if $I$ has an answer over $\Sigma^+$. The types
-of $\mathit{pgm}(I)$ under such solutions are the types $T(P) \to R$ for the
-answer patterns $P$ of $I$ over $\Sigma^+$.
+The typing constraint of $\mathit{pgm}(I)$ has a solution in the sense
+of~\cite[Definition~3.5]{Stafiniak15} if and only if $I$ has an answer over
+$\Sigma^+$. The argument types of $\mathit{pgm}(I)$ under its solutions are
+the types $T(P)$ for the answer patterns $P$ of $I$ over $\Sigma^+$. Each
+of them occurs with the result type $R$, and under every solution both
+cases are live.
 \end{proposition}
 
-\begin{proof}[Proof sketch]
-By~\eqref{eq:case} the constraint for the type $T(\tup\alpha) \to R$ is the
-conjunction over $i = 1,2$ of
+\begin{proof}
+We generate the constraint by the rules of~\cite[Tables~3.6--3.8]{Stafiniak15}.
+There the result indices of a constructor are variables and a constraint
+relates them to the fields, so $K_i$ has the type
+$\forall \tup\alpha\,\tup\beta_i[\tup\alpha \doteq \tup v\mu_i].\
+E_i(\tup\beta_i) \to T(\tup\alpha)$. For the function type
+$\delta_1 \to \delta_2$, case $i$ contributes the conjunction of
 \[
-  \forall \tup\beta_i.\ \bigl(\tup\alpha \doteq \tup v\mu_i \;\imp\;
-     \exists \tup\gamma_i.\ \tup\beta_i \doteq \tup\beta_i\nu_i\bigr).
+  \exists \tup\alpha'_i.\ T(\tup\alpha'_i) \doteq \delta_1
+  \quad\text{and}\quad
+  \forall \tup\alpha_i\,\tup\beta_i.\ \bigl(
+     T(\tup\alpha_i) \doteq \delta_1 \land
+     \tup\alpha_i \doteq \tup v\mu_i \;\imp\;
+     \exists \tup\gamma_i.\ \tup\beta_i \doteq \tup\beta_i\nu_i \land
+     R \doteq \delta_2\bigr).
 \]
-The residual variables $\tup\beta_i$ are among $\tup v$. So the premise is
-satisfiable for given $\tup\alpha$ exactly if $\tup\alpha$ satisfies $D_i$,
-and it then sets each $\beta$ to the corresponding $\alpha$. The conclusion
-holds exactly if $\tup\beta_i$ satisfies $C_i\mu_i$, that is, if
-$\tup\alpha$ satisfies $C_i$. Hence a pattern $P$ for $\tup\alpha$, which
-is a tuple of types and so of terms over $\Sigma^+$, is relevant and
-consistent for the constraint if and only if it is for $I$.
-Validity under the prefix holds for every such $P$: the unknowns
-$\tup\alpha$ precede the universal variables, and the values of
-$\tup\gamma_i$ are terms in $\tup\beta_i$.
+The first formula comes from the rule that checks the pattern $K_i\,w$
+against the type of the scrutinee. The premise of the second comes from the
+rule that opens the pattern, and gives $w$ the type $E_i(\tup\beta_i)$. Its
+conclusion is the constraint of $U_i\,w$, where $\tup\gamma_i$ instantiate
+the type of $U_i$. In the normal form of~\cite[Proposition~3.4]{Stafiniak15}
+the prefix is $\exists \delta_1\delta_2\tup\alpha'_1\tup\alpha'_2$ followed
+by $\forall \tup\alpha_i\tup\beta_i\,\exists \tup\gamma_i$ for $i = 1,2$.
+There are four implications: $\top \imp T(\tup\alpha'_i) \doteq \delta_1$
+and the two displayed ones, in whose conclusions $\tup\gamma_i$ are now
+free.
+
+A solution is a constraint $F$ that entails the four implications, is valid
+under the prefix, and is satisfiable together with every premise that is
+satisfiable. All four premises are satisfiable. So the last condition is
+consistency, and both cases are live under every solution.
+
+The residual variables $\tup\beta_i$ are among $\tup v$. So, given
+$\delta_1 = T(g)$, the premise of case $i$ holds exactly if $g$ satisfies
+$D_i$, and it then sets $\tup\beta_i$ to the corresponding components of
+$g$. In the same way $\tup\gamma_i$ are among $\tup\beta_i$, and a tuple
+$b$ satisfies $C_i\mu_i$ exactly if
+$b = \tup\beta_i\nu_i[\tup\gamma_i := c]$ for some $c$, which is then the
+corresponding part of $b$.
+
+\emph{From an answer.} Let $P$ be an answer pattern of $I$ over $\Sigma^+$.
+Let $F$ consist of $\delta_1 \doteq T(P)$, $\delta_2 \doteq R$,
+$\tup\alpha'_i \doteq P$, and an equation between each variable of
+$\tup\gamma_i$ and the corresponding variable of $\tup\beta_i$. Under the
+premise of case $i$ the pattern satisfies $D_i$. By relevance it satisfies
+$C_i$, so $\tup\beta_i$ satisfies $C_i\mu_i$, and the conclusion holds with
+the chosen $\tup\gamma_i$. An instance of $P$ that satisfies $D_i$ gives
+consistency. For validity, ground the parameters of $P$. The universal
+variables are not constrained, and each $\tup\gamma_i$ is a term in
+$\tup\beta_i$, which stands to its left.
+
+\emph{From a solution.} Let $F$ be a solution. It entails
+$\delta_1 \doteq T(\tup\alpha'_1)$, so the values of $\delta_1$ in its
+solutions are the instances of $T(P)$ for a tuple $P$ of types, which are
+terms over $\Sigma^+$. Validity, in
+either reading of \cref{sec:prelim}, gives statement~(2) of
+\cref{lem:prefix} for the pattern of $F$. By statement~(3) the variables
+$\tup\alpha_i$ and $\tup\beta_i$ are distinct parameters in that pattern
+and do not occur in $P$. So $F$
+has a solution for every instance $g$ of $P$ and every value of these
+variables. If $g$ satisfies $D_i$, choose the values that satisfy the
+premise of case $i$. The conclusion then says that the components
+$\tup\beta_i$ of $g$ satisfy $C_i\mu_i$, so $g$ satisfies $C_i$. This is
+relevance of $P$ for $I$. A solution of $F$ together with the premise of
+case $i$ has $\delta_1 = T(g)$ for an instance $g$ of $P$ that satisfies
+$D_i$, which is consistency.
 \end{proof}
 
-\todo{\Cref{prop:translation} is new in this draft. Check the proof against
-the constraint generation rules and the normal form
-of~\cite[Table~3.6, Proposition~3.4]{Stafiniak15}, in particular how the
-instantiation variables $\tup\gamma_i$ enter the prefix and the answer.}
+A solution fixes the result type to $R$ only where a case applies. For the
+premises $x \doteq y$ and $x \doteq z$ with empty conclusions,
+$\forall p.\ T(p,R,R) \to p$ is a type of $\mathit{pgm}(I)$: both cases
+apply only at $p = R$.
 
 The larger signature matters, because new symbols can create answers. Over
 two constants $A,B$ take $h \doteq A \land k \doteq B \imp \top$ and
 $u \doteq v \imp h \doteq B \land k \doteq A$. The terms for $h$ and $k$ are
 distinct parameters, and over constants one equation between the terms for
 $u$ and $v$ cannot fix both. With a binary symbol $g$ the terms $g(h,k)$ and
-$g(B,A)$ do. The hard instances of \cref{sec:two} are not affected: by
-\cref{rem:extension} they have an answer over $\{f,a\}$ exactly if they have
-one over a signature that extends it.
+$g(B,A)$ do. In a program the arrow is such a symbol, and the translation
+of this instance has the type
+$\forall h\,k.\ T(h,k,\,h \to k,\,B \to A) \to R$. So the typing
+constraints of programs are never constraints over a monadic signature. The
+hard instances of \cref{sec:two} are not affected: by \cref{rem:extension}
+they have an answer over $\{f,a\}$ exactly if they have one over a signature
+that extends it.
 
 \begin{corollary}\label{cor:typing}
 Given datatype declarations and a recursion-free function that consists of
@@ -125,7 +182,7 @@ one constructor.
 \end{corollary}
 
 We replayed the translation in InvarGenT~\cite{InvarGenT}, the
-implementation of~\cite{Stafiniak15}, at revision \code{34dedaa}
+implementation of~\cite{Stafiniak15}, at revision \code{2ece434}
 (\cref{tab:replay}). On the first two programs the tool infers a type that
 is an answer of the instance. The second shows the mechanism of
 \cref{lem:slots}: the index $q$ equals a constant in one case and a term
@@ -159,6 +216,49 @@ Program & Instance & Inferred type \\
   $(q,y,z,u)$. Sources are in \cref{app:programs}.}\label{tab:replay}
 \end{table}
 
+We also translated instances of the reduction itself (\cref{tab:reduction}):
+the instances of \cref{prop:binary} for three small two-chained systems and
+for a system of three rigid equations, and the fixed pair of
+\cref{cor:fixed} for the language $b^*$, with three words in the blank. For a solvable system the reduction supplies an
+answer, and we submitted it to the tool as a type annotation.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrrrll@{}}
+\toprule
+System & Indices & Nodes & Depth & Inference & Supplied answer \\
+\midrule
+$\vdash a \doteq a$;\ \ $\vdash a \doteq a$ & 8 & 420 & 13
+  & fails, 0.2\,s & accepted \\
+$\vdash a \doteq b$;\ \ $\vdash a \doteq a$ \ (unsolvable) & 8 & 472 & 14
+  & fails, 0.3\,s & \\
+$a \doteq b \vdash a \doteq b$;\ \ $\vdash x \doteq x$ & 13 & 796 & 21
+  & fails, 1.5\,s & accepted, 0.1\,s \\
+three rigid equations & 71 & 65\,788 & 194 & no result & no result \\
+fixed pair, empty word & 58 & 39\,200 & 130 & no result
+  & accepted, 106\,s \\
+fixed pair, word $b$ & 58 & 41\,176 & 167 & no result & no result \\
+fixed pair, word $c$ \ (unsolvable) & 58 & 41\,184 & 167 & no result & \\
+\bottomrule
+\end{tabular}
+\caption{Instances of the reduction as programs. Nodes and depth are those
+  of the index terms in the four constructor declarations. The tool ran
+  with its default budgets, without the export to OCaml, and with a limit
+  of 900\,s on an Apple M4 Pro. ``Fails''
+  means that term abduction reports no answer.}\label{tab:reduction}
+\end{table}
+
+The tool infers no type for an instance of the reduction, not even for the
+smallest solvable one. An answer of such an instance is a pair of proofs
+written as lists, and the tool's abduction proposes equations between
+subterms of the constraint. It does check the proofs when they are
+supplied, and it rejects a supplied answer in which one proof is replaced
+by a constant. On the two largest annotated programs it used between 8 and
+11\,GB of memory before the limit: the answers share large subterms, which
+the source syntax writes out and the tool unifies as trees. The
+declarations for a fixed machine take 140 to 230 kilobytes of source.
+
 \subsection{What the translation leaves open}
 
 The translation moves the whole reduction into the index terms of four
@@ -185,11 +285,7 @@ record what is known for each}
 programs in the InvarGenT example suite: implications per unknown, depth of
 index terms in premises, how often an index of a constructor contains a
 variable of another index, alternation depth of the prefix.}
-\pending{E2, replay of the reduction. Compile the systems used by the
-executable reduction of \cref{prop:binary}, and the fixed pair of
-\cref{cor:fixed}, into programs $\mathit{pgm}(I)$. Report size, outcome and
-time under the tool's default budgets.}
-\pending{E3, certificate search. Run the strategy search of
+\pending{E2, certificate search. Run the strategy search of
 \cref{prop:certificate} on the one-implication instances found in E1.}
 
 \Cref{cor:typing} does not say that an inference tool is faulty. It says

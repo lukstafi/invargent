@@ -25,6 +25,8 @@ Three results change the research agenda. The project manuscript proves general 
 
 6. **Can source programs generate the hard abduction instances?** The abstract two-branch reduction leaves open whether the thesis's constraint generator can realize its shared unknown, quantifier order, and branch witness requirements without polymorphic recursion. An initial deliverable would be a translation of the fixed two-branch template into source cases, or a structural invariant of generated clauses that excludes that encoding. Either would explain what the abstract theorem tells us about inference on programs. [Fixed template](agent-collab/round-26-fixed-template.html) · [Source-level question](agent-collab/thesis-review-1.html#status-of-the-remaining-questions)
 
+   **Answered on December 9.** Every two-implication instance is the typing constraint of a recursion-free function with one match of two cases, over four declared datatypes. So it is undecidable whether such a function has a type under which both cases are reachable. The translation writes the unifiers of the two premises into the result indices of two constructors. Whether index terms of bounded depth restore decidability is open. [Translation, proof and replay](agent-collab/round-48-programs.html)
+
 ## Progress on questions 1, 2, 4 and 5, November 23 {#november-23}
 
 **Question 1.** InvarGenT now improves the successful guard for a payload below two public bounds. It infers $\min(i,j)\le z$, checks both callers, and keeps a second independent body obligation when one is present. [Guard comparison and compiler tests](agent-collab/thesis-review-55.html#guards)
