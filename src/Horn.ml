@@ -1110,11 +1110,13 @@ let export ~source annot =
 
 (** {2 Checking a solution} *)
 
-(* The [define-fun] commands in a solver's output, as written. *)
-let definitions text =
-  match SmtDecls.define_funs text with
+let definitions_named text =
+  match SmtDecls.define_funs_named text with
   | Ok defs -> defs
   | Error msg -> failwith ("Horn: " ^ msg ^ " in the model")
+
+(* The [define-fun] commands in a solver's output, as written. *)
+let definitions text = List.map snd (definitions_named text)
 
 let read_file fname =
   let ch = open_in_bin fname in
@@ -1129,7 +1131,7 @@ let read_file fname =
     small programs. Raises [Checker.Rejected] when an obligation fails. *)
 let check_model ?(full=false) annot =
   with_mode @@ fun () ->
-  let defs = definitions (read_file !model_file) in
+  let defs = definitions_named (read_file !model_file) in
   let items, lookup =
     if full then
       let items, _, lookup = generate_with_lattice annot in items, lookup
@@ -1139,12 +1141,11 @@ let check_model ?(full=false) annot =
           "clause " ^ string_of_int (i + 1),
           Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal),
           c.lattice) cls, lookup in
-  let defs = List.filter_map (fun d ->
-      match SmtDecls.defined_name d with
-      | Some n when Smt.datatype_symbol n || Smt.datatype_symbol ("|" ^ n ^ "|") -> None
-      | Some n -> Some (n, d)
-      | None -> Some ("", d)) defs in
-  let names = List.map fst defs in
+  let defs = List.filter (fun (name, _) ->
+      match name with
+      | Some n -> not (Smt.datatype_symbol n || Smt.datatype_symbol ("|" ^ n ^ "|"))
+      | None -> true) defs in
+  let names = List.filter_map fst defs in
   let defs = List.map snd defs in
   List.iter (fun pr ->
       if not (List.mem (Smt.escape pr.name) names) then

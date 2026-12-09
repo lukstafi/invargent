@@ -3266,6 +3266,43 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertEqual(cmd[idx + 1], expected, cmd)
                     self.assertIn("-prefer_guess", cmd)
 
+    def test_solve_keeps_stderr_out_of_model_file(self):
+        # Strict SMT-LIB model lexing (#330) rejects non-SMT-LIB stderr
+        # diagnostics if appended to the .model file; write stdout alone to
+        # .model and retain stderr separately.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-solver-stderr-", dir=temp_parent()
+        ) as work:
+            horn = os.path.join(work, "p.smt2")
+            with open(horn, "w", encoding="utf-8") as f:
+                f.write("(set-logic HORN)\n(check-sat)\n")
+            model_stdout = "sat\n(\n  (define-fun pre_f ((n Int)) Bool true)\n)\n"
+            diag_stderr = "Warning: solver diagnostic on stderr\n"
+            seen_model = []
+
+            def fake_run_split(cmd, timeout, cwd=None, stdin=None):
+                if cmd[0] == evaluate.EXE:
+                    model_file = os.path.join(cwd, cmd[cmd.index("-horn_model") + 1])
+                    seen_model.append(read_text(model_file))
+                    return 0, "", "", 0.01
+                return 0, model_stdout, diag_stderr, 0.02
+
+            res = {}
+            st = {"predicates": 1, "queries": 1, "existential": 0, "quantified": 0}
+            args = types.SimpleNamespace(
+                chc_timeout=60, infer_timeout=60, check_timeout=60000
+            )
+            with mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
+                evaluate.solve(
+                    res, "", [], st, horn, None, ["spacer"], [], "p.gadt", work, args
+                )
+
+            self.assertEqual(res["spacer"], "sat")
+            self.assertEqual(res["spacer_model"], "passes")
+            self.assertEqual(seen_model, [model_stdout])
+            self.assertEqual(read_text(os.path.join(work, "spacer.model")), model_stdout)
+            self.assertEqual(read_text(os.path.join(work, "spacer.stderr")), diag_stderr)
+
     def test_cli_check_timeout_provenance_and_manifest_flags(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-check-timeout-cli-", dir=temp_parent()
@@ -3797,43 +3834,6 @@ class BudgetHintsTest(unittest.TestCase):
 
 
 class DoctestTest(unittest.TestCase):
-    def test_run_solvers_keeps_stderr_out_of_model_file(self):
-        # Strict SMT-LIB model lexing (#330) rejects non-SMT-LIB stderr
-        # diagnostics if appended to the .model file; write stdout alone to
-        # .model and retain stderr separately.
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-solver-stderr-", dir=temp_parent()
-        ) as work:
-            horn = os.path.join(work, "p.smt2")
-            with open(horn, "w", encoding="utf-8") as f:
-                f.write("(set-logic HORN)\n(check-sat)\n")
-            model_stdout = "sat\n(\n  (define-fun pre_f ((n Int)) Bool true)\n)\n"
-            diag_stderr = "Warning: solver diagnostic on stderr\n"
-            seen_model = []
-
-            def fake_run_split(cmd, timeout, cwd=None, stdin=None):
-                if cmd[0] == evaluate.EXE:
-                    model_file = os.path.join(cwd, cmd[cmd.index("-horn_model") + 1])
-                    seen_model.append(read_text(model_file))
-                    return 0, "", "", 0.01
-                return 0, model_stdout, diag_stderr, 0.02
-
-            res = {}
-            st = {"predicates": 1, "queries": 1, "existential": 0, "quantified": 0}
-            args = types.SimpleNamespace(
-                chc_timeout=60, infer_timeout=60, check_timeout=60000
-            )
-            with mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
-                evaluate.solve(
-                    res, "", [], st, horn, None, ["spacer"], [], "p.gadt", work, args
-                )
-
-            self.assertEqual(res["spacer"], "sat")
-            self.assertEqual(res["spacer_model"], "passes")
-            self.assertEqual(seen_model, [model_stdout])
-            self.assertEqual(read_text(os.path.join(work, "spacer.model")), model_stdout)
-            self.assertEqual(read_text(os.path.join(work, "spacer.stderr")), diag_stderr)
-
     def test_evaluate_doctests(self):
         result = doctest.testmod(evaluate, verbose=False)
         self.assertGreater(result.attempted, 0)

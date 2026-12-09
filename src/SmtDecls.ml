@@ -180,66 +180,74 @@ let rec close_list depth = function
     if depth = 1 then Ok (stop, rest) else close_list (depth - 1) rest
   | { tok = Atom _; _ } :: rest -> close_list depth rest
 
-let is_define_fun_head = function
-  | { tok = Atom (Sym "define-fun"); quoted = false; _ } :: _ -> true
-  | _ -> false
+(* If [rest] (starting right after an opening [LParen]) begins with an
+   unquoted [define-fun], return [Some name_opt], where [name_opt] is
+   [Some sym] for a valid simple or quoted symbol name and [None]
+   otherwise. *)
+let define_fun_name = function
+  | { tok = Atom (Sym "define-fun"); quoted = false; _ } :: tail ->
+    let name = match tail with
+      | { tok = Atom (Sym n); quoted; _ } :: _
+        when quoted || (n <> "" && n.[0] <> ':') -> Some n
+      | _ -> None in
+    Some name
+  | _ -> None
 
 let is_model_head = function
   | { tok = Atom (Sym "model"); quoted = false; _ } :: _ -> true
   | _ -> false
 
-let define_funs text =
+let take_command text start rest =
+  match close_list 1 rest with
+  | Error _ as err -> err
+  | Ok (stop, after) ->
+    let item = match define_fun_name rest with
+      | Some name -> Some (name, String.sub text start (stop - start))
+      | None -> None in
+    Ok (item, after)
+
+let define_funs_named text =
   match tokenize_spans text with
   | Error _ as err -> err
   | Ok toks ->
+    let cons_opt x acc = match x with Some v -> v :: acc | None -> acc in
     let rec scan_container acc = function
       | [] -> Error "unbalanced parentheses"
       | { tok = RParen; _ } :: rest -> Ok (acc, rest)
       | { tok = LParen; start; _ } :: rest ->
-        if is_define_fun_head rest then
-          match close_list 1 rest with
-          | Error _ as err -> err
-          | Ok (stop, rest) ->
-            scan_container (String.sub text start (stop - start) :: acc) rest
-        else
-          (match close_list 1 rest with
-           | Error _ as err -> err
-           | Ok (_, rest) -> scan_container acc rest)
+        (match take_command text start rest with
+         | Error _ as err -> err
+         | Ok (item, after) -> scan_container (cons_opt item acc) after)
       | { tok = Atom _; _ } :: rest -> scan_container acc rest in
     let rec scan_top acc = function
       | [] -> Ok (List.rev acc)
       | { tok = RParen; _ } :: _ -> Error "unbalanced parentheses"
       | { tok = Atom _; _ } :: rest -> scan_top acc rest
       | { tok = LParen; start; _ } :: rest ->
-        if is_define_fun_head rest then
-          match close_list 1 rest with
-          | Error _ as err -> err
-          | Ok (stop, rest) ->
-            scan_top (String.sub text start (stop - start) :: acc) rest
-        else if is_model_head rest then
-          match scan_container acc (List.tl rest) with
-          | Error _ as err -> err
-          | Ok (acc, rest) -> scan_top acc rest
+        if is_model_head rest then
+          (match scan_container acc (List.tl rest) with
+           | Error _ as err -> err
+           | Ok (acc, after) -> scan_top acc after)
         else
           (match rest with
            | { tok = LParen | RParen; _ } :: _ ->
              (match scan_container acc rest with
               | Error _ as err -> err
-              | Ok (acc, rest) -> scan_top acc rest)
+              | Ok (acc, after) -> scan_top acc after)
            | _ ->
-             (match close_list 1 rest with
+             (match take_command text start rest with
               | Error _ as err -> err
-              | Ok (_, rest) -> scan_top acc rest)) in
+              | Ok (item, after) -> scan_top (cons_opt item acc) after)) in
     scan_top [] toks
+
+let define_funs text =
+  Result.map (List.map snd) (define_funs_named text)
 
 let defined_name d =
   match tokenize_spans d with
-  | Ok ({ tok = LParen; _ }
-        :: { tok = Atom (Sym "define-fun"); quoted = false; _ }
-        :: { tok = Atom (Sym name); quoted; _ } :: rest)
-    when quoted || (name <> "" && name.[0] <> ':') ->
-    (match close_list 1 rest with
-     | Ok (_, []) -> Some name
+  | Ok ({ tok = LParen; _ } :: rest) ->
+    (match define_fun_name rest, close_list 1 rest with
+     | Some (Some name), Ok (_, []) -> Some name
      | _ -> None)
   | _ -> None
 

@@ -296,10 +296,12 @@ let tests = "Horn" >::: [
            "(|define-fun| p () Bool true)";
            "(define-fun :kw () Bool true)";
            "(define-fun p () Bool true";
-           "(define-fun p () Bool true) (define-fun q () Bool true)"];
-        (* End-to-end check_model with comments and string literals containing
-           parentheses, plus a commented datatype-symbol definition that
-           check_model must recognise and drop. *)
+           "(define-fun p () Bool true) (define-fun q () Bool true)"]);
+
+    "#330: check_model accepts comments and strings with parentheses" >:: (fun () ->
+        (* Constructed end-to-end regression: comments and string literals
+           containing parentheses, plus a commented datatype-symbol definition
+           that check_model must recognise and drop. *)
         with_export (bsearch ()) (fun annot file _ ->
             with_spacer file (fun answer model ->
                 assert_equal ~printer:Fun.id "sat" answer;

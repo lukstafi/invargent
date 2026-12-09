@@ -3,24 +3,28 @@
     soundness guard.
 
     Recognised forms (closed, fail-closed):
-    - Model extraction ({!define_funs} and {!defined_name}): shares the same
-      SMT-LIB 2 lexer (whitespace, [;] line comments, parentheses, simple
-      and [|quoted|] symbols, numerals/decimals, [#b]/[#x] bitvector
-      literals, [:keywords], and ["..."] string literals with [""] escapes).
-      {!define_funs} extracts verbatim unquoted [(define-fun ...)]
-      s-expressions at top level or as direct children of a top-level
-      [(...)] or [(model ...)] container, skipping top-level atoms and
-      other balanced commands (such as [define-fun-rec] or [declare-fun]).
-      It deliberately does not fish [define-fun]s out of arbitrary nested
-      s-expressions, does not treat quoted [|define-fun|] or [|model|] as
-      command/container heads, and fails closed ([Error]) on any lexical
-      error (unterminated string, malformed quoted symbol or backslash
-      inside [|...|], unrecognised token) or unbalanced parentheses
-      anywhere in the input. {!defined_name} reads a single balanced
-      [(define-fun <sym> ...)] s-expression via the same lexer and returns
-      [Some <sym>] (unquoted) for a simple or [|quoted|] symbol name,
-      rejecting unquoted [:keywords], trailing tokens, lexical errors, and
-      unbalanced parentheses with [None].
+    - Model extraction ({!define_funs}, {!define_funs_named}, and
+      {!defined_name}): shares the same SMT-LIB 2 lexer (whitespace, [;]
+      line comments, parentheses, simple and [|quoted|] symbols,
+      numerals/decimals, [#b]/[#x] bitvector literals, [:keywords], and
+      ["..."] string literals with [""] escapes). {!define_funs_named}
+      (and {!define_funs}, which projects its slices) extracts verbatim
+      unquoted [(define-fun ...)] s-expressions at top level or as direct
+      children of a top-level [(...)] or [(model ...)] container, pairing
+      each with its unquoted simple or [|quoted|] symbol name (or [None]
+      when the name token is missing or not a symbol, such as an unquoted
+      [:keyword]) and skipping top-level atoms and other balanced commands
+      (such as [define-fun-rec] or [declare-fun]). It deliberately does not
+      fish [define-fun]s out of arbitrary nested s-expressions, does not
+      treat quoted [|define-fun|] or [|model|] as command/container heads,
+      and fails closed ([Error]) on any lexical error (unterminated string,
+      malformed quoted symbol or backslash inside [|...|], unrecognised
+      token) or unbalanced parentheses anywhere in the input.
+      {!defined_name} reads a single balanced [(define-fun <sym> ...)]
+      s-expression via the same lexer and returns [Some <sym>] (unquoted)
+      for a simple or [|quoted|] symbol name, rejecting unquoted
+      [:keywords], trailing tokens, lexical errors, and unbalanced
+      parentheses with [None].
     - Top-level: each declaration string must parse as a single
       [(define-fun <sym> ((<param> <sort>) ...) <ret-sort> <body>)] with
       SMT-LIB whitespace, [;] line comments, simple or [|quoted|] symbols,
@@ -115,10 +119,16 @@ val facts_for_pred : summary -> string -> facts
 val analyze : string list -> summary
 
 (** Extract each unquoted [(define-fun ...)] s-expression verbatim from a
-    solver's SMT-LIB model output, skipping comments and string literals
-    via the shared lexer. Recognises bare top-level [define-fun]s as well
-    as direct children of a top-level [(...)] or [(model ...)] container;
-    returns [Error] on lexical errors or unbalanced parentheses. *)
+    solver's SMT-LIB model output together with its unquoted symbol name
+    (or [None] when the name token is missing or not a symbol), skipping
+    comments and string literals via the shared lexer. Recognises bare
+    top-level [define-fun]s as well as direct children of a top-level
+    [(...)] or [(model ...)] container; returns [Error] on lexical errors
+    or unbalanced parentheses. *)
+val define_funs_named : string -> ((string option * string) list, string) result
+
+(** Same as {!define_funs_named}, returning only the verbatim
+    [(define-fun ...)] slices. *)
 val define_funs : string -> (string list, string) result
 
 (** Extract the unquoted function name from a single balanced
