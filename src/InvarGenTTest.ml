@@ -3170,7 +3170,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_rejects "positive assertion before real code is still rejected" Unreachable_arm
           (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
         assert_scheme ~check:true "Seed → Bool" "g"
-          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let _ = (match True with True -> assert false | False -> assert false) in True | _ -> False"));
       "#263: unreachable refutable let pattern is rejected by default and accepted under -allow_dead_code" >:: (fun () ->
         let header =
           "datatype T : int\n" ^
