@@ -43,8 +43,8 @@ let assert_header_commented text =
       check true rest in
   check false lines
 
-let with_temp_file ?(prefix = "invargent") suffix k =
-  let file = Filename.temp_file prefix suffix in
+let with_temp_file suffix k =
+  let file = Filename.temp_file "invargent" suffix in
   Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
     (fun () -> k file)
 
