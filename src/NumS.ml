@@ -8747,23 +8747,30 @@ let expand_of_cst_opt lhs rhs cst =
       | Some (j, k) -> Some (add_cst lhs j k, rhs)
       | None -> None
 
+let cst_fits_expand cst =
+  sign_num cst = 0
+  || source_fraction_opt cst <> None
+  || source_fraction_opt (minus_num cst) <> None
+
 let transitive_cl q cnj =
   let cmp_v = make_cmp q in
-  let eqs = concat_map
-    (function
-      | Eq (t1, t2, loc) ->
-        [unexpand_cst t1 t2 loc; unexpand_cst t2 t1 loc]
-      | _ -> [])
-    cnj in
-  let ineqs = concat_map
-    (function
-      | Leq (t1, t2, loc) ->
-        [unexpand_cst t1 t2 loc]
-      | _ -> [])
-    cnj in
-  let other = map_some
-    (function Eq _ | Leq _ -> None | a -> Some a)
-    cnj in
+  let eqs, ineqs, other =
+    List.fold_left (fun (eqs, ineqs, other) a ->
+        match a with
+        | Eq (t1, t2, loc) ->
+          let (_, _, cst, _ as e1) = unexpand_cst t1 t2 loc in
+          let e2 = unexpand_cst t2 t1 loc in
+          (* Keep input atoms whose combined two-sided constants exceed int,
+             so only unrepresentable derived edges are dropped. *)
+          let other = if cst_fits_expand cst then other else a :: other in
+          e2 :: e1 :: eqs, ineqs, other
+        | Leq (t1, t2, loc) ->
+          let (_, _, cst, _ as e) = unexpand_cst t1 t2 loc in
+          let other = if cst_fits_expand cst then other else a :: other in
+          eqs, e :: ineqs, other
+        | a -> eqs, ineqs, a :: other)
+      ([], [], []) cnj in
+  let eqs = List.rev eqs and ineqs = List.rev ineqs and other = List.rev other in
   let eqs = ineq_transitive_cl ~cmp_v eqs in
   let cmp_v v1 v2 = Stdlib.compare v1 v2 in
   let ineqs = ineq_transitive_cl ~cmp_v ineqs in

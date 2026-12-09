@@ -434,6 +434,31 @@ let tests = "NumS" >::: [
         assert_equiv "i + min_int/3 <= j" frac_left (transitive_cl q frac_left);
         let frac_right = [Leq (vi, Add [vj; Cst (min_int, 3)], dummy_loc)] in
         assert_equiv "i <= j + min_int/3" frac_right (transitive_cl q frac_right));
+      "input constraints with oversized two-sided net offsets are preserved" >:: (fun () ->
+        let wide_ineq = [
+          Leq (Add [vi; Cst (max_int, 1)], Add [vj; Cst (-max_int, 1)], dummy_loc);
+          Leq (vj, Add [vk; Cst (max_int, 1)], dummy_loc);
+        ] in
+        let out_ineq = transitive_cl q wide_ineq in
+        assert_equiv "two-sided wide inequality plus cancelling step" wide_ineq out_ineq;
+        let direct_ik = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_ineq in
+        assert_bool "cancelling step still derives representable i + max_int <= k"
+          (direct_ik <> [] &&
+           implies_cnj (satisfiable_exn direct_ik)
+             (numeric_formula ("i + " ^ ms ^ " ≤ k")));
+        let wide_eq = [
+          Eq (Add [vi; Cst (max_int, 1)], Add [vj; Cst (-max_int, 1)], dummy_loc);
+          Eq (vj, Add [vk; Cst (max_int, 1)], dummy_loc);
+        ] in
+        let out_eq = transitive_cl q wide_eq in
+        assert_equiv "two-sided wide equality plus cancelling step" wide_eq out_eq;
+        let direct_eq = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_eq in
+        assert_bool "cancelling step still derives representable i + max_int = k"
+          (direct_eq <> [] &&
+           implies_cnj (satisfiable_exn direct_eq)
+             (numeric_formula ("i + " ^ ms ^ " = k"))));
     ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
