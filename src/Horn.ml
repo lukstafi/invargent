@@ -137,7 +137,10 @@ let numeric_atom = function
 let rec typ_str ?(arg=false) t =
   match t with
   | TVar v -> var_str v
-  | Alien _ -> pr_to_str pr_ty t
+  (* [pr_to_str pr_ty] formats into [Format.str_formatter]'s default vertical
+     box and 78-column margin, so break hints in sums or long lattice terms
+     emit newlines that would leave an uncommented line in the SMT-LIB header. *)
+  | Alien _ -> Trace.one_line (pr_to_str pr_ty t)
   | Fun (a, b) ->
     let s = typ_str ~arg:true a ^ " → " ^ typ_str b in
     if arg then "(" ^ s ^ ")" else s
