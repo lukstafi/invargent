@@ -4045,6 +4045,181 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (count_reports
              (pick_seed ^ box_header ^
               "let g = function Pick n when 1 <= n -> let Wrap b = Wrap True in b | _ -> False")));
+      "#333: unreachable refutable toplevel let is rejected by default and accepted under -allow_dead_code" >:: (fun () ->
+        let header =
+          "datatype T : int\n" ^
+          "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
+          "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
+        let dead = header ^ "let A n = B 1" in
+        let check_rejected ?check label =
+          let saved_flags = Defs.save_solver_flags () in
+          Defs.clear_solver_flags ();
+          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+              match infer_source ?check dead with
+              | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
+              | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
+                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                let flags = Defs.save_solver_flags () in
+                assert_equal ~msg:(label ^ ": only deadcode_flag should be set")
+                  { Defs.empty_solver_flags with deadcode = true } flags;
+                assert_equal ~printer:string_of_int 4 loc.Defs.beg_pos.Lexing.pos_lnum;
+                assert_equal ~printer:string_of_int 4
+                  (loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol)
+              | exception exn ->
+                assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
+        check_rejected "default";
+        check_rejected ~check:false "with -no_check";
+        (* Verify CLI reports Unreachable match arm with -allow_dead_code hint and lifts it. *)
+        let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+        assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+        let run_cli extra_args source =
+          let src_file = Filename.temp_file "invargent_333_" ".gadt" in
+          let out_file = Filename.temp_file "invargent_333_out_" ".txt" in
+          let base = Filename.chop_suffix src_file ".gadt" in
+          let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
+          Fun.protect ~finally:(fun () ->
+              List.iter (fun ext -> remove_if_exists (base ^ ext))
+                [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
+              remove_if_exists out_file) (fun () ->
+              let ch = open_out src_file in
+              Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                  output_string ch source; close_out ch);
+              let fd =
+                Unix.openfile out_file
+                  [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+              let args = extra_args @ [src_file] in
+              let pid =
+                Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                    Unix.create_process exe (Array.of_list (exe :: args))
+                      Unix.stdin fd fd) in
+              let rec wait () =
+                try Unix.waitpid [] pid
+                with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
+              let _, status = wait () in
+              status, input_file out_file) in
+        let status_def, out_def = run_cli ["-no_ml"] dead in
+        assert_equal (Unix.WEXITED 2) status_def;
+        assert_bool ("expected Unreachable match arm in:\n" ^ out_def)
+          (contains out_def "Unreachable match arm");
+        assert_bool ("expected -allow_dead_code hint in:\n" ^ out_def)
+          (contains out_def "To allow unreachable branches, try -allow_dead_code.");
+        assert_bool ("unexpected budget hint in:\n" ^ out_def)
+          (not (contains out_def "Perhaps increase"));
+        let status_ok, out_ok = run_cli ["-allow_dead_code"] dead in
+        assert_equal ~msg:out_ok (Unix.WEXITED 0) status_ok;
+        (* Under -allow_dead_code, the binding is inferred, checked, usable downstream, and compiles. *)
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let sigs, annot = infer_source (dead ^ "\nlet m = n + 1") in
+            let n_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "n" sigs) in
+            let m_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "m" sigs) in
+            assert_bool n_sig (signature_tokens "Integer 1" = signature_tokens n_sig);
+            assert_bool m_sig (signature_tokens "Integer 2" = signature_tokens m_sig);
+            InvarGenT.check_annotated annot;
+            ignore (compile_exported_ml annot));
+        (* A reachable neighbouring toplevel binding stays accepted and runs. *)
+        let reachable =
+          header ^
+          "let A n = A 0\n" ^
+          "external let check : Integer 0 → Integer 0 = \"fun n -> assert (n = 0); n\"\n" ^
+          "let ok = check n" in
+        let sigs, annot = infer_source reachable in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "n" sigs) in
+        assert_bool actual (signature_tokens "Integer 0" = signature_tokens actual);
+        check_and_run annot);
+      "#333: toplevel refutable let check covers polymorphic RHS, non-value packing, nested patterns, order sort, and exemptions" >:: (fun () ->
+        let header =
+          "datatype T : int\n" ^
+          "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
+          "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
+        let check_lifted source =
+          let saved_nodeadcode = !Defs.nodeadcode in
+          Defs.nodeadcode := false;
+          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+              let sigs, annot = infer_source source in
+              InvarGenT.check_annotated annot;
+              ignore (compile_exported_ml annot);
+              sigs) in
+        let poly_dead =
+          header ^
+          "external let mk_pos_val : ∀k[1 ≤ k]. T k = \"B 1\"\n" ^
+          "let A n = mk_pos_val" in
+        assert_rejects "polymorphic precondition 1 <= k kills toplevel let A n"
+          Unreachable_arm poly_dead;
+        let poly_sigs = check_lifted poly_dead in
+        let poly_n = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "n" poly_sigs) in
+        assert_bool poly_n (signature_tokens "Integer 0" = signature_tokens poly_n);
+        let tuple_dead = header ^ "let (A n, y) = (B 1, True)" in
+        assert_rejects "nested constructor inside toplevel tuple let is rejected"
+          Unreachable_arm tuple_dead;
+        let tuple_sigs = check_lifted tuple_dead in
+        let tuple_y = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "y" tuple_sigs) in
+        assert_bool tuple_y (signature_tokens "Bool" = signature_tokens tuple_y);
+        assert_rejects "constructor inside toplevel as-pattern let is rejected"
+          Unreachable_arm (header ^ "let (z as A n) = B 1");
+        let wild_dead = header ^ "let A _ = B 1" in
+        assert_rejects "wildcard-field refutable toplevel let is rejected"
+          Unreachable_arm wild_dead;
+        ignore (check_lifted wild_dead);
+        let exist_nonval =
+          "datatype T : int\n" ^
+          "datacons A : ∀a, k[k = 0]. a * Integer k ⟶ T k\n" ^
+          "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" ^
+          "external let mk_b : () → T 1 = \"fun () -> B 1\"\n" ^
+          "let A (x, n) = mk_b ()" in
+        assert_rejects "non-value toplevel refutable let with existential field is rejected"
+          Unreachable_arm exist_nonval;
+        ignore (check_lifted exist_nonval);
+        let order_dead =
+          "order Lo <= Hi\n" ^
+          "datatype O : order\n" ^
+          "datacons OLo : ∀o[o = Lo]. O o\n" ^
+          "datacons OHi : ∀o[o = Hi]. O o\n" ^
+          "let OLo = OHi" in
+        (match infer_source order_dead with
+         | _ -> assert_failure "order toplevel let: expected unreachable arm rejection"
+         | exception Terms.Contradiction (Defs.Order_sort, msg, None, _) ->
+           assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg
+         | exception exn ->
+           assert_failure ("order toplevel let: unexpected " ^ Terms.pr_to_str Terms.pr_exception exn));
+        ignore (check_lifted order_dead);
+        assert_rejects "toplevel single constructor with numeric refinement is checked"
+          Unreachable_arm
+          ("datatype Only : int\n" ^
+           "datacons Only : ∀k[k = 0]. Integer k ⟶ Only k\n" ^
+           "external let bad_only : Only 1 = \"Only 0\"\n" ^
+           "let Only n = bad_only");
+        assert_rejects "toplevel single unrefined constructor wrapping a refutable field is checked"
+          Unreachable_arm
+          (header ^
+           "datatype WrapT : int\n" ^
+           "datacons WrapT : ∀k. T k ⟶ WrapT k\n" ^
+           "let WrapT (A n) = WrapT (B 1)");
+        (* Reachable assert false stays rejected as Reachable_assert, not Unreachable_arm. *)
+        assert_rejects "toplevel let whose RHS reaches assert false stays Reachable_assert"
+          Reachable_assert
+          (header ^ "let A n = (let _ = 0 in assert false)");
+        (* Irrefutable toplevel patterns stay accepted and report zero unreachable arms,
+           while on_unreachable_arm finishes cleanly on a dead toplevel refutable let. *)
+        let count_reports source =
+          let seen = ref [] in
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let program = InvarGenT.parse (Lexing.from_string source) in
+          let solver = InvarGenT.solve_checked_with
+              ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
+          ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+          List.length !seen in
+        assert_equal ~printer:string_of_int 1 (count_reports (header ^ "let A n = B 1"));
+        let box_prog =
+          "datatype Box\n" ^
+          "datacons Wrap : Bool ⟶ Box\n" ^
+          "let Wrap b = Wrap True\n" ^
+          "let (x, y) = (1, 2)" in
+        assert_equal ~printer:string_of_int 0 (count_reports box_prog);
+        let _, box_annot = infer_source box_prog in
+        check_and_run box_annot);
       "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false" >:: (fun () ->
         let tested_annotated_src =
           input_file (floor_path "liquid_bsearch.existential.tested_annotated" ^ ".gadt") in
