@@ -1298,8 +1298,8 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.deadcode_flag := saved_deadcode) (fun () ->
             Defs.nodeadcode := true;
             assert_rejects "opti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_budget opti_bad2;
-            assert_bool "opti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
+              Num_abduction opti_bad2;
+            assert_bool "opti_bad2: Joint abd_fail_flag did not fire" (not !NumS.abd_fail_flag);
             assert_bool "opti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "opti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             let gamma, annot = infer_source opti_bad2_ok in

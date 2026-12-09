@@ -38,7 +38,8 @@ let debug_dep = ref 0
 
 module JointAbduction (P : ABD_PARAMS) = struct
 
-  let abd ?(probe = fun f -> f ()) ?probe_acc args ~discard (init_validation : P.validation)
+  let abd ?(probe = fun f -> f ()) ?(probe_br = fun b -> b) ?probe_acc
+      args ~discard (init_validation : P.validation)
       ~validate ~neg_validate
       init_acc brs =
     P.abd_fail_flag := false;
@@ -98,9 +99,14 @@ module JointAbduction (P : ABD_PARAMS) = struct
                 Defs.restore_solver_flags saved;
                 false) in
         let unsolvable b =
+          let b' = probe_br b in
           unsolvable_from init_acc b ||
+          (b' != b && unsolvable_from init_acc b') ||
           (match probe_acc with
-           | Some acc -> unsolvable_from acc b
+           | Some acc_for ->
+             (match acc_for b' with
+              | Some acc -> unsolvable_from acc b'
+              | None -> false)
            | None -> false) in
         let is_unsolvable =
           unsolvable br ||

@@ -3488,22 +3488,35 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
       (pr_line_list "| "
          (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
     try
-      (* A premise equation carrying a rigid universal outside [bvs] that
-         appears nowhere else in this branch, the accumulator, or any sibling
-         branch can only inject that isolated universal into [eq_trs]
-         rotations, where every non-zero multiple is unexportable or cancels
-         back to the identity transform. *)
+      (* A premise equation whose rightmost variable is a rigid universal [u]
+         outside [bvs] appearing nowhere else in [d_eqn'], [bvs], [acc],
+         [goals], or sibling branches can only affect [eq_trs] by binding a
+         downstream existential [x] (to the right of [u]). When no such
+         downstream existential appears in [discard] or sibling branches,
+         substituting [u] away via the equation yields an equally valid
+         answer without that rotation. *)
+      let fvs_sep (eqn, ineqn, optis, suboptis) =
+        VarSet.union
+          (vars_of_map fvs_w (eqn @ ineqn))
+          (vars_of_map fvs_2w (optis @ suboptis)) in
       let used_outside_eq =
-        let fvs_sep (eqn, ineqn, optis, suboptis) =
-          VarSet.union
-            (vars_of_map fvs_w (eqn @ ineqn))
-            (vars_of_map fvs_2w (optis @ suboptis)) in
         let acc_vs =
           fvs_sep (unsubst eqs_i, unsolve ineqs_i, optis_i, suboptis_i) in
         let goal_vs =
           fvs_sep (c_eqn0, c_ineqn0, c_optis0, c_suboptis0) in
         VarSet.union shared_br_vars
           (VarSet.union bvs (VarSet.union acc_vs goal_vs)) in
+      let discard_vs =
+        List.fold_left (fun acc d -> VarSet.union acc (fvs_sep d))
+          VarSet.empty discard in
+      let goal_ex_vs =
+        VarSet.filter (fun v -> not (uni_v v) && not (VarSet.mem v bvs))
+          (fvs_sep (c_eqn0, c_ineqn0, c_optis0, c_suboptis0)) in
+      let can_bind_for_discard u =
+        VarSet.exists (fun x ->
+            qcmp_v u x = Left_of &&
+            (VarSet.mem x discard_vs || VarSet.mem x shared_br_vars))
+          goal_ex_vs in
       let eq_tr_src =
         let rec prune eqns =
           let once = ref VarSet.empty and twice = ref VarSet.empty in
@@ -3511,15 +3524,18 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
               VarSet.iter (fun v ->
                   if VarSet.mem v !once then twice := VarSet.add v !twice
                   else once := VarSet.add v !once) (fvs_w w)) eqns;
-          let unique_local_uni =
-            VarSet.filter (fun v ->
-                uni_v v && not (VarSet.mem v used_outside_eq) &&
-                not (VarSet.mem v !twice)) !once in
-          if VarSet.is_empty unique_local_uni then eqns
-          else
-            prune (List.filter (fun w ->
-                not (VarSet.exists (fun v -> VarSet.mem v unique_local_uni) (fvs_w w)))
-                eqns) in
+          let is_prunable w =
+            let wvs = fvs_w w in
+            VarSet.exists (fun u ->
+                uni_v u &&
+                not (VarSet.mem u used_outside_eq) &&
+                not (VarSet.mem u !twice) &&
+                not (VarSet.exists (fun v -> v <> u && qcmp_v u v = Left_of) wvs) &&
+                not (can_bind_for_discard u))
+              wvs in
+          let kept = List.filter (fun w -> not (is_prunable w)) eqns in
+          if List.length kept = List.length eqns then eqns
+          else prune kept in
         prune d_eqn' in
       (* Without a variable-bearing premise equation, [add_tr] leaves
          [eq_trs] unchanged across rotations. *)
@@ -4537,16 +4553,27 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
      Validation still sees the original branch and its liveness obligation.
      The caller sets [split] to ask for the split, and finds it set
      afterwards only when some branch was split. *)
-  let brs =
-    if not want_split then brs else
+  let brs, unsplit_of_id =
+    if not want_split then brs, Hashtbl.create 0 else
+    let unsplit_tbl = Hashtbl.create (List.length brs) in
+    let idx = ref 0 in
     let split_brs = concat_map (fun ((pairs, (prem_eqs, prem_ineqs),
                                       (eqs, ineqs, optis, suboptis)) as branch) ->
-        if eqs = [] || (optis = [] && suboptis = []) then [branch]
-        else [pairs, (prem_eqs, prem_ineqs), (eqs, [], [], []);
-              pairs, (eqs @ prem_eqs, prem_ineqs), ([], ineqs, optis, suboptis)])
+        if eqs = [] || (optis = [] && suboptis = []) then (
+          incr idx;
+          [branch])
+        else (
+          let eq_id = !idx in
+          incr idx;
+          let ext_id = !idx in
+          incr idx;
+          Hashtbl.replace unsplit_tbl eq_id branch;
+          Hashtbl.replace unsplit_tbl ext_id branch;
+          [pairs, (prem_eqs, prem_ineqs), (eqs, [], [], []);
+           pairs, (eqs @ prem_eqs, prem_ineqs), ([], ineqs, optis, suboptis)]))
         brs in
     split := List.length split_brs > List.length brs;
-    split_brs in
+    split_brs, unsplit_tbl in
   (*[* Format.printf "NumS.abd: split-brs=@\n| %a@\n%!"
     (pr_line_list "| " pr_sep_br) brs;
    *]*)
@@ -4703,17 +4730,27 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       | Projection_limit | Guard_search_limit _ -> false
       | Failure msg when msg = "int_of_big_int" -> false in
   let probe_joint f =
-    (* Isolate [Joint.abd]'s diagnostic probes from any outer retry-pool fuel
-       so a probe cannot exhaust the pool and abort an enclosing fallback. *)
-    let saved_rf = !retry_fuel in
-    Fun.protect ~finally:(fun () -> retry_fuel := saved_rf) (fun () ->
+    (* Isolate [Joint.abd]'s diagnostic probes from any outer retry-pool fuel,
+       guarded-search work budget, and search trace so a probe cannot exhaust
+       or pollute an enclosing search while keeping its own step/candidate/row
+       caps. *)
+    let saved_rf = !retry_fuel
+    and saved_gb = !active_guard_budget in
+    Fun.protect ~finally:(fun () ->
+        retry_fuel := saved_rf;
+        active_guard_budget := saved_gb) (fun () ->
         retry_fuel := None;
-        f ()) in
+        active_guard_budget := None;
+        fst (Trace.capture ~search:false ~answers:false f)) in
+  let probe_br ((id, _) as br) =
+    match Hashtbl.find_opt unsplit_of_id id with
+    | Some orig -> id, orig
+    | None -> br in
   (* Enforced branches with an empty premise and pure-equation conclusion
      impose those equations on every valid answer. Seed [Joint.abd]'s failure
-     probe with them so a branch that contradicts a sibling only through a
-     forced alias is still recognized as unsolvable without changing the main
-     search loop. *)
+     probe with them when they share a variable with the probed branch, so a
+     branch contradicting a sibling only through a forced alias is still
+     recognized as unsolvable without changing the main search loop. *)
   let probe_acc =
     let raw =
       concat_map (fun (_, (_, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
@@ -4736,12 +4773,21 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
             ~eqs:MonMap.empty ~ineqs:MonMap.empty ~optis:[] ~suboptis:[]
             ~eqn:raw ~cmp_v ~cmp_w q.uni_v in
         if MonMap.is_empty u_eqs then None
-        else Some ((u_eqs, MonMap.empty, [], []), [], [], Ints.empty)
+        else
+          let u_vs = vars_of_map fvs_w (unsubst u_eqs) in
+          let seeded = ((u_eqs, MonMap.empty, [], []), [], [], Ints.empty) in
+          Some (fun (_, (_, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
+              let br_vs =
+                VarSet.union
+                  (vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn))
+                  (vars_of_map fvs_2w (c_optis @ c_suboptis)) in
+              if VarSet.exists (fun v -> VarSet.mem v u_vs) br_vs
+              then Some seeded else None)
       with Terms.Contradiction _ | Projection_limit -> None in
   let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
-      (JCA.abd ~probe:probe_joint ?probe_acc
+      (JCA.abd ~probe:probe_joint ~probe_br ?probe_acc
          {deadcode_unsat = strict_deadcode_unsat;
           round_int; samples; shared_br_vars; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}

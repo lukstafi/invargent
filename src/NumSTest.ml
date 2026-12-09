@@ -3701,7 +3701,19 @@ let tests = "NumS" >::: [
             ~nonparam_vars:VarSet.empty ~discard:[] [] in
         assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
         assert_bool "empty branch list must clear stale abd_fail_flag"
-          (not !abd_fail_flag)));
+          (not !abd_fail_flag);
+        (* 3. Local-universal rotation stays available when discard mentions a
+           downstream existential that the rotation can bind (k = 0 => m = 0). *)
+        let vk = VNam (Int_sort, "k") and vm = VNam (Int_sort, "m") in
+        let q_rot = make_q ~unis:[vk] [vk; vm] in
+        let _, ans_rot = abd q_rot ~bvs:VarSet.empty ~xbvs:[]
+            ~upward_of:q_rot.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[numeric_formula "m = 0"]
+            [true, [], numeric_formula "k = 0", numeric_formula "m = 0"] in
+        assert_bool "rotation proves k = 0 => m = 0 without implying discarded m = 0"
+          (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
+             (numeric_formula "m = 0") &&
+           not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0")))));
 
 ]
 

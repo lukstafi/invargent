@@ -42,7 +42,8 @@ val debug_dep : int ref
 module JointAbduction (P : ABD_PARAMS) : sig
   val abd :
     ?probe:((unit -> bool) -> bool) ->
-    ?probe_acc:P.accu ->
+    ?probe_br:(P.branch -> P.branch) ->
+    ?probe_acc:(P.branch -> P.accu option) ->
     P.args -> discard:P.discarded list ->
     P.validation ->
     validate:(VarSet.t -> P.answer -> unit) ->
