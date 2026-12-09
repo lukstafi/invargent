@@ -436,10 +436,20 @@ let rec id = function Z -> Z | S x -> S (id x)
 
   "New_search fixture: without postconditions (eval)" >::
     run_new_search_fixture "eval";
-  "New_search fixture: existential postcondition (filter)" >::
-    run_new_search_fixture "filter";
-  "New_search fixture: widening pass (avl_tree)" >::
+  "New_search fixture: existential postcondition (avl_tree)" >::
     run_new_search_fixture "avl_tree";
+  "New_search fixture: widening pass (capped_climb)" >:: (fun () ->
+      let (), lines = Trace.capture (run_new_search_fixture "capped_climb") in
+      let reached_widening =
+        List.exists (fun line ->
+            String.length line >= 12 &&
+            String.sub line 0 11 = "TRACE pass " &&
+            let rest = String.sub line 11 (String.length line - 11) in
+            match String.split_on_char ' ' rest with
+            | n :: _ -> (match int_of_string_opt n with Some k -> k >= 8 | None -> false)
+            | [] -> false) lines in
+      assert_bool "expected capped_climb to reach widening (pass >= 8)"
+        reached_widening);
   "New_search fixture: order sort (order_security)" >::
     run_new_search_fixture "order_security";
   "New_search fixture: lattice sort (lattice_guard)" >::

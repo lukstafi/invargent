@@ -180,14 +180,6 @@ module Make
             { acc with sol = Pred.Map.add p ([], []) acc.sol })
         { sol = Pred.Map.empty; rol = Pred.Map.empty }
         (Ints.elements q.allchi) in
-    let nonparam_vars =
-      List.fold_left (fun acc b ->
-          try
-            let chi = q.find_chi b in
-            if q.is_chiK chi then VarSet.union acc (Hashtbl.find q.b_vs b)
-            else acc
-          with Not_found -> acc)
-        VarSet.empty q.negbs in
     let last_round = ref (-1) in
 
     let get_g_par brs0 rol =
@@ -445,6 +437,14 @@ module Make
               search_negatives in
           let bvs = Quantifier.bparams ~include_postconds q in
           let recbvs = q.get_recbvs () in
+          let nonparam_vars =
+            List.fold_left (fun acc b ->
+                try
+                  let chi = q.find_chi b in
+                  if q.is_chiK chi then VarSet.union acc (Hashtbl.find q.b_vs b)
+                  else acc
+                with Not_found -> acc)
+              VarSet.empty q.negbs in
           let early_chiKbs =
             if include_postconds then VarSet.empty
             else VarSet.diff (Quantifier.bparams ~include_postconds:true q) bvs in
