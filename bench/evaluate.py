@@ -61,15 +61,15 @@ ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs. Each rejecting row of
 ablation.csv records the compiler's emitted budget-limit hints in a
 comma-separated `budget_hints` column (in emission order, deduplicated).
-The hint scanner reads only lines beginning `Perhaps increase` matching
-`Perhaps increase the -<param> parameter.` (or `... or try one of the
+The hint scanner reads only lines whose stripped text begins `Perhaps increase`
+matching `Perhaps increase the -<param> parameter.` (or `... or try one of the
 options: ....`) against the closed allowlist of `InvarGenT.ml`'s eight
 budget parameters (`-term_abduction_timeout`, `-term_abduction_fail`,
 `-num_abduction_timeout`, `-num_abduction_candidates`, `-num_search_rows`,
 `-guard_abduction_work`, `-num_abduction_fail`, `-iterations_timeout`),
 failing closed on any other `Perhaps increase` line; it deliberately
 ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
-diagnostic bodies, and `Strategies reached:` lines.
+diagnostic bodies (including mid-line text), and `Strategies reached:` lines.
 
 With --reached-only, the script runs only the default run of each selected
 program with `-no_check -no_verif -no_ml -reached`, prints per-strategy
@@ -1249,7 +1249,6 @@ BUDGET_HINT_FLAGS = (
     "-num_abduction_fail",
     "-iterations_timeout",
 )
-KNOWN_BUDGET_HINTS = frozenset(BUDGET_HINT_FLAGS)
 BUDGET_HINT_LINE = re.compile(
     r"^Perhaps increase the (-[a-z][a-z0-9_]*) parameter"
     r"(?:\.| or try one of the options: .*\.)$"
@@ -1259,9 +1258,10 @@ BUDGET_HINT_LINE = re.compile(
 def extract_budget_hints(out):
     r"""Extract emitted `Perhaps increase` budget parameters from compiler output.
 
-    Reads only lines starting with `Perhaps increase` and fails closed on any
-    unrecognized wording or parameter outside `KNOWN_BUDGET_HINTS`. Non-budget
-    hints (`To allow`, `To skip`, `Perhaps some`), diagnostic lines, and
+    Reads only lines whose stripped text starts with `Perhaps increase` and
+    fails closed on any unrecognized wording or parameter outside
+    `BUDGET_HINT_FLAGS`. Non-budget hints (`To allow`, `To skip`,
+    `Perhaps some`), diagnostic lines (including mid-line text), and
     `Strategies reached:` lines are ignored.
 
     >>> extract_budget_hints(
@@ -1282,14 +1282,14 @@ def extract_budget_hints(out):
     hints = []
     seen = set()
     for raw_line in out.splitlines():
-        line = raw_line.rstrip()
+        line = raw_line.strip()
         if not line.startswith("Perhaps increase"):
             continue
         m = BUDGET_HINT_LINE.match(line)
         if not m:
             raise ValueError("unrecognized budget hint line: %r" % line)
         flag = m.group(1)
-        if flag not in KNOWN_BUDGET_HINTS:
+        if flag not in BUDGET_HINT_FLAGS:
             raise ValueError(
                 "unknown budget hint parameter %r in line: %r" % (flag, line)
             )
@@ -1357,7 +1357,7 @@ def infer_alone(row, args, disable, source_bytes):
             # The error, without the hints printed after it.
             lines = []
             for l in out.splitlines():
-                if l.startswith(HINT_LINE_PREFIXES):
+                if l.lstrip().startswith(HINT_LINE_PREFIXES):
                     break
                 if l.strip() and not REACHED.match(l):
                     lines.append(l.strip())

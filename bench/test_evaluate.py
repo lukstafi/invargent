@@ -3403,7 +3403,6 @@ class BudgetHintsTest(unittest.TestCase):
             r"Perhaps increase the (-[a-z][a-z0-9_]*) parameter", driver_src
         )
         self.assertEqual(tuple(found), evaluate.BUDGET_HINT_FLAGS)
-        self.assertEqual(set(found), evaluate.KNOWN_BUDGET_HINTS)
 
     def test_extract_budget_hints_forms_and_fail_closed(self):
         for flag in evaluate.BUDGET_HINT_FLAGS:
@@ -3439,12 +3438,18 @@ class BudgetHintsTest(unittest.TestCase):
             ],
         )
 
+        self.assertEqual(
+            evaluate.extract_budget_hints(
+                "  Perhaps increase the -num_search_rows parameter.\n"
+            ),
+            ["-num_search_rows"],
+        )
+
         non_budget = (
             "No answer in num: numerical abduction failed\n"
             "To allow unreachable branches, try -allow_dead_code.\n"
             "To skip this check, use -no_check.\n"
             "Perhaps some definition is used with requirements on its inferred postcondition.\n"
-            "  Perhaps increase the -num_search_rows parameter.\n"
             "Note: Perhaps increase the -num_search_rows parameter.\n"
             "Strategies reached: combined_guards\n"
         )
@@ -3587,6 +3592,11 @@ class BudgetHintsTest(unittest.TestCase):
                     "verdict": "timeout", "time": 180.0, "signature": None,
                     "reached": None, "detail": "", "budget_hints": [],
                 }
+            if disable == ["all"] and calls[key] == 1:
+                return {
+                    "verdict": "killed", "time": 2.0, "signature": None,
+                    "reached": None, "detail": "signal 9", "budget_hints": [],
+                }
             return {
                 "verdict": "rejects", "time": 0.40, "signature": None,
                 "reached": ["fixed_for_retry"],
@@ -3635,6 +3645,13 @@ class BudgetHintsTest(unittest.TestCase):
             )
             self.assertEqual(
                 retry_row["budget_hints"],
+                "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
+            )
+            killed_row = by_strat["all"]
+            self.assertEqual(killed_row["outcome"], "unstable (killed, then rejects)")
+            self.assertEqual(killed_row["detail"], "signal 9")
+            self.assertEqual(
+                killed_row["budget_hints"],
                 "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
             )
 
