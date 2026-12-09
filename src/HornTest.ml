@@ -595,6 +595,103 @@ let () =
           ~header:"; inv_f_loop: f_loop : Integer k → (), over k, h\n"
           without_shadowing);
 
+    "#255: Horn.typ_str keeps Alien sums and long lattice terms on one header line" >:: (fun () ->
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let h = Defs.VNam (Defs.Int_sort, "h") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let num_v v = TCons (integertype, [TVar v]) in
+        let unit_t = TCons (tuple, []) in
+        let unit_e = Cons (tuple, [], loc) in
+        let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
+        let lin v = NumDefs.Lin (1, 1, v) in
+        let cst i = NumDefs.Cst (i, 1) in
+        let assert_header_commented text =
+          let lines = String.split_on_char '\n' text in
+          let rec check saw_header = function
+            | [] -> assert_failure ("missing (set-logic HORN) in export:\n" ^ text)
+            | "(set-logic HORN)" :: _ ->
+              assert_bool "expected at least one header comment line" saw_header
+            | line :: rest ->
+              assert_bool (Printf.sprintf "uncommented header line %S in:\n%s" line text)
+                (String.starts_with ~prefix:";" line);
+              check true rest in
+          check false lines in
+        let export_parse_and_solve ~expected_header annot =
+          Checker.check_program annot;
+          let file = Filename.temp_file "invargent_255_" ".smt2" in
+          Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
+            (fun () ->
+                with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
+                let text = InvarGenTTest.input_file file in
+                assert_header_commented text;
+                assert_header text expected_header;
+                check_answer annot;
+                let answer, model = spacer file in
+                Fun.protect ~finally:(fun () -> if Sys.file_exists model then Sys.remove model)
+                  (fun () ->
+                      assert_equal ~printer:Fun.id "sat" answer;
+                      check_model annot model)) in
+        (* An unrewritten existential parameter [Ex1 (h + 1)] contains an [Alien]
+           numeric sum whose break hint must not split the SMT-LIB header comment. *)
+        let h_plus_1 = num (NumDefs.Add [lin h; cst 1]) in
+        let ex1 = Extype 1 in
+        let ex1_t t = TCons (ex1, [t]) in
+        assert_equal ~printer:Fun.id "Ex1 (h + 1)" (Horn.typ_str (ex1_t h_plus_1));
+        let sum_ex_annot =
+          let need_pos_sch = [m], [leq (cst 2) (lin m)], Fun (ex1_t (TVar m), unit_t) in
+          let local_sch = [h], [leq (cst 1) (lin h)], Fun (ex1_t h_plus_1, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("p", loc), [],
+                  App (Var ("need_pos", loc), Var ("p", loc), loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
+                          App (Var ("loop", loc), Cons (ex1, [Num (2, loc)], loc), loc), loc)],
+                 loc) in
+          let f_sch = [h], [], Fun (num_v h, unit_t) in
+          [ITypConstr (None, ex1, [Defs.Int_sort], loc);
+           IValConstr (None, ex1, [m], [], [num_v m], ex1, [TVar m], Written, loc);
+           IPrimVal (None, "need_pos", need_pos_sch, Aux.Left "ignore", loc);
+           ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        export_parse_and_solve
+          ~expected_header:"; inv_f_loop: f_loop : Ex1 (h + 1) → (), over h\n"
+          sum_ex_annot;
+        (* A lattice term longer than [Format.str_formatter]'s 78-column margin also
+           stays on a single header line instead of wrapping at its hov-box breaks. *)
+        let cap_names = [
+          "CapabilityAlpha1"; "CapabilityBeta2"; "CapabilityGamma3";
+          "CapabilityDelta4"; "CapabilityEpsilon5";
+        ] in
+        let long_join =
+          let open LatticeDefs in
+          List.fold_right (fun name acc ->
+              match acc with
+              | None -> Some (Const name)
+              | Some rhs -> Some (Join (Const name, rhs)))
+            cap_names None
+          |> Option.get in
+        let expected_join = String.concat " ⊔ " cap_names in
+        let long_join_ty = Alien (Lattice_term long_join) in
+        assert_bool "expected join string to exceed 78-column default margin"
+          (String.length expected_join > 78);
+        assert_equal ~printer:Fun.id expected_join (Horn.typ_str long_join_ty);
+        let long_lat_annot =
+          let cap_ty = TCons (CNam "Cap", [long_join_ty]) in
+          let f_sch = [h], [leq (cst 1) (lin h)], Fun (cap_ty, Fun (num_v h, unit_t)) in
+          let f_body =
+            Lam (None,
+                 [PVar ("c", loc), [],
+                  Lam (None, [PVar ("x", loc), [], unit_e], loc)], loc) in
+          [ILatticeDecl (None, List.map (fun s -> [s]) cap_names, loc);
+           ITypConstr (None, CNam "Cap", [Defs.Lattice_sort], loc);
+           ILetVal (None, PVar ("f", loc), f_body, f_sch, ["f", f_sch], no_choices, Inferred, loc)] in
+        export_parse_and_solve
+          ~expected_header:("; pre_f: f : Cap (" ^ expected_join ^ ") → Integer h → (), over h\n")
+          long_lat_annot);
+
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
         let annot, _, _ = export source in
