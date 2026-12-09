@@ -95,7 +95,7 @@ They may not occur as the type of a function argument.
 \inferrule[LetRec]
   {\sigma = \forall \bar{\alpha}\,[D].\,\tau_1 \\ \Gamma' = \Gamma\{x \mapsto \sigma\} \\ \bar{\alpha} \mathrel{\#} \FV(C, \Gamma) \\
    C \wedge D, \Gamma' \vdash e_1 : \tau_1 \\ C \vDash \exists \bar{\alpha}.\,D \\ C, \Gamma' \vdash e_2 : \tau \\
-   \text{$e_1$ a value}}
+   \text{$e_1$ a recursive value for $x$}}
   {C, \Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau}
 \and
 \inferrule[ExLetIn]
@@ -120,12 +120,15 @@ The search uses them as negative information.
 
 \rulename{LetRec} gives the definition a scheme and uses the scheme at every occurrence, including those inside the definition.
 The recursion is polymorphic, and the rule asks that the scheme's constraint be satisfiable, so that a contradictory precondition cannot make the body vacuously well typed.
-Following the thesis's $\mu x.v$ for a value $v$~\cite{thesis}, the right-hand side $e_1$ must be a syntactic value.
+A syntactic value is a variable, a literal, a function, a constructor applied to syntactic values, arithmetic on syntactic values, or a local binding or match built from them.
+Following the thesis's $\mu x.v$ for a value $v$~\cite{thesis}, the right-hand side $e_1$ of \rulename{LetRec} must be a recursive value for $x$: a function, a constructor applied to syntactic values, or a variable other than $x$, optionally wrapped in local bindings of syntactic values.
 
 A toplevel definition has the rest of the program as its scope, and a program is well typed when every toplevel definition is.
-A toplevel $\kw{let\ rec}$ follows \rulename{LetRec}, while a non-recursive toplevel $\kw{let}$ generalizes its type only when its right-hand side is a syntactic value.
+A toplevel $\kw{let\ rec}$ follows \rulename{LetRec}.
+A non-recursive toplevel $\kw{let}$ generalizes its type only when its right-hand side is a syntactic value.
+Any other right-hand side must have a ground type, with no free type or index variables, or it is rejected.
 Primitives are declared with their types (\texttt{external}), and these declarations are axioms.
-With updatable arrays behind \texttt{external}, generalizing a call such as \texttt{array\_make 1 f} would be unsound, because one cell could be written at one index or type and read at another.
+With updatable arrays behind \texttt{external}, generalizing a call such as \texttt{array\_make 1 f} would be unsound: two uses of the array could store and retrieve a value in the same cell at different type or index instantiations.
 
 \subsection{From typing to constraints}
 
@@ -145,7 +148,8 @@ With updatable arrays behind \texttt{external}, generalizing a call such as \tex
 \sem{\Gamma \vdash \kw{assert\ false} : \tau} & = & \mathbf{F} \\[0.5ex]
 \sem{\Gamma \vdash \kw{let\ rec}\ x = e_1\ \kw{in}\ e_2 : \tau} & = &
    \bigl(\forall \beta.\ \chi(\beta) \Rightarrow \sem{\Gamma' \vdash e_1 : \beta}\bigr) \wedge \bigl(\exists \beta.\ \chi(\beta)\bigr) \wedge \sem{\Gamma' \vdash e_2 : \tau} \\
- & & \hfill \text{where } \Gamma' = \Gamma\{x \mapsto \forall \beta\,[\chi(\beta)].\,\beta\},\ \chi \text{ fresh} \\[0.5ex]
+ & & \hfill \text{where } \Gamma' = \Gamma\{x \mapsto \forall \beta\,[\chi(\beta)].\,\beta\},\ \chi \text{ fresh} \\
+ & & \hfill \text{if } e_1 \text{ is a recursive value for } x\text{ (else } \mathbf{F}\text{)} \\[0.5ex]
 \sem{\Gamma \vdash \lambda[K](\bar{c}) : \tau} & = & \exists \alpha_1.\ \mathrm{Result}(\tau) \eqd \varepsilon_K(\alpha_1) \wedge \sem{\Gamma \vdash \lambda(\bar{c}_K) : \tau} \\
  & & \hfill \text{where } K :: \forall \alpha\gamma\,[\chi_K(\gamma, \alpha)].\ \gamma \longrightarrow \varepsilon_K(\alpha),\ \chi_K \text{ fresh} \\[0.5ex]
 \sem{\Gamma \vdash \kw{let}\ p = e_1\ \kw{in}\ e_2 : \tau} & = &
