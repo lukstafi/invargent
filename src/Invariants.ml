@@ -471,6 +471,7 @@ let is_solver_limit = function
   | NoAnswer (Type_sort, "Answers do not converge", _, _) -> true
   | NoAnswer (Num_sort, msg, _, _) ->
     msg = NumS.abd_projection_limit_msg
+    || msg = NumS.case_split_limit_msg
     || msg = NumS.guard_search_limit_msg
     || msg = NumS.guard_projection_limit_msg
     || (msg = "numerical abduction failed"

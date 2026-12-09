@@ -1352,10 +1352,12 @@ let search_row_kind = function
   | "abd_branches.validate" | "abd_simple.validate_incr" -> Guard_validate
   | _ -> Guard_other_rows
 
-let search_row_charge check =
+let traced_row_charge check =
   let limit = !search_max_rows in
-  charge_guard_rows ~kind:(search_row_kind check)
-    (row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit))
+  row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
+
+let search_row_charge check =
+  charge_guard_rows ~kind:(search_row_kind check) (traced_row_charge check)
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
@@ -1791,8 +1793,54 @@ let choice_arms ~cmp_v ~intro_cho_ineq optis suboptis =
   let arms = extremum_arms ~cmp_v ~intro_cho_ineq in
   List.map (arms ~exact:true) optis @ List.map (arms ~exact:false) suboptis
 
-let choices ~cmp_v ~intro_cho_ineq optis suboptis =
-  List.map List.concat (product (choice_arms ~cmp_v ~intro_cho_ineq optis suboptis))
+let case_split_limit_msg =
+  "numeric extremum case split exhausted its projection row limit"
+
+(* Cumulative arm-product tuples expanded by [Aux.product arms], matching the
+   branch-visit count of [exists_linear_case] and [project_exists_charged]
+   ([2^(k+1) - 2] for [k] binary extrema), or [None] on [int] overflow. *)
+let choice_expansion_cost arms =
+  let rec go prod total = function
+    | [] -> Some total
+    | alts :: rest ->
+      let n = List.length alts in
+      if n = 0 then Some total
+      else if prod > max_int / n then None
+      else
+        let next = prod * n in
+        if next > max_int - total then None
+        else go next (total + next) rest in
+  go 1 0 arms
+
+let charge_choice_arms ~charge arms =
+  match choice_expansion_cost arms with
+  | Some 0 -> ()
+  | Some visits -> charge visits
+  | None -> charge max_int; charge 1
+
+let dedup_extrema ~cmp_v pairs =
+  let same (a1, b1) (a2, b2) =
+    (equal_w ~cmp_v a1 a2 && equal_w ~cmp_v b1 b2) ||
+    (equal_w ~cmp_v a1 b2 && equal_w ~cmp_v b1 a2) in
+  let rec go seen acc = function
+    | [] -> List.rev acc
+    | p :: rest ->
+      if List.exists (same p) seen then go seen acc rest
+      else go (p :: seen) (p :: acc) rest in
+  go [] [] pairs
+
+let choices ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
+  let arms = choice_arms ~cmp_v ~intro_cho_ineq optis suboptis in
+  charge_choice_arms ~charge arms;
+  List.map List.concat (product arms)
+
+let case_split check ~cmp_v ~intro_cho_ineq optis suboptis =
+  try
+    choices ~charge:(traced_row_charge check) ~cmp_v ~intro_cho_ineq optis suboptis
+  with Projection_limit ->
+    let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
+        loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
+    raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc))
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
@@ -3947,7 +3995,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
                     None)
-               (choices ~cmp_v ~intro_cho_ineq:true d_optis d_suboptis) in
+               (choices ~charge:(search_row_charge "abd_branches.choices")
+                  ~cmp_v ~intro_cho_ineq:true
+                  (dedup_extrema ~cmp_v d_optis) (dedup_extrema ~cmp_v d_suboptis)) in
            if !nodeadcode && res=[] && !contr_exc<>None
            then (deadcode_flag := true; raise (unsome !contr_exc))
            else (
@@ -4648,7 +4698,8 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
   (*[* Format.printf
     "NumS.keep_nonredund-subopti: ineqs=@ %a@\noptis=@ %a@\nsuboptis=@ %a@\n%!"
     pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)    
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:false optis suboptis in
+  let opti_subopti =
+    case_split "prune_redund.suboptis" ~cmp_v ~intro_cho_ineq:false optis suboptis in
   let rec loop cho acc implicit drop =
     function
     | [] -> acc, implicit, drop
@@ -4726,7 +4777,8 @@ let keep_nonredund_opti ~cmp_v ~cmp_w ineqs optis suboptis =
   (*[* Format.printf
     "NumS.keep_nonredund-opti: ineqs=@ %a@\noptis=@ %a@\nsuboptis=@ %a@\n%!"
     pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)    
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:false optis suboptis in
+  let opti_subopti =
+    case_split "prune_redund.optis" ~cmp_v ~intro_cho_ineq:false optis suboptis in
   let rec loop cho acc implicit drop =
     function
     | [] -> acc, implicit, drop
@@ -4856,8 +4908,9 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
      be premises of their own redundancy checks. *)
   let ineqs = project ~cmp_v ~cmp_w init_ineqs more_eq_ineqn in
   (* FIXME:  ~intro_cho_ineq:true? *)
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:true
-      (g_optis @ optis) (g_suboptis @ suboptis) in
+  let opti_subopti = case_split "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
+      (dedup_extrema ~cmp_v (g_optis @ optis))
+      (dedup_extrema ~cmp_v (g_suboptis @ suboptis)) in
   (* Keep the union of atoms kept for each disjunct. *)
   let ineqn, _ = List.fold_left
       (fun (ineqn, cands) cho ->
@@ -5025,6 +5078,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
+           let split_optis = dedup_extrema ~cmp_v optis
+           and split_suboptis = dedup_extrema ~cmp_v suboptis in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -5064,7 +5119,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                     "NumS.disjelim: failed opti_choice=@\n%a@\n%!"
                     pr_w_formula opti_subopti; *]*)
                   None)
-             (choices ~cmp_v ~intro_cho_ineq:true optis suboptis) in
+             (case_split "disjelim.choices" ~cmp_v ~intro_cho_ineq:true
+                split_optis split_suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)
          with Terms.Contradiction _ -> None)
       brs) in

@@ -456,7 +456,8 @@ let rejection_of = function
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.Contradiction (Defs.Lattice_sort, _, _, _) -> Some Lattice_contradiction
   | Terms.NoAnswer (Defs.Lattice_sort, "lattice abduction failed", _, _) -> Some Lattice_abduction
-  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.abd_projection_limit_msg ->
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
+    when msg = NumS.abd_projection_limit_msg || msg = NumS.case_split_limit_msg ->
     Some Num_budget
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
     Some Guard_budget
@@ -2242,6 +2243,31 @@ let pick = efunction
             assert_bool "value_patterns should not be consulted for 7 written extrema"
               (not reached7);
             InvarGenT.check_annotated annot7);
+          "thirteen written extrema reject fast with a row-budget diagnosis (#252)" >:: (fun () ->
+            let pairs k = List.init k (fun i ->
+                let s = string_of_int (i + 1) in "x" ^ s, "y" ^ s) in
+            let mk_def k =
+              let ps = pairs k in
+              let vars = "x," ^ String.concat "," (List.concat_map (fun (a, b) -> [a; b]) ps) in
+              let guard = String.concat " ∧ "
+                  ("x ≤ 5" :: List.map (fun (a, b) -> a ^ " = min(0, " ^ b ^ ")") ps) in
+              let args = String.concat " → "
+                  ("RPacket x" :: List.concat_map (fun (a, b) ->
+                       ["RPacket " ^ a; "RPacket " ^ b]) ps) in
+              let binders = String.concat " "
+                  ("p" :: List.concat_map (fun _ -> ["_"; "_"]) ps) in
+              Printf.sprintf "let f : ∀%s[%s]. %s → Bool = fun %s -> ruse p"
+                vars guard args binders in
+            let (), lines13 = Trace.capture (fun () ->
+                assert_rejected "13 independent written extrema should exhaust the case-split row budget"
+                  Num_budget (fun () -> ignore (infer_source (rpacket ^ mk_def 13)))) in
+            assert_bool
+              ("expected abd_branches.choices limit trace in:\n" ^ String.concat "\n" lines13)
+              (List.exists
+                 (String.starts_with ~prefix:"TRACE num_limit check=abd_branches.choices used=0 limit=8192 ")
+                 lines13);
+            let _, annot3 = infer_source ~check:true (rpacket ^ mk_def 3) in
+            check_and_run annot3);
         ]);
       "#130: keep value-pattern trials when inference narrows the written domain" >:: (fun () ->
         let packet =
@@ -3507,8 +3533,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let f = function P (x, a) when a <= x -> True | _ -> False" in
         assert_rejects "with default row budget the dead extremum arm is rejected"
           Unreachable_arm source;
+        (* Stay above the 6 arm-expansion visits abd_branches.choices needs for
+           the two extrema while remaining below the rows check_arm needs. *)
         let saved = !NumS.search_max_rows in
-        NumS.search_max_rows := 1;
+        NumS.search_max_rows := 6;
         Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
             ignore (infer_source ~check:false source)));
       "#205: assert-false tail behind nonrecursive let stays exempt; redundant nested eif else is rejected" >:: (fun () ->

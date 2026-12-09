@@ -2982,6 +2982,166 @@ let tests = "NumS" >::: [
         ]);
     ]);
 
+  "#252" >::: (
+    let mk_var prefix i = VNam (Num_sort, prefix ^ string_of_int i) in
+    let optis k =
+      List.init k (fun i ->
+          let y = Lin (1, 1, mk_var "y" i) in
+          Opti (y, Add [y; Lin (-1, 1, mk_var "x" i)], dummy_loc)) in
+    let suboptis k =
+      List.init k (fun i ->
+          Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
+    let assert_limit ~expected_msg ~check ~limit f =
+      let outcome, lines =
+        with_search_rows limit (fun () ->
+            Trace.capture (fun () ->
+                try Ok (ignore (f ())) with
+                | Terms.NoAnswer (Num_sort, msg, _, _) when msg = expected_msg -> Error ())) in
+      assert_equal ~msg:("expected row-budget refusal at " ^ check) (Error ()) outcome;
+      assert_row_stop ~check ~used:0 ~limit lines in
+    let assert_no_limit ~check ~limit f =
+      let res, lines = with_search_rows limit (fun () -> Trace.capture f) in
+      let prefix = Printf.sprintf "TRACE num_limit check=%s " check in
+      assert_bool ("unexpected limit trace for " ^ check)
+        (not (List.exists (String.starts_with ~prefix) lines));
+      res in
+    [
+      "abd_branches charges case-split rows and refuses past limit" >:: (fun () ->
+        let vx = mk_var "x" 0 in
+        let goal = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
+        let run_k k () =
+          let prem = goal @ optis k in
+          let bvs = fvs_formula prem in
+          snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[]
+                 [true, [], prem, goal]) in
+        (* 3 independent Opti atoms -> 2^(3+1) - 2 = 14 expansion visits. *)
+        assert_limit ~expected_msg:abd_projection_limit_msg
+          ~check:"abd_branches.choices" ~limit:13 (run_k 3);
+        let ans = assert_no_limit ~check:"abd_branches.choices" ~limit:14 (run_k 3) in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
+        (* 13 independent Opti atoms -> 2^14 - 2 = 16,382 > default 8,192. *)
+        assert_limit ~expected_msg:abd_projection_limit_msg
+          ~check:"abd_branches.choices" ~limit:!search_max_rows (run_k 13);
+        (* Upfront refusal must not spuriously debit an active guard budget. *)
+        let saved_work = !guard_abduction_work in
+        guard_abduction_work := 100;
+        Fun.protect ~finally:(fun () -> guard_abduction_work := saved_work) (fun () ->
+            with_guard_search_budget (make_guard_search_budget ()) (fun () ->
+                assert_limit ~expected_msg:abd_projection_limit_msg
+                  ~check:"abd_branches.choices" ~limit:!search_max_rows (run_k 13))));
+
+      "abd_branches choice cost handles int overflow without wrapping" >:: (fun () ->
+        let vx = mk_var "x" 0 in
+        let goal = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
+        let prem = goal @ optis 65 in
+        let bvs = fvs_formula prem in
+        let run () =
+          snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[]
+                 [true, [], prem, goal]) in
+        assert_limit ~expected_msg:abd_projection_limit_msg
+          ~check:"abd_branches.choices" ~limit:!search_max_rows run;
+        let outcome, lines =
+          with_search_rows max_int (fun () ->
+              Trace.capture (fun () ->
+                  try Ok (ignore (run ())) with
+                  | Terms.NoAnswer (Num_sort, msg, _, _) when msg = abd_projection_limit_msg ->
+                    Error ())) in
+        assert_equal ~msg:"overflow at max_int limit must still refuse" (Error ()) outcome;
+        assert_row_stop ~check:"abd_branches.choices" ~used:max_int ~limit:max_int lines);
+
+      "prune_redund charges keep_nonredund_subopti choices" >:: (fun () ->
+        let f3 = suboptis 3 in
+        (* 3 independent Subopti atoms -> 2^(3+1) - 2 = 14 expansion visits. *)
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.suboptis" ~limit:13
+          (fun () -> prune_redundant q ~initstep:false f3);
+        let kept = assert_no_limit ~check:"prune_redund.suboptis" ~limit:14
+            (fun () -> prune_redundant q ~initstep:false f3) in
+        assert_equal ~printer:string_of_int 3 (List.length kept);
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.suboptis" ~limit:!search_max_rows
+          (fun () -> prune_redundant q ~initstep:false (suboptis 13)));
+
+      "prune_redund charges keep_nonredund_opti choices" >:: (fun () ->
+        let f3 = optis 3 in
+        (* 3 independent Opti atoms -> 2^(3+1) - 2 = 14 expansion visits. *)
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.optis" ~limit:13
+          (fun () -> prune_redundant q ~initstep:false f3);
+        let kept = assert_no_limit ~check:"prune_redund.optis" ~limit:14
+            (fun () -> prune_redundant q ~initstep:false f3) in
+        assert_equal ~printer:string_of_int 3 (List.length kept);
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.optis" ~limit:!search_max_rows
+          (fun () -> prune_redundant q ~initstep:false (optis 13)));
+
+      "prune_redund charges guard-only atom choices and propagates through callers" >:: (fun () ->
+        let vx = mk_var "x" 0 in
+        let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
+        let guard3 = optis 3 in
+        (* No optis/suboptis in formula skips sites 2 and 3; site 4 needs 14 visits. *)
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.atoms" ~limit:13
+          (fun () -> prune_redundant q ~guard:guard3 ~initstep:false linear);
+        let kept = assert_no_limit ~check:"prune_redund.atoms" ~limit:14
+            (fun () -> prune_redundant q ~guard:guard3 ~initstep:false linear) in
+        assert_equal ~printer:string_of_int 1 (List.length kept);
+        let guard13 = optis 13 in
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.atoms" ~limit:!search_max_rows
+          (fun () -> prune_redundant q ~guard:guard13 ~initstep:false linear);
+        (* Public callers of prune_redund propagate NoAnswer cleanly. *)
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.atoms" ~limit:!search_max_rows
+          (fun () -> simplify q ~guard:guard13 VarSet.empty linear);
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.atoms" ~limit:!search_max_rows
+          (fun () -> converge q ~guard:guard13 ~initstep:false linear linear);
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"prune_redund.optis" ~limit:!search_max_rows
+          (fun () -> negation_elim q ~bvs:(fvs_formula guard13) ~verif_cns:[] [guard13, dummy_loc]));
+
+      "disjelim charges branch case-split rows and refuses past limit" >:: (fun () ->
+        let vx = mk_var "x" 0 in
+        let target = VarSet.singleton vx in
+        let run_k k () =
+          let br = Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc) :: optis k in
+          disjelim q ~target_vs:target ~preserve:target ~bvs:target
+            ~param_bvs:VarSet.empty ~guess:false ~initstep:false
+            [[], br] in
+        (* 3 independent Opti atoms -> 2^(3+1) - 2 = 14 expansion visits. *)
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"disjelim.choices" ~limit:13 (run_k 3);
+        let _, _, ans, _ = assert_no_limit ~check:"disjelim.choices" ~limit:14 (run_k 3) in
+        assert_bool "disjelim keeps x <= 5 within budget"
+          (implies_cnj (satisfiable_exn ans) [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)]);
+        (* Duplicate extrema are deduplicated before splitting (crossing_caps). *)
+        let dup_br = Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc) :: optis 3 @ optis 3 in
+        ignore (assert_no_limit ~check:"disjelim.choices" ~limit:14 (fun () ->
+            disjelim q ~target_vs:target ~preserve:target ~bvs:target
+              ~param_bvs:VarSet.empty ~guess:false ~initstep:false
+              [[], dup_br]));
+        assert_limit ~expected_msg:case_split_limit_msg
+          ~check:"disjelim.choices" ~limit:!search_max_rows (run_k 13));
+
+      "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
+        let vx = mk_var "x" 0 in
+        let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
+        let target = VarSet.singleton vx in
+        let kept = assert_no_limit ~check:"prune_redund.atoms" ~limit:0
+            (fun () -> prune_redundant q ~initstep:false linear) in
+        assert_equal ~printer:string_of_int 1 (List.length kept);
+        let _, _, ans, _ = assert_no_limit ~check:"disjelim.choices" ~limit:0
+            (fun () ->
+               disjelim q ~target_vs:target ~preserve:target ~bvs:target
+                 ~param_bvs:VarSet.empty ~guess:false ~initstep:false
+                 [[], linear]) in
+        assert_bool "linear disjelim succeeds at limit=0"
+          (implies_cnj (satisfiable_exn ans) linear));
+    ]);
+
   "#184: cross-branch witness preference respects source provenance" >:: (fun () ->
     let v sort name = VNam (sort, name) in
     let vx = v Num_sort "x" and vz = v Num_sort "z"
