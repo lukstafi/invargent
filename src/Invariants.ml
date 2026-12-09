@@ -593,6 +593,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                  | Left _ -> []
                  | Right _ -> pre)
             with Contradiction _ | Not_found | NumS.Projection_limit -> []
+               (* align_written calls NumS.separate_subst, which overflows int on oversized coefficients. *)
                | Failure msg when msg = "int_of_big_int" -> [] in
         Hashtbl.add table b pre;
         pre in
@@ -872,6 +873,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                       ~max_rows:(hidden_extremum_row_budget ())
                       ~prefix pairs)
           with NumS.Projection_limit | NumS.Nonlinear_elimination -> None
+             (* Quantified elimination exports projected cells to int-based formulas; fail closed on overflow. *)
              | Failure msg when msg = "int_of_big_int" -> None
              | Not_found -> Some false in
         match active with
@@ -1070,6 +1072,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
            else None
          | _ -> None
        with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination | Contradiction _ -> None
+          (* align_written and project_single_cell export source-level guards that must fit in int. *)
           | Failure msg when msg = "int_of_big_int" -> None)
     | _ -> None in
   let exception Proposed of extremum_check in
@@ -3155,8 +3158,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       None
     with
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
-    | NumS.Projection_limit -> None
-    | Failure msg when msg = "int_of_big_int" -> None in
+    | NumS.Projection_limit -> None in
   try
     let rec settle ((pass, ans_res, rol, sol) as answer) =
       (* An inconsistent residual would make every assert-false guard
@@ -3213,6 +3215,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
              let ((_, _, rol, sol), _) as replayed = settle replay in
              if keeps_guard rol sol then replayed else fail ()
          with NoAnswer _ | Contradiction _ -> fail ()
+            (* Speculative replay can still hit int overflow when exporting a large intermediate term. *)
             | Failure msg when msg = "int_of_big_int" -> fail ()) in
     let (final_pass, ans_res, rol, sol), final_residual_state = settle answer in
     (match on_unreachable_arm with
