@@ -256,25 +256,54 @@ let answer_body args num_phi tbl =
   let others = VarSet.elements (VarSet.diff (fvs_formula atoms) (vars_of_list args)) in
   Smt.exists others (Smt.formula atoms)
 
+(* Variables referenced free by any local [Letrec] scheme in [e], following
+   [Checker.gen]'s scoping: a [Letrec]'s [vs] bind inside its own scheme and
+   body [e1], not in its continuation [e2]. *)
+let rec free_scheme_vars = function
+  | Letrec (_, ((vs, phi, ty), _, _), _, e1, e2, _) ->
+    let bound = vars_of_list vs in
+    let own = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) bound in
+    let in_e1 = VarSet.diff (free_scheme_vars e1) bound in
+    VarSet.union own (VarSet.union in_e1 (free_scheme_vars e2))
+  | Var _ | Num _ | String _ | AssertFalse _ -> VarSet.empty
+  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+    VarSet.union (free_scheme_vars a) (free_scheme_vars b)
+  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> free_scheme_vars a
+  | Cons (_, args, _) ->
+    List.fold_left (fun acc a -> VarSet.union acc (free_scheme_vars a)) VarSet.empty args
+  | Lam (_, cls, _) | ExLam (_, cls, _) ->
+    List.fold_left (fun acc (_, guards, e) ->
+        let acc = VarSet.union acc (free_scheme_vars e) in
+        List.fold_left (fun acc (a, b) ->
+            VarSet.union acc (VarSet.union (free_scheme_vars a) (free_scheme_vars b)))
+          acc guards) VarSet.empty cls
+  | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+    VarSet.union (free_scheme_vars a)
+      (VarSet.union (free_scheme_vars b) (free_scheme_vars c))
+
 (** Replace the numeric atoms of a scheme by a predicate over the index
-    variables that remain in its generalized type and non-numeric constraint.
-    A toplevel scheme is closed. A nested one also takes the unshadowed
-    variables of [outer] (the index variables of enclosing definitions not
-    bound in [vs]), whether or not InvarGenT's answer mentions them, together
-    with any other free numeric variable of the enclosing scope that the
-    scheme mentions. Returns the scheme unchanged when it has no numeric
-    content. *)
-let abstract_scheme ?(outer=[]) ~toplevel ~name ~kind (vs, phi, ty) =
+    variables that remain in its generalized type and non-numeric constraint,
+    plus any binders in [vs] that nested schemes in its body reference free
+    ([nested]). A toplevel scheme is closed. A nested one also takes the
+    unshadowed variables of [outer] (the index variables of enclosing
+    definitions not bound in [vs]), whether or not InvarGenT's answer mentions
+    them, together with any other free numeric variable of the enclosing scope
+    that the scheme mentions. Returns the scheme unchanged when it has no
+    numeric content. *)
+let abstract_scheme ?(outer=[]) ?(nested=VarSet.empty) ~toplevel ~name ~kind (vs, phi, ty) =
   let ty = rewrite_ex ty in
   let vs = if toplevel then Checker.closed_vars vs phi [ty] else vs in
   let tbl = ref [] in
   let ty' = generalize tbl ty in
   let num_phi, rest = List.partition numeric_atom phi in
-  let keep = VarSet.union (fvs_typ ty') (fvs_formula rest) in
+  let keep =
+    VarSet.union (VarSet.union (fvs_typ ty') (fvs_formula rest))
+      (VarSet.inter (vars_of_list vs) nested) in
   let pos = num_vars_in_order [ty'] in
-  (* Include numeric variables that survive inside [rest] or inside an
-     unrewritten existential parameter in [ty'], so [answer_body] does not
-     existentially quantify away constraints on a surviving binder. *)
+  (* Include numeric variables that survive inside [rest], inside an
+     unrewritten existential parameter in [ty'], or because a nested scheme
+     references them free, so [answer_body] does not existentially quantify
+     away constraints on a surviving binder. *)
   let pos =
     pos @ VarSet.elements (VarSet.filter (fun v ->
         is_numeric_sort (var_sort v) && not (List.mem v pos)) keep) in
@@ -311,7 +340,9 @@ let rec abstract_expr ?(outer=[]) scope e =
     (* A written local scheme stays as it is, as a written toplevel one does. *)
     let sch = match prov with
       | Written -> sch
-      | Inferred -> abstract_scheme ~outer ~toplevel:false ~name ~kind:"inv" sch in
+      | Inferred ->
+        abstract_scheme ~outer ~nested:(free_scheme_vars e1)
+          ~toplevel:false ~name ~kind:"inv" sch in
     let inner = outer @ List.filter (fun v -> not (List.mem v outer))
         (scheme_indices sch) in
     Letrec (docu, (sch, b, prov), x, abstract_expr ~outer:inner name e1, go e2, loc)
@@ -546,7 +577,8 @@ let abstract_program annot =
           lattice,
           ILetVal (docu, p, e', sch, schs, abstract_choices sch sch e e' elim, Written, loc), []
         | ILetRecVal (docu, x, e, sch, tests, elim, Inferred, loc) ->
-          let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
+          let abs = abstract_scheme ~nested:(free_scheme_vars e)
+              ~toplevel:true ~name:x ~kind:"pre" sch in
           let e' = abstract_expr ~outer:(scheme_indices abs) x e
           and tests' = List.map (abstract_expr x) tests in
           lattice,
@@ -555,7 +587,8 @@ let abstract_program annot =
                       Inferred, loc),
           Option.to_list (root_of lattice used x sch abs loc)
         | ILetVal (docu, (PVar (x, _) as p), e, sch, schs, elim, Inferred, loc) ->
-          let abs = abstract_scheme ~toplevel:true ~name:x ~kind:"pre" sch in
+          let abs = abstract_scheme ~nested:(free_scheme_vars e)
+              ~toplevel:true ~name:x ~kind:"pre" sch in
           let schs = List.map (fun (y, s) -> y, if y = x then abs else s) schs in
           let e' = abstract_expr ~outer:(scheme_indices abs) x e in
           lattice,
@@ -566,7 +599,8 @@ let abstract_program annot =
              inferred, gets a predicate, and is a root when unused later.
              The definition's own scheme gets one too. *)
           let name = pat_name p in
-          let abs = abstract_scheme ~toplevel:true ~name ~kind:"pre" sch in
+          let abs = abstract_scheme ~nested:(free_scheme_vars e)
+              ~toplevel:true ~name ~kind:"pre" sch in
           let published = List.map (fun (x, s) ->
               x, s, abstract_scheme ~toplevel:true ~name:x ~kind:"pre" s) schs in
           let e' = abstract_expr ~outer:(scheme_indices abs) name e in
@@ -605,7 +639,20 @@ let abstract_program annot =
 let entry_formula r =
   let (vs, phi, ty) = r.orig and (vs', phi', ty') = r.abs in
   let ws, sb = Checker.renaming (Checker.closed_vars vs phi [ty]) in
-  let us, ub = Checker.renaming (Checker.closed_vars vs' phi' [ty']) in
+  (* Under [Entry_inferred], reuse [r.orig]'s binders as witnesses for retained
+     binders in [r.abs] (such as a numeric-only binder kept for a nested scheme)
+     so the entry rule stays an ordinary Horn clause instead of an existential
+     head; only fresh variables introduced by [generalize] remain existential.
+     Under [Entry_any], numeric premises are dropped so hidden binders must stay
+     existentially quantified. *)
+  let us, ub = match !entry with
+    | Entry_inferred ->
+      let extra = List.filter (fun v -> not (VarMap.mem v sb))
+          (Checker.closed_vars vs' phi' [ty']) in
+      let us, extra_sb = Checker.renaming extra in
+      us, VarMap.union (fun _ v _ -> Some v) extra_sb sb
+    | Entry_any | Entry_none ->
+      Checker.renaming (Checker.closed_vars vs' phi' [ty']) in
   let prem = match !entry with
     | Entry_any -> List.filter (fun a -> not (numeric_atom a)) phi
     | Entry_inferred | Entry_none -> phi in
@@ -954,12 +1001,14 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
   (* That some instance of a predicate exists, [∃vs. P(vs)], is the
      inhabitation requirement the export turns off in the checker
      ([Checker.inhabited_obligations]); a published scheme that does not
-     mention the definition's indices asks it too. Entries are what keep a
-     predicate from being vacuously false. *)
+     mention the definition's indices asks it too ([Checker.is_inhabitation_label]).
+     Real call and entry obligations are never dropped, even when a predicate's
+     only parameters are hidden binders. Entries are what keep a predicate from
+     being vacuously false. *)
   let inhabitation = function
-    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}])
-      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}]))
-      when id >= 0 && c = tuple ->
+    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}])
+      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}]))
+      when id >= 0 && c = tuple && Checker.is_inhabitation_label what ->
       (* The arguments are distinct bound variables: nothing relates them.
          [∃n. P (n, -n)] is a real requirement, not this. *)
       let vars = List.filter_map num_var_of args in
