@@ -186,8 +186,6 @@ let main () =
     "Limit on backtracking steps in term joint abduction (default 4)";
     "-no_alien_prem", Arg.Set Abduction.no_alien_prem,
     "Do not include alien (e.g. numerical) premise info in term abduction";
-    "-early_num_abduction", Arg.Set NumS.early_num_abduction,
-    "Include recursive branches in numerical abduction from the start";
     "-convergence_step", Arg.Int set_convergence_step,
     "First iteration for widening numeric postconditions. After a postcondition \
      restart past this threshold, allow a longer window before widening. Keep \

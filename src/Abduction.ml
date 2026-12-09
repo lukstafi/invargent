@@ -1286,9 +1286,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       live_proposal, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
   (* Drop integer-linear inequalities that a branch's integral premise atoms,
-     the integral equations concluded under equivalent enforced premises, and
+     the integral equations concluded under equivalent premises, and
      the integral equations and inequalities concluded under strictly weaker
-     enforced premises already entail over the integers and not over the
+     premises already entail over the integers and not over the
      rationals. Filtering non-integral rational atoms (such as fractional
      bounds from an earlier rational pass) out of the integer-entailment
      hypotheses keeps the fixpoint loop from dropping the goal that tightens
@@ -1305,16 +1305,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         | NumDefs.Leq _ as atom ->
           integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
         | _ -> false in
-      let enforced_verif_brs_num =
-        List.filter
-          (fun (nonrecursive_branch, _, _, _) ->
-             NumS.branch_enforced ~iter_no nonrecursive_branch)
-          verif_brs_num in
       (* Hypotheses for a branch with premise [prem]: equations and
-         inequalities concluded under strictly weaker enforced premises
+         inequalities concluded under strictly weaker premises
          (acyclic by strict subformula order, so two branches can never
          discharge each other), plus equations concluded under equivalent
-         enforced premises (equations are never dropped). *)
+         premises (equations are never dropped). *)
       let hyps_under prem =
         concat_map
           (fun (_, _, prem2, concl2) ->
@@ -1324,7 +1319,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                List.filter (function NumDefs.Eq _ -> true | _ -> false) concl2
              else
                List.filter (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false) concl2)
-          enforced_verif_brs_num in
+          verif_brs_num in
       let charge = NumS.search_row_charge "abd.prove_integer_goals" in
       let prove_integer_goals (nonrecursive_branch, chi_pos, prem, concl as br) =
         if has_extremum prem || not (List.exists is_int_ineq concl) then br, []

@@ -1684,20 +1684,17 @@ let tests = "NumS" >::: [
     let check premise guard consequence =
       let premise = numeric_formula premise and goal = numeric_formula "0<=j" in
       let live = true, [], premise, goal in
-      let recursive = false, [], numeric_formula guard,
+      let guarded = true, [], numeric_formula guard,
           numeric_formula consequence in
-      let _, answer = abd q ~iter_no:1 ~bvs:(fvs_formula goal) ~xbvs:[]
+      let _, answer = abd q ~bvs:(fvs_formula goal) ~xbvs:[]
           ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:[]
-          [live; recursive] in
+          [live; guarded] in
       assert_bool guard (implies_cnj (satisfiable_exn (premise @ answer)) goal) in
-    (* On the first iteration the recursive case can supply guard facts,
-       but its requirement waits for the invariant. Report discarded cases
-       immediately so a retry cannot supply the missing requirement. *)
-    let early = !early_num_abduction and force = !force_nodeadcode in
-    early_num_abduction := false;
+    (* Report discarded cases immediately so a kept-dead retry cannot mask
+       a branch pruned by an unrecorded extremum bound. *)
+    let force = !force_nodeadcode in
     force_nodeadcode := true;
     Fun.protect ~finally:(fun () ->
-        early_num_abduction := early;
         force_nodeadcode := force) (fun () ->
         check "1<=i" "min(1,i)<=0" "i<=0";
         check "i<=-1" "0=max(i,-1)" "0<=i"));
@@ -2825,31 +2822,36 @@ let tests = "NumS" >::: [
       ["0<=i", "0<=i"] []);
 
   "row limit in a kept-dead retry preserves the first rejection" >:: (fun () ->
-    (* The deferred branch can make the live branch look dead. Replaying it
-       fails, then keeping it in the retry pairs its new lower bound on n
-       with the two upper bounds. *)
+    (* Two identical split-extremum branches discard each other's i = 1 case
+       against j <= 0; replaying the discarded case fails. Keeping it in the
+       retry adds i <= j (bounding i above by j <= 0), which pairs with the
+       lower-bound branch on i to exceed the row limit. *)
+    let split_branch =
+      true, [], numeric_formula "0=min(i, 1 + -i) ∧ 0<=j", numeric_formula "i<=j" in
     let branches =
-      [true, [], numeric_formula "i<=0 ∧ n<=j ∧ n<=k", numeric_formula "1<=n";
-       false, [], numeric_formula "i<=0", numeric_formula "1<=i"] in
-    let public = vars_of_list (List.map (fun v -> VNam (Int_sort, v)) ["i"; "j"; "k"; "n"]) in
-    let saved = !early_num_abduction in
-    early_num_abduction := false;
-    Fun.protect ~finally:(fun () -> early_num_abduction := saved) (fun () ->
-        let run () = abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
-            ~nonparam_vars:VarSet.empty ~discard:[] ~iter_no:1 branches in
-        let rejection disabled = Strategy.without disabled (fun () ->
-            with_search_rows 1 (fun () -> Trace.capture (fun () ->
-                match run () with
-                | _ -> assert_failure "abduction returned an answer"
-                | exception Terms.Contradiction (Num_sort, msg, _, _) -> msg))) in
-        let first, _ = rejection ["keep_discarded_retry"] in
-        assert_bool first (String.starts_with ~prefix:"A branch discarded as dead code" first);
-        let retried, lines = rejection [] in
-        assert_equal ~printer:Fun.id first retried;
-        assert_row_stop ~check:"abd_branches.validation" ~used:0 ~limit:1 lines;
-        let _, answer = run () in
-        assert_bool "the default budget lets the retry establish the answer"
-          (implies_cnj (satisfiable_exn answer) (numeric_formula "1<=n"))));
+      [split_branch;
+       split_branch;
+       true, [], numeric_formula "0<=i ∧ i<=2", numeric_formula "j<=0";
+       true, [], numeric_formula "k<=i ∧ m<=i ∧ l<=i", numeric_formula "j<=0"] in
+    let public = vars_of_list (List.map (fun v -> VNam (Int_sort, v)) ["i"; "j"; "k"; "m"; "l"]) in
+    let q_params = {q with cmp_v = (fun _ _ -> Same_params)} in
+    let run () = abd q_params ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+        ~nonparam_vars:VarSet.empty ~discard:[] branches in
+    let rejection disabled = Strategy.without disabled (fun () ->
+        with_search_rows 2 (fun () -> Trace.capture (fun () ->
+            match run () with
+            | _ -> assert_failure "abduction returned an answer"
+            | exception Terms.Contradiction (Num_sort, msg, _, _) -> msg))) in
+    let first, first_lines = rejection ["keep_discarded_retry"] in
+    assert_bool first (String.starts_with ~prefix:"A branch discarded as dead code" first);
+    assert_bool ("pass 1 hit a row limit:\n" ^ String.concat "\n" first_lines)
+      (not (List.exists (String.starts_with ~prefix:"TRACE num_limit ") first_lines));
+    let retried, lines = rejection [] in
+    assert_equal ~printer:Fun.id first retried;
+    assert_row_stop ~check:"abd_branches.validate" ~used:2 ~limit:2 lines;
+    let _, answer = run () in
+    assert_bool "the default budget lets the retry establish the answer"
+      (implies_cnj (satisfiable_exn answer) (numeric_formula "i<=j ∧ j<=0")));
 
   "row limit in the unsplit retry preserves the first rejection" >:: (fun () ->
     (* Splitting lets the witness equation stand on its own. The unsplit

@@ -21,12 +21,6 @@ val guard_choice : search_mode ref
 
 (** Try four times as many linear combinations (k,-k,1/k,-1/k). *)
 val abd_rotations : int ref
-(** Start abduction on all branches rather than only non-recursive. *)
-val early_num_abduction : bool ref
-(** Whether numeric abduction enforces a branch at pass [iter_no]:
-    non-recursive branches, passes past pass 1, or whenever
-    {!early_num_abduction} is set. *)
-val branch_enforced : iter_no:int -> bool -> bool
 (** Keep less than N elements in abduction sums (default <6). *)
 val abd_prune_at : int ref
 val abd_timeout_count : int ref
@@ -197,7 +191,9 @@ val trace_guard_search_budget : guard_search_budget -> unit
     {!with_retry_budget}. Every branch
     and guard proposal in that retry must consist of linear atoms over
     integer variables. The gate preserves the search for rational keys
-    and package choices involving extrema. *)
+    and package choices involving extrema.
+    The leading [bool] of each branch tuple is ignored; every branch is
+    enforced on every pass. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
