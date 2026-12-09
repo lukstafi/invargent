@@ -4425,10 +4425,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     let saved_rf = !retry_fuel in
     Fun.protect ~finally:(fun () -> retry_fuel := saved_rf) (fun () ->
         retry_fuel := None;
-        try f ()
-        with
-        | Retry_exhausted | Projection_limit | Guard_search_limit _ -> false
-        | Failure msg when msg = "int_of_big_int" -> false) in
+        f ()) in
   let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
@@ -5919,7 +5916,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
      whole conclusion has one: the moving-floor climb loses its stationary
      calls that way. Abduce from the original branches when the split
      ones fail, within the candidate budget of a retry. Keep the split
-     attempt's failure and its hints when both fail. *)
+     attempt's failure when both fail, preserving split's step and
+     candidate hints and dropping split's [abd_fail_flag] only when
+     unsplit finishes within budget. *)
   let run retry_kind fixed_for =
     let pre_split_deadcode = !deadcode_flag in
     let split = ref true and kept_dead = ref false and kept_dead_budget = ref None in
@@ -5958,10 +5957,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
         | None -> keep_split_failure (); raise e
       with
       | Terms.Suspect _ | Terms.Contradiction _ ->
-        (* When the unsplit search finished without hitting any budget, keep
-           its clean verdict rather than restoring a budget flag caused only
-           by splitting equations away from extrema. *)
-        if !abd_timeout_flag || !abd_candidates_flag || !abd_fail_flag then
+        (* Keep split's step and candidate hints whenever split did not finish.
+           When unsplit finishes within budget and split tripped only
+           [abd_fail_flag] from separating equations from extrema, keep
+           unsplit's clean verdict. *)
+        if timed_out || exhausted
+           || !abd_timeout_flag || !abd_candidates_flag || !abd_fail_flag then
           keep_split_failure ();
         raise e
       | Projection_limit ->

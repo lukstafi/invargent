@@ -4291,13 +4291,18 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
               on_nonempty : int list;
               timeout_on_empty : bool;
               timeout_on_nonempty : bool;
+              raise_on_probe : bool;
+              seen_nonempty : bool ref;
             }
             type br_state = unit
             type validation = (Defs.VarSet.t * br_state) list
             let abd_fail_timeout = fail_timeout
             let abd_fail_flag = fail_flag
             let abd_simple () ~discard ~validation ~validate:_ ~neg_validate:_ acc br =
-              if acc = [] && br.timeout_on_empty then (
+              if acc <> [] then br.seen_nonempty := true;
+              if acc = [] && discard = [] && br.raise_on_probe && !(br.seen_nonempty) then
+                failwith "probe failure"
+              else if acc = [] && br.timeout_on_empty then (
                 Defs.num_abd_timeout_flag := true;
                 None)
               else if acc <> [] && br.timeout_on_nonempty then (
@@ -4318,16 +4323,19 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
               Format.fprintf ppf "[%s]" (String.concat ";" (List.map string_of_int ans))
           end in
           let module J = Joint.JointAbduction (MockParams) in
-          let run ?probe brs =
+          let run brs =
             Defs.clear_solver_flags ();
             fail_flag := false;
             try
-              ignore (J.abd ?probe () ~discard:[] [] ~validate:(fun _ _ -> ())
+              ignore (J.abd () ~discard:[] [] ~validate:(fun _ _ -> ())
                         ~neg_validate:(fun _ -> 0) [] brs);
               assert_failure "expected Joint.abd to raise Suspect"
             with Terms.Suspect _ -> !fail_flag, !Defs.num_abd_timeout_flag in
-          let mk ?(timeout_on_empty=false) ?(timeout_on_nonempty=false) id on_empty on_nonempty =
-            MockParams.{ id; on_empty; on_nonempty; timeout_on_empty; timeout_on_nonempty } in
+          let mk ?(timeout_on_empty=false) ?(timeout_on_nonempty=false)
+              ?(raise_on_probe=false) id on_empty on_nonempty =
+            MockParams.{ id; on_empty; on_nonempty; timeout_on_empty;
+                         timeout_on_nonempty; raise_on_probe;
+                         seen_nonempty = ref false } in
           let saved = Defs.save_solver_flags () in
           Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
               (* Branch 1 has many answers, branch 2 is individually unsolvable:
@@ -4364,31 +4372,36 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
                 run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
               assert_bool "timed-out probe keeps abd_fail_flag set" f_to;
               assert_bool "timed-out probe preserves saved timeout state" t_to;
-              (* An inconclusive probe callback (e.g. isolated limit stop) keeps
-                 abd_fail_flag set without letting a limit exception escape. *)
-              let f_inconcl, _ =
-                run ~probe:(fun _ -> false) [mk 1 [1; 2; 3; 4] []; mk 2 [] []] in
-              assert_bool "inconclusive probe keeps abd_fail_flag set" f_inconcl));
+              (* An exception raised during the probe stays inconclusive:
+                 abd_fail_flag stays set and fail_stop still raises Suspect. *)
+              let f_exn, _ =
+                run [mk 1 [1; 2; 3; 4] []; mk ~raise_on_probe:true 2 [] []] in
+              assert_bool "exception inside default probe stays inconclusive and raises Suspect"
+                f_exn));
         "non-split individually unsolvable numeric branch keeps num_fail clear" >:: (fun () ->
           let source =
             "datatype Hidden\n\
              datacons Wrap : ∀n. Integer n ⟶ Hidden\n\
-             datatype Box : int\n\
-             datacons B : ∀m. Integer m ⟶ Box m\n\
-             external let tie : ∀m. Box m → Integer m → Box m = \"fun b _ -> b\"\n\
-             external let mk : ∀k[k ≤ 5]. Integer 0 → Integer k = \"fun _ -> 0\"\n\
-             external let use : ∀i, k[i ≤ k]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
-             let f = fun b m h ->\n\
-               let _ = tie b m in\n\
-               let t = mk 0 in\n\
-               match h with Wrap x -> use x t\n" in
+             datatype Choice : int\n\
+             datacons Many : ∀n, m1, m2, m3, m4 [0 ≤ m1 ∧ 0 ≤ m2 ∧ 0 ≤ m3 ∧ 0 ≤ m4 ∧ n ≤ m1 + m2 ∧ n ≤ m3 + m4]. Integer n ⟶ Choice n\n\
+             external let use_pos : ∀i [0 ≤ i]. Integer i → Bool = \"fun _ -> true\"\n\
+             external let need_le : ∀i, k [i ≤ k]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+             let f = fun c a b d e h ->\n\
+               match c with\n\
+               | Many x ->\n\
+                 let _ = need_le x a in\n\
+                 let _ = need_le x b in\n\
+                 let _ = need_le x d in\n\
+                 let _ = need_le x e in\n\
+                 match h with Wrap w -> use_pos w\n" in
           let saved = Defs.save_solver_flags () in
           Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
-              assert_rejects "unbounded Wrap with linear use is plain Num_abduction"
-                Num_abduction source;
-              assert_bool "num_fail stays clear" (not !NumS.abd_fail_flag);
-              assert_bool "num_timeout stays clear" (not !NumS.abd_timeout_flag);
-              assert_bool "num_candidates stays clear" (not !NumS.abd_candidates_flag)));
+              Strategy.without ["unsplit_retry"] (fun () ->
+                  assert_rejects "non-split unbounded Wrap is plain Num_abduction"
+                    Num_abduction source;
+                  assert_bool "num_fail stays clear" (not !NumS.abd_fail_flag);
+                  assert_bool "num_timeout stays clear" (not !NumS.abd_timeout_flag);
+                  assert_bool "num_candidates stays clear" (not !NumS.abd_candidates_flag))));
         "term-abduction discard retries preserve Type_mismatch and clean flags" >:: (fun () ->
           let rec_timeout =
             "let rec f = fun x -> match x with True -> f 0 | False -> True" in

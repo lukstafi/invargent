@@ -2193,6 +2193,21 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
          raise retry_e
        | NoAnswer _ | Contradiction _ -> keep_original ())
     | _ -> retry () in
+  let fallback_keep_err ~orig_e ~saved_flags err retry =
+    let keep () =
+      Defs.restore_solver_flags saved_flags;
+      err in
+    match retry () with
+    | Aux.Right _ as answer -> answer
+    | Aux.Left (_, retry_e) as limit
+      when is_reachable_assert orig_e && is_solver_limit retry_e ->
+      limit
+    | Aux.Left _ -> keep ()
+    | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
+      if is_reachable_assert orig_e && is_solver_limit retry_e then
+        raise retry_e;
+      keep ()
+    | exception Failure msg when msg = "int_of_big_int" -> keep () in
   let seen_lat_states = ref [] in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
@@ -3089,21 +3104,9 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           let propose call_inputs =
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
-            match start ~call_inputs producers with
-            | Aux.Left (_, retry_e) as limit
-              when is_reachable_assert orig_e && is_solver_limit retry_e ->
-              limit, None
-            | Aux.Left _ ->
-              Defs.restore_solver_flags saved_err_flags;
-              err, None
-            | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
-              if is_reachable_assert orig_e && is_solver_limit retry_e then
-                raise retry_e;
-              Defs.restore_solver_flags saved_err_flags;
-              err, None
-            | exception Failure msg when msg = "int_of_big_int" ->
-              Defs.restore_solver_flags saved_err_flags;
-              err, None
+            match fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
+                    (fun () -> start ~call_inputs producers) with
+            | Aux.Left _ as res -> res, None
             | Aux.Right (pass, _, rol, sol) ->
               if pass >= !timeout_count then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
@@ -3170,22 +3173,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                 else row in
               let saved_err_flags = Defs.save_solver_flags () in
               Trace.solve_retry "guardless_callers";
-              match search (List.map strengthen brs) with
-              | Aux.Right _ as answer -> answer
-              | Aux.Left (_, retry_e) as limit
-                when is_reachable_assert orig_e && is_solver_limit retry_e ->
-                limit
-              | Aux.Left _ ->
-                Defs.restore_solver_flags saved_err_flags;
-                err
-              | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
-                if is_reachable_assert orig_e && is_solver_limit retry_e then
-                  raise retry_e;
-                Defs.restore_solver_flags saved_err_flags;
-                err
-              | exception Failure msg when msg = "int_of_big_int" ->
-                Defs.restore_solver_flags saved_err_flags;
-                err)
+              fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
+                (fun () -> search (List.map strengthen brs)))
         | result -> result in
       match result with
       | Aux.Left (_, e) -> raise e

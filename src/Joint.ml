@@ -54,11 +54,11 @@ module JointAbduction (P : ABD_PARAMS) = struct
       let lc = List.fold_left loc_union dummy_loc
           (List.map atom_loc concl) in
       if exhausted || discarded then (
-        (* Only hint at increasing the backtracking limit when every failing
-           branch is individually solvable; an individually unsolvable branch
-           cannot be rescued by more joint backtracking, and budget flags set
-           only while backtracking over discarded accumulators should not hide
-           that clean refusal. *)
+        (* [abd_simple] is heuristic, so a clean [None] on [(init_acc,
+           init_discard)] shows only that it found no answer for that branch
+           alone within its budgets. In that case, keep [abd_fail_flag] clear
+           and discard timeout/candidate flags set only while backtracking over
+           discarded accumulators. *)
         let saved = Defs.save_solver_flags () in
         let unsolvable b =
           probe (fun () ->
@@ -76,12 +76,13 @@ module JointAbduction (P : ABD_PARAMS) = struct
                   || !Defs.num_abd_candidates_flag || !Defs.order_abd_timeout_flag in
                 let hit_deadcode = !Defs.deadcode_flag in
                 if not hit_budget then (
-                  Defs.restore_solver_flags saved;
-                  Defs.term_abd_timeout_flag := saved_entry.Defs.term_timeout;
-                  Defs.num_abd_timeout_flag := saved_entry.Defs.num_timeout;
-                  Defs.num_abd_candidates_flag := saved_entry.Defs.num_candidates;
-                  Defs.order_abd_timeout_flag := saved_entry.Defs.order_timeout;
-                  if hit_deadcode then Defs.deadcode_flag := true;
+                  Defs.restore_solver_flags
+                    { saved with
+                      Defs.term_timeout = saved_entry.Defs.term_timeout;
+                      num_timeout = saved_entry.Defs.num_timeout;
+                      num_candidates = saved_entry.Defs.num_candidates;
+                      order_timeout = saved_entry.Defs.order_timeout;
+                      deadcode = saved.Defs.deadcode || hit_deadcode };
                   true)
                 else (
                   Defs.restore_solver_flags saved;
@@ -89,9 +90,12 @@ module JointAbduction (P : ABD_PARAMS) = struct
               | Some _ ->
                 Defs.restore_solver_flags saved;
                 false
-              | exception exn ->
+              | exception (Out_of_memory | Stack_overflow | Sys.Break as exn) ->
                 Defs.restore_solver_flags saved;
-                raise exn) in
+                raise exn
+              | exception _ ->
+                Defs.restore_solver_flags saved;
+                false) in
         let is_unsolvable =
           unsolvable br ||
           (match !culprit with
