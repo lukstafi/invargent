@@ -15,17 +15,19 @@ Also covers row comparison across CSV schemas, export-only runs with a
 supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, toplevel or local, manifest tag validation, exact-division control pairing and
-CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation,
-`-no_cycles` and `cycle_written` ablation over written direct cycles, `evaluate.py`
-doctests, and CLI selection validation for programs, tiers, solvers,
-recheck/render modes, and `floor_division.py`.
+CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
+over written direct cycles, `--reached-only` default-run reached counts and
+`compare.py` diffs, `evaluate.py` doctests, and CLI selection validation for
+programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
+import contextlib
 import csv
 import doctest
 import gc
 import glob
+import io
 import json
 import os
 import re
@@ -1623,6 +1625,249 @@ class ManifestTagsTest(unittest.TestCase):
         off_plugin = evaluate.infer_alone(untagged_row, args, ["no_cycles"], source_bytes)
         self.assertEqual(off_plugin["verdict"], "rejects")
 
+    def test_reached_only_unit_runs_default_pass_only_and_formats_rows(self):
+        rows = [
+            ["prog_accept_reached", "sprint", " -full_annot ", "cyclic", ""],
+            ["prog_accept_plain", "dsolve", "", "", ""],
+            ["prog_reject", "gadt", "", "", ""],
+            ["prog_timeout", "sprint", "", "", ""],
+        ]
+        outcomes = {
+            "prog_accept_reached": {
+                "verdict": "accepts",
+                "time": 0.12,
+                "signature": "val f : Int -> Int",
+                "reached": ["guard_erasure", "cycle_written"],
+                "detail": "",
+            },
+            "prog_accept_plain": {
+                "verdict": "accepts",
+                "time": 0.03,
+                "signature": "val g : Bool",
+                "reached": [],
+                "detail": "",
+            },
+            "prog_reject": {
+                "verdict": "rejects",
+                "time": 0.45,
+                "signature": None,
+                "reached": ["guard_erasure"],
+                "detail": "No answer in num",
+            },
+            "prog_timeout": {
+                "verdict": "timeout",
+                "time": 180.0,
+                "signature": None,
+                "reached": None,
+                "detail": "",
+            },
+        }
+        calls = []
+
+        def fake_infer_alone(row, args, disable, source_bytes):
+            calls.append((row[0], list(disable)))
+            return dict(outcomes[row[0]])
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-reached-unit-", dir=temp_parent()
+        ) as out:
+            args = types.SimpleNamespace(infer_timeout=180, jobs=2, out=out)
+            tc = [
+                "date: 2026-12-09T00:00:00",
+                "invargent: deadbeef",
+                "compiler_sha256: " + "a" * 64,
+                "ocaml: 5.5.1",
+                "z3: Z3 version 5.4.1 - 64 bit",
+                "box: test-box",
+                "machine: test",
+            ]
+            stderr_buf = io.StringIO()
+            with mock.patch.object(
+                evaluate, "strategies",
+                return_value=["guard_erasure", "fixed_for_retry", "cycle_written"],
+            ), mock.patch.object(
+                evaluate, "read_fixture",
+                side_effect=lambda name: (name.encode("utf-8"), "h_" + name),
+            ), mock.patch.object(
+                evaluate, "infer_alone", side_effect=fake_infer_alone,
+            ), contextlib.redirect_stderr(stderr_buf):
+                evaluate.reached_only(rows, args, tc)
+
+            # Exactly one default run per program; no -disable or -no_cycles runs.
+            self.assertCountEqual(calls, [(row[0], []) for row in rows])
+            self.assertEqual(os.listdir(out), ["reached.csv"])
+
+            csv_path = os.path.join(out, "reached.csv")
+            header, fields, records = evaluate.read_csv_with_header(csv_path, strict=True)
+            self.assertEqual(
+                fields,
+                ["program", "tier", "verdict", "time", "reached",
+                 "signature_sha256", "detail", "flags", "fixture_sha256", "tags"],
+            )
+            meta = evaluate.parse_header_meta(header)
+            self.assertEqual(meta["ablation_flags"], " ".join(evaluate.ABLATION_FLAGS))
+            self.assertEqual(meta["strategies"], "guard_erasure, fixed_for_retry, cycle_written")
+            self.assertEqual(meta["limit"], "InvarGenT 180 s per run, 2 runs in parallel")
+            self.assertTrue(any(l.startswith("load average (1 min): ") for l in header))
+
+            self.assertEqual([r["program"] for r in records], [row[0] for row in rows])
+            by_name = {r["program"]: r for r in records}
+            self.assertEqual(by_name["prog_accept_reached"]["verdict"], "accepts")
+            self.assertEqual(by_name["prog_accept_reached"]["reached"], "guard_erasure,cycle_written")
+            self.assertEqual(
+                by_name["prog_accept_reached"]["signature_sha256"],
+                evaluate.signature_sha256("val f : Int -> Int"),
+            )
+            self.assertEqual(by_name["prog_accept_reached"]["flags"], "-full_annot")
+            self.assertEqual(by_name["prog_accept_reached"]["tags"], "cyclic")
+            self.assertEqual(by_name["prog_accept_reached"]["fixture_sha256"], "h_prog_accept_reached")
+
+            self.assertEqual(by_name["prog_accept_plain"]["reached"], "")
+            self.assertEqual(
+                by_name["prog_accept_plain"]["signature_sha256"],
+                evaluate.signature_sha256("val g : Bool"),
+            )
+            self.assertEqual(by_name["prog_reject"]["verdict"], "rejects")
+            self.assertEqual(by_name["prog_reject"]["reached"], "guard_erasure")
+            self.assertEqual(by_name["prog_reject"]["signature_sha256"], "")
+            self.assertEqual(by_name["prog_reject"]["detail"], "No answer in num")
+            self.assertEqual(by_name["prog_timeout"]["verdict"], "timeout")
+            self.assertEqual(by_name["prog_timeout"]["reached"], "unknown")
+            self.assertEqual(by_name["prog_timeout"]["signature_sha256"], "")
+
+            stderr = stderr_buf.getvalue()
+            self.assertIn("Reached counts (4 programs, 1 unknown):", stderr)
+            self.assertRegex(stderr, r"guard_erasure\s+2")
+            self.assertRegex(stderr, r"cycle_written\s+1")
+            self.assertNotIn("  fixed_for_retry", stderr)
+            self.assertIn(f"Wrote {csv_path}", stderr)
+
+    def test_reached_only_cli_matches_infer_alone_and_compares(self):
+        if not os.path.exists(evaluate.EXE):
+            raise AssertionError(
+                f"{evaluate.EXE} is missing; run `dune build` first"
+            )
+        selected = ["broader_guard", "fixed_orbit", "separate_precondition"]
+        by_name_manifest = {row[0]: row for row in evaluate.load_programs()}
+        direct_args = types.SimpleNamespace(infer_timeout=180)
+        direct = {}
+        for prog in selected:
+            src, _ = evaluate.read_fixture(prog)
+            direct[prog] = evaluate.infer_alone(by_name_manifest[prog], direct_args, [], src)
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-reached-cli-", dir=temp_parent()
+        ) as scratch:
+            # Verify --reached-only does not invoke CHC solvers even when listed.
+            fake_bin = os.path.join(scratch, "bin")
+            os.makedirs(fake_bin)
+            trap = os.path.join(scratch, "golem-called")
+            golem = os.path.join(fake_bin, "golem")
+            with open(golem, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nopen({trap!r}, 'w').close()\n")
+            os.chmod(golem, 0o755)
+            env = dict(os.environ, PATH=fake_bin + os.pathsep + os.environ.get("PATH", ""))
+
+            out1 = os.path.join(scratch, "run1")
+            proc1 = run_evaluate(
+                ["--no-build", "--reached-only", "--tier", "sprint",
+                 "--jobs", "2", "--solvers", "golem", "--out", out1] + selected,
+                env=env,
+            )
+            self.assertEqual(proc1.returncode, 0, proc1.stderr)
+            self.assertFalse(os.path.exists(trap))
+            self.assertEqual(os.listdir(out1), ["reached.csv"])
+
+            csv1 = os.path.join(out1, "reached.csv")
+            _, _, rows1 = evaluate.read_csv_with_header(csv1, strict=True)
+            self.assertEqual(
+                [r["program"] for r in rows1],
+                [row[0] for row in evaluate.load_programs() if row[0] in selected],
+            )
+            by_prog = {r["program"]: r for r in rows1}
+            for prog in selected:
+                d = direct[prog]
+                r = by_prog[prog]
+                self.assertEqual(r["verdict"], d["verdict"], prog)
+                expected_reached = "unknown" if d["reached"] is None else ",".join(d["reached"])
+                self.assertEqual(r["reached"], expected_reached, prog)
+                self.assertEqual(
+                    r["signature_sha256"], evaluate.signature_sha256(d["signature"]), prog
+                )
+                self.assertEqual(r["fixture_sha256"], evaluate.fixture_sha256(prog), prog)
+            self.assertIn("cycle_written", by_prog["fixed_orbit"]["reached"].split(","))
+            self.assertEqual(by_prog["fixed_orbit"]["tags"], "cyclic")
+            self.assertIn("Reached counts (3 programs):", proc1.stderr)
+            self.assertRegex(proc1.stderr, r"cycle_written\s+1")
+
+            # A second run compares cleanly via bench/compare.py.
+            out2 = os.path.join(scratch, "run2")
+            proc2 = run_evaluate(
+                ["--no-build", "--reached-only", "--tier", "sprint",
+                 "--jobs", "2", "--out", out2] + selected,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            csv2 = os.path.join(out2, "reached.csv")
+            same = run_compare(csv1, csv2)
+            self.assertEqual(same.returncode, 0, same.stderr)
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", same.stdout)
+            self.assertRegex(same.stdout, r"Only timings changed\.|No row differences\.")
+
+            # Changing reached, verdict, or signature_sha256 surfaces in compare.py.
+            hdr, fnames, recs = evaluate.read_csv_with_header(csv2, strict=True)
+            mutated = os.path.join(scratch, "mutated.csv")
+            with open(mutated, "w", encoding="utf-8", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fnames)
+                w.writeheader()
+                for rec in recs:
+                    rec = dict(rec)
+                    if rec["program"] == "fixed_orbit":
+                        rec["reached"] = "guard_erasure"
+                        rec["signature_sha256"] = "0" * 64
+                    elif rec["program"] == "broader_guard":
+                        rec["verdict"] = "rejects"
+                    w.writerow(rec)
+            diff = run_compare(csv1, mutated)
+            self.assertEqual(diff.returncode, 0, diff.stderr)
+            self.assertIn("field changed: reached", diff.stdout)
+            self.assertIn("field changed: signature_sha256", diff.stdout)
+            self.assertIn("field changed: verdict ('accepts' -> 'rejects')", diff.stdout)
+            self.assertNotIn("Only timings changed.", diff.stdout)
+
+    def test_reached_only_rejects_conflicting_modes(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-reached-conflicts-", dir=temp_parent()
+        ) as scratch:
+            cases = [
+                ("with_ablation", ["--reached-only", "--ablation", "broader_guard"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_ablation_full", ["--reached-only", "--ablation-full", "broader_guard"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_recheck", ["--reached-only", "--recheck"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_ablation_render", ["--reached-only", "--ablation-render"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_export_only", ["--reached-only", "--export-only", "broader_guard"],
+                 "--export-only cannot be combined with ablation, reached-only, or entry comparison"),
+                ("with_entry_any", ["--reached-only", "--entry", "any", "broader_guard"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_entry_any_render", ["--reached-only", "--entry-any-render"],
+                 "--reached-only cannot be combined with ablation or entry comparison"),
+                ("with_compiler", ["--reached-only", "--compiler", sys.executable, "broader_guard"],
+                 "--compiler and --check-timeout require --export-only"),
+                ("with_check_timeout", ["--reached-only", "--check-timeout", "1000", "broader_guard"],
+                 "--compiler and --check-timeout require --export-only"),
+            ]
+            for label, extra_args, expected_err in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_evaluate(["--out", out] + extra_args)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertFalse(os.path.exists(out), label)
+
     def test_malformed_manifest_rows_and_tags_fail_closed(self):
         bad_manifests = [
             ("four columns", "a\tsprint\t\t\n"),
@@ -2101,6 +2346,7 @@ class SelectionValidationTest(unittest.TestCase):
                 ("unknown_program", ["no_such_program"], ["unknown program(s)", "no_such_program"], None),
                 ("mixed_program", ["broader_guard", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
                 ("ablation_unknown_program", ["--ablation", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
+                ("reached_only_unknown_program", ["--reached-only", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
                 ("export_only_unknown_program", ["--export-only", "no_such_program"], ["unknown program(s)", "no_such_program"], None),
                 ("unknown_tier", ["--tier", "no_such_tier"], ["invalid choice", "no_such_tier"], None),
                 ("mixed_tier", ["--tier", "dsolve", "--tier", "no_such_tier"], ["invalid choice", "no_such_tier"], None),
@@ -2116,11 +2362,18 @@ class SelectionValidationTest(unittest.TestCase):
                     ["selection matches no programs", "broader_guard", "dsolve"],
                     None,
                 ),
+                (
+                    "reached_only_empty_intersection",
+                    ["--reached-only", "--tier", "dsolve", "broader_guard"],
+                    ["selection matches no programs", "broader_guard", "dsolve"],
+                    None,
+                ),
                 ("unknown_solver", ["--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
                 ("mixed_solver", ["--solvers", "spacer,spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
                 ("trailing_comma_solver", ["--solvers", "spacer,", "broader_guard"], ["unknown solver(s)", "''"], None),
                 ("padded_solver", ["--solvers", " spacer", "broader_guard"], ["unknown solver(s)", "' spacer'"], None),
                 ("ablation_unknown_solver", ["--ablation", "--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
+                ("reached_only_unknown_solver", ["--reached-only", "--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
                 ("export_only_unknown_solver", ["--export-only", "--solvers", "spcer", "broader_guard"], ["unknown solver(s)", "spcer"], None),
                 (
                     "uninstalled_solver_default",

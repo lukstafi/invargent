@@ -49,6 +49,14 @@ tagged `cyclic` or reaching a cyclic strategy (all programs under
 ablation.md: per strategy, the programs whose verdict or inferred type
 changes, and per program, the strategies it needs.
 
+With --reached-only, the script runs only the default run of each selected
+program with `-no_check -no_verif -no_ml -reached`, prints per-strategy
+reached counts to stderr, and writes reached.csv (program, tier, verdict,
+time, reached strategies, normalized signature SHA-256, detail, flags,
+fixture SHA-256, tags) to `--out` without running the per-strategy or
+`-disable all` / `-no_cycles` ablation cells. Use bench/compare.py to diff
+two reached.csv runs.
+
 With --recheck, the script verifies ablation.csv before running any
 program or writing any file. It requires the already-built compiler binary,
 reads only the leading `#` header lines and CSV rows of ablation.csv (never
@@ -956,52 +964,130 @@ def load_average():
     return "%.1f" % os.getloadavg()[0] if hasattr(os, "getloadavg") else "?"
 
 
-def ablation(rows, args, tc):
-    names = strategies()
-    # Snapshot every fixture once so baseline, strategy runs, retries, and the
-    # recorded fixture_sha256 all come from identical bytes.
+def snapshot_fixtures(rows):
+    """Read every selected fixture once so runs and hashes see identical bytes."""
     sources = {}
     hashes = {}
     for row in rows:
         data, digest = read_fixture(row[0])
         sources[row[0]] = data
         hashes[row[0]] = digest
-    load_start = load_average()
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
+    return sources, hashes
 
-    def run_all(jobs):
-        futures = {pool.submit(infer_alone, row, args, disable, sources[row[0]]): key
-                   for key, (row, disable) in jobs.items()}
-        done = {}
-        for fut in concurrent.futures.as_completed(futures):
-            done[futures[fut]] = fut.result()
-        return done
 
-    # 1. The default run of every program, recording what it reached.
-    base = run_all({row[0]: (row, []) for row in rows})
+def signature_sha256(signature):
+    """SHA-256 of a normalized signature, or '' when no signature was accepted."""
+    if signature is None:
+        return ""
+    return hashlib.sha256(signature.encode("utf-8")).hexdigest()
+
+
+def run_ablation_jobs(pool, jobs, args, sources):
+    futures = {pool.submit(infer_alone, row, args, disable, sources[row[0]]): key
+               for key, (row, disable) in jobs.items()}
+    done = {}
+    for fut in concurrent.futures.as_completed(futures):
+        done[futures[fut]] = fut.result()
+    return done
+
+
+def run_ablation_default(rows, args, sources, pool):
+    """Step 1 of ablation: default run of every program, recording what it reached."""
+    base = run_ablation_jobs(pool, {row[0]: (row, []) for row in rows}, args, sources)
     for row in rows:
         b = base[row[0]]
         print("%-40s %-8s %6.2fs reached %s" % (
             row[0], b["verdict"], b["time"],
             "unknown" if b["reached"] is None else ",".join(b["reached"]) or "-"),
             file=sys.stderr)
-    # 2. Each strategy off in turn. A program runs only with the strategies
-    #    its default run reached: a switch the run never read cannot change
-    #    it. With --ablation-full, it runs with all of them. A program whose
-    #    default run timed out has no verdict to compare with, and is left out.
-    pairs = {}
+    return base
+
+
+def reached_only(rows, args, tc):
+    names = strategies()
+    sources, hashes = snapshot_fixtures(rows)
+    load_start = load_average()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        base = run_ablation_default(rows, args, sources, pool)
+    tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
+               % (load_start, load_average(), os.cpu_count() or 0)]
+    write_reached(rows, names, base, args, tc, hashes=hashes)
+
+
+def write_reached(rows, names, base, args, tc, hashes=None):
+    os.makedirs(args.out, exist_ok=True)
+    if hashes is None:
+        hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
+    header = tc + [
+        "strategies: " + ", ".join(names),
+        "ablation_flags: " + " ".join(ABLATION_FLAGS),
+        "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
+        "InvarGenT runs alone, with `-no_check -reached`: default-run verdicts, "
+        "normalized signature hashes, and reached strategies without per-strategy "
+        "ablation runs.",
+    ]
+    path = os.path.join(args.out, "reached.csv")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        for l in header:
+            f.write("# " + l + "\n")
+        w = csv.writer(f)
+        w.writerow(["program", "tier", "verdict", "time", "reached",
+                    "signature_sha256", "detail", "flags", "fixture_sha256",
+                    "tags"])
+        for row in rows:
+            b = base[row[0]]
+            flags = normalize_flags(row[2])
+            fhash = hashes[row[0]]
+            tags = normalize_tags(row[3], program=row[0])
+            reached = "unknown" if b["reached"] is None else ",".join(b["reached"])
+            w.writerow([row[0], row[1], b["verdict"], "%.2f" % b["time"],
+                        reached, signature_sha256(b["signature"]),
+                        b["detail"], flags, fhash, tags])
+    counts = {s: 0 for s in names}
+    unknown = 0
     for row in rows:
-        reached = base[row[0]]["reached"]
-        if base[row[0]]["verdict"] == "timeout":
+        r = base[row[0]]["reached"]
+        if r is None:
+            unknown += 1
             continue
-        tried = names if args.ablation_full or reached is None else reached
-        for s in tried:
-            pairs[(row[0], s)] = (row, [s])
-        if needs_no_cycles(row, reached, full=args.ablation_full):
-            pairs[(row[0], NO_CYCLES_VARIANT)] = (row, [NO_CYCLES_VARIANT])
-        pairs[(row[0], "all")] = (row, ["all"])
-    off = run_all(pairs)
-    pool.shutdown()
+        for s in dict.fromkeys(r):
+            counts[s] = counts.get(s, 0) + 1
+    suffix = ", %d unknown" % unknown if unknown else ""
+    print("Reached counts (%d programs%s):" % (len(rows), suffix), file=sys.stderr)
+    reached_any = [(s, c) for s, c in counts.items() if c > 0]
+    if reached_any:
+        for s, c in reached_any:
+            print("  %-24s %d" % (s, c), file=sys.stderr)
+    else:
+        print("  (none)", file=sys.stderr)
+    print("Wrote %s" % path, file=sys.stderr)
+
+
+def ablation(rows, args, tc):
+    names = strategies()
+    # Snapshot every fixture once so baseline, strategy runs, retries, and the
+    # recorded fixture_sha256 all come from identical bytes.
+    sources, hashes = snapshot_fixtures(rows)
+    load_start = load_average()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        # 1. The default run of every program, recording what it reached.
+        base = run_ablation_default(rows, args, sources, pool)
+        # 2. Each strategy off in turn. A program runs only with the strategies
+        #    its default run reached: a switch the run never read cannot change
+        #    it. With --ablation-full, it runs with all of them. A program whose
+        #    default run timed out has no verdict to compare with, and is left out.
+        pairs = {}
+        for row in rows:
+            reached = base[row[0]]["reached"]
+            if base[row[0]]["verdict"] == "timeout":
+                continue
+            tried = names if args.ablation_full or reached is None else reached
+            for s in tried:
+                pairs[(row[0], s)] = (row, [s])
+            if needs_no_cycles(row, reached, full=args.ablation_full):
+                pairs[(row[0], NO_CYCLES_VARIANT)] = (row, [NO_CYCLES_VARIANT])
+            pairs[(row[0], "all")] = (row, ["all"])
+        off = run_ablation_jobs(pool, pairs, args, sources)
     # 3. Run each differing cell once more, alone: the time limit is
     #    wall-clock, so a loaded machine can turn an answer into a timeout.
     by_name = {row[0]: row for row in rows}
@@ -2041,6 +2127,9 @@ def main():
     ap.add_argument("--ablation", action="store_true",
                     help="run InvarGenT alone with each proposal strategy off in turn, "
                     "and write ablation.{csv,md} instead of the solver table")
+    ap.add_argument("--reached-only", action="store_true",
+                    help="run InvarGenT alone once per program with -no_check -reached "
+                    "and write reached.csv without per-strategy ablation runs")
     ap.add_argument("--ablation-full", action="store_true",
                     help="with --ablation, switch every strategy off on every program, "
                     "not only the ones its default run reached")
@@ -2057,8 +2146,11 @@ def main():
     args = ap.parse_args()
     ablation_mode = (args.ablation or args.ablation_full
                      or args.recheck or args.ablation_render)
-    if args.export_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
-        ap.error("--export-only cannot be combined with ablation or entry comparison")
+    if args.export_only and (ablation_mode or args.reached_only
+                             or args.entry == "any" or args.entry_any_render):
+        ap.error("--export-only cannot be combined with ablation, reached-only, or entry comparison")
+    if args.reached_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
+        ap.error("--reached-only cannot be combined with ablation or entry comparison")
     if not args.export_only and (args.compiler is not None or args.check_timeout is not None):
         ap.error("--compiler and --check-timeout require --export-only")
     if args.compiler is not None:
@@ -2097,7 +2189,7 @@ def main():
         args.ablation = True
 
     solvers = []
-    if not args.ablation and not args.export_only:
+    if not args.ablation and not args.export_only and not args.reached_only:
         solvers = [s for s in requested_solvers if shutil.which(SOLVERS[s]["exe"])]
         if args.entry == "any" and not solvers:
             if requested_solvers:
@@ -2122,11 +2214,14 @@ def main():
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    if args.ablation:
+    if args.ablation or args.reached_only:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
         tc = toolchain()
         print("\n".join(tc), file=sys.stderr)
-        ablation(rows, args, tc)
+        if args.reached_only:
+            reached_only(rows, args, tc)
+        else:
+            ablation(rows, args, tc)
         return
     if args.compiler:
         tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
