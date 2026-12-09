@@ -71,8 +71,8 @@ module Num_sort : Sort.S
       NumS.satisfiable_charged ~charge:(NumS.traced_row_charge label) ?state f
 
   let implies_cnj state f = NumS.implies_cnj state f
-  let holds = NumS.holds
-  let abductive_holds = NumS.abductive_holds
+  let holds q avs st f = NumS.holds q avs st f
+  let abductive_holds q ~bvs st f = NumS.abductive_holds q ~bvs st f
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, nsb, rem =
