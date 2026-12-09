@@ -1133,59 +1133,23 @@ module LatticeAbdParams = struct
     let bvs_terms = List.map (fun v -> LVar v)
         (VarSet.elements (VarSet.filter (fun v -> var_sort v = Lattice_sort) args.bvs)) in
     let branch_terms = subterms_of_formula (prem @ concl) in
-    let pool = List.sort_uniq Stdlib.compare
-        (a :: b :: branch_terms @ bvs_terms @ const_terms) in
-    let uppers_of_a = List.filter (fun u -> implies_leq_state poset prem_st a u) pool in
-    let lowers_of_b = List.filter (fun v -> implies_leq_state poset prem_st v b) pool in
-    let is_const t = VarSet.is_empty (fvs_term t) in
-    let is_ext = function Bot | Top -> true | _ -> false in
-    let non_bvs_count t =
-      VarSet.fold (fun x acc ->
-          if VarSet.mem x args.bvs then acc else acc + 1) (fvs_term t) 0 in
-    let nonparam_count t =
-      VarSet.fold (fun x acc ->
-          if VarSet.mem x args.nonparam_vars then acc else acc) (fvs_term t) 0 in
-    let score u v =
-      let new_ext =
-        (if is_ext u && u <> a then 1 else 0)
-        + (if is_ext v && v <> b then 1 else 0) in
-      let nb = non_bvs_count u + non_bvs_count v in
-      let np = nonparam_count u + nonparam_count v in
-      (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
-         under [prem_st]) over strict inequality jumps ([a < u] or [v < b]),
-         so recursive branches do not over-strengthen [A ≤ e2] into [e1 ≤ e2]. *)
-      let strict_jumps =
-        (if implies_leq_state poset prem_st u a then 0 else 1)
-        + (if implies_leq_state poset prem_st b v then 0 else 1) in
-      let exact = if u = a && v = b then 0 else 1 in
-      let ext = (if is_ext u then 1 else 0) + (if is_ext v then 1 else 0) in
-      let kind = match is_const u, is_const v with
-        | false, false -> 0
-        | true, false | false, true -> 1
-        | true, true -> 2 in
-      let u_weak =
-        if is_const u then - (consts_above_term poset u)
-        else if u = a then -(k + 2) else 0 in
-      let v_weak =
-        if is_const v then - (consts_below_term poset v)
-        else if v = b then -(k + 2) else 0 in
-      let has_nb = if nb > 0 then 1 else 0 in
-      (new_ext, has_nb, np, strict_jumps, exact, nb, ext, kind, u_weak + v_weak,
-       term_size u + term_size v, Stdlib.compare u v) in
-    let cands = ref [] in
-    let seen_pairs = Hashtbl.create 32 in
-    List.iter (fun u ->
-        let nu = normalize_term ~poset u in
-        List.iter (fun v ->
-            let nv = normalize_term ~poset v in
-            if not (Hashtbl.mem seen_pairs (nu, nv))
-               && scope_ok_atom args.q ~bvs:args.bvs ~upward_of:args.upward_of nu nv then (
-              Hashtbl.add seen_pairs (nu, nv) ();
-              let atom = Leq (nu, nv, lc) in
-              if not (taut_atom ~poset atom) then
-                cands := (score nu nv, atom) :: !cands)) lowers_of_b) uppers_of_a;
-    let sorted = List.sort (fun (s1, _) (s2, _) -> compare s1 s2) !cands in
-    List.map snd sorted
+    let pairs =
+      OrderClosure.rank_goal_candidates
+        ~normalize:(normalize_term ~poset)
+        ~term_size
+        ~bvs:args.bvs
+        ~nonparam_vars:args.nonparam_vars
+        ~fvs:fvs_term
+        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~consts_above:(consts_above_term poset)
+        ~consts_below:(consts_below_term poset)
+        ~exact_weak_bonus:(k + 2)
+        ~implies_leq:(implies_leq_state poset prem_st)
+        ~scope_ok:(scope_ok_atom args.q ~bvs:args.bvs ~upward_of:args.upward_of)
+        ~is_taut:(fun u v -> taut_atom ~poset (Leq (u, v, lc)))
+        ~pool:(branch_terms @ bvs_terms @ const_terms)
+        (a, b) in
+    List.map (fun (u, v) -> Leq (u, v, lc)) pairs
 
   let abd_simple args ~discard ~validation ~validate:_ ~neg_validate:_ acc (prem, concl) =
     let eq_concl, leq_concl = List.partition (function Eq _ -> true | Leq _ -> false) concl in

@@ -97,3 +97,33 @@ module Make (T : TERM) : sig
     (T.t * T.t * Defs.loc) list ->
     (T.t * T.t * Defs.loc) list
 end
+
+(** Generate and rank single-atom candidate inequalities [(u, v)] for an
+    unentailed goal [(a, b)] under an entailment relation [implies_leq].
+
+    A candidate [(u, v)] derives [a ≤ b] under the premise when
+    [implies_leq a u] and [implies_leq v b]. Candidates are ranked by:
+    avoiding new extrema, minimizing non-[bvs] variables, avoiding
+    [nonparam_vars], preferring equality-preserving goal rewrites
+    ([strict_jumps = 0]) over strict inequality jumps ([a < u] or [v < b]),
+    exact matches, extrema count, term kind, weakness
+    ([consts_above]/[consts_below] with [exact_weak_bonus] for exact
+    non-constant goal endpoints), term size, and term comparison.
+
+    Shared by {!OrderS} and {!LatticeS} so both sorts apply one ranking. *)
+val rank_goal_candidates :
+  ?normalize:('t -> 't) ->
+  bvs:Defs.VarSet.t ->
+  nonparam_vars:Defs.VarSet.t ->
+  fvs:('t -> Defs.VarSet.t) ->
+  is_ext:('t -> bool) ->
+  term_size:('t -> int) ->
+  consts_above:('t -> int) ->
+  consts_below:('t -> int) ->
+  exact_weak_bonus:int ->
+  implies_leq:('t -> 't -> bool) ->
+  scope_ok:('t -> 't -> bool) ->
+  is_taut:('t -> 't -> bool) ->
+  pool:'t list ->
+  't * 't ->
+  ('t * 't) list
