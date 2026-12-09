@@ -10,7 +10,6 @@
  (modules
   Aux
   Defs
-  Strategy
   Trace
   OrderClosure
   NumDefs
@@ -33,6 +32,7 @@
  (name invargent_old_search)
  (wrapped false)
  (modules
+  Strategy
   Joint
   OrderS
   LatticeS

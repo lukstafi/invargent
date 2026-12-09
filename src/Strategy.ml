@@ -13,7 +13,7 @@
     reads a switch cannot be changed by it, so the ablation reruns a
     program only with the strategies its default run reached.
 
-    The driver of [Proposer] owns the selection of enabled strategies for
+    The driver of {!Proposer} owns the selection of enabled strategies for
     all item-level layers and passes it to each strategy decision. Nine
     solver-internal and abduction-internal switches in [NumS], [Abduction],
     and [Invariants] still read the active selection through {!on} until

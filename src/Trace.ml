@@ -6,7 +6,7 @@
     answers; both flush at once so a run stopped mid-pass still shows
     where it was.
 
-    The sink is global state for the same reason as {!Strategy}: the
+    The sink is global state for the same reason as [Strategy]: the
     sites lie in [Infer], [Invariants], and [NumS], with many callers
     in between. Tests use {!capture} to collect lines without touching
     stderr.
