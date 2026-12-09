@@ -528,7 +528,7 @@ let tests = "NumS" >::: [
           (implies_cnj (satisfiable_exn atoms) out));
       "unrepresentable tighter path preserves representable lower bound and exact closure" >:: (fun () ->
         let ms1 = string_of_int (max_int - 1) in
-        let l = v "l" and l1 = v "l1" and l2 = v "l2" in
+        let l = v "l" and l1 = v "l1" in
         (* i + M <= j and j + M <= n derive unrepresentable i + 2*M <= n.
            Exact closure keeps +2*M so cancellation n <= l + M yields i + M <= l,
            while output and TermSideTable.fold clamp > max_int to max_int so
@@ -571,10 +571,51 @@ let tests = "NumS" >::: [
            implies_cnj (satisfiable_exn direct_wide) (numeric_formula "i ≤ n"));
         assert_bool "wide prefix input implies closure"
           (implies_cnj (satisfiable_exn wide_prefix) out_wide);
-        (* Fractional denominator overflow in (0, 1) floors soundly to 0. *)
+        (* Fractional denominator overflow preserves representable fractional bounds:
+           1/2 + 1/M approximates from below >= 1/2, and -1/2 + 1/M >= -1/2
+           (both over Int and Num/rational variables). *)
         check_tcl "fractional positive overflow"
           ("i + 1/" ^ ms ^ " ≤ j ∧ j + 1/" ^ ms1 ^ " ≤ n")
           n "i ≤ n";
+        check_tcl "fractional 1/2 + 1/M preserves 1/2 bound"
+          ("i + 1/2 ≤ n ∧ i + 1/2 ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i + 1/2 ≤ n";
+        check_tcl "fractional 10 + 1/2 + 1/M (f > 0, p_u > 0)"
+          ("i + 21/2 ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i + 21/2 ≤ n";
+        check_tcl "fractional -1/2 + 1/M (f = -1, p_u = 0)"
+          ("i ≤ n + 1/2 ∧ i ≤ j + 1/2 ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i ≤ n + 1/2";
+        check_tcl "fractional -10 + 1/2 + 1/M (f < -1, p_u < 0)"
+          ("i ≤ j + 19/2 ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i ≤ n + 19/2";
+        check_tcl "fractional near min_int (f = min_int)"
+          ("i + " ^ string_of_int min_int ^ " ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n ("i + " ^ string_of_int min_int ^ " ≤ n");
+        (* Rational (Num_sort) variables: 1/2 + 1/M stays <= 1/2 + 1/M and >= 1/2. *)
+        let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y")
+        and z = VNam (Num_sort, "z") and w = VNam (Num_sort, "w") in
+        let rat_atoms = numeric_formula
+            ("x + 1/2 ≤ z ∧ x + 1/2 ≤ y ∧ y + 1/" ^ ms ^ " ≤ z") in
+        let rat_out = transitive_cl q rat_atoms in
+        let rat_direct = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [x; z])) rat_out in
+        assert_bool "rational 1/2 + 1/M direct edge implies x + 1/2 <= z"
+          (rat_direct <> [] &&
+           implies_cnj (satisfiable_exn rat_direct) (numeric_formula "x + 1/2 ≤ z"));
+        assert_bool "rational 1/2 + 1/M input implies closure"
+          (implies_cnj (satisfiable_exn rat_atoms) rat_out);
+        let rat_brs = [
+          [], numeric_formula ("x + 1/2 ≤ z ∧ x + 1/2 ≤ y ∧ y + 1/" ^ ms ^ " ≤ z");
+          [], numeric_formula "x ≤ w";
+        ] in
+        let _, _, rat_ans, _ = disjelim q ~target_vs:(VarSet.singleton x)
+            ~preserve:(vars_of_list [x; y; z; w])
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false rat_brs in
+        assert_bool "disjelim preserves fractional bound x <= max(z - 1/2, w)"
+          (implies_cnj (satisfiable_exn rat_ans)
+             (numeric_formula "x ≤ max(z + -1/2, w)"));
         (* Multi-hop downstream disjelim in both j/k orientations. *)
         let preserve_hop = vars_of_list [i; j; k; n; m; l1] in
         let check_disj_hop label br1 goal =

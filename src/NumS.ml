@@ -1043,14 +1043,63 @@ let ineq_transitive_cl ~cmp_v edge_l =
     nodes;
   edges
 
-(* Largest representable integer/exact constant offset <= [cst], when one
-   exists. An inequality [lhs + cst <= rhs] implies [lhs + r <= rhs] for any
+(* Largest rational p/q <= [cst] fitting in [min_int, max_int] / [1, max_int].
+   Precondition: [min_int < cst < max_int] and [not (num_fits_int cst)].
+   Accelerated Stern-Brocot walk maintains [p_l/q_l < cst < p_u/q_u] with
+   [p_u*q_l - p_l*q_u = 1] and same-sign [p_l, p_u], stopping once no
+   mediant in [(p_l/q_l, cst]] fits in OCaml [int]. *)
+let best_lower_fraction cst =
+  let open Big_int in
+  let min_b = big_int_of_int min_int and max_b = big_int_of_int max_int in
+  let fits p q =
+    le_big_int q max_b && le_big_int min_b p && le_big_int p max_b in
+  let r = Num.ratio_of_num cst in
+  let num_n = Ratio.numerator_ratio r and den_d = Ratio.denominator_ratio r in
+  let f = Num.big_int_of_num (floor_num cst) in
+  let p_l = f and q_l = unit_big_int in
+  let p_u = succ_big_int f and q_u = unit_big_int in
+  let u = sub_big_int (mult_big_int num_n q_l) (mult_big_int den_d p_l) in
+  let v = sub_big_int (mult_big_int den_d p_u) (mult_big_int num_n q_u) in
+  let rec loop p_l q_l p_u q_u u v =
+    if ge_big_int u v then begin
+      let k_ord, _ = quomod_big_int u v in
+      let k_q = div_big_int (sub_big_int max_b q_l) q_u in
+      let k_fit =
+        match sign_big_int p_u with
+        | s when s > 0 ->
+          min_big_int k_q (div_big_int (sub_big_int max_b p_l) p_u)
+        | s when s < 0 ->
+          min_big_int k_q
+            (div_big_int (sub_big_int p_l min_b) (minus_big_int p_u))
+        | _ -> k_q in
+      let k = min_big_int k_ord k_fit in
+      if sign_big_int k <= 0 then p_l, q_l
+      else
+        let p_l' = add_big_int p_l (mult_big_int k p_u) in
+        let q_l' = add_big_int q_l (mult_big_int k q_u) in
+        let u' = sub_big_int u (mult_big_int k v) in
+        if sign_big_int u' = 0 || lt_big_int k k_ord then p_l', q_l'
+        else loop p_l' q_l' p_u q_u u' v
+    end else begin
+      let k = div_big_int (pred_big_int v) u in
+      let p_u' = add_big_int p_u (mult_big_int k p_l) in
+      let q_u' = add_big_int q_u (mult_big_int k q_l) in
+      if not (fits p_u' q_u') then p_l, q_l
+      else
+        let v' = sub_big_int v (mult_big_int k u) in
+        loop p_l q_l p_u' q_u' u v'
+    end in
+  let p, q = loop p_l q_l p_u q_u u v in
+  Num.div_num (Num.num_of_big_int p) (Num.num_of_big_int q)
+
+(* Tightest representable constant offset <= [cst], when one exists.
+   An inequality [lhs + cst <= rhs] implies [lhs + r <= rhs] for any
    [r <= cst]; when [cst < min_int], no representable offset is implied. *)
 let representable_lower_bound cst =
   if num_fits_int cst then Some cst
   else if cst >/ !/max_int then Some !/max_int
   else if cst </ !/min_int then None
-  else Some (floor_num cst)
+  else Some (best_lower_fraction cst)
 
 (* Transitive closure modulo constants in exact rationals. *)
 let w_transitive_cl edge_l =
