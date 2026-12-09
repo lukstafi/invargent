@@ -2829,6 +2829,29 @@ let pick = efunction
           assert_bool "disabled cycle_written must stay unreached on inductive written cycle"
             (not (List.memq Strategy.cycle_written reached_small_off)));
       ];
+      "#336: switched-axis rational written cycle replays inside the default row budget" >:: (fun () ->
+        let header =
+          "datatype Node : num * num * num * num\n" ^
+          "datacons Step : ∀x,y,z,w[x+z≤1+w]. Node (3/5 x + -4/5 y,4/5 x + 3/5 y,z,2 w) * Node (x,y,-z,2 w) ⟶ Node (x,y,z,w)\n" ^
+          "let rec node : ∀x,y,z,w[" ^
+          "1≤w ∧ 1 x + 1 z≤1+1 w ∧ 3/5 x + -4/5 y + 1 z≤1+2 w ∧ 1 x + -1 z≤1+2 w ∧ " ^
+          "-7/25 x + -24/25 y + 1 z≤1+4 w ∧ 3/5 x + -4/5 y + -1 z≤1+4 w ∧ " ^
+          "-117/125 x + -44/125 y + 1 z≤1+8 w ∧ -7/25 x + -24/25 y + -1 z≤1+8 w ∧ " ^
+          "-117/125 x + -44/125 y + -1 z≤1+16 w ∧ -527/625 x + 336/625 y + 1 z≤1+16 w ∧ " ^
+          "-527/625 x + 336/625 y + -1 z≤1+32 w ∧ -237/3125 x + 3116/3125 y + 1 z≤1+32 w" ^
+          "]. Node (x,y,z,w) = Step (node,node)\n" in
+        let ((_, annot), reached), lines =
+          Trace.capture (fun () ->
+              Strategy.without [] (fun () ->
+                  let res = infer_source (header ^ "let start : Node (1,0,1,1) = node\n") in
+                  res, Strategy.reached ())) in
+        InvarGenT.check_annotated annot;
+        assert_bool "cycle_written should verify the switched-axis scheme"
+          (List.memq Strategy.cycle_written reached);
+        assert_equal ~printer:string_of_int 0
+          (List.length (List.filter (starts_with "TRACE num_limit") lines));
+        assert_rejected "outside caller (2,0,1,1) must be rejected" Num_abduction
+          (fun () -> ignore (infer_source (header ^ "let start : Node (2,0,1,1) = node\n"))));
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
