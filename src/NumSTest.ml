@@ -526,6 +526,43 @@ let tests = "NumS" >::: [
           (is_right (satisfiable (out @ numeric_formula "i = 0 ∧ j = 0 ∧ n = 1")));
         assert_bool "input implies closure"
           (implies_cnj (satisfiable_exn atoms) out));
+      "unrepresentable tighter path preserves representable fallback and exact closure" >:: (fun () ->
+        let l = v "l" in
+        (* i + M <= j and j + M <= n derive unrepresentable i + 2*M <= n,
+           which must neither drop representable i <= n nor lose the exact
+           +2*M offset needed to cancel n <= l + M into i + M <= l. *)
+        let check_tcl label s =
+          let atoms = numeric_formula s in
+          let out = transitive_cl q atoms in
+          let direct_in = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out in
+          assert_bool (label ^ ": representable i <= n fallback survives")
+            (direct_in <> [] &&
+             implies_cnj (satisfiable_exn direct_in) (numeric_formula "i ≤ n"));
+          let direct_il = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; l])) out in
+          assert_bool (label ^ ": exact +2*M still cancels n <= l + M to i + M <= l")
+            (direct_il <> [] &&
+             implies_cnj (satisfiable_exn direct_il)
+               (numeric_formula ("i + " ^ ms ^ " ≤ l")));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_tcl "direct i <= n"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms);
+        check_tcl "transitive i <= k <= n"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l + " ^ ms);
+        let preserve = vars_of_list [i; j; k; n; m] in
+        let check_disj label br1 =
+          let brs = [[], numeric_formula br1; [], numeric_formula "i ≤ m"] in
+          let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+              ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~guess:false ~initstep:false brs in
+          assert_bool (label ^ ": representable fallback yields i <= max(n, m)")
+            (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")) in
+        check_disj "disjelim j-tighter transitive i <= k <= n"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n");
+        check_disj "disjelim k-tighter transitive i <= j <= n"
+          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n"));
     ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
