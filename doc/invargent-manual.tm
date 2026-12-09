@@ -1232,11 +1232,14 @@
     number is sometimes needed in the intermediate steps of the main loop.
 
     <item*|<verbatim|-iterations_timeout>>Last main algorithm iteration,
-    counting from zero (default 11). Answers found in an iteration of the main algorithm are
-    propagated to use sites in the next iteration. However, for about four
-    initial iterations, each iteration turns on additional processing which
-    makes better sense with the results from the previous iteration
-    propagated. At least three iterations will always be performed.
+    counting from zero; retries count toward it (default 11). Answers found in
+    an iteration of the main algorithm are propagated to use sites in the next
+    iteration. However, for about four initial iterations, each iteration
+    turns on additional processing which makes better sense with the results
+    from the previous iteration propagated. The solver runs at least
+    iterations 0, 1, and 2 before returning an answer. It stops earlier if
+    retries exhaust the budget during those initial iterations, or if a bound
+    below 2 is reached before iteration 1 stabilizes.
 
     <item*|<verbatim|-richer_answers>>Keep some equations in term abduction
     answers even if redundant. Try keeping an initial guess out of a list of
