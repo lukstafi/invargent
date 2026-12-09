@@ -508,7 +508,7 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertEqual(meta["invargent"], "unknown (supplied binary)")
             self.assertEqual(
                 meta["limits"],
-                "InvarGenT 1 s per program, checker 60 s per obligation",
+                "InvarGenT 1 s per program, checker -check_timeout 60000 (60 s)",
             )
             self.assertNotIn("golem", fields)
             self.assertNotIn("answer_solves", fields)
@@ -548,8 +548,8 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertEqual(changed.returncode, 0, changed.stderr)
             self.assertIn(
                 "Run limits changed: limits ("
-                "'InvarGenT 1 s per program, checker 60 s per obligation' -> "
-                "'InvarGenT 1 s per program, checker 30 s per obligation')",
+                "'InvarGenT 1 s per program, checker -check_timeout 60000 (60 s)' -> "
+                "'InvarGenT 1 s per program, checker -check_timeout 30000 (30 s)')",
                 changed.stdout,
             )
             self.assertNotIn("input changed: flags", changed.stdout)
@@ -591,7 +591,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(meta["invargent"], evaluate.invargent_rev())
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
             expected_limits = (
-                "InvarGenT 180 s per program, checker 60 s per obligation, "
+                "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
                 "each CHC solver 60 s"
             )
             self.assertEqual(meta["limits"], expected_limits)
@@ -959,7 +959,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in entry_any.csv header")
             expected_limits = (
-                "InvarGenT 180 s per program, checker 60 s per obligation, "
+                "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
                 "each CHC solver 60 s"
             )
             self.assertEqual(meta["limits"], expected_limits)
@@ -1012,7 +1012,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             meta = evaluate.parse_header_meta(header)
             for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in floor_division.csv")
-            expected_limits = "InvarGenT 180 s per program, checker 60 s per obligation"
+            expected_limits = "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s)"
             self.assertEqual(meta["limits"], expected_limits)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["program"], "liquid_bcopy")
@@ -2748,9 +2748,9 @@ class CheckerTimeoutTest(unittest.TestCase):
             prefix="invargent-check-timeout-cli-", dir=temp_parent()
         ) as scratch:
             cases = [
-                ("default", [], "InvarGenT 180 s per program, checker 60 s per obligation, each CHC solver 60 s"),
-                ("ms", ["--check-timeout", "1500"], "InvarGenT 180 s per program, checker 1500 ms per obligation, each CHC solver 60 s"),
-                ("zero", ["--check-timeout", "0"], "InvarGenT 180 s per program, checker 0 ms (resource limit alone), each CHC solver 60 s"),
+                ("default", [], "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), each CHC solver 60 s"),
+                ("ms", ["--check-timeout", "1500"], "InvarGenT 180 s per program, checker -check_timeout 1500 ms, each CHC solver 60 s"),
+                ("zero", ["--check-timeout", "0"], "InvarGenT 180 s per program, checker -check_timeout 0 (resource limit alone), each CHC solver 60 s"),
             ]
             for label, extra, expected_limits in cases:
                 with self.subTest(label=label):
@@ -2809,7 +2809,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                 os.path.join(out, "floor_division.csv")
             )
             meta = evaluate.parse_header_meta(header)
-            expected = "InvarGenT 180 s per program, checker 2500 ms per obligation"
+            expected = "InvarGenT 180 s per program, checker -check_timeout 2500 ms"
             self.assertEqual(meta["limits"], expected)
             self.assertEqual(rows[0]["flags"], "")
             self.assertIn("- limits: " + expected, read_text(os.path.join(out, "floor_division.md")))

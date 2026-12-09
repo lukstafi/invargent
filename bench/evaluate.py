@@ -138,7 +138,7 @@ DEFAULT_CHECK_TIMEOUT_MS = 60000
 
 
 def effective_check_timeout(args):
-    """Per-obligation checker wall-clock limit in ms for checker-running modes."""
+    """Configured -check_timeout value in ms for checker-running modes."""
     timeout = getattr(args, "check_timeout", None)
     return DEFAULT_CHECK_TIMEOUT_MS if timeout is None else timeout
 
@@ -148,20 +148,20 @@ def checker_timeout_flags(args):
 
 
 def format_checker_limit(timeout_ms):
-    """Format the checker wall-clock limit for the `limits` provenance line.
+    """Format the configured -check_timeout value for the `limits` header.
 
     >>> format_checker_limit(60000)
-    'checker 60 s per obligation'
+    'checker -check_timeout 60000 (60 s)'
     >>> format_checker_limit(1500)
-    'checker 1500 ms per obligation'
+    'checker -check_timeout 1500 ms'
     >>> format_checker_limit(0)
-    'checker 0 ms (resource limit alone)'
+    'checker -check_timeout 0 (resource limit alone)'
     """
     if timeout_ms == 0:
-        return "checker 0 ms (resource limit alone)"
+        return "checker -check_timeout 0 (resource limit alone)"
     if timeout_ms % 1000 == 0:
-        return "checker %d s per obligation" % (timeout_ms // 1000)
-    return "checker %d ms per obligation" % timeout_ms
+        return "checker -check_timeout %d (%d s)" % (timeout_ms, timeout_ms // 1000)
+    return "checker -check_timeout %d ms" % timeout_ms
 
 
 def limits_line(args, *, include_chc=True):
@@ -2174,8 +2174,9 @@ def main():
                     help="run the compiler and Horn export only and write export_only.csv")
     ap.add_argument("--compiler", help="with --export-only, use this binary and skip the build")
     ap.add_argument("--check-timeout", type=int, metavar="MS",
-                    help="milliseconds per checker obligation (default %d; "
-                    "0 for resource limit alone)" % DEFAULT_CHECK_TIMEOUT_MS)
+                    help="value in ms passed to the compiler's -check_timeout "
+                    "(default %d; 0 uses the resource limit alone)"
+                    % DEFAULT_CHECK_TIMEOUT_MS)
     ap.add_argument("--ablation", action="store_true",
                     help="run InvarGenT alone with each proposal strategy off in turn, "
                     "and write ablation.{csv,md} instead of the solver table")

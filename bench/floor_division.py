@@ -351,8 +351,9 @@ def main():
                     help="seconds for one InvarGenT run (default 180)")
     ap.add_argument("--check-timeout", type=int, default=ev.DEFAULT_CHECK_TIMEOUT_MS,
                     metavar="MS",
-                    help="milliseconds per checker obligation (default %d; "
-                    "0 for resource limit alone)" % ev.DEFAULT_CHECK_TIMEOUT_MS)
+                    help="value in ms passed to the compiler's -check_timeout "
+                    "(default %d; 0 uses the resource limit alone)"
+                    % ev.DEFAULT_CHECK_TIMEOUT_MS)
     ap.add_argument("--out", default=os.path.join(ev.ROOT, "bench", "results"))
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--emit", help="also write the generated variants to this directory")
