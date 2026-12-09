@@ -469,7 +469,8 @@ let pr_process_status = function
     instead of passing as the expected rejection. *)
 type rejection =
   | Type_mismatch  (** two types do not unify *)
-  | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
+  | Quantifier_violation of Defs.sort
+    (** a [Terms.NoAnswer] answer in the given sort would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
   | Num_deadcode  (** numeric abduction rejects every candidate under [nodeadcode] *)
@@ -491,7 +492,7 @@ type rejection =
 
 let pr_rejection = function
   | Type_mismatch -> "a type mismatch"
-  | Quantifier_violation -> "a quantifier violation"
+  | Quantifier_violation sort -> "a quantifier violation in " ^ Defs.sort_str sort
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
   | Num_deadcode -> "a numeric dead-code rejection"
@@ -523,8 +524,8 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
-  | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
-    when starts_with "Quantifier violation" msg -> Some Quantifier_violation
+  | Terms.NoAnswer (sort, msg, _, _)
+    when starts_with "Quantifier violation" msg -> Some (Quantifier_violation sort)
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
@@ -636,7 +637,7 @@ let real_code_originals = [
   "limit_result_keys", ["lo <= r", "True"], Type_mismatch;
   "local_guard_pair", ["1 <= relay n (S Z)", {|
       let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box|}], Quantifier_violation;
+      let (x,y) = f (First Box) (S Z) in same x Box|}], Quantifier_violation Defs.Type_sort;
   "local_packed_guards", ["r when 1 <= r", {|
       let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
       let (x,y) = f (First Box) (S Z) in same x Box|}], Type_mismatch;
@@ -3514,7 +3515,8 @@ let pick = efunction
         List.iter (fun tag -> ignore (infer_source (client tag "same x Box"))) ["Left"; "Right"];
         assert_rejects "the omitted check needs Cargo = Marker" Type_mismatch
           (client "Left" "same y Mark");
-        assert_rejects "one conjunctive scheme cannot serve both marked calls" Quantifier_violation
+        assert_rejects "one conjunctive scheme cannot serve both marked calls"
+          (Quantifier_violation Defs.Type_sort)
           (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box"));
       "an impossible maximum excludes a failing branch" >:: test_case "impossible_maximum";
       "preserve guard evaluation and erase impossible payload clients" >::
@@ -4682,17 +4684,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
         (fun read_floor ->
         let src = read_floor "liquid_fft.existential.hoisted" in
-        (* Match [Defs.Num_sort] directly because [rejection_of]'s
-           [Quantifier_violation] is sort-agnostic. *)
-        match infer_source ~check:true src with
-        | _ ->
-          assert_failure
-            "liquid_fft.existential.hoisted: expected numeric quantifier violation"
-        | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-          when starts_with "Quantifier violation" msg -> ()
-        | exception exn ->
-          assert_failure ("liquid_fft.existential.hoisted: unexpected " ^
-                          Terms.pr_to_str Terms.pr_exception exn));
+        assert_rejected "liquid_fft.existential.hoisted"
+          (Quantifier_violation Defs.Num_sort)
+          (fun () -> ignore (infer_source ~check:true src)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
