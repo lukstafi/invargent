@@ -23,22 +23,19 @@ type formula = atom list
 module StrMap = OrderClosure.StrMap
 
 type poset = {
-  elements : string array;
-  index : int StrMap.t;
-  leq : bool array array;
+  core : OrderClosure.poset_core;
   is_lattice : bool;
-  chains : string list list;
 }
 
 let poset_bot_id = 0
-let poset_size p = Array.length p.leq
-let poset_top_id p = Array.length p.leq - 1
+let poset_size p = Array.length p.core.leq
+let poset_top_id p = Array.length p.core.leq - 1
 let poset_is_lattice p = p.is_lattice
-let poset_elements p = Array.to_list p.elements
-let poset_chains p = p.chains
-let poset_mem p name = StrMap.mem name p.index
+let poset_elements p = Array.to_list p.core.elements
+let poset_chains p = p.core.chains
+let poset_mem p name = StrMap.mem name p.core.index
 
-let poset_const_id p name = StrMap.find_opt name p.index
+let poset_const_id p name = StrMap.find_opt name p.core.index
 
 let poset_term_const_id p = function
   | Bot -> Some poset_bot_id
@@ -49,22 +46,22 @@ let poset_term_const_id p = function
 let poset_term_of_id p id =
   if id = poset_bot_id then Bot
   else if id = poset_top_id p then Top
-  else Const p.elements.(id - 1)
+  else Const p.core.elements.(id - 1)
 
 let poset_name_of_id p id =
   if id = poset_bot_id then "⊥"
   else if id = poset_top_id p then "⊤"
-  else p.elements.(id - 1)
+  else p.core.elements.(id - 1)
 
-let poset_leq_id p i j = p.leq.(i).(j)
+let poset_leq_id p i j = p.core.leq.(i).(j)
 
 let poset_leq_term p t1 t2 =
   match poset_term_const_id p t1, poset_term_const_id p t2 with
-  | Some i, Some j -> p.leq.(i).(j)
+  | Some i, Some j -> p.core.leq.(i).(j)
   | _ -> t1 = t2
 
 let poset_equal p1 p2 =
-  p1.elements = p2.elements && p1.leq = p2.leq
+  p1.core.elements = p2.core.elements && p1.core.leq = p2.core.leq
 
 let check_is_lattice leq size =
   let has_lub i j =
@@ -90,9 +87,9 @@ let check_is_lattice leq size =
 let build_poset chains =
   match OrderClosure.build_poset_core ~kind:"order" chains with
   | Error _ as err -> err
-  | Ok { elements; index; leq; chains } ->
-    let is_lattice = check_is_lattice leq (Array.length leq) in
-    Ok { elements; index; leq; is_lattice; chains }
+  | Ok core ->
+    let is_lattice = check_is_lattice core.leq (Array.length core.leq) in
+    Ok { core; is_lattice }
 
 let empty_poset =
   match build_poset [] with

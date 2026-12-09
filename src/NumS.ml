@@ -101,12 +101,6 @@ let merge_abd_flags a b = {
   fail = a.fail || b.fail;
 }
 
-let keep_abd_failure original =
-  let saved = save_abd_flags () in
-  fun () ->
-    restore_abd_flags saved;
-    raise original
-
 open Defs
 open NumDefs
 (* open Terms *)
@@ -1290,10 +1284,11 @@ let make_guard_search_budget () =
      item. Each replay has its own local counter. *)
   let stops = ref 0 and max_stops = 4 in
   (* Affine separator search is an optional proposal heuristic inside
-     [negation_elim]. Once repeated checks exceed [separating_guard_max_rows],
-     skip further separator projections for this item rather than aborting
-     the guarded search: accepted fixtures like [lattice_guard] hit the
-     separator row cap on early strategies before a later strategy succeeds. *)
+     [negation_elim]. Once four checks exceed [separating_guard_max_rows],
+     skip further separator projections for this item so repeated blowups
+     do not exhaust the shared work budget. Leaving the guarded search
+     running still lets forbidden-branch satisfiability checks, later
+     strategies, and call-key admission checks succeed or refute the item. *)
   let max_separator_limits = 4 in
   let trace_summary () =
     Trace.guard_work ~used:!used ~limit ~separator:!separator
@@ -4908,12 +4903,6 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
     pr_suboptis subopti_res pr_eqn implicit; *]*)
   subopti_res, implicit
 
-let ineqn_of_eqineq_w = concat_map
-    (function
-      | Leq_w w -> [w]
-      | Eq_w w -> [w; mult !/(-1) w]
-      | _ -> [])
-
 (* Checks redundancy of optis with respect to past and remaining
    optis. Returns implicit equations and remaining optis. *)
 let keep_nonredund_opti ~cmp_v ~cmp_w ineqs optis suboptis =
@@ -6492,12 +6481,12 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
 let implies_cnj_charged ~charge ?round_int state cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
-  try
-    let eqs, ineqs, optis, suboptis = rekey_state ~charge ~cmp_v ~cmp_w state in
+  match rekey_state ~charge ~cmp_v ~cmp_w state with
+  | exception Terms.Contradiction _ -> true
+  | eqs, ineqs, optis, suboptis ->
     let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~charge ~cmp_v cnj in
     implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
       c_eqn c_ineqn c_optis c_suboptis
-  with Terms.Contradiction _ -> true
 
 let implies_cnj ?max_rows ?round_int state cnj =
   implies_cnj_charged ~charge:(row_charge max_rows) ?round_int state cnj

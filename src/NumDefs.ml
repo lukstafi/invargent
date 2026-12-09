@@ -458,7 +458,7 @@ and pr_sum ppf = function
   | Lin (-1, 1, v) -> fprintf ppf "-%s" (var_str v)
   | Lin (m, 1, v) -> fprintf ppf "%d %s" m (var_str v)
   | Lin (m, n, v) -> fprintf ppf "(%d/%d) %s" m n (var_str v)
-  | Add cmb -> fprintf ppf "%a" (pr_sep_list " +" pr_sum) cmb
+  | Add cmb -> fprintf ppf "@[<hov>%a@]" (pr_sep_list " +" pr_sum) cmb
   | Mul [] -> fprintf ppf "1"
   | Mul [t] -> pr_sum ppf t
   | Mul (t :: ts) ->

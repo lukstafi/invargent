@@ -1262,10 +1262,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           ~dropped:(pr_to_str NumDefs.pr_formula dropped));
       live_proposal, live_origs, live_count, dead_count in
   let run_num_abd = not dissociate && not !no_num_abduction in
-  (* Drop integer-linear inequalities that the branch's premise and the
-     equations concluded under it already entail over the integers and not
-     over the rationals. Equations stay in [concl], so every answer still
-     entails them and therefore entails the dropped goals over the integers. *)
+  (* Drop integer-linear inequalities that a branch's premise, the equations
+     concluded under equivalent enforced premises, and the equations and
+     inequalities concluded under strictly weaker enforced premises already
+     entail over the integers and not over the rationals. Equations stay in
+     [concl], and strictly weaker premises form a strict subformula order, so
+     every answer still entails the dropped goals over the integers. *)
   let proved_verif_brs_num, brs_num =
     if not run_num_abd then verif_brs_num, brs_num
     else
@@ -1275,6 +1277,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         | NumDefs.Leq _ as atom ->
           integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
         | _ -> false in
+      (* Hypotheses for a branch with premise [prem]: equations and
+         inequalities concluded under strictly weaker enforced premises
+         (acyclic by strict subformula order, so two branches can never
+         discharge each other), plus equations concluded under equivalent
+         enforced premises (equations are never dropped). *)
       let hyps_under prem =
         concat_map
           (fun (nonrecursive_branch, _, prem2, concl2) ->
