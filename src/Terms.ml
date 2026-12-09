@@ -458,10 +458,18 @@ type hvsubst = var_name VarMap.t
 
 exception Contradiction of sort * string * (typ * typ) option * loc
 
-let num_unbox ~t2 lc = function
-  | Alien (Num_term t) -> t
-  | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1,1,v)
-  | t ->
+(* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
+   [TVar v] has sort [var_sort v], so matching here decides numeric sort
+   without invoking [NumDefs.term_sort] and its polynomial expansion limit. *)
+let num_term_of = function
+  | Alien (Num_term t) -> Some t
+  | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
+  | _ -> None
+
+let num_unbox ~t2 lc t =
+  match num_term_of t with
+  | Some n -> n
+  | None ->
     raise (Contradiction (Num_sort, "sort mismatch",
                           Some (t2, t), lc))
 
@@ -479,10 +487,10 @@ let lattice_unbox ~t2 lc = function
     raise (Contradiction (Lattice_sort, "sort mismatch",
                           Some (t2, t), lc))
 
-let num_v_unbox v2 lc = function
-  | Alien (Num_term t) -> t
-  | TVar v when is_numeric_sort (var_sort v) -> NumDefs.Lin (1,1,v)
-  | t ->
+let num_v_unbox v2 lc t =
+  match num_term_of t with
+  | Some n -> n
+  | None ->
     raise (Contradiction (Num_sort, "sort mismatch",
                           Some (TVar v2, t), lc))
 
@@ -618,6 +626,19 @@ type atom =
   | A of alien_atom
 
 let a_num a = A (Num_atom a)
+
+type numeric_guard_atom =
+  | Guard_num of NumDefs.atom
+  | Guard_false of loc
+
+let numeric_guard_atom = function
+  | A (Num_atom a) -> Some (Guard_num a)
+  | Eqty (t1, t2, lc) ->
+    (match num_term_of t1, num_term_of t2 with
+     | Some n1, Some n2 -> Some (Guard_num (NumDefs.Eq (n1, n2, lc)))
+     | _ -> None)
+  | CFalse lc -> Some (Guard_false lc)
+  | _ -> None
 
 let fvs_alien_atom = function
   | Num_atom a -> NumDefs.fvs_atom a

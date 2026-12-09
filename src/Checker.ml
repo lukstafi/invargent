@@ -157,10 +157,7 @@ type constructor = var_name list * formula * typ list * cns_name * typ list
 type bound = int option * int option
 type invariants = (cns_name * bound list) list
 
-let num_term_of = function
-  | Alien (Num_term t) -> Some t
-  | TVar v when is_numeric_sort (var_sort v) -> Some (lin v)
-  | _ -> None
+let num_term_of = Terms.num_term_of
 
 let order_term_of = function
   | Alien (Order_term t) -> Some t
@@ -1499,10 +1496,8 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
 
 (* The numeric part of a constructor's guard. Dropping the rest only
    weakens the premise. *)
-let numeric phi = List.filter (function
-    | A (Num_atom _) | CFalse _ -> true
-    | Eqty (a, b, _) -> num_term_of a <> None && num_term_of b <> None
-    | _ -> false) phi
+let numeric phi =
+  List.filter (fun atom -> numeric_guard_atom atom <> None) phi
 
 (* The candidate bounds of each family, with that family's constructors. *)
 let invariant_candidates annot =

@@ -867,14 +867,12 @@ let index_bound args loc (left,right) =
    coefficient overflow, and dropping non-numeric atoms only weakens the
    premise. *)
 let numeric_guard phi =
-  map_some (function
-      | Terms.A (Num_atom a) -> Some a
-      | Eqty (t1, t2, lc)
-        when is_numeric_sort (typ_sort t1) && is_numeric_sort (typ_sort t2) ->
-        Some (NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc))
-      | CFalse lc ->
+  map_some (fun atom ->
+      match numeric_guard_atom atom with
+      | Some (Guard_num a) -> Some a
+      | Some (Guard_false lc) ->
         Some (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc))
-      | _ -> None) phi
+      | None -> None) phi
 
 let constructor_value_bounds decls =
   let families = map_some (function

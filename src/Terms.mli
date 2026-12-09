@@ -354,6 +354,19 @@ type ('a, 'b, 'c, 'd, 'e) sep_sorts = {
   at_so : 'e
 }
 
+(** Extract the numeric term of a numeric-sort type without evaluating
+    {!NumDefs.term_sort}, avoiding polynomial expansion on large rational
+    products. *)
+val num_term_of : typ -> NumDefs.term option
+
+(** Classification of a constructor-guard atom for numeric invariant
+    derivation, shared between inference bounds and checker invariants. *)
+type numeric_guard_atom =
+  | Guard_num of NumDefs.atom
+  | Guard_false of lc
+
+val numeric_guard_atom : atom -> numeric_guard_atom option
+
 val num_unbox : t2:typ -> Defs.loc -> typ -> NumDefs.term
 val num_v_unbox : Defs.var_name -> Defs.loc -> typ -> NumDefs.term
 val order_unbox : t2:typ -> Defs.loc -> typ -> OrderDefs.term
