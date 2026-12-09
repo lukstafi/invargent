@@ -1,7 +1,7 @@
 (* In-place twin of [liquid_bsearch2_harder4_annotated.gadt]. [look] stays
    local to [bsearch] and carries its type where it is defined. The other
-   changes from [liquid_bsearch2_harder4.gadt] are the twin's: [efunction]
-   for [bsearch] and the [eif lo <= m] cut. *)
+   change from [liquid_bsearch2_harder4.gadt] is [efunction] for [bsearch],
+   without an [eif lo <= m] cut (#274). *)
 
 datatype Array : type * int
 external let array_make :
@@ -34,12 +34,10 @@ let bsearch key = efunction vec ->
     fun key vec lo hi ->
       eif lo <= hi then
           let m = div2 (hi + lo) in
-          eif lo <= m then
-            let x = array_get vec m in
-            ematch compare key x with
-              | LE -> look key vec lo (m + (-1))
-              | GT -> look key vec (m + 1) hi
-              | EQ -> eif equal key x then m else -1
-          else assert false
+          let x = array_get vec m in
+          ematch compare key x with
+            | LE -> look key vec lo (m + (-1))
+            | GT -> look key vec (m + 1) hi
+            | EQ -> eif equal key x then m else -1
       else -1 in
   look key vec 0 (array_length vec + (-1))

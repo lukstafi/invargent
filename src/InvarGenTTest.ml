@@ -3610,6 +3610,116 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           Not_converging tested_src;
         assert_rejects "original tested variant stops before convergence"
           Not_converging orig_tested);
+      "#274: annotated existential floor bsearch proves its written precondition without a cut" >:: (fun () ->
+        let annotated_src =
+          input_file (floor_path "liquid_bsearch.existential.annotated" ^ ".gadt") in
+        let (sigs, annot), lines =
+          Trace.capture (fun () -> infer_source ~check:true annotated_src) in
+        Checker.check_program annot;
+        let check_sig name expected =
+          let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool (Printf.sprintf "%s: expected %s, got %s" name expected actual)
+            (signature_tokens expected = signature_tokens actual) in
+        check_sig "look"
+          "∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Integer k → Integer n → Answer a";
+        check_sig "bsearch"
+          "∀n, a[0 ≤ n]. a → Array (a, n) → Answer a";
+        assert_bool "expected TRACE num_proved line for 0 <= m"
+          (List.exists (fun l -> contains l "TRACE num_proved ") lines);
+        assert_bool "must not need rounded abduction retry"
+          (not (List.exists (fun l -> contains l "round_int=true") lines));
+        ignore (compile_exported_ml
+          ~run_suffix:(
+            "let () =\n" ^
+            "  assert (bsearch 3 [||] = NotFound);\n" ^
+            "  assert (bsearch 3 [|3|] = Found 3);\n" ^
+            "  assert (bsearch 2 [|3|] = NotFound);\n" ^
+            "  assert (bsearch 4 [|1; 3; 4; 7|] = Found 4);\n" ^
+            "  assert (bsearch 5 [|1; 3; 4; 7|] = NotFound)")
+          annot));
+      "#274: integer entailment pre-check proves a written precondition and leaves unentailed goals rational" >:: (fun () ->
+        let decls = {|
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun n -> let q = n / 2 in if n mod 2 < 0 then q - 1 else q"
+external let nonneg : ∀k[0 ≤ k]. Integer k → Bool = "fun k -> k >= 0"
+external let leq_bound : ∀k, n[k + 1 ≤ n]. Integer k → Integer n → Bool = "fun k n -> k + 1 <= n"
+|} in
+        (* 1. Minimal written precondition: 0 <= k <= n entails 0 <= div2 (n + k)
+           over the integers only; the written scheme is preserved without strengthening
+           even with no caller test blocking [1 <= n]. *)
+        let exact_src = decls ^ {|
+let rec half : ∀k, n[k ≤ n ∧ 0 ≤ k]. Integer k → Integer n → Bool =
+  fun lo hi -> let m = div2 (hi + lo) in nonneg m
+|} in
+        let (sigs, annot), lines =
+          Trace.capture (fun () -> infer_source ~check:true exact_src) in
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "half" sigs) in
+        assert_bool ("half should keep its written precondition, got: " ^ actual)
+          (signature_tokens actual =
+           signature_tokens "∀k, n[k ≤ n ∧ 0 ≤ k]. Integer k → Integer n → Bool");
+        assert_bool "expected TRACE num_proved on half"
+          (List.exists (fun l -> contains l "TRACE num_proved ") lines);
+        assert_bool "half should not use round_int=true"
+          (not (List.exists (fun l -> contains l "round_int=true") lines));
+        Checker.check_program annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (half 0 0); assert (half 1 3)" annot);
+        (* 2. Boundary neighbour: without 0 <= k, lo = hi = -1 gives m = -1, so
+           0 <= m is not entailed; num_proved does not fire and rational abduction
+           strengthens the precondition as before. *)
+        let weak_src = decls ^ {|
+let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
+  fun lo hi -> let m = div2 (hi + lo) in nonneg m
+|} in
+        let (weak_sigs, weak_annot), weak_lines =
+          Trace.capture (fun () -> infer_source ~check:true weak_src) in
+        let weak_actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "half" weak_sigs) in
+        assert_bool ("weak half must strengthen its precondition, got: " ^ weak_actual)
+          (signature_tokens weak_actual <>
+           signature_tokens "∀k, n[k ≤ n]. Integer k → Integer n → Bool");
+        assert_bool "weak half must not emit TRACE num_proved"
+          (not (List.exists (fun l -> contains l "TRACE num_proved ") weak_lines));
+        Checker.check_program weak_annot;
+        (* 3. Mixed branch: 0 <= m is proved by rounding while m + 1 <= n is
+           not entailed and stays on rational abduction, adding only the upper
+           bound without strengthening the written precondition on lo/hi. *)
+        let mixed_src = decls ^ {|
+let rec half_upper : ∀k, i, n[k ≤ i ∧ 0 ≤ k]. Integer k → Integer i → Integer n → Bool =
+  fun lo hi bound ->
+    let m = div2 (hi + lo) in
+    if nonneg m then leq_bound m bound else False
+|} in
+        let (mixed_sigs, mixed_annot), mixed_lines =
+          Trace.capture (fun () -> infer_source ~check:true mixed_src) in
+        let mixed_actual =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "half_upper" mixed_sigs) in
+        assert_bool ("half_upper should keep 0 <= i <= k and add only k + 1 <= n, got: " ^ mixed_actual)
+          (signature_tokens mixed_actual =
+           signature_tokens "∀i, k, n[i ≤ k ∧ 0 ≤ i ∧ k + 1 ≤ n]. Integer i → Integer k → Integer n → Bool");
+        assert_bool "mixed branch should emit TRACE num_proved for 0 <= m"
+          (List.exists (fun l -> contains l "TRACE num_proved ") mixed_lines);
+        assert_bool "mixed branch should not use round_int=true"
+          (not (List.exists (fun l -> contains l "round_int=true") mixed_lines));
+        Checker.check_program mixed_annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (half_upper 0 0 1); assert (half_upper 1 3 4)"
+          mixed_annot));
+      "#274: fractional integer equation does not vacuously prove a contradicting inequality" >:: (fun () ->
+        (* [2 m = 1] has no integer witness, so [m <= 0] must not be vacuously
+           proved from its rounded negation [m >= 1], and the program must fail
+           in search even with the checker off. *)
+        let frac_src = {|
+external let odd_half : ∀m[2 m = 1 ∧ m ≤ 0]. Integer 0 → Integer m = "fun _ -> 0"
+let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
+|} in
+        let frac_outcome, frac_lines =
+          Trace.capture (fun () ->
+              try ignore (infer_source ~check:false frac_src); `Accepted
+              with Terms.NoAnswer _ | Terms.Contradiction _ | Terms.Suspect _ -> `Rejected) in
+        assert_equal ~msg:"fractional integer witness must be rejected in search"
+          `Rejected frac_outcome;
+        assert_bool "fractional integer witness must not emit TRACE num_proved"
+          (not (List.exists (fun l -> contains l "TRACE num_proved ") frac_lines)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
@@ -4340,7 +4450,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case "liquid_bsearch_harder_exact" ());
       "liquid_bsearch2-simpler" >::
         (fun () ->
-           todo "#190: floor division stops in search (answers do not converge)";
+           todo "#247: converges with the rational upper bound n + (3/2) <= i instead of n + 1 <= i (stopped with Answers do not converge before #274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler" ());
       "liquid_bsearch2-simpler-exact" >::
@@ -4389,7 +4499,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
       "liquid_bsearch2-harder4" >::
         (fun () ->
-           todo "#207, #249 (search and rational relaxation): floor division times out in search and bsearch uses fun where it needs efunction; typed look still fails rational inference without a z3-verified dead-branch cut (eif lo <= m then ... else assert false); liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and that cut";
+           todo "#207, #249 (search and rational relaxation): floor division times out in search and bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
       "liquid_bsearch2-harder4-exact" >::

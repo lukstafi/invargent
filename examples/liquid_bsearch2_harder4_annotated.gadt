@@ -1,10 +1,9 @@
 (* Annotated twin of [liquid_bsearch2_harder4.gadt].
    Switches [bsearch] to [efunction] and hoists and types [look] (leaving
    [bsearch] unannotated). [liquid_bsearch2_harder4_annotated_inplace.gadt]
-   types [look] where it is defined. Because inference uses rational arithmetic,
-   [2 m <= hi + lo <= 2 m + 1] admits [m = -1/2] when [lo = hi = 0]; the
-   [eif lo <= m] branch exposes the integer bound, and z3 proves its
-   [else assert false] unreachable. *)
+   types [look] where it is defined. Pre-abduction integer entailment (#274)
+   proves [0 <= m] from [0 <= lo <= hi] and the floor band directly, without
+   a run-time [eif lo <= m] cut. *)
 
 datatype Array : type * int
 external let array_make :
@@ -36,13 +35,11 @@ let rec look :
   fun key vec lo hi ->
     eif lo <= hi then
         let m = div2 (hi + lo) in
-        eif lo <= m then
-          let x = array_get vec m in
-          ematch compare key x with
-            | LE -> look key vec lo (m + (-1))
-            | GT -> look key vec (m + 1) hi
-            | EQ -> eif equal key x then m else -1
-        else assert false
+        let x = array_get vec m in
+        ematch compare key x with
+          | LE -> look key vec lo (m + (-1))
+          | GT -> look key vec (m + 1) hi
+          | EQ -> eif equal key x then m else -1
     else -1
 
 let bsearch key = efunction vec ->

@@ -160,6 +160,12 @@ let neg_num ~iter_no ~site ~stage ~live ~dead ~kept ~dropped =
     emit (Printf.sprintf "TRACE neg_num pass=%d%s stage=%s live=%d dead=%d kept=[%s] dropped=[%s] t=%.3fs"
             iter_no site_str stage live dead (one_line kept) (one_line dropped) (elapsed ()))
 
+let num_proved ~iter_no ~site ~goals =
+  if enabled () then
+    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
+    emit (Printf.sprintf "TRACE num_proved pass=%d%s goals=[%s] t=%.3fs"
+            iter_no site_str (one_line goals) (elapsed ()))
+
 type answer_kind = Pre | Post
 
 let answer_kind_str = function

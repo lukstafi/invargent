@@ -16,5 +16,6 @@ external val seed : Integer 0 → ∃n[0 ≤ n ∧ n ≤ 1].Integer n
 
 val run :
    ∀i, k, n.
-   Integer i → Integer k → Integer n → Nat → ∃j, m, l[i ≤ j ∧ n ≤ l ∧
-     k ≤ m ∧ j + m + l ≤ n + k + i + 1].(Integer j, Integer m, Integer l)
+   Integer i → Integer k → Integer n → Nat → ∃j, m, l[n ≤ l ∧
+     j + m ≤ k + i + 1 ∧ k ≤ m ∧ i ≤ j ∧ m + l ≤ n + k + 1 ∧
+     j + l ≤ n + i + 1].(Integer j, Integer m, Integer l)

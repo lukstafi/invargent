@@ -30,4 +30,4 @@ val look :
      0 ≤ k + 1].Integer k
 
 val bsearch :
-   ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[k + 1 ≤ n ∧ 0 ≤ k + 1].Integer k
+   ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[0 ≤ k + 1 ∧ k + 1 ≤ n].Integer k
