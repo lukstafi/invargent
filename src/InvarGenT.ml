@@ -371,7 +371,9 @@ let main () =
         "Perhaps increase the -num_abduction_candidates parameter.@\n%!";
     (match exn with
      | NoAnswer (Num_sort, msg, _, _)
-       when msg = NumS.abd_projection_limit_msg || msg = NumS.guard_projection_limit_msg ->
+       when msg = NumS.abd_projection_limit_msg
+            || msg = NumS.case_split_limit_msg
+            || msg = NumS.guard_projection_limit_msg ->
        Format.printf "Perhaps increase the -num_search_rows parameter.@\n%!"
      | NoAnswer (Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
        Format.printf "Perhaps increase the -guard_abduction_work parameter.@\n%!"

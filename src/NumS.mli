@@ -175,6 +175,7 @@ val keep_abd_failure : exn -> unit -> 'a
     replenishing it. *)
 val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
+val case_split_limit_msg : string
 (** One budget for candidates, projected rows, repeated separator row-cap
     hits and required projection failures across guarded replays. Exhausting
     the work or required-projection limit leaves inference undecided; hitting
@@ -219,7 +220,9 @@ val abd :
      NumDefs.formula * NumDefs.formula) list ->
   Defs.var_name list * NumDefs.formula
 
-(** For uniformity, we return an empty list as introduced variables. *)
+(** For uniformity, we return an empty list as introduced variables.
+    Raises [Terms.NoAnswer] with {!case_split_limit_msg} if expanding extremum
+    cases in a branch exceeds {!search_max_rows}. *)
 val disjelim :
   Defs.quant_ops -> ?previous:NumDefs.formula -> target_vs:Defs.VarSet.t -> preserve:Defs.VarSet.t ->
   bvs:Defs.VarSet.t -> param_bvs:Defs.VarSet.t ->
@@ -230,7 +233,9 @@ val disjelim :
 
 (** Like {!disjelim}, tagging each surviving numeric region with its
     originating input branch index so other sorts can pair their own branch
-    facts with each region. *)
+    facts with each region. Raises [Terms.NoAnswer] with
+    {!case_split_limit_msg} if extremum case expansion exceeds
+    {!search_max_rows}. *)
 val disjelim_indexed :
   Defs.quant_ops -> ?previous:NumDefs.formula -> target_vs:Defs.VarSet.t -> preserve:Defs.VarSet.t ->
   bvs:Defs.VarSet.t -> param_bvs:Defs.VarSet.t ->
@@ -242,7 +247,9 @@ val disjelim_indexed :
 (** Eliminate provided variables from the substitution part of solved
     form and generally simplify the formula, but do not perform
     quantifier elimination -- preserve those variables that are not
-    equal to something else. *)
+    equal to something else. Raises [Terms.NoAnswer] with
+    {!case_split_limit_msg} if redundancy pruning exceeds {!search_max_rows}
+    when expanding extrema. *)
 val simplify :
   Defs.quant_ops ->
   ?keepvs:Defs.VarSet.t -> ?localvs:Defs.VarSet.t -> ?guard:NumDefs.formula ->
@@ -251,7 +258,9 @@ val simplify :
 
 (** Simplify the local constraints under their guard. In the initial
     supplier generalization, [allow_weakening] also admits consequences of
-    the supplied formula. Extrema are checked before accepting a change. *)
+    the supplied formula. Extrema are checked before accepting a change.
+    Raises [Terms.NoAnswer] with {!case_split_limit_msg} if extremum case
+    expansion exceeds {!search_max_rows}. *)
 val prune_redundant :
   Defs.quant_ops -> ?allow_weakening:bool -> ?localvs:Defs.VarSet.t ->
   ?guard:NumDefs.formula ->
@@ -262,7 +271,9 @@ val prune_redundant :
     new summary. Optional suppliers can also prove an atom over the shared
     interface when every projected branch entails it. An empty list
     disables this branch check. With [recover_caps], a new bound on that
-    interface can tighten one arm of a retained bound by a constant. *)
+    interface can tighten one arm of a retained bound by a constant.
+    Raises [Terms.NoAnswer] with {!case_split_limit_msg} if redundancy
+    pruning exceeds {!search_max_rows} when expanding extrema. *)
 val converge :
   Defs.quant_ops -> ?recover_caps:bool -> ?localvs:Defs.VarSet.t -> ?guard:NumDefs.formula ->
   ?suppliers:(Defs.VarSet.t * NumDefs.formula list) ->
@@ -309,6 +320,9 @@ val satisfiable_sorted_charged :
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
 val implies_cnj_charged :
   charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool
+(** Row charge bounded by {!search_max_rows} that emits a [TRACE num_limit]
+    line on exhaustion without debiting an active guarded-search budget. *)
+val traced_row_charge : string -> int -> unit
 (** Row charge bounded by {!search_max_rows} and debited to the active
     guarded-search work budget when one is installed. *)
 val search_row_charge : string -> int -> unit
@@ -425,7 +439,9 @@ val separating_guard :
   'a option
 (** Synthesize a guard that excludes the satisfiable branches in [neg_cns]
     while preserving witnesses in [verif_cns]. Drops branches proved
-    unsatisfiable up front and returns [[]] immediately when none remain. *)
+    unsatisfiable up front and returns [[]] immediately when none remain.
+    Raises [Terms.NoAnswer] with {!case_split_limit_msg} if redundancy pruning
+    of a negative constraint exceeds {!search_max_rows} when expanding extrema. *)
 val negation_elim :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:state list ->

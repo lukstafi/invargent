@@ -1332,13 +1332,14 @@ let with_guard_search_budget budget search =
   active_guard_budget := Some budget;
   Fun.protect ~finally:(fun () -> active_guard_budget := previous) search
 
-(* One count of created rows, shared by every solve it is passed to. *)
+(* One count of created rows, shared by every solve it is passed to.
+   Negative [n] signals an overflowed charge and trips the limit immediately. *)
 let row_charge ?(on_limit=ignore) = function
   | None -> ignore
   | Some limit ->
     let rows = ref 0 in
     fun n ->
-      if n > limit - !rows then (on_limit !rows; raise Projection_limit);
+      if n < 0 || n > limit - !rows then (on_limit !rows; raise Projection_limit);
       rows := !rows + n
 
 let charge_guard_rows ?(kind=Guard_other_rows) rows =
@@ -1352,10 +1353,12 @@ let search_row_kind = function
   | "abd_branches.validate" | "abd_simple.validate_incr" -> Guard_validate
   | _ -> Guard_other_rows
 
-let search_row_charge check =
+let traced_row_charge check =
   let limit = !search_max_rows in
-  charge_guard_rows ~kind:(search_row_kind check)
-    (row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit))
+  row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
+
+let search_row_charge check =
+  charge_guard_rows ~kind:(search_row_kind check) (traced_row_charge check)
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
@@ -1791,8 +1794,90 @@ let choice_arms ~cmp_v ~intro_cho_ineq optis suboptis =
   let arms = extremum_arms ~cmp_v ~intro_cho_ineq in
   List.map (arms ~exact:true) optis @ List.map (arms ~exact:false) suboptis
 
-let choices ~cmp_v ~intro_cho_ineq optis suboptis =
-  List.map List.concat (product (choice_arms ~cmp_v ~intro_cho_ineq optis suboptis))
+let case_split_limit_msg =
+  "numeric extremum case split exhausted its projection row limit"
+
+(* Total extremum arm choices held in [product arms] ([k * 2^k] for [k] binary
+   extrema), or [None] on [int] overflow. Used at [abd_branches] so the
+   downstream quadratic [guard_implies] pass stays bounded (at most 512 cases
+   under the default 8,192 limit) while keeping accepted 9-extremum fixtures
+   such as [opposite_result_bands] (4,608 <= 8,192) within budget. *)
+let choice_arm_picks_cost arms =
+  let rec go k prod = function
+    | [] ->
+      if k = 0 then Some 0
+      else if prod > max_int / k then None
+      else Some (k * prod)
+    | alts :: rest ->
+      let n = List.length alts in
+      if n = 0 then Some 0
+      else if prod > max_int / n then None
+      else go (k + 1) (prod * n) rest in
+  go 0 1 arms
+
+(* Cumulative arm-product tuples expanded by [Aux.product arms], matching the
+   branch-visit count of [exists_linear_case] and [project_exists_charged]
+   ([2^(k+1) - 2] for [k] binary extrema), or [None] on [int] overflow. Used
+   at pruning and disjunction-elimination sites so multi-extremum fixtures
+   such as [crossing_caps] and [circular_result_keys] keep headroom. *)
+let choice_expansion_cost arms =
+  let rec go prod total = function
+    | [] -> Some total
+    | alts :: rest ->
+      let n = List.length alts in
+      if n = 0 then Some total
+      else if prod > max_int / n then None
+      else
+        let next = prod * n in
+        if next > max_int - total then None
+        else go next (total + next) rest in
+  go 1 0 arms
+
+let charge_choice_arms ~cost ~charge arms =
+  match cost arms with
+  | Some 0 -> ()
+  | Some amount -> charge amount
+  | None -> charge (-1)
+
+(* Smallest number of binary extrema whose cumulative expansion exceeds [limit]. *)
+let binary_extrema_cap limit =
+  let rec go n prod total =
+    if prod > max_int / 2 then n + 1
+    else
+      let next = prod * 2 in
+      if next > max_int - total || total + next > limit then n + 1
+      else go (n + 1) next (total + next) in
+  go 0 1 0
+
+(* Remove structurally identical extrema (including swapped arms) while
+   preserving order. Once [cap] unique extrema are collected, append the
+   remaining tail unchanged so no atom is silently dropped while avoiding
+   quadratic pair scanning on oversized inputs. *)
+let dedup_extrema ~cmp_v ~cap pairs =
+  let same (a1, b1) (a2, b2) =
+    (equal_w ~cmp_v a1 a2 && equal_w ~cmp_v b1 b2) ||
+    (equal_w ~cmp_v a1 b2 && equal_w ~cmp_v b1 a2) in
+  let rec go count seen acc = function
+    | [] -> List.rev acc
+    | p :: rest when count >= cap -> List.rev_append acc (p :: rest)
+    | p :: rest ->
+      if List.exists (same p) seen then go count seen acc rest
+      else go (count + 1) (p :: seen) (p :: acc) rest in
+  go 0 [] [] pairs
+
+let choices ~cost ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
+  let arms = choice_arms ~cmp_v ~intro_cho_ineq optis suboptis in
+  charge_choice_arms ~cost ~charge arms;
+  List.map List.concat (product arms)
+
+let case_split check ~cmp_v ~intro_cho_ineq optis suboptis =
+  try
+    choices ~cost:choice_expansion_cost ~charge:(traced_row_charge check)
+      ~cmp_v ~intro_cho_ineq optis suboptis
+  with Projection_limit ->
+    let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
+        loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
+    raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc))
 
 (* The remaining extremum atoms are disjunctions. Keep all of them in the
    state returned to callers, but visit only as many linear cases as needed. *)
@@ -3938,6 +4023,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
            let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
            let contr_exc = ref None in
+           let cap = binary_extrema_cap !search_max_rows in
+           let split_optis = dedup_extrema ~cmp_v ~cap d_optis
+           and split_suboptis = dedup_extrema ~cmp_v ~cap d_suboptis in
            let res = map_some
                (fun opti_subopti ->
                   (* eqs come from opti, ineqs from both *)
@@ -3964,7 +4052,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
                     None)
-               (choices ~cmp_v ~intro_cho_ineq:true d_optis d_suboptis) in
+               (choices ~cost:choice_arm_picks_cost
+                  ~charge:(search_row_charge "abd_branches.choices")
+                  ~cmp_v ~intro_cho_ineq:true split_optis split_suboptis) in
            if !nodeadcode && res=[] && !contr_exc<>None
            then (deadcode_flag := true; raise (unsome !contr_exc))
            else (
@@ -4751,7 +4841,8 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
   (*[* Format.printf
     "NumS.keep_nonredund-subopti: ineqs=@ %a@\noptis=@ %a@\nsuboptis=@ %a@\n%!"
     pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)    
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:false optis suboptis in
+  let opti_subopti =
+    case_split "prune_redund.suboptis" ~cmp_v ~intro_cho_ineq:false optis suboptis in
   let rec loop cho acc implicit drop =
     function
     | [] -> acc, implicit, drop
@@ -4829,7 +4920,8 @@ let keep_nonredund_opti ~cmp_v ~cmp_w ineqs optis suboptis =
   (*[* Format.printf
     "NumS.keep_nonredund-opti: ineqs=@ %a@\noptis=@ %a@\nsuboptis=@ %a@\n%!"
     pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)    
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:false optis suboptis in
+  let opti_subopti =
+    case_split "prune_redund.optis" ~cmp_v ~intro_cho_ineq:false optis suboptis in
   let rec loop cho acc implicit drop =
     function
     | [] -> acc, implicit, drop
@@ -4958,18 +5050,26 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
   (* The derived inequalities are candidates below, so they cannot also
      be premises of their own redundancy checks. *)
   let ineqs = project ~cmp_v ~cmp_w init_ineqs more_eq_ineqn in
-  (* FIXME:  ~intro_cho_ineq:true? *)
-  let opti_subopti = choices ~cmp_v ~intro_cho_ineq:true
-      (g_optis @ optis) (g_suboptis @ suboptis) in
-  (* Keep the union of atoms kept for each disjunct. *)
-  let ineqn, _ = List.fold_left
-      (fun (ineqn, cands) cho ->
-         let o_ineqn = ineqn_of_eqineq_w cho in
-         let ineqs = project ~cmp_v ~cmp_w ineqs o_ineqn in
-         let _, more_ineqn, dropped =
-           keep_nonredund ~cmp_v ~cmp_w ~check:(sorted_strict_sat ~cmp_v ~cmp_w) ineqs cands in
-         more_ineqn @ ineqn, dropped)
-      ([], more_ineqn @ ineqn) opti_subopti in
+  let cands = more_ineqn @ ineqn in
+  let ineqn =
+    if cands = [] then []
+    else
+      (* FIXME:  ~intro_cho_ineq:true? *)
+      let cap = binary_extrema_cap !search_max_rows in
+      let split_optis = dedup_extrema ~cmp_v ~cap (g_optis @ optis)
+      and split_suboptis = dedup_extrema ~cmp_v ~cap (g_suboptis @ suboptis) in
+      let opti_subopti = case_split "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
+          split_optis split_suboptis in
+      (* Keep the union of atoms kept for each disjunct. *)
+      let ineqn, _ = List.fold_left
+          (fun (ineqn, cands) cho ->
+             let o_ineqn = ineqn_of_eqineq_w cho in
+             let ineqs = project ~cmp_v ~cmp_w ineqs o_ineqn in
+             let _, more_ineqn, dropped =
+               keep_nonredund ~cmp_v ~cmp_w ~check:(sorted_strict_sat ~cmp_v ~cmp_w) ineqs cands in
+             more_ineqn @ ineqn, dropped)
+          ([], cands) opti_subopti in
+      ineqn in
   (* For now, optis and suboptis are filtered only in
      [prune_single_redund] at the beginning. *)
   (*[* Format.printf "NumS.prune_redund: result@\nineqn=@ %a@\n%!"
@@ -4984,10 +5084,17 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
     missing = [] ||
     let eqn, ineqn, opt, sub = split_flatten ~cmp_v missing in
     let uni_v _ = false in
+    let charge = traced_row_charge "prune_redund.entails" in
     try
-      let eqs, ineqs, opts, subs = solve ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
-      implies ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
-    with Terms.Contradiction _ -> true in
+      let eqs, ineqs, opts, subs =
+        solve ~charge ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
+      let cap = binary_extrema_cap !search_max_rows in
+      let opts = dedup_extrema ~cmp_v ~cap opts
+      and subs = dedup_extrema ~cmp_v ~cap subs in
+      implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
+    with
+    | Terms.Contradiction _ -> true
+    | Projection_limit -> false in
   if not (has_extremum guard || has_extremum formula) ||
      (allow_weakening || entails candidate formula) && entails formula candidate
   then candidate else formula
@@ -5128,6 +5235,9 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
+           let cap = binary_extrema_cap !search_max_rows in
+           let split_optis = dedup_extrema ~cmp_v ~cap optis
+           and split_suboptis = dedup_extrema ~cmp_v ~cap suboptis in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -5167,7 +5277,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                     "NumS.disjelim: failed opti_choice=@\n%a@\n%!"
                     pr_w_formula opti_subopti; *]*)
                   None)
-             (choices ~cmp_v ~intro_cho_ineq:true optis suboptis) in
+             (case_split "disjelim.choices" ~cmp_v ~intro_cho_ineq:true
+                split_optis split_suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)
          with Terms.Contradiction _ -> None)
       brs) in
