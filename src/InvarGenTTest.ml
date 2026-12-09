@@ -5514,6 +5514,40 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
         (fun () ->
            skip_if !debug "debug";
            test_case "matrix_flatten" ());
+      "transitive_cl_bounds" >::
+        (fun () ->
+           skip_if !debug "debug";
+           run_example "transitive_cl_bounds" ());
+      "#325: transitive_cl min_int sign negative control" >::
+        (fun () ->
+           assert_rejects "min_sum does not imply flipped bound i <= k" Num_abduction {|
+datatype Triple : int * int * int
+datacons Mk3 : ∀i, j, k. (Integer i, Integer j, Integer k) ⟶ Triple (i, j, k)
+datatype MinSum
+datacons MPos : ∀i, j, k[i ≤ j + 4611686018427387903 ∧ j ≤ k + 1 ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ MinSum
+datacons MNeg : ∀i, j, k[i ≤ j + 4611686018427387903 ∧ j ≤ k + 1 ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ MinSum
+external let check_wrong : ∀i, j, k[i ≤ k]. Triple (i, j, k) → Bool = "fun _ -> true"
+let min_sum = efunction
+  | MPos (x, y, z) -> Mk3 (x, y, z)
+  | MNeg (x, y, z) -> Mk3 (x, y, z)
+let _ = let t = min_sum (MPos (0, 0, 0)) in check_wrong t
+|};
+           assert_rejects "min_direct does not imply flipped bound i <= j" Num_abduction {|
+datatype Pair : int * int
+datacons Mk2 : ∀i, j. (Integer i, Integer j) ⟶ Pair (i, j)
+datatype MinDirect
+datacons DPos : ∀i, j[i + -4611686018427387904 ≤ j ∧ 0 ≤ i].
+  (Integer i, Integer j) ⟶ MinDirect
+datacons DNeg : ∀i, j[i + -4611686018427387904 ≤ j ∧ i ≤ 0].
+  (Integer i, Integer j) ⟶ MinDirect
+external let check_wrong : ∀i, j[i ≤ j]. Pair (i, j) → Bool = "fun _ -> true"
+let min_direct = efunction
+  | DPos (x, y) -> Mk2 (x, y)
+  | DNeg (x, y) -> Mk2 (x, y)
+let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
+|});
       "#149: recursive publication preserves nonlinear constraint against violating caller" >::
         (fun () ->
            let prefix =

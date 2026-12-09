@@ -8721,18 +8721,31 @@ let unexpand_cst lhs rhs loc =
   let rhs = if rhs_vars = [] then Cst (0, 1) else Add rhs_vars in
   lhs, rhs, lhs_cst -/ rhs_cst, loc
 
-let expand_of_cst lhs rhs cst =
-  let j, k = frac_of_num cst in
+let add_cst t j k =
   assert (k > 0);
-  if j>0 then
-    match lhs with
-    | Add ts -> Add (ts @ [Cst (j, k)]), rhs
-    | t -> Add ([t; Cst (j, k)]), rhs
-  else if j<0 then
-    match rhs with
-    | Add ts -> lhs, Add (ts @ [Cst ((-1)*j, k)])
-    | t -> lhs, Add ([t; Cst ((-1)*j, k)])
-  else lhs, rhs
+  match t with
+  | Add ts -> Add (ts @ [Cst (j, k)])
+  | t -> Add [t; Cst (j, k)]
+
+let expand_of_cst_opt lhs rhs cst =
+  let s = sign_num cst in
+  if s = 0 then Some (lhs, rhs)
+  else if s > 0 then
+    match source_fraction_opt cst with
+    | Some (j, k) -> Some (add_cst lhs j k, rhs)
+    | None ->
+      (* -min_int exceeds max_int on the left, so write min_int on the right. *)
+      match source_fraction_opt (minus_num cst) with
+      | Some (j, k) -> Some (lhs, add_cst rhs j k)
+      | None -> None
+  else
+    match source_fraction_opt (minus_num cst) with
+    | Some (j, k) -> Some (lhs, add_cst rhs j k)
+    | None ->
+      (* min_int cannot be negated to the right without wrapping; keep it on the left. *)
+      match source_fraction_opt cst with
+      | Some (j, k) -> Some (add_cst lhs j k, rhs)
+      | None -> None
 
 let transitive_cl q cnj =
   let cmp_v = make_cmp q in
@@ -8757,13 +8770,16 @@ let transitive_cl q cnj =
   let cnj = Hashtbl.fold
       (fun (i,j) (cst, lc) cnj ->
          if i<j then
-           let lhs, rhs = expand_of_cst i j cst in
-           Eq (lhs, rhs, lc)::cnj else cnj)
+           match expand_of_cst_opt i j cst with
+           | Some (lhs, rhs) -> Eq (lhs, rhs, lc)::cnj
+           | None -> cnj
+         else cnj)
       eqs [] in
   let cnj = Hashtbl.fold
       (fun (i,j) (cst, lc) cnj ->
-         let lhs, rhs = expand_of_cst i j cst in
-         Leq (lhs, rhs, lc)::cnj)
+         match expand_of_cst_opt i j cst with
+         | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
+         | None -> cnj)
       ineqs cnj in
   other @ cnj
 
