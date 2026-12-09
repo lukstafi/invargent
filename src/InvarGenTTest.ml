@@ -1117,14 +1117,23 @@ test (let p = run 3 (S (S Z)) in observe p)
             let live_disjunctive_prog =
               "datatype Positive : int\n\
                datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
-               datatype Choice : int\n\
-               datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
-               datacons High : ∀n [0 ≤ n]. Integer n ⟶ Choice n\n\
+               datatype Choice : int * int\n\
+               datacons Low : ∀n, m [n ≤ 0 ∧ n = m]. Integer n ⟶ Choice (n, m)\n\
+               datacons High : ∀n, m [0 ≤ n ∧ n = m]. Integer n ⟶ Choice (n, m)\n\
                let f = function\n\
                | Low x -> let _ = Pos (0 - x) in 0\n\
                | High x -> let _ = Pos (x + -1) in 0" in
-            (* Low (n <= 0) does not imply High (0 <= n): min(n+1, 1-n) <= 0
-               keeps both arms live, so a step timeout must stay reported. *)
+            let overlap_eq_dead_prog =
+              replace_all live_disjunctive_prog
+                ~sub:"datacons High : ∀n, m [0 ≤ n ∧ n = m]. Integer n ⟶ Choice (n, m)"
+                ~by:"datacons High : ∀n, m [n ≤ 10 ∧ n = m]. Integer n ⟶ Choice (n, m)" in
+            assert_rejects "subsumed-premise dead code with shared equation clears timeout via strict_deadcode_unsat"
+              Num_deadcode overlap_eq_dead_prog;
+            assert_bool "subsumed-premise dead code with shared equation does not trip num timeout"
+              (not !NumS.abd_timeout_flag);
+            (* Low (n <= 0 /\ n = m) does not imply High (0 <= n /\ n = m):
+               min(n+1, 1-n) <= 0 keeps both arms live, so a step timeout on
+               the shared parameter equation n = m must stay reported. *)
             assert_rejects "strict search timeout stays Num_budget when live-arm answer is not ruled out"
               Num_budget live_disjunctive_prog;
             assert_bool "strict timeout stays set when live-arm answer is not ruled out"
@@ -1197,11 +1206,6 @@ test (let p = run 3 (S (S Z)) in observe p)
              f (A (0, 0, 0)) 1 0" in
         let saved_nodeadcode = !Defs.nodeadcode
         and saved_deadcode = !Defs.deadcode_flag in
-        let assert_abd_fail msg source =
-          assert_rejects msg Num_budget source;
-          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
-          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         let assert_clean_num_reject expected msg source =
           assert_rejects msg expected source;
           assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
@@ -1214,7 +1218,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             assert_clean_num_reject Num_abduction
               "Opti_w contradicting B's conclusion is refused during abduction"
               opti_bad;
-            assert_abd_fail
+            assert_clean_num_reject Num_deadcode
               "Subopti_w contradicting B's conclusion is refused during abduction"
               subopti_bad;
             let opti_gamma, opti_annot = infer_source opti_ok in
@@ -1232,6 +1236,10 @@ test (let p = run 3 (S (S Z)) in observe p)
             Checker.check_program dead_annot;
             assert_bool "opti_bad is accepted under -allow_dead_code when B is unreachable"
               (List.mem_assoc "f" dead_gamma);
+            let sub_dead_gamma, sub_dead_annot = infer_source subopti_bad in
+            Checker.check_program sub_dead_annot;
+            assert_bool "subopti_bad is accepted under -allow_dead_code when B is unreachable"
+              (List.mem_assoc "f" sub_dead_gamma);
             let opti_live_bad =
               replace_all opti_bad ~sub:"datacons B : ∀m [m ≤ 0]. Branch m"
                 ~by:"datacons B : ∀m [0 ≤ m]. Branch m" in
@@ -1290,8 +1298,8 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.deadcode_flag := saved_deadcode) (fun () ->
             Defs.nodeadcode := true;
             assert_rejects "opti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_budget opti_bad2;
-            assert_bool "opti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
+              Num_abduction opti_bad2;
+            assert_bool "opti_bad2: Joint abd_fail_flag did not fire" (not !NumS.abd_fail_flag);
             assert_bool "opti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "opti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             let gamma, annot = infer_source opti_bad2_ok in
@@ -4951,6 +4959,138 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  (not flags.Defs.num_candidates);
                assert_bool "pass 4 ordinary term failure keeps term_timeout clear"
                  (not flags.Defs.term_timeout)));
+      ];
+      "#315: budget hints stay clear on ordinary refusals and stay set on real exhaustion" >::: [
+        "CLI refusals on subopti_bad and tuple-wrapped refutable let print no budget hint, while real exhaustion still does" >:: (fun () ->
+          let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+          let run_cli_source extra_args source =
+            let src_file = Filename.temp_file "invargent_315_" ".gadt" in
+            let out_file = Filename.temp_file "invargent_315_out_" ".txt" in
+            let base = Filename.chop_suffix src_file ".gadt" in
+            let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
+            Fun.protect ~finally:(fun () ->
+                List.iter (fun ext -> remove_if_exists (base ^ ext))
+                  [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
+                remove_if_exists out_file) (fun () ->
+                let ch = open_out src_file in
+                Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                    output_string ch source; close_out ch);
+                let fd =
+                  Unix.openfile out_file
+                    [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+                let args = extra_args @ ["-no_ml"; src_file] in
+                let pid =
+                  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                      Unix.create_process exe (Array.of_list (exe :: args))
+                        Unix.stdin fd fd) in
+                let rec wait () =
+                  try Unix.waitpid [] pid
+                  with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
+                let _, status = wait () in
+                status, input_file out_file) in
+          let assert_no_budget_flags label (flags : Defs.solver_flags) =
+            assert_bool (label ^ ": term_timeout clear") (not flags.term_timeout);
+            assert_bool (label ^ ": term_fail clear") (not flags.term_fail);
+            assert_bool (label ^ ": num_timeout clear") (not flags.num_timeout);
+            assert_bool (label ^ ": num_candidates clear") (not flags.num_candidates);
+            assert_bool (label ^ ": num_fail clear") (not flags.num_fail);
+            assert_bool (label ^ ": order_timeout clear") (not flags.order_timeout);
+            assert_bool (label ^ ": order_fail clear") (not flags.order_fail);
+            assert_bool (label ^ ": iter_timeout clear") (not flags.iter_timeout) in
+          let refutable_tuple_header =
+            "datatype T : int\n\
+             datacons A : ∀k[k = 0]. Integer k ⟶ T k\n\
+             datacons B : ∀k[k = 1]. Integer k ⟶ T k\n" in
+          let refutable_tuple_bad =
+            refutable_tuple_header ^
+            "let f : T 1 → Bool → Bool = fun x b -> let (A n, y) = (x, b) in y\n" in
+          let refutable_tuple_ok =
+            refutable_tuple_header ^
+            "let f : T 0 → Bool → Bool = fun x b -> let (A n, y) = (x, b) in y\n\
+             external let check : Bool → Bool = \"fun b -> assert b; b\"\n\
+             let ok = check (f (A 0) True)\n" in
+          let subopti_header =
+            "datatype Branch : int\n\
+             datacons A0 : ∀i. Branch i\n\
+             datacons B : ∀i [1 ≤ i]. Branch i\n\
+             datacons A : ∀i, m1, m2, m3 [0 ≤ m1 ∧ 0 ≤ m2 ∧ 0 ≤ m3]. Integer m1 * Integer m2 * Integer m3 ⟶ Branch i\n\
+             external let tie : ∀i. Branch i → Integer i → Branch i = \"fun b _ -> b\"\n\
+             external let need_ik : ∀i, k [min(i, k) ≤ 0 ∧ 0 ≤ k]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+             external let need_k0 : ∀k [k = 0]. Integer k → Bool = \"fun _ -> true\"\n" in
+          let subopti_bad =
+            subopti_header ^
+            "external let need_sub : ∀i, k [min(1 + -k, i) ≤ 0]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+             let f = fun br i k ->\n\
+               match tie br i with\n\
+               | A0 -> need_ik i k\n\
+               | B -> need_k0 k\n\
+               | A (_, _, _) -> need_sub i k\n" in
+          let subopti_ok =
+            subopti_header ^
+            "external let need_sub : ∀i, k [min(-k, i) ≤ 0]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+             let f = fun br i k ->\n\
+               match tie br i with\n\
+               | A0 -> need_ik i k\n\
+               | B -> need_k0 k\n\
+               | A (_, _, _) -> need_sub i k\n" in
+          let cands_exhaust_prog =
+            "datatype Tag : int\n\
+             datacons Z : Tag 0\n\
+             datacons O : Tag 1\n\
+             external let need_ge0 : ∀n [0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             external let need_le_neg1 : ∀n [n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n\
+             let f = fun t n -> match t with Z -> need_ge0 n | O -> need_le_neg1 n\n" in
+          let saved_nodeadcode = !Defs.nodeadcode
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect ~finally:(fun () ->
+              Defs.nodeadcode := saved_nodeadcode;
+              Defs.restore_solver_flags saved_flags) (fun () ->
+              Defs.nodeadcode := true;
+              (* 1. Tuple-wrapped refutable let: rejects as Unreachable_arm with no budget hint. *)
+              assert_rejects "tuple-wrapped refutable let rejects as Unreachable_arm"
+                Unreachable_arm refutable_tuple_bad;
+              let rt_flags = Defs.save_solver_flags () in
+              assert_bool "refutable tuple sets deadcode_flag" rt_flags.Defs.deadcode;
+              assert_no_budget_flags "refutable tuple" rt_flags;
+              let rt_status, rt_out = run_cli_source [] refutable_tuple_bad in
+              assert_equal (Unix.WEXITED 2) rt_status;
+              assert_bool ("expected Unreachable match arm in:\n" ^ rt_out)
+                (contains rt_out "Unreachable match arm");
+              assert_bool ("expected -allow_dead_code hint in:\n" ^ rt_out)
+                (contains rt_out "To allow unreachable branches, try -allow_dead_code.");
+              assert_bool ("unexpected budget hint in:\n" ^ rt_out)
+                (not (contains rt_out "Perhaps increase"));
+              let _, rt_ok_annot = infer_source refutable_tuple_ok in
+              check_and_run rt_ok_annot;
+              (* 2. subopti_bad: rejects as Num_deadcode with no budget hint. *)
+              assert_rejects "subopti_bad rejects as Num_deadcode"
+                Num_deadcode subopti_bad;
+              assert_no_budget_flags "subopti_bad" (Defs.save_solver_flags ());
+              let sb_status, sb_out = run_cli_source [] subopti_bad in
+              assert_equal (Unix.WEXITED 2) sb_status;
+              assert_bool ("expected numerical abduction failure in:\n" ^ sb_out)
+                (contains sb_out "No answer in num: numerical abduction failed");
+              assert_bool ("expected -allow_dead_code hint in:\n" ^ sb_out)
+                (contains sb_out "To allow unreachable branches, try -allow_dead_code.");
+              assert_bool ("unexpected budget hint in:\n" ^ sb_out)
+                (not (contains sb_out "Perhaps increase"));
+              (* 3. Real budget exhaustion still prints the matching budget hint. *)
+              let t_status, t_out =
+                run_cli_source ["-term_abduction_timeout"; "1"] refutable_tuple_ok in
+              assert_equal (Unix.WEXITED 2) t_status;
+              assert_bool ("expected -term_abduction_timeout hint in:\n" ^ t_out)
+                (contains t_out "Perhaps increase the -term_abduction_timeout parameter.");
+              let n_status, n_out =
+                run_cli_source ["-num_abduction_timeout"; "1"] subopti_ok in
+              assert_equal (Unix.WEXITED 2) n_status;
+              assert_bool ("expected -num_abduction_timeout hint in:\n" ^ n_out)
+                (contains n_out "Perhaps increase the -num_abduction_timeout parameter.");
+              let c_status, c_out =
+                run_cli_source ["-num_abduction_candidates"; "1"] cands_exhaust_prog in
+              assert_equal (Unix.WEXITED 2) c_status;
+              assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
+                (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
