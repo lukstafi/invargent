@@ -119,20 +119,23 @@ open</a></li>
 </nav>
 <p><strong>Theorem.</strong> Let <span class="math inline">\(I\)</span>
 be a JCA instance with two implications over a signature <span
-class="math inline">\(\Sigma\)</span>. There is a recursion-free
+class="math inline">\(\Sigma\)</span>, in which each premise is
+unifiable together with its conclusion. There is a recursion-free
 function with one match of two cases, over four declared datatypes,
 whose typing constraint has a solution in the sense of thesis Definition
 3.5 exactly when <span class="math inline">\(I\)</span> has an answer
 over <span class="math inline">\(\Sigma^+\)</span>. Here <span
 class="math inline">\(\Sigma^+\)</span> is <span
 class="math inline">\(\Sigma\)</span> with the four datatypes and the
-function arrow. The types of the function under those solutions are
-<span class="math inline">\(T(P)\to R\)</span> for the answer patterns
+function arrow. The argument types of the function under those solutions
+are <span class="math inline">\(T(P)\)</span> for the answer patterns
 <span class="math inline">\(P\)</span> of <span
-class="math inline">\(I\)</span>. With round 25 it is undecidable
-whether such a function has a type under which both cases are reachable.
-This answers question 6 of the November stocktake. <a
-href="round-25-binary.html">Two implications</a> · <a
+class="math inline">\(I\)</span>, and each occurs with the result type
+<span class="math inline">\(R\)</span>. An instance that fails the
+hypothesis has no answer. With round 25 it is undecidable whether such a
+function has a type under which both cases are reachable. This answers
+question 6 of the November stocktake. <a href="round-25-binary.html">Two
+implications</a> · <a
 href="../Herbrand_JCA.html#research-directions">Question 6</a></p>
 <section id="the-program" class="level2">
 <h2>The program</h2>
@@ -141,11 +144,12 @@ class="math inline">\(D_1\Rightarrow C_1\)</span> and <span
 class="math inline">\(D_2\Rightarrow C_2\)</span> over variables <span
 class="math inline">\(v_1,\ldots,v_n\)</span>. If some <span
 class="math inline">\(D_i\land C_i\)</span> is not unifiable, <span
-class="math inline">\(I\)</span> has no answer. Otherwise let <span
-class="math inline">\(\mu_i\)</span> be an idempotent most general
-unifier of <span class="math inline">\(D_i\)</span> with residual
-variables <span class="math inline">\(\vec\beta_i\)</span>, and let
-<span class="math inline">\(\nu_i\)</span> be an idempotent most general
+class="math inline">\(I\)</span> has no answer, and the script refuses
+the instance. Otherwise let <span class="math inline">\(\mu_i\)</span>
+be an idempotent most general unifier of <span
+class="math inline">\(D_i\)</span> with residual variables <span
+class="math inline">\(\vec\beta_i\)</span>, and let <span
+class="math inline">\(\nu_i\)</span> be an idempotent most general
 unifier of <span class="math inline">\(C_i\mu_i\)</span> with residual
 variables <span class="math inline">\(\vec\gamma_i\)</span>. The
 residual variables of <span class="math inline">\(\mu_i\)</span> are
@@ -270,8 +274,7 @@ be a solution. It entails <span class="math inline">\(\delta_1\doteq
 T(\vec\alpha&#39;_1)\)</span>, so the values of <span
 class="math inline">\(\delta_1\)</span> in its solutions are the
 instances of <span class="math inline">\(T(P)\)</span> for a tuple <span
-class="math inline">\(P\)</span> of types. The conclusions give <span
-class="math inline">\(\delta_2=R\)</span>. Validity makes the public
+class="math inline">\(P\)</span> of types. Validity makes the public
 relation of <span class="math inline">\(F\)</span> pass the prefix game,
 under the leading and the trailing convention alike. By the prefix
 criterion, <span class="math inline">\(\vec\alpha_i\)</span> and <span
@@ -301,6 +304,14 @@ class="math inline">\(D_i\)</span>, which is consistency. <span
 class="math inline">\(\square\)</span> <a
 href="round-18-signature-boundary.html#parameter-free-quantifier-prefixes">Prefix
 criterion</a></p>
+<p>A solution fixes the result type to <span
+class="math inline">\(R\)</span> only where a case applies. Take the
+premises <span class="math inline">\(x\doteq y\)</span> and <span
+class="math inline">\(x\doteq z\)</span> with empty conclusions.
+InvarGenT infers <code>∀a, b, c. T (b, c, a) → R</code> for the
+translation, and it also accepts the annotation
+<code>∀a. T (a, R, R) → a</code>, where both cases apply only at <span
+class="math inline">\(a=R\)</span>.</p>
 </section>
 <section id="the-signature-of-types" class="level2">
 <h2>The signature of types</h2>
@@ -356,12 +367,12 @@ case beyond this remark.</p>
 <section id="replay" class="level2">
 <h2>Replay</h2>
 <p><a href="round-48-programs.py">The script</a> translates any instance
-with two implications. With an InvarGenT executable it runs the program
-and checks an inferred type against the instance with the unifier of
-round 25. Where an answer is known, it also submits that answer as a
-type annotation, and a spoiled copy of it. The table is from revision
-<code>2ece434</code> on an M4 Pro, with the tool’s default budgets and
-900 s per run.</p>
+with two implications. With an InvarGenT executable it runs the program,
+without the export to OCaml, and checks an inferred type against the
+instance with the unifier of round 25. Where an answer is known, it also
+submits that answer as a type annotation, and a spoiled copy of it. The
+table is from revision <code>2ece434</code> on an M4 Pro, with the
+tool’s default budgets and 900 s per run.</p>
 <table>
 <colgroup>
 <col style="width: 20%" />
@@ -431,7 +442,7 @@ class="math inline">\(\vdash a\doteq a\)</span>, unsolvable</td>
 <td>13</td>
 <td>796, 21</td>
 <td>term abduction fails, 1.5 s</td>
-<td>accepted, 0.2 s</td>
+<td>accepted, 0.1 s</td>
 </tr>
 <tr>
 <td>Three constraints of round 25</td>
@@ -445,7 +456,7 @@ class="math inline">\(\vdash a\doteq a\)</span>, unsolvable</td>
 <td>58</td>
 <td>39,200, 130</td>
 <td>no result in 900 s</td>
-<td>accepted, 109 s</td>
+<td>accepted, 106 s</td>
 </tr>
 <tr>
 <td>Fixed pair, word <span class="math inline">\(b\)</span></td>
@@ -464,8 +475,8 @@ unsolvable</td>
 </tr>
 </tbody>
 </table>
-<p>Every spoiled annotation that was run is rejected with a type
-mismatch.</p>
+<p>Every spoiled annotation is rejected with a type mismatch, within
+three seconds.</p>
 <p>InvarGenT infers no type for an instance of the reduction, not even
 for the smallest solvable one. An answer of such an instance is a pair
 of proofs written as lists, and term abduction proposes equations

@@ -3,11 +3,11 @@ title: "JCA Round 48: Two implications are the typing constraint of a two-case m
 date: 2026-12-09
 ---
 
-**Theorem.** Let $I$ be a JCA instance with two implications over a signature $\Sigma$. There is a recursion-free function with one match of two cases, over four declared datatypes, whose typing constraint has a solution in the sense of thesis Definition 3.5 exactly when $I$ has an answer over $\Sigma^+$. Here $\Sigma^+$ is $\Sigma$ with the four datatypes and the function arrow. The types of the function under those solutions are $T(P)\to R$ for the answer patterns $P$ of $I$. With round 25 it is undecidable whether such a function has a type under which both cases are reachable. This answers question 6 of the November stocktake. [Two implications](round-25-binary.html) · [Question 6](../Herbrand_JCA.html#research-directions)
+**Theorem.** Let $I$ be a JCA instance with two implications over a signature $\Sigma$, in which each premise is unifiable together with its conclusion. There is a recursion-free function with one match of two cases, over four declared datatypes, whose typing constraint has a solution in the sense of thesis Definition 3.5 exactly when $I$ has an answer over $\Sigma^+$. Here $\Sigma^+$ is $\Sigma$ with the four datatypes and the function arrow. The argument types of the function under those solutions are $T(P)$ for the answer patterns $P$ of $I$, and each occurs with the result type $R$. An instance that fails the hypothesis has no answer. With round 25 it is undecidable whether such a function has a type under which both cases are reachable. This answers question 6 of the November stocktake. [Two implications](round-25-binary.html) · [Question 6](../Herbrand_JCA.html#research-directions)
 
 ## The program
 
-Let $I$ consist of $D_1\Rightarrow C_1$ and $D_2\Rightarrow C_2$ over variables $v_1,\ldots,v_n$. If some $D_i\land C_i$ is not unifiable, $I$ has no answer. Otherwise let $\mu_i$ be an idempotent most general unifier of $D_i$ with residual variables $\vec\beta_i$, and let $\nu_i$ be an idempotent most general unifier of $C_i\mu_i$ with residual variables $\vec\gamma_i$. The residual variables of $\mu_i$ are among $\vec v$, and those of $\nu_i$ among $\vec\beta_i$.
+Let $I$ consist of $D_1\Rightarrow C_1$ and $D_2\Rightarrow C_2$ over variables $v_1,\ldots,v_n$. If some $D_i\land C_i$ is not unifiable, $I$ has no answer, and the script refuses the instance. Otherwise let $\mu_i$ be an idempotent most general unifier of $D_i$ with residual variables $\vec\beta_i$, and let $\nu_i$ be an idempotent most general unifier of $C_i\mu_i$ with residual variables $\vec\gamma_i$. The residual variables of $\mu_i$ are among $\vec v$, and those of $\nu_i$ among $\vec\beta_i$.
 
 Declare a type constructor for every symbol of $\Sigma$, datatypes $T$ with $n$ parameters, $E_1$, $E_2$ and $R$, and the constructors
 
@@ -39,7 +39,9 @@ Two facts about the unifiers. Given $\delta_1=T(g)$, the premise of case $i$ hol
 
 *From an answer.* Let $P$ be an answer pattern of $I$ over $\Sigma^+$. Let $F$ consist of $\delta_1\doteq T(P)$, $\delta_2\doteq R$, $\vec\alpha'_i\doteq P$, and an equation between each variable of $\vec\gamma_i$ and the corresponding variable of $\vec\beta_i$. Under the premise of case $i$ the pattern satisfies $D_i$. By relevance it satisfies $C_i$, so $\vec\beta_i$ satisfies $C_i\mu_i$, and the conclusion holds with the chosen $\vec\gamma_i$. An instance of $P$ that satisfies $D_i$ gives consistency. For validity, ground the parameters of $P$. The universal variables are not constrained, and each $\vec\gamma_i$ is a term in $\vec\beta_i$, which stands to its left.
 
-*From a solution.* Let $F$ be a solution. It entails $\delta_1\doteq T(\vec\alpha'_1)$, so the values of $\delta_1$ in its solutions are the instances of $T(P)$ for a tuple $P$ of types. The conclusions give $\delta_2=R$. Validity makes the public relation of $F$ pass the prefix game, under the leading and the trailing convention alike. By the prefix criterion, $\vec\alpha_i$ and $\vec\beta_i$ are distinct parameters in the pattern of $F$ and occur nowhere in $P$. So $F$ has a solution for every instance $g$ of $P$ and every value of these variables. If $g$ satisfies $D_i$, choose the values that satisfy the premise of case $i$. The conclusion says that the components $\vec\beta_i$ of $g$ satisfy $C_i\mu_i$, so $g$ satisfies $C_i$. This is relevance of $P$ for $I$. A solution of $F$ together with the premise of case $i$ has $\delta_1=T(g)$ for an instance $g$ of $P$ that satisfies $D_i$, which is consistency. $\square$ [Prefix criterion](round-18-signature-boundary.html#parameter-free-quantifier-prefixes)
+*From a solution.* Let $F$ be a solution. It entails $\delta_1\doteq T(\vec\alpha'_1)$, so the values of $\delta_1$ in its solutions are the instances of $T(P)$ for a tuple $P$ of types. Validity makes the public relation of $F$ pass the prefix game, under the leading and the trailing convention alike. By the prefix criterion, $\vec\alpha_i$ and $\vec\beta_i$ are distinct parameters in the pattern of $F$ and occur nowhere in $P$. So $F$ has a solution for every instance $g$ of $P$ and every value of these variables. If $g$ satisfies $D_i$, choose the values that satisfy the premise of case $i$. The conclusion says that the components $\vec\beta_i$ of $g$ satisfy $C_i\mu_i$, so $g$ satisfies $C_i$. This is relevance of $P$ for $I$. A solution of $F$ together with the premise of case $i$ has $\delta_1=T(g)$ for an instance $g$ of $P$ that satisfies $D_i$, which is consistency. $\square$ [Prefix criterion](round-18-signature-boundary.html#parameter-free-quantifier-prefixes)
+
+A solution fixes the result type to $R$ only where a case applies. Take the premises $x\doteq y$ and $x\doteq z$ with empty conclusions. InvarGenT infers `∀a, b, c. T (b, c, a) → R` for the translation, and it also accepts the annotation `∀a. T (a, R, R) → a`, where both cases apply only at $a=R$.
 
 ## The signature of types
 
@@ -55,7 +57,7 @@ The thesis has a second sort for numeric indices. A numeric term can occur in a 
 
 ## Replay
 
-[The script](round-48-programs.py) translates any instance with two implications. With an InvarGenT executable it runs the program and checks an inferred type against the instance with the unifier of round 25. Where an answer is known, it also submits that answer as a type annotation, and a spoiled copy of it. The table is from revision `2ece434` on an M4 Pro, with the tool's default budgets and 900 s per run.
+[The script](round-48-programs.py) translates any instance with two implications. With an InvarGenT executable it runs the program, without the export to OCaml, and checks an inferred type against the instance with the unifier of round 25. Where an answer is known, it also submits that answer as a type annotation, and a spoiled copy of it. The table is from revision `2ece434` on an M4 Pro, with the tool's default budgets and 900 s per run.
 
 | Instance | Indices | Index nodes, depth | Inference | Known answer as annotation |
 |---|---|---|---|---|
@@ -65,13 +67,13 @@ The thesis has a second sort for numeric indices. A numeric term can occur in a 
 | Two constants | 4 | 13, 0 | term abduction fails | accepted, with $T$ or with the arrow |
 | $\vdash a\doteq a$ and $\vdash a\doteq a$ | 8 | 420, 13 | term abduction fails, 0.2 s | accepted |
 | $\vdash a\doteq b$ and $\vdash a\doteq a$, unsolvable | 8 | 472, 14 | term abduction fails, 0.3 s | |
-| $a\doteq b\vdash a\doteq b$ and $\vdash x\doteq x$ | 13 | 796, 21 | term abduction fails, 1.5 s | accepted, 0.2 s |
+| $a\doteq b\vdash a\doteq b$ and $\vdash x\doteq x$ | 13 | 796, 21 | term abduction fails, 1.5 s | accepted, 0.1 s |
 | Three constraints of round 25 | 71 | 65,788, 194 | no result in 900 s | no result in 900 s |
-| Fixed pair of round 26, empty word | 58 | 39,200, 130 | no result in 900 s | accepted, 109 s |
+| Fixed pair of round 26, empty word | 58 | 39,200, 130 | no result in 900 s | accepted, 106 s |
 | Fixed pair, word $b$ | 58 | 41,176, 167 | no result in 900 s | no result in 900 s |
 | Fixed pair, word $c$, unsolvable | 58 | 41,184, 167 | no result in 900 s | |
 
-Every spoiled annotation that was run is rejected with a type mismatch.
+Every spoiled annotation is rejected with a type mismatch, within three seconds.
 
 InvarGenT infers no type for an instance of the reduction, not even for the smallest solvable one. An answer of such an instance is a pair of proofs written as lists, and term abduction proposes equations between subterms of the constraint. It does check the proofs when they are supplied, up to the fixed pair with the empty word. On the two largest annotated programs the compiler grew to between 8 and 11 GB before the limit. The answers there share large subterms, which the source syntax writes out and the tool unifies as trees.
 

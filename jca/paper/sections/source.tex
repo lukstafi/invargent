@@ -81,9 +81,10 @@ $E_2$, $R$ and ${\to}$.
 \begin{proposition}\label{prop:translation}
 The typing constraint of $\mathit{pgm}(I)$ has a solution in the sense
 of~\cite[Definition~3.5]{Stafiniak15} if and only if $I$ has an answer over
-$\Sigma^+$. The types of $\mathit{pgm}(I)$ under its solutions are the types
-$T(P) \to R$ for the answer patterns $P$ of $I$ over $\Sigma^+$, and under
-every solution both cases are live.
+$\Sigma^+$. The argument types of $\mathit{pgm}(I)$ under its solutions are
+the types $T(P)$ for the answer patterns $P$ of $I$ over $\Sigma^+$. Each
+of them occurs with the result type $R$, and under every solution both
+cases are live.
 \end{proposition}
 
 \begin{proof}
@@ -140,7 +141,7 @@ $\tup\beta_i$, which stands to its left.
 \emph{From a solution.} Let $F$ be a solution. It entails
 $\delta_1 \doteq T(\tup\alpha'_1)$, so the values of $\delta_1$ in its
 solutions are the instances of $T(P)$ for a tuple $P$ of types, which are
-terms over $\Sigma^+$. The conclusions give $\delta_2 = R$. Validity, in
+terms over $\Sigma^+$. Validity, in
 either reading of \cref{sec:prelim}, gives statement~(2) of
 \cref{lem:prefix} for the pattern of $F$. By statement~(3) the variables
 $\tup\alpha_i$ and $\tup\beta_i$ are distinct parameters in that pattern
@@ -153,6 +154,11 @@ relevance of $P$ for $I$. A solution of $F$ together with the premise of
 case $i$ has $\delta_1 = T(g)$ for an instance $g$ of $P$ that satisfies
 $D_i$, which is consistency.
 \end{proof}
+
+A solution fixes the result type to $R$ only where a case applies. For the
+premises $x \doteq y$ and $x \doteq z$ with empty conclusions,
+$\forall p.\ T(p,R,R) \to p$ is a type of $\mathit{pgm}(I)$: both cases
+apply only at $p = R$.
 
 The larger signature matters, because new symbols can create answers. Over
 two constants $A,B$ take $h \doteq A \land k \doteq B \imp \top$ and
@@ -228,17 +234,18 @@ $\vdash a \doteq a$;\ \ $\vdash a \doteq a$ & 8 & 420 & 13
 $\vdash a \doteq b$;\ \ $\vdash a \doteq a$ \ (unsolvable) & 8 & 472 & 14
   & fails, 0.3\,s & \\
 $a \doteq b \vdash a \doteq b$;\ \ $\vdash x \doteq x$ & 13 & 796 & 21
-  & fails, 1.5\,s & accepted, 0.2\,s \\
+  & fails, 1.5\,s & accepted, 0.1\,s \\
 three rigid equations & 71 & 65\,788 & 194 & no result & no result \\
 fixed pair, empty word & 58 & 39\,200 & 130 & no result
-  & accepted, 109\,s \\
+  & accepted, 106\,s \\
 fixed pair, word $b$ & 58 & 41\,176 & 167 & no result & no result \\
 fixed pair, word $c$ \ (unsolvable) & 58 & 41\,184 & 167 & no result & \\
 \bottomrule
 \end{tabular}
 \caption{Instances of the reduction as programs. Nodes and depth are those
   of the index terms in the four constructor declarations. The tool ran
-  with its default budgets and a limit of 900\,s on an Apple M4 Pro. ``Fails''
+  with its default budgets, without the export to OCaml, and with a limit
+  of 900\,s on an Apple M4 Pro. ``Fails''
   means that term abduction reports no answer.}\label{tab:reduction}
 \end{table}
 

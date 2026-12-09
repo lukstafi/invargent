@@ -39,7 +39,9 @@ VARIABLE = 'a'
 # Symbols of an answer that are not symbols of the instance: a datatype that
 # pgm(I) declares, and the function type.
 DECLARED, ARROW = 'declared', ('arrow',)
-RESERVED = {'T', 'R', 'E1', 'E2', 'K1', 'K2', 'Use1', 'Use2', 'Num', 'Int'}
+# The names pgm(I) declares, and the type constructors InvarGenT has built in.
+RESERVED = {'T', 'R', 'E1', 'E2', 'K1', 'K2', 'Use1', 'Use2', 'Tuple', 'Num', 'Integer',
+            'Int', 'Float', 'Bytes', 'Char', 'Bool', 'String', 'Array'}
 
 
 def variables_in_order(terms):
@@ -197,31 +199,58 @@ class Program:
     # Reading an inferred type back.
 
     def parse_type(self, text):
-        """The pattern of `T (...) → R`, with the scheme's variables as parameters."""
+        """The pattern of an inferred type `T (...) → R`, with the scheme's
+        variables as parameters. The compiler writes a unary application
+        without parentheses, so the reader goes by the declared arities."""
         back = {name: symbol for symbol, name in self.type_names.items()}
-        tokens = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|[(),→]', text)
+        arity = {name: self.arity[symbol] for name, symbol in back.items()}
+        arity.update({'T': len(self.names), 'R': 0})
+        arity.update({f'E{i}': len(case[1]) for i, case in enumerate(self.cases, 1)})
+        tokens = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|[(),→]', text) + ['end']
         pos = 0
 
-        def term():
+        def take(expected=None):
             nonlocal pos
-            head = tokens[pos]
+            token = tokens[pos]
+            assert expected is None or token == expected, (text, token, expected)
             pos += 1
-            args = []
-            if pos < len(tokens) and tokens[pos] == '(':
-                pos += 1
-                while True:
-                    args.append(term())
-                    pos += 1
-                    if tokens[pos - 1] == ')':
-                        break
-            if head[0].islower():
-                assert not args
-                return V(('parameter', head))
-            return F((DECLARED, head) if head not in back else back[head], *args)
+            return token
 
-        whole = term()
-        assert whole[0] == (DECLARED, 'T') and tokens[pos:] == ['→', 'R'], text
-        return list(whole[1:])
+        def atom():
+            if tokens[pos] == '(':
+                take('(')
+                inner = arrow()
+                take(')')
+                return inner
+            head = take()
+            if head[0].islower():
+                return V(('parameter', head))
+            symbol = back.get(head, (DECLARED, head))
+            if arity[head] == 0:
+                return F(symbol)
+            if arity[head] == 1:
+                return F(symbol, atom())
+            take('(')
+            args = [arrow()]
+            while tokens[pos] == ',':
+                take(',')
+                args.append(arrow())
+            take(')')
+            assert len(args) == arity[head], (text, head)
+            return F(symbol, *args)
+
+        def arrow():
+            left = atom()
+            if tokens[pos] == '→':
+                take('→')
+                return F(ARROW, left, arrow())
+            return left
+
+        whole = arrow()
+        take('end')
+        assert whole[0] == ARROW and whole[1][0] == (DECLARED, 'T') and whole[2] == F(
+            (DECLARED, 'R')), text
+        return list(whole[1][1:])
 
     def is_answer(self, pattern):
         return binary.verify(list(zip(map(V, self.names), pattern)), self.rows)
@@ -234,22 +263,34 @@ def inferred_type(interface, function):
 
 
 def run(compiler, name, text, timeout):
-    """The compiler's interface for a program, or its error, or None on timeout."""
+    """One compiler run, without the export to OCaml. Returns the outcome, its
+    detail and the time: ('typed', interface), ('rejected', message),
+    ('timeout', None), or ('crashed', status) when the compiler ended in any
+    other way."""
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / f'{name}.gadt'
         path.write_text(text, encoding='utf-8')
+        interface = Path(tmp) / f'{name}.gadti'
         start = time.monotonic()
         try:
-            done = subprocess.run([compiler, path.name], cwd=tmp, text=True,
+            done = subprocess.run([compiler, '-no_ml', path.name], cwd=tmp, text=True,
                                   capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return None, None, time.monotonic() - start
+            return 'timeout', None, time.monotonic() - start
         elapsed = time.monotonic() - start
-        interface = Path(tmp) / f'{name}.gadti'
-        if interface.exists():
-            return interface.read_text(encoding='utf-8'), None, elapsed
         message = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
-        return None, (message[1] if len(message) > 1 else message[0])[:80], elapsed
+        if done.returncode == 0 and interface.exists():
+            return 'typed', interface.read_text(encoding='utf-8'), elapsed
+        # A program the compiler refuses ends with status 2 and a diagnostic.
+        if done.returncode == 2 and message:
+            return 'rejected', (message[1] if len(message) > 1 else message[0])[:80], elapsed
+        return 'crashed', f'status {done.returncode}', elapsed
+
+
+def describe(outcome, detail, timeout):
+    return {'typed': 'accepted', 'rejected': f'rejected, {detail}',
+            'timeout': f'no result in {timeout} s',
+            'crashed': f'the compiler stopped, {detail}'}[outcome]
 
 
 def replay(compiler, name, program, expect, answer, timeout):
@@ -260,22 +301,22 @@ def replay(compiler, name, program, expect, answer, timeout):
           f'{m["index nodes"]:,} index nodes of depth {m["index depth"]}, '
           f'{len(program.source().encode()):,} bytes; '
           f'{"has an answer" if expect else "has no answer"}')
-    interface, error, elapsed = run(compiler, name, program.source(), timeout)
-    if interface is not None:
-        pattern = program.parse_type(inferred_type(interface, 'pick'))
-        assert program.is_answer(pattern), f'{name}: the inferred type is not an answer'
+    outcome, detail, elapsed = run(compiler, name, program.source(), timeout)
+    if outcome == 'typed':
+        scheme = ' '.join(inferred_type(detail, 'pick').split())
+        assert program.is_answer(program.parse_type(scheme)), \
+            f'{name}: the inferred type is not an answer'
         assert expect, f'{name}: a type for an instance without an answer'
-        outcome = 'a type that is an answer'
+        print(f'  inferred: {scheme}, an answer ({elapsed:.1f} s)')
     else:
-        outcome = f'rejected, {error}' if error else f'no result in {timeout} s'
-    print(f'  inferred: {outcome} ({elapsed:.1f} s)')
+        print(f'  inferred: {describe(outcome, detail, timeout)} ({elapsed:.1f} s)')
     if answer is None:
         return
     pattern = program.pattern_of(answer)
-    interface, error, elapsed = run(compiler, name, program.source(pattern), timeout)
-    assert error is None, f'{name}: the known answer is refused, {error}'
-    verdict = 'accepted' if interface is not None else f'no result in {timeout} s'
-    print(f'  the known answer as an annotation: {verdict} ({elapsed:.1f} s)')
+    outcome, detail, elapsed = run(compiler, name, program.source(pattern), timeout)
+    assert outcome != 'rejected', f'{name}: the known answer is refused, {detail}'
+    print(f'  the known answer as an annotation: {describe(outcome, detail, timeout)} '
+          f'({elapsed:.1f} s)')
     if ('Y', 0) in program.names:
         # Spoil the first proof coordinate, as round-25-binary.py does.
         spoiled = [binary.A if x == ('Y', 0) else term
@@ -287,29 +328,33 @@ def replay(compiler, name, program, expect, answer, timeout):
             term[0], F(term[0], *map(exchange, term[1:])))
         spoiled = [exchange(term) for term in pattern]
     assert not program.is_answer(spoiled)
-    interface, error, elapsed = run(compiler, name, program.source(spoiled), timeout)
-    assert interface is None, f'{name}: a spoiled answer is accepted'
-    verdict = f'rejected, {error}' if error else f'no result in {timeout} s'
-    print(f'  a spoiled answer as an annotation: {verdict} ({elapsed:.1f} s)')
+    outcome, detail, elapsed = run(compiler, name, program.source(spoiled), timeout)
+    assert outcome != 'typed', f'{name}: a spoiled answer is accepted'
+    print(f'  a spoiled answer as an annotation: {describe(outcome, detail, timeout)} '
+          f'({elapsed:.1f} s)')
 
 
 def instances():
-    """Name, rows, whether an answer exists, and a known answer when one is built."""
+    """Name, rows, whether an answer exists, a known answer when one is built,
+    and the order of the indices of T where the paper fixes one."""
     a, b = F('a'), F('b')
     x = V('x')
     y, z, u, q, h, k, v = map(V, 'yzuqhkv')
     A, B = F('A'), F('B')
     pair = lambda l, r: F('F', l, r)
     mark = lambda l, r: F('M', l, r)
-    yield 'example43', [([(y, pair(A, x))], [(z, A)]), ([(y, pair(B, x))], [(z, B)])], True, None
-    yield 'slot', [([(q, A)], [(y, pair(A, z))]), ([(q, mark(y, z))], [(y, u)])], True, None
+    yield ('example43', [([(y, pair(A, x))], [(z, A)]), ([(y, pair(B, x))], [(z, B)])],
+           True, None, ['x', 'y', 'z'])
+    yield ('slot', [([(q, A)], [(y, pair(A, z))]), ([(q, mark(y, z))], [(y, u)])],
+           True, None, ['q', 'y', 'z', 'u'])
     yield 'slot_unsolvable', [([(q, A)], [(y, pair(A, z))]),
-                              ([(q, mark(y, z))], [(y, z)])], False, None
+                              ([(q, mark(y, z))], [(y, z)])], False, None, None
     # New symbols create answers: none over the constants A, B alone.
     crossing = [([(h, A), (k, B)], []), ([(u, v)], [(h, B), (k, A)])]
     for label, join in (('declared', lambda l, r: F((DECLARED, 'T'), l, r, l, r)),
                         ('arrow', lambda l, r: F(ARROW, l, r))):
-        yield f'two_constants_{label}', crossing, True, [(u, join(h, k)), (v, join(B, A))]
+        yield (f'two_constants_{label}', crossing, True, [(u, join(h, k)), (v, join(B, A))],
+               None)
 
     def compiled(systems, sides, theta=None, paths=None):
         compiler = binary.Compiler(systems, sides)
@@ -318,18 +363,18 @@ def instances():
 
     # The smallest two-chained systems: one rigid equation per group.
     rows, answer = compiled([([], (a, a)), ([], (a, a))], [0, 1], {}, [[], []])
-    yield 'reduction_trivial', rows, True, answer
+    yield 'reduction_trivial', rows, True, answer, None
     rows, _ = compiled([([], (a, b)), ([], (a, a))], [0, 1])
-    yield 'reduction_trivial_unsolvable', rows, False, None
+    yield 'reduction_trivial_unsolvable', rows, False, None, None
     rows, answer = compiled([([(a, b)], (a, b)), ([], (x, x))], [0, 1],
                             {'x': a}, [[((), 0, 1)], []])
-    yield 'reduction_one_step', rows, True, answer
+    yield 'reduction_one_step', rows, True, answer, None
     # The three-constraint system of round-25-binary.py.
     source = [([(a, b)], (f(x, a), f(b, b))), ([], (x, a)), ([(a, f(a, b))], (x, f(a, b)))]
     paths = [[((0,), 0, 1), ((1,), 0, 1)], [], [((), 0, 1)]]
     systems, data, proofs = chains.colored_proof(source, ['a', 'b'], {'x': a}, paths)
     rows, answer = compiled(systems, [0, 0, 1], data, proofs)
-    yield 'reduction_three_constraints', rows, True, answer
+    yield 'reduction_three_constraints', rows, True, answer, None
     # The fixed pair of round 26 with a word in the blank; solvable on b*.
     for word in ('', 'b', 'c'):
         literal, source, compiler, _ = fixed.compile_word(word, False)
@@ -339,7 +384,8 @@ def instances():
             _, data, proofs = chains.colored_proof(source, fixed.alphabet, {'z': literal},
                                                    [rewrites, []])
             answer = compiler.certificate(data, proofs)
-        yield f'fixed_pair_{word or "empty"}', compiler.branches(), 'c' not in word, answer
+        yield (f'fixed_pair_{word or "empty"}', compiler.branches(), 'c' not in word, answer,
+               None)
 
 
 def main():
@@ -351,10 +397,10 @@ def main():
     parser.add_argument('--save', type=Path, help='write the programs to this directory')
     parser.add_argument('--only', help='run the instances whose name contains this text')
     args = parser.parse_args()
-    for name, rows, expect, answer in instances():
+    for name, rows, expect, answer, names in instances():
         if args.only and args.only not in name:
             continue
-        program = Program(rows)
+        program = Program(rows, names)
         if answer is not None:
             # The known answer of the instance, read as a tuple of indices.
             assert binary.verify(answer, rows)
