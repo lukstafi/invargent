@@ -183,6 +183,12 @@ def checker_timeout_flags(args):
     return ["-check_timeout", str(effective_check_timeout(args))]
 
 
+def checked_invargent_cmd(binary, mode_args, flags, gadt, args):
+    """Build the argv for a checker-running `invargent` invocation."""
+    return ([binary, "-no_verif", "-no_ml"] + list(mode_args)
+            + list(flags) + checker_timeout_flags(args) + [gadt])
+
+
 def format_checker_limit(timeout_ms):
     """Format the configured -check_timeout value for the `limits` header.
 
@@ -758,9 +764,12 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
                 with open(os.path.join(work, col + ".stderr"), "w") as f:
                     f.write(stderr)
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
-                 col + ".model"] + entry + (["-horn_int"] if spec["int"] else [])
-                + flags + checker_timeout_flags(args) + [gadt],
+                checked_invargent_cmd(
+                    EXE,
+                    ["-no_sig", "-horn_model", col + ".model"]
+                    + entry + (["-horn_int"] if spec["int"] else []),
+                    flags, gadt, args,
+                ),
                 args.infer_timeout, cwd=work)
             res[col + "_model"] = undecided_or(status, out)
 
@@ -1069,15 +1078,16 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     solvers run on it."""
     gadt = name + ".gadt"
     entry = ["-horn_entry", "any"]
-    base = [EXE, "-no_verif", "-no_ml", "-no_sig"] + entry
-    check_flags = checker_timeout_flags(args)
     horn_any = os.path.join(work, name + ".any.smt2")
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
     status, out, complete = export(
-        base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
-        + flags + check_flags + [gadt],
+        checked_invargent_cmd(
+            EXE,
+            ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
+            flags, gadt, args,
+        ),
         horn_any, res, args, work)
     if not complete:
         res["any_export"] = "error"
@@ -1104,8 +1114,13 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
         status, out, complete = export(
-            base + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"]
-            + flags + check_flags + [gadt], horn_any_int, res, args, work)
+            checked_invargent_cmd(
+                EXE,
+                ["-no_sig"] + entry
+                + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"],
+                flags, gadt, args,
+            ),
+            horn_any_int, res, args, work)
         if complete:
             res["any_answer_solves_int"] = undecided_or(status, out)
             res["any_answer_stops_at_int"] = checker_items(out)
@@ -1142,7 +1157,6 @@ def expected_for(res, solver):
 def evaluate(row, args, solvers):
     name, tier, flags, _tags, note = row
     flags = flags.split()
-    check_flags = checker_timeout_flags(args)
     work = tempfile.mkdtemp(prefix="invargent-bench-")
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
@@ -1160,8 +1174,7 @@ def evaluate(row, args, solvers):
             res["assertion_hints"] = len(ASSERTION.findall(code))
         compiler = args.compiler or EXE
         status, out, secs = run(
-            [compiler, "-no_verif", "-no_ml", "-horn", name + ".smt2"]
-            + flags + check_flags + [gadt],
+            checked_invargent_cmd(compiler, ["-horn", name + ".smt2"], flags, gadt, args),
             args.infer_timeout, cwd=work)
         res["infer_time"] = "%.2f" % secs
         if status is None:
@@ -1218,9 +1231,11 @@ def evaluate(row, args, solvers):
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
             # The integer reading, and InvarGenT's answer checked against it.
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_int", "-horn",
-                 name + ".int.smt2", "-horn_check_answer"]
-                + flags + check_flags + [gadt],
+                checked_invargent_cmd(
+                    EXE,
+                    ["-no_sig", "-horn_int", "-horn", name + ".int.smt2", "-horn_check_answer"],
+                    flags, gadt, args,
+                ),
                 args.infer_timeout, cwd=work)
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
@@ -1230,8 +1245,8 @@ def evaluate(row, args, solvers):
             # InvarGenT's own answer must solve the clauses: the export asks
             # no more than the problem InvarGenT solved.
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_check_answer"]
-                + flags + check_flags + [gadt], args.infer_timeout, cwd=work)
+                checked_invargent_cmd(EXE, ["-no_sig", "-horn_check_answer"], flags, gadt, args),
+                args.infer_timeout, cwd=work)
             res["answer_solves"] = undecided_or(status, out)
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
         if args.entry == "any" and st["predicates"] \

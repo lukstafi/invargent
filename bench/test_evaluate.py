@@ -3262,6 +3262,122 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertEqual(cmd[idx + 1], expected, cmd)
                     self.assertIn("-prefer_guess", cmd)
 
+    def test_checked_invargent_cmd_preserves_exact_argvs(self):
+        horn_text = (
+            "; pre_f: description\n"
+            "; Clauses: 1 rules, 1 queries.\n"
+            "; Existential heads: 0.\n"
+            "; Quantified bodies: 0.\n"
+            "; Entries (-horn_entry inferred): f\n"
+            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
+            "(check-sat)\n"
+        )
+        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+
+        for configured_compiler, expected_compiler in (
+            (None, evaluate.EXE),
+            ("/custom/invargent", "/custom/invargent"),
+        ):
+            with self.subTest(compiler=configured_compiler):
+                run_cmds = []
+                export_cmds = []
+
+                def fake_run(cmd, timeout, cwd=None, stdin=None):
+                    run_cmds.append(list(cmd))
+                    if "-horn" in cmd:
+                        horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(horn_path, "w", encoding="utf-8") as f:
+                            f.write(horn_text)
+                    if "-no_sig" not in cmd:
+                        with open(
+                            os.path.join(cwd, "broader_guard.gadti"),
+                            "w",
+                            encoding="utf-8",
+                        ) as f:
+                            f.write(gadti_text)
+                    return 0, "", 0.01
+
+                def fake_export(cmd, path, res, args, work):
+                    export_cmds.append(list(cmd))
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(horn_text)
+                    return 0, "", True
+
+                def fake_run_split(cmd, timeout, cwd=None, stdin=None):
+                    return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
+
+                row = ["broader_guard", "sprint", "-prefer_guess", "", ""]
+                args = types.SimpleNamespace(
+                    infer_timeout=180,
+                    chc_timeout=60,
+                    check_timeout=1500,
+                    entry="any",
+                    export_only=False,
+                    compiler=configured_compiler,
+                    keep=False,
+                )
+                with mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                     mock.patch.object(evaluate, "export", side_effect=fake_export), \
+                     mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
+                    res = evaluate.evaluate(row, args, ["spacer", "spacer_int"])
+
+                self.assertEqual(res["invargent"], "accepts")
+                self.assertEqual(run_cmds, [
+                    [expected_compiler, "-no_verif", "-no_ml", "-horn",
+                     "broader_guard.smt2", "-prefer_guess",
+                     "-check_timeout", "1500", "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_int", "-horn", "broader_guard.int.smt2",
+                     "-horn_check_answer", "-prefer_guess",
+                     "-check_timeout", "1500", "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_check_answer", "-prefer_guess",
+                     "-check_timeout", "1500", "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_model", "spacer.model", "-prefer_guess",
+                     "-check_timeout", "1500", "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_model", "spacer_int.model", "-horn_int",
+                     "-prefer_guess", "-check_timeout", "1500",
+                     "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_model", "any_spacer.model", "-horn_entry", "any",
+                     "-prefer_guess", "-check_timeout", "1500",
+                     "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_model", "any_spacer_int.model", "-horn_entry", "any",
+                     "-horn_int", "-prefer_guess", "-check_timeout", "1500",
+                     "broader_guard.gadt"],
+                ])
+                self.assertEqual(export_cmds, [
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_entry", "any", "-horn", "broader_guard.any.smt2",
+                     "-horn_check_answer", "-prefer_guess",
+                     "-check_timeout", "1500", "broader_guard.gadt"],
+                    [evaluate.EXE, "-no_verif", "-no_ml", "-no_sig",
+                     "-horn_entry", "any", "-horn_int", "-horn",
+                     "broader_guard.any.int.smt2", "-horn_check_answer",
+                     "-prefer_guess", "-check_timeout", "1500",
+                     "broader_guard.gadt"],
+                ])
+
+        floor_cmds = []
+
+        def fake_floor_run(cmd, timeout, cwd=None, stdin=None):
+            floor_cmds.append(list(cmd))
+            with open(os.path.join(cwd, "liquid_bcopy.gadti"), "w", encoding="utf-8") as f:
+                f.write("val f : Integer 0\n")
+            return 0, "", 0.01
+
+        with mock.patch.object(evaluate, "run", side_effect=fake_floor_run):
+            floor_division.run_one(
+                "liquid_bcopy", ["-prefer_guess"], "let x = 0\n", 180, check_timeout=2500
+            )
+        self.assertEqual(floor_cmds, [[
+            evaluate.EXE, "-no_verif", "-no_ml", "-prefer_guess",
+            "-check_timeout", "2500", "liquid_bcopy.gadt",
+        ]])
+
     def test_solve_keeps_stderr_out_of_model_file(self):
         # Strict SMT-LIB model lexing (#330) rejects non-SMT-LIB stderr
         # diagnostics if appended to the .model file; write stdout alone to
