@@ -34,6 +34,7 @@ type t = {
   supplier : supplier_state;
   rounds_left : int;
   elapsed : int;
+  entries : int;
 }
 
 type facts = {
@@ -70,6 +71,7 @@ let initial (settings : Settings.t) = {
   supplier = Untried;
   rounds_left = settings.budget;
   elapsed = 0;
+  entries = 1;
 }
 
 let facts st =
@@ -183,11 +185,13 @@ let next (settings : Settings.t) st events =
   let can_continue =
     st.rounds_left > 0
     || events.pure_finite_progress
-    || (events.prologue_finished && st.stage = Nonrecursive_branches) in
+    || (events.prologue_finished && st.stage = Nonrecursive_branches
+        && st.entries <= 2) in
   if not can_continue then None
   else
     let rounds_left = max 0 (st.rounds_left - 1) in
     let elapsed = st.elapsed + 1 in
+    let entries = st.entries + 1 in
     let supplier =
       next_supplier st.supplier ~request_supplier:events.request_supplier in
     let stage, heuristics =
@@ -222,4 +226,13 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    Some { stage; heuristics; supplier; rounds_left; elapsed }
+    Some { stage; heuristics; supplier; rounds_left; elapsed; entries }
+
+let retry ~allow_finite_retry st ~after_failure =
+  if after_failure.rounds_left <= 0 && not allow_finite_retry then None
+  else
+    Some {
+      st with
+      rounds_left = max 0 (after_failure.rounds_left - 1);
+      entries = after_failure.entries + 1;
+    }

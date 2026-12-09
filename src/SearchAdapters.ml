@@ -325,7 +325,7 @@ module Legacy : Sort.LEGACY = struct
       (Problem.Pred.Map.bindings m)
 
   let check_recursive_guards q chi_rec brs preds =
-    Invariants.check_recursive_guards_live (live_view q) chi_rec
+    Invariants.check_recursive_guards (live_view q) chi_rec
       (raw_branches brs) (List.map Problem.Pred.id preds)
 
   let check_hidden_extrema q ~written ~brs ~rol ~sol ~residual =

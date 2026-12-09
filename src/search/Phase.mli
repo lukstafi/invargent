@@ -53,10 +53,18 @@ type t = {
   supplier : supplier_state;
   rounds_left : int;
   (** Budget remaining before giving up (starts at {!Settings.t.budget} and
-      decrements by 1 on every non-converged pass, with no refill). *)
+      decrements by 1 on every advance and every backtracking retry, with no
+      refill). *)
   elapsed : int;
-  (** Passes completed so far; used solely inside {!next} to size a doubled
-      restart window and never tested by the loop. *)
+  (** Pass index of the current stage (0 for [No_postconditions], incrementing
+      on each advance via {!next} and preserved on {!retry}). Used inside
+      {!next} to size a doubled restart window and by the loop for tracing and
+      the legacy abduction adapter; never compared against a threshold by the
+      loop. *)
+  entries : int;
+  (** Total pass entries (initial entry plus every advance and retry), starting
+      at 1. Enforces the prologue advance guard ([entries <= 2]) so an
+      over-budget initialization retry cannot advance past budget. *)
 }
 
 (** What the current pass does, derived solely from {!t}. *)
@@ -89,6 +97,15 @@ val initial : Settings.t -> t
 
 val facts : t -> facts
 
-(** Single transition function for the phase state machine. Returns [None] when
-    [rounds_left <= 0] and [events.pure_finite_progress] is [false]. *)
+(** Single transition function for advancing to the next pass. Returns [None]
+    when [rounds_left <= 0], [events.pure_finite_progress] is [false], and the
+    unretried prologue guard ([events.prologue_finished && stage =
+    Nonrecursive_branches && entries <= 2]) does not apply. *)
 val next : Settings.t -> t -> events -> t option
+
+(** Transition for retrying the current stage after a deeper pass failed with
+    [after_failure]. Spends 1 from [after_failure.rounds_left] and increments
+    [after_failure.entries], preserving the retried stage, heuristics,
+    supplier state, and [elapsed] pass index. Returns [None] when
+    [after_failure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
+val retry : allow_finite_retry:bool -> t -> after_failure:t -> t option

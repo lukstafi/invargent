@@ -505,8 +505,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "2^64 must equal itself" (NumDefs.equal_ratio r1 r1));
 
   "clean later abduction pass clears stale per-attempt budget flags" >:: (fun () ->
+      (* Test on a failing descent (where post-convergence settlement does not
+         run) so clearing is proven by [replace_abd_flags], not settlement. *)
       let module Mock_sorts = struct let sorts = [] end in
       let b = Terms.fresh_typ_var () in
+      let dummy_atom =
+        Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
       let module Mock_host : Sort.HOST with type discard = int = struct
         type discard = int
         let no_discard = 0
@@ -522,10 +526,18 @@ let check_half : ∀x. Num x → Bool = fun x ->
             (* Pass 0 succeeds after an internal timeout flag was raised. *)
             Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                 { Defs.empty_solver_flags with num_timeout = true })
-          else
-            (* Later passes succeed cleanly; stale num_timeout must clear. *)
-            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+          else if round = 1 then
+            (* Pass 1 succeeds cleanly with a non-empty answer to advance to round 2. *)
+            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
                 Defs.empty_solver_flags)
+          else
+            (* Pass 2 fails cleanly with empty flags; stale num_timeout must stay clear. *)
+            Error Problem.{
+                sort = Defs.Num_sort;
+                exn = Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc);
+                flags = Defs.empty_solver_flags;
+                limit = false;
+              }
         let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
@@ -539,11 +551,187 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
       ] in
+      let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
       match S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
-              Defs.empty_q [] (Hashtbl.create 1) brs with
-      | Ok res ->
-        assert_bool "stale num_timeout from pass 0 must be cleared by clean later passes"
-          (not res.flags.num_timeout)
+              q_mock [] (Hashtbl.create 1) brs with
       | Error (f, _) ->
-        assert_failure ("expected mock convergence, got: " ^ Printexc.to_string f.exn));
+        assert_bool "stale num_timeout from pass 0 must be cleared by clean later passes"
+          (not f.flags.num_timeout)
+      | Ok _ ->
+        assert_failure "expected mock failure on round 2");
+
+  "backtracking retries spend budget and stop with Answers do not converge" >:: (fun () ->
+      (* Mock where [cut] always succeeds and round 2 always fails. Without
+         charging retries against the round budget, round 1 retries forever. *)
+      let check_budget budget =
+        let abd_calls = ref 0 in
+        let cut_calls = ref 0 in
+        Terms.reset_state ();
+        let module Mock_sorts = struct let sorts = [] end in
+        let b = Terms.fresh_typ_var () in
+        let dummy_atom =
+          Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
+        let module Mock_host : Sort.HOST with type discard = int = struct
+          type discard = int
+          let no_discard = 0
+          let is_empty_discard d = d = 0
+          let cut sort _ d =
+            incr cut_calls;
+            Some (sort, d + 1)
+          let sort_discards _ _ = []
+          let is_solver_limit flags exn = Invariants.is_solver_limit_with flags exn
+          let allow_fractional _ _ = false
+          let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
+              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
+              ~recover_caller:_ ~discard:_ _ _ =
+            incr abd_calls;
+            if !abd_calls > 25 then
+              failwith "unbounded retry loop exceeded safety cap";
+            if round = 0 then
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                  Defs.empty_solver_flags)
+            else if round = 1 then
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
+                  Defs.empty_solver_flags)
+            else
+              Error Problem.{
+                  sort = Defs.Num_sort;
+                  exn = Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc);
+                  flags = Defs.empty_solver_flags;
+                  limit = false;
+                }
+          let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+            Ok (false, [], ([], []), [])
+        end in
+        let module Mock_legacy : Sort.LEGACY = struct
+          let check_recursive_guards _ _ _ _ = ()
+          let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+        end in
+        let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+        let brs = [
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
+        ] in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
+        let settings = { Settings.default with budget } in
+        match S.solve ~settings ~check_only:[] ~arms:[]
+                q_mock [] (Hashtbl.create 1) brs with
+        | Ok _ -> assert_failure "expected timeout on repeating retry cycle"
+        | Error (f, _) ->
+          assert_bool "iter_timeout flag must be set" f.flags.iter_timeout;
+          (match f.exn with
+           | Terms.NoAnswer (_, "Answers do not converge", _, _) -> ()
+           | other ->
+             assert_failure
+               ("expected Answers do not converge, got: " ^ Printexc.to_string other));
+          assert_bool
+            (Printf.sprintf "budget=%d: expected abd_calls <= %d, got %d"
+               budget (budget + 1) !abd_calls)
+            (!abd_calls <= budget + 1);
+          assert_bool "at least one cut must have been attempted" (!cut_calls >= 1) in
+      check_budget 4;
+      check_budget 5);
+
+  "over-budget prologue retry does not advance past budget" >:: (fun () ->
+      let settings = { Settings.default with budget = 1 } in
+      let p0 = Phase.initial settings in
+      let quiet : Phase.events = {
+        postcond_restarted = false;
+        request_supplier = false;
+        pure_finite_progress = false;
+        prologue_finished = false;
+      } in
+      let p1 = match Phase.next settings p0 quiet with
+        | Some p -> p
+        | None -> assert_failure "pass 0 with budget=1 should advance to pass 1" in
+      assert_equal ~printer:string_of_int 2 p1.entries;
+      assert_equal ~printer:string_of_int 0 p1.rounds_left;
+      let prolog_ev = { quiet with prologue_finished = true } in
+      (* Unretried pass 1 (entries = 2) still advances to pass 2. *)
+      assert_bool "unretried Nonrecursive_branches (entries=2) may advance"
+        (Option.is_some (Phase.next settings p1 prolog_ev));
+      (* After an initialization retry, pass 1 reaches entries = 4 with
+         rounds_left = 0 and must NOT take the prologue exemption. *)
+      let s3 = { Settings.default with budget = 3 } in
+      let q0 = Phase.initial s3 in
+      let q1 = Option.get (Phase.next s3 q0 quiet) in
+      let q0_retry =
+        Option.get (Phase.retry ~allow_finite_retry:false q0 ~after_failure:q1) in
+      let q1_after_retry = Option.get (Phase.next s3 q0_retry quiet) in
+      assert_equal ~printer:string_of_int 4 q1_after_retry.entries;
+      assert_equal ~printer:string_of_int 0 q1_after_retry.rounds_left;
+      assert_bool "over-budget retried Nonrecursive_branches (entries=4) must stop"
+        (Option.is_none (Phase.next s3 q1_after_retry prolog_ev)));
+
+  "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
+      let module MS = Sorts.Make (struct
+        let sorts = [Sort.Sort (module SearchAdapters.Lattice_sort)]
+      end) in
+      let v = Defs.VNam (Defs.Lattice_sort, "l") in
+      let a1 = Terms.A (Terms.Lattice_atom
+        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Bot, Defs.dummy_loc))) in
+      let a2 = Terms.A (Terms.Lattice_atom
+        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Top, Defs.dummy_loc))) in
+      assert_bool "fresh lattice discard must be detected"
+        (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a2]; [a1]]);
+      assert_bool "repeated equivalent lattice discard must be rejected"
+        (not (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a1]]));
+      assert_bool "non-finite sort never triggers finite retry bypass"
+        (not (MS.has_new_finite_discard ~sort:Defs.Num_sort ~prev:[] ~next:[[a1]]));
+      let s0 = { Settings.default with budget = 0 } in
+      let p0 = Phase.initial s0 in
+      assert_bool "retry at rounds_left=0 refused without allow_finite_retry"
+        (Option.is_none (Phase.retry ~allow_finite_retry:false p0 ~after_failure:p0));
+      assert_bool "retry at rounds_left=0 allowed with allow_finite_retry"
+        (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
+
+  "#339: liquid_simplex_step_4 stops at budget across pass 8 retry under New_search" >:: (fun () ->
+      let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
+      let saved_flags = Defs.save_solver_flags () in
+      let starts_with prefix s =
+        let n = String.length prefix in
+        String.length s >= n && String.sub s 0 n = prefix in
+      Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+          Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+              let check ~limit ~expect_retry ~expect_timeout_pass =
+                let saved_to = !Invariants.timeout_count in
+                let flag, trace =
+                  Fun.protect
+                    ~finally:(fun () -> Invariants.timeout_count := saved_to)
+                    (fun () ->
+                       Invariants.timeout_count := limit;
+                       Trace.capture (fun () ->
+                           let got_timeout =
+                             try
+                               ignore (infer_source_with ~search:InvarGenT.New_search
+                                         ~check:false src);
+                               false
+                             with Terms.NoAnswer (_, "Answers do not converge", _, _) ->
+                               true in
+                           assert_bool
+                             (Printf.sprintf
+                                "New_search liquid_simplex_step_4 must stop with \
+                                 Answers do not converge at limit=%d" limit)
+                             got_timeout;
+                           !Invariants.timeout_flag)) in
+                let passes = List.filter (starts_with "TRACE pass ") trace in
+                assert_bool "iteration timeout flag must be set" flag;
+                assert_equal ~msg:"retry presence" ~printer:string_of_bool
+                  expect_retry
+                  (List.exists (starts_with "TRACE pass 8 retry ") passes);
+                assert_bool
+                  (Printf.sprintf "expected TRACE solve timeout pass=%d, got:\n%s"
+                     expect_timeout_pass (String.concat "\n" trace))
+                  (List.exists
+                     (starts_with
+                        (Printf.sprintf "TRACE solve timeout pass=%d "
+                           expect_timeout_pass))
+                     trace);
+                assert_bool
+                  (Printf.sprintf "expected at most %d passes, got %d"
+                     (limit + 1) (List.length passes))
+                  (List.length passes <= limit + 1) in
+              check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
+              check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
 ]

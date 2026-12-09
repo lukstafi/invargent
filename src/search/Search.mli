@@ -2,8 +2,9 @@
     {!Sort.LEGACY} (#349).
 
     The loop tests only {!Phase.val-facts} and never compares a pass number against
-    a threshold. All phase transitions go through {!Phase.next}. No top-level
-    reference or mutable state exists in this module.
+    a threshold. All phase transitions go through {!Phase.next} and
+    {!Phase.retry}. No top-level reference or mutable state exists in this
+    module.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -20,9 +21,6 @@ module Make
     solution : Problem.solution;
     residual : Terms.formula;
     retry_proposal : Terms.answer Problem.Pred.Map.t option;
-    rounds : int;
-    (** Passes started so far, forwarded solely to {!Trace} and {!Sort.HOST.abd}.
-        Never tested in any condition of the loop. *)
     flags : Defs.solver_flags;
     seen_finite_states : Sorts.finite_history;
   }
@@ -32,18 +30,25 @@ module Make
     final_round : int;
     residual : Terms.formula;
     solution : Problem.solution;
-    flags : Defs.solver_flags;
+  }
+
+  (** Budget and finite-domain history carried back from a failed descent so
+      retries never restore spent rounds or forget visited finite states. *)
+  type descent = {
+    d_phase : Phase.t;
+    d_seen_finite_states : Sorts.finite_history;
   }
 
   (** Two distinct failure outcomes matching [Invariants.ml]:
-      - [Backtrack f]: the caller's [finish] frame may cut a discard and retry;
-      - [Abort f]: skips enclosing [finish] frames (mirroring an uncaught
+      - [Backtrack (f, d)]: the caller's [finish] frame may cut a discard and
+        retry against [d]'s remaining budget;
+      - [Abort (f, d)]: skips enclosing [finish] frames (mirroring an uncaught
         [raise] inside [finish]), intercepted only by the reachable-assert and
         term-abduction retry guards. *)
   type run_outcome =
     | Run_ok of converged
-    | Backtrack of Problem.failure
-    | Abort of Problem.failure
+    | Backtrack of Problem.failure * descent
+    | Abort of Problem.failure * descent
 
   (** Solve a normalized constraint system using the phase-driven loop.
       Returns [Ok result] on convergence and post-convergence settlement, or

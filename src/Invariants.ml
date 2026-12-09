@@ -2028,9 +2028,6 @@ let check_recursive_guards q chi_rec branches chi_ids =
       try check_chi chi_id
       with Exit | NumS.Projection_limit -> ()) chi_ids
 
-let check_recursive_guards_live q chi_rec branches chi_ids =
-  check_recursive_guards q chi_rec branches chi_ids
-
 let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
   (*[* List.iter

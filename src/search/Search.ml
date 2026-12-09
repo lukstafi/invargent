@@ -35,13 +35,6 @@ let retry_witness_names ~occupied ~fresh ~parameters (old_vs, old_phi) (vs, phi)
 let clear_num_budget_flags (f : solver_flags) : solver_flags =
   { f with num_timeout = false; num_candidates = false; num_fail = false }
 
-let merge_num_budget_flags ~saved (f : solver_flags) : solver_flags = {
-  f with
-  num_timeout = saved.num_timeout || f.num_timeout;
-  num_candidates = saved.num_candidates || f.num_candidates;
-  num_fail = saved.num_fail || f.num_fail;
-}
-
 (* Each [Abduction.abd] attempt resets its own abduction flags; preserve
    loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
    replacing the seven per-attempt abduction flags with the latest attempt's. *)
@@ -65,7 +58,6 @@ module Make
     solution : solution;
     residual : formula;
     retry_proposal : answer Pred.Map.t option;
-    rounds : int;
     flags : solver_flags;
     seen_finite_states : Sorts.finite_history;
   }
@@ -74,13 +66,17 @@ module Make
     final_round : int;
     residual : formula;
     solution : solution;
-    flags : solver_flags;
+  }
+
+  type descent = {
+    d_phase : Phase.t;
+    d_seen_finite_states : Sorts.finite_history;
   }
 
   type run_outcome =
     | Run_ok of converged
-    | Backtrack of failure
-    | Abort of failure
+    | Backtrack of failure * descent
+    | Abort of failure * descent
 
   type step_outcome =
     | Step_converged of converged
@@ -90,6 +86,7 @@ module Make
         cuts : formula;
         retry_proposal : answer Pred.Map.t;
         residual_for_retry : formula;
+        pure_finite_only : bool;
       }
     | Step_backtrack of failure
     | Step_abort of failure
@@ -213,10 +210,11 @@ module Make
           with Not_found -> [], []) rol in
 
     let step (st : state) : step_outcome =
-      last_round := st.rounds;
+      let round = st.phase.elapsed in
+      last_round := round;
       let facts = Phase.facts st.phase in
       Trace.pass ~restart:facts.is_restart ~retry:(st.retry_proposal <> None)
-        ~supplier:facts.recover_caps st.rounds;
+        ~supplier:facts.recover_caps round;
       let flags = st.flags in
       let { sol = sol1; rol = rol1 } = st.solution in
       try
@@ -493,7 +491,7 @@ module Make
             Host.abd q.op ~bvs ~xbvs ~orig_ren
               ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
               ~allow_fractional
-              ~round:st.rounds ~trace_site:"main" ~recover_caller
+              ~round ~trace_site:"main" ~recover_caller
               ~discard:st.discard abd_brs neg_cns1 in
           match abd_res with
           | Error f ->
@@ -612,7 +610,7 @@ module Make
                             Host.abd q'.op ~bvs:recbvs ~xbvs ~orig_ren
                               ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
                               ~allow_fractional
-                              ~round:st.rounds ~trace_site:"postcond"
+                              ~round ~trace_site:"postcond"
                               ~recover_caller:false ~discard:st.discard pbrs []
                           with
                           | Ok ((_, p_alien_eqs, (p_vs, dans_ans)), p_flags) ->
@@ -675,10 +673,10 @@ module Make
                     Pred.Map.add pred (vs, ans) acc) Pred.Map.empty sol2_list in
                 if Trace.answers_enabled () then (
                   Pred.Map.iter (fun p ans ->
-                      Trace.answer ~iter_no:st.rounds ~kind:Trace.Pre
+                      Trace.answer ~iter_no:round ~kind:Trace.Pre
                         (Pred.id p) (pr_to_str pr_ans ans)) sol2;
                   Pred.Map.iter (fun p ans ->
-                      Trace.answer ~iter_no:st.rounds ~kind:Trace.Post
+                      Trace.answer ~iter_no:round ~kind:Trace.Post
                         (Pred.id p) (pr_to_str pr_ans ans)) rol2);
                 let map_subformula m2 m1 =
                   List.for_all2 (fun (p2, (_, a2)) (p1, (_, a1)) ->
@@ -693,95 +691,101 @@ module Make
                   not dropped && finished1 && finished2 && finished3 in
                 if not facts.initial && finished then
                   Step_converged {
-                    final_round = st.rounds;
+                    final_round = round;
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
-                    flags;
                   }
-                else if facts.is_prologue_keep_sol && finished then
-                  let events : Phase.events = {
-                    postcond_restarted = !postcond_restarted;
-                    request_supplier = false;
-                    pure_finite_progress = false;
-                    prologue_finished = true;
-                  } in
-                  let next_phase =
-                    match Phase.next settings st.phase events with
-                    | Some p -> p
-                    | None -> assert false in
-                  let next_discard =
-                    if settings.use_prior_discards then st.discard
-                    else Host.no_discard in
-                  Step_advance_no_cut {
-                    phase = next_phase;
-                    discard = next_discard;
-                    solution = { sol = sol1; rol = rol2 };
-                    residual = ans_res;
-                    retry_proposal = None;
-                    rounds = st.rounds + 1;
-                    flags;
-                    seen_finite_states = st.seen_finite_states;
-                  }
-                else (
-                  if facts.check_recursive_guards && not finished1 &&
-                     st.retry_proposal = None && Host.is_empty_discard st.discard then
-                    Legacy.check_recursive_guards q chi_rec branches
-                      (List.map fst (Pred.Map.bindings sol1));
-                  let pure_progress, next_history =
-                    if st.phase.rounds_left > 0 then false, st.seen_finite_states
-                    else
-                      MS.pure_finite_progress
-                        ~enabled:settings.pure_lattice_bypass
-                        ~history:st.seen_finite_states
-                        ~dissoc_abdsj:pc.dissoc_abdsj
-                        ~dropped_from_sol:dropped
-                        ~rol1 ~rol2 ~sol1 ~sol2
-                        ~sort_discards:(fun s -> Host.sort_discards s st.discard) in
-                  let request_supplier =
-                    facts.can_try_supplier &&
-                    flags.unfinished_postcond &&
-                    finished1 && finished2 && finished3 &&
-                    not pc.dissoc_abdsj && not dropped &&
-                    settings.supplier_pass () in
-                  let events : Phase.events = {
-                    postcond_restarted = !postcond_restarted;
-                    request_supplier;
-                    pure_finite_progress = pure_progress;
-                    prologue_finished = false;
-                  } in
-                  match Phase.next settings st.phase events with
-                  | None ->
-                    let map_diff m2 m1 =
-                      concat_map2 (fun (_, (_, a2)) (_, (_, a1)) ->
-                          formula_diff a2 a1)
-                        (Pred.Map.bindings m2) (Pred.Map.bindings m1) in
-                    let unfinished1 = map_diff sol2 sol1 in
-                    let unfinished2 = map_diff rol2 rol1 in
-                    let unfinished3 = map_diff rol1 rol2 in
-                    let loc = formula_loc
-                        (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
-                    let flags = { flags with iter_timeout = true } in
-                    let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
-                    Step_abort { sort = Type_sort; exn; flags; limit = true }
+                else
+                  let prologue_advance =
+                    if facts.is_prologue_keep_sol && finished then
+                      Phase.next settings st.phase {
+                        postcond_restarted = !postcond_restarted;
+                        request_supplier = false;
+                        pure_finite_progress = false;
+                        prologue_finished = true;
+                      }
+                    else None in
+                  match prologue_advance with
                   | Some next_phase ->
                     let next_discard =
                       if settings.use_prior_discards then st.discard
                       else Host.no_discard in
-                    Step_continue {
-                      next = {
-                        phase = next_phase;
-                        discard = next_discard;
-                        solution = { sol = sol2; rol = rol2 };
-                        residual = ans_res;
-                        retry_proposal = None;
-                        rounds = st.rounds + 1;
-                        flags;
-                        seen_finite_states = next_history;
-                      };
-                      cuts = more_discard;
-                      retry_proposal = pc.g_rol;
-                      residual_for_retry = ans_res;
-                    })
+                    Step_advance_no_cut {
+                      phase = next_phase;
+                      discard = next_discard;
+                      solution = { sol = sol1; rol = rol2 };
+                      residual = ans_res;
+                      retry_proposal = None;
+                      flags;
+                      seen_finite_states = st.seen_finite_states;
+                    }
+                  | None ->
+                    if facts.check_recursive_guards && not finished1 &&
+                       st.retry_proposal = None && Host.is_empty_discard st.discard then
+                      Legacy.check_recursive_guards q chi_rec branches
+                        (List.map fst (Pred.Map.bindings sol1));
+                    let pure_progress, next_history =
+                      if st.phase.rounds_left > 0 then false, st.seen_finite_states
+                      else
+                        MS.pure_finite_progress
+                          ~enabled:settings.pure_lattice_bypass
+                          ~history:st.seen_finite_states
+                          ~dissoc_abdsj:pc.dissoc_abdsj
+                          ~dropped_from_sol:dropped
+                          ~rol1 ~rol2 ~sol1 ~sol2
+                          ~sort_discards:(fun s -> Host.sort_discards s st.discard) in
+                    let request_supplier =
+                      facts.can_try_supplier &&
+                      flags.unfinished_postcond &&
+                      finished1 && finished2 && finished3 &&
+                      not pc.dissoc_abdsj && not dropped &&
+                      settings.supplier_pass () in
+                    let events : Phase.events = {
+                      postcond_restarted = !postcond_restarted;
+                      request_supplier;
+                      pure_finite_progress = pure_progress;
+                      prologue_finished = false;
+                    } in
+                    match Phase.next settings st.phase events with
+                    | None ->
+                      let map_diff m2 m1 =
+                        concat_map2 (fun (_, (_, a2)) (_, (_, a1)) ->
+                            formula_diff a2 a1)
+                          (Pred.Map.bindings m2) (Pred.Map.bindings m1) in
+                      let unfinished1 = map_diff sol2 sol1 in
+                      let unfinished2 = map_diff rol2 rol1 in
+                      let unfinished3 = map_diff rol1 rol2 in
+                      let loc = formula_loc
+                          (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
+                      let loc = if loc = dummy_loc then formula_loc ans_res else loc in
+                      let flags = { flags with iter_timeout = true } in
+                      let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
+                      Step_abort { sort = Type_sort; exn; flags; limit = true }
+                    | Some next_phase ->
+                      let pure_finite_only =
+                        MS.is_pure_finite_step
+                          ~enabled:settings.pure_lattice_bypass
+                          ~dissoc_abdsj:pc.dissoc_abdsj
+                          ~dropped_from_sol:dropped
+                          ~rol1 ~rol2 ~sol1 ~sol2 in
+                      let next_discard =
+                        if settings.use_prior_discards then st.discard
+                        else Host.no_discard in
+                      Step_continue {
+                        next = {
+                          phase = next_phase;
+                          discard = next_discard;
+                          solution = { sol = sol2; rol = rol2 };
+                          residual = ans_res;
+                          retry_proposal = None;
+                          flags;
+                          seen_finite_states = next_history;
+                        };
+                        cuts = more_discard;
+                        retry_proposal = pc.g_rol;
+                        residual_for_retry = ans_res;
+                        pure_finite_only;
+                      }
       with
       | Sorts.Inconsistent_proposal (sort, exn) ->
         Step_backtrack { sort; exn; flags; limit = Host.is_solver_limit flags exn }
@@ -790,74 +794,102 @@ module Make
            steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
         Step_abort { sort; exn; flags; limit = Host.is_solver_limit flags exn } in
 
-    (* Termination argument (#349, mid-wave decision issuecomment-7554961187):
+    (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
+       rebased onto #339/#366):
        1. Round bound: [st.phase.rounds_left] starts at [settings.budget]
-          (default 11) and falls by 1 on every non-converged pass with no
-          refill, so the pass loop executes at most [settings.budget]
-          transitions (plus at most one [Nonrecursive_branches] advance when
-          invariants already stabilized on pass 1).
+          (default 11) and falls by 1 on every [step] entry — both forward
+          advances ({!Phase.next}) and backtracking retries ({!Phase.retry}) —
+          with no refill. Every [Backtrack] and [Abort] returns the failing
+          descent's [Phase.t], so retries never restore spent budget. Outside
+          the finite-domain bypass below, [run] executes at most
+          [settings.budget + 1] calls to [step] (or 3 when [budget = 1] and
+          [Nonrecursive_branches] finishes cleanly with [entries <= 2],
+          matching the unretried prologue guard).
        2. Finite-domain bypass: once [rounds_left = 0], only a finite-domain
-          sort with semantic equivalence ([Sort.S.finite_equiv]) may continue
-          via [pure_finite_progress], which halts as soon as a semantic
-          snapshot recurs in the finite quotient state space.
-       3. Single-pass backtracking retries: each retry adds a non-empty cut
-          via [Host.cut] and ends when abduction fails with nothing left to
-          cut; that inner bound belongs to abduction's own budgets.
-       4. Post-parity target: once parity with the old search is established,
+          sort with semantic equivalence ([Sort.S.finite_equiv]) may continue:
+          forward advances require a fresh semantic snapshot in the monotonic
+          [seen_finite_states] history ([pure_finite_progress]), and retries
+          require a pure-finite step adding a semantically new discard for that
+          sort ([has_new_finite_discard]). Both draw from finite quotient
+          spaces and halt once states or discards recur.
+       3. Post-parity target: once parity with the old search is established,
           the loop moves to the decided lexicographic measure
           [(least postcondition atom count since widening began,
             strengthening rounds left since it last fell)]
           by adding a budget refill on strict drops in [Phase.next]. *)
     let rec run (st : state) : run_outcome =
+      let descent_of (st : state) =
+        { d_phase = st.phase; d_seen_finite_states = st.seen_finite_states } in
       match step st with
       | Step_converged c -> Run_ok c
-      | Step_backtrack f -> Backtrack f
-      | Step_abort f -> Abort f
+      | Step_backtrack f -> Backtrack (f, descent_of st)
+      | Step_abort f -> Abort (f, descent_of st)
       | Step_advance_no_cut next_st -> run next_st
-      | Step_continue { next; cuts; retry_proposal; residual_for_retry } ->
+      | Step_continue { next; cuts; retry_proposal; residual_for_retry;
+                        pure_finite_only } ->
         match run next with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
-        | Backtrack orig_f ->
+        | Backtrack (orig_f, d) ->
           match Host.cut orig_f.sort cuts st.discard with
-          | None -> Abort orig_f
+          | None -> Abort (orig_f, d)
           | Some (cut_sort, next_discard) ->
-            let retry_st = {
-              st with
-              discard = next_discard;
-              residual = residual_for_retry;
-              retry_proposal = Some retry_proposal;
-            } in
-            if is_reachable_assert orig_f.exn then
-              let saved_flags = orig_f.flags in
-              let saved_round = !last_round in
-              let keep_original () =
-                last_round := saved_round;
-                Backtrack orig_f in
+            let allow_finite_retry =
+              d.d_phase.rounds_left <= 0 &&
+              pure_finite_only &&
+              MS.has_new_finite_discard ~sort:cut_sort
+                ~prev:(Host.sort_discards cut_sort st.discard)
+                ~next:(Host.sort_discards cut_sort next_discard) in
+            match Phase.retry ~allow_finite_retry st.phase ~after_failure:d.d_phase with
+            | None ->
+              let loc = match orig_f.exn with
+                | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
+                  when lc <> dummy_loc -> lc
+                | _ -> formula_loc cuts in
+              let flags = { orig_f.flags with iter_timeout = true } in
+              let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
+              Abort ({ sort = Type_sort; exn; flags; limit = true }, d)
+            | Some retry_phase ->
               let retry_st = {
-                retry_st with
-                flags = clear_num_budget_flags retry_st.flags;
+                st with
+                phase = retry_phase;
+                discard = next_discard;
+                residual = residual_for_retry;
+                retry_proposal = Some retry_proposal;
+                seen_finite_states = d.d_seen_finite_states;
               } in
-              match run retry_st with
-              | Run_ok c ->
-                Run_ok { c with flags = merge_num_budget_flags ~saved:saved_flags c.flags }
-              | Backtrack retry_f when retry_f.limit -> Backtrack retry_f
-              | Abort retry_f when retry_f.limit -> Abort retry_f
-              | Backtrack _ | Abort _ -> keep_original ()
-            else if cut_sort = Type_sort then
-              let saved_round = !last_round in
-              let keep_original () =
-                last_round := saved_round;
-                Backtrack orig_f in
-              match run retry_st with
-              | Backtrack { sort = Type_sort;
-                            exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ }
-              | Abort { sort = Type_sort;
-                        exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ } ->
-                keep_original ()
-              | other -> other
-            else
-              run retry_st in
+              if is_reachable_assert orig_f.exn then
+                let saved_round = !last_round in
+                let keep_original after_d =
+                  last_round := saved_round;
+                  Backtrack (orig_f, after_d) in
+                let retry_st = {
+                  retry_st with
+                  flags = clear_num_budget_flags retry_st.flags;
+                } in
+                match run retry_st with
+                | Run_ok _ as res -> res
+                | Backtrack (retry_f, rd) when retry_f.limit ->
+                  Backtrack (retry_f, rd)
+                | Abort (retry_f, rd) when retry_f.limit ->
+                  Abort (retry_f, rd)
+                | Backtrack (_, rd) | Abort (_, rd) -> keep_original rd
+              else if cut_sort = Type_sort then
+                let saved_round = !last_round in
+                let keep_original after_d =
+                  last_round := saved_round;
+                  Backtrack (orig_f, after_d) in
+                match run retry_st with
+                | Backtrack ({ sort = Type_sort;
+                               exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ },
+                             rd)
+                | Abort ({ sort = Type_sort;
+                           exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ },
+                         rd) ->
+                  keep_original rd
+                | other -> other
+              else
+                run retry_st in
 
     let initial_state = {
       phase = Phase.initial settings;
@@ -865,17 +897,16 @@ module Make
       solution = init_solution;
       residual = [];
       retry_proposal = None;
-      rounds = 0;
       flags = Defs.empty_solver_flags;
       seen_finite_states = Sorts.empty_finite_history;
     } in
 
     Trace.solve_begin ();
     match run initial_state with
-    | Backtrack f | Abort f ->
+    | Backtrack (f, _) | Abort (f, _) ->
       Trace.solve_end (if f.flags.iter_timeout then "timeout" else "failed") !last_round;
       Error (f, !last_round)
-    | Run_ok { final_round; residual = ans_res; solution = { sol; rol }; flags } ->
+    | Run_ok { final_round; residual = ans_res; solution = { sol; rol } } ->
       let check_arm residual_state (arm_prem, arm_guard, arm_loc) =
         let cnj =
           Quantifier.sb_formula_pred ~readonly:true q false rol sol arm_prem @
@@ -887,7 +918,10 @@ module Make
         with
         | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
         | Sort.Charge_limit -> None in
-      let settle_flags = ref flags in
+      (* The fixpoint loop converged; post-convergence refusals must not
+         inherit budget or dead-code flags left behind by earlier passes
+         (mirrors [Invariants.ml] #363). *)
+      let settle_flags = ref Defs.empty_solver_flags in
       try
         let residual_state = MS.satisfiable q MS.empty_state ans_res in
         let replacement =

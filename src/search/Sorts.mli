@@ -76,6 +76,27 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     Terms.answer -> Terms.answer ->
     Terms.hvsubst * Terms.typ * Terms.answer
 
+  (** Whether only finite-domain sorts ([S.finite_equiv = Some _]) still
+      carry non-trivial work after non-finite sorts stabilized on this step. *)
+  val is_pure_finite_step :
+    enabled:bool ->
+    dissoc_abdsj:bool ->
+    dropped_from_sol:bool ->
+    rol1:Terms.answer Problem.Pred.Map.t ->
+    rol2:Terms.answer Problem.Pred.Map.t ->
+    sol1:Terms.answer Problem.Pred.Map.t ->
+    sol2:Terms.answer Problem.Pred.Map.t ->
+    bool
+
+  (** Whether [sort] is a finite-domain sort ([S.finite_equiv = Some _]) and
+      [next] adds a discard formula not semantically equivalent to any element
+      of [prev]. *)
+  val has_new_finite_discard :
+    sort:Defs.sort ->
+    prev:Terms.formula list ->
+    next:Terms.formula list ->
+    bool
+
   (** Check whether finite-domain sorts (those with [S.finite_equiv = Some _])
       reached a semantically new state after non-finite sorts stabilized.
       Returns [(true, updated_history)] to continue past [Settings.t.budget],

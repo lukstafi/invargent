@@ -130,6 +130,6 @@ val check_hidden_extrema_live :
   rol:chi_subst -> sol:chi_subst ->
   Terms.formula -> NumDefs.formula option
 
-val check_recursive_guards_live :
+val check_recursive_guards :
   q_view -> (int, unit) Hashtbl.t ->
   (bool * Terms.formula * Terms.formula) list -> int list -> unit

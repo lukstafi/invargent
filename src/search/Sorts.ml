@@ -488,14 +488,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     (VarSet.elements (VarSet.inter res_vs vs2),
      Eqty (tdelta', res_tpar, lc_new) :: res)
 
-  let pure_finite_progress ~enabled ~history ~dissoc_abdsj ~dropped_from_sol
-      ~rol1 ~rol2 ~sol1 ~sol2 ~sort_discards =
-    if not enabled || dissoc_abdsj || dropped_from_sol then false, history
+  let finite_sorts_of_list () =
+    List.filter (fun (Sort.Sort (module S)) -> S.finite_equiv <> None) L.sorts
+
+  let pure_finite_parts ~enabled ~dissoc_abdsj ~dropped_from_sol
+      ~rol1 ~rol2 ~sol1 ~sol2 =
+    if not enabled || dissoc_abdsj || dropped_from_sol then None
     else
-      let finite_sorts =
-        List.filter (fun (Sort.Sort (module S)) -> S.finite_equiv <> None)
-          L.sorts in
-      if finite_sorts = [] then false, history
+      let finite_sorts = finite_sorts_of_list () in
+      if finite_sorts = [] then None
       else
         let is_finite_atom a =
           let s = atom_sort a in
@@ -517,42 +518,71 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               let n1 = non_finite_part a1 and n2 = non_finite_part a2 in
               subformula n2 n1 && subformula n1 n2)
             rol2 rol1 in
-        if not (non_fin_same_sol && non_fin_same_rol) then false, history
+        if not (non_fin_same_sol && non_fin_same_rol) then None
         else
           let has_atoms =
             List.exists (fun (Sort.Sort (module S)) ->
                 Pred.Map.exists (fun _ (_, a) -> S.sort_formula a <> []) rol2 ||
                 Pred.Map.exists (fun _ (_, a) -> S.sort_formula a <> []) sol2)
               finite_sorts in
-          if not has_atoms then false, history
-          else
-            let snap = {
-              rol = List.map (fun (p, (_, a)) -> Pred.id p, a)
-                  (Pred.Map.bindings rol2);
-              sol = List.map (fun (p, (_, a)) -> Pred.id p, a)
-                  (Pred.Map.bindings sol2);
-              discards = List.map (fun (Sort.Sort (module S)) ->
-                  S.sort, sort_discards S.sort) finite_sorts;
-            } in
-            let equiv_terms (Sort.Sort (module S)) f1 f2 =
-              match S.finite_equiv with
-              | None -> true
-              | Some eq -> eq (S.sort_formula f1) (S.sort_formula f2) in
-            let same_list s_mod r1 r2 =
-              List.length r1 = List.length r2 &&
-              List.for_all2 (fun (i1, f1) (i2, f2) ->
-                  i1 = i2 && equiv_terms s_mod f1 f2) r1 r2 in
-            let same_discards s_mod d1 d2 =
-              List.for_all (fun f1 -> List.exists (equiv_terms s_mod f1) d2) d1 &&
-              List.for_all (fun f2 -> List.exists (equiv_terms s_mod f2) d1) d2 in
-            let same_snap a b =
-              List.for_all (fun (Sort.Sort (module S) as s_mod) ->
-                  let d1 = List.assoc S.sort a.discards
-                  and d2 = List.assoc S.sort b.discards in
-                  same_discards s_mod d1 d2 &&
-                  same_list s_mod a.rol b.rol &&
-                  same_list s_mod a.sol b.sol)
-                finite_sorts in
-            if List.exists (same_snap snap) history then false, history
-            else true, snap :: history
+          if not has_atoms then None else Some finite_sorts
+
+  let is_pure_finite_step ~enabled ~dissoc_abdsj ~dropped_from_sol
+      ~rol1 ~rol2 ~sol1 ~sol2 =
+    pure_finite_parts ~enabled ~dissoc_abdsj ~dropped_from_sol
+      ~rol1 ~rol2 ~sol1 ~sol2 <> None
+
+  let has_new_finite_discard ~sort ~prev ~next =
+    match
+      List.find_opt
+        (fun (Sort.Sort (module S)) ->
+           S.handles_sort sort && S.finite_equiv <> None)
+        L.sorts
+    with
+    | None -> false
+    | Some (Sort.Sort (module S)) ->
+      match S.finite_equiv with
+      | None -> false
+      | Some eq ->
+        let prev_s = List.map S.sort_formula prev in
+        let next_s = List.map S.sort_formula next in
+        List.exists (fun f -> not (List.exists (eq f) prev_s)) next_s
+
+  let pure_finite_progress ~enabled ~history ~dissoc_abdsj ~dropped_from_sol
+      ~rol1 ~rol2 ~sol1 ~sol2 ~sort_discards =
+    match
+      pure_finite_parts ~enabled ~dissoc_abdsj ~dropped_from_sol
+        ~rol1 ~rol2 ~sol1 ~sol2
+    with
+    | None -> false, history
+    | Some finite_sorts ->
+      let snap = {
+        rol = List.map (fun (p, (_, a)) -> Pred.id p, a)
+            (Pred.Map.bindings rol2);
+        sol = List.map (fun (p, (_, a)) -> Pred.id p, a)
+            (Pred.Map.bindings sol2);
+        discards = List.map (fun (Sort.Sort (module S)) ->
+            S.sort, sort_discards S.sort) finite_sorts;
+      } in
+      let equiv_terms (Sort.Sort (module S)) f1 f2 =
+        match S.finite_equiv with
+        | None -> true
+        | Some eq -> eq (S.sort_formula f1) (S.sort_formula f2) in
+      let same_list s_mod r1 r2 =
+        List.length r1 = List.length r2 &&
+        List.for_all2 (fun (i1, f1) (i2, f2) ->
+            i1 = i2 && equiv_terms s_mod f1 f2) r1 r2 in
+      let same_discards s_mod d1 d2 =
+        List.for_all (fun f1 -> List.exists (equiv_terms s_mod f1) d2) d1 &&
+        List.for_all (fun f2 -> List.exists (equiv_terms s_mod f2) d1) d2 in
+      let same_snap a b =
+        List.for_all (fun (Sort.Sort (module S) as s_mod) ->
+            let d1 = List.assoc S.sort a.discards
+            and d2 = List.assoc S.sort b.discards in
+            same_discards s_mod d1 d2 &&
+            same_list s_mod a.rol b.rol &&
+            same_list s_mod a.sol b.sol)
+          finite_sorts in
+      if List.exists (same_snap snap) history then false, history
+      else true, snap :: history
 end
