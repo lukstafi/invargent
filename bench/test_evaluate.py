@@ -49,6 +49,7 @@ ROOT = os.path.dirname(BENCH_DIR)
 COMPARE_PY = os.path.join(BENCH_DIR, "compare.py")
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
+GEN_NUMBERS_PY = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
@@ -103,6 +104,59 @@ def run_floor(cli_args, env=None):
         text=True,
         timeout=180,
     )
+
+
+def _parse_tex_macros(tex_text):
+    return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
+
+
+def _gen_numbers_on(
+    tmp,
+    *,
+    header=(),
+    fieldnames=None,
+    rows=None,
+    raw_csv=None,
+    out_name="out",
+):
+    fake_root = os.path.join(tmp, "root")
+    results_dir = os.path.join(fake_root, "bench", "results")
+    if not os.path.isdir(results_dir):
+        os.makedirs(results_dir)
+        for rel in (
+            os.path.join("bench", "dsolve.tsv"),
+            os.path.join("bench", "liquidhaskell.tsv"),
+            os.path.join("bench", "results", "toolchain.txt"),
+        ):
+            shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
+    csv_path = os.path.join(results_dir, "results.csv")
+    if raw_csv is not None:
+        if isinstance(raw_csv, bytes):
+            with open(csv_path, "wb") as f:
+                f.write(raw_csv)
+        else:
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                f.write(raw_csv)
+    else:
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
+            for h in header:
+                f.write("# " + h + "\n")
+            if fieldnames is not None:
+                w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+                w.writeheader()
+                for r in rows:
+                    w.writerow(r)
+            else:
+                w = csv.writer(f)
+                for r in rows:
+                    w.writerow(r)
+    out_dir = os.path.join(tmp, out_name)
+    os.makedirs(out_dir, exist_ok=True)
+    proc = subprocess.run(
+        [sys.executable, "-B", GEN_NUMBERS_PY, "--root", fake_root, "--out", out_dir],
+        capture_output=True, text=True, timeout=60,
+    )
+    return proc, out_dir
 
 
 class ManifestAnnotationTest(unittest.TestCase):
@@ -1028,32 +1082,17 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertIn("- limits: " + expected_limits, md)
 
     def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
-        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-gen-numbers-", dir=temp_parent()
         ) as tmp:
-            fake_root = os.path.join(tmp, "root")
-            os.makedirs(os.path.join(fake_root, "bench", "results"))
-            for rel in (
-                os.path.join("bench", "dsolve.tsv"),
-                os.path.join("bench", "liquidhaskell.tsv"),
-                os.path.join("bench", "results", "toolchain.txt"),
-            ):
-                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
-            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src, \
-                 open(os.path.join(fake_root, "bench", "results", "results.csv"), "wb") as dst:
-                dst.write(
+            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
+                raw_csv = (
                     b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
                     b"# z3: Z3 version 5.4.1 - 64 bit\n"
                     b"# box: test-box\n"
+                    + src.read()
                 )
-                dst.write(src.read())
-            out_dir = os.path.join(tmp, "out")
-            os.makedirs(out_dir)
-            proc = subprocess.run(
-                [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
-                capture_output=True, text=True, timeout=60,
-            )
+            proc, out_dir = _gen_numbers_on(tmp, raw_csv=raw_csv)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
                 self.assertEqual(
@@ -1063,16 +1102,9 @@ class EvaluateSmokeTest(unittest.TestCase):
                 )
 
     def test_gen_numbers_separates_value_restriction_from_search_fails(self):
-        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
-
-        def parse_macros(tex_text):
-            return dict(
-                re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text)
-            )
-
         # Structural checks on the checked-in TeX files (independent of total
         # benchmark counts, which change on routine reruns).
-        macros = parse_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
+        macros = _parse_tex_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
         tables = read_text(os.path.join(ROOT, "doc", "icfp27", "tables.tex"))
         for tier in ("Dsolve", "Gadt", "Sprint", "All"):
             self.assertEqual(
@@ -1118,32 +1150,6 @@ class EvaluateSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-vr-", dir=temp_parent()
         ) as tmp:
-            fake_root = os.path.join(tmp, "root")
-            os.makedirs(os.path.join(fake_root, "bench", "results"))
-            for rel in (
-                os.path.join("bench", "dsolve.tsv"),
-                os.path.join("bench", "liquidhaskell.tsv"),
-                os.path.join("bench", "results", "toolchain.txt"),
-            ):
-                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
-
-            def run_gen(rows_to_write, fieldnames):
-                csv_path = os.path.join(fake_root, "bench", "results", "results.csv")
-                with open(csv_path, "w", encoding="utf-8", newline="") as f:
-                    for h in header:
-                        f.write("# " + h + "\n")
-                    w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-                    w.writeheader()
-                    for r in rows_to_write:
-                        w.writerow(r)
-                out_dir = os.path.join(tmp, "out")
-                os.makedirs(out_dir, exist_ok=True)
-                proc = subprocess.run(
-                    [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
-                    capture_output=True, text=True, timeout=60,
-                )
-                return proc, out_dir
-
             # 1. Free-text note mentioning #261 and non-rejects rows with VR/syntax
             #    details leave all three counts unchanged.
             mutated = [dict(r) for r in base_rows]
@@ -1154,9 +1160,11 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = "The definition of bcopy is not a value, so its type cannot be generalized over a"
                 elif r["program"] == "liquid_dotprod":
                     r["detail"] = "Syntax error"
-            proc, out_dir = run_gen(mutated, legacy_cols)
+            proc, out_dir = _gen_numbers_on(
+                tmp, header=header, fieldnames=legacy_cols, rows=mutated
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr)
             self.assertEqual(int(got["AllParseErrors"]), base_pe)
             self.assertEqual(int(got["AllSearchFails"]), base_sf)
@@ -1173,16 +1181,20 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = trunc_detail
                 elif r["program"] == "pointwise_head":
                     r["detail"] = "Syntax error: expected datatype"
-            proc, out_dir = run_gen(mutated, legacy_cols)
+            proc, out_dir = _gen_numbers_on(
+                tmp, header=header, fieldnames=legacy_cols, rows=mutated
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
             self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
             self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
 
             # 3. Missing both rejection_kind and detail fails closed.
             cols_no_detail = [c for c in legacy_cols if c != "detail"]
-            proc, _ = run_gen(base_rows, cols_no_detail)
+            proc, _ = _gen_numbers_on(
+                tmp, header=header, fieldnames=cols_no_detail, rows=base_rows
+            )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no 'detail' column", proc.stderr)
 
@@ -1303,17 +1315,10 @@ class RejectionKindTest(unittest.TestCase):
         self.assertNotIn("rejection_kind", res)
 
     def test_gen_numbers_reads_rejection_kind_column_and_fails_closed(self):
-        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
-
-        def parse_macros(tex_text):
-            return dict(
-                re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text)
-            )
-
         header, base_cols, base_rows = evaluate.read_csv_with_header(
             os.path.join(ROOT, "bench", "results", "results.csv")
         )
-        base_macros = parse_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
+        base_macros = _parse_tex_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
         base_vr = int(base_macros["AllValueRestriction"])
         base_pe = int(base_macros["AllParseErrors"])
         base_sf = int(base_macros["AllSearchFails"])
@@ -1336,34 +1341,10 @@ class RejectionKindTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-rk-", dir=temp_parent()
         ) as tmp:
-            fake_root = os.path.join(tmp, "root")
-            os.makedirs(os.path.join(fake_root, "bench", "results"))
-            for rel in (
-                os.path.join("bench", "dsolve.tsv"),
-                os.path.join("bench", "liquidhaskell.tsv"),
-                os.path.join("bench", "results", "toolchain.txt"),
-            ):
-                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
-
-            def run_gen(rows_to_write, fieldnames):
-                csv_path = os.path.join(fake_root, "bench", "results", "results.csv")
-                with open(csv_path, "w", encoding="utf-8", newline="") as f:
-                    for h in header:
-                        f.write("# " + h + "\n")
-                    w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-                    w.writeheader()
-                    for r in rows_to_write:
-                        w.writerow(r)
-                out_dir = os.path.join(tmp, "out")
-                os.makedirs(out_dir, exist_ok=True)
-                proc = subprocess.run(
-                    [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
-                    capture_output=True, text=True, timeout=60,
-                )
-                return proc, out_dir
-
             # 1. Exact parity on committed rows once rejection_kind is populated.
-            proc, out_dir = run_gen(typed_rows, cols_with_kind)
+            proc, out_dir = _gen_numbers_on(
+                tmp, header=header, fieldnames=cols_with_kind, rows=typed_rows
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
                 self.assertEqual(
@@ -1383,9 +1364,11 @@ class RejectionKindTest(unittest.TestCase):
                 elif r["program"] == "pointwise_head":
                     r["detail"] = ""
                     r["rejection_kind"] = "parse_error"
-            proc, out_dir = run_gen(overridden, cols_with_kind)
+            proc, out_dir = _gen_numbers_on(
+                tmp, header=header, fieldnames=cols_with_kind, rows=overridden
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             tables = read_text(os.path.join(out_dir, "tables.tex"))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
             self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
@@ -1399,9 +1382,11 @@ class RejectionKindTest(unittest.TestCase):
 
             # 3. With rejection_kind present, detail column is not required.
             cols_no_detail = [c for c in cols_with_kind if c != "detail"]
-            proc, out_dir = run_gen(overridden, cols_no_detail)
+            proc, out_dir = _gen_numbers_on(
+                tmp, header=header, fieldnames=cols_no_detail, rows=overridden
+            )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            got_no_detail = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            got_no_detail = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got_no_detail["AllValueRestriction"]), base_vr + 1)
             self.assertEqual(int(got_no_detail["AllParseErrors"]), base_pe + 1)
             self.assertEqual(int(got_no_detail["AllSearchFails"]), base_sf - 2)
@@ -1425,24 +1410,19 @@ class RejectionKindTest(unittest.TestCase):
             ]
             for label, bad_rows, expected_msg in negative_cases:
                 with self.subTest(label=label):
-                    proc, _ = run_gen(bad_rows, cols_with_kind)
+                    proc, _ = _gen_numbers_on(
+                        tmp, header=header, fieldnames=cols_with_kind, rows=bad_rows
+                    )
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn(expected_msg, proc.stderr, label)
 
             # Duplicate rejection_kind column fails closed.
-            dup_csv = os.path.join(fake_root, "bench", "results", "results.csv")
-            with open(dup_csv, "w", encoding="utf-8", newline="") as f:
-                for h in header:
-                    f.write("# " + h + "\n")
-                w = csv.writer(f)
-                w.writerow(cols_with_kind + ["rejection_kind"])
-                for r in typed_rows:
-                    w.writerow([r.get(c, "") for c in cols_with_kind] + [r.get("rejection_kind", "")])
-            out_dir = os.path.join(tmp, "out-dup")
-            os.makedirs(out_dir, exist_ok=True)
-            proc = subprocess.run(
-                [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
-                capture_output=True, text=True, timeout=60,
+            dup_rows = [cols_with_kind + ["rejection_kind"]] + [
+                [r.get(c, "") for c in cols_with_kind] + [r.get("rejection_kind", "")]
+                for r in typed_rows
+            ]
+            proc, _ = _gen_numbers_on(
+                tmp, header=header, rows=dup_rows, out_name="out-dup"
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("duplicate CSV columns", proc.stderr)
@@ -1767,10 +1747,22 @@ class EntryAnyControlsTest(unittest.TestCase):
                     f.write("# ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS) + "\n")
                     f.write("# ablation_mode: reached\n")
                     f.write("# limit: InvarGenT 180 s per run, 1 runs in parallel\n")
-                    w = csv.writer(f)
-                    w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
-                    w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
-                                "accepts", "0.01", "reached: ", "", "", broader_hash, ""])
+                    w = csv.DictWriter(f, fieldnames=list(evaluate.ABLATION_REQUIRED_COLS))
+                    w.writeheader()
+                    w.writerow({
+                        "program": "broader_guard",
+                        "tier": "sprint",
+                        "strategy": "none",
+                        "outcome": "accepts",
+                        "time": "0.01",
+                        "baseline": "accepts",
+                        "baseline_time": "0.01",
+                        "detail": "reached: ",
+                        "budget_hints": "",
+                        "flags": "",
+                        "fixture_sha256": broader_hash,
+                        "tags": "",
+                    })
                 by_name = {"broader_guard": ["broader_guard", "sprint", "", "", ""]}
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
