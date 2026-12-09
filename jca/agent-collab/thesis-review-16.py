@@ -23,7 +23,7 @@ def main():
     halves = (HERE / "rational_endpoints.gadt").read_text()
     sorted_indices = replay_support.sorted_indices(exe)
     legacy_halves = halves.replace("∀x[1/2≤x ∧ x≤3/2]. Num x", "∀i[1/2≤i ∧ i≤3/2]. Num i")
-    legacy_numeric = numeric.replace("Integer", "Num").replace(" : int", " : num")
+    legacy_numeric = replay_support.int_source(numeric, False)
     if not sorted_indices:
         numeric = legacy_numeric
     with tempfile.TemporaryDirectory() as tmp:

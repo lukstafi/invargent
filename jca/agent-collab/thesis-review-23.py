@@ -55,12 +55,6 @@ def separate(source):
         "let rec f t =", helper[1] + "\n\nlet rec f t =")
 
 
-def adapt_int(source, sorted_indices):
-    if sorted_indices:
-        return source.replace(" : num", " : int").replace("Num ", "Integer ")
-    return source.replace(" : int", " : num").replace("Integer ", "Num ")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("invargent", type=Path)
@@ -73,12 +67,12 @@ def main():
     num_sort = "int" if sorted_indices else "num"
     num_ty = "Integer" if sorted_indices else "Num"
     ml_ty = "integer" if sorted_indices else "num"
-    down = adapt_int(DOWN, sorted_indices)
-    up = adapt_int(UP, sorted_indices)
-    note_decl = adapt_int(NOTE, sorted_indices)
-    packed = adapt_int((HERE / "local_packed_guard.gadt").read_text(), sorted_indices)
-    opposite = adapt_int((HERE / "opposite_package.gadt").read_text(), sorted_indices)
-    coordinate = adapt_int((HERE / "state_coordinate.gadt").read_text(), sorted_indices)
+    down = replay_support.int_source(DOWN, sorted_indices)
+    up = replay_support.int_source(UP, sorted_indices)
+    note_decl = replay_support.int_source(NOTE, sorted_indices)
+    packed = replay_support.int_source((HERE / "local_packed_guard.gadt").read_text(), sorted_indices)
+    opposite = replay_support.int_source((HERE / "opposite_package.gadt").read_text(), sorted_indices)
+    coordinate = replay_support.int_source((HERE / "state_coordinate.gadt").read_text(), sorted_indices)
     dead, calls = arm(packed)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -112,7 +106,7 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
         flagged = packed.replace("external let seed", flag + "external let seed").replace(
             "match returned with r when 1 <= r", "match flag returned with Pos")
         check("refined_numeric_pattern", flagged)
-        typed = adapt_int(type_guard(packed), sorted_indices)
+        typed = replay_support.int_source(type_guard(packed), sorted_indices)
         check("refined_type_pattern", typed)
         check("possible_type_pattern", typed.replace("= relay KMark", "= relay KBox"),
               error="Quantifier violation")
@@ -140,7 +134,7 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
         check("coordinate_alone", coordinate.partition("\ntest (")[0])
         if args.before_placement:
             prior = args.before_placement.resolve(strict=True)
-            prior_coord = adapt_int(coordinate, replay_support.sorted_indices(prior))
+            prior_coord = replay_support.int_source(coordinate, replay_support.sorted_indices(prior))
             for budget in (1, 10000):
                 check(f"prior_coordinate_{budget}", prior_coord, budget=budget,
                       binary=prior, error="numerical abduction failed")
@@ -152,8 +146,8 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
         if args.before:
             old = args.before.resolve(strict=True)
             old_sorted = replay_support.sorted_indices(old)
-            check("old_joint", adapt_int(packed, old_sorted), budget=10000, binary=old, error="Type mismatch")
-            check("old_type_guard", adapt_int(typed, old_sorted), binary=old, error="Type mismatch")
+            check("old_joint", replay_support.int_source(packed, old_sorted), budget=10000, binary=old, error="Type mismatch")
+            check("old_type_guard", replay_support.int_source(typed, old_sorted), binary=old, error="Type mismatch")
         if args.trace:
             traced = args.trace.resolve(strict=True)
             traced_sorted = replay_support.sorted_indices(traced)
@@ -163,7 +157,7 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
                 if traced_sorted == sorted_indices:
                     return src_path
                 dst = root / ("trace_" + name + ".gadt")
-                dst.write_text(adapt_int(src_path.read_text(), traced_sorted))
+                dst.write_text(replay_support.int_source(src_path.read_text(), traced_sorted))
                 return dst
 
             def events(name, budget):

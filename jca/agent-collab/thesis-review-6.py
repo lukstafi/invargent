@@ -69,9 +69,7 @@ def main():
         if sorted_indices:
             split = Path(tmp, "split_capped_climb.gadt")
             split.write_text(
-                split_path.read_text(encoding="utf-8")
-                .replace("datatype StepResult : num * num", "datatype StepResult : int * int")
-                .replace("Num ", "Integer "),
+                replay_support.int_source(split_path.read_text(encoding="utf-8"), True),
                 encoding="utf-8",
             )
         else:

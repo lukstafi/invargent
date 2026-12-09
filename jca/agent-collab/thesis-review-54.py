@@ -28,12 +28,6 @@ def run(compiler, source, *, accept=True, options=()):
                ("Contradiction in ", "No answer", "abduction failed")), c
 
 
-def adapt_int(source, sorted_indices):
-    if sorted_indices:
-        return source
-    return source.replace(" : int * int", " : num * num").replace("Integer ", "Num ")
-
-
 def grid(slopes, *, sorted_indices=True):
     sort = "int" if sorted_indices else "num"
     names = ["Origin", "East", "North", "Top", "Back"][:1+len(slopes)]
@@ -43,7 +37,7 @@ def grid(slopes, *, sorted_indices=True):
         lines.append(f"datacons {name} : Grid ({indices})")
     values = list(zip(names, [0, *slopes]))
     lines.append("let f = function " + " | ".join(f"{k} -> {v}" for k, v in values))
-    lines.append(adapt_int(VERIFY, sorted_indices))
+    lines.append(replay_support.int_source(VERIFY, sorted_indices))
     calls = ", ".join(f"verify (f {k}) {v}" for k, v in values)
     lines.append(f"let samples = ({calls})")
     return "\n".join(lines)
@@ -57,7 +51,7 @@ def box(arity, *, sorted_indices=True):
     args = [f"x{k}" for k in range(arity)]
     bounded = "Bounds (" + ",".join(public) + ")"
     premise = " ∧ ".join(f"{h}≤{i}" for h, i in zip(hidden, public))
-    within = "external let within" + adapt_int(BOX, sorted_indices).split("external let within")[1].split("let check")[0]
+    within = "external let within" + replay_support.int_source(BOX, sorted_indices).split("external let within")[1].split("let check")[0]
     return "\n".join([
         "datatype Bounds : " + " * ".join([sort] * arity),
         f"datacons Bounded : ∀{','.join(public + hidden)}[{premise}]. " +
@@ -71,8 +65,8 @@ def box(arity, *, sorted_indices=True):
 def check(compiler, before):
     sorted_indices = replay_support.sorted_indices(compiler)
     num_ty = "Integer" if sorted_indices else "Num"
-    source_all = adapt_int(SOURCE, sorted_indices)
-    box_src = adapt_int(BOX, sorted_indices)
+    source_all = replay_support.int_source(SOURCE, sorted_indices)
+    box_src = replay_support.int_source(BOX, sorted_indices)
     run(compiler, source_all)
     run(compiler, source_all + "\nlet bad = verify (value East) 8\n", accept=False)
     run(compiler, source_all + "\nlet bad = check (Bounded (3,4)) 6\n", accept=False)
@@ -82,8 +76,8 @@ def check(compiler, before):
         before_sorted = replay_support.sorted_indices(before)
         before_ty = "Integer" if before_sorted else "Num"
         for source, name, annotation in [
-            (adapt_int(AXIS, before_sorted), "value", f"∀i,j. Axis (i,j) → {before_ty} (7 i + 11 j)"),
-            (adapt_int(BOX, before_sorted), "check", f"∀i,j,k[i+j≤k]. Bounds (i,j) → {before_ty} k → Bool"),
+            (replay_support.int_source(AXIS, before_sorted), "value", f"∀i,j. Axis (i,j) → {before_ty} (7 i + 11 j)"),
+            (replay_support.int_source(BOX, before_sorted), "check", f"∀i,j,k[i+j≤k]. Bounds (i,j) → {before_ty} k → Bool"),
         ]:
             run(before, source, accept=False)
             run(before, source.replace(f"let {name} =", f"let {name} : {annotation} ="))

@@ -59,6 +59,7 @@ import ast
 import builtins
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -103,6 +104,19 @@ def index_names(compiler):
     if sorted_indices(compiler):
         return ("x", "y", "z"), "w", "Integer"
     return ("i", "j", "k"), "n", "Num"
+
+
+def int_source(source, sorted_flag):
+    """Rewrite int/Integer vs legacy num/Num syntax for integer-index programs."""
+    src_sort, dst_sort = ("num", "int") if sorted_flag else ("int", "num")
+    src_ty, dst_ty = ("Num", "Integer") if sorted_flag else ("Integer", "Num")
+    lines = []
+    for line in source.splitlines(keepends=True):
+        if line.startswith("datatype ") and ":" in line:
+            head, kind = line.split(":", 1)
+            line = head + ":" + re.sub(rf"\b{src_sort}\b", dst_sort, kind)
+        lines.append(re.sub(rf"\b{src_ty}\b", dst_ty, line))
+    return "".join(lines)
 
 
 def _env_check_timeout_ms():
@@ -197,9 +211,6 @@ class _Saver:
         self.directory.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, self.directory / (stem + ".gadt"))
         (self.directory / (stem + ".args")).write_text(options + "\n", encoding="utf-8")
-
-    def wrap(self, original):
-        return _wrap_compiler_run(original, self)
 
 
 def _wrap_compiler_run(original, saver=None):

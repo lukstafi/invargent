@@ -15,7 +15,6 @@ import z3
 A = (F(1), F(0), F(1))
 LEGACY_COORDS = ("i", "j", "k", "l", "m")
 NUM_COORDS = ("x", "y", "z", "w", "x1")
-COORDS = NUM_COORDS[:3]
 
 
 def action(matrix, v):

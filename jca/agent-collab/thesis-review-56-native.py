@@ -45,7 +45,7 @@ def checks(exe, before, folder):
         vals = (HERE/"constructor_value_bounds.gadt").read_text()
         cycs = (HERE/"affine_cyclic_values.gadt").read_text()
         if not target_sorted:
-            vals = vals.replace(" : int", " : num").replace(" : type * int", " : type * num").replace("Integer ", "Num ")
+            vals = replay_support.int_source(vals, False)
             cycs = re.sub(r"\b[xyz]\b", lambda m: {"x": "i", "y": "j", "z": "n"}[m.group(0)], cycs)
         return vals, cycs
 
