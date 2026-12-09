@@ -8029,14 +8029,18 @@ let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
     separating_guard ~variables ~live ~forbidden ~fuel ~accept loc in
   if VarSet.cardinal variables <= separating_guard_max_variables
   then search variables else
-    let rec subsets k = function
-      | _ when k = 0 -> [[]]
-      | [] -> []
-      | v::vs -> List.map (fun s -> v::s) (subsets (k-1) vs) @ subsets k vs in
     let vs = VarSet.elements variables in
+    let rec search_subsets k chosen = function
+      | _ when guard_separator_exhausted () -> None
+      | _ when k = 0 -> search chosen
+      | [] -> None
+      | v::vs ->
+        match search_subsets (k - 1) (VarSet.add v chosen) vs with
+        | Some _ as guard -> guard
+        | None -> search_subsets k chosen vs in
     let rec of_size k =
       if k > separating_guard_max_variables || guard_separator_exhausted () then None else
-        match find_map (fun s -> search (vars_of_list s)) (subsets k vs) with
+        match search_subsets k VarSet.empty vs with
         | None -> of_size (k+1)
         | guard -> guard in
     of_size 1
