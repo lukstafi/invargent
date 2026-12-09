@@ -12,18 +12,22 @@ bench/dsolve.tsv and bench/liquidhaskell.tsv. A count with missing
 measurements stays open until the table is rerun.
 
 Rejection classification boundary: only rows with ``invargent == "rejects"``
-are subdivided, using ``results.csv``'s ``detail`` column alone (free-text
-``note`` cells, ``bench/programs.tsv``, and non-``rejects`` outcomes are
-deliberately not scanned):
-- Value-restriction refusals match the closed two-pattern allowlist of the
-  compiler diagnostics in ``src/Terms.ml`` (``non_value_letrec_msg`` and
-  ``non_value_generalized_msg``), up to ``bench/evaluate.py``'s 160-character
-  ``detail`` truncation (identifiers short enough that the fixed diagnostic
-  prefix fits within 160 characters).
-- Parse errors match ``"Syntax error"`` or the prefixes ``"Syntax error: "``
-  and ``"Lexer error: "`` emitted by ``src/InvarGenT.ml``, ``src/Parser.mly``,
-  and ``src/Lexer.mll``.
-- Remaining ``"rejects"`` rows count as ``search_fails``.
+are subdivided (free-text ``note`` cells, ``bench/programs.tsv``, and
+non-``rejects`` outcomes are deliberately not scanned):
+- When ``results.csv`` includes the ``rejection_kind`` column, ``gen_numbers.py``
+  reads that closed allowlist (``value_restriction``, ``parse_error``,
+  ``search_failure``) directly without inspecting ``detail``, and fails closed
+  on missing, unknown, or non-blank non-``rejects`` values or duplicate CSV
+  columns.
+- Only when ``results.csv`` lacks the ``rejection_kind`` column (legacy
+  committed tables until regenerated) does it fall back to matching ``detail``
+  against the closed compiler-template allowlist: ``src/Terms.ml``
+  (``non_value_letrec_msg`` and ``non_value_generalized_msg``, up to
+  ``bench/evaluate.py``'s 160-character truncation), ``"Syntax error"``,
+  ``"Syntax error: "``, and ``"Lexer error: "`` (``src/InvarGenT.ml``,
+  ``src/Parser.mly``, ``src/Lexer.mll``), with remaining ``"rejects"`` rows
+  counted as ``search_fails``. Missing both ``rejection_kind`` and ``detail``
+  fails closed.
 """
 import argparse
 import csv
@@ -43,6 +47,7 @@ MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
         "liquid_fft", "liquid_simplex", "liquid_gauss"]
 TBD = r"\tbd{}"
+REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
 _DETAIL_MAX_LEN = 160
 _NON_VALUE_LETREC_PREFIX = re.compile(
     r"^The right-hand side of let rec (\S+) is not a value: "
@@ -56,32 +61,64 @@ _NON_VALUE_GENERALIZED = re.compile(
 )
 
 
+def rejection_kind(row):
+    """Return the rejection kind for a `rejects` row, or None for other outcomes.
+
+    Reads the structured `rejection_kind` column when present (failing closed
+    on missing, unknown, or misplaced values). Falls back to matching `detail`
+    only on legacy CSVs lacking the `rejection_kind` column.
+    """
+    outcome = row["invargent"]
+    if "rejection_kind" in row:
+        kind = row["rejection_kind"]
+        if outcome != "rejects":
+            if kind != "":
+                raise ValueError(
+                    "%s: unexpected rejection_kind %r for invargent=%r"
+                    % (row.get("program", "?"), kind, outcome)
+                )
+            return None
+        if kind not in REJECTION_KINDS:
+            raise ValueError(
+                "%s: invalid rejection_kind %r for rejected row (expected one of %s)"
+                % (row.get("program", "?"), kind, ", ".join(sorted(REJECTION_KINDS)))
+            )
+        return kind
+    if outcome != "rejects":
+        return None
+    detail = row["detail"]
+    if detail is None:
+        raise ValueError(
+            "%s: malformed CSV row (missing 'detail' cell)"
+            % row.get("program", "?")
+        )
+    if detail:
+        m = _NON_VALUE_LETREC_PREFIX.match(detail)
+        if m is not None:
+            expected = (
+                "The right-hand side of let rec " + m.group(1) + _NON_VALUE_LETREC_SUFFIX
+            )[:_DETAIL_MAX_LEN]
+            if detail == expected:
+                return "value_restriction"
+        if _NON_VALUE_GENERALIZED.fullmatch(detail) is not None:
+            return "value_restriction"
+        if (
+            detail == "Syntax error"
+            or detail.startswith("Syntax error: ")
+            or detail.startswith("Lexer error: ")
+        ):
+            return "parse_error"
+    return "search_failure"
+
+
 def is_value_restriction(row):
     """True when a rejected row failed the value restriction (src/Terms.ml)."""
-    if row["invargent"] != "rejects":
-        return False
-    detail = row["detail"]
-    if not detail:
-        return False
-    m = _NON_VALUE_LETREC_PREFIX.match(detail)
-    if m is not None:
-        expected = (
-            "The right-hand side of let rec " + m.group(1) + _NON_VALUE_LETREC_SUFFIX
-        )[:_DETAIL_MAX_LEN]
-        return detail == expected
-    return _NON_VALUE_GENERALIZED.fullmatch(detail) is not None
+    return rejection_kind(row) == "value_restriction"
 
 
 def is_parse_error(row):
     """True when a rejected row failed to lex or parse before search."""
-    if row["invargent"] != "rejects":
-        return False
-    detail = row["detail"]
-    return (
-        detail == "Syntax error"
-        or detail.startswith("Syntax error: ")
-        or detail.startswith("Lexer error: ")
-    )
+    return rejection_kind(row) == "parse_error"
 
 
 def tex(s):
@@ -120,19 +157,39 @@ def main():
     with open(path("bench", "results", "results.csv"), encoding="utf-8", newline="") as f:
         lines = iter(f)
         first = next((line for line in lines if not line.startswith("#")), None)
-        rows = list(csv.DictReader(itertools.chain([first], lines))) if first is not None else []
+        if first is not None:
+            reader = csv.DictReader(itertools.chain([first], lines))
+            fieldnames = list(reader.fieldnames or [])
+            rows = list(reader)
+        else:
+            fieldnames, rows = [], []
+    seen_fields = set()
+    dup_fields = []
+    for col in fieldnames:
+        if col in seen_fields and col not in dup_fields:
+            dup_fields.append(col)
+        seen_fields.add(col)
+    if dup_fields:
+        sys.exit("gen_numbers.py: results.csv has duplicate CSV columns: %s"
+                 % ", ".join(dup_fields))
     by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
-    missing = [s for s in SOLVERS if rows and s not in rows[0]]
+    missing = [s for s in SOLVERS if rows and s not in fieldnames]
     if missing:
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
                  % ", ".join(missing))
-    if rows and "detail" not in rows[0]:
-        sys.exit("gen_numbers.py: results.csv has no 'detail' column: "
-                 "cannot separate value-restriction refusals from search failures")
-    solvers = SOLVERS + (["golem"] if rows and "golem" in rows[0] else [])
+    if rows and "rejection_kind" not in fieldnames and "detail" not in fieldnames:
+        sys.exit("gen_numbers.py: results.csv has no 'rejection_kind' column and "
+                 "no 'detail' column: cannot separate value-restriction refusals "
+                 "from search failures")
+    try:
+        for r in rows:
+            rejection_kind(r)
+    except ValueError as e:
+        sys.exit("gen_numbers.py: %s" % e)
+    solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     toolchain = {}
     for line in open(path("bench", "results", "toolchain.txt"), encoding="utf-8"):
@@ -182,14 +239,9 @@ def main():
             "unannotated": sum(r["annotations"] == "0" for r in acc),
             "checker": sum(r["invargent"] == "checker rejects" for r in rs),
             "rejects": sum(r["invargent"] == "rejects" for r in rs),
-            "value_restriction": sum(is_value_restriction(r) for r in rs),
-            "parse_errors": sum(is_parse_error(r) for r in rs),
-            "search_fails": sum(
-                r["invargent"] == "rejects"
-                and not is_value_restriction(r)
-                and not is_parse_error(r)
-                for r in rs
-            ),
+            "value_restriction": sum(rejection_kind(r) == "value_restriction" for r in rs),
+            "parse_errors": sum(rejection_kind(r) == "parse_error" for r in rs),
+            "search_fails": sum(rejection_kind(r) == "search_failure" for r in rs),
             "timeout": sum(r["invargent"] == "timeout" for r in rs),
             "default_flags": sum(not r["flags"].strip() for r in rs),
             "with_predicates": sum(has_predicates(r) for r in acc),
@@ -366,9 +418,10 @@ def main():
                    "checker rejects": "checker rej.", "timeout": "timeout"}
         for r in sorted(rows, key=lambda r: (TIERS.index(r["tier"]), r["program"])):
             acc = r["invargent"] == "accepts"
-            if is_value_restriction(r):
+            kind = rejection_kind(r)
+            if kind == "value_restriction":
                 row_verdict = "value restr."
-            elif is_parse_error(r):
+            elif kind == "parse_error":
                 row_verdict = "parse error"
             else:
                 row_verdict = verdict[r["invargent"]]

@@ -23,8 +23,8 @@ TIMINGS = {"time", "infer_time", "baseline_time"} | {
     solver + "_time" for solver in SOLVER_FIELDS
 }
 VERDICTS = {
-    "invargent", "checker_verdict", "outcome", "baseline", "first_outcome",
-    "answer_solves", "answer_solves_int", "any_answer_solves",
+    "invargent", "checker_verdict", "rejection_kind", "outcome", "baseline",
+    "first_outcome", "answer_solves", "answer_solves_int", "any_answer_solves",
     "any_answer_solves_int", "any_expected", "any_expected_int", "any_export",
     "horn_export",
 } | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS}
