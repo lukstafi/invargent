@@ -3082,7 +3082,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     List.exists (function PredVarB (i, _, _, _) -> is_rec_exchi i | _ -> false) prem in
   let search brs =
     match start brs with
-    | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
+    | Aux.Left (Type_sort, orig_e) as err when Strategy.on Strategy.call_inputs ->
       preserve_reachable_assert err (fun () ->
           let saved_err_flags = Defs.save_solver_flags () in
           let callers, producers = List.partition opens_result_at_caller brs in
@@ -3090,10 +3090,15 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
             match start ~call_inputs producers with
+            | Aux.Left (_, retry_e) as limit
+              when is_reachable_assert orig_e && is_solver_limit retry_e ->
+              limit, None
             | Aux.Left _ ->
               Defs.restore_solver_flags saved_err_flags;
               err, None
-            | exception (NoAnswer _ | Contradiction _) ->
+            | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
+              if is_reachable_assert orig_e && is_solver_limit retry_e then
+                raise retry_e;
               Defs.restore_solver_flags saved_err_flags;
               err, None
             | exception Failure msg when msg = "int_of_big_int" ->
@@ -3144,7 +3149,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let answer =
     try
       let result = match search brs with
-        | Aux.Left (Type_sort, _) as err
+        | Aux.Left (Type_sort, orig_e) as err
           when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
           preserve_reachable_assert err (fun () ->
               let external_premise p =
@@ -3167,10 +3172,15 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
               Trace.solve_retry "guardless_callers";
               match search (List.map strengthen brs) with
               | Aux.Right _ as answer -> answer
+              | Aux.Left (_, retry_e) as limit
+                when is_reachable_assert orig_e && is_solver_limit retry_e ->
+                limit
               | Aux.Left _ ->
                 Defs.restore_solver_flags saved_err_flags;
                 err
-              | exception (NoAnswer _ | Contradiction _) ->
+              | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
+                if is_reachable_assert orig_e && is_solver_limit retry_e then
+                  raise retry_e;
                 Defs.restore_solver_flags saved_err_flags;
                 err
               | exception Failure msg when msg = "int_of_big_int" ->

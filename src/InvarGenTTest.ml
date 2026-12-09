@@ -1103,16 +1103,31 @@ test (let p = run 3 (S (S Z)) in observe p)
                datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
                datatype Choice : int\n\
                datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+               datacons High : ∀n [n ≤ 10]. Integer n ⟶ Choice n\n\
+               let f = function\n\
+               | Low x -> let _ = Pos (0 - x) in 0\n\
+               | High x -> let _ = Pos (x + -1) in 0" in
+            assert_rejects "subsumed-premise dead code rejects cleanly under nodeadcode"
+              Num_deadcode overlap_dead_prog;
+            assert_bool "subsumed-premise dead code does not trip num timeout"
+              (not !NumS.abd_timeout_flag);
+            assert_bool "subsumed-premise dead code does not trip num fail"
+              (not !NumS.abd_fail_flag);
+            let live_disjunctive_prog =
+              "datatype Positive : int\n\
+               datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+               datatype Choice : int\n\
+               datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
                datacons High : ∀n [0 ≤ n]. Integer n ⟶ Choice n\n\
                let f = function\n\
                | Low x -> let _ = Pos (0 - x) in 0\n\
                | High x -> let _ = Pos (x + -1) in 0" in
-            assert_rejects "conclusion-overlap dead code rejects cleanly under nodeadcode"
-              Num_deadcode overlap_dead_prog;
-            assert_bool "conclusion-overlap dead code does not trip num timeout"
-              (not !NumS.abd_timeout_flag);
-            assert_bool "conclusion-overlap dead code does not trip num fail"
-              (not !NumS.abd_fail_flag);
+            (* Low (n <= 0) does not imply High (0 <= n): min(n+1, 1-n) <= 0
+               keeps both arms live, so a step timeout must stay reported. *)
+            assert_rejects "strict search timeout stays Num_budget when live-arm answer is not ruled out"
+              Num_budget live_disjunctive_prog;
+            assert_bool "strict timeout stays set when live-arm answer is not ruled out"
+              !NumS.abd_timeout_flag;
             let gamma, annot = infer_source live_prog in
             Checker.check_program annot;
             assert_bool "neighbouring live program infers f and calls both arms"
@@ -3167,7 +3182,7 @@ let pick = efunction
           |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
           |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
         assert_rejects "only S would reach the guard, and Mark 0 is empty"
-          Num_abduction source);
+          Reachable_assert source);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
@@ -3362,7 +3377,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         check_and_run annot2;
         (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
         assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
-          Num_abduction (make_source 1 0 4));
+          Reachable_assert (make_source 1 0 4));
       "the input admits a triangle of indices and one isolated key" >::
         test_case ~num_abd_timeout:40 "limit_result_keys";
       "concrete tests choose an admitted key when zero is excluded" >:: (fun () ->
@@ -4275,6 +4290,7 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
               on_empty : int list;
               on_nonempty : int list;
               timeout_on_empty : bool;
+              timeout_on_nonempty : bool;
             }
             type br_state = unit
             type validation = (Defs.VarSet.t * br_state) list
@@ -4282,6 +4298,9 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
             let abd_fail_flag = fail_flag
             let abd_simple () ~discard ~validation ~validate:_ ~neg_validate:_ acc br =
               if acc = [] && br.timeout_on_empty then (
+                Defs.num_abd_timeout_flag := true;
+                None)
+              else if acc <> [] && br.timeout_on_nonempty then (
                 Defs.num_abd_timeout_flag := true;
                 None)
               else
@@ -4299,45 +4318,57 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
               Format.fprintf ppf "[%s]" (String.concat ";" (List.map string_of_int ans))
           end in
           let module J = Joint.JointAbduction (MockParams) in
-          let run brs =
+          let run ?probe brs =
             Defs.clear_solver_flags ();
             fail_flag := false;
             try
-              ignore (J.abd () ~discard:[] [] ~validate:(fun _ _ -> ())
+              ignore (J.abd ?probe () ~discard:[] [] ~validate:(fun _ _ -> ())
                         ~neg_validate:(fun _ -> 0) [] brs);
               assert_failure "expected Joint.abd to raise Suspect"
             with Terms.Suspect _ -> !fail_flag, !Defs.num_abd_timeout_flag in
+          let mk ?(timeout_on_empty=false) ?(timeout_on_nonempty=false) id on_empty on_nonempty =
+            MockParams.{ id; on_empty; on_nonempty; timeout_on_empty; timeout_on_nonempty } in
           let saved = Defs.save_solver_flags () in
           Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
               (* Branch 1 has many answers, branch 2 is individually unsolvable:
                  Joint.abd must not set abd_fail_flag. *)
               let f_unsolv, t_unsolv =
-                run [MockParams.{ id = 1; on_empty = [1; 2; 3; 4]; on_nonempty = []; timeout_on_empty = false };
-                     MockParams.{ id = 2; on_empty = []; on_nonempty = []; timeout_on_empty = false }] in
+                run [mk 1 [1; 2; 3; 4] []; mk 2 [] []] in
               assert_bool "individually unsolvable branch leaves abd_fail_flag clear"
                 (not f_unsolv);
               assert_bool "individually unsolvable probe leaves timeout clear"
                 (not t_unsolv);
-              (* Exhausting all candidates down to is_taut even past fail_timeout
-                 must not set abd_fail_flag. *)
+              (* Both branches individually solvable past fail_timeout set abd_fail_flag. *)
               let f_taut, _ =
-                run [MockParams.{ id = 1; on_empty = [1]; on_nonempty = []; timeout_on_empty = false };
-                     MockParams.{ id = 2; on_empty = [2]; on_nonempty = []; timeout_on_empty = false }] in
+                run [mk 1 [1] []; mk 2 [2] []] in
               assert_bool "both branches individually solvable past fail_timeout set abd_fail_flag"
                 f_taut;
               fail_timeout := 0;
               let f_taut_only, _ =
-                run [MockParams.{ id = 1; on_empty = []; on_nonempty = []; timeout_on_empty = false }] in
+                run [mk 1 [] []] in
               assert_bool "is_taut stop at fail_timeout=0 leaves abd_fail_flag clear"
                 (not f_taut_only);
+              (* Timeout on a non-empty accumulator followed by a clean empty-accumulator
+                 stop after discard must clear the stale timeout flag. *)
+              fail_timeout := 10;
+              let f_disc, t_disc =
+                run [mk 1 [1] []; mk ~timeout_on_nonempty:true 2 [] []] in
+              assert_bool "clean empty-acc stop after discard leaves abd_fail_flag clear"
+                (not f_disc);
+              assert_bool "clean empty-acc stop after discard clears stale timeout"
+                (not t_disc);
               (* If the probe itself hits an abd_simple timeout, abd_fail_flag is
                  still set because the branch was not proven unsolvable. *)
               fail_timeout := 1;
               let f_to, t_to =
-                run [MockParams.{ id = 1; on_empty = [1; 2; 3; 4]; on_nonempty = []; timeout_on_empty = false };
-                     MockParams.{ id = 2; on_empty = []; on_nonempty = []; timeout_on_empty = true }] in
+                run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
               assert_bool "timed-out probe keeps abd_fail_flag set" f_to;
-              assert_bool "timed-out probe preserves saved timeout state" t_to));
+              assert_bool "timed-out probe preserves saved timeout state" t_to;
+              (* An inconclusive probe callback (e.g. isolated limit stop) keeps
+                 abd_fail_flag set without letting a limit exception escape. *)
+              let f_inconcl, _ =
+                run ~probe:(fun _ -> false) [mk 1 [1; 2; 3; 4] []; mk 2 [] []] in
+              assert_bool "inconclusive probe keeps abd_fail_flag set" f_inconcl));
         "non-split individually unsolvable numeric branch keeps num_fail clear" >:: (fun () ->
           let source =
             "datatype Hidden\n\
