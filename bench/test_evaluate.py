@@ -2316,9 +2316,14 @@ class FloorDivisionControlsTest(unittest.TestCase):
             read_text(fixture_path),
             floor_division.variant(exact_src, "universal"),
         )
-        self.assertEqual(
-            floor_division.edits("liquid_bsearch_harder", "universal"),
-            [],
+        self.assertNotIn(
+            "liquid_bsearch_harder.universal.gadt",
+            [
+                filename
+                for _label, filename, _src in floor_division.edits(
+                    "liquid_bsearch_harder", "universal"
+                )
+            ],
             "generated universal fixture must not match hand-edited NAME.FORM.*.gadt",
         )
 

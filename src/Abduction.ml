@@ -924,8 +924,18 @@ let dropped_atoms raw kept =
       | None -> aux remaining (a::acc) rest in
   aux kept [] raw
 
+let rec is_integral_num_term = function
+  | NumDefs.Cst (i, j) | NumDefs.Lin (i, j, _) -> j <> 0 && i mod j = 0
+  | NumDefs.Add ts | NumDefs.Mul ts -> List.for_all is_integral_num_term ts
+
+let is_integral_num_atom = function
+  | NumDefs.Eq (t1, t2, _) | NumDefs.Leq (t1, t2, _) ->
+    is_integral_num_term t1 && is_integral_num_term t2
+  | NumDefs.Opti _ | NumDefs.Subopti _ -> false
+
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
-    ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[]) ~discard brs neg_brs =
+    ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[])
+    ?(allow_fractional=fun _ -> true) ~discard brs neg_brs =
   Defs.clear_abduction_flags ();
   let dissociate = iter_no <= 0 in
   (* Do not change the order and no. of branches afterwards. *)
@@ -1282,13 +1292,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         | NumDefs.Leq _ as atom ->
           integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
         | _ -> false in
-      let rec is_integral_term = function
-        | NumDefs.Cst (i, j) | NumDefs.Lin (i, j, _) -> j <> 0 && i mod j = 0
-        | NumDefs.Add ts | NumDefs.Mul ts -> List.for_all is_integral_term ts in
-      let is_integral_atom = function
-        | NumDefs.Eq (t1, t2, _) | NumDefs.Leq (t1, t2, _) ->
-          is_integral_term t1 && is_integral_term t2
-        | NumDefs.Opti _ | NumDefs.Subopti _ -> false in
       let enforced_verif_brs_num =
         List.filter
           (fun (nonrecursive_branch, _, _, _) ->
@@ -1314,7 +1317,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         if has_extremum prem || not (List.exists is_int_ineq concl) then br, []
         else
           let hyps = prem @ hyps_under prem in
-          let int_hyps = List.filter is_integral_atom hyps in
+          let int_hyps =
+            List.filter
+              (fun a -> is_integral_num_atom a || allow_fractional a)
+              hyps in
           if int_hyps = [] then br, []
           else
             try

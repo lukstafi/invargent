@@ -75,10 +75,14 @@ val abd_typ :
 type discarded =
   ((Defs.var_name list * Terms.subst) list,
    NumDefs.formula list, OrderDefs.formula list, LatticeDefs.formula list, unit) Terms.sep_sorts
+(** Whether a numeric equality or inequality atom uses only integral
+    coefficients and constants. *)
+val is_integral_num_atom : NumDefs.atom -> bool
 (** Raises [Contradiction] if constraints are contradictory and
     [NoAnswer] when no answer can be found. Returns candidate
     parameters [cand_bvs], alien subterm substitution [alien_eqs] and
-    the answer. *)
+    the answer. When [allow_fractional] is provided, pre-abduction integer
+    entailment admits non-integral hypothesis atoms only when it holds. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
@@ -91,6 +95,7 @@ val abd :
   ?trace_site:string ->
   ?recover_caller:bool ->
   ?call_inputs:Terms.sep_formula list ->
+  ?allow_fractional:(NumDefs.atom -> bool) ->
   discard:discarded ->
   (bool * (int * Terms.hvsubst) list *
      Terms.formula * Terms.formula) list ->

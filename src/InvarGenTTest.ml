@@ -3971,7 +3971,30 @@ let f b n =
           (not (List.exists (fun l -> contains l "TRACE num_proved ") fl_lines));
         Checker.check_program fl_annot;
         ignore (compile_exported_ml
-          ~run_suffix:"let () = assert (f true 0)" fl_annot));
+          ~run_suffix:"let () = assert (f true 0)" fl_annot);
+        (* 3. Mixed-sort written fractional premise: an opened package with
+           written [n <= 1/2] alongside a rational bound [x <= n] must still
+           discharge [n <= 0] in [prove_integer_goals] even though the
+           rational variable blocks [abd.rounded_retry]. *)
+        let written_frac_src = {|
+external let mk_half : ∀x. Num x → ∃n[n ≤ 1/2 ∧ x ≤ n]. Integer n = "fun _ -> 0"
+external let nonpos : ∀n[n ≤ 0]. Integer n → Bool = "fun n -> n <= 0"
+let check_half : ∀x. Num x → Bool = fun x ->
+  let n = mk_half x in nonpos n
+|} in
+        let (wf_sigs, wf_annot), wf_lines =
+          Trace.capture (fun () -> infer_source ~check:true written_frac_src) in
+        let wf_actual =
+          Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
+        assert_bool
+          ("written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
+          (signature_tokens wf_actual =
+           signature_tokens "∀x. Num x → Bool");
+        assert_bool "written fractional premise should emit TRACE num_proved"
+          (List.exists (fun l -> contains l "TRACE num_proved ") wf_lines);
+        Checker.check_program wf_annot;
+        ignore (compile_exported_ml
+          ~run_suffix:"let () = assert (check_half 0.0)" wf_annot));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name

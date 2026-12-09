@@ -2145,6 +2145,22 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
              | _ -> false) prem),
          prem, concl)
       brs in
+  (* Written fractional numeric atoms (from contracts, constructors, or opened
+     packages) remain admissible in pre-abduction integer entailment, while
+     fractional bounds inferred on earlier passes are excluded so rational
+     abduction still tightens them. *)
+  let written_frac =
+    concat_map
+      (fun (_, prem, concl) ->
+         map_some (function
+             | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as a))
+               when not (Abduction.is_integral_num_atom a) -> Some a
+             | _ -> None)
+           (prem @ concl))
+      brs in
+  let allow_fractional =
+    if written_frac = [] then fun _ -> false
+    else fun a -> List.exists (NumDefs.eq_atom a) written_frac in
   let bparams iter_no =
     if iter_no = 0 && not !early_postcond_abd then q.get_recbvs ()
     else
@@ -2684,6 +2700,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           (* A failed guess at an earlier approximation can become part of
              a solution after widening. A retry at this pass keeps its cuts. *)
           Abduction.abd q.op ~bvs ~xbvs ~orig_ren ~call_inputs
+            ~allow_fractional
             ~recover_caller:(rol1 <> [] && retry_proposal = None && not !initstep &&
                              not old_initstep && iter_no >= jump_at)
             ~b_of_v:q.find_b_of_v ~upward_of
@@ -2909,6 +2926,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                      let _, alien_eqs, (vs, dans_ans) =
                        Abduction.abd q'.op ~bvs:recbvs ~xbvs ~nonparam_vars
                          ~orig_ren ~b_of_v:q.find_b_of_v ~upward_of
+                         ~allow_fractional
                          ~iter_no ~trace_site:"postcond" ~discard brs [] in
                      assert (VarMap.is_empty alien_eqs); assert (vs = []);
                      postcond_forcing := dans_ans @ !postcond_forcing
