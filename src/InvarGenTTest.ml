@@ -697,7 +697,8 @@ let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
      set against every [bench/floor/*.gadt] file on disk (non-[.gadt] files
-     such as NOTES.md are ignored). *)
+     such as NOTES.md are ignored). Each registered name must be read by its
+     test, and [read] refuses names that were not registered for that test. *)
   let floor_variants_registered = ref [] in
   let floor_test names label f =
     floor_variants_registered := List.rev_append names !floor_variants_registered;
@@ -714,6 +715,15 @@ let tests =
         ~printer:(String.concat ", ")
         (List.sort_uniq String.compare names)
         (List.sort_uniq String.compare !used)) in
+  let floor_fft_accepts name label expected =
+    floor_test [name] label (fun read_floor ->
+      let src = read_floor name in
+      let sigs, annot = infer_source ~check:true src in
+      Checker.check_program annot;
+      let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
+      assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
+        (equal_signature_tokens expected actual);
+      ignore (compile_exported_ml annot)) in
   "InvarGenT" >::: [
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
@@ -4591,40 +4601,21 @@ let check_half : ∀x. Num x → Bool = fun x ->
             "  heapsort 8 8 data;\n" ^
             "  assert (data = [|1; 1; 2; 3; 4; 5; 6; 9|])")
           annot));
-      floor_test ["liquid_fft.existential.letbound"]
+      (* Note: the three fft floor variants below take more than a few seconds;
+         keep them separate and unskipped so sharding and CI slicing distribute
+         them and floor-division table regressions fail CI. *)
+      floor_fft_accepts "liquid_fft.existential.letbound"
         "#329: bench/floor existential letbound fft checks"
-        (fun read_floor ->
-        (* Note: this fft floor variant takes more than a few seconds; keep it
-           unskipped so CI catches floor-division table regressions. *)
-        let src = read_floor "liquid_fft.existential.letbound" in
-        let sigs, annot = infer_source ~check:true src in
-        Checker.check_program annot;
-        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
-        let expected =
-          "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n" in
-        assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
-          (equal_signature_tokens expected actual);
-        ignore (compile_exported_ml annot));
-      floor_test ["liquid_fft.existential.annotated"]
+        "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
+      floor_fft_accepts "liquid_fft.existential.annotated"
         "#329: bench/floor existential annotated fft checks"
-        (fun read_floor ->
-        (* Note: this fft floor variant takes more than a few seconds; keep it
-           unskipped so CI catches floor-division table regressions. *)
-        let src = read_floor "liquid_fft.existential.annotated" in
-        let sigs, annot = infer_source ~check:true src in
-        Checker.check_program annot;
-        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
-        let expected =
-          "∀k, n[0 ≤ n ∧ n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n" in
-        assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
-          (equal_signature_tokens expected actual);
-        ignore (compile_exported_ml annot));
+        "∀k, n[0 ≤ n ∧ n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
       floor_test ["liquid_fft.existential.hoisted"]
         "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
         (fun read_floor ->
-        (* Note: this fft floor variant takes more than a few seconds; keep it
-           unskipped so CI catches floor-division table regressions. *)
         let src = read_floor "liquid_fft.existential.hoisted" in
+        (* Match [Defs.Num_sort] directly because [rejection_of]'s
+           [Quantifier_violation] is sort-agnostic. *)
         match infer_source ~check:true src with
         | _ ->
           assert_failure
