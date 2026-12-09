@@ -1262,10 +1262,12 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.nodeadcode := true;
             assert_rejects "opti_tied: candidate alias in eqs refuses during abduction"
               Num_budget opti_tied;
+            assert_bool "opti_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
             assert_bool "opti_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "opti_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             assert_rejects "lin_tied: linear candidate alias in eqs refuses during abduction"
               Num_budget lin_tied;
+            assert_bool "lin_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
             assert_bool "lin_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "lin_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             let gamma, annot = infer_source opti_tied_ok in
@@ -1289,6 +1291,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.nodeadcode := true;
             assert_rejects "opti_bad2: pattern-bound index in d_eqs refuses during abduction"
               Num_budget opti_bad2;
+            assert_bool "opti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
             assert_bool "opti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "opti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             let gamma, annot = infer_source opti_bad2_ok in
@@ -1312,6 +1315,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.nodeadcode := true;
             assert_rejects "subopti_bad2: pattern-bound index in d_eqs refuses during abduction"
               Num_budget subopti_bad2;
+            assert_bool "subopti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
             assert_bool "subopti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
             assert_bool "subopti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
             let gamma, annot = infer_source subopti_bad2_ok in
