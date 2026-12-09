@@ -102,6 +102,16 @@ python3 -B bench/compare.py --ablation --ignore-strategies cycle_written,hidden_
 
 In `--ablation` mode, changes in the `# strategies:` header appear once as strategies added and removed instead of on every `all` row. Each `none` row's `reached:` cell is compared as a set, reporting strategies gained and lost without flagging reach-order changes (`reached: unknown` and non-`reached:` cells stay raw strings). Passing `--ignore-strategies a,b` (repeatable; `none` and `all` cannot be set aside) drops those strategies' rows from both sides, reports the dropped row count once, and removes the named strategies from both `# strategies:` sets and every `none` row's `reached:` set before comparing. Verdict changes on remaining rows (`outcome`, `baseline`, `first_outcome`) continue to be reported as before. Without `--ablation`, the output is unchanged.
 
+## Old-versus-new search parity tally
+
+```bash
+python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
+```
+
+`bench/parity_tally.py` runs each fixture twice through the CLI (`-no_verif -no_ml`), once with the default search and once with `-new_search`, under the same flags and per-run timeout (`--infer-timeout`, default 180 s). It reads the fixture list, per-fixture flags, `expected_rejections`, and `must_decide` directly from `src/InvarGenTTest.ml` and `bench/programs.tsv` through `src/CheckProgramFlags.exe --list`, failing closed on any drift or malformed binding. `--scope` selects the fixture set: `all` (default, the union of `InvarGenTTest.ml` and `programs.tsv`), `suite` (active, non-`todo` fixtures in `InvarGenTTest.ml`), or `manifest` (`programs.tsv`). Positional names narrow the chosen scope. Non-`must_decide` fixtures receive `--check-timeout MS` (default 60000 ms); `must_decide` fixtures always receive `-check_timeout 0`, matching `InvarGenTTest.ml`.
+
+Each fixture is classified as `same_type` (both searches accept with signatures equal after `evaluate.normalize`), `different_type` (both accept with differing signatures), or a failure split by side and cause (`new_*` when old accepts and new fails, `old_*` for the reverse, `both_*` or `both_fail:<old>_vs_<new>` when both fail, separating non-checker rejections, timeouts, signals, checker refutations, and undecided checker runs). For each accepted signature, the tally records whether it matches `examples/<name>.gadti.target` after `evaluate.normalize`. Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`, `fixture_sha256`, and `# limits:` provenance so two runs can be diffed directly with `bench/compare.py`. A completed tally exits 0 even when the searches disagree; build, listing, input, or missing-`.gadti` errors exit non-zero.
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
