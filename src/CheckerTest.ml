@@ -1925,44 +1925,51 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
             assert_equal ~printer:kind_str expected (Smt.combine_unknown_kind a b))
           table;
         (* 2. classify_unknown, format_unknown_reason, and Checker.failure_reason on portfolios. *)
+        let u t r = Smt.Step_unknown (t, r) and s t = Smt.Step_skipped t in
         let portfolio_cases = [
           [],
           Smt.Other, "",
           " [the solver answered unknown]";
-          ["qsat", ""; "qe", ""],
+          [u "qsat" ""; u "qe" ""],
           Smt.Other, "",
           " [the solver answered unknown]";
-          ["qsat", "max. resource limit exceeded"; "qe", "max. resource limit exceeded"],
+          [u "qsat" "max. resource limit exceeded"; u "qe" "max. resource limit exceeded"],
           Smt.Resource_limit, "max. resource limit exceeded",
           " [the solver ran out of its resource limit: max. resource limit exceeded; see -check_rlimit]";
-          ["qsat", "max. resource limit exceeded"; "qe", "resourceout"],
+          [u "qsat" "max. resource limit exceeded"; u "qe" "resourceout"],
           Smt.Resource_limit, "qsat: max. resource limit exceeded; qe: resourceout",
           " [the solver ran out of its resource limit: qsat: max. resource limit exceeded; qe: resourceout; see -check_rlimit]";
-          ["qsat", "timeout"; "qe", "max. resource limit exceeded"],
+          [u "qsat" "timeout"; u "qe" "max. resource limit exceeded"],
           Smt.Ambiguous, "qsat: timeout; qe: max. resource limit exceeded",
           " [the solver stopped with an ambiguous reason: qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]";
-          ["qsat", "max. resource limit exceeded"; "qe", "timeout"],
+          [u "qsat" "max. resource limit exceeded"; u "qe" "timeout"],
           Smt.Ambiguous, "qsat: max. resource limit exceeded; qe: timeout",
           " [the solver stopped with an ambiguous reason: qsat: max. resource limit exceeded; qe: timeout; see -check_rlimit and -check_timeout]";
-          ["qsat", "canceled"; "qe", "max. resource limit exceeded"],
+          [u "qsat" "canceled"; u "qe" "max. resource limit exceeded"],
           Smt.Ambiguous, "qsat: canceled; qe: max. resource limit exceeded",
           " [the solver stopped with an ambiguous reason: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]";
-          ["qsat", "max. resource limit exceeded"; "qe", "incomplete"],
+          [u "qsat" "max. resource limit exceeded"; u "qe" "incomplete"],
           Smt.Resource_limit, "qsat: max. resource limit exceeded; qe: incomplete",
           " [the solver ran out of its resource limit: qsat: max. resource limit exceeded; qe: incomplete; see -check_rlimit]";
-          ["qsat", "timeout"; "qe", "incomplete"],
+          [u "qsat" "timeout"; u "qe" "incomplete"],
           Smt.Timeout, "qsat: timeout; qe: incomplete",
           " [the solver timed out: qsat: timeout; qe: incomplete; see -check_timeout]";
-          ["qsat", ""; "qe", "timeout"],
+          [u "qsat" ""; u "qe" "timeout"],
           Smt.Timeout, "qsat: unknown; qe: timeout",
           " [the solver timed out: qsat: unknown; qe: timeout; see -check_timeout]";
-          ["default", "incomplete"; "qsat", "timeout"; "qe", "max. resource limit exceeded"],
+          [u "qsat" "timeout"; s "qe"],
+          Smt.Timeout, "qsat: timeout; qe: not run (deadline expired)",
+          " [the solver timed out: qsat: timeout; qe: not run (deadline expired); see -check_timeout]";
+          [u "qsat" "max. resource limit exceeded"; s "qe"],
+          Smt.Ambiguous, "qsat: max. resource limit exceeded; qe: not run (deadline expired)",
+          " [the solver stopped with an ambiguous reason: qsat: max. resource limit exceeded; qe: not run (deadline expired); see -check_rlimit and -check_timeout]";
+          [u "default" "incomplete"; u "qsat" "timeout"; u "qe" "max. resource limit exceeded"],
           Smt.Ambiguous, "default: incomplete; qsat: timeout; qe: max. resource limit exceeded",
           " [the solver stopped with an ambiguous reason: default: incomplete; qsat: timeout; qe: max. resource limit exceeded; see -check_rlimit and -check_timeout]";
-          ["default", "incomplete"; "qsat", "max. resource limit exceeded"; "qe", "incomplete"],
+          [u "default" "incomplete"; u "qsat" "max. resource limit exceeded"; u "qe" "incomplete"],
           Smt.Resource_limit, "default: incomplete; qsat: max. resource limit exceeded; qe: incomplete",
           " [the solver ran out of its resource limit: default: incomplete; qsat: max. resource limit exceeded; qe: incomplete; see -check_rlimit]";
-          ["default", "incomplete"; "qsat", "incomplete"; "qe", "memout"],
+          [u "default" "incomplete"; u "qsat" "incomplete"; u "qe" "memout"],
           Smt.Other, "default: incomplete; qsat: incomplete; qe: memout",
           " [the solver answered unknown: default: incomplete; qsat: incomplete; qe: memout]";
         ] in
@@ -1990,6 +1997,8 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                    last=%s; printf '%%s\\n' %s ;;\n\
                  '(check-sat-using '*qe*)\n\
                    last=%s; printf '%%s\\n' %s ;;\n\
+                 '(check-sat'*)\n\
+                   printf '(error \"unexpected check command: %%s\")\\n' \"$line\" ;;\n\
                  '(get-info :reason-unknown)') printf '%%s\\n' \"$last\" ;;\n\
                  '(exit)') exit 0 ;;\n\
                esac\n\
@@ -2044,7 +2053,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
               assert_equal
-                (Smt.Unknown (Smt.Portfolio ["qsat", "timeout"; "qe", "max. resource limit exceeded"]))
+                (Smt.Unknown (Smt.Portfolio [u "qsat" "timeout"; u "qe" "max. resource limit exceeded"]))
                 (run_direct ~default_first:false script);
               match check_with_script script lin_q_item with
               | None -> assert_failure "expected undecided rejection"
@@ -2058,7 +2067,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           (fun script ->
               assert_equal
-                (Smt.Unknown (Smt.Portfolio ["qsat", "canceled"; "qe", "max. resource limit exceeded"]))
+                (Smt.Unknown (Smt.Portfolio [u "qsat" "canceled"; u "qe" "max. resource limit exceeded"]))
                 (run_direct ~default_first:false script);
               match check_with_script script lin_q_item with
               | None -> assert_failure "expected undecided rejection"
@@ -2072,7 +2081,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
               assert_equal
-                (Smt.Unknown (Smt.Portfolio ["qsat", "max. resource limit exceeded"; "qe", "incomplete"]))
+                (Smt.Unknown (Smt.Portfolio [u "qsat" "max. resource limit exceeded"; u "qe" "incomplete"]))
                 (run_direct ~default_first:false script);
               match check_with_script script lin_q_item with
               | None -> assert_failure "expected undecided rejection"
@@ -2088,7 +2097,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
               assert_equal
-                (Smt.Unknown (Smt.Portfolio ["qsat", "timeout"; "qe", "incomplete"]))
+                (Smt.Unknown (Smt.Portfolio [u "qsat" "timeout"; u "qe" "incomplete"]))
                 (run_direct ~default_first:false script);
               match check_with_script script lin_q_item with
               | None -> assert_failure "expected undecided rejection"
@@ -2106,9 +2115,9 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           (fun script ->
               assert_equal
                 (Smt.Unknown (Smt.Portfolio [
-                     "default", "incomplete";
-                     "qsat", "timeout";
-                     "qe", "max. resource limit exceeded";
+                     u "default" "incomplete";
+                     u "qsat" "timeout";
+                     u "qe" "max. resource limit exceeded";
                    ]))
                 (run_direct ~default_first:true script);
               match check_with_script script nl_q_item with
@@ -2124,8 +2133,8 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           (fun script ->
               assert_equal
                 (Smt.Unknown (Smt.Portfolio [
-                     "qsat", "max. resource limit exceeded";
-                     "qe", "max. resource limit exceeded";
+                     u "qsat" "max. resource limit exceeded";
+                     u "qe" "max. resource limit exceeded";
                    ]))
                 (run_direct ~default_first:false script);
               match check_with_script script lin_q_item with
@@ -2161,65 +2170,57 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                     Smt.push solver;
                     Smt.assert_ solver "true";
                     let ans =
-                      Smt.check ~quantified:true ~deadline:(Unix.gettimeofday () -. 1.) solver in
+                      Smt.check ~quantified:true ~deadline:100.0 ~now:(fun () -> 101.0) solver in
                     Smt.pop solver;
                     flush ch;
                     assert_equal (Smt.Unknown (Smt.Single "timeout")) ans;
                     let logged = InvarGenTTest.input_file log_path in
                     assert_bool ("quantified solver was invoked:\n" ^ logged)
                       (not (contains logged "check-sat"))));
-        (* 3i. Deadline expiring after qsat skips qe without invoking it and preserves both reasons. *)
-        let dir_mid = Filename.temp_dir "invargent_mock_z3_mid_" "" in
-        let script_mid = Filename.concat dir_mid "z3" in
-        let oc_mid = open_out script_mid in
-        output_string oc_mid
-          "#!/bin/sh\n\
-           while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-               '(echo \"ready\")') printf 'ready\\n' ;;\n\
-               '(check-sat-using '*qsat*) sleep 1; printf 'unknown\\n' ;;\n\
-               '(check-sat-using '*qe*) printf 'unsat\\n' ;;\n\
-               '(get-info :reason-unknown)') printf '(:reason-unknown \"max. resource limit exceeded\")\\n' ;;\n\
-               '(exit)') exit 0 ;;\n\
-             esac\n\
-           done\n";
-        close_out oc_mid;
-        Unix.chmod script_mid 0o755;
-        let log_mid = Filename.temp_file "invargent_smt_mid_" ".smt2" in
-        Fun.protect
-          ~finally:(fun () ->
-              if Sys.file_exists log_mid then Sys.remove log_mid;
-              if Sys.file_exists script_mid then Sys.remove script_mid;
-              if Sys.file_exists dir_mid then Unix.rmdir dir_mid)
-          (fun () ->
-              let solver = Smt.start script_mid ~rlimit:1000 ~timeout_ms:10_000 in
+        (* 3i. Deadline expiring between qsat and qe skips qe deterministically and marks it Step_skipped. *)
+        let run_mid_deadline ~qsat expected_steps expected_kind expected_msg =
+          with_mock_z3 ~qsat ~qe:("unsat", "") (fun script ->
+              let log_mid = Filename.temp_file "invargent_smt_mid_" ".smt2" in
+              let solver = Smt.start script ~rlimit:1000 ~timeout_ms:10_000 in
               let ch = open_out log_mid in
               let old_log = !Smt.log in
               Smt.log := Some ch;
+              let ticks = ref [100.0; 102.0] in
+              let fake_now () =
+                match !ticks with
+                | t :: rest -> ticks := rest; t
+                | [] -> 102.0 in
               Fun.protect
                 ~finally:(fun () ->
                     Smt.log := old_log;
                     close_out_noerr ch;
-                    Smt.close solver)
+                    Smt.close solver;
+                    if Sys.file_exists log_mid then Sys.remove log_mid)
                 (fun () ->
                     Smt.push solver;
                     Smt.assert_ solver "true";
                     let ans =
-                      Smt.check ~quantified:true ~deadline:(Unix.gettimeofday () +. 0.4) solver in
+                      Smt.check ~quantified:true ~deadline:101.0 ~now:fake_now solver in
                     Smt.pop solver;
                     flush ch;
-                    assert_equal
-                      (Smt.Unknown (Smt.Portfolio [
-                           "qsat", "max. resource limit exceeded";
-                           "qe", "timeout";
-                         ]))
-                      ans;
-                    assert_equal ~printer:kind_str Smt.Ambiguous
+                    assert_equal (Smt.Unknown (Smt.Portfolio expected_steps)) ans;
+                    assert_equal ~printer:kind_str expected_kind
                       (match ans with Smt.Unknown r -> Smt.classify_unknown r | _ -> assert false);
+                    assert_equal ~printer:Fun.id expected_msg (Checker.failure_reason ans);
                     let logged = InvarGenTTest.input_file log_mid in
                     assert_bool ("expected qsat in log:\n" ^ logged) (contains logged "qsat");
                     assert_bool ("qe must not be invoked after deadline:\n" ^ logged)
-                      (not (contains logged "(then qe smt)"))));
+                      (not (contains logged "(then qe smt)")))) in
+        run_mid_deadline
+          ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
+          [u "qsat" "max. resource limit exceeded"; s "qe"]
+          Smt.Ambiguous
+          " [the solver stopped with an ambiguous reason: qsat: max. resource limit exceeded; qe: not run (deadline expired); see -check_rlimit and -check_timeout]";
+        run_mid_deadline
+          ~qsat:("unknown", "(:reason-unknown \"timeout\")")
+          [u "qsat" "timeout"; s "qe"]
+          Smt.Timeout
+          " [the solver timed out: qsat: timeout; qe: not run (deadline expired); see -check_timeout]";
         (* 3j. Non-z3 solver with quantified=true uses the single-step path and returns Single. *)
         let dir_other = Filename.temp_dir "invargent_mock_other_" "" in
         let script_other = Filename.concat dir_other "other_smt" in
@@ -2230,6 +2231,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
              case \"$line\" in\n\
                '(echo \"ready\")') printf 'ready\\n' ;;\n\
                '(check-sat)') printf 'unknown\\n' ;;\n\
+               '(check-sat'*) printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
                '(get-info :reason-unknown)') printf '(:reason-unknown resourceout)\\n' ;;\n\
                '(exit)') exit 0 ;;\n\
              esac\n\
