@@ -2000,7 +2000,7 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs eqn =
       not (List.exists (fun (m', _) ->
           List.exists (fun v' -> uni_v v' && not (VarSet.mem v' bvs)) m') vars)) rev_sb
 
-let revert_cst cmp_v uni_v eqn =
+let revert_cst ~cmp_v qcmp_v uni_v eqn =
   let c_eqn, eqn = partition_map
       (function
         | [[v], coef], cst, lc -> Left (cst // coef, (v, lc))
@@ -2008,7 +2008,7 @@ let revert_cst cmp_v uni_v eqn =
       eqn in
   let c_eqn =
     collect ~cmp_k:Num.compare_num c_eqn in
-  let leq (v1, _) (v2, _) = not (cmp_v v1 v2 = Left_of) || uni_v v1 in
+  let leq (v1, _) (v2, _) = not (qcmp_v v1 v2 = Left_of) || uni_v v1 in
   let c_eqn =
     concat_map
       (fun (cst, vars) ->
@@ -2016,7 +2016,12 @@ let revert_cst cmp_v uni_v eqn =
          let o = [[ov], !/1] in
          map_some
            (fun (cv, lc) ->
-              if cv=ov then None else Some (([cv], !/(-1))::o, !/0, lc))
+              if cv=ov then None
+              else
+                let vs =
+                  if cmp_v cv ov < 0 then [[cv], !/(-1); [ov], !/1]
+                  else [[ov], !/1; [cv], !/(-1)] in
+                Some (vs, !/0, lc))
            vars
          @ [(o, cst, olc)]) c_eqn in
   c_eqn @ eqn
@@ -2897,7 +2902,7 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     *]*)
     (* 3 *)
     let c_eqn0 =
-      if !revert_csts then revert_cst qcmp_v uni_v c_eqn0 else c_eqn0 in
+      if !revert_csts then revert_cst ~cmp_v qcmp_v uni_v c_eqn0 else c_eqn0 in
     (*[* Format.printf
       "NumS.abd_simple: reverted c_eqn0=@ %a@\n%!"
       pr_eqn c_eqn0; *]*)
