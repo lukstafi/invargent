@@ -43,24 +43,45 @@ let assert_header_commented text =
       check true rest in
   check false lines
 
-(* The exported file for [source], and what is needed to check a model. *)
-let export ?entry ?int source =
-  let annot = infer source in
-  let file = Filename.temp_file "invargent" ".smt2" in
-  with_settings ?entry ?int ~output:file (fun () ->
-      Horn.export ~source:"test" annot);
-  let text = InvarGenTTest.input_file file in
-  assert_header_commented text;
-  annot, file, text
+let with_temp_file ?(prefix = "invargent") suffix k =
+  let file = Filename.temp_file prefix suffix in
+  Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
+    (fun () -> k file)
 
-(* Spacer's verdict on a file, and the file holding its output. *)
-let spacer file =
-  let model = Filename.temp_file "invargent" ".model" in
-  let cmd = Printf.sprintf "(cat %s; echo '(get-model)') | z3 -in -T:60 fp.engine=spacer > %s"
-      (Filename.quote file) (Filename.quote model) in
-  ignore (Sys.command cmd);
-  let text = InvarGenTTest.input_file model in
-  String.trim (List.hd (String.split_on_char '\n' text)), model
+(* Export [annot] to a temporary SMT-LIB file, passing its path and text to [k]
+   and removing the file when [k] exits. *)
+let with_export_annot ?entry ?int annot k =
+  with_temp_file ".smt2" (fun file ->
+      with_settings ?entry ?int ~output:file (fun () ->
+          Horn.export ~source:"test" annot);
+      let text = InvarGenTTest.input_file file in
+      assert_header_commented text;
+      k file text)
+
+let export_annot ?entry ?int annot =
+  with_export_annot ?entry ?int annot (fun _ text -> text)
+
+(* Infer and export [source] to a temporary SMT-LIB file removed when [k] exits. *)
+let with_export ?entry ?int source k =
+  let annot = infer source in
+  with_export_annot ?entry ?int annot (fun file text -> k annot file text)
+
+let export ?entry ?int source =
+  with_export ?entry ?int source (fun annot _ text -> annot, text)
+
+(* Run Spacer on [file], passing its verdict and temporary model path to [k]
+   and removing the model file when [k] exits. *)
+let with_spacer file k =
+  with_temp_file ".model" (fun model ->
+      let cmd = Printf.sprintf "(cat %s; echo '(get-model)') | z3 -in -T:60 fp.engine=spacer > %s"
+          (Filename.quote file) (Filename.quote model) in
+      ignore (Sys.command cmd);
+      let text = InvarGenTTest.input_file model in
+      let verdict = String.trim (List.hd (String.split_on_char '\n' text)) in
+      k verdict model)
+
+let spacer_verdict file =
+  with_spacer file (fun verdict _ -> verdict)
 
 let check_model ?full ?entry ?int annot model =
   with_settings ?entry ?int ~model (fun () -> Horn.check_model ?full annot)
@@ -70,19 +91,12 @@ let check_answer ?int annot =
 
 let export_and_check_annot ?header ?(validate_model=false) annot =
   Checker.check_program annot;
-  let file = Filename.temp_file "invargent" ".smt2" in
-  Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
-    (fun () ->
-        with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
-        let text = InvarGenTTest.input_file file in
-        assert_header_commented text;
-        Option.iter (assert_header text) header;
-        check_answer annot;
-        let answer, model = spacer file in
-        Fun.protect ~finally:(fun () -> if Sys.file_exists model then Sys.remove model)
-          (fun () ->
-              assert_equal ~printer:Fun.id "sat" answer;
-              if validate_model then check_model annot model))
+  with_export_annot annot (fun file text ->
+      Option.iter (assert_header text) header;
+      check_answer annot;
+      with_spacer file (fun answer model ->
+          assert_equal ~printer:Fun.id "sat" answer;
+          if validate_model then check_model annot model))
 
 (* Program with a shadowed [h] surviving abstraction inside an unrewritten
    existential parameter [Ex1 ex_param] under constraint [1 <= h]. *)
@@ -123,7 +137,7 @@ let bsearch () =
 
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
-        let _, _, text = export (bsearch ()) in
+        let _, text = export (bsearch ()) in
         assert_header text "; pre_look: look : a → Array (a, i) → Integer k → Integer n → Answer a, over i, k, n";
         assert_header text "; pre_bsearch: bsearch : a → Array (a, n) → Answer a, over n";
         assert_header text "; Entries (-horn_entry inferred): bsearch";
@@ -135,34 +149,34 @@ let tests = "Horn" >::: [
           (not (contains text "(=> (|pre_bsearch| |i_n")));
 
     "bsearch: Spacer's solution passes the checker" >:: (fun () ->
-        let annot, file, _ = export (bsearch ()) in
-        let answer, model = spacer file in
-        assert_equal ~printer:Fun.id "sat" answer;
-        check_model annot model;
-        (* Before the export's own eliminations as well. *)
-        check_model ~full:true annot model);
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                check_model annot model;
+                (* Before the export's own eliminations as well. *)
+                check_model ~full:true annot model)));
 
     "the integer reading: integer coefficients, solved and checked" >:: (fun () ->
-        let annot, file, text = export ~int:true (bsearch ()) in
-        assert_header text "; Numbers: Int (-horn_int).";
-        assert_header text "(declare-fun |pre_look| (Int Int Int) Bool)";
-        assert_bool "no division" (not (contains text "(/ "));
-        assert_bool "no is_int" (not (contains text "is_int"));
-        check_answer ~int:true annot;
-        let answer, model = spacer file in
-        assert_equal ~printer:Fun.id "sat" answer;
-        check_model ~int:true annot model);
+        with_export ~int:true (bsearch ()) (fun annot file text ->
+            assert_header text "; Numbers: Int (-horn_int).";
+            assert_header text "(declare-fun |pre_look| (Int Int Int) Bool)";
+            assert_bool "no division" (not (contains text "(/ "));
+            assert_bool "no is_int" (not (contains text "is_int"));
+            check_answer ~int:true annot;
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                check_model ~int:true annot model)));
 
     "a parameter or local named like a definition is not a use of it" >:: (fun () ->
         (* bsearch stays a root: g's parameter and h's local shadow it. *)
         let source = bsearch () ^ "\nlet g bsearch = bsearch\n\
                                    let h x = let bsearch = x in bsearch\n" in
-        let _, _, text = export source in
+        let _, text = export source in
         assert_header text "; Entries (-horn_entry inferred): bsearch");
 
     "an annotation belongs to its definition, not to its name" >:: (fun () ->
         (* Only the first f is annotated; the second is inferred. *)
-        let _, _, text = export "let f : Integer 0 = 0\nlet f x = x + 1\n" in
+        let _, text = export "let f : Integer 0 = 0\nlet f x = x + 1\n" in
         assert_header text "; pre_f: f : Integer n → Integer %";
         assert_header text "; Entries (-horn_entry inferred): f");
 
@@ -170,14 +184,14 @@ let tests = "Horn" >::: [
         (* f's assertion holds only for n <= 0: safe from its inferred
            precondition, unsafe on every input. *)
         let source = "let f, g = (fun x -> assert num x <= 0; x), (fun x -> x)\n" in
-        let annot, file, text = export source in
-        assert_header text "; pre_f: f : Integer n → Integer n, over n";
-        assert_header text "; Entries (-horn_entry inferred): f";
-        assert_header text "; Existential heads: 0.";
-        check_answer annot;
-        assert_equal ~printer:Fun.id "sat" (fst (spacer file));
-        let _, file, _ = export ~entry:Horn.Entry_any source in
-        assert_equal ~printer:Fun.id "unsat" (fst (spacer file)));
+        with_export source (fun annot file text ->
+            assert_header text "; pre_f: f : Integer n → Integer n, over n";
+            assert_header text "; Entries (-horn_entry inferred): f";
+            assert_header text "; Existential heads: 0.";
+            check_answer annot;
+            assert_equal ~printer:Fun.id "sat" (spacer_verdict file));
+        with_export ~entry:Horn.Entry_any source (fun _ file _ ->
+            assert_equal ~printer:Fun.id "unsat" (spacer_verdict file)));
 
     "the datatypes are declared for whatever the clauses print" >:: (fun () ->
         (* A ground order atom prints with oleq, O_Bot and O_Top. *)
@@ -202,49 +216,45 @@ let tests = "Horn" >::: [
         assert_equal ~printer:Fun.id "(<= (* 6000000000000000000 |n_x|) 1)" text);
 
     "-no_check still exports integer indices" >:: (fun () ->
-        let file = Filename.temp_file "invargent" ".gadt" in
-        let ch = open_out file in
-        output_string ch (bsearch ());
-        close_out ch;
-        let out = Filename.temp_file "invargent" ".smt2" in
-        with_settings ~output:out (fun () ->
-            ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
-        let text = InvarGenTTest.input_file out in
-        assert_bool ("indices are integers:\n" ^ text) (contains text "(Int Int Int) Bool"));
+        with_temp_file ".gadt" (fun file ->
+            Out_channel.with_open_text file (fun ch -> output_string ch (bsearch ()));
+            with_temp_file ".smt2" (fun out ->
+                with_settings ~output:out (fun () ->
+                    ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
+                let text = InvarGenTTest.input_file out in
+                assert_bool ("indices are integers:\n" ^ text) (contains text "(Int Int Int) Bool"))));
 
     "a model is read whatever its layout" >:: (fun () ->
         (* A newline after a predicate's name, and a define-fun-rec beside
            the definitions, which is not one of them. *)
-        let annot, file, _ = export (bsearch ()) in
-        let answer, model = spacer file in
-        assert_equal ~printer:Fun.id "sat" answer;
-        let text = InvarGenTTest.input_file model in
-        let replace sub by text = CheckerTest.replace_once text ~sub ~by in
-        let text = replace "(define-fun pre_look " "(define-fun pre_look\n    " text in
-        let text = replace "(define-fun pre_bsearch " "(define-fun pre_bsearch\t" text in
-        let text = "(define-fun-rec unused ((x Real)) Bool true)\n" ^ text in
-        let ch = open_out model in
-        output_string ch text;
-        close_out ch;
-        check_model annot model);
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                let text = InvarGenTTest.input_file model in
+                let replace sub by text = CheckerTest.replace_once text ~sub ~by in
+                let text = replace "(define-fun pre_look " "(define-fun pre_look\n    " text in
+                let text = replace "(define-fun pre_bsearch " "(define-fun pre_bsearch\t" text in
+                let text = "(define-fun-rec unused ((x Real)) Bool true)\n" ^ text in
+                Out_channel.with_open_text model (fun ch -> output_string ch text);
+                check_model annot model)));
 
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in
-        let _, _, text = export source in
+        let _, text = export source in
         assert_bool ("no predicate replaces a written bound:\n" ^ text)
           (not (contains text "; post_"));
         (* The same inside a datatype constructor's field. *)
         let source = "datatype Box\n\
                       datacons Pack : (∃n[0≤n]. Integer n) ⟶ Box\n\
                       let open_box = function Pack p -> p\n" in
-        let _, _, text = export source in
+        let _, text = export source in
         assert_bool ("no predicate replaces a constructor's written bound:\n" ^ text)
           (not (contains text "; post_"));
         (* And inside a signature's constraint formula. *)
         let source = "external let make : ∀a[a = (∃n[0≤n]. Integer n)]. a = \"fun () -> assert false\"\n\
                       let use = make\n" in
-        let _, _, text = export source in
+        let _, text = export source in
         assert_bool ("no predicate replaces a formula's written bound:\n" ^ text)
           (not (contains text "; post_")));
 
@@ -270,9 +280,7 @@ let tests = "Horn" >::: [
             | Terms.ILetRecVal (d, x, e, s, ts, ch, prov, _) ->
               Terms.ILetRecVal (d, x, e, s, ts, ch, prov, Defs.dummy_loc)
             | item -> item) annot in
-        let file = Filename.temp_file "invargent" ".smt2" in
-        with_settings ~output:file (fun () -> Horn.export ~source:"test" no_locs);
-        let text = InvarGenTTest.input_file file in
+        let text = export_annot no_locs in
         assert_header text "; pre_f: f : Integer n → Ex2 n, over n";
         assert_header text "; post_2: Ex2 : Integer";
         assert_bool ("written existential stays given:\n" ^ text)
@@ -298,9 +306,7 @@ let tests = "Horn" >::: [
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
           ILetVal (None, PVar ("f", loc), body, sch, ["f", sch], no_choices, Inferred, loc);
         ] in
-        let file = Filename.temp_file "invargent" ".smt2" in
-        with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
-        let text = InvarGenTTest.input_file file in
+        let text = export_annot annot in
         assert_header text "; Existential heads: 0.";
         assert_header text "; pre_f: f : Integer m → Ex1 m, over m";
         check_answer annot);
@@ -365,83 +371,81 @@ let tests = "Horn" >::: [
 
     "a wrong solution is refuted" >:: (fun () ->
         let annot = infer (bsearch ()) in
-        let model = Filename.temp_file "invargent" ".model" in
-        let ch = open_out model in
-        output_string ch
-          "sat\n(\n  (define-fun pre_look ((x!0 Int) (x!1 Int) (x!2 Int)) Bool true)\n\
-          \  (define-fun pre_bsearch ((x!0 Int)) Bool (<= 0 x!0))\n)\n";
-        close_out ch;
-        match check_model annot model with
-        | () -> assert_failure "the checker accepted pre_look = true"
-        | exception Checker.Rejected {refuted; msg; _} ->
-          assert_bool ("a counterexample, not an undecided obligation:\n" ^ msg) refuted;
-          assert_bool ("the message names array_get:\n" ^ msg)
-            (contains msg "requirement of array_get"));
+        with_temp_file ".model" (fun model ->
+            Out_channel.with_open_text model (fun ch ->
+                output_string ch
+                  "sat\n(\n  (define-fun pre_look ((x!0 Int) (x!1 Int) (x!2 Int)) Bool true)\n\
+                  \  (define-fun pre_bsearch ((x!0 Int)) Bool (<= 0 x!0))\n)\n");
+            match check_model annot model with
+            | () -> assert_failure "the checker accepted pre_look = true"
+            | exception Checker.Rejected {refuted; msg; _} ->
+              assert_bool ("a counterexample, not an undecided obligation:\n" ^ msg) refuted;
+              assert_bool ("the message names array_get:\n" ^ msg)
+                (contains msg "requirement of array_get")));
 
     "entries: bsearch needs its inferred precondition" >:: (fun () ->
         (* On every input, array_length's 0 ≤ n fails. *)
-        let _, file, text = export ~entry:Horn.Entry_any (bsearch ()) in
-        assert_header text "; Entries (-horn_entry any): bsearch";
-        assert_equal ~printer:Fun.id "unsat" (fst (spacer file));
+        with_export ~entry:Horn.Entry_any (bsearch ()) (fun _ file text ->
+            assert_header text "; Entries (-horn_entry any): bsearch";
+            assert_equal ~printer:Fun.id "unsat" (spacer_verdict file));
         (* With no entry nothing calls bsearch, and false solves it. *)
-        let _, file, text = export ~entry:Horn.Entry_none (bsearch ()) in
-        assert_header text "; Entries (-horn_entry none): none";
-        assert_equal ~printer:Fun.id "sat" (fst (spacer file)));
+        with_export ~entry:Horn.Entry_none (bsearch ()) (fun _ file text ->
+            assert_header text "; Entries (-horn_entry none): none";
+            assert_equal ~printer:Fun.id "sat" (spacer_verdict file)));
 
     "nested predicates range over the indices of enclosing definitions" >:: (fun () ->
-        let _, file, text = export (CheckerTest.fixture_source "liquid_isort_harder") in
-        assert_header text "; inv_insertSort_outer: insertSort_outer : Integer n1 → (), over n1, i, k, n";
-        assert_header text
-          "; inv_insertSort_outer_inner: insertSort_outer_inner : Integer k1 → (), over k1, i, k, n, n1";
-        let answer, _ = spacer file in
-        assert_equal ~printer:Fun.id "sat" answer);
+        with_export (CheckerTest.fixture_source "liquid_isort_harder") (fun _ file text ->
+            assert_header text "; inv_insertSort_outer: insertSort_outer : Integer n1 → (), over n1, i, k, n";
+            assert_header text
+              "; inv_insertSort_outer_inner: insertSort_outer_inner : Integer k1 → (), over k1, i, k, n, n1";
+            assert_equal ~printer:Fun.id "sat" (spacer_verdict file)));
 
     "an annotated definition keeps its scheme" >:: (fun () ->
-        let _, _, text = export (CheckerTest.fixture_source "four_state_interval") in
+        let _, text = export (CheckerTest.fixture_source "four_state_interval") in
         assert_bool "no predicate for run" (not (contains text "pre_run")));
 
     "#248: a written local scheme stays as written" >:: (fun () ->
         (* [rowMax] is typed in place. The loops, the one inside [rowMax]
            included, are not. *)
-        let annot, file, text =
-          export (CheckerTest.fixture_source "liquid_gauss_harder_annotated_inplace") in
-        assert_bool "no predicate for rowMax" (not (contains text "; inv_gauss_rowMax:"));
-        assert_header text "; inv_gauss_loop1:";
-        assert_header text "; inv_gauss_rowMax_loop:";
-        check_answer annot;
-        assert_equal ~printer:Fun.id "sat" (fst (spacer file)));
+        with_export (CheckerTest.fixture_source "liquid_gauss_harder_annotated_inplace")
+          (fun annot file text ->
+              assert_bool "no predicate for rowMax" (not (contains text "; inv_gauss_rowMax:"));
+              assert_header text "; inv_gauss_loop1:";
+              assert_header text "; inv_gauss_rowMax_loop:";
+              check_answer annot;
+              assert_equal ~printer:Fun.id "sat" (spacer_verdict file)));
 
     "the inferred answer solves the clauses" >:: (fun () ->
         (* Spacer does not solve avl_tree within a minute; InvarGenT's answer
            shows that the clauses are solvable. *)
-        let annot, _, text = export (CheckerTest.fixture_source "avl_tree") in
+        let annot, text = export (CheckerTest.fixture_source "avl_tree") in
         assert_header text "; Existential heads: 0.";
         check_answer annot);
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
-        let file = Filename.temp_file "invargent" ".smt2" in
-        let saved = !Smt.log in
-        Out_channel.with_open_text file (fun ch ->
-            Smt.log := Some ch;
-            Fun.protect ~finally:(fun () -> Smt.log := saved) (fun () ->
-                let solver = Smt.start "z3 -in" ~rlimit:10_000
-                    ~timeout_ms:!Checker.timeout_ms in
-                Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-                    Smt.declare solver
-                      "(define-fun p () Bool (forall ((x Real)) (exists ((y Real)) (> y x))))";
-                    Smt.push solver;
-                    Smt.assert_ solver "p";
-                    assert_equal Smt.Sat (Smt.check ~quantified:true ~default_first:true solver);
-                    Smt.pop solver)));
-        let text = InvarGenTTest.input_file file in
-        assert_bool text (not (contains text "(get-info :reason-unknown)")));
+        with_temp_file ".smt2" (fun file ->
+            let saved = !Smt.log in
+            Out_channel.with_open_text file (fun ch ->
+                Smt.log := Some ch;
+                Fun.protect ~finally:(fun () -> Smt.log := saved) (fun () ->
+                    let solver = Smt.start "z3 -in" ~rlimit:10_000
+                        ~timeout_ms:!Checker.timeout_ms in
+                    Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                        Smt.declare solver
+                          "(define-fun p () Bool (forall ((x Real)) (exists ((y Real)) (> y x))))";
+                        Smt.push solver;
+                        Smt.assert_ solver "p";
+                        assert_equal Smt.Sat (Smt.check ~quantified:true ~default_first:true solver);
+                        Smt.pop solver)));
+            let text = InvarGenTTest.input_file file in
+            assert_bool text (not (contains text "(get-info :reason-unknown)"))));
 
     "nested local packages use the earlier opening's index" >:: (fun () ->
         let source = CheckerTest.fixture_source "liquid_heapsort_heapify_simpler2" in
         let with_local = CheckerTest.replace_once source ~sub:"let left ="
             ~by:"let rec identity x = x in\n  let left =" in
         List.iter (fun source ->
-            let annot, _, text = export source in
+            let annot, text = export source in
             assert_header text "; Existential heads: 0.";
             check_answer annot) [source; with_local]);
 
@@ -469,10 +473,10 @@ let () =
   loop 5
 |} in
         List.iter (fun source ->
-            let annot, file, text = export source in
-            assert_header text "; Existential heads: 0.";
-            check_answer annot;
-            assert_equal ~printer:Fun.id "sat" (fst (spacer file)))
+            with_export source (fun annot file text ->
+                assert_header text "; Existential heads: 0.";
+                check_answer annot;
+                assert_equal ~printer:Fun.id "sat" (spacer_verdict file)))
           [nested; pattern_top]);
 
     "Horn drops a local package witness whose local scheme variable is abstracted away" >:: (fun () ->
@@ -527,9 +531,7 @@ let () =
             (* [f_body] ends in a call, so it is no value for [let rec]. *)
             ILetVal (None, PVar ("f", loc), f_body, f_sch, ["f", f_sch], choices, prov, loc);
           ] in
-          let file = Filename.temp_file "invargent" ".smt2" in
-          with_settings ~output:file (fun () -> Horn.export ~source:"test" annot);
-          let text = InvarGenTTest.input_file file in
+          let text = export_annot annot in
           assert_header text (Printf.sprintf "; Existential heads: %d." expect_ex_heads);
           check_answer annot in
         run ~shadow_outer:false h 1;
@@ -652,24 +654,14 @@ let () =
                        Fun (num_v k, unit_t) in
         let check_case ?entry ~headers ~ex_heads ~expected_verdict annot =
           Checker.check_program annot;
-          let file = Filename.temp_file "invargent" ".smt2" in
-          let model_ref = ref None in
-          Fun.protect
-            ~finally:(fun () ->
-                if Sys.file_exists file then Sys.remove file;
-                Option.iter (fun mf -> if Sys.file_exists mf then Sys.remove mf) !model_ref)
-            (fun () ->
-                with_settings ?entry ~output:file (fun () -> Horn.export ~source:"test" annot);
-                let text = InvarGenTTest.input_file file in
-                assert_header_commented text;
-                List.iter (assert_header text) headers;
-                assert_header text (Printf.sprintf "; Existential heads: %d." ex_heads);
-                check_answer annot;
-                let verdict, model = spacer file in
-                model_ref := Some model;
-                assert_equal ~printer:Fun.id expected_verdict verdict;
-                if expected_verdict = "sat" then
-                  check_model ?entry annot model) in
+          with_export_annot ?entry annot (fun file text ->
+              List.iter (assert_header text) headers;
+              assert_header text (Printf.sprintf "; Existential heads: %d." ex_heads);
+              check_answer annot;
+              with_spacer file (fun verdict model ->
+                  assert_equal ~printer:Fun.id expected_verdict verdict;
+                  if expected_verdict = "sat" then
+                    check_model ?entry annot model)) in
         let mk_nested ~outer_f ~g_prov ~call_loop =
           let loop_body =
             Lam (None,
@@ -884,7 +876,7 @@ let () =
 
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
-        let annot, _, _ = export source in
+        let annot, _ = export source in
         check_answer annot);
 
     "a missing solver names the datatype bounds needed by the export" >:: (fun () ->
@@ -902,7 +894,7 @@ let () =
         (* heapify opens packages for largest1 and largest2 with let ... in;
            their parameters are heapify's indices and largest1's index. *)
         let source = CheckerTest.fixture_source "liquid_heapsort" in
-        let annot, _, text = export source in
+        let annot, text = export source in
         assert_header text "; post_3: Ex3 : Integer j → Ex3 (n, k, i), over j, n, k, i";
         assert_header text "; post_5: Ex5 : Integer j → Ex5 (n, k, i, m), over j, n, k, i, m";
         assert_header text "; Existential heads: 0.";
@@ -910,14 +902,14 @@ let () =
 
     "an index chosen at a call without an equation is an existential head" >:: (fun () ->
         (* keep PairLive chooses i and j with i + j = 0 and nothing else. *)
-        let _, _, text = export (CheckerTest.fixture_source "coherent_negative_guards") in
+        let _, text = export (CheckerTest.fixture_source "coherent_negative_guards") in
         assert_header text "; Existential heads: 1.";
         assert_bool "the head chooses a rational index"
           (contains text "(exists ((|n_"));
 
     "#149: integer-only nonlinear programs export with nonlinear header and check" >:: (fun () ->
         let source = CheckerTest.fixture_source "matrix_flatten" in
-        let annot, _, text = export source in
+        let annot, text = export source in
         assert_header text "; Arithmetic: nonlinear.";
         check_answer annot;
         (* A non-recursive integer-only nonlinear CHC program exports without
@@ -928,20 +920,20 @@ datacons Mk : ∀n[0 ≤ n]. Box n
 let id = function Mk -> Mk
 let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
 |} in
-        let core_annot, core_file, core_text = export core in
-        assert_header core_text "; Arithmetic: nonlinear.";
-        assert_header core_text "; Existential heads: 0.";
-        check_answer core_annot;
-        let verdict, model = spacer core_file in
-        assert_equal ~printer:Fun.id "sat" verdict;
-        check_model core_annot model;
+        with_export core (fun core_annot core_file core_text ->
+            assert_header core_text "; Arithmetic: nonlinear.";
+            assert_header core_text "; Existential heads: 0.";
+            check_answer core_annot;
+            with_spacer core_file (fun verdict model ->
+                assert_equal ~printer:Fun.id "sat" verdict;
+                check_model core_annot model));
         (* Products that cancel to an affine form stay linear in the header. *)
         let cancelled = {|
 datatype Box : int
 datacons Mk : ∀n, m[0 ≤ n]. Box (n * m + -n * m + n)
 let rec id = function Mk -> Mk
 |} in
-        let _, _, lin_text = export cancelled in
+        let _, lin_text = export cancelled in
         assert_bool ("cancelled product should not mark nonlinear:\n" ^ lin_text)
           (not (contains lin_text "; Arithmetic: nonlinear.")));
 
@@ -999,7 +991,7 @@ let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
 let keep = function PairLive -> True | Zero -> assert false
 let pair = keep PairLive
 |} in
-        let annot, _, text = export src in
+        let annot, text = export src in
         assert_header text "; Arithmetic: nonlinear.";
         assert_header text "; Existential heads: 1.";
         check_answer annot;
@@ -1056,7 +1048,7 @@ datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n
 let id = function Mk v -> Mk v
 let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
 |} in
-        let int_annot, _, int_text = export int_only_src in
+        let int_annot, int_text = export int_only_src in
         assert_header int_text "; Arithmetic: nonlinear.";
         assert_header int_text "; Existential heads: 0.";
         let file = Filename.temp_file "invargent_m257q_" ".model" in
@@ -1090,7 +1082,7 @@ datacons MkGate : ∀o, p[o <= p]. L o * L p ⟶ Gate
 let gate = fun x y -> MkGate (x, y)
 let ok = gate LBot LTop
 |} in
-        let annot, _, text = export source in
+        let annot, text = export source in
         assert_bool "disjoint OC_Bot prefix in SMT" (contains text "|OC_Bot|");
         assert_bool "disjoint OC_Top prefix in SMT" (contains text "|OC_Top|");
         assert_bool "O_Bot extremum preserved" (contains text "O_Bot");
@@ -1102,7 +1094,7 @@ datatype Box
 datacons MkBox : ∀o[Secret <= o]. Bool ⟶ Box
 let rec make_box : Bool → Box = fun b -> MkBox b
 |} in
-        let box_annot, _, box_text = export box_src in
+        let box_annot, box_text = export box_src in
         assert_header box_text "; Existential heads: 0.";
         check_answer box_annot);
 
@@ -1120,7 +1112,7 @@ let submit = fun cap count -> dispatch (Req (cap, count))
 lattice Admin
 let ok = submit (CBoth (CRead, CWrite)) 2
 |} in
-        let annot, _, text = export source in
+        let annot, text = export source in
         assert_bool "Horn uses LC_fn_Read" (contains text "|LC_fn_Read|");
         assert_bool "Horn uses universal LC_cex_Read" (contains text "(|LC_cex_Read| Bool)");
         assert_bool "Horn does not emit global declare-const LC_cex"
@@ -1186,7 +1178,7 @@ let check_early = fun d n -> match d with MkDisj _ -> need_pos n
 lattice Sub ≤ A, Sub ≤ B
 let later_ok = need_pos 2
 |} in
-        let sc_annot, _, sc_text = export scoped_src in
+        let sc_annot, sc_text = export scoped_src in
         assert_bool ("expected masked leq_k2 in Horn export:\n" ^ sc_text)
           (contains sc_text "leq_k2");
         check_answer sc_annot;
