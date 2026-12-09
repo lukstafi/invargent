@@ -2054,7 +2054,7 @@ let query ?deadline ?(decl_summary = empty_decl_summary) solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
-  if expired then Smt.Unknown "timeout" else
+  if expired then Smt.Unknown (Smt.Single "timeout") else
   (stats.queries <- stats.queries + 1;
    let decl_facts = facts_for_obligation decl_summary ob goal in
    let has_nonlinear_ob =
@@ -2079,7 +2079,7 @@ let query ?deadline ?(decl_summary = empty_decl_summary) solver ob goal =
      Smt.assert_ solver (smt_query g);
      let answer = match Smt.check ?deadline solver with
        | Smt.Sat ->
-         if has_nonlinear_real_ob then Smt.Unknown "nonlinear rational witness"
+         if has_nonlinear_real_ob then Smt.Unknown (Smt.Single "nonlinear rational witness")
          else Smt.Unsat
        | Smt.Unsat -> Smt.Sat
        | Smt.Unknown _ as answer -> answer in
@@ -2088,8 +2088,8 @@ let query ?deadline ?(decl_summary = empty_decl_summary) solver ob goal =
      answer
    | _ ->
    if has_nonlinear_real_ob && (has_real_existential goal || decl_facts.has_real_quantifier) then
-     Smt.Unknown (if has_real_existential goal then "nonlinear rational existential"
-                  else "nonlinear rational quantifier in declarations")
+     Smt.Unknown (Smt.Single (if has_real_existential goal then "nonlinear rational existential"
+                              else "nonlinear rational quantifier in declarations"))
    else begin
      if quantified goal then stats.quantified <- stats.quantified + 1;
      Smt.push solver;
@@ -2105,7 +2105,7 @@ let query ?deadline ?(decl_summary = empty_decl_summary) solver ob goal =
      Smt.pop solver;
      match raw with
      | Smt.Sat when has_nonlinear_real_ob ->
-       Smt.Unknown "nonlinear rational countermodel"
+       Smt.Unknown (Smt.Single "nonlinear rational countermodel")
      | answer -> answer
    end)
 
@@ -2217,17 +2217,18 @@ let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
 let failure_reason = function
   | Smt.Sat -> ""
   | Smt.Unknown reason ->
-    (match Smt.classify_reason reason with
+    let detail = Smt.format_unknown_reason reason in
+    (match Smt.classify_unknown reason with
      | Smt.Resource_limit ->
-       " [the solver ran out of its resource limit: " ^ reason ^ "; see -check_rlimit]"
+       " [the solver ran out of its resource limit: " ^ detail ^ "; see -check_rlimit]"
      | Smt.Timeout ->
-       " [the solver timed out: " ^ reason ^ "; see -check_timeout]"
+       " [the solver timed out: " ^ detail ^ "; see -check_timeout]"
      | Smt.Ambiguous ->
-       " [the solver stopped with an ambiguous reason: " ^ reason
+       " [the solver stopped with an ambiguous reason: " ^ detail
        ^ "; see -check_rlimit and -check_timeout]"
      | Smt.Other ->
-       if reason = "" then " [the solver answered unknown]"
-       else " [the solver answered unknown: " ^ reason ^ "]")
+       if String.trim detail = "" then " [the solver answered unknown]"
+       else " [the solver answered unknown: " ^ detail ^ "]")
   | Smt.Unsat -> assert false
 
 (* Wall-clock time in milliseconds shared by the diagnosis queries of one

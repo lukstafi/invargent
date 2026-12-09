@@ -485,7 +485,14 @@ let mentions_datatypes text =
 
 (** {2 The solver process} *)
 
-type answer = Sat | Unsat | Unknown of string
+(** The reason a solver or checker returned [Unknown]. A single-step query
+    carries its raw reason string; a quantified portfolio keeps every
+    [(tactic, reason)] pair in execution order. *)
+type unknown_reason =
+  | Single of string
+  | Portfolio of (string * string) list
+
+type answer = Sat | Unsat | Unknown of unknown_reason
 
 type solver = {
   name : string;
@@ -655,6 +662,42 @@ let classify_reason reason =
   else if canceled then Ambiguous
   else Other
 
+(** Combine two per-step classifications in the powerset lattice
+    [Other < {Resource_limit, Timeout} < Ambiguous]. [Other] is neutral,
+    a single limit kind survives, and mixed limits or any [Ambiguous] step
+    yield [Ambiguous]. *)
+let combine_unknown_kind a b =
+  match a, b with
+  | Ambiguous, _ | _, Ambiguous -> Ambiguous
+  | Other, k | k, Other -> k
+  | Resource_limit, Resource_limit -> Resource_limit
+  | Timeout, Timeout -> Timeout
+  | Resource_limit, Timeout | Timeout, Resource_limit -> Ambiguous
+
+(** Classify a single or portfolio [Unknown] reason. For a portfolio, the
+    outcome is the [combine_unknown_kind] join of its per-step classifications,
+    so an earlier step's limit or ambiguity is never hidden by a later step. *)
+let classify_unknown = function
+  | Single reason -> classify_reason reason
+  | Portfolio steps ->
+    List.fold_left
+      (fun acc (_, reason) -> combine_unknown_kind acc (classify_reason reason))
+      Other steps
+
+(** Format an [Unknown] reason for diagnostics. A portfolio whose steps all
+    returned the same reason prints that reason once; differing steps print as
+    [tactic: reason] entries separated by ["; "]. *)
+let format_unknown_reason = function
+  | Single reason -> reason
+  | Portfolio [] -> ""
+  | Portfolio ((_, first) :: rest as steps) ->
+    if List.for_all (fun (_, r) -> r = first) rest then first
+    else
+      String.concat "; "
+        (List.map (fun (tactic, r) ->
+             tactic ^ ": " ^ (if String.trim r = "" then "unknown" else r))
+           steps)
+
 let reason_unknown s =
   send s "(get-info :reason-unknown)";
   flush s.oc;
@@ -674,21 +717,18 @@ let check ?(quantified=false) ?(default_first=false) ?deadline s =
       else
         let ms = max 1 (int_of_float (Float.ceil rem)) in
         Some (if s.timeout_ms > 0 then min s.timeout_ms ms else ms) in
-  let answer ?(scale=1) make_cmd =
-    match remaining_ms () with
-    | None -> Unknown "timeout"
-    | Some ms ->
-      if is_z3 s then (
-        send s ("(set-option :timeout " ^ string_of_int ms ^ ")");
-        send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
-      send s (make_cmd ms);
-      flush s.oc;
-      match read_line s with
-      | "sat" -> Sat
-      | "unsat" -> Unsat
-      | "timeout" -> Unknown "timeout"
-      | "unknown" -> Unknown (reason_unknown s)
-      | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
+  let run_step ~scale ~ms make_cmd =
+    if is_z3 s then (
+      send s ("(set-option :timeout " ^ string_of_int ms ^ ")");
+      send s ("(set-option :rlimit " ^ string_of_int (scale * s.rlimit) ^ ")"));
+    send s (make_cmd ms);
+    flush s.oc;
+    match read_line s with
+    | "sat" -> `Sat
+    | "unsat" -> `Unsat
+    | "timeout" -> `Unknown "timeout"
+    | "unknown" -> `Unknown (reason_unknown s)
+    | line -> raise (Solver_failure (s.name ^ " answered " ^ line)) in
   let tactic t ms =
     let t = if ms = 0 then t else "(try-for " ^ t ^ " " ^ string_of_int ms ^ ")" in
     "(check-sat-using " ^ t ^ ")" in
@@ -701,22 +741,38 @@ let check ?(quantified=false) ?(default_first=false) ?deadline s =
      obligations on which [qe] runs out of its time limit (#39). After a
      [push], plain [check-sat] uses the incremental solver, which frequently
      gives up on these quantified goals. When every step returns [Unknown],
-     [portfolio] returns the last step's reason. *)
-  let rec portfolio = function
-    | [] -> assert false
-    | [scale, cmd] -> answer ~scale cmd
-    | (scale, cmd) :: rest ->
-      match answer ~scale cmd with
-      | Unknown _ -> portfolio rest
-      | result -> result in
+     [portfolio] preserves every [(tactic, reason)] pair in execution order. *)
+  let rec portfolio acc = function
+    | [] -> Unknown (Portfolio (List.rev acc))
+    | (label, scale, cmd) :: rest as remaining ->
+      match remaining_ms () with
+      | None when acc = [] -> Unknown (Single "timeout")
+      | None ->
+        let skipped = List.map (fun (l, _, _) -> l, "timeout") remaining in
+        Unknown (Portfolio (List.rev_append acc skipped))
+      | Some ms ->
+        match run_step ~scale ~ms cmd with
+        | `Sat -> Sat
+        | `Unsat -> Unsat
+        | `Unknown reason -> portfolio ((label, reason) :: acc) rest in
   (* Quantified model definitions can need the default tactic. Invoke it
      explicitly so a pushed scope still uses the non-incremental strategy. *)
-  let qelim = [10, tactic "(then qsat smt)"; 100, tactic "(then qe smt)"] in
+  let qelim = [
+    "qsat", 10, tactic "(then qsat smt)";
+    "qe", 100, tactic "(then qe smt)";
+  ] in
   if quantified && is_z3 s && default_first then
-    portfolio ((10, tactic "default") :: qelim)
+    portfolio [] (("default", 10, tactic "default") :: qelim)
   else if quantified && is_z3 s then
-    portfolio qelim
-  else answer ~scale:10 plain
+    portfolio [] qelim
+  else
+    match remaining_ms () with
+    | None -> Unknown (Single "timeout")
+    | Some ms ->
+      match run_step ~scale:10 ~ms plain with
+      | `Sat -> Sat
+      | `Unsat -> Unsat
+      | `Unknown reason -> Unknown (Single reason)
 
 let close s =
   if not s.closed then (
