@@ -78,7 +78,15 @@ exception Rejected of { msg : string; loc : loc; refuted : bool }
    innermost match arm. *)
 type ctx = { item : string; arm : loc option }
 
-type leaf = { atom : atom; ctx : ctx; what : string }
+(* The role of a leaf conclusion, used by diagnosis and Horn export instead
+   of matching the diagnostic prose in [what]. *)
+type leaf_kind =
+  | Assert_false
+  | Inhabitation
+  | Bound_scheme
+  | Other
+
+type leaf = { atom : atom; ctx : ctx; kind : leaf_kind; what : string }
 
 type f =
   | Atoms of leaf list
@@ -110,7 +118,8 @@ let imp prem f =
   | [], f -> f
   | _, (Conj [] | Atoms []) -> Conj []
   | _ -> Imp (prem, f)
-let leaves ctx what atoms = Atoms (List.map (fun atom -> {atom; ctx; what}) atoms)
+let leaves ?(kind=Other) ctx what atoms =
+  Atoms (List.map (fun atom -> {atom; ctx; kind; what}) atoms)
 
 let num_typ term = TCons (integertype, [Alien (Num_term term)])
 let num_var v = TCons (integertype, [TVar v])
@@ -400,19 +409,11 @@ let mono (x, t) = x, ([], [], t)
 
 (* Some instance of a definition's scheme satisfies its constraint. Without
    this a contradictory scheme would make the body's obligation vacuous. *)
-let inhabited_what_prefix = "satisfiability of the type of "
-let bound_scheme_what = "requirement"
-
-(* Whether a leaf label belongs to an inhabitation obligation ([inhabited] or
-   [bound_schemes]), as opposed to a real call or entry requirement. *)
-let is_inhabitation_label what =
-  what = bound_scheme_what
-  || String.starts_with ~prefix:inhabited_what_prefix what
-
 let inhabited st name sch loc =
   if not !inhabited_obligations then Conj [] else
   let us, phi, _ = instantiate sch in
-  sat_ex us (leaves st.ctx (inhabited_what_prefix ^ name)
+  sat_ex us (leaves ~kind:Inhabitation st.ctx
+               ("satisfiability of the type of " ^ name)
                (replace_loc loc phi))
 
 let rec gen st env e t : f =
@@ -480,9 +481,10 @@ let rec gen st env e t : f =
     ex [a1; a2]
       (Conj (leaves st.ctx "type" [Eqty (Fun (t1, t2), t, loc)]
              :: List.map (gen_clause st env t1 t2) cls))
-  | AssertFalse loc -> leaves st.ctx "assert false" [CFalse loc]
+  | AssertFalse loc -> leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
   | RuntimeFailure (e, _) -> gen st env e ty_string
-  | Letin (_, _, AssertFalse _, _, loc) -> leaves st.ctx "assert false" [CFalse loc]
+  | Letin (_, _, AssertFalse _, _, loc) ->
+    leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
   | Letin (_, _, (RuntimeFailure _ as e1), _, _) -> gen st env e1 t
   | AssertLeq (e1, e2, e3, loc) ->
     let a1 = fresh Int_sort and a2 = fresh Int_sort in
@@ -650,7 +652,7 @@ let bound_schemes st p sch schs loc =
          universal: a hidden type cannot become the scheme's. *)
       let ctx = {st.ctx with item = "the type of " ^ x} in
       all xws (imp (hvsubst_formula xsb xphi)
-                 (ex us (Conj [leaves ctx bound_scheme_what uphi;
+                 (ex us (Conj [leaves ~kind:Bound_scheme ctx "requirement" uphi;
                                all bs (imp prem
                                          (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
     schs
@@ -879,7 +881,7 @@ let with_pruning ~get_sb ~overflowing ~on_prune apply x =
 type elim_state = {
   mutable flex : VarSet.t;
   mutable sb : subst;
-  mutable origins : (ctx * string) VarMap.t;
+  mutable origins : (ctx * leaf_kind * string) VarMap.t;
   mutable blocked : VarSet.t;
 }
 
@@ -887,11 +889,11 @@ let back_out_state st bad =
   let sb, restored = prune_bindings st.sb bad in
   st.sb <- sb;
   List.map (fun (v, atom) ->
-      let ctx, what = VarMap.find v st.origins in
+      let ctx, kind, what = VarMap.find v st.origins in
       st.origins <- VarMap.remove v st.origins;
       st.flex <- VarSet.add v st.flex;
       st.blocked <- VarSet.add v st.blocked;
-      {atom; ctx; what})
+      {atom; ctx; kind; what})
     restored
 
 let subst_f_pruning sb f =
@@ -932,7 +934,7 @@ let one_point_with ~blocked flex ls =
       false
     | Some sb' ->
       st.sb <- sb';
-      st.origins <- VarMap.add v (leaf.ctx, leaf.what) st.origins;
+      st.origins <- VarMap.add v (leaf.ctx, leaf.kind, leaf.what) st.origins;
       st.flex <- VarSet.remove v st.flex;
       true in
   let numeric leaf a b =
@@ -1359,7 +1361,7 @@ let rec reject_unwitnessed_ex sort = function
   | All (vs, g) -> All (vs, reject_unwitnessed_ex sort g)
   | Ex (vs, body) ->
     if List.exists (fun v -> var_sort v = sort) vs then
-      Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; what = ""}]
+      Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; kind = Other; what = ""}]
     else
       Ex (vs, reject_unwitnessed_ex sort body)
 
@@ -2149,7 +2151,7 @@ let solve_invariants_status solver families : invariants * bool =
     | None -> false
     | Some atom ->
       let goal = Atoms [{atom; ctx = {item = "an invariant"; arm = None};
-                         what = "invariant"}] in
+                         kind = Other; what = "invariant"}] in
       let prems = guard @ List.concat_map (value_facts previous loc) fields in
       match query solver {univ = []; prems; goal} goal with
       | Smt.Unsat -> true
@@ -2185,16 +2187,16 @@ let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
     | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
   if not blamed then
     match leaf.atom with
-    | CFalse _ when leaf.what = "assert false" ->
+    | CFalse _ when leaf.kind = Assert_false ->
       "the branch ending in assert false, in " ^ where
     | atom ->
       Format.asprintf "%s (%s), in %s" (pr_to_str pr_atom atom) leaf.what where
   else
   match leaf.atom with
-  | CFalse _ when decided && leaf.what = "assert false" ->
+  | CFalse _ when decided && leaf.kind = Assert_false ->
     "the branch ending in assert false is reachable: its premises do not \
      contradict each other under the inferred types, in " ^ where
-  | CFalse _ when leaf.what = "assert false" ->
+  | CFalse _ when leaf.kind = Assert_false ->
     "the branch ending in assert false may be reachable: the solver could \
      not show that its premises contradict each other, in " ^ where
   | atom ->
@@ -2335,7 +2337,7 @@ let diagnose_failure ~budget ?(decl_summary = empty_decl_summary) solver ob answ
 let eliminate_premise_eqs ob =
   let univ_set = vars_of_list ob.univ in
   let _, sb, _ = one_point univ_set
-      (List.map (fun atom -> {atom; ctx = {item = ""; arm = None}; what = ""}) ob.prems) in
+      (List.map (fun atom -> {atom; ctx = {item = ""; arm = None}; kind = Other; what = ""}) ob.prems) in
   if VarMap.is_empty sb then ob.goal
   else
     let goal', _, _ = subst_f_pruning sb ob.goal in

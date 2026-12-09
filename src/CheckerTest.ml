@@ -1105,7 +1105,7 @@ let rec loop : ∀x[0 ≤ x ∧ 1099511627777/1099511627776 x ≤ 1]. D x = Step
         let vi = VNam (Int_sort, "i") and xi = VNam (Int_sort, "j") in
         let big = 1099511627777 and den = 1099511627776 in
         let ctx = {Checker.item = "test"; arm = None} in
-        let leaf atom = {Checker.atom; ctx; what = "test"} in
+        let leaf atom = {Checker.atom; ctx; kind = Checker.Other; what = "test"} in
         let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (2, 1, v),
                                           NumDefs.Lin (big, den, x), dummy_loc))) in
         let bound = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, v),
@@ -1147,7 +1147,7 @@ let rec loop : ∀x[0 ≤ x ∧ 1099511627777/1099511627776 x ≤ 1]. D x = Step
         let k = num_v "x" and m = num_v "y" in
         let big = 1099511627777 and den = 1099511627776 in
         let ctx = {Checker.item = "test"; arm = None} in
-        let leaf atom = {Checker.atom; ctx; what = "test"} in
+        let leaf atom = {Checker.atom; ctx; kind = Checker.Other; what = "test"} in
         let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
                                           NumDefs.Lin (big, den, m), dummy_loc))) in
         let goal = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
@@ -1214,6 +1214,7 @@ let use : Probe (2,0,1) = probe
         let goal = Checker.Atoms [{
             atom = A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, n), dummy_loc)));
             ctx = { item = "unpack"; arm = None };
+            kind = Checker.Other;
             what = "requirement of consume";
           }] in
         let item = "unpack", Checker.All ([n], goal) in
@@ -1257,7 +1258,7 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
         and k = VNam (Int_sort, "k") in
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
         let xx = Mul [Lin (1, 1, x); Lin (1, 1, x)] in
-        let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
+        let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; kind = Checker.Other; what = "t" } in
         (* Lin.solve isolates a degree-1 variable from k = n * m, not n from n * m = k. *)
         let form = Checker.Lin.of_term (Add [Lin (1, 1, k); Mul [Lin (-1, 1, n); Lin (1, 1, m)]]) in
         assert_bool "k is solvable from k - n*m = 0"
@@ -1429,7 +1430,7 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
               Hashtbl.replace Smt.predicates 0 ("p_real", [Num_sort]);
               Hashtbl.replace Smt.predicates 1 ("p_int", [Int_sort]);
               let x = VNam (Num_sort, "x") and n = VNam (Int_sort, "n") in
-              let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
+              let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; kind = Checker.Other; what = "t" } in
               let p_real_x = Smt.pred_atom 0 [TVar x] dummy_loc in
               let p_int_n = Smt.pred_atom 1 [TVar n] dummy_loc in
               let expect_undecided label substr decls items =
@@ -1607,6 +1608,7 @@ let rec make_box : Bool → Box = fun b -> MkBox b
           Checker.Ex ([o], Checker.All ([p], Checker.Atoms [{
             atom = A (Order_atom (OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.OVar p, lc)));
             ctx = { item = "quant_viol"; arm = None };
+            kind = Checker.Other;
             what = "order quantifier violation";
           }])) in
         (match Checker.check_items [qv_item] with
@@ -1750,6 +1752,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let mk_leaf c = {
           Checker.atom = A (Num_atom (NumDefs.Leq (NumDefs.Cst (c, 1), NumDefs.Lin (1, 1, n), dummy_loc)));
           ctx = { item = "the definition of f"; arm = None };
+          kind = Checker.Other;
           what = "requirement of need";
         } in
         let single_item = ["f", Checker.All ([n], Checker.Atoms [mk_leaf 0])] in
@@ -1824,6 +1827,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let leaf what atom = {
           Checker.atom;
           ctx = { item = "the definition of probe"; arm = None };
+          kind = Checker.Other;
           what;
         } in
         let run_z3 ~rlimit ~timeout_ms items =
@@ -2019,6 +2023,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let mk_leaf atom = {
           Checker.atom;
           ctx = { item = "the definition of p"; arm = None };
+          kind = Checker.Other;
           what = "requirement of need";
         } in
         (* Linear quantified obligation triggers 2-step portfolio: qsat, qe. *)
@@ -2454,6 +2459,7 @@ let rec mk_relay : Bool → RelayBox = fun b -> MkRelay b
           Checker.Ex ([e], Checker.All ([h], Checker.Atoms [{
             atom = A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar e, LatticeDefs.LVar h, lc)));
             ctx = { item = "lat_quant_viol"; arm = None };
+            kind = Checker.Other;
             what = "lattice quantifier violation";
           }])) in
         (match Checker.check_items [qv_item] with
@@ -2482,4 +2488,58 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
               contains msg "the definition of mk_comp")
          | exception Checker.Rejected { refuted = false; msg; _ } ->
            assert_failure ("expected refuted for Boolean-complement trap, got undecided:\n" ^ msg)));
+    "describe dispatches on leaf.kind rather than leaf.what prose" >:: (fun () ->
+        let ctx = { Checker.item = "the definition of f"; arm = None } in
+        let af_leaf = {
+          Checker.atom = CFalse dummy_loc;
+          ctx;
+          kind = Checker.Assert_false;
+          what = "custom prose";
+        } in
+        let other_leaf = {
+          Checker.atom = CFalse dummy_loc;
+          ctx;
+          kind = Checker.Other;
+          what = "assert false";
+        } in
+        assert_equal ~printer:Fun.id
+          "the branch ending in assert false, in the definition of f"
+          (Checker.describe ~blamed:false af_leaf);
+        assert_equal ~printer:Fun.id
+          "the branch ending in assert false is reachable: its premises do not \
+           contradict each other under the inferred types, in the definition of f"
+          (Checker.describe ~decided:true ~blamed:true af_leaf);
+        assert_equal ~printer:Fun.id
+          "the branch ending in assert false may be reachable: the solver could \
+           not show that its premises contradict each other, in the definition of f"
+          (Checker.describe ~decided:false ~blamed:true af_leaf);
+        assert_equal ~printer:Fun.id
+          "FALSE (assert false), in the definition of f"
+          (Checker.describe ~blamed:false other_leaf);
+        assert_equal ~printer:Fun.id
+          "FALSE does not follow (assert false), in the definition of f"
+          (Checker.describe ~decided:true ~blamed:true other_leaf);
+        assert_equal ~printer:Fun.id
+          "FALSE does not follow (assert false), in the definition of f"
+          (Checker.describe ~decided:false ~blamed:true other_leaf);
+        (* Backing out an overflowing binding preserves the originating leaf's kind. *)
+        let k = num_v "x" and m = num_v "y" in
+        let big = 1099511627777 and den = 1099511627776 in
+        let eq_leaf = {
+          Checker.atom = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
+                                                  NumDefs.Lin (big, den, m), dummy_loc)));
+          ctx;
+          kind = Checker.Bound_scheme;
+          what = "requirement";
+        } in
+        let bound_leaf = {
+          Checker.atom = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
+                                                   NumDefs.Cst (1, 1), dummy_loc)));
+          ctx;
+          kind = Checker.Other;
+          what = "bound";
+        } in
+        let _, _, restored = Checker.one_point (vars_of_list [k]) [eq_leaf; bound_leaf] in
+        assert_bool "backed-out defining equation keeps Bound_scheme kind"
+          (List.exists (fun l -> l.Checker.kind = Checker.Bound_scheme) restored));
   ]
