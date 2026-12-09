@@ -58,9 +58,9 @@ let witnesses : (Strategy.t * string * change) list =
     exclude_bands, "fractional_guard_result", r Reachable_assert;
     guardless_callers, "local_guard_helper", r Quantifier_violation;
     guard_erasure, "variable_width_interval", r Num_budget;
-    complement_proofs, "interior_interval", r Num_budget;
-    boundary_probes, "interior_interval", r Num_budget;
-    call_inputs, "callback_input", Rejects_saying "term abduction failed";
+    complement_proofs, "interior_interval", r Num_abduction;
+    boundary_probes, "interior_interval", r Num_abduction;
+    call_inputs, "callback_input", r Type_mismatch;
     export_precondition, "exported_min_precondition", r Hidden_extremum;
     supplier_pass, "crossing_caps", r Not_converging;
     recover_caller, "moving_floor_calls", r Not_converging;

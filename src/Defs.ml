@@ -70,6 +70,13 @@ let restore_solver_flags f =
   unfinished_postcond_flag := f.unfinished_postcond
 
 let clear_solver_flags () = restore_solver_flags empty_solver_flags
+
+let clear_abduction_flags () =
+  restore_solver_flags
+    { empty_solver_flags with
+      iter_timeout = !iter_timeout_flag;
+      unfinished_postcond = !unfinished_postcond_flag }
+
 let guess_from_postcond = ref true
 
 open Lexing

@@ -926,6 +926,7 @@ let dropped_atoms raw kept =
 
 let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     ?(iter_no=2) ?trace_site ?(recover_caller=false) ?(call_inputs=[]) ~discard brs neg_brs =
+  Defs.clear_abduction_flags ();
   let dissociate = iter_no <= 0 in
   (* Do not change the order and no. of branches afterwards. *)
   (*[* Format.printf "abd: iter_no=%d prepare branches@\n%!" iter_no; *]*)

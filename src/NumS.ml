@@ -2782,13 +2782,16 @@ let joint_sample_rotations ~spend_first ~cmp_v samples premises goals =
 
 (* We currently do not measure satisfiability of negative constraints. *)
 (* TODO: guess equalities between parameters. *)
-let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
+let abd_simple ~deadcode_unsat ~round_int ~samples ~qcmp_v ~cmp_w
     ~orig_ren ~b_of_v ~upward_of cmp_v uni_v
     ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
     ~discard ~validation ~validate
     ~neg_validate:_
-    skip ((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids)
-    (br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) =
+    skip
+    ((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids)
+    ((br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) as br_init) =
+  let saved_deadcode = !deadcode_flag in
+  deadcode_flag := false;
   let skip = ref skip in
   let counter = ref 0 in
   let limit = !abd_candidates_count in
@@ -3382,9 +3385,11 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
             with Terms.Contradiction _ -> () in
         try_fits sample_rotations;
         if use_fit joint_search then try_fits joint_sample_rotations);
+      deadcode_flag := saved_deadcode || !deadcode_flag;
       None
     with Result (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
                  ans_src_optis, ans_src_suboptis, validation) ->
+      deadcode_flag := saved_deadcode;
       (*[* Format.printf "NumS.abd_simple: result:\
                            @\neqs=@ %a@\nineqs=@ %a@\n%!"
         pr_w_subst ans_eqs pr_ineqs ans_ineqs; *]*)
@@ -3559,13 +3564,22 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       else
         run_premise base_premise
   with (* failed premise/\conclusion *)
-  | Terms.Contradiction _ -> None
+  | Terms.Contradiction _ ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
+    None
   | Candidates_exhausted ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
     abd_candidates_flag := true;
     Trace.num_limit "abd_simple.candidates" !candidates limit;
     None
   | Timeout ->
-    abd_timeout_flag := true;
+    let hit_deadcode = !deadcode_flag in
+    deadcode_flag := saved_deadcode || hit_deadcode;
+    (* Keep [abd_timeout_flag] clear only when [deadcode_unsat] proves that
+       no live-arm precondition over [bvs] can satisfy this branch under
+       [nodeadcode]; otherwise a larger step limit might still find one. *)
+    if not (!nodeadcode && hit_deadcode && deadcode_unsat br_init) then
+      abd_timeout_flag := true;
     (*[* Format.printf
       "NumS.abd_simple: TIMEOUT@\neqs_i=@ %a@\nineqs_i=@ \
        %a@\noptis_i=@ %a@\nsuboptis_i=@ %a@\nd_eqn=@ %a@ d_ineqn=@ %a@\nc_eqn=@ %a@\nc_ineqn=@ %a@\n%!"
@@ -3574,6 +3588,9 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       pr_eqn c_eqn pr_ineqn c_ineqn;
     *]*)
     None
+  | exn ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
+    raise exn
 
 let make_cmp ?(within = fun v1 v2 -> compare v2 v1) q =
   (* Order: variables more to the right in the quantifier should be more
@@ -3639,7 +3656,10 @@ let make_cmp ?(within = fun v1 v2 -> compare v2 v1) q =
 module NumAbd = struct
   type answer = w_subst * ineqs * optis * suboptis
   type accu = answer * optis * suboptis * Ints.t
+  type branch =
+      int * (suboptis * (w list * w list) * (w list * w list * optis * suboptis))
   type args = {
+    deadcode_unsat : branch -> bool;
     round_int : bool;
     cmp_v : (var_name -> var_name -> int);
     cmp_w : (w -> w -> int);
@@ -3656,19 +3676,16 @@ module NumAbd = struct
   type br_state = t_br_state
   type validation = t_validation
   type discarded = w list * w list * optis * suboptis
-  (** Branch index, unsplit premise disjunctions, linear premise case, conclusion. *)
-  type branch =
-      int * (suboptis * (w list * w list) * (w list * w list * optis * suboptis))
 
   let abd_fail_timeout = abd_fail_timeout_count
   let abd_fail_flag = abd_fail_flag
 
   let abd_simple
-      {round_int; samples; qcmp_v; cmp_w; cmp_v; uni_v; bvs; xbvs; nonparam_vars;
-       b_of_v; orig_ren; upward_of; branch_source_extrema}
+      {deadcode_unsat; round_int; samples; qcmp_v; cmp_w; cmp_v; uni_v; bvs; xbvs;
+       nonparam_vars; b_of_v; orig_ren; upward_of; branch_source_extrema}
       ~discard ~validation ~validate ~neg_validate acc br =
-    abd_simple ~round_int ~samples ~qcmp_v ~cmp_w cmp_v ~orig_ren ~b_of_v ~upward_of
-      uni_v ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
+    abd_simple ~deadcode_unsat ~round_int ~samples ~qcmp_v ~cmp_w cmp_v ~orig_ren
+      ~b_of_v ~upward_of uni_v ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
       ~discard ~validation ~validate ~neg_validate 0 acc br
 
   let extract_ans (ans, _, _, _) = ans
@@ -4399,13 +4416,99 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 with Terms.Contradiction _ | Projection_limit -> MonMap.empty in
             Some (id, eqns, sb0, pairs))
       brs in
+  (* When [abd_simple] hits its step limit after rejecting dead-code
+     candidates, check whether some single-case validated branch [j] forces
+     every point of [j]'s premise into [br] (with integer witnesses for [br]'s
+     hidden variables) while contradicting [br]'s linear conclusion. When that
+     holds, no live-arm precondition can satisfy [br] while keeping [j] live
+     at any step budget. *)
+  let strict_deadcode_unsat (_, (_, (d_eqn, d_ineqn), (c_eqn, c_ineqn, _, _))) =
+    if List.exists w_has_nonlinear d_eqn || List.exists w_has_nonlinear d_ineqn
+       || List.exists w_has_nonlinear c_eqn || List.exists w_has_nonlinear c_ineqn
+    then false
+    else
+      let charge = search_row_charge "abd_simple.deadcode_check" in
+      let p_vs = vars_of_map fvs_w (d_eqn @ d_ineqn)
+      and br_vs = vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn) in
+      let int_rhs (vs, c, _) =
+        is_integer_num c &&
+        List.for_all (fun (m, k) -> Mon.degree m <= 1 && is_integer_num k) vs in
+      let check_branch (_, j_prem_vs, j_prem_nonlin, _, _, brs_n,
+                        (_, _, _, (jd_eqn, jd_ineqn), _)) =
+        if brs_n <> 1 || j_prem_nonlin then false
+        else
+          let keep_vs = VarSet.union bvs j_prem_vs in
+          let p_hidden = VarSet.diff p_vs keep_vs
+          and hidden = VarSet.diff br_vs keep_vs in
+          (* Only eliminate hidden universals from [br]'s premise: an answer
+             [Φ] cannot mention them, so [Φ] cannot falsify their witness. *)
+          if not (VarSet.for_all q.uni_v p_hidden) then false
+          else
+          let elim_cmp_v x y =
+            match VarSet.mem x hidden, VarSet.mem y hidden with
+            | true, false -> -1 | false, true -> 1 | _ -> compare x y in
+          let elim_cmp_w = order_rows elim_cmp_v in
+          let visible m _ = not (mon_has_any hidden m) in
+          let p_eqs, p_ineqs, _, _ =
+            solve ~charge ~eqn:d_eqn ~ineqn:d_ineqn
+              ~cmp_v:elim_cmp_v ~cmp_w:elim_cmp_w (fun _ -> false) in
+          let exact_witness =
+            VarSet.for_all (fun h ->
+                match MonMap.find_opt [h] p_eqs with
+                | Some rhs -> int_rhs rhs
+                | None ->
+                  match MonMap.find_opt [h] p_ineqs with
+                  | None -> true
+                  | Some (wl, wr) -> CombMap.is_empty wl || CombMap.is_empty wr)
+              p_hidden in
+          if not exact_witness then false
+          else
+            let p_vis_eqn = unsubst (MonMap.filter visible p_eqs)
+            and p_vis_ineqn = unsolve (MonMap.filter visible p_ineqs) in
+            let pc_vis_eqn, pc_vis_ineqn =
+              try
+                let pc_eqs, pc_ineqs, _, _ =
+                  solve ~charge ~eqn:(d_eqn @ c_eqn) ~ineqn:(d_ineqn @ c_ineqn)
+                    ~cmp_v:elim_cmp_v ~cmp_w:elim_cmp_w (fun _ -> false) in
+                unsubst (MonMap.filter visible pc_eqs),
+                unsolve (MonMap.filter visible pc_ineqs)
+              with Terms.Contradiction _ ->
+                [([], !/1, dummy_loc)], [] in
+            let j_eqs, j_ineqs, _, _ =
+              solve ~charge ~eqn:jd_eqn ~ineqn:jd_ineqn
+                ~cmp_v ~cmp_w q.uni_v in
+            implies_case ~charge ~cmp_v ~cmp_w q.uni_v
+              j_eqs j_ineqs p_vis_eqn p_vis_ineqn [] [] &&
+            (try
+               ignore (solve ~charge ~eqs:j_eqs ~ineqs:j_ineqs
+                         ~eqn:pc_vis_eqn ~ineqn:pc_vis_ineqn
+                         ~cmp_v ~cmp_w q.uni_v);
+               false
+             with Terms.Contradiction _ -> true) in
+      try
+        List.exists (fun vbr ->
+            try check_branch vbr with Terms.Contradiction _ -> false)
+          validate_brs
+      with
+      | Projection_limit | Guard_search_limit _ -> false
+      | Failure msg when msg = "int_of_big_int" -> false in
+  let probe_joint f =
+    (* Isolate [Joint.abd]'s diagnostic probes from any outer retry-pool fuel
+       so a probe cannot exhaust the pool and abort an enclosing fallback. *)
+    let saved_rf = !retry_fuel in
+    Fun.protect ~finally:(fun () -> retry_fuel := saved_rf) (fun () ->
+        retry_fuel := None;
+        f ()) in
+  let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
-      (JCA.abd
-         {round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
+      (JCA.abd ~probe:probe_joint
+         {deadcode_unsat = strict_deadcode_unsat;
+          round_int; samples; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}
          ~discard validation ~validate ~neg_validate
          ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
+  deadcode_flag := saved_deadcode;
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
@@ -5918,8 +6021,11 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
      whole conclusion has one: the moving-floor climb loses its stationary
      calls that way. Abduce from the original branches when the split
      ones fail, within the candidate budget of a retry. Keep the split
-     attempt's failure and its hints when both fail. *)
+     attempt's failure when both fail, preserving split's step and
+     candidate hints and dropping split's [abd_fail_flag] only when
+     unsplit finishes within budget. *)
   let run retry_kind fixed_for =
+    let pre_split_deadcode = !deadcode_flag in
     let split = ref true and kept_dead = ref false and kept_dead_budget = ref None in
     match run_split ~kept_dead ~kept_dead_budget split fixed_for with
     | ans ->
@@ -5933,11 +6039,13 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
     | exception (Terms.Suspect _ as e)
       when !split && Strategy.on Strategy.unsplit_retry ->
       let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
-      and failed = !abd_fail_flag in
+      and failed = !abd_fail_flag and deadcode = !deadcode_flag in
       let keep_split_failure () =
         abd_timeout_flag := timed_out;
         abd_candidates_flag := exhausted;
-        abd_fail_flag := failed in
+        abd_fail_flag := failed;
+        deadcode_flag := deadcode in
+      deadcode_flag := pre_split_deadcode;
       let unsplit_kept_dead = ref false in
       let unsplit () =
         (* [unsplit] always runs inside the unsplit-fallback pool or an outer
@@ -5951,9 +6059,18 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       try
         match with_retry_pool ~kind:"unsplit-fallback" ~limit:!abd_timeout_count unsplit with
         | Some ans -> ans
-        | None -> raise e
+        | None -> keep_split_failure (); raise e
       with
-      | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
+      | Terms.Suspect _ | Terms.Contradiction _ ->
+        (* Keep split's step and candidate hints whenever split did not finish.
+           When unsplit finishes within budget and split tripped only
+           [abd_fail_flag] from separating equations from extrema, keep
+           unsplit's clean verdict. *)
+        if timed_out || exhausted
+           || !abd_timeout_flag || !abd_candidates_flag || !abd_fail_flag then
+          keep_split_failure ();
+        raise e
+      | Projection_limit ->
         keep_split_failure (); raise e
       | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
       | exn -> keep_split_failure (); raise exn in

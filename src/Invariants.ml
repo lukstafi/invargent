@@ -2196,6 +2196,21 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
          raise retry_e
        | NoAnswer _ | Contradiction _ -> keep_original ())
     | _ -> retry () in
+  let fallback_keep_err ~orig_e ~saved_flags err retry =
+    let keep () =
+      Defs.restore_solver_flags saved_flags;
+      err in
+    match retry () with
+    | Aux.Right _ as answer -> answer
+    | Aux.Left (_, retry_e) as limit
+      when is_reachable_assert orig_e && is_solver_limit retry_e ->
+      limit
+    | Aux.Left _ -> keep ()
+    | exception ((NoAnswer _ | Contradiction _) as retry_e) ->
+      if is_reachable_assert orig_e && is_solver_limit retry_e then
+        raise retry_e;
+      keep ()
+    | exception Failure msg when msg = "int_of_big_int" -> keep () in
   let seen_lat_states = ref [] in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
     last_pass := iter_no;
@@ -2716,8 +2731,29 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
              let discard = add_discard sort s_discard discard in
-             preserve_reachable_assert orig_err (fun () ->
-                 loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans_res) in
+             let retry () =
+               loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
+                 ~jump_at iter_no discard rol1 sol1 ans_res in
+             if is_reachable_assert e then
+               preserve_reachable_assert orig_err retry
+             else if sort = Type_sort then (
+               (* Discarding the only valid type can spin term abduction to its
+                  step or backtrack cap; keep the original pass's error and
+                  flags when the term-abduction retry finds no alternative. *)
+               let saved_flags = Defs.save_solver_flags ()
+               and saved_pass = !last_pass in
+               let keep_original () =
+                 Defs.restore_solver_flags saved_flags;
+                 last_pass := saved_pass;
+                 last_solve_pass := saved_pass;
+                 orig_err in
+               match retry () with
+               | Aux.Left (Type_sort, NoAnswer (Type_sort, "term abduction failed", _, _)) ->
+                 keep_original ()
+               | res -> res
+               | exception NoAnswer (Type_sort, "term abduction failed", _, _) ->
+                 keep_original ())
+             else retry () in
       (* 7-8 *)
       (* Avoid substituting [bvs] -- treat them like leftmost. *)
       let ans_sb, _ =
@@ -2855,6 +2891,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                  (*[* Format.printf
                    "Invariants: iter_no=%d postcond-forced \
                     abduction:@\n%!" iter_no; *]*)
+                 let saved_postcond_flags = Defs.save_solver_flags () in
                  try
                    if iter_no >= disj_step.(3) then
                      let _, alien_eqs, (vs, dans_ans) =
@@ -2868,6 +2905,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                    (*[* Format.printf
                      "Postcond-abd-ans: failed iter_no=%d;@ error=@\n%a@\n%!"
                      iter_no pr_exception e; *]*)
+                   Defs.restore_solver_flags saved_postcond_flags;
                    fallback_postcond := true;
                    ());
                let pvs = fvs_typ tpar in
@@ -3062,17 +3100,16 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     List.exists (function PredVarB (i, _, _, _) -> is_rec_exchi i | _ -> false) prem in
   let search brs =
     match start brs with
-    | Aux.Left (Type_sort, _) as err when Strategy.on Strategy.call_inputs ->
+    | Aux.Left (Type_sort, orig_e) as err when Strategy.on Strategy.call_inputs ->
       preserve_reachable_assert err (fun () ->
           let saved_err_flags = Defs.save_solver_flags () in
           let callers, producers = List.partition opens_result_at_caller brs in
           let propose call_inputs =
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
-            match start ~call_inputs producers with
-            | Aux.Left _ ->
-              Defs.restore_solver_flags saved_err_flags;
-              err, None
+            match fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
+                    (fun () -> start ~call_inputs producers) with
+            | Aux.Left _ as res -> res, None
             | Aux.Right (pass, _, rol, sol) ->
               if pass >= !timeout_count then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
@@ -3118,7 +3155,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
   let answer =
     try
       let result = match search brs with
-        | Aux.Left (Type_sort, _) as err
+        | Aux.Left (Type_sort, orig_e) as err
           when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
           preserve_reachable_assert err (fun () ->
               let external_premise p =
@@ -3139,11 +3176,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                 else row in
               let saved_err_flags = Defs.save_solver_flags () in
               Trace.solve_retry "guardless_callers";
-              match search (List.map strengthen brs) with
-              | Aux.Right _ as answer -> answer
-              | Aux.Left _ ->
-                Defs.restore_solver_flags saved_err_flags;
-                err)
+              fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
+                (fun () -> search (List.map strengthen brs)))
         | result -> result in
       match result with
       | Aux.Left (_, e) -> raise e
