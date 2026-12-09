@@ -1790,7 +1790,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             + (" The integer reading restricts rational indices to integers. An unsat "
                "verdict on that reading also rules out a solution on the default "
                "export." if ints else ""), ""]
-    head = ["tier", "problems", "entry clauses change", "answer stops at an entry",
+    head = ["tier", "problems", "export text differs", "answer stops at an entry",
             "unsat by some solver", "unsat by every solver"]
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
@@ -1808,11 +1808,12 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             cells += [tally(ts, s), tally(ts, "any_" + s)]
         out.append("| " + " | ".join(cells) + " |")
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
-            "unknown, a timeout or an error. \"Entry clauses change\" counts the "
-            "problems whose two exports differ, which happens when a root's inferred "
-            "scheme has a numeric constraint. \"Answer stops at an entry\" counts "
-            "those where InvarGenT's answer solves the default clauses and no longer "
-            "solves the `any` clauses, using the default index sorts.", ""]
+            "unknown, a timeout or an error. \"Export text differs\" counts the "
+            "problems whose two exported clause files differ textually (including "
+            "binder numbering, even when no root has a numeric precondition). "
+            "\"Answer stops at an entry\" counts those where InvarGenT's answer "
+            "solves the default clauses and no longer solves the `any` clauses, "
+            "using the default index sorts.", ""]
     out += ["## Cross-check against InvarGenT's answer", ""]
     found = disagreements(rs, solvers)
     if found:

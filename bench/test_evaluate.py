@@ -1199,6 +1199,9 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
             self.assertIn("**Of the 1 problems, 1 received an unsat verdict", md)
+            self.assertIn("| tier | problems | export text differs |", md)
+            self.assertIn("differ textually (including binder numbering", md)
+            self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
 
     def test_entry_any_render_fails_closed_on_malformed_csv(self):

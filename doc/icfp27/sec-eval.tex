@@ -71,12 +71,11 @@ There are \NAllUnexpected{} such cases.
 
 \subsection{Q2: The checker}
 
-The checker rejects the answer of the search for \NAllChecker{} programs, \NSprintChecker{} of them in the Sprint tier.
-The run records \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks.
+In the current manifest, the checker rejects \NAllChecker{} programs, recording \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks.
+Every answer the search returns on the \NAllPrograms{} manifest programs is therefore certified.
 
-Read as a result about the search, these \NAllChecker{} programs are failures and we count them as such.
-Read as a result about the design, they are the cases where an unchecked tool would have printed a type that it could not justify.
-The refutations in this run are on exact-division fixtures that require a quotient on an odd input.
+The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 14 controls whose search returns an answer.
+An unchecked tool would have printed those types without being able to justify them.
 
 \subsection{Q3: Liquid types}
 \label{sec:eval-liquid}
@@ -104,18 +103,25 @@ One program needs none.
 Eleven of the lines are the signatures of roots, which state the preconditions that \tool infers~(\S\ref{sec:ov-dotprod}).
 The other two are a qualifier for \texttt{tower}, as in DSolve, and the signature of a helper function for \texttt{gauss}.
 
-\tool accepts \NMainAccepted{} of the eleven exact-division inputs without annotations.
+\tool accepts \NMainAccepted{} of the eleven whole programs without annotations.
 Across the eleven runs, the compiler finishes in under a second for \NMainUnderOne{} and takes at most \NMainMaxTime\,s.
 
 The comparison has two known asymmetries, and both favour \tool.
 We wrote the ports, and a LiquidHaskell expert might need fewer lines by restructuring a program.
-And the ports state halving as floor division. The exact declarations in our original corpus apply only to even arguments. With integer indices the checker exposes calls that require an exact quotient for odd arguments~(\S\ref{sec:threats}).
-In the floor rerun, each quotient had an existential type with the bounds used by the ports, $2k \le n \le 2k + 1$ or $4k \le n \le 4k + 3$.
-The programs without a division primitive still checked without annotations.
-For \texttt{heapsort}, binding the quotient with \texttt{let} opened its existential type and the program checked without type annotations.
-The existential version of \texttt{bsearch} checked with both a type annotation and a run-time test. Each edit alone left the search without an answer.
-The search found no answer for the tested existential versions of \texttt{fft}.
-The compiler checked the variants under the stated types of the external primitives.
+Second, the five \texttt{fft} rows in the manifest state floor division universally rather than existentially, so the search reasons with a rational quotient while the checker certifies the integer floor.
+
+Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
+With integer indices, the checker refutes 14 of the 15 exact-division controls that call a division primitive, all three whole programs (\texttt{bsearch}, \texttt{heapsort}, and \texttt{fft}) among them~(\S\ref{sec:threats}).
+Both the LiquidHaskell ports and the current manifest instead state floor division with bounds $2k \le n \le 2k + 1$ (and $4k \le n \le 4k + 3$ for \texttt{div4}).
+The floor-division rerun compares two contracts for these bounds: an existential contract, $\forall n.\,\Integer(n) \to \exists k[2k \le n \le 2k + 1].\,\Integer(k)$, and a universal contract, $\forall n, k[2k \le n \le 2k + 1].\,\Integer(n) \to \Integer(k)$.
+Under the existential contract, the eight programs without a division primitive and \texttt{bsearch} check unchanged without annotations, and 9 of the 15 division-calling tier programs check in generated form.
+Inline calls in \texttt{heapsort} and \texttt{fft} fail to type until their existential results are opened with \texttt{let}.
+Once those calls are \texttt{let}-bound, both \texttt{heapsort} and \texttt{fft} check without type annotations.
+Under the universal contract, \texttt{heapsort} and all five \texttt{fft} fixtures check without \texttt{let}-binding or annotations, while \texttt{bsearch} fails to converge.
+Across the 15 division-calling tier programs, 8 generated universal variants check, including two \texttt{bsearch} variants that narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 7/2$ and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$).
+For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
+Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
+Whenever inference returned an answer, the checker verified it under the stated types of the external primitives.
 \pending{Have the ports reviewed by a LiquidHaskell user. Port the numeric programs of the GADT tier (\S\ref{sec:ov-flatten}). For the non-numeric programs of the GADT tier, count the signatures that GHC and OCaml need for the same definitions, and cite the results of Lin's system on its own benchmarks.}
 
 \subsection{Q4: CHC solvers}
