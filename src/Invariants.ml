@@ -298,10 +298,15 @@ let holds q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
   let lat_st = LatticeS.holds q.op avs lat_st cnj_lat in
   ty_st, num_st, ord_st, lat_st
 
-let satisfiable ?max_rows q (ty_st, num_st, ord_st, lat_st) cnj =
+let satisfiable ?max_rows ?charge q (ty_st, num_st, ord_st, lat_st) cnj =
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
-  let num_st = NumS.satisfiable_exn ?max_rows ~state:num_st cnj_num in
+  let num_st = match charge with
+    | Some charge ->
+      (match NumS.satisfiable_charged ~charge ~state:num_st cnj_num with
+       | Aux.Right st -> st
+       | Aux.Left exn -> raise exn)
+    | None -> NumS.satisfiable_exn ?max_rows ~state:num_st cnj_num in
   let ord_st = OrderS.satisfiable_exn ~state:ord_st cnj_ord in
   let lat_st = LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
   ty_st, num_st, ord_st, lat_st
@@ -3158,7 +3163,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       sb_formula_pred ~readonly:true q false rol sol arm_prem @
       sb_formula_pred ~readonly:true q true rol sol arm_guard in
     try
-      ignore (satisfiable ~max_rows:!NumS.search_max_rows q residual_state cnj);
+      ignore (satisfiable ~charge:(NumS.traced_row_charge "check_arm.satisfiable")
+                q residual_state cnj);
       None
     with
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)

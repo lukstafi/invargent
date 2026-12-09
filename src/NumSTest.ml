@@ -3015,12 +3015,16 @@ let tests = "NumS" >::: [
           snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
                  ~nonparam_vars:VarSet.empty ~discard:[]
                  [true, [], prem, goal]) in
-        (* 3 independent Opti atoms -> 2^(3+1) - 2 = 14 expansion visits. *)
+        (* 3 independent Opti atoms -> 3 * 2^3 = 24 arm picks. *)
         assert_limit ~expected_msg:abd_projection_limit_msg
-          ~check:"abd_branches.choices" ~limit:13 (run_k 3);
-        let ans = assert_no_limit ~check:"abd_branches.choices" ~limit:14 (run_k 3) in
+          ~check:"abd_branches.choices" ~limit:23 (run_k 3);
+        let ans = assert_no_limit ~check:"abd_branches.choices" ~limit:24 (run_k 3) in
         assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
-        (* 13 independent Opti atoms -> 2^14 - 2 = 16,382 > default 8,192. *)
+        (* 10, 12, and 13 independent Opti atoms -> 10,240 / 49,152 / 106,496 > default 8,192. *)
+        assert_limit ~expected_msg:abd_projection_limit_msg
+          ~check:"abd_branches.choices" ~limit:!search_max_rows (run_k 10);
+        assert_limit ~expected_msg:abd_projection_limit_msg
+          ~check:"abd_branches.choices" ~limit:!search_max_rows (run_k 12);
         assert_limit ~expected_msg:abd_projection_limit_msg
           ~check:"abd_branches.choices" ~limit:!search_max_rows (run_k 13);
         (* Upfront refusal must not spuriously debit an active guard budget. *)

@@ -320,6 +320,9 @@ val satisfiable_sorted_charged :
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
 val implies_cnj_charged :
   charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool
+(** Row charge bounded by {!search_max_rows} that emits a [TRACE num_limit]
+    line on exhaustion without debiting an active guarded-search budget. *)
+val traced_row_charge : string -> int -> unit
 (** Row charge bounded by {!search_max_rows} and debited to the active
     guarded-search work budget when one is installed. *)
 val search_row_charge : string -> int -> unit

@@ -1797,9 +1797,29 @@ let choice_arms ~cmp_v ~intro_cho_ineq optis suboptis =
 let case_split_limit_msg =
   "numeric extremum case split exhausted its projection row limit"
 
+(* Total extremum arm choices held in [product arms] ([k * 2^k] for [k] binary
+   extrema), or [None] on [int] overflow. Used at [abd_branches] so the
+   downstream quadratic [guard_implies] pass stays bounded (at most 512 cases
+   under the default 8,192 limit) while keeping accepted 9-extremum fixtures
+   such as [opposite_result_bands] (4,608 <= 8,192) within budget. *)
+let choice_arm_picks_cost arms =
+  let rec go k prod = function
+    | [] ->
+      if k = 0 then Some 0
+      else if prod > max_int / k then None
+      else Some (k * prod)
+    | alts :: rest ->
+      let n = List.length alts in
+      if n = 0 then Some 0
+      else if prod > max_int / n then None
+      else go (k + 1) (prod * n) rest in
+  go 0 1 arms
+
 (* Cumulative arm-product tuples expanded by [Aux.product arms], matching the
    branch-visit count of [exists_linear_case] and [project_exists_charged]
-   ([2^(k+1) - 2] for [k] binary extrema), or [None] on [int] overflow. *)
+   ([2^(k+1) - 2] for [k] binary extrema), or [None] on [int] overflow. Used
+   at pruning and disjunction-elimination sites so multi-extremum fixtures
+   such as [crossing_caps] and [circular_result_keys] keep headroom. *)
 let choice_expansion_cost arms =
   let rec go prod total = function
     | [] -> Some total
@@ -1813,50 +1833,47 @@ let choice_expansion_cost arms =
         else go next (total + next) rest in
   go 1 0 arms
 
-let charge_choice_arms ~charge arms =
-  match choice_expansion_cost arms with
+let charge_choice_arms ~cost ~charge arms =
+  match cost arms with
   | Some 0 -> ()
-  | Some visits -> charge visits
+  | Some amount -> charge amount
   | None -> charge (-1)
 
-(* Deduplicate structurally identical extrema (including swapped arms),
-   stopping once unique extrema exceed [limit] expansion visits so oversized
-   inputs fail without quadratic pair scanning. *)
-let dedup_extrema_pair ~cmp_v ~limit optis suboptis =
+(* Smallest number of binary extrema whose cumulative expansion exceeds [limit]. *)
+let binary_extrema_cap limit =
+  let rec go n prod total =
+    if prod > max_int / 2 then n + 1
+    else
+      let next = prod * 2 in
+      if next > max_int - total || total + next > limit then n + 1
+      else go (n + 1) next (total + next) in
+  go 0 1 0
+
+(* Remove structurally identical extrema (including swapped arms) while
+   preserving order. Once [cap] unique extrema are collected, append the
+   remaining tail unchanged so no atom is silently dropped while avoiding
+   quadratic pair scanning on oversized inputs. *)
+let dedup_extrema ~cmp_v ~cap pairs =
   let same (a1, b1) (a2, b2) =
     (equal_w ~cmp_v a1 a2 && equal_w ~cmp_v b1 b2) ||
     (equal_w ~cmp_v a1 b2 && equal_w ~cmp_v b1 a2) in
-  let step prod total =
-    if prod > max_int / 2 then None
-    else
-      let next = prod * 2 in
-      if next > max_int - total then None
-      else Some (next, total + next) in
-  let rec go prod total seen acc = function
-    | [] -> List.rev acc, prod, total, false
+  let rec go count seen acc = function
+    | [] -> List.rev acc
+    | p :: rest when count >= cap -> List.rev_append acc (p :: rest)
     | p :: rest ->
-      if List.exists (same p) seen then go prod total seen acc rest
-      else
-        let acc = p :: acc in
-        match step prod total with
-        | None -> List.rev acc, prod, total, true
-        | Some (prod', total') ->
-          if total' > limit then List.rev acc, prod', total', true
-          else go prod' total' (p :: seen) acc rest in
-  let optis', prod, total, exceeded = go 1 0 [] [] optis in
-  if exceeded then optis', []
-  else
-    let suboptis', _, _, _ = go prod total [] [] suboptis in
-    optis', suboptis'
+      if List.exists (same p) seen then go count seen acc rest
+      else go (count + 1) (p :: seen) (p :: acc) rest in
+  go 0 [] [] pairs
 
-let choices ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
+let choices ~cost ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
   let arms = choice_arms ~cmp_v ~intro_cho_ineq optis suboptis in
-  charge_choice_arms ~charge arms;
+  charge_choice_arms ~cost ~charge arms;
   List.map List.concat (product arms)
 
 let case_split check ~cmp_v ~intro_cho_ineq optis suboptis =
   try
-    choices ~charge:(traced_row_charge check) ~cmp_v ~intro_cho_ineq optis suboptis
+    choices ~cost:choice_expansion_cost ~charge:(traced_row_charge check)
+      ~cmp_v ~intro_cho_ineq optis suboptis
   with Projection_limit ->
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
@@ -3989,8 +4006,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
            let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
            let contr_exc = ref None in
-           let split_optis, split_suboptis =
-             dedup_extrema_pair ~cmp_v ~limit:!search_max_rows d_optis d_suboptis in
+           let cap = binary_extrema_cap !search_max_rows in
+           let split_optis = dedup_extrema ~cmp_v ~cap d_optis
+           and split_suboptis = dedup_extrema ~cmp_v ~cap d_suboptis in
            let res = map_some
                (fun opti_subopti ->
                   (* eqs come from opti, ineqs from both *)
@@ -4017,7 +4035,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
                     None)
-               (choices ~charge:(search_row_charge "abd_branches.choices")
+               (choices ~cost:choice_arm_picks_cost
+                  ~charge:(search_row_charge "abd_branches.choices")
                   ~cmp_v ~intro_cho_ineq:true split_optis split_suboptis) in
            if !nodeadcode && res=[] && !contr_exc<>None
            then (deadcode_flag := true; raise (unsome !contr_exc))
@@ -4933,9 +4952,9 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
     if cands = [] then []
     else
       (* FIXME:  ~intro_cho_ineq:true? *)
-      let split_optis, split_suboptis =
-        dedup_extrema_pair ~cmp_v ~limit:!search_max_rows
-          (g_optis @ optis) (g_suboptis @ suboptis) in
+      let cap = binary_extrema_cap !search_max_rows in
+      let split_optis = dedup_extrema ~cmp_v ~cap (g_optis @ optis)
+      and split_suboptis = dedup_extrema ~cmp_v ~cap (g_suboptis @ suboptis) in
       let opti_subopti = case_split "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
           split_optis split_suboptis in
       (* Keep the union of atoms kept for each disjunct. *)
@@ -4966,7 +4985,9 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
     try
       let eqs, ineqs, opts, subs =
         solve ~charge ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
-      let opts, subs = dedup_extrema_pair ~cmp_v ~limit:!search_max_rows opts subs in
+      let cap = binary_extrema_cap !search_max_rows in
+      let opts = dedup_extrema ~cmp_v ~cap opts
+      and subs = dedup_extrema ~cmp_v ~cap subs in
       implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
     with
     | Terms.Contradiction _ -> true
@@ -5111,8 +5132,9 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
-           let split_optis, split_suboptis =
-             dedup_extrema_pair ~cmp_v ~limit:!search_max_rows optis suboptis in
+           let cap = binary_extrema_cap !search_max_rows in
+           let split_optis = dedup_extrema ~cmp_v ~cap optis
+           and split_suboptis = dedup_extrema ~cmp_v ~cap suboptis in
            let regions = map_some
              (fun opti_subopti ->
                 try
