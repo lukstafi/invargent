@@ -1,0 +1,60 @@
+datatype Triple : int * int * int
+
+datacons Mk3 : ∀i, j, k.(Integer i, Integer j, Integer k) ⟶ Triple (i, j, k)
+
+datatype Pair : int * int
+
+datacons Mk2 : ∀i, j.(Integer i, Integer j) ⟶ Pair (i, j)
+
+datatype Wide
+
+datacons WPos : ∀i, j, k[i ≤ j + 4611686018427387903 ∧
+   j ≤ k + 4611686018427387903 ∧ 0 ≤ i].(Integer i, Integer j, Integer k) ⟶
+   Wide
+
+datacons WNeg : ∀i, j, k[i ≤ j + 4611686018427387903 ∧
+   j ≤ k + 4611686018427387903 ∧ i ≤ 0].(Integer i, Integer j, Integer k) ⟶
+   Wide
+
+datatype MinSum
+
+datacons MPos : ∀i, j, k[i ≤ j + 4611686018427387903 ∧ j ≤ k + 1 ∧
+   0 ≤ i].(Integer i, Integer j, Integer k) ⟶ MinSum
+
+datacons MNeg : ∀i, j, k[i ≤ j + 4611686018427387903 ∧ j ≤ k + 1 ∧
+   i ≤ 0].(Integer i, Integer j, Integer k) ⟶ MinSum
+
+datatype MinDirect
+
+datacons DPos : ∀i, j[i + -j + -4611686018427387904 ≤ 0 ∧
+   0 ≤ i].(Integer i, Integer j) ⟶ MinDirect
+
+datacons DNeg : ∀i, j[i + -j + -4611686018427387904 ≤ 0 ∧
+   i ≤ 0].(Integer i, Integer j) ⟶ MinDirect
+
+external val check_wide :
+   ∀i, j, k[i ≤ j + 4611686018427387903 ∧ j ≤ k + 4611686018427387903].
+   Triple (i, j, k) → Bool
+
+external val check_min_sum :
+   ∀i, j, k[i + -4611686018427387904 ≤ k]. Triple (i, j, k) → Bool
+
+external val check_min_direct :
+   ∀i, j[i + -4611686018427387904 ≤ j]. Pair (i, j) → Bool
+
+val wide :
+   Wide → ∃n, k, i[n ≤ k + 4611686018427387903 ∧
+     k ≤ i + 4611686018427387903].Triple (n, k, i)
+
+val min_sum :
+   MinSum → ∃n, k, i[k ≤ i + 1 ∧
+     n ≤ k + 4611686018427387903].Triple (n, k, i)
+
+val min_direct :
+   MinDirect → ∃n, k[n + -k + -4611686018427387904 ≤ 0].Pair (n, k)
+
+
+
+
+
+

@@ -8890,49 +8890,68 @@ let unexpand_cst lhs rhs loc =
   let rhs = if rhs_vars = [] then Cst (0, 1) else Add rhs_vars in
   lhs, rhs, lhs_cst -/ rhs_cst, loc
 
-let expand_of_cst lhs rhs cst =
-  let j, k = frac_of_num cst in
+let add_cst t j k =
   assert (k > 0);
-  if j>0 then
-    match lhs with
-    | Add ts -> Add (ts @ [Cst (j, k)]), rhs
-    | t -> Add ([t; Cst (j, k)]), rhs
-  else if j<0 then
-    match rhs with
-    | Add ts -> lhs, Add (ts @ [Cst ((-1)*j, k)])
-    | t -> lhs, Add ([t; Cst ((-1)*j, k)])
-  else lhs, rhs
+  match t with
+  | Add ts -> Add (ts @ [Cst (j, k)])
+  | t -> Add [t; Cst (j, k)]
+
+let expand_of_cst_opt lhs rhs cst =
+  let left () = Option.map (fun (j, k) -> add_cst lhs j k, rhs) (source_fraction_opt cst)
+  and right () = Option.map (fun (j, k) -> lhs, add_cst rhs j k) (source_fraction_opt (minus_num cst)) in
+  match sign_num cst with
+  | 0 -> Some (lhs, rhs)
+  | s when s > 0 ->
+    (match left () with
+     | Some _ as r -> r
+     | None ->
+       (* -min_int exceeds max_int on the left, so write min_int on the right. *)
+       right ())
+  | _ ->
+    (match right () with
+     | Some _ as r -> r
+     | None ->
+       (* min_int cannot be negated to the right without wrapping; keep it on the left. *)
+       left ())
+
+let cst_fits_expand cst =
+  num_fits_int cst || num_fits_int (minus_num cst)
 
 let transitive_cl q cnj =
   let cmp_v = make_cmp q in
-  let eqs = concat_map
-    (function
-      | Eq (t1, t2, loc) ->
-        [unexpand_cst t1 t2 loc; unexpand_cst t2 t1 loc]
-      | _ -> [])
-    cnj in
-  let ineqs = concat_map
-    (function
-      | Leq (t1, t2, loc) ->
-        [unexpand_cst t1 t2 loc]
-      | _ -> [])
-    cnj in
-  let other = map_some
-    (function Eq _ | Leq _ -> None | a -> Some a)
-    cnj in
+  let eqs, ineqs, other =
+    List.fold_left (fun (eqs, ineqs, other) a ->
+        match a with
+        | Eq (t1, t2, loc) ->
+          let (_, _, cst, _ as e1) = unexpand_cst t1 t2 loc in
+          let e2 = unexpand_cst t2 t1 loc in
+          (* Keep input atoms whose combined two-sided constants exceed int,
+             so only unrepresentable derived edges are dropped. *)
+          let other = if cst_fits_expand cst then other else a :: other in
+          e2 :: e1 :: eqs, ineqs, other
+        | Leq (t1, t2, loc) ->
+          let (_, _, cst, _ as e) = unexpand_cst t1 t2 loc in
+          let other = if cst_fits_expand cst then other else a :: other in
+          eqs, e :: ineqs, other
+        | a -> eqs, ineqs, a :: other)
+      ([], [], []) cnj in
+  let eqs = List.rev eqs and ineqs = List.rev ineqs and other = List.rev other in
   let eqs = ineq_transitive_cl ~cmp_v eqs in
   let cmp_v v1 v2 = Stdlib.compare v1 v2 in
   let ineqs = ineq_transitive_cl ~cmp_v ineqs in
   let cnj = Hashtbl.fold
       (fun (i,j) (cst, lc) cnj ->
          if i<j then
-           let lhs, rhs = expand_of_cst i j cst in
-           Eq (lhs, rhs, lc)::cnj else cnj)
+           match expand_of_cst_opt i j cst with
+           | Some (lhs, rhs) -> Eq (lhs, rhs, lc)::cnj
+           | None -> cnj
+         else cnj)
       eqs [] in
   let cnj = Hashtbl.fold
       (fun (i,j) (cst, lc) cnj ->
-         let lhs, rhs = expand_of_cst i j cst in
-         Leq (lhs, rhs, lc)::cnj)
+         match expand_of_cst_opt i j cst with
+         | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
+         | None -> cnj)
       ineqs cnj in
   other @ cnj
 

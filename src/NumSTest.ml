@@ -351,6 +351,115 @@ let tests = "NumS" >::: [
         assert_bool "tighter path i <= n survives alongside oversized i <= n + 2*M"
           (implies_cnj (satisfiable_exn ans_tight) (numeric_formula "i ≤ max(n, m)")));
     ]);
+  "#325: transitive_cl guards overflow past max_int and preserves min_int sign" >::: (
+    let ms = string_of_int max_int in
+    let ms1 = string_of_int (max_int - 1) in
+    let v s = VNam (Int_sort, s) in
+    let i = v "i" and j = v "j" and k = v "k" in
+    let vi = Lin (1, 1, i) and vj = Lin (1, 1, j) and vk = Lin (1, 1, k) in
+    let assert_equiv label a b =
+      assert_bool (label ^ ": closure implies input")
+        (implies_cnj (satisfiable_exn b) a);
+      assert_bool (label ^ ": input implies closure")
+        (implies_cnj (satisfiable_exn a) b) in
+    [
+      "summed inequality offsets past max_int skip unrepresentable edge" >:: (fun () ->
+        let neg_sum = numeric_formula ("i ≤ j + " ^ ms ^ " ∧ j ≤ k + " ^ ms) in
+        let out_neg = transitive_cl q neg_sum in
+        assert_equiv "negative sum past -max_int" neg_sum out_neg;
+        let pos_sum = numeric_formula ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ k") in
+        let out_pos = transitive_cl q pos_sum in
+        assert_equiv "positive sum past max_int" pos_sum out_pos);
+      "summed equality offsets past max_int skip unrepresentable edge" >:: (fun () ->
+        let eq_sum = numeric_formula ("i = j + " ^ ms ^ " ∧ j = k + " ^ ms) in
+        let out = transitive_cl q eq_sum in
+        assert_equiv "equality sum past max_int" eq_sum out);
+      "fractional denominator overflow skips unrepresentable edge" >:: (fun () ->
+        let frac = numeric_formula ("i ≤ j + 1/" ^ ms ^ " ∧ j ≤ k + 1/" ^ ms1) in
+        let out = transitive_cl q frac in
+        assert_equiv "fractional denominator overflow" frac out);
+      "direct min_int inequality offset keeps its sign" >:: (fun () ->
+        let left_min = [Leq (Add [vi; Cst (min_int, 1)], vj, dummy_loc)] in
+        let out_left = transitive_cl q left_min in
+        assert_equiv "i + min_int <= j" left_min out_left;
+        assert_bool "i = 0, j = 0 satisfies i + min_int <= j"
+          (is_right (satisfiable (out_left @ numeric_formula "i = 0 ∧ j = 0")));
+        assert_bool "i + min_int <= j does not flip to imply i <= j"
+          (not (implies_cnj (satisfiable_exn out_left) (numeric_formula "i ≤ j")));
+        let right_min = [Leq (vi, Add [vj; Cst (min_int, 1)], dummy_loc)] in
+        let out_right = transitive_cl q right_min in
+        assert_equiv "i <= j + min_int" right_min out_right;
+        assert_bool "i = 0, j = 0 is rejected by i <= j + min_int"
+          (not (is_right (satisfiable (out_right @ numeric_formula "i = 0 ∧ j = 0"))));
+        assert_bool "i = min_int, j = 0 satisfies i <= j + min_int"
+          (is_right (satisfiable (out_right @ [
+               Eq (vi, Cst (min_int, 1), dummy_loc);
+               Eq (vj, Cst (0, 1), dummy_loc)]))));
+      "derived min_int offset from max_int + 1 keeps its sign" >:: (fun () ->
+        let chain_neg = numeric_formula ("i ≤ j + " ^ ms ^ " ∧ j ≤ k + 1") in
+        let out_neg = transitive_cl q chain_neg in
+        assert_equiv "i <= j + max_int and j <= k + 1" chain_neg out_neg;
+        let expected_neg = [Leq (Add [vi; Cst (min_int, 1)], vk, dummy_loc)] in
+        let direct_ik = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_neg in
+        assert_bool "derived direct i/k edge exists" (direct_ik <> []);
+        assert_equiv "derived direct i/k edge has min_int on left" expected_neg direct_ik;
+        assert_bool "i = j = k = 0 satisfies closure"
+          (is_right (satisfiable (out_neg @ numeric_formula "i = 0 ∧ j = 0 ∧ k = 0")));
+        assert_bool "closure does not flip to imply i <= k"
+          (not (implies_cnj (satisfiable_exn out_neg) (numeric_formula "i ≤ k")));
+        let chain_pos = numeric_formula ("i + " ^ ms ^ " ≤ j ∧ j + 1 ≤ k") in
+        let out_pos = transitive_cl q chain_pos in
+        assert_equiv "i + max_int <= j and j + 1 <= k" chain_pos out_pos;
+        let expected_pos = [Leq (vi, Add [vk; Cst (min_int, 1)], dummy_loc)] in
+        let direct_pos = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_pos in
+        assert_bool "derived positive direct i/k edge exists" (direct_pos <> []);
+        assert_equiv "derived direct i/k edge has min_int on right" expected_pos direct_pos);
+      "min_int equality offset preserves both variable orderings" >:: (fun () ->
+        let eq_ij = [Eq (Add [vi; Cst (min_int, 1)], vj, dummy_loc)] in
+        assert_equiv "i + min_int = j" eq_ij (transitive_cl q eq_ij);
+        let eq_ji = [Eq (Add [vj; Cst (min_int, 1)], vi, dummy_loc)] in
+        assert_equiv "j + min_int = i" eq_ji (transitive_cl q eq_ji);
+        let chain_eq = numeric_formula ("i = j + " ^ ms ^ " ∧ j = k + 1") in
+        let out_eq = transitive_cl q chain_eq in
+        assert_equiv "i = j + max_int and j = k + 1" chain_eq out_eq;
+        let direct_eq = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_eq in
+        assert_bool "derived direct i/k equality exists" (direct_eq <> []);
+        assert_equiv "derived direct i/k equality has right sign"
+          [Eq (Add [vi; Cst (min_int, 1)], vk, dummy_loc)] direct_eq);
+      "fractional min_int/3 offset keeps its sign" >:: (fun () ->
+        let frac_left = [Leq (Add [vi; Cst (min_int, 3)], vj, dummy_loc)] in
+        assert_equiv "i + min_int/3 <= j" frac_left (transitive_cl q frac_left);
+        let frac_right = [Leq (vi, Add [vj; Cst (min_int, 3)], dummy_loc)] in
+        assert_equiv "i <= j + min_int/3" frac_right (transitive_cl q frac_right));
+      "input constraints with oversized two-sided net offsets are preserved" >:: (fun () ->
+        let wide_ineq = [
+          Leq (Add [vi; Cst (max_int, 1)], Add [vj; Cst (-max_int, 1)], dummy_loc);
+          Leq (vj, Add [vk; Cst (max_int, 1)], dummy_loc);
+        ] in
+        let out_ineq = transitive_cl q wide_ineq in
+        assert_equiv "two-sided wide inequality plus cancelling step" wide_ineq out_ineq;
+        let direct_ik = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_ineq in
+        assert_bool "cancelling step still derives representable i + max_int <= k"
+          (direct_ik <> [] &&
+           implies_cnj (satisfiable_exn direct_ik)
+             (numeric_formula ("i + " ^ ms ^ " ≤ k")));
+        let wide_eq = [
+          Eq (Add [vi; Cst (max_int, 1)], Add [vj; Cst (-max_int, 1)], dummy_loc);
+          Eq (vj, Add [vk; Cst (max_int, 1)], dummy_loc);
+        ] in
+        let out_eq = transitive_cl q wide_eq in
+        assert_equiv "two-sided wide equality plus cancelling step" wide_eq out_eq;
+        let direct_eq = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; k])) out_eq in
+        assert_bool "cancelling step still derives representable i + max_int = k"
+          (direct_eq <> [] &&
+           implies_cnj (satisfiable_exn direct_eq)
+             (numeric_formula ("i + " ^ ms ^ " = k"))));
+    ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with
