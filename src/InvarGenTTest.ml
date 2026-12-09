@@ -3362,7 +3362,117 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_rejects "positive assertion before real code is still rejected" Unreachable_arm
           (pick_seed ^ "let g = function Pick n when 1 <= n -> assert num 0 <= 0; True | _ -> False");
         assert_scheme ~check:true "Seed → Bool" "g"
-          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False"));
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> (match True with True -> assert false | False -> assert false) | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ "let g = function Pick n when 1 <= n -> let _ = (match True with True -> assert false | False -> assert false) in True | _ -> False"));
+      "#263: unreachable refutable let pattern is rejected by default and accepted under -allow_dead_code" >:: (fun () ->
+        let header =
+          "datatype T : int\n" ^
+          "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
+          "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
+        let dead = header ^ "let f : T 1 → Bool = fun x ->\n  let A n = x in True" in
+        let check_rejected ?check label =
+          let saved_flag = !Defs.deadcode_flag in
+          Defs.deadcode_flag := false;
+          Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag) (fun () ->
+              match infer_source ?check dead with
+              | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
+              | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
+                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
+                assert_equal ~printer:string_of_int 5 loc.Defs.beg_pos.Lexing.pos_lnum;
+                assert_equal ~printer:string_of_int 6
+                  (loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol)
+              | exception exn ->
+                assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
+        check_rejected "default";
+        check_rejected ~check:false "with -no_check";
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let run_source = dead ^ "\nlet ok = True" in
+            let sigs, annot = infer_source run_source in
+            let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+            assert_bool actual (signature_tokens "T 1 → Bool" = signature_tokens actual);
+            check_and_run annot);
+        (* A reachable refutable let pattern stays accepted and its exported OCaml runs. *)
+        let reachable =
+          header ^
+          "let f : T 0 → Integer 0 = fun x -> let A n = x in n\n" ^
+          "external let check : Integer 0 → Integer 0 = \"fun n -> assert (n = 0); n\"\n" ^
+          "let ok = check (f (A 0))" in
+        let sigs, annot = infer_source reachable in
+        let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+        assert_bool actual (signature_tokens "T 0 → Integer 0" = signature_tokens actual);
+        check_and_run annot;
+        (* Rewriting the dead let continuation to assert false stays accepted by default. *)
+        assert_scheme ~check:true "T 1 → Bool" "f"
+          (header ^ "let f : T 1 → Bool = fun x -> let A n = x in assert false"));
+      "#263: refutable let check covers packages, preconditions, nested patterns, and exemptions" >:: (fun () ->
+        let header =
+          "datatype T : int\n" ^
+          "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
+          "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
+        assert_rejects "opened package 1 <= k kills let A n" Unreachable_arm
+          (header ^
+           "external let produce : Integer 0 → ∃k[1 ≤ k]. T k = \"fun _ -> B 1\"\n" ^
+           "let f x = let A n = produce x in True");
+        assert_rejects "inferred precondition 1 <= k kills let A n" Unreachable_arm
+          (header ^
+           "external let need_pos : ∀k[1 ≤ k]. T k → Bool = \"fun _ -> true\"\n" ^
+           "let f x = let _ = need_pos x in let A n = x in True");
+        assert_rejects "nested constructor inside tuple let pattern is rejected" Unreachable_arm
+          (header ^ "let f : T 1 → Bool → Bool = fun x b -> let (A n, y) = (x, b) in y");
+        assert_rejects "constructor inside as-pattern let is rejected" Unreachable_arm
+          (header ^ "let f : T 1 → Bool = fun x -> let (z as A n) = x in True");
+        (* A let whose RHS unconditionally evaluates to assert false stays exempt,
+           including an immediate match whose arms all evaluate to assert false. *)
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ header ^
+           "let g = function Pick n when 1 <= n -> let A m = (let _ = 0 in assert false) in True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ header ^
+           "let g = function Pick n when 1 <= n -> let A m = (match True with _ -> assert false) in True | _ -> False");
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ header ^
+           "let g = function Pick n when 1 <= n -> let _ = (let A m = (match True with _ -> assert false) in True) in assert false | _ -> False");
+        assert_rejects "immediate match returning a lambda does not exempt real code" Unreachable_arm
+          (pick_seed ^
+           "let g = function Pick n when 1 <= n -> let unused = (match True with _ -> fun x -> assert false) in True | _ -> False");
+        (* An irrefutable single-constructor let binding stays exempt, while a
+           single constructor that refines an index or wraps a refutable field is checked. *)
+        let box_header = "datatype Box\ndatacons Wrap : Bool ⟶ Box\n" in
+        assert_scheme ~check:true "Seed → Bool" "g"
+          (pick_seed ^ box_header ^
+           "let g = function Pick n when 1 <= n -> let _ = (let Wrap b = Wrap True in b) in assert false | _ -> False");
+        assert_rejects "single constructor with numeric refinement is still checked" Unreachable_arm
+          ("datatype Only : int\n" ^
+           "datacons Only : ∀k[k = 0]. Integer k ⟶ Only k\n" ^
+           "let f : Only 1 → Bool = fun x -> let Only n = x in True");
+        assert_rejects "single unrefined constructor wrapping a refutable field is still checked" Unreachable_arm
+          (header ^
+           "datatype WrapT : int\n" ^
+           "datacons WrapT : ∀k. T k ⟶ WrapT k\n" ^
+           "let f : WrapT 1 → Bool = fun w -> let WrapT (A n) = w in True");
+        (* Irrefutable tuple and single-constructor let bindings inside a dead arm
+           add no extra ArmCheck reports. *)
+        let count_reports source =
+          let seen = ref [] in
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let program = InvarGenT.parse (Lexing.from_string source) in
+          let solver = InvarGenT.solve_checked_with
+              ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
+          ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+          List.length !seen in
+        assert_equal ~printer:string_of_int 1
+          (count_reports
+             (pick_seed ^
+              "let g = function Pick n when 1 <= n -> let (a, b) = (n, n) in True | _ -> False"));
+        assert_equal ~printer:string_of_int 1
+          (count_reports
+             (pick_seed ^ box_header ^
+              "let g = function Pick n when 1 <= n -> let Wrap b = Wrap True in b | _ -> False")));
       "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false" >:: (fun () ->
         let tested_annotated_src =
           input_file (floor_path "liquid_bsearch.existential.tested_annotated" ^ ".gadt") in
