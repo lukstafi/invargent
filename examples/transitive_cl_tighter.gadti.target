@@ -1,0 +1,40 @@
+datatype Five : int * int * int * int * int
+
+datacons Mk5 : ∀i, j, k, m,
+   n.(Integer i, Integer j, Integer k, Integer n, Integer m) ⟶
+   Five (i, j, k, n, m)
+
+datatype LooseJ
+
+datacons LJ1 : ∀i, j, k, m, n[i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧
+   k ≤ n].(Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseJ
+
+datacons LJ2 : ∀i, j, k, m,
+   n[i ≤ m].(Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseJ
+
+datatype LooseK
+
+datacons LK1 : ∀i, j, k, m, n[i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧
+   j ≤ n].(Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseK
+
+datacons LK2 : ∀i, j, k, m,
+   n[i ≤ m].(Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseK
+
+external val check_max :
+   ∀i, j, k, n, m[i≤max (n, m)]. Five (i, j, k, n, m) → Bool
+
+val loose_j :
+   LooseJ → ∃n, k, i, j, m[n≤max (m, i) ∧ n≤max (m, j) ∧
+     n≤max (m, k + 10)].Five (n, k, i, j, m)
+
+val loose_k :
+   LooseK → ∃n, k, i, j, m[n≤max (m, j) ∧ n≤max (m, k) ∧
+     n≤max (m, i + 10)].Five (n, k, i, j, m)
+
+
+
+
+
+
+
+

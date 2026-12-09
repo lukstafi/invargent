@@ -999,42 +999,51 @@ let clean_ws' iseq eqs = List.filter
 let taut_ineq (vars, cst, _) = vars = [] && cst <=/ !/0
 let taut_strict_ineq (vars, cst, _) = vars = [] && cst </ !/0
 
-(* Transitive closure modulo constants. *)
+(* Transitive closure modulo constants, keeping the largest (tightest)
+   constant offset for every pair of nodes. *)
 let ineq_transitive_cl ~cmp_v edge_l =
   let edges = Hashtbl.create 8 in
   let nodes = Hashtbl.create 8 in
+  let add_node t loc =
+    if loc <> dummy_loc || not (Hashtbl.mem nodes t) then
+      Hashtbl.replace nodes t loc in
+  let add_tighter key (cst, loc) =
+    match Hashtbl.find_opt edges key with
+    | Some (old_cst, _) when old_cst >=/ cst -> ()
+    | _ -> Hashtbl.replace edges key (cst, loc) in
   List.iter
     (fun (t1, t2, cst, loc) ->
-       Hashtbl.replace nodes t1 (cst, loc);
-       Hashtbl.replace nodes t2 (!/0, dummy_loc);
-       Hashtbl.replace edges (t1, t2) (cst, loc))
+       add_node t1 loc;
+       add_node t2 dummy_loc;
+       add_tighter (t1, t2) (cst, loc))
     edge_l;
   (* More edges by affine displacement. *)
   Hashtbl.iter
-    (fun i (c1, lc1) ->
+    (fun i lc1 ->
        Hashtbl.iter
-         (fun j (c2, lc2) ->
-            let vars, _, _ =
+         (fun j lc2 ->
+            let vars, diff_cst, _ =
               unexpand_sides ~cmp_v ((i, j), dummy_loc) in
-            let cst = c1 -/ c2 in
-            let w = vars, cst, dummy_loc in
-            if taut_w false w
-            then Hashtbl.add edges (i, j) (cst, loc_union lc1 lc2))
+            if vars = [] then
+              add_tighter (i, j) (minus_num diff_cst, loc_union lc1 lc2))
          nodes) nodes;
   (* Floyd-Warshall algo *)
-  let add i j k =
-    if not (Hashtbl.mem edges (i, j)) then
-      let c1, lc1 = Hashtbl.find edges (i, k)
-      and c2, lc2 = Hashtbl.find edges (k, j) in
-      let lc = loc_union lc1 lc2 in
-      Hashtbl.add edges (i, j) (c1 +/ c2, lc) in
   Hashtbl.iter
     (fun k _ ->
        Hashtbl.iter
          (fun i _ ->
-            Hashtbl.iter
-              (fun j _ -> try add i j k with Not_found -> ())
-              nodes) nodes) nodes;
+            match Hashtbl.find_opt edges (i, k) with
+            | None -> ()
+            | Some (c1, lc1) ->
+              Hashtbl.iter
+                (fun j _ ->
+                   match Hashtbl.find_opt edges (k, j) with
+                   | None -> ()
+                   | Some (c2, lc2) ->
+                     add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2))
+                nodes)
+         nodes)
+    nodes;
   edges
 
 (* Transitive closure modulo constants in exact rationals. *)

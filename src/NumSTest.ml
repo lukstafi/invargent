@@ -460,6 +460,73 @@ let tests = "NumS" >::: [
            implies_cnj (satisfiable_exn direct_eq)
              (numeric_formula ("i + " ^ ms ^ " = k"))));
     ]);
+  "#326: ineq_transitive_cl keeps tighter offset regardless of path or edge order" >::: (
+    let ms = string_of_int max_int in
+    let v s = VNam (Int_sort, s) in
+    let i = v "i" and j = v "j" and k = v "k" and m = v "m" and n = v "n" in
+    let vi = Lin (1, 1, i) and vj = Lin (1, 1, j) and vn = Lin (1, 1, n) in
+    [
+      "TermSideTable disjelim keeps tighter path over oversized loose path" >:: (fun () ->
+        (* Every variable coefficient fits in int, so disjelim_aux uses
+           TermSideTable (ineq_transitive_cl). Checking both j-loose and
+           k-loose guarantees one hits the loose intermediate node first
+           under any hash order. *)
+        let preserve = vars_of_list [i; j; k; n; m] in
+        let check label br1 =
+          let brs = [[], numeric_formula br1; [], numeric_formula "i ≤ m"] in
+          let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+              ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~guess:false ~initstep:false brs in
+          assert_bool (label ^ ": tighter path i <= n survives alongside oversized i <= n + 2*M")
+            (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")) in
+        check "j-loose max_int"
+          ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n");
+        check "k-loose max_int"
+          ("i ≤ k + " ^ ms ^ " ∧ k ≤ n + " ^ ms ^ " ∧ i ≤ j ∧ j ≤ n");
+        check "j-loose small"
+          "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
+        check "k-loose small"
+          "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
+        let check_direct label atoms =
+          let out = transitive_cl q atoms in
+          assert_bool (label ^ ": tighter direct edge i <= n survives")
+            (implies_cnj (satisfiable_exn out) (numeric_formula "i ≤ n"));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_direct "tight then loose" (numeric_formula "i ≤ n ∧ i ≤ n + 10");
+        check_direct "loose then tight" (numeric_formula "i ≤ n + 10 ∧ i ≤ n");
+        let check_path label s =
+          let atoms = numeric_formula s in
+          let out = transitive_cl q atoms in
+          let direct_in = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out in
+          assert_bool (label ^ ": derived direct i <= n edge exists")
+            (direct_in <> [] &&
+             implies_cnj (satisfiable_exn direct_in) (numeric_formula "i ≤ n"));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_path "j-loose max_int"
+          ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n");
+        check_path "k-loose max_int"
+          ("i ≤ k + " ^ ms ^ " ∧ k ≤ n + " ^ ms ^ " ∧ i ≤ j ∧ j ≤ n");
+        check_path "j-loose small"
+          "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
+        check_path "k-loose small"
+          "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "affine displacement preserves embedded constant difference" >:: (fun () ->
+        (* An unnormalized Add with a non-trailing constant leaves the constant
+           inside the node key; affine displacement must keep its sign instead
+           of dropping it to 0. *)
+        let shifted = Add [vi; Cst (1, 1); vj] in
+        let plain = Add [vi; vj] in
+        let atoms = [Leq (shifted, vn, dummy_loc); Leq (plain, vn, dummy_loc)] in
+        let out = transitive_cl q atoms in
+        assert_bool "i = 0, j = 0, n = 1 satisfies closure"
+          (is_right (satisfiable (out @ numeric_formula "i = 0 ∧ j = 0 ∧ n = 1")));
+        assert_bool "input implies closure"
+          (implies_cnj (satisfiable_exn atoms) out));
+    ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with

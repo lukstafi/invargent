@@ -6043,6 +6043,41 @@ let min_direct = efunction
   | DNeg (x, y) -> Mk2 (x, y)
 let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
 |} mins mins));
+      "transitive_cl_tighter" >::
+        (fun () ->
+           skip_if !debug "debug";
+           run_example "transitive_cl_tighter" ());
+      "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
+        (fun () ->
+           let ms = string_of_int max_int in
+           let _, annot = infer_source (Printf.sprintf {|
+datatype Five : int * int * int * int * int
+datacons Mk5 : ∀i, j, k, n, m.
+  (Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ Five (i, j, k, n, m)
+datatype LooseJ
+datacons LJ1 : ∀i, j, k, n, m[i ≤ j + %s ∧ j ≤ n + %s ∧ i ≤ k ∧ k ≤ n].
+  (Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseJ
+datacons LJ2 : ∀i, j, k, n, m[i ≤ m].
+  (Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseJ
+datatype LooseK
+datacons LK1 : ∀i, j, k, n, m[i ≤ k + %s ∧ k ≤ n + %s ∧ i ≤ j ∧ j ≤ n].
+  (Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseK
+datacons LK2 : ∀i, j, k, n, m[i ≤ m].
+  (Integer i, Integer j, Integer k, Integer n, Integer m) ⟶ LooseK
+external let check_max : ∀i, j, k, n, m[i ≤ max(n, m)].
+  Five (i, j, k, n, m) → Bool = "fun _ -> true"
+let loose_j = efunction
+  | LJ1 (a, b, c, d, e) -> Mk5 (a, b, c, d, e)
+  | LJ2 (a, b, c, d, e) -> Mk5 (a, b, c, d, e)
+let loose_k = efunction
+  | LK1 (a, b, c, d, e) -> Mk5 (a, b, c, d, e)
+  | LK2 (a, b, c, d, e) -> Mk5 (a, b, c, d, e)
+let _ = let t = loose_j (LJ1 (0, 0, 0, 0, 0)) in check_max t
+let _ = let t = loose_j (LJ2 (0, 0, 0, 0, 0)) in check_max t
+let _ = let t = loose_k (LK1 (0, 0, 0, 0, 0)) in check_max t
+let _ = let t = loose_k (LK2 (0, 0, 0, 0, 0)) in check_max t
+|} ms ms ms ms) in
+           check_and_run annot);
       "#149: recursive publication preserves nonlinear constraint against violating caller" >::
         (fun () ->
            let prefix =
