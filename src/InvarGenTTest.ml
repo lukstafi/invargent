@@ -369,6 +369,11 @@ let check_and_run annot =
       assert_equal ~printer:string_of_int 0
         (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
 
+let contains text part =
+  let n = String.length text and k = String.length part in
+  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
+  at 0
+
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
@@ -393,12 +398,45 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
           (Sys.command ("ocaml -noinit " ^ Filename.quote ml));
       rendered)
 
+let check_export ~expect ?(run_suffix="") label src =
+  let _, annot = infer_source src in
+  Checker.check_program annot;
+  List.iter (fun (drop_assert_false, funtys, lettys) ->
+      let rendered =
+        compile_exported_ml ~drop_assert_false ~funtys ~lettys
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix annot in
+      match expect with
+      | `Refutes ->
+        assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
+          (contains rendered "-> .")
+      | `Falls_back ->
+        assert_bool (label ^ " must not emit -> .:\n" ^ rendered)
+          (not (contains rendered "-> ."));
+        assert_bool (label ^ " should fall back to assert false:\n" ^ rendered)
+          (contains rendered "assert false"))
+    [true, false, false; false, false, false; false, true, true]
+
+let check_neighbour_main label source =
+  let gamma, annot = infer_source source in
+  Checker.check_program annot;
+  assert_bool (label ^ " infers f and main")
+    (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
+  ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)
+
+let write_text_file path text =
+  let channel = open_out path in
+  Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
+      output_string channel text; close_out channel)
+
+let remove_if_exists path =
+  if Sys.file_exists path then Sys.remove path
+
 let run_invargent_cli args =
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
   let out_file = Filename.temp_file "invargent_cli_" ".txt" in
-  Fun.protect ~finally:(fun () ->
-      if Sys.file_exists out_file then Sys.remove out_file) (fun () ->
+  Fun.protect ~finally:(fun () -> remove_if_exists out_file) (fun () ->
       let fd =
         Unix.openfile out_file
           [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
@@ -412,25 +450,27 @@ let run_invargent_cli args =
       let _, status = wait () in
       status, input_file out_file)
 
+let run_invargent_cli_on_source extra_args source =
+  let src_file = Filename.temp_file "invargent_cli_src_" ".gadt" in
+  let base = Filename.chop_suffix src_file ".gadt" in
+  Fun.protect ~finally:(fun () ->
+      List.iter (fun ext -> remove_if_exists (base ^ ext))
+        [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+      write_text_file src_file source;
+      run_invargent_cli (extra_args @ [src_file]))
+
 let pr_process_status = function
   | Unix.WEXITED n -> Printf.sprintf "WEXITED %d" n
   | Unix.WSIGNALED n -> Printf.sprintf "WSIGNALED %d" n
   | Unix.WSTOPPED n -> Printf.sprintf "WSTOPPED %d" n
-
-let write_text_file path text =
-  let channel = open_out path in
-  Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
-      output_string channel text; close_out channel)
-
-let remove_if_exists path =
-  if Sys.file_exists path then Sys.remove path
 
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
     instead of passing as the expected rejection. *)
 type rejection =
   | Type_mismatch  (** two types do not unify *)
-  | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
+  | Quantifier_violation of Defs.sort
+    (** a [Terms.NoAnswer] answer in the given sort would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
   | Num_deadcode  (** numeric abduction rejects every candidate under [nodeadcode] *)
@@ -452,7 +492,7 @@ type rejection =
 
 let pr_rejection = function
   | Type_mismatch -> "a type mismatch"
-  | Quantifier_violation -> "a quantifier violation"
+  | Quantifier_violation sort -> "a quantifier violation in " ^ Defs.sort_str sort
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
   | Num_deadcode -> "a numeric dead-code rejection"
@@ -472,11 +512,6 @@ let pr_rejection = function
   | Type_abduction -> "a failed term abduction"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
 
-let contains text part =
-  let n = String.length text and k = String.length part in
-  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
-  at 0
-
 let starts_with prefix text = String.starts_with ~prefix text
 
 (** The reason a rejection names, or [None] for an exception that is not
@@ -489,8 +524,12 @@ let rejection_of = function
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
     when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
-  | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
-    when starts_with "Quantifier violation" msg -> Some Quantifier_violation
+  | Terms.NoAnswer (sort, msg, _, _)
+    when starts_with "Quantifier violation" msg -> Some (Quantifier_violation sort)
+  (* Keep Contradiction quantifier violations distinct from both NoAnswer
+     Quantifier_violation and the sort-contradiction catch-alls below. *)
+  | Terms.Contradiction (_, msg, _, _)
+    when starts_with "Quantifier violation" msg -> None
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
@@ -550,6 +589,16 @@ let assert_rejects msg expected source =
   Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
       assert_rejected msg expected (fun () -> ignore (infer_source source)))
 
+let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
+  let prefix = match flag_label with Some label -> label | None -> msg in
+  assert_rejects msg expected source;
+  if abd_fail then
+    assert_bool (prefix ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag
+  else
+    assert_bool (prefix ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
+  assert_bool (prefix ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+  assert_bool (prefix ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag)
+
 
 (** {2 Guarded arms of real code (#6, #12)}
 
@@ -592,7 +641,7 @@ let real_code_originals = [
   "limit_result_keys", ["lo <= r", "True"], Type_mismatch;
   "local_guard_pair", ["1 <= relay n (S Z)", {|
       let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box|}], Quantifier_violation;
+      let (x,y) = f (First Box) (S Z) in same x Box|}], Quantifier_violation Defs.Type_sort;
   "local_packed_guards", ["r when 1 <= r", {|
       let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
       let (x,y) = f (First Box) (S Z) in same x Box|}], Type_mismatch;
@@ -724,6 +773,14 @@ let with_iterations n k =
   let old = !Invariants.timeout_count in
   Invariants.timeout_count := n;
   Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
+
+let with_nodeadcode flag k =
+  let saved_nodeadcode = !Defs.nodeadcode
+  and saved_deadcode = !Defs.deadcode_flag in
+  Defs.nodeadcode := flag;
+  Fun.protect ~finally:(fun () ->
+      Defs.nodeadcode := saved_nodeadcode;
+      Defs.deadcode_flag := saved_deadcode) k
 
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
@@ -1279,33 +1336,15 @@ test (let p = run 3 (S (S Z)) in observe p)
              let _ = f A0 1 0 in\n\
              let _ = f B 1 0 in\n\
              f (A (0, 0, 0)) 1 0" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        let assert_clean_num_reject expected msg source =
-          assert_rejects msg expected source;
-          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
-          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_clean_num_reject Num_abduction
+        with_nodeadcode true (fun () ->
+            assert_num_reject Num_abduction
               "Opti_w contradicting B's conclusion is refused during abduction"
               opti_bad;
-            assert_clean_num_reject Num_deadcode
+            assert_num_reject Num_deadcode
               "Subopti_w contradicting B's conclusion is refused during abduction"
               subopti_bad;
-            let opti_gamma, opti_annot = infer_source opti_ok in
-            Checker.check_program opti_annot;
-            assert_bool "Opti_w neighbour infers f and main"
-              (List.mem_assoc "f" opti_gamma && List.mem_assoc "main" opti_gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" opti_annot);
-            let sub_gamma, sub_annot = infer_source subopti_ok in
-            Checker.check_program sub_annot;
-            assert_bool "Subopti_w neighbour infers f and main"
-              (List.mem_assoc "f" sub_gamma && List.mem_assoc "main" sub_gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" sub_annot);
+            check_neighbour_main "Opti_w neighbour" opti_ok;
+            check_neighbour_main "Subopti_w neighbour" subopti_ok;
             Defs.nodeadcode := false;
             let dead_gamma, dead_annot = infer_source opti_bad in
             Checker.check_program dead_annot;
@@ -1318,7 +1357,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             let opti_live_bad =
               replace_all opti_bad ~sub:"datacons B : ∀m [m ≤ 0]. Branch m"
                 ~by:"datacons B : ∀m [0 ≤ m]. Branch m" in
-            assert_clean_num_reject Num_abduction
+            assert_num_reject Num_abduction
               "Opti_w against a live B arm is still refused under -allow_dead_code"
               opti_live_bad));
       "#331: opti_tied eqs alias triggers conclusion validation" >:: (fun () ->
@@ -1337,27 +1376,12 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 0 1 1 0 in\n\
            \  let _ = f B 0 1 1 0 in\n\
            \  f (A (0, 0)) 0 1 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "opti_tied: candidate alias in eqs refuses during abduction"
-              Num_budget opti_tied;
-            assert_bool "opti_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "opti_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "opti_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            assert_rejects "lin_tied: linear candidate alias in eqs refuses during abduction"
-              Num_budget lin_tied;
-            assert_bool "lin_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "lin_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "lin_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source opti_tied_ok in
-            Checker.check_program annot;
-            assert_bool "opti_tied neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:true ~flag_label:"opti_tied" Num_budget
+              "opti_tied: candidate alias in eqs refuses during abduction" opti_tied;
+            assert_num_reject ~abd_fail:true ~flag_label:"lin_tied" Num_budget
+              "lin_tied: linear candidate alias in eqs refuses during abduction" lin_tied;
+            check_neighbour_main "opti_tied neighbour" opti_tied_ok));
       "#331: opti_bad2 pattern-bound d_eqs triggers Opti_w validation" >:: (fun () ->
         let opti_bad2 = input_file (example_path "opti_bad2" ^ ".gadt") in
         let opti_bad2_ok =
@@ -1366,22 +1390,10 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 0 1 0 in\n\
            \  let _ = f (B 1) 0 1 0 in\n\
            \  f (A (0, 0)) 0 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "opti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_abduction opti_bad2;
-            assert_bool "opti_bad2: Joint abd_fail_flag did not fire" (not !NumS.abd_fail_flag);
-            assert_bool "opti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "opti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source opti_bad2_ok in
-            Checker.check_program annot;
-            assert_bool "opti_bad2 neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:false ~flag_label:"opti_bad2" Num_abduction
+              "opti_bad2: pattern-bound index in d_eqs refuses during abduction" opti_bad2;
+            check_neighbour_main "opti_bad2 neighbour" opti_bad2_ok));
       "#331: subopti_bad2 pattern-bound d_eqs triggers Subopti_w validation" >:: (fun () ->
         let subopti_bad2 = input_file (example_path "subopti_bad2" ^ ".gadt") in
         let subopti_bad2_ok =
@@ -1390,22 +1402,10 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 1 0 in\n\
            \  let _ = f (B 0) 1 0 in\n\
            \  f (A (0, 0, 0)) 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "subopti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_budget subopti_bad2;
-            assert_bool "subopti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "subopti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "subopti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source subopti_bad2_ok in
-            Checker.check_program annot;
-            assert_bool "subopti_bad2 neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:true ~flag_label:"subopti_bad2" Num_budget
+              "subopti_bad2: pattern-bound index in d_eqs refuses during abduction" subopti_bad2;
+            check_neighbour_main "subopti_bad2 neighbour" subopti_bad2_ok));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
@@ -1802,45 +1802,34 @@ test (let rec g : Integer = 1 in g)
       "#260: neighbouring local-let assert-false export shapes compile" >:: (fun () ->
         let eq_header =
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n" in
-        let check_refutes ?(run_suffix="") label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                  ~run_suffix annot in
-              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
-                (contains rendered "-> ."))
-            [true, false, false; false, false, false; false, true, true] in
-        check_refutes "local let wrapping single-clause match" (eq_header ^
+        check_export ~expect:`Refutes "local let wrapping single-clause match" (eq_header ^
           "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
            let h = (fun y -> match y with Refl -> assert false) in h x");
-        check_refutes "multi-argument single-clause assert false lambda" (eq_header ^
+        check_export ~expect:`Refutes "multi-argument single-clause assert false lambda" (eq_header ^
           "let f : Int → Eq (Int, Bool) → Bool = fun y x ->\n  \
            let h = (fun _ Refl -> assert false) in h y x");
-        check_refutes "local let binding match returning single-clause refutation lambdas"
+        check_export ~expect:`Refutes "local let binding match returning single-clause refutation lambdas"
           (eq_header ^
            "let f : Bool → Eq (Int, Bool) → Bool = fun b x ->\n  \
             let h = match b with\n    \
             | True -> (function Refl -> assert false)\n    \
             | False -> (function Refl -> assert false) in h x");
-        check_refutes "local higher-order apply of single-clause refutation lambda"
+        check_export ~expect:`Refutes "local higher-order apply of single-clause refutation lambda"
           (eq_header ^
            "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
             let apply = fun g y -> g y in\n  \
             apply (function Refl -> assert false) x");
-        check_refutes "local let under enclosing Refl refinement" (eq_header ^
+        check_export ~expect:`Refutes "local let under enclosing Refl refinement" (eq_header ^
           "let f : ∀a. Eq (a, Int) → Eq (a, Bool) → Bool = fun e1 e2 ->\n  \
            match e1 with Refl -> let h = (function Refl -> assert false) in h e2");
-        check_refutes ~run_suffix:"let () = assert (decide (Mk (TInt, Refl)))"
+        check_export ~expect:`Refutes ~run_suffix:"let () = assert (decide (Mk (TInt, Refl)))"
           "local let under GADT existential refinement" (eq_header ^
           "datatype Tag : type\ndatacons TInt : Tag Int\ndatacons TBool : Tag Bool\n\
            datatype Box\ndatacons Mk : ∀a. Tag a * Eq (a, Int) ⟶ Box\n\
            let rec decide : Box → Bool = function\n  \
            | Mk (TInt, Refl) -> True\n  \
            | Mk (TBool, eq) -> let h = (function Refl -> assert false) in h eq");
-        check_refutes "local let under Letin existential disjunction" (eq_header ^
+        check_export ~expect:`Refutes "local let under Letin existential disjunction" (eq_header ^
           "let packaged = efunction | True -> 0 | False -> 1\n\
            let f : Eq (Int, Bool) → Bool = fun x ->\n  \
            let _ = packaged True in\n  \
@@ -1895,49 +1884,27 @@ test (let rec g : Integer = 1 in g)
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
            datatype List : type\ndatacons Nil : ∀a. List a\n\
            datacons Cons : ∀a. a * List a ⟶ List a\n" in
-        let check_fallback label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
-              assert_bool (label ^ " must not emit -> .:\n" ^ rendered)
-                (not (contains rendered "-> ."));
-              assert_bool (label ^ " should fall back to assert false:\n" ^ rendered)
-                (contains rendered "assert false"))
-            [true, false, false; false, false, false; false, true, true] in
-        let check_refutes label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
-              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
-                (contains rendered "-> ."))
-            [true, false, false; false, false, false; false, true, true] in
-        check_fallback "local let on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "local let on Eq (a, List a)" (eq_list_header ^
           "let f_poly : ∀a. Eq (a, List a) → Bool = fun x ->\n  \
            let h = (function Refl -> assert false) in h x");
-        check_fallback "direct function on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "direct function on Eq (a, List a)" (eq_list_header ^
           "let f : ∀a. Eq (a, List a) → Bool = function Refl -> assert false");
-        check_fallback "match on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "match on Eq (a, List a)" (eq_list_header ^
           "let f : ∀a. Eq (a, List a) → Bool = fun x -> match x with Refl -> assert false");
-        check_fallback "mutual occurs-check across two Eq arguments" (eq_list_header ^
+        check_export ~expect:`Falls_back "mutual occurs-check across two Eq arguments" (eq_list_header ^
           "let f : ∀a, b. Eq (a, List b) → Eq (b, List a) → Bool = fun e1 e2 ->\n  \
            match e1 with Refl -> (match e2 with Refl -> assert false)");
-        check_fallback "single-constructor wrapper around Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "single-constructor wrapper around Eq (a, List a)" (eq_list_header ^
           "datatype Box : type\ndatacons Mk : ∀a. Eq (a, List a) ⟶ Box a\n\
            let f : ∀a. Box a → Bool = function Mk Refl -> assert false");
-        check_fallback "multi-constructor GADT with occurs-check constructor" (eq_list_header ^
+        check_export ~expect:`Falls_back "multi-constructor GADT with occurs-check constructor" (eq_list_header ^
           "datatype M : type * type\n\
            datacons M1 : ∀b. M (b, b)\n\
            datacons M2 : M (Int, Bool)\n\
            let f : ∀a. M (a, List a) → Bool = function M1 -> assert false | M2 -> assert false");
-        check_refutes "head clash under List constructor" (eq_list_header ^
+        check_export ~expect:`Refutes "head clash under List constructor" (eq_list_header ^
           "let f : Eq (List Int, List Bool) → Bool = function Refl -> assert false");
-        check_refutes "multi-constructor GADT where every constructor has head clash" (eq_list_header ^
+        check_export ~expect:`Refutes "multi-constructor GADT where every constructor has head clash" (eq_list_header ^
           "datatype M : type * type\n\
            datacons M1 : ∀b. M (b, b)\n\
            datacons M2 : M (Int, Bool)\n\
@@ -2394,10 +2361,6 @@ let pick = efunction
       "#192/#181: recursive written precondition fixture passes" >::
         run_example ~nodeadcode:false "separate_precondition";
       "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
-        let with_nodeadcode flag f =
-          let saved = !Defs.nodeadcode in
-          Defs.nodeadcode := flag;
-          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) f in
         let check_single_solve ?(nodeadcode=true) source =
           let written_calls = ref 0 in
           let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
@@ -3424,24 +3387,24 @@ let pick = efunction
           "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
         (* Unsound outer-witness controls fail cleanly in numeric abduction
            without tripping Joint.abd's fail flag or step/candidate budgets (#244). *)
-        let assert_rejects_clean_num msg source =
-          assert_rejects msg Num_abduction source;
-          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
-          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
-        assert_rejects_clean_num "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+        assert_num_reject Num_abduction
+          "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
           (alt_decls "-1 ≤ n ∧ n ≤ 2");
-        assert_rejects_clean_num "second sibling arm with n <= 6 exceeds k <= 5"
+        assert_num_reject Num_abduction
+          "second sibling arm with n <= 6 exceeds k <= 5"
           (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
            "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
-        assert_rejects_clean_num "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
+        assert_num_reject Num_abduction
+          "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
-        assert_rejects_clean_num "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
+        assert_num_reject Num_abduction
+          "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
-        assert_rejects_clean_num "incompatible sibling arms sharing outer k must be refused"
+        assert_num_reject Num_abduction
+          "incompatible sibling arms sharing outer k must be refused"
           (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
            "datatype Phantom : int\n" ^
            "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
@@ -3556,7 +3519,8 @@ let pick = efunction
         List.iter (fun tag -> ignore (infer_source (client tag "same x Box"))) ["Left"; "Right"];
         assert_rejects "the omitted check needs Cargo = Marker" Type_mismatch
           (client "Left" "same y Mark");
-        assert_rejects "one conjunctive scheme cannot serve both marked calls" Quantifier_violation
+        assert_rejects "one conjunctive scheme cannot serve both marked calls"
+          (Quantifier_violation Defs.Type_sort)
           (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box"));
       "an impossible maximum excludes a failing branch" >:: test_case "impossible_maximum";
       "preserve guard evaluation and erase impossible payload clients" >::
@@ -4235,34 +4199,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
         (* Verify CLI reports Unreachable match arm with -allow_dead_code hint and lifts it. *)
-        let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-        assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-        let run_cli extra_args source =
-          let src_file = Filename.temp_file "invargent_333_" ".gadt" in
-          let out_file = Filename.temp_file "invargent_333_out_" ".txt" in
-          let base = Filename.chop_suffix src_file ".gadt" in
-          let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
-          Fun.protect ~finally:(fun () ->
-              List.iter (fun ext -> remove_if_exists (base ^ ext))
-                [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
-              remove_if_exists out_file) (fun () ->
-              let ch = open_out src_file in
-              Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                  output_string ch source; close_out ch);
-              let fd =
-                Unix.openfile out_file
-                  [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-              let args = extra_args @ [src_file] in
-              let pid =
-                Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                    Unix.create_process exe (Array.of_list (exe :: args))
-                      Unix.stdin fd fd) in
-              let rec wait () =
-                try Unix.waitpid [] pid
-                with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-              let _, status = wait () in
-              status, input_file out_file) in
-        let status_def, out_def = run_cli ["-no_ml"] dead in
+        let status_def, out_def = run_invargent_cli_on_source ["-no_ml"] dead in
         assert_equal (Unix.WEXITED 2) status_def;
         assert_bool ("expected Unreachable match arm in:\n" ^ out_def)
           (contains out_def "Unreachable match arm");
@@ -4270,7 +4207,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (contains out_def "To allow unreachable branches, try -allow_dead_code.");
         assert_bool ("unexpected budget hint in:\n" ^ out_def)
           (not (contains out_def "Perhaps increase"));
-        let status_ok, out_ok = run_cli ["-allow_dead_code"] dead in
+        let status_ok, out_ok = run_invargent_cli_on_source ["-allow_dead_code"] dead in
         assert_equal ~msg:out_ok (Unix.WEXITED 0) status_ok;
         (* Under -allow_dead_code, the binding is inferred, checked, usable downstream, and compiles. *)
         let saved_nodeadcode = !Defs.nodeadcode in
@@ -4751,17 +4688,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
         (fun read_floor ->
         let src = read_floor "liquid_fft.existential.hoisted" in
-        (* Match [Defs.Num_sort] directly because [rejection_of]'s
-           [Quantifier_violation] is sort-agnostic. *)
-        match infer_source ~check:true src with
-        | _ ->
-          assert_failure
-            "liquid_fft.existential.hoisted: expected numeric quantifier violation"
-        | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-          when starts_with "Quantifier violation" msg -> ()
-        | exception exn ->
-          assert_failure ("liquid_fft.existential.hoisted: unexpected " ^
-                          Terms.pr_to_str Terms.pr_exception exn));
+        assert_rejected "liquid_fft.existential.hoisted"
+          (Quantifier_violation Defs.Num_sort)
+          (fun () -> ignore (infer_source ~check:true src)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
@@ -5482,33 +5411,6 @@ let check_half : ∀x. Num x → Bool = fun x ->
       ];
       "#315: budget hints stay clear on ordinary refusals and stay set on real exhaustion" >::: [
         "CLI refusals on subopti_bad and tuple-wrapped refutable let print no budget hint, while real exhaustion still does" >:: (fun () ->
-          let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-          let run_cli_source extra_args source =
-            let src_file = Filename.temp_file "invargent_315_" ".gadt" in
-            let out_file = Filename.temp_file "invargent_315_out_" ".txt" in
-            let base = Filename.chop_suffix src_file ".gadt" in
-            let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
-            Fun.protect ~finally:(fun () ->
-                List.iter (fun ext -> remove_if_exists (base ^ ext))
-                  [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
-                remove_if_exists out_file) (fun () ->
-                let ch = open_out src_file in
-                Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                    output_string ch source; close_out ch);
-                let fd =
-                  Unix.openfile out_file
-                    [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-                let args = extra_args @ ["-no_ml"; src_file] in
-                let pid =
-                  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                      Unix.create_process exe (Array.of_list (exe :: args))
-                        Unix.stdin fd fd) in
-                let rec wait () =
-                  try Unix.waitpid [] pid
-                  with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-                let _, status = wait () in
-                status, input_file out_file) in
           let assert_no_budget_flags label (flags : Defs.solver_flags) =
             assert_bool (label ^ ": term_timeout clear") (not flags.term_timeout);
             assert_bool (label ^ ": term_fail clear") (not flags.term_fail);
@@ -5573,7 +5475,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               let rt_flags = Defs.save_solver_flags () in
               assert_bool "refutable tuple sets deadcode_flag" rt_flags.Defs.deadcode;
               assert_no_budget_flags "refutable tuple" rt_flags;
-              let rt_status, rt_out = run_cli_source [] refutable_tuple_bad in
+              let rt_status, rt_out =
+                run_invargent_cli_on_source ["-no_ml"] refutable_tuple_bad in
               assert_equal (Unix.WEXITED 2) rt_status;
               assert_bool ("expected Unreachable match arm in:\n" ^ rt_out)
                 (contains rt_out "Unreachable match arm");
@@ -5587,7 +5490,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_rejects "subopti_bad rejects as Num_deadcode"
                 Num_deadcode subopti_bad;
               assert_no_budget_flags "subopti_bad" (Defs.save_solver_flags ());
-              let sb_status, sb_out = run_cli_source [] subopti_bad in
+              let sb_status, sb_out =
+                run_invargent_cli_on_source ["-no_ml"] subopti_bad in
               assert_equal (Unix.WEXITED 2) sb_status;
               assert_bool ("expected numerical abduction failure in:\n" ^ sb_out)
                 (contains sb_out "No answer in num: numerical abduction failed");
@@ -5597,17 +5501,20 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 (not (contains sb_out "Perhaps increase"));
               (* 3. Real budget exhaustion still prints the matching budget hint. *)
               let t_status, t_out =
-                run_cli_source ["-term_abduction_timeout"; "1"] refutable_tuple_ok in
+                run_invargent_cli_on_source ["-term_abduction_timeout"; "1"; "-no_ml"]
+                  refutable_tuple_ok in
               assert_equal (Unix.WEXITED 2) t_status;
               assert_bool ("expected -term_abduction_timeout hint in:\n" ^ t_out)
                 (contains t_out "Perhaps increase the -term_abduction_timeout parameter.");
               let n_status, n_out =
-                run_cli_source ["-num_abduction_timeout"; "1"] subopti_ok in
+                run_invargent_cli_on_source ["-num_abduction_timeout"; "1"; "-no_ml"]
+                  subopti_ok in
               assert_equal (Unix.WEXITED 2) n_status;
               assert_bool ("expected -num_abduction_timeout hint in:\n" ^ n_out)
                 (contains n_out "Perhaps increase the -num_abduction_timeout parameter.");
               let c_status, c_out =
-                run_cli_source ["-num_abduction_candidates"; "1"] cands_exhaust_prog in
+                run_invargent_cli_on_source ["-num_abduction_candidates"; "1"; "-no_ml"]
+                  cands_exhaust_prog in
               assert_equal (Unix.WEXITED 2) c_status;
               assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
                 (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));

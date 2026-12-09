@@ -416,22 +416,19 @@ let rec id = function Z -> Z | S x -> S (id x)
       let base = Filename.chop_suffix tmp ".gadt" in
       let gadti = base ^ ".gadti" in
       let cleanup () =
-        List.iter (fun p -> if Sys.file_exists p then Sys.remove p) [tmp; gadti] in
+        List.iter InvarGenTTest.remove_if_exists [tmp; gadti] in
       Fun.protect ~finally:cleanup (fun () ->
-          Out_channel.with_open_text tmp (fun ch ->
-              output_string ch
-                "datatype Nat : int\n\
-                 datacons Z : Nat 0\n\
-                 datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
-                 let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n");
-          let exe =
-            Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-          let cmd =
-            Printf.sprintf "%s -new_search -no_ml -no_verif %s > /dev/null"
-              (Filename.quote exe) (Filename.quote tmp) in
-          let rc = Sys.command cmd in
-          assert_equal ~printer:string_of_int ~msg:"CLI -new_search exit code" 0 rc;
+          InvarGenTTest.write_text_file tmp
+            "datatype Nat : int\n\
+             datacons Z : Nat 0\n\
+             datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
+             let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n";
+          let status, out =
+            InvarGenTTest.run_invargent_cli ["-new_search"; "-no_ml"; "-no_verif"; tmp] in
+          assert_equal
+            ~printer:InvarGenTTest.pr_process_status
+            ~msg:("CLI -new_search exit code:\n" ^ out)
+            (Unix.WEXITED 0) status;
           assert_bool "CLI -new_search must write .gadti" (Sys.file_exists gadti);
           let sig_text = input_file gadti in
           assert_bool ("unexpected signature: " ^ sig_text)

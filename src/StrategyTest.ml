@@ -56,7 +56,7 @@ let witnesses : (Strategy.t * string * change) list =
     name_consumed_matches, "observed_coordinate", r Num_budget;
     value_patterns, "constructor_value_bounds", r Num_abduction;
     exclude_bands, "fractional_guard_result", r Reachable_assert;
-    guardless_callers, "local_guard_helper", r Quantifier_violation;
+    guardless_callers, "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
     guard_erasure, "variable_width_interval", r Num_budget;
     complement_proofs, "interior_interval", r Num_abduction;
     boundary_probes, "interior_interval", r Num_abduction;
