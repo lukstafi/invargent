@@ -28,8 +28,12 @@ bytes).
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
 Other diagnostics supply no verdict. For non-checker rejections
-(`invargent == "rejects"`), `rejection_kind` classifies the full compiler
-output before `detail` is truncated to 160 characters: `value_restriction`
+(`invargent == "rejects"`), `detail` keeps the last non-empty diagnostic
+line before any trailing hint line (`Perhaps`, `To allow`, `To skip`,
+skipping `Strategies reached:` lines), capped at 160 characters;
+`budget_hints` records the emitted budget-limit parameters (see below);
+and `rejection_kind` classifies the full compiler output before `detail`
+is truncated to 160 characters: `value_restriction`
 for exact full-line matches of the two value-restriction templates in
 `src/Terms.ml` (`non_value_letrec_msg`, `non_value_generalized_msg`),
 `parse_error` for a line equal to "Syntax error" or starting with
@@ -58,9 +62,11 @@ strategy switched off in turn (-disable), with `-no_cycles` on programs
 tagged `cyclic` or reaching a cyclic strategy (all programs under
 `--ablation-full`), and with `-disable all`, writing ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
-changes, and per program, the strategies it needs. Each rejecting row of
-ablation.csv records the compiler's emitted budget-limit hints in a
-comma-separated `budget_hints` column (in emission order, deduplicated).
+changes, and per program, the strategies it needs. Each non-checker
+rejecting row of results.csv, export_only.csv, and ablation.csv records
+the compiler's emitted budget-limit hints in a comma-separated
+`budget_hints` column (in emission order, deduplicated; blank for other
+outcomes or when no budget hint was printed).
 The hint scanner reads only lines whose stripped text begins `Perhaps increase`
 matching `Perhaps increase the -<param> parameter.` (or `... or try one of the
 options: ....`) against the closed allowlist of `InvarGenT.ml`'s eight
@@ -1183,9 +1189,12 @@ def evaluate(row, args, solvers):
             rejection = CHECKER_REJECTION.search(out)
             checker = [l for l in out.splitlines() if l.startswith("Checker:")]
             res["invargent"] = "checker rejects" if checker else "rejects"
-            res["detail"] = (checker or out.strip().splitlines()[-1:] or [""])[0][:160]
-            if not checker:
+            if checker:
+                res["detail"] = checker[0][:160]
+            else:
+                res["detail"] = rejection_detail(out)
                 res["rejection_kind"] = classify_rejection(out)
+                res["budget_hints"] = format_budget_hints(extract_budget_hints(out))
             if rejection:
                 res["checker_verdict"] = rejection.group(1)
                 res["detail"] = rejection.group()[:160]
@@ -1332,6 +1341,28 @@ def format_budget_hints(hints):
     return ",".join(hints)
 
 
+def rejection_detail(out):
+    r"""Last non-empty diagnostic line before trailing hints, capped at 160 chars.
+
+    Stops at the first line whose stripped text begins with an entry in
+    `HINT_LINE_PREFIXES` and ignores `Strategies reached:` lines.
+
+    >>> rejection_detail(
+    ...     'File "p.gadt", line 11, characters 18-43:\n'
+    ...     "No answer in type: term abduction failed\n\n"
+    ...     "Perhaps increase the -term_abduction_timeout parameter.\n"
+    ... )
+    'No answer in type: term abduction failed'
+    """
+    lines = []
+    for line in out.splitlines():
+        if line.lstrip().startswith(HINT_LINE_PREFIXES):
+            break
+        if line.strip() and not REACHED.match(line):
+            lines.append(line.strip())
+    return (lines[-1:] or [""])[0][:160]
+
+
 def ablation_variant_flags(disable):
     """CLI flags for one ablation variant (`[]`, `['no_cycles']`, or `['<name>']`)."""
     if not disable:
@@ -1383,14 +1414,7 @@ def infer_alone(row, args, disable, source_bytes):
             res["detail"] = "signal %d" % -status
         elif status != 0:
             res["verdict"] = "rejects"
-            # The error, without the hints printed after it.
-            lines = []
-            for l in out.splitlines():
-                if l.lstrip().startswith(HINT_LINE_PREFIXES):
-                    break
-                if l.strip() and not REACHED.match(l):
-                    lines.append(l.strip())
-            res["detail"] = (lines[-1:] or [""])[0][:160]
+            res["detail"] = rejection_detail(out)
             res["budget_hints"] = extract_budget_hints(out)
         else:
             res["verdict"] = "accepts"
@@ -2116,7 +2140,8 @@ METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
 def write_export_only(results, tc, args):
     columns = ["program", "tier", "invargent", "checker_verdict", "infer_time",
                "horn_export", "predicates", "rules", "queries", "existential",
-               "quantified", "flags", "fixture_sha256", "note", "detail"]
+               "quantified", "flags", "fixture_sha256", "note", "detail",
+               "budget_hints"]
     path = os.path.join(args.out, "export_only.csv")
     with open(path, "w", encoding="utf-8", newline="") as f:
         for line in tc + [limits_line(args, include_chc=False)]:
@@ -2777,7 +2802,7 @@ def main():
         write_entry_any(results, solvers, tc, args)
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
-        + ["flags", "fixture_sha256", "note", "detail"] + METRIC_COLUMNS
+        + ["flags", "fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
     limits = limits_line(args)
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
         for l in tc + [limits]:

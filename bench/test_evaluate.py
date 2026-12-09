@@ -1261,6 +1261,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                 os.path.join(out, "results.csv")
             )
             self.assertIn("rejection_kind", fields)
+            self.assertIn("budget_hints", fields)
             by_name = {r["program"]: r for r in csv_rows}
             expected = {
                 "diverging_result": ("rejects", "value_restriction"),
@@ -1272,6 +1273,15 @@ class EvaluateSmokeTest(unittest.TestCase):
             for prog, (exp_inv, exp_kind) in expected.items():
                 self.assertEqual(by_name[prog]["invargent"], exp_inv, prog)
                 self.assertEqual(by_name[prog]["rejection_kind"], exp_kind, prog)
+            self.assertEqual(
+                by_name["non_pointwise_vary"]["detail"],
+                "No answer in type: term abduction failed",
+            )
+            self.assertEqual(
+                by_name["non_pointwise_vary"]["budget_hints"],
+                "-term_abduction_timeout",
+            )
+            self.assertEqual(by_name["broader_guard"]["budget_hints"], "")
 
 
 class RejectionKindTest(unittest.TestCase):
@@ -1344,17 +1354,65 @@ class RejectionKindTest(unittest.TestCase):
         self.assertEqual(res["invargent"], "rejects")
         self.assertEqual(res["rejection_kind"], "parse_error")
 
+        with mock.patch.object(evaluate, "run", return_value=(2, gen_with_hint, 0.01)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "rejects")
+        self.assertEqual(res["rejection_kind"], "value_restriction")
+        self.assertEqual(
+            res["detail"],
+            "The definition of f is not a value, so its type cannot be generalized over a",
+        )
+        self.assertEqual(res["budget_hints"], "-term_abduction_timeout")
+
+        search_with_hints = (
+            'File "p.gadt", line 10, characters 0-12:\n'
+            "No answer in num: numerical abduction failed\n\n"
+            "To allow unreachable branches, try -allow_dead_code.\n"
+            "Perhaps increase the -num_abduction_timeout parameter.\n"
+            "Perhaps increase the -num_search_rows parameter.\n"
+            "Perhaps some definition is used with requirements on\n"
+            "its inferred postcondition not warranted by the definition.\n"
+        )
+        for export_only in (False, True):
+            with self.subTest(export_only=export_only):
+                args_mode = types.SimpleNamespace(
+                    export_only=export_only, compiler=None, infer_timeout=10,
+                    chc_timeout=10, check_timeout=60000, entry="inferred", keep=False,
+                )
+                with mock.patch.object(evaluate, "run", return_value=(2, search_with_hints, 0.01)):
+                    res = evaluate.evaluate(row, args_mode, [])
+                self.assertEqual(res["invargent"], "rejects")
+                self.assertEqual(res["rejection_kind"], "search_failure")
+                self.assertEqual(res["detail"], "No answer in num: numerical abduction failed")
+                self.assertEqual(res["budget_hints"], "-num_abduction_timeout,-num_search_rows")
+                if export_only:
+                    with tempfile.TemporaryDirectory(
+                        prefix="invargent-export-hints-", dir=temp_parent()
+                    ) as out:
+                        args_mode.out = out
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            evaluate.write_export_only([res], ["invargent: test"], args_mode)
+                        _, exp_fields, exp_rows = evaluate.read_csv_with_header(
+                            os.path.join(out, "export_only.csv")
+                        )
+                    self.assertIn("budget_hints", exp_fields)
+                    self.assertEqual(exp_rows[0]["detail"], "No answer in num: numerical abduction failed")
+                    self.assertEqual(exp_rows[0]["budget_hints"], "-num_abduction_timeout,-num_search_rows")
+
         checker_out = 'File "p.gadt", line 1, characters 0-1:\nChecker: [refuted] 1 obligation fails\n'
         with mock.patch.object(evaluate, "run", return_value=(2, checker_out, 0.01)):
             res = evaluate.evaluate(row, eval_args, [])
         self.assertEqual(res["invargent"], "checker rejects")
         self.assertEqual(res["checker_verdict"], "refuted")
+        self.assertEqual(res["detail"], "Checker: [refuted] 1 obligation fails")
         self.assertNotIn("rejection_kind", res)
+        self.assertNotIn("budget_hints", res)
 
         with mock.patch.object(evaluate, "run", return_value=(None, "", 10.0)):
             res = evaluate.evaluate(row, eval_args, [])
         self.assertEqual(res["invargent"], "timeout")
         self.assertNotIn("rejection_kind", res)
+        self.assertNotIn("budget_hints", res)
 
     def test_gen_numbers_reads_rejection_kind_column_and_fails_closed(self):
         header, base_cols, base_rows = evaluate.read_csv_with_header(
