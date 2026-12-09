@@ -1,0 +1,225 @@
+(** Named search phases and their single transition function.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+type supplier_state =
+  | Untried
+  | Now
+  | Tried
+
+type heuristics = {
+  guessing_left : int;
+  before_forcing : int;
+  drop_crossparams : bool;
+}
+
+type stage =
+  | No_postconditions
+  | Nonrecursive_branches
+  | Strengthening of {
+      slack : int;
+      after_initial : bool;
+    }
+  | Restart_base of {
+      slack : int;
+    }
+  | Widening of {
+      slack : int;
+    }
+
+type t = {
+  stage : stage;
+  heuristics : heuristics;
+  supplier : supplier_state;
+  rounds_left : int;
+  elapsed : int;
+}
+
+type facts = {
+  postconditions : bool;
+  num_postconditions : bool;
+  initial : bool;
+  after_initial : bool;
+  drop_crossparams : bool;
+  check_negatives : bool;
+  forcing : bool;
+  guess : bool;
+  widen : bool;
+  recover_caps : bool;
+  can_try_supplier : bool;
+  check_recursive_guards : bool;
+  is_prologue_keep_sol : bool;
+  is_restart : bool;
+}
+
+type events = {
+  postcond_restarted : bool;
+  request_supplier : bool;
+  pure_finite_progress : bool;
+  prologue_finished : bool;
+}
+
+let initial (settings : Settings.t) = {
+  stage = No_postconditions;
+  heuristics = {
+    guessing_left = settings.guessing;
+    before_forcing = settings.before_forcing;
+    drop_crossparams = true;
+  };
+  supplier = Untried;
+  rounds_left = settings.budget;
+  elapsed = 0;
+}
+
+let facts st =
+  let h = st.heuristics in
+  match st.stage with
+  | No_postconditions -> {
+      postconditions = false;
+      num_postconditions = false;
+      initial = true;
+      after_initial = true;
+      drop_crossparams = false;
+      check_negatives = false;
+      forcing = false;
+      guess = true;
+      widen = false;
+      recover_caps = false;
+      can_try_supplier = false;
+      check_recursive_guards = false;
+      is_prologue_keep_sol = false;
+      is_restart = false;
+    }
+  | Nonrecursive_branches -> {
+      postconditions = true;
+      num_postconditions = true;
+      initial = true;
+      after_initial = true;
+      drop_crossparams = false;
+      check_negatives = false;
+      forcing = false;
+      guess = true;
+      widen = false;
+      recover_caps = false;
+      can_try_supplier = false;
+      check_recursive_guards = true;
+      is_prologue_keep_sol = true;
+      is_restart = false;
+    }
+  | Strengthening { slack; after_initial } -> {
+      postconditions = true;
+      num_postconditions = true;
+      initial = false;
+      after_initial;
+      drop_crossparams = h.drop_crossparams;
+      check_negatives = true;
+      forcing = h.before_forcing <= 0;
+      guess = h.guessing_left > 0;
+      widen = false;
+      recover_caps = false;
+      can_try_supplier = (st.supplier = Untried && slack <= 0);
+      check_recursive_guards = false;
+      is_prologue_keep_sol = false;
+      is_restart = false;
+    }
+  | Restart_base _ -> {
+      postconditions = true;
+      num_postconditions = true;
+      initial = true;
+      after_initial = false;
+      drop_crossparams = h.drop_crossparams;
+      check_negatives = true;
+      forcing = h.before_forcing <= 0;
+      guess = h.guessing_left > 0;
+      widen = false;
+      recover_caps = false;
+      can_try_supplier = false;
+      check_recursive_guards = false;
+      is_prologue_keep_sol = false;
+      is_restart = true;
+    }
+  | Widening _ -> {
+      postconditions = true;
+      num_postconditions = true;
+      initial = false;
+      after_initial = false;
+      drop_crossparams = h.drop_crossparams;
+      check_negatives = true;
+      forcing = h.before_forcing <= 0;
+      guess = h.guessing_left > 0;
+      widen = true;
+      recover_caps = (st.supplier = Now);
+      can_try_supplier = (st.supplier = Untried);
+      check_recursive_guards = false;
+      is_prologue_keep_sol = false;
+      is_restart = false;
+    }
+
+let advance_heuristics h = {
+  guessing_left = max 0 (h.guessing_left - 1);
+  before_forcing = max 0 (h.before_forcing - 1);
+  drop_crossparams = false;
+}
+
+let next_supplier supplier ~request_supplier =
+  match supplier with
+  | Now -> Tried
+  | Untried when request_supplier -> Now
+  | Untried -> Untried
+  | Tried -> Tried
+
+(* When a postcondition restart enters pass [k = elapsed + 1] past the current
+   widening threshold ([slack <= 0]), mirror [Invariants.ml:2231-2232]:
+   [jump_at' = 2 * k + 1], leaving [slack' = jump_at' - k = k + 1 = elapsed + 2]. *)
+let restart_slack ~elapsed slack =
+  if slack <= 0 then
+    let next_pass = elapsed + 1 in
+    if next_pass > (max_int - 1) / 2 then max_int
+    else next_pass + 1
+  else slack - 1
+
+let next (settings : Settings.t) st events =
+  let can_continue =
+    st.rounds_left > 0
+    || events.pure_finite_progress
+    || (events.prologue_finished && st.stage = Nonrecursive_branches) in
+  if not can_continue then None
+  else
+    let rounds_left = max 0 (st.rounds_left - 1) in
+    let elapsed = st.elapsed + 1 in
+    let supplier =
+      next_supplier st.supplier ~request_supplier:events.request_supplier in
+    let stage, heuristics =
+      match st.stage with
+      | No_postconditions ->
+        Nonrecursive_branches, st.heuristics
+      | Nonrecursive_branches ->
+        let slack = settings.widen_after - 2 in
+        Strengthening { slack; after_initial = true }, st.heuristics
+      | Strengthening { slack; _ } ->
+        let heuristics = advance_heuristics st.heuristics in
+        if events.postcond_restarted then
+          Restart_base { slack = restart_slack ~elapsed:st.elapsed slack },
+          heuristics
+        else
+          let slack' = slack - 1 in
+          if slack' > 0 then
+            Strengthening { slack = slack'; after_initial = false }, heuristics
+          else
+            Widening { slack = slack' }, heuristics
+      | Restart_base { slack } ->
+        let heuristics = advance_heuristics st.heuristics in
+        if events.postcond_restarted then
+          Restart_base { slack = restart_slack ~elapsed:st.elapsed slack },
+          heuristics
+        else
+          Strengthening { slack = slack - 1; after_initial = true }, heuristics
+      | Widening { slack } ->
+        let heuristics = advance_heuristics st.heuristics in
+        if events.postcond_restarted then
+          Restart_base { slack = restart_slack ~elapsed:st.elapsed slack },
+          heuristics
+        else
+          Widening { slack = slack - 1 }, heuristics in
+    Some { stage; heuristics; supplier; rounds_left; elapsed }
