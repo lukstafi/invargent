@@ -112,13 +112,12 @@ end
 
     Shared by {!OrderS} and {!LatticeS} so both sorts apply one ranking. *)
 val rank_goal_candidates :
-  ?compare:('t -> 't -> int) ->
   ?normalize:('t -> 't) ->
-  ?term_size:('t -> int) ->
   bvs:Defs.VarSet.t ->
   nonparam_vars:Defs.VarSet.t ->
   fvs:('t -> Defs.VarSet.t) ->
   is_ext:('t -> bool) ->
+  term_size:('t -> int) ->
   consts_above:('t -> int) ->
   consts_below:('t -> int) ->
   exact_weak_bonus:int ->

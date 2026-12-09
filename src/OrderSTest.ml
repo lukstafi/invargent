@@ -337,6 +337,7 @@ let tests = "OrderS" >::: [
       OrderClosure.rank_goal_candidates
         ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
         ~exact_weak_bonus:(n_consts + 1)
         ~implies_leq:(Cl.implies_leq prem_cl)
@@ -370,6 +371,7 @@ let tests = "OrderS" >::: [
       OrderClosure.rank_goal_candidates
         ~bvs:(VarSet.singleton o1) ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
         ~exact_weak_bonus:(n_consts + 1)
         ~implies_leq:(Cl.implies_leq prem_nb)

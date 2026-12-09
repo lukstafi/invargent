@@ -722,6 +722,7 @@ module OrderAbdParams = struct
         ~nonparam_vars:args.nonparam_vars
         ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
         ~consts_above
         ~consts_below
         ~exact_weak_bonus:(n_consts + 1)
