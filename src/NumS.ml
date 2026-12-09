@@ -7834,17 +7834,19 @@ let guard_separator_exhausted () =
   | None -> false
   | Some budget -> budget.separator_exhausted ()
 
-let separating_guard_charge () =
-  match !active_guard_budget with
-  | None -> row_charge (Some separating_guard_max_rows)
-  | Some budget ->
-    let on_limit _ = budget.separator_limit () in
-    let rows = row_charge ~on_limit (Some separating_guard_max_rows) in
-    let spend = budget.spend_work Guard_separator in
-    fun n ->
-      if budget.separator_exhausted () then raise Projection_limit;
-      rows n;
-      spend n
+let separating_guard_charge ?(capped=true) () =
+  let on_limit _ =
+    Option.iter (fun budget -> budget.separator_limit ()) !active_guard_budget in
+  let rows = row_charge ~on_limit (Some separating_guard_max_rows) in
+  let rows =
+    if not capped then rows
+    else match !active_guard_budget with
+      | None -> rows
+      | Some budget ->
+        fun n ->
+          if budget.separator_exhausted () then raise Projection_limit;
+          rows n in
+  charge_guard_rows ~kind:Guard_separator rows
 
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
@@ -8178,12 +8180,9 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
          separator projections are capped, so later replays still recognize
          unsatisfiable guards. *)
       let check_forbidden () =
-        let charge () =
-          charge_guard_rows ~kind:Guard_separator
-            (row_charge (Some separating_guard_max_rows)) in
         try
           if List.exists (fun (bad,_) ->
-              match satisfiable_charged ~charge:(charge ()) bad with
+              match satisfiable_charged ~charge:(separating_guard_charge ~capped:false ()) bad with
               | Left _ -> false | Right _ -> true) neg_cns
           then `Has_sat
           else `All_unsat
