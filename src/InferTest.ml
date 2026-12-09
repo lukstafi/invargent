@@ -75,6 +75,49 @@ let tests = "Infer" >::: [
       assert_bool "15 written extrema requiring branch splits should hit max_rows and fail closed"
         (not (covers_written_domain w15_ext i15_ext loc)));
 
+  "#338: Infer.numeric_guard and Checker.numeric agree on all guard atoms" >::
+    (fun () ->
+      let open Defs in
+      let open Terms in
+      let open NumDefs in
+      let loc = dummy_loc in
+      let n = VNam (Int_sort, "n") in
+      let x = VNam (Num_sort, "x") in
+      let a = VNam (Type_sort, "a") in
+      let o = VNam (Order_sort, "o") in
+      let e = VNam (Lattice_sort, "e") in
+      let xs = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "x%d" i))) in
+      let ys = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" i))) in
+      let big_poly = Mul [Add xs; Add ys] in
+      let num_leq = A (Num_atom (Leq (Cst (0, 1), Lin (1, 1, n), loc))) in
+      let mixed_eq = Eqty (TVar n, TVar x, loc) in
+      let big_eq = Eqty (TVar x, Alien (Num_term big_poly), loc) in
+      let cfalse = CFalse loc in
+      let dropped = [
+        Eqty (TVar a, TCons (CNam "Bool", []), loc);
+        Eqty (TVar n, TVar a, loc);
+        Eqty (TCons (integertype, [TVar n]), TCons (integertype, [TVar n]), loc);
+        Eqty (Fun (TVar a, TVar a), Fun (TVar a, TVar a), loc);
+        Eqty (TVar o, Alien (Order_term OrderDefs.Bot), loc);
+        Eqty (TVar e, Alien (Lattice_term LatticeDefs.Top), loc);
+        A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o, OrderDefs.Top, loc)));
+        A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e, LatticeDefs.Top, loc)));
+        PredVarU (0, TVar a, loc);
+        PredVarB (0, TVar a, TVar a, loc);
+        NotEx (TVar a, loc);
+        RetType (TVar a, TVar a, loc);
+      ] in
+      let guard = num_leq :: mixed_eq :: big_eq :: cfalse :: dropped in
+      assert_equal [num_leq; mixed_eq; big_eq; cfalse] (Checker.numeric guard);
+      assert_equal
+        [
+          Leq (Cst (0, 1), Lin (1, 1, n), loc);
+          Eq (Lin (1, 1, n), Lin (1, 1, x), loc);
+          Eq (Lin (1, 1, x), big_poly, loc);
+          Leq (Cst (1, 1), Cst (0, 1), loc);
+        ]
+        (Infer.numeric_guard guard));
+
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
   "constraints: eval" >::
