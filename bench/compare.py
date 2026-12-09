@@ -10,6 +10,20 @@ with whitespace normalization for flags. Run metadata identifies the
 inputs and supplies ablation-wide flags. It cannot recover unrecorded
 effective options or fixture hashes, and the command reads no live
 fixtures, logs or rendered reports.
+
+With --ablation (for CSVs carrying a strategy column):
+- reports changes in the `# strategies:` header once (strategies added and
+  removed) instead of repeating the full lists on every `all` row;
+- compares `none`-row `detail` cells beginning with `"reached: "` as sets of
+  comma-separated strategy names (printing strategies gained and lost),
+  treating `"reached: unknown"` as unknown and any other or malformed
+  `detail` text as raw strings;
+- with --ignore-strategies, drops rows for the named strategies from both
+  sides (reporting the count once) and strips those names from both
+  `# strategies:` sets and every `none`-row `reached:` set before comparing.
+  The reserved row names `none` and `all` cannot be set aside.
+Non-`none` `detail` text, live fixtures, `programs.tsv` and rendered reports
+are deliberately outside this mode's parsing.
 """
 import argparse
 import csv
@@ -68,9 +82,45 @@ def describe_run(label, path, meta):
             print(f"  {field}: {meta[field]}")
 
 
-def show_changes(left, right):
+RESERVED_ABLATION_ROWS = frozenset({"none", "all"})
+
+
+def parse_ignored_strategies(values):
+    """Parse --ignore-strategies arguments into a frozenset of strategy names."""
+    ignored = set()
+    for raw in values or ():
+        if not raw:
+            raise ValueError("empty --ignore-strategies value")
+        for part in raw.split(","):
+            if not part or part != part.strip() or any(ch.isspace() for ch in part):
+                raise ValueError(f"malformed strategy name in --ignore-strategies: {raw!r}")
+            if part in RESERVED_ABLATION_ROWS:
+                raise ValueError(f"cannot set aside reserved ablation row {part!r}")
+            ignored.add(part)
+    return frozenset(ignored)
+
+
+def parse_reached_detail(value):
+    """Parse a `none`-row detail cell into ('set', set), ('unknown', None), or ('raw', value)."""
+    prefix = "reached: "
+    if not value.startswith(prefix):
+        return "raw", value
+    body = value[len(prefix):]
+    if body == "unknown":
+        return "unknown", None
+    if body == "":
+        return "set", set()
+    parts = body.split(",")
+    if any(not p or p != p.strip() or any(ch.isspace() for ch in p) for p in parts):
+        return "raw", value
+    return "set", set(parts)
+
+
+def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
     left_fields, left_rows, left_meta = left
     right_fields, right_rows, right_meta = right
+    if ablation and ("strategy" not in left_fields or "strategy" not in right_fields):
+        raise ValueError("--ablation requires CSVs with a strategy column")
     shared = sorted((left_fields & right_fields) - KEYS - INPUTS)
     old_flags = ev.normalize_flags(left_meta.get("ablation_flags", ""))
     new_flags = ev.normalize_flags(right_meta.get("ablation_flags", ""))
@@ -78,12 +128,43 @@ def show_changes(left, right):
                               or ("strategy" in right_fields and not new_flags))
     old_strategies = set(ev.split_strategies(left_meta.get("strategies", "")))
     new_strategies = set(ev.split_strategies(right_meta.get("strategies", "")))
+    if ablation and ignored_strategies:
+        left_kept = {k: v for k, v in left_rows.items() if k[1] not in ignored_strategies}
+        right_kept = {k: v for k, v in right_rows.items() if k[1] not in ignored_strategies}
+        left_dropped = len(left_rows) - len(left_kept)
+        right_dropped = len(right_rows) - len(right_kept)
+        left_rows, right_rows = left_kept, right_kept
+        print(
+            f"Strategies set aside: {', '.join(sorted(ignored_strategies))} "
+            f"(dropped {left_dropped + right_dropped} rows: "
+            f"{left_dropped} baseline, {right_dropped} rerun)"
+        )
     limits_changed = False
     for field in LIMITS:
         old, new = left_meta.get(field), right_meta.get(field)
         if old != new:
             limits_changed = True
             print(f"Run limits changed: {field} ({old!r} -> {new!r})")
+    strategies_changed = False
+    if ablation:
+        if not old_strategies or not new_strategies:
+            strategies_changed = True
+            old_state = "present" if old_strategies else "missing"
+            new_state = "present" if new_strategies else "missing"
+            print(f"Strategies metadata unknown (baseline: {old_state}, rerun: {new_state})")
+        else:
+            old_eff = old_strategies - ignored_strategies
+            new_eff = new_strategies - ignored_strategies
+            added = sorted(new_eff - old_eff)
+            removed = sorted(old_eff - new_eff)
+            if added or removed:
+                strategies_changed = True
+                parts = []
+                if added:
+                    parts.append("added " + ", ".join(added))
+                if removed:
+                    parts.append("removed " + ", ".join(removed))
+                print("Strategies changed: " + "; ".join(parts))
     for label, fields in (("Baseline-only", left_fields - right_fields),
                           ("Rerun-only", right_fields - left_fields)):
         if fields:
@@ -112,7 +193,7 @@ def show_changes(left, right):
             problems.append(f"input changed: ablation_flags ({old_flags!r} -> {new_flags!r})")
         if ablation_flags_unknown:
             problems.append("input unknown: ablation_flags")
-        if before.get("strategy") == "all" or after.get("strategy") == "all":
+        if not ablation and (before.get("strategy") == "all" or after.get("strategy") == "all"):
             if not old_strategies or not new_strategies:
                 problems.append("input unknown: strategies disabled by all")
             elif old_strategies != new_strategies:
@@ -127,6 +208,22 @@ def show_changes(left, right):
             if field in TIMINGS:
                 timing_changed = True
                 continue
+            if ablation and field == "detail" and key[1] == "none":
+                old_kind, old_val = parse_reached_detail(old)
+                new_kind, new_val = parse_reached_detail(new)
+                if old_kind == "set" and new_kind == "set":
+                    old_eff = old_val - ignored_strategies
+                    new_eff = new_val - ignored_strategies
+                    gained = sorted(new_eff - old_eff)
+                    lost = sorted(old_eff - new_eff)
+                    if gained or lost:
+                        parts = []
+                        if gained:
+                            parts.append("gained " + ", ".join(gained))
+                        if lost:
+                            parts.append("lost " + ", ".join(lost))
+                        problems.append("reached changed: " + "; ".join(parts))
+                    continue
             kind = "verdict" if field in VERDICTS else "field"
             problems.append(f"{kind} changed: {field} ({old!r} -> {new!r})")
         timing += timing_changed
@@ -141,24 +238,38 @@ def show_changes(left, right):
     print(f"Paired rows: {paired}. Unpaired rows: {unpaired}.")
     print(f"Pairs with input warnings or non-timing differences: {changed}. "
           f"Pairs with timing differences: {timing}.")
-    if not limits_changed and changed == unpaired == 0 and left_fields == right_fields:
+    if (not limits_changed and not strategies_changed
+            and changed == unpaired == 0 and left_fields == right_fields):
         print("Only timings changed." if timing else "No row differences.")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--ablation", action="store_true",
+                    help="strategy-aware diff for ablation.csv tables")
+    ap.add_argument("--ignore-strategies", action="append", default=[],
+                    metavar="NAMES",
+                    help="comma-separated strategies to set aside (requires --ablation)")
     ap.add_argument("baseline")
     ap.add_argument("rerun")
     args = ap.parse_args()
+    if args.ignore_strategies and not args.ablation:
+        ap.error("--ignore-strategies requires --ablation")
+    try:
+        ignored = parse_ignored_strategies(args.ignore_strategies)
+    except ValueError as e:
+        ap.error(str(e))
     runs = []
     for path in (args.baseline, args.rerun):
         try:
             runs.append(read_run(path))
         except (OSError, ValueError, csv.Error) as e:
             ap.error(f"{path}: {e}")
+    if args.ablation and any("strategy" not in run[0] for run in runs):
+        ap.error("--ablation requires CSVs with a strategy column")
     describe_run("Baseline", args.baseline, runs[0][2])
     describe_run("Rerun", args.rerun, runs[1][2])
-    show_changes(*runs)
+    show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
 
 
 if __name__ == "__main__":

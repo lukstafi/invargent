@@ -77,9 +77,9 @@ def read_csv_rows(path):
     return rows
 
 
-def run_compare(baseline, rerun):
+def run_compare(baseline, rerun, *extra_args):
     return subprocess.run(
-        [sys.executable, "-B", COMPARE_PY, baseline, rerun],
+        [sys.executable, "-B", COMPARE_PY, *extra_args, baseline, rerun],
         cwd=ROOT, capture_output=True, text=True, timeout=15,
     )
 
@@ -316,11 +316,11 @@ class CompareTest(unittest.TestCase):
         self.baseline = os.path.join(out, "baseline.csv")
         self.rerun = os.path.join(out, "rerun.csv")
 
-    def compare(self, baseline, rerun):
+    def compare(self, baseline, rerun, *extra_args):
         for path, content in ((self.baseline, baseline), (self.rerun, rerun)):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
-        return run_compare(self.baseline, self.rerun)
+        return run_compare(self.baseline, self.rerun, *extra_args)
 
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
@@ -408,6 +408,125 @@ class CompareTest(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(message, proc.stderr)
                 self.assertEqual(proc.stdout, "")
+
+    def test_ablation_sets_aside_removed_strategy_and_keeps_verdict_change(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,baseline,first_outcome,detail,time\n"
+            'p,none,,h1,accepts,accepts,,"reached: a,b",0.10\n'
+            "p,a,,h1,same,accepts,,,0.10\n"
+            "p,b,,h1,same,accepts,,,0.10\n"
+            "p,all,,h1,same,accepts,,,0.10\n"
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,baseline,first_outcome,detail,time\n"
+            'p,none,,h1,accepts,accepts,,"reached: b",0.20\n'
+            "p,b,,h1,rejects,accepts,,,0.20\n"
+            "p,all,,h1,same,accepts,,,0.20\n"
+        )
+        proc = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "a")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Strategies set aside: a (dropped 1 rows: 1 baseline, 0 rerun)", proc.stdout)
+        self.assertNotIn("Strategies changed:", proc.stdout)
+        self.assertNotIn("Baseline only: p [a]", proc.stdout)
+        self.assertNotIn("p [none]", proc.stdout)
+        self.assertNotIn("p [all]", proc.stdout)
+        self.assertIn("p [b]\n  verdict changed: outcome ('same' -> 'rejects')", proc.stdout)
+        self.assertIn("Paired rows: 3. Unpaired rows: 0.", proc.stdout)
+        self.assertIn("Pairs with input warnings or non-timing differences: 1.", proc.stdout)
+
+    def test_ablation_reached_delta_and_order_insensitivity(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: a,b"\n'
+            'q,none,,h2,accepts,"reached: b,a"\n'
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: b,c"\n'
+            'q,none,,h2,accepts,"reached: a,b"\n'
+        )
+        proc = self.compare(baseline, rerun, "--ablation")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("p [none]\n  reached changed: gained c; lost a", proc.stdout)
+        self.assertNotIn("q [none]", proc.stdout)
+        self.assertIn("Pairs with input warnings or non-timing differences: 1.", proc.stdout)
+
+        # Pure reordering on both rows leaves no differences.
+        same_set = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: b,a"\n'
+            'q,none,,h2,accepts,"reached: a,b"\n'
+        )
+        proc_same = self.compare(baseline, same_set, "--ablation")
+        self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+        self.assertIn("No row differences.", proc_same.stdout)
+
+    def test_ablation_reports_strategy_metadata_change_once(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a, b\n"
+            "program,strategy,flags,fixture_sha256,outcome\n"
+            "p,all,,h1,same\n"
+            "q,all,,h2,same\n"
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome\n"
+            "p,all,,h1,same\n"
+            "q,all,,h2,same\n"
+        )
+        proc = self.compare(baseline, rerun, "--ablation")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.count("Strategies changed: added c; removed a"), 1)
+        self.assertNotIn("strategies disabled by all", proc.stdout)
+        self.assertNotIn("p [all]", proc.stdout)
+        self.assertNotIn("q [all]", proc.stdout)
+        self.assertNotIn("No row differences.", proc.stdout)
+
+    def test_ablation_unknown_reached_and_invalid_flags(self):
+        baseline = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,timeout,"reached: unknown"\n'
+        )
+        rerun = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail\n"
+            'p,none,,h1,accepts,"reached: a"\n'
+        )
+        proc = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "a")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("field changed: detail ('reached: unknown' -> 'reached: a')", proc.stdout)
+        self.assertIn("verdict changed: outcome ('timeout' -> 'accepts')", proc.stdout)
+
+        for args, message in (
+            (("--ignore-strategies", "a"), "--ignore-strategies requires --ablation"),
+            (("--ablation", "--ignore-strategies", "none"), "reserved ablation row"),
+            (("--ablation", "--ignore-strategies", "all"), "reserved ablation row"),
+            (("--ablation", "--ignore-strategies", "a,,b"), "malformed strategy name"),
+        ):
+            with self.subTest(args=args):
+                bad = self.compare(baseline, rerun, *args)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(message, bad.stderr)
+
+        non_ablation = "program,flags,fixture_sha256,invargent\np,,h1,accepts\n"
+        bad_schema = self.compare(non_ablation, non_ablation, "--ablation")
+        self.assertNotEqual(bad_schema.returncode, 0)
+        self.assertIn("strategy column", bad_schema.stderr)
 
 
 class ResultsMarkdownTest(unittest.TestCase):
