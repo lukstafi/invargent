@@ -173,7 +173,8 @@ def main():
     parser.add_argument("--revision", help="its revision (default: this checkout's HEAD)")
     parser.add_argument("--lean", action="store_true", help="also check the Lean files")
     parser.add_argument("--only", help="run only the checks whose file name matches this regex")
-    parser.add_argument("--timeout", type=int, default=7200, help="seconds per check (default 7200)")
+    parser.add_argument("--timeout", type=int, default=7200,
+                        help="seconds per check (default 7200; raise for drivers running many programs under a large --check-timeout)")
     parser.add_argument("--logs", type=Path, help="write each check's output to this directory")
     parser.add_argument("--save-programs", type=Path,
                         help="copy each program a driver compiles to this directory")

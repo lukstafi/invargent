@@ -4,7 +4,6 @@ replay_support.guard(__name__, __file__, revision="0da0cd6", compiler="positiona
 import argparse
 from pathlib import Path
 import runpy
-import subprocess
 import tempfile
 
 
@@ -22,8 +21,7 @@ def main():
     pair = (HERE / "packed_payload.gadt").read_text()
     numeric = (HERE / "affine_tag.gadt").read_text()
     halves = (HERE / "rational_endpoints.gadt").read_text()
-    help_text = subprocess.run([exe, "-help"], text=True, capture_output=True, check=True).stdout
-    sorted_indices = "-num_is" not in help_text
+    sorted_indices = replay_support.sorted_indices(exe)
     legacy_halves = halves.replace("∀x[1/2≤x ∧ x≤3/2]. Num x", "∀i[1/2≤i ∧ i≤3/2]. Num i")
     legacy_numeric = numeric.replace("Integer", "Num").replace(" : int", " : num")
     if not sorted_indices:

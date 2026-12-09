@@ -229,8 +229,7 @@ let f = if half <= 1 then True else False
 
 
 def source_checks(compiler, before):
-    help = subprocess.run([compiler, "-help"], text=True, capture_output=True, check=True).stdout
-    sorted_indices = "-num_is" not in help
+    sorted_indices = replay_support.sorted_indices(compiler)
     if sorted_indices:
         sorted_source_checks(compiler)
         if before is None:
