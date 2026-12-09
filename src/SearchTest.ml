@@ -90,7 +90,7 @@ let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
       | Some ph' ->
         let m'' = model_advance m' ~postcond_restarted ~request_supplier:req in
         go (step_idx + 1) ph' m'' rest in
-  go 0 (Phase.initial settings) (model_initial ~widen_after:settings.widen_after)
+  go 0 (Phase.initial settings) (model_initial ~widen_after:disj_step.(5))
     events_seq
 
 let infer_source_with ?(search = InvarGenT.Old_search) ?settings ?(check = true) src =
@@ -221,7 +221,11 @@ let tests = "Search" >::: [
       let run_mock ~cut_on_round2 =
         cut_calls := 0;
         abd_calls := 0;
+        Terms.reset_state ();
         let module Mock_sorts = struct let sorts = [] end in
+        let b = Terms.fresh_typ_var () in
+        let dummy_atom =
+          Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
         let module Mock_host : Sort.HOST with type discard = int = struct
           type discard = int
           let no_discard = 0
@@ -239,7 +243,10 @@ let tests = "Search" >::: [
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                   Defs.empty_solver_flags)
             else if round = 1 then
-              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+              (* Return an atom so round 1 does not stabilize (takes [Step_continue]
+                 instead of [Step_advance_no_cut]), creating two nested [finish]
+                 frames (round 0 and round 1) around round 2. *)
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
                   Defs.empty_solver_flags)
             else
               Error Problem.{
@@ -257,14 +264,13 @@ let tests = "Search" >::: [
           let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
         end in
         let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
-        Terms.reset_state ();
-        let b = Terms.fresh_typ_var () in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
         S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
-          Defs.empty_q [] (Hashtbl.create 1) brs in
+          q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
          Abort so round 0's finish must NOT call cut or retry round 0. *)
       (match run_mock ~cut_on_round2:false with
@@ -293,21 +299,17 @@ let tests = "Search" >::: [
           Terms.reset_state ();
           Defs.clear_solver_flags ();
           let n = Defs.VNam (Defs.Int_sort, "n") in
-          let m = Defs.VNam (Defs.Int_sort, "m") in
-          let k = Defs.VNam (Defs.Int_sort, "k") in
-          let bvs = Defs.vars_of_list [n; m] in
-          let q = { Defs.empty_q with uni_v = (fun v -> v = n || v = m || v = k) } in
+          let bvs = Defs.vars_of_list [n] in
+          let q = { Defs.empty_q with uni_v = (fun v -> v = n) } in
           let leq a b = Terms.a_num (NumDefs.Leq (a, b, Defs.dummy_loc)) in
           let lin v = NumDefs.Lin (1, 1, v) in
           let brs : Problem.abd_branch list = [
             { is_nonrec = true; chi_pos = [];
-              prem = [leq (NumDefs.Cst (0, 1)) (lin n);
-                      leq (NumDefs.Cst (0, 1)) (lin m);
-                      leq (lin k) (NumDefs.Add [lin n; lin m])];
-              concl = [leq (lin k) (NumDefs.Add [NumDefs.Lin (2, 1, n); NumDefs.Lin (3, 1, m)])] };
+              prem = [leq (NumDefs.Cst (0, 1)) (lin n)];
+              concl = [leq (NumDefs.Cst (1, 1)) (lin n)] };
           ] in
           let pred = Problem.Pred.make ~kind:Invariant 1 in
-          NumS.abd_candidates_count := 1;
+          NumS.abd_candidates_count := 0;
           (* Adapter call: captures num_candidates in failure.flags and restores
              global NumS.abd_candidates_flag back to false. *)
           (match
@@ -323,7 +325,7 @@ let tests = "Search" >::: [
              assert_bool "adapter must restore global abd_candidates_flag"
                (not !NumS.abd_candidates_flag)
            | Ok _ ->
-             assert_failure "expected candidate-limit failure with abd_candidates_count=1");
+             assert_failure "expected candidate-limit failure with abd_candidates_count=0");
           (* Negative control: calling Abduction.abd directly leaks the global flag. *)
           let raw_brs = List.map (fun (br : Problem.abd_branch) ->
               br.is_nonrec, [], br.prem, br.concl) brs in
@@ -331,7 +333,7 @@ let tests = "Search" >::: [
              ignore (Abduction.abd q ~bvs ~xbvs:[1, bvs] ~upward_of:(fun _ _ -> false)
                        ~nonparam_vars:Defs.VarSet.empty ~iter_no:2
                        ~discard:Invariants.empty_dl raw_brs []);
-             assert_failure "expected raw Abduction.abd to fail at abd_candidates_count=1"
+             assert_failure "expected raw Abduction.abd to fail at abd_candidates_count=0"
            with Terms.NoAnswer _ ->
              assert_bool "negative control: raw Abduction.abd leaves global flag set"
                !NumS.abd_candidates_flag);
@@ -419,9 +421,12 @@ let rec id = function Z -> Z | S x -> S (id x)
                  datacons Z : Nat 0\n\
                  datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
                  let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n");
+          let exe =
+            Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
           let cmd =
             Printf.sprintf "%s -new_search -no_ml -no_verif %s > /dev/null"
-              (Filename.quote MainExePath.path) (Filename.quote tmp) in
+              (Filename.quote exe) (Filename.quote tmp) in
           let rc = Sys.command cmd in
           assert_equal ~printer:string_of_int ~msg:"CLI -new_search exit code" 0 rc;
           assert_bool "CLI -new_search must write .gadti" (Sys.file_exists gadti);

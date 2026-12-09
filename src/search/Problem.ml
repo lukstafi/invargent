@@ -135,7 +135,7 @@ let merge_flags (a : Defs.solver_flags) (b : Defs.solver_flags) : Defs.solver_fl
 }
 
 let reachable_assert_msg = "assert false is reachable"
-let unreachable_arm_msg = "Pattern-matching branch is unreachable"
+let unreachable_arm_msg = "Unreachable match arm"
 
 let is_reachable_assert = function
   | Terms.NoAnswer (_, msg, _, _) | Terms.Contradiction (_, msg, _, _) ->

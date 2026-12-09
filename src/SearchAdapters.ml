@@ -53,7 +53,8 @@ module Num_sort : Sort.S
 
   let empty_state = NumS.empty_state
   let part sep = sep.cnj_num
-  let sort_formula = NumS.sort_formula
+  let sort_formula =
+    Aux.map_some (function A (Num_atom a) -> Some a | _ -> None)
   let formula_of_sort = NumS.formula_of_sort
   let hvsubst_formula sb = List.map (NumDefs.hvsubst_atom sb)
 
@@ -120,7 +121,8 @@ module Order_sort : Sort.S
 
   let empty_state = OrderS.empty_state
   let part sep = sep.cnj_ord
-  let sort_formula = OrderS.sort_formula
+  let sort_formula =
+    Aux.map_some (function A (Order_atom a) -> Some a | _ -> None)
   let formula_of_sort = OrderS.formula_of_sort
   let hvsubst_formula sb = List.map (OrderDefs.hvsubst_atom sb)
 
@@ -168,7 +170,8 @@ module Lattice_sort : Sort.S
 
   let empty_state = LatticeS.empty_state
   let part sep = sep.cnj_lat
-  let sort_formula = LatticeS.sort_formula
+  let sort_formula =
+    Aux.map_some (function A (Lattice_atom a) -> Some a | _ -> None)
   let formula_of_sort = LatticeS.formula_of_sort
   let hvsubst_formula sb = List.map (LatticeDefs.hvsubst_atom sb)
 
