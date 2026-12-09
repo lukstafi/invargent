@@ -49,7 +49,7 @@
 (library
  (name invargent_driver)
  (wrapped false)
- (modules InvarGenT)
+ (modules SearchAdapters InvarGenT)
  (libraries invargent_shared invargent_old_search invargent_search))
 
 (executable

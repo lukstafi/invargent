@@ -81,3 +81,55 @@ val check_hidden_extrema_clauses :
   owners:(int * Defs.var_name * Defs.var_name list) list ->
   brs:(Terms.formula * Terms.formula) list ->
   chi_subst -> Terms.formula -> NumDefs.formula option
+
+(** {2 Helpers shared with the rewritten-search adapters (#349)} *)
+
+val is_solver_limit : exn -> bool
+val is_solver_limit_with : Defs.solver_flags -> exn -> bool
+val with_assertion_settings : uses_pos_assertions:bool -> (unit -> 'a) -> 'a
+
+type discard_entry =
+  (Defs.var_name list * Terms.subst,
+   NumDefs.formula, OrderDefs.formula, LatticeDefs.formula, unit) Terms.sep_sorts
+
+val empty_disc : discard_entry
+val empty_dl : Abduction.discarded
+val discard_of_sep :
+  empty_disc:discard_entry -> Defs.sort -> Terms.sep_formula ->
+  Defs.sort * discard_entry
+val add_discard :
+  Defs.sort -> discard_entry -> Abduction.discarded -> Abduction.discarded
+
+type q_view
+
+val make_q_view :
+  op:Defs.quant_ops ->
+  positive_b:(Defs.var_name -> bool) ->
+  is_chiK:(int -> bool) ->
+  add_b_vs_of:(Defs.var_name -> Terms.hvsubst -> unit) ->
+  b_vs:(Defs.var_name, Defs.VarSet.t) Hashtbl.t ->
+  b_qvs:(Defs.var_name, Defs.var_name list) Hashtbl.t ->
+  b_renaming:(Defs.var_name, Terms.hvsubst) Hashtbl.t ->
+  add_bchi:(Defs.var_name -> int -> posi:bool -> chiK:bool -> unit) ->
+  chiK_anchor:(int, Defs.var_name) Hashtbl.t ->
+  get_recbvs:(unit -> Defs.VarSet.t) ->
+  param_renaming:(Defs.var_name -> bool) ->
+  find_b:(int -> Defs.var_name list) ->
+  find_b_of_v:(Defs.var_name -> Defs.var_name) ->
+  find_chi:(Defs.var_name -> int) ->
+  allbvs:Defs.VarSet.t ->
+  allchi:Aux.Ints.t ->
+  negbs:Defs.var_name list ->
+  recover_escaping:(int, Terms.subst) Hashtbl.t ->
+  q_view
+
+val check_hidden_extrema_live :
+  q_view ->
+  written:(int * Terms.typ * Terms.formula) option ->
+  brs:(bool * Terms.formula * Terms.formula) list ->
+  rol:chi_subst -> sol:chi_subst ->
+  Terms.formula -> NumDefs.formula option
+
+val check_recursive_guards_live :
+  q_view -> (int, unit) Hashtbl.t ->
+  (bool * Terms.formula * Terms.formula) list -> int list -> unit
