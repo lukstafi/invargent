@@ -501,19 +501,19 @@ class CompareTest(unittest.TestCase):
     def test_ablation_unknown_reached_and_invalid_flags(self):
         baseline = (
             "# ablation_flags: -no_check\n"
-            "# strategies: a\n"
+            "# strategies: a, b\n"
             "program,strategy,flags,fixture_sha256,outcome,detail\n"
             'p,none,,h1,timeout,"reached: unknown"\n'
         )
         rerun = (
             "# ablation_flags: -no_check\n"
-            "# strategies: a\n"
+            "# strategies: a, b\n"
             "program,strategy,flags,fixture_sha256,outcome,detail\n"
-            'p,none,,h1,accepts,"reached: a"\n'
+            'p,none,,h1,accepts,"reached: a,b"\n'
         )
         proc = self.compare(baseline, rerun, "--ablation", "--ignore-strategies", "a")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("field changed: detail ('reached: unknown' -> 'reached: a')", proc.stdout)
+        self.assertIn("field changed: detail ('reached: unknown' -> 'reached: b')", proc.stdout)
         self.assertIn("verdict changed: outcome ('timeout' -> 'accepts')", proc.stdout)
 
         for args, message in (
@@ -4347,6 +4347,14 @@ class ParityTallyTest(unittest.TestCase):
         missing_sig = parity_tally.classify_run(0, "", None, [], target)
         self.assertEqual(missing_sig["outcome"], "error")
 
+        unknown_opt = parity_tally.classify_run(
+            2,
+            "invargent: unknown option '-new_search'.\nUsage: invargent [OPTIONS] source.gadt\n",
+            None, [], target,
+        )
+        self.assertEqual(unknown_opt["outcome"], "error")
+        self.assertIn("unknown option '-new_search'", unknown_opt["detail"])
+
         # Pair classifications across all categories.
         self.assertEqual(parity_tally.classify_pair(acc_exact, acc_exact), "same_type")
         self.assertEqual(parity_tally.classify_pair(acc_exact, acc_diff), "different_type")
@@ -4388,6 +4396,9 @@ class ParityTallyTest(unittest.TestCase):
                     mode = open({mode_file!r}, encoding="utf-8").read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
+                    if mode == "unknown_option" and is_new:
+                        print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
+                        sys.exit(2)
                     if name == "liquid_bsearch_simpler_exact":
                         print("Checker: [refuted] 1 obligation fails:")
                         sys.exit(2)
@@ -4412,10 +4423,11 @@ class ParityTallyTest(unittest.TestCase):
 
             with open(mode_file, "w", encoding="utf-8") as f:
                 f.write("before")
+            rel_compiler = os.path.relpath(compiler, ROOT)
             proc1 = subprocess.run(
                 [
                     sys.executable, "-B", PARITY_TALLY_PY,
-                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "--no-build", "--compiler", rel_compiler, "--jobs", "1",
                     "--check-timeout", "45000", "--out", csv_before,
                     *selected,
                 ],
@@ -4473,6 +4485,21 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("tool error on fixture(s): broader_guard", bad.stderr)
+
+            # Negative control: compiler rejecting -new_search as an unknown
+            # option is a tool error, not a search regression.
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("unknown_option")
+            bad_opt = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--compiler", compiler, "--jobs", "1",
+                    "broader_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad_opt.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", bad_opt.stderr)
 
 
 class DoctestTest(unittest.TestCase):

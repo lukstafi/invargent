@@ -101,7 +101,7 @@ def parse_ignored_strategies(values):
 
 
 def parse_reached_detail(value):
-    """Parse a `none`-row detail cell into ('set', set), ('unknown', None), or ('raw', value)."""
+    """Parse a `none`-row detail cell into ('set', list), ('unknown', None), or ('raw', value)."""
     prefix = "reached: "
     if not value.startswith(prefix):
         return "raw", value
@@ -109,11 +109,18 @@ def parse_reached_detail(value):
     if body == "unknown":
         return "unknown", None
     if body == "":
-        return "set", set()
+        return "set", []
     parts = body.split(",")
     if any(not p or p != p.strip() or any(ch.isspace() for ch in p) for p in parts):
         return "raw", value
-    return "set", set(parts)
+    return "set", parts
+
+
+def format_filtered_reached(kind, val, raw, ignored_strategies):
+    if kind == "set" and ignored_strategies:
+        kept = [s for s in val if s not in ignored_strategies]
+        return "reached: " + ",".join(kept)
+    return raw
 
 
 def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
@@ -212,8 +219,8 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
                 old_kind, old_val = parse_reached_detail(old)
                 new_kind, new_val = parse_reached_detail(new)
                 if old_kind == "set" and new_kind == "set":
-                    old_eff = old_val - ignored_strategies
-                    new_eff = new_val - ignored_strategies
+                    old_eff = set(old_val) - ignored_strategies
+                    new_eff = set(new_val) - ignored_strategies
                     gained = sorted(new_eff - old_eff)
                     lost = sorted(old_eff - new_eff)
                     if gained or lost:
@@ -224,6 +231,8 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
                             parts.append("lost " + ", ".join(lost))
                         problems.append("reached changed: " + "; ".join(parts))
                     continue
+                old = format_filtered_reached(old_kind, old_val, old, ignored_strategies)
+                new = format_filtered_reached(new_kind, new_val, new, ignored_strategies)
             kind = "verdict" if field in VERDICTS else "field"
             problems.append(f"{kind} changed: {field} ({old!r} -> {new!r})")
         timing += timing_changed

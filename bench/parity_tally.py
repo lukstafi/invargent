@@ -22,8 +22,9 @@ compile or run exported OCaml, run CHC solvers, execute inline unit tests in
 write any file inside the checkout unless `--out` points there.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
-malformed listing, compiler launch failure, or exit 0 without `.gadti`). A
-completed tally exits 0 even when the two searches disagree.
+malformed listing, compiler launch failure, CLI option errors such as an
+unsupported `-new_search`, or exit 0 without `.gadti`). A completed tally exits
+0 even when the two searches disagree.
 """
 import argparse
 import collections
@@ -31,6 +32,7 @@ import concurrent.futures
 import csv
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,10 @@ LISTING_HEADER = [
 ]
 VALID_IN_SUITE = frozenset({"active", "todo", "none"})
 VALID_BOOL_CELL = frozenset({"0", "1"})
+CLI_OPTION_ERROR = re.compile(
+    r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
+    r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
+)
 
 BOTH_SAME_CLASS = {
     "rejects": "both_reject",
@@ -205,6 +211,12 @@ def classify_run(status, out, signature, flags, target_text):
             base["target_match"] = "yes" if norm == ev.normalize(target_text) else "no"
         base["normalized_signature"] = norm
         base["signature_sha256"] = ev.signature_sha256(norm)
+        return base
+
+    first_nonempty = next((line.strip() for line in out.splitlines() if line.strip()), "")
+    if first_nonempty and CLI_OPTION_ERROR.fullmatch(first_nonempty):
+        base["outcome"] = "error"
+        base["detail"] = first_nonempty[:160]
         return base
 
     rejection = ev.CHECKER_REJECTION.search(out)
@@ -468,7 +480,7 @@ def main(argv=None):
     if args.out and os.path.isdir(args.out):
         ap.error(f"--out must be a file path, not a directory: {args.out}")
 
-    compiler = args.compiler or ev.EXE
+    compiler = os.path.abspath(args.compiler) if args.compiler else ev.EXE
     if not args.no_build:
         targets = ["src/CheckProgramFlags.exe"]
         if not args.compiler:
