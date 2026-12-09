@@ -93,33 +93,6 @@ val max_subopti_postcond : int ref
 (* TODO: export more knobs, i.e. global reference variables; also add their
    command-line interfaces in [InvarGenT.main]. *)
 
-(** Propose an integer-affine key at recursive uses of a translated scalar
-    interval. The caller must check the proposal against the full program. *)
-val fit_interval_call :
-  index:Defs.var_name -> key:Defs.var_name -> samples:int list ->
-  bands:(int * int) list ->
-  package:(Defs.var_name * Defs.var_name * NumDefs.formula) ->
-  NumDefs.formula -> Defs.loc -> NumDefs.atom option
-
-(** If a single line fails, [piecewise] also tries minima and maxima of
-    lines and piecewise integer interpolation. Extra variables in each
-    candidate are local to one call. *)
-val fit_interval_calls :
-  ?piecewise:bool -> index:Defs.var_name -> key:Defs.var_name -> samples:int list ->
-  bands:(int * int) list -> package:(Defs.var_name * Defs.var_name * NumDefs.formula) ->
-  NumDefs.formula -> Defs.loc -> NumDefs.formula list
-
-(** Symbolic extrema of admissible keys across any number of exposed input
-    indices, for fixed forbidden bands and integer-affine key bounds. *)
-val symbolic_interval_calls :
-  inputs:Defs.VarSet.t -> key:Defs.var_name -> bands:(int * int) list ->
-  package:(Defs.var_name * Defs.var_name * NumDefs.formula) ->
-  NumDefs.formula -> Defs.loc -> NumDefs.formula list
-
-(** Select the full guard check when a key occurs on only one side of a
-    disjunction or opposing bounds include an exposed admission face. *)
-val has_conditional_key_bound : keys:Defs.var_name list -> NumDefs.formula -> bool
-
 (** Propose a scalar key from upper bounds on the payload. The same [key]
     denotes the outer key in [admission] and [required] and the formal
     parameter in [post]. Only terms over [scope] can be exported. *)
@@ -128,17 +101,6 @@ val conditional_key :
   admission:NumDefs.formula -> post:NumDefs.formula ->
   bands:NumDefs.formula list -> required:NumDefs.formula ->
   Defs.loc -> Terms.package_witness option
-
-(** Select a legal key by guarded affine cases, allowing the interval's
-    lower and upper offsets to depend on observed integer arguments. The graph
-    covers the original key domain even if avoidance is impossible. When
-    [checks] is supplied, require every written opening to miss those bands
-    before returning a proposal. *)
-val guarded_interval_call :
-  ?checks:(NumDefs.term * NumDefs.term) list ->
-  inputs:Defs.VarSet.t -> key:Defs.var_name -> result:Defs.var_name ->
-  bands:(NumDefs.term * NumDefs.term) list -> post:NumDefs.formula ->
-  NumDefs.formula -> Defs.loc -> NumDefs.formula list
 
 val num_of : Terms.typ -> NumDefs.term
 val sort_formula : Terms.formula -> NumDefs.formula

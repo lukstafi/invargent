@@ -78,14 +78,6 @@ let witnesses : (Strategy.t * string * change) list =
     alias_reuse, "weighted_prefix_cycle", Other_type;
   ]
 
-(* The strategies with no witness fixture in examples/: the three proposal
-   strategies that bench/results/ablation.md (#87) found unneeded by any
-   program (the finding for #18), plus [separate_precondition], whose
-   reproducer passes on the first attempt now that [Invariants.check_hidden_extrema]
-   reads the written precondition (#181). *)
-let no_witness : Strategy.t list =
-  Strategy.[sampled_calls; symbolic_calls; guarded_calls; separate_precondition]
-
 let tests = "Strategy" >::: [
     "the strategy names are unique" >:: (fun () ->
         let names = Strategy.names () in
@@ -103,12 +95,10 @@ let tests = "Strategy" >::: [
              raise Exit)
          with Exit -> ());
         assert_bool "cycle_word stays off afterwards" (Strategy.is_enabled Strategy.cycle_word));
-    "every strategy has a witness or is listed as needed by no fixture" >:: (fun () ->
-        let covered =
-          List.map (fun (s, _, _) -> s) witnesses @
-          no_witness in
+    "every strategy has a witness" >:: (fun () ->
+        let covered = List.map (fun (s, _, _) -> s) witnesses in
         List.iter (fun s ->
-            assert_bool (s.Strategy.name ^ " has no witness and is not listed")
+            assert_bool (s.Strategy.name ^ " has no witness")
               (List.memq s covered)) (Strategy.all ()));
     "each strategy changes its witness when it is off" >:::
     List.map (fun (s, file, expected) ->

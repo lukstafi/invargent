@@ -582,15 +582,6 @@ let tests = "NumS" >::: [
     assert_bool "a recession direction violates the public guard" (not (replay "0≤i" [turn 1] strip));
     assert_bool "an empty opening cannot supply a recursive value"
       (not (replay "j≤i" [turn 1] (strip ^ " ∧ 2≤m"))));
-  "alternative bounds on a key select the all-typings check" >:: (fun () ->
-    let split s = has_conditional_key_bound ~keys:[VNam (Int_sort, "k")] (numeric_formula s) in
-    assert_bool "the second ray reaches only the exposed corner"
-      (split "i≤1 ∧ k≤1 ∧ min(i+k + -1,2 + -i + -k)≤0");
-    assert_bool "two intervals with interior"
-      (not (split "2≤i ∧ 1≤k ∧ k≤4 i ∧ min(k + -i,3 i+1 + -k)≤0"));
-    assert_bool "one key-free arm after cancellation" (split "min(k + -k + i,2 k)≤0");
-    assert_bool "two upper rays" (not (split "min(k,2/3 k + -i)≤0"));
-    assert_bool "only other coordinates change direction" (not (split "min(k+i,k + -i)≤0")));
   "a fixed key can retry an earlier integer choice" >:: (fun () ->
     let i = Lin (1,1,VNam (Int_sort,"i")) in
     let admission = numeric_formula "1≤i ∧ i≤2 ∧ i=2 j" in
@@ -1268,80 +1259,6 @@ let tests = "NumS" >::: [
         (possible ("i=" ^ string_of_int n) ["i=max(1,2)"])) [0;1;2;3];
     assert_bool "each opening can choose its own private witness"
       (conditional_satisfiable [] [[],numeric_formula "i=0"; [],numeric_formula "j=1"]));
-  "crossing guard bands preserve the best legal key in either order" >:: (fun () ->
-    let var s = VNam (Int_sort,s) in
-    let i = var "i" and j = var "j" and k = var "k" and r = var "l" in
-    let v x = Lin (1,1,x) and c n = Cst (n,1) in
-    let inputs = vars_of_list [i;j] in
-    let band x = v x, add (v x) (c 3) in
-    let post = numeric_formula "l=k" and pre = numeric_formula "(-10)<=k ∧ k<=5" in
-    let at x n = Eq (v x,c n,dummy_loc) in
-    let graphs = guarded_interval_call ~inputs ~key:k ~result:r ~bands:[band i;band j] ~post pre dummy_loc in
-    let graph = match graphs with [g] -> g | _ -> assert_failure "missing guarded graph" in
-    List.iter (fun (a,b,expected) ->
-        let state = satisfiable_exn (at i a :: at j b :: graph) in
-        assert_bool "greatest safe key, or legal lower endpoint when none is safe"
-          (implies_cnj state [at k expected])) [3,-1,-2; -1,3,-2; 1,9,5; 4,2,1];
-    let blocked = guarded_interval_call ~inputs ~key:k ~result:r ~bands:[c 0,c 6]
-        ~post (numeric_formula "3<=k ∧ k<=5") dummy_loc in
-    (match blocked with
-     | [g] -> assert_bool "impossible avoidance still supplies a legal key"
-         (implies_cnj (satisfiable_exn g) [at k 3])
-     | _ -> assert_failure "missing covered fallback");
-    assert_equal [] (guarded_interval_call ~inputs ~key:k ~result:r ~bands:[c 0,c 0]
-      ~post (numeric_formula "1<=2 k ∧ 2 k<=3") dummy_loc);
-    let post = numeric_formula "k<=l ∧ l<=k+2" and pre = numeric_formula "i+(-2)<=k ∧ k<=i" in
-    let choose pre = guarded_interval_call ~inputs ~key:k ~result:r ~bands:[c 0,c 0] ~post pre dummy_loc in
-    let graph = match choose pre with [g] -> g | _ -> assert_failure "missing endpoint graph" in
-    let half x a = Eq (v x,Cst (a,2),dummy_loc) in
-    List.iter (fun n -> ignore (satisfiable_exn (half i 1 :: half k n :: graph))) [-3;1];
-    let extra = numeric_formula "min(k+1,1 + -k)<=0" in
-    assert_equal [] (guarded_interval_call ~inputs ~key:k ~result:r ~bands:[c 10,c 10]
-      ~post (pre @ extra) dummy_loc));
-  "symbolic interval keys attain the greatest and least admissible values" >:: (fun () ->
-    let var s = VNam (Int_sort,s) in
-    let i = var "i" and j = var "j" and k = var "k" and r = var "l" in
-    let inputs = vars_of_list [i;j] in
-    let package = k,r,numeric_formula "k+2<=l ∧ l<=k+4" in
-    let pre = numeric_formula "i+(-20)<=k ∧ k<=i ∧ k<=j ∧ k<=n" in
-    let bands = [8,9; 4,5; 17,17; 5,6] in
-    let graphs = symbolic_interval_calls ~inputs ~key:k ~bands ~package pre dummy_loc in
-    let high,low = match graphs with [hi;lo] -> hi,lo | _ -> assert_failure "both bounds yield graphs" in
-    let at v x = Eq (Lin (1,1,v),Cst (x,1),dummy_loc) in
-    let safe k = List.for_all (fun (a,b) -> k+4 < a || b < k+2) bands in
-    let rec prev x = if safe x then x else prev (x-1) in
-    let rec next x = if safe x then x else next (x+1) in
-    List.iter (fun (x,y) -> List.iter (fun (graph,expected) ->
-        assert_bool "private precondition variable is absent" (not (VarSet.mem (var "n") (fvs_formula graph)));
-        let state = satisfiable_exn (at i x :: at j y :: graph) in
-        assert_bool "graph forces the extremal safe key" (implies_cnj state [at k expected]))
-      [high,prev (min x y); low,next (x-20)])
-      [3,6; 21,17; 25,14; 33,7; -1,100; 100,-7]);
-  "integer envelopes and interpolation obey every sampled interval" >:: (fun () ->
-    let var s = VNam (Int_sort,s) in
-    let key = var "k" and index = var "i" and result = var "j" in
-    let package = key,result,numeric_formula "k<=j ∧ j<=k+20" in
-    let pre = numeric_formula "k<=100 i+10 ∧ 100 i+10<=k+20" in
-    let check offsets expect_extremum =
-      let points = List.mapi (fun x d -> x, 100*x+d) offsets in
-      let bands = concat_map (fun (_,k) -> [k-1,k-1; k+21,k+21]) points in
-      let answers = fit_interval_calls ~index ~key ~samples:(List.map fst points) ~package ~bands pre dummy_loc in
-      (* Five strictly concave or convex points need at least three lines.
-         Their extrema have a fresh intermediate, as does the mixed case. *)
-      let is_extremum phi = List.for_all (function Opti _ -> true | _ -> false) phi in
-      let extremes = List.filter is_extremum answers in
-      assert_equal (if expect_extremum then 1 else 0) (List.length extremes);
-      assert_bool "interpolation supplied a graph" (List.exists (fun phi -> not (is_extremum phi)) answers);
-      List.iter (fun graph ->
-          assert_bool "the graph needs a local numeric intermediate"
-            (not (VarSet.is_empty (VarSet.diff (fvs_formula graph) (vars_of_list [index; key]))));
-          List.iter (fun (x,k) ->
-              let at v n = Eq (Lin (1,1,v),Cst (n,1),dummy_loc) in
-              let state = satisfiable_exn (at index x :: graph) in
-              assert_bool "the graph forces the required key" (implies_cnj state [at key k])) points) answers in
-    check [0;5;7;8;8] true;
-    check [0;-5;-7;-8;-8] true;
-    check [0;3;0;3;0] false);
   "a change of pivot preserves the other equations" >:: (fun () ->
     let input = numeric_formula "n1=n2+n3 ∧ n1=n4+n5 ∧ n2<=n5" in
     let all = fvs_formula input in

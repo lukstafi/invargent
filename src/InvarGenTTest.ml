@@ -2224,17 +2224,15 @@ let pick = efunction
             (match written with Some _ -> incr written_calls | None -> ());
             InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
           with_nodeadcode nodeadcode (fun () ->
-              Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+              Strategy.without ["export_precondition"] (fun () ->
                   Terms.reset_state ();
                   Infer.reset_state ();
                   let program = InvarGenT.parse (Lexing.from_string source) in
                   let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
                   check_and_run annot;
                   assert_equal ~msg:"expected one solver call for the written recursive item"
-                    ~printer:string_of_int 1 !written_calls;
-                  assert_bool "separate_precondition should not be reached"
-                    (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
-              (* Default strategies should also solve in one call without reaching either fallback. *)
+                    ~printer:string_of_int 1 !written_calls);
+              (* Default strategies should also solve in one call without reaching export_precondition. *)
               written_calls := 0;
               Strategy.without [] (fun () ->
                   Terms.reset_state ();
@@ -2244,8 +2242,6 @@ let pick = efunction
                   InvarGenT.check_annotated annot;
                   assert_equal ~msg:"expected one solver call under default strategies"
                     ~printer:string_of_int 1 !written_calls;
-                  assert_bool "separate_precondition should not be reached by default"
-                    (not (List.memq Strategy.separate_precondition (Strategy.reached ())));
                   assert_bool "export_precondition should not be reached by default"
                     (not (List.memq Strategy.export_precondition (Strategy.reached ()))))) in
         check_single_solve ~nodeadcode:false
@@ -2283,11 +2279,9 @@ let pick = efunction
         let saved = !Defs.nodeadcode in
         Defs.nodeadcode := false;
         Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
-            Strategy.without ["separate_precondition"] (fun () ->
-                assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source;
-                assert_bool "separate_precondition should not be reached"
-                  (not (List.memq Strategy.separate_precondition (Strategy.reached ()))));
-            Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+            Strategy.without [] (fun () ->
+                assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source);
+            Strategy.without ["export_precondition"] (fun () ->
                 assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
       "#181: written-guard component drop and extremum budget fallback" >:: (fun () ->
         (* Solve an unannotated body against a synthetic written guard so
@@ -2306,7 +2300,7 @@ let pick = efunction
           let ty = Terms.Fun (Terms.TCons (Terms.CNam "Integer", [Terms.num (NumDefs.Lin (1, 1, n))]),
                               Terms.TCons (Terms.CNam "Bool", [])) in
           let chi_id = 1 in
-          Strategy.without ["export_precondition"; "separate_precondition"] (fun () ->
+          Strategy.without ["export_precondition"] (fun () ->
               ignore (Invariants.solve ~written:(chi_id, ty, pre)
                         ~uses_pos_assertions:false q_ops new_ex_types exty_res brs)) in
         let loc = Defs.dummy_loc in
@@ -4903,7 +4897,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                Defs.nodeadcode := true;
                let (flags, reached), trace =
                  Trace.capture (fun () ->
-                     Strategy.without ["separate_precondition"] (fun () ->
+                     Strategy.without [] (fun () ->
                          assert_rejected "failed export replay preserves Hidden_extremum"
                            Hidden_extremum
                            (fun () -> ignore (infer_source ~check:false source));
