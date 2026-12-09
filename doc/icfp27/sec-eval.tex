@@ -37,7 +37,7 @@ Primitives are declared with their types in every tool we compare, and those dec
 \paragraph{Outcomes}
 A program is \emph{accepted} when the search returns an answer and the checker proves every obligation.
 It has the \emph{expected type} when the printed signature equals the expected one up to layout.
-The other outcomes are a failure of the search, a timeout at 180\,s, and a rejection by the checker.
+The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a parse error, a failure of the search, a timeout at 180\,s, and a rejection by the checker.
 
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
@@ -47,7 +47,7 @@ The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on a
 \subsection{Q1: Coverage}
 
 \begin{table}
-\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition. Lines are nonblank source lines, counted in the files evaluated.}
+\caption{Outcomes by tier. ``No annotation'' counts accepted programs without a type annotation on any definition. ``Value restr.'' counts programs refused by the value restriction~(\S\ref{sec:types}), and ``Parse err.'' counts files that fail to parse. Lines are nonblank source lines, counted in the files evaluated.}
 \label{tab:summary}
 \small
 \resizebox{\linewidth}{!}{\SummaryTable}
@@ -62,8 +62,9 @@ The accepted programs have \NAllDefinitions{} definitions between them.
 Of these programs, \NAllExistentialTypes{} have an existential type in an inferred signature.
 The median time is \NAllMedianTime\,s and the maximum \NAllMaxTime\,s, and \NAllOverTen{} programs take more than ten seconds.
 
-The search fails on \NAllRejects{} programs and times out on \NAllTimeout.
-The quicksort file contains untranslated OCaml and fails to parse as GADT source.
+The search fails on \NAllSearchFails{} programs and times out on \NAllTimeout.
+In addition, \NAllParseErrors{} file (\texttt{liquid\_\allowbreak quicksort}) contains untranslated OCaml and fails to parse as GADT source.
+The remaining \NAllValueRestriction{} rejected programs (\NValueRestrictionList) are refused by the value restriction~(\S\ref{sec:types}), which is by design rather than a search failure.
 
 When the type is accepted and is not the expected one, it is still a checked typing.
 There are \NAllUnexpected{} such cases.
