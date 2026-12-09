@@ -595,6 +595,184 @@ let () =
           ~header:"; inv_f_loop: f_loop : Integer k → (), over k, h\n"
           without_shadowing);
 
+    "#256: a binder referenced free by a nested let rec scheme is kept" >:: (fun () ->
+        let open Terms in
+        let loc = Defs.dummy_loc in
+        let h = Defs.VNam (Defs.Int_sort, "h") in
+        let j = Defs.VNam (Defs.Int_sort, "j") in
+        let k = Defs.VNam (Defs.Int_sort, "k") in
+        let m = Defs.VNam (Defs.Int_sort, "m") in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let num_v v = TCons (integertype, [TVar v]) in
+        let unit_t = TCons (tuple, []) in
+        let unit_e = Cons (tuple, [], loc) in
+        let leq a b = a_num (NumDefs.Leq (a, b, loc)) in
+        let lin v = NumDefs.Lin (1, 1, v) in
+        let cst i = NumDefs.Cst (i, 1) in
+        let eq a b = Eqty (num a, num b, loc) in
+        let g_sch = [j], [leq (lin h) (lin j)], Fun (num_v j, unit_t) in
+        let g_body =
+          Lam (None,
+               [PVar ("z", loc), [],
+                AssertLeq (Num (0, loc), Var ("z", loc), unit_e, loc)], loc) in
+        let loop_sch = [k; h], [leq (cst 0) (lin h); leq (lin h) (lin k)],
+                       Fun (num_v k, unit_t) in
+        let check_case ?entry ~headers ~ex_heads ~expected_verdict annot =
+          Checker.check_program annot;
+          let file = Filename.temp_file "invargent" ".smt2" in
+          let model_ref = ref None in
+          Fun.protect
+            ~finally:(fun () ->
+                if Sys.file_exists file then Sys.remove file;
+                Option.iter (fun mf -> if Sys.file_exists mf then Sys.remove mf) !model_ref)
+            (fun () ->
+                with_settings ?entry ~output:file (fun () -> Horn.export ~source:"test" annot);
+                let text = InvarGenTTest.input_file file in
+                List.iter (assert_header text) headers;
+                assert_header text (Printf.sprintf "; Existential heads: %d." ex_heads);
+                check_answer annot;
+                let verdict, model = spacer file in
+                model_ref := Some model;
+                assert_equal ~printer:Fun.id expected_verdict verdict;
+                if expected_verdict = "sat" then
+                  check_model ?entry annot model) in
+        let mk_nested ~outer_f ~g_prov ~call_loop =
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letrec (None, (g_sch, false, g_prov), "g", g_body,
+                          App (Var ("g", loc), Var ("x", loc), loc), loc)], loc) in
+          let cont = if call_loop then App (Var ("loop", loc), Num (0, loc), loc) else unit_e in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (loop_sch, false, Inferred), "loop", loop_body, cont, loc)],
+                 loc) in
+          let f_sch =
+            if outer_f then [h], [leq (lin h) (cst (-1))], Fun (num_v h, unit_t)
+            else [n], [], Fun (num_v n, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        (* Outer [f] binds [h <= -1], [loop] shadows [h] only in its numeric
+           constraint, and [g] references [h] free. When [loop] is called,
+           keeping [h] in [loop] prevents capture by [f]'s [h] (which would
+           refute [check_answer] and make Spacer return unsat for written [g]);
+           the call [loop 0] then chooses [h] via one existential head. *)
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n"]
+          ~ex_heads:1 ~expected_verdict:"unknown"
+          (mk_nested ~outer_f:true ~g_prov:Written ~call_loop:true);
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n";
+                    "; inv_f_loop_g: f_loop_g : Integer j → (), over j, h, k\n"]
+          ~ex_heads:1 ~expected_verdict:"unknown"
+          (mk_nested ~outer_f:true ~g_prov:Inferred ~call_loop:true);
+        (* Without a call to [loop], the exported clauses have no existential
+           head and Spacer solves them as sat. *)
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n";
+                    "; inv_f_loop_g: f_loop_g : Integer j → (), over j, h, k\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          (mk_nested ~outer_f:true ~g_prov:Inferred ~call_loop:false);
+        (* Without an outer [h], dropping [h] would leave [g]'s [h] unbound and
+           introduce an existential witness around [g]; keeping [h] leaves 0
+           existential heads and Spacer solves the clauses as sat. *)
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h, n\n";
+                    "; inv_f_loop_g: f_loop_g : Integer j → (), over j, n, k, h\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          (mk_nested ~outer_f:false ~g_prov:Inferred ~call_loop:false);
+        (* Transitive free reference through an intermediate [let rec mid] that
+           neither binds nor mentions [h]. *)
+        let transitive =
+          let mid_sch = [m], [eq (lin m) (lin k)], Fun (num_v m, unit_t) in
+          let mid_body =
+            Lam (None,
+                 [PVar ("w", loc), [],
+                  Letrec (None, (g_sch, false, Written), "g", g_body,
+                          App (Var ("g", loc), Var ("w", loc), loc), loc)], loc) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letrec (None, (mid_sch, false, Inferred), "mid", mid_body,
+                          App (Var ("mid", loc), Var ("x", loc), loc), loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (loop_sch, false, Inferred), "loop", loop_body, unit_e, loc)],
+                 loc) in
+          let f_sch = [h], [leq (lin h) (cst (-1))], Fun (num_v h, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          transitive;
+        (* When [mid] binds its own [h] shadowing [loop]'s [h], [loop] drops its
+           unused [h] (keeping [loop 0] free of existential heads) while [mid]
+           keeps its [h] for [g]. *)
+        let shadowed_by_mid =
+          let mid_sch = [m; h], [leq (cst 0) (lin h); leq (lin h) (lin m)],
+                        Fun (num_v m, unit_t) in
+          let mid_body =
+            Lam (None,
+                 [PVar ("w", loc), [],
+                  Letrec (None, (g_sch, false, Inferred), "g", g_body,
+                          App (Var ("g", loc), Var ("w", loc), loc), loc)], loc) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letrec (None, (mid_sch, false, Inferred), "mid", mid_body, unit_e, loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (loop_sch, false, Inferred), "loop", loop_body,
+                          App (Var ("loop", loc), Num (0, loc), loc), loc)], loc) in
+          let f_sch = [n], [], Fun (num_v n, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, n\n";
+                    "; inv_f_loop_mid: f_loop_mid : Integer m → (), over m, h, n, k\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          shadowed_by_mid;
+        (* [mid]'s [h] shadows only [mid]'s body, not its continuation [e2]: a
+           sibling [g] in [mid]'s continuation still references [loop]'s [h]. *)
+        let continuation_ref =
+          let mid_sch = [m; h], [leq (cst 0) (lin h); leq (lin h) (lin m)],
+                        Fun (num_v m, unit_t) in
+          let mid_body = Lam (None, [PVar ("w", loc), [], unit_e], loc) in
+          let loop_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letrec (None, (mid_sch, false, Inferred), "mid", mid_body,
+                          Letrec (None, (g_sch, false, Written), "g", g_body,
+                                  App (Var ("g", loc), Var ("x", loc), loc), loc), loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PVar ("y", loc), [],
+                  Letrec (None, (loop_sch, false, Inferred), "loop", loop_body, unit_e, loc)],
+                 loc) in
+          let f_sch = [h], [leq (lin h) (cst (-1))], Fun (num_v h, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        check_case
+          ~headers:["; inv_f_loop: f_loop : Integer k → (), over k, h\n";
+                    "; inv_f_loop_mid: f_loop_mid : Integer m → (), over m, k\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          continuation_ref;
+        (* Toplevel [ILetRecVal] whose numeric-only binder [h] is referenced
+           free by a nested [let rec g]. *)
+        let toplevel_ref =
+          let f_body =
+            Lam (None,
+                 [PVar ("x", loc), [],
+                  Letrec (None, (g_sch, false, Inferred), "g", g_body,
+                          App (Var ("g", loc), Var ("x", loc), loc), loc)], loc) in
+          [ILetRecVal (None, "f", f_body, loop_sch, [], no_choices, Inferred, loc)] in
+        check_case
+          ~entry:Horn.Entry_none
+          ~headers:["; pre_f: f : Integer k → (), over k, h\n";
+                    "; inv_f_g: f_g : Integer j → (), over j, k, h\n"]
+          ~ex_heads:0 ~expected_verdict:"sat"
+          toplevel_ref);
+
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
         let annot, _, _ = export source in
