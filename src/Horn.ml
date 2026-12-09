@@ -450,13 +450,12 @@ let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
       acc := (p, (orig_ren, abs_ren)) :: !acc;
       walk orig_ren abs_ren e1 a1;
       walk orig_ren abs_ren e2 a2
-    | Letrec (_, ((ovs, ophi, oty), _, _), _, oe1, oe2, _),
-      Letrec (_, ((avs, aphi, aty), _, _), _, ae1, ae2, _) ->
-      let ovs_set = vars_of_list ovs and avs_set = vars_of_list avs in
-      let ofree = VarSet.diff (VarSet.union (fvs_formula ophi) (fvs_typ oty)) ovs_set in
-      let afree = VarSet.diff (VarSet.union (fvs_formula aphi) (fvs_typ aty)) avs_set in
-      let oouter = VarSet.filter (fun v -> not (VarMap.mem v orig_ren)) ofree in
-      let aouter = VarSet.filter (fun v -> not (VarMap.mem v abs_ren)) afree in
+    | Letrec (_, (osch, _, _), _, oe1, oe2, _),
+      Letrec (_, (asch, _, _), _, ae1, ae2, _) ->
+      let oouter, ovs_set =
+        letrec_scope ~in_scope:(fun v -> VarMap.mem v orig_ren) osch in
+      let aouter, avs_set =
+        letrec_scope ~in_scope:(fun v -> VarMap.mem v abs_ren) asch in
       let outer_id = fresh_id () and own_id = fresh_id () in
       let orig_e2 = bind outer_id oouter orig_ren in
       let abs_e2 = bind outer_id aouter abs_ren in

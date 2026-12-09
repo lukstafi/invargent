@@ -308,6 +308,34 @@ val atom_loc : atom -> lc
 type subst = (typ * Defs.loc) Defs.VarMap.t
 type hvsubst = Defs.var_name Defs.VarMap.t
 
+(** Scope extension for a local [let rec] with scheme [(vs, phi, ty)] under
+    enclosing scope predicate [in_scope]: returns [(outer, vs_set)] where
+    [outer] holds the scheme's free variables not yet in scope (witnessed once
+    for both body and continuation) and [vs_set] holds the scheme's quantified
+    variables (in scope only inside the body, shadowing enclosing names). *)
+val letrec_scope :
+  in_scope:(Defs.var_name -> bool) -> typ_scheme ->
+  Defs.VarSet.t * Defs.VarSet.t
+
+type letrec_binding = {
+  lr_witnesses : Defs.var_name list;
+  lr_ren_e2 : hvsubst;
+  lr_ren_def : hvsubst;
+  lr_sch : typ_scheme;
+  lr_ws : Defs.var_name list;
+  lr_phi_def : formula;
+  lr_ty_def : typ;
+}
+
+(** Build the scope renamings, body instantiation, and bound scheme for a
+    local [let rec] under enclosing variable renaming [ren]. The bound scheme
+    [lr_sch] keeps the annotated quantifier list [vs] and substitutes only
+    variables outside [vs] through [lr_ren_e2], so call witnesses naming [vs]
+    resolve against the same variables in [Checker] and [Infer]. *)
+val letrec_bind :
+  renaming:(Defs.var_name list -> Defs.var_name list * hvsubst) ->
+  hvsubst -> typ_scheme -> letrec_binding
+
 type sep_formula = {
   cnj_typ : subst;
   cnj_num : NumDefs.formula;
