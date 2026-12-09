@@ -2667,6 +2667,108 @@ let tests = "NumS" >::: [
       (implies_cnj (satisfiable_exn ans) goal &&
        implies_cnj (satisfiable_exn goal) ans));
 
+  "hidden-witness premise completion derives inductive bounds and rounds integer witnesses" >:: (fun () ->
+    let int_v s = VNam (Int_sort, s) and num_v s = VNam (Num_sort, s) in
+    let vi = int_v "i" and vl = int_v "l" and vn = int_v "n" and vm = int_v "m" in
+    let q_bs = make_q ~same_params:[[vi; vl; vn]] ~unis:[vi; vl; vn; vm] [vi; vl; vn; vm] in
+    let bvs_bs = vars_of_list [vi; vl; vn] in
+    let bsearch_prem = "l ≤ i ∧ 2 m ≤ i + l ∧ i + l ≤ 2 m + 1" in
+    let equiv a b =
+      let fa = numeric_formula a and fb = b in
+      implies_cnj (satisfiable_exn fa) fb && implies_cnj (satisfiable_exn fb) fa in
+    let run_with_discard ?(discard=[]) q ~bvs prem concl =
+      snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+             ~nonparam_vars:VarSet.empty
+             ~discard:(List.map numeric_formula discard)
+             [true, [], numeric_formula prem, numeric_formula concl]) in
+    (* 1. Plain pass-1 upper bound with empty discard: default derives m <= i
+       and abduces i + 1 <= n; with the switch off, abduction returns only
+       (1/2) i + (1/2) l + 1 <= n. *)
+    let ans_hi = run_with_discard q_bs ~bvs:bvs_bs bsearch_prem "m + 1 ≤ n" in
+    assert_bool "default pass 1 abduces i + 1 <= n" (equiv "i + 1 ≤ n" ans_hi);
+    let ans_half = Strategy.without ["hidden_witness_bounds"] (fun () ->
+        run_with_discard q_bs ~bvs:bvs_bs bsearch_prem "m + 1 ≤ n") in
+    assert_bool "with switch off, pass 1 abduces only (1/2) i + (1/2) l + 1 <= n"
+      (equiv "i + l + 2 ≤ 2 n" ans_half);
+    (* 2. Negative control for the discard-only rule: discarding the half-sum
+       atom with hidden_witness_bounds off leaves no candidate (Suspect),
+       whereas default still abduces i + 1 <= n. *)
+    let ans_disc = run_with_discard ~discard:["i + l + 2 ≤ 2 n"]
+        q_bs ~bvs:bvs_bs bsearch_prem "m + 1 ≤ n" in
+    assert_bool "with switch on, discarding the half-sum still reaches i + 1 <= n"
+      (equiv "i + 1 ≤ n" ans_disc);
+    (match Strategy.without ["hidden_witness_bounds"] (fun () ->
+         ignore (run_with_discard ~discard:["i + l + 2 ≤ 2 n"]
+                   q_bs ~bvs:bvs_bs bsearch_prem "m + 1 ≤ n")) with
+     | () -> assert_failure "expected Suspect when discarding the sole 1-step candidate"
+     | exception Terms.Suspect _ -> ());
+    (* 3. Integer-rounded witness combination: l <= i and i + l <= 2 m + 1
+       round 2 l - 2 m - 1 <= 0 to l <= m, so 0 <= m abduces 0 <= l. *)
+    let ans_lo = run_with_discard q_bs ~bvs:bvs_bs bsearch_prem "0 ≤ m" in
+    assert_bool "default pass 1 abduces 0 <= l from 0 <= m" (equiv "0 ≤ l" ans_lo);
+    let ans_lo_off = Strategy.without ["hidden_witness_bounds"] (fun () ->
+        run_with_discard q_bs ~bvs:bvs_bs bsearch_prem "0 ≤ m") in
+    assert_bool "with switch off, 0 <= l and l <= i do not satisfy the rational answer"
+      (not (implies_cnj (satisfiable_exn (numeric_formula "0 ≤ l ∧ l ≤ i")) ans_lo_off));
+    (* 4. Single-variable integer-rounded witness bound (fft loop n2 n4):
+       0 <= n and n <= 2 m + 1 derive 0 <= m without strengthening 0 <= n. *)
+    let q_fft = make_q ~unis:[vn; vm] [vn; vm] in
+    let bvs_fft = VarSet.singleton vn in
+    let ans_fft = run_with_discard q_fft ~bvs:bvs_fft
+        "0 ≤ n ∧ 2 m ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m" in
+    assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans_fft;
+    let ans_fft_off = Strategy.without ["hidden_witness_bounds"] (fun () ->
+        run_with_discard q_fft ~bvs:bvs_fft
+          "0 ≤ n ∧ 2 m ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m") in
+    assert_bool "with switch off, halving 0 <= n strengthens to 1 <= n"
+      (equiv "1 ≤ n" ans_fft_off);
+    (* 5. Rational witness boundary: Num_sort witnesses still combine rationally
+       (z <= y -> y + 1 <= w) but never round 2 x - 2 z - 1 <= 0 to x <= z. *)
+    let vx = num_v "x" and vy = num_v "y" and vz = num_v "z" and vw = num_v "w" in
+    let q_rat = make_q ~same_params:[[vx; vy; vw]] ~unis:[vx; vy; vw; vz] [vx; vy; vw; vz] in
+    let bvs_rat = vars_of_list [vx; vy; vw] in
+    let rat_prem = "x ≤ y ∧ 2 z ≤ x + y ∧ x + y ≤ 2 z + 1" in
+    let ans_rat_hi = run_with_discard q_rat ~bvs:bvs_rat rat_prem "z + 1 ≤ w" in
+    assert_bool "rational witness still derives y + 1 <= w"
+      (equiv "y + 1 ≤ w" ans_rat_hi);
+    let ans_rat_lo = run_with_discard q_rat ~bvs:bvs_rat rat_prem "0 ≤ z" in
+    assert_bool "rational witness does not round 2 x - 1 <= 2 z to x <= z"
+      (not (implies_cnj (satisfiable_exn (numeric_formula "0 ≤ x ∧ x ≤ y")) ans_rat_lo));
+    (* 6. Contradiction fallback: a rationally nonempty interval with no integer
+       point (1 <= 3 m <= 2) keeps both bounds in d_ineqs0, contradicts after
+       rounding to 1 <= m <= 0, and falls back to the original premise. *)
+    let q_dead = make_q ~unis:[vn; vm] [vn; vm] in
+    let ans_dead = run_with_discard q_dead ~bvs:(VarSet.singleton vn)
+        "1 ≤ 3 m ∧ 3 m ≤ 2" "m ≤ n" in
+    assert_bool "integer-empty interval falls back to the rational bound 2/3 <= n"
+      (equiv "2 ≤ 3 n" ans_dead);
+    (* 7. Budget fallback: tight candidate or row limits preserve the original
+       branch attempt when optional completion on a scaled witness would
+       exhaust either limit. *)
+    let q_tight = make_q ~unis:[vn; vm] [vn; vm] in
+    let with_ref r v f =
+      let saved = !r in
+      r := v;
+      Fun.protect ~finally:(fun () -> r := saved) f in
+    let ans_cand0 =
+      with_ref NumS.abd_candidates_count 0 (fun () ->
+          run_with_discard q_tight ~bvs:(VarSet.singleton vn)
+            "2 m ≤ n + 1 ∧ n ≤ 0" "2 m ≤ n + 1") in
+    assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans_cand0;
+    let ans_rows1 =
+      with_ref NumS.search_max_rows 1 (fun () ->
+          run_with_discard q_tight ~bvs:(VarSet.singleton vn)
+            "2 m ≤ n + 1 ∧ n ≤ 0" "2 m ≤ n + 1") in
+    assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans_rows1;
+    (* 8. Unit-coefficient hidden-witness bounds are left untouched so constant
+       parameter bounds do not over-specialize relational preconditions
+       (avl_tree.merge and #179). *)
+    let q_unit = make_q ~same_params:[[vl; vn]] ~unis:[vl; vn; vm] [vl; vn; vm] in
+    let ans_unit = run_with_discard q_unit ~bvs:(vars_of_list [vl; vn])
+        "l ≤ m + 1 ∧ 1 ≤ l" "n ≤ m + 3" in
+    assert_bool "unit-coefficient witness keeps relational n <= l + 2 instead of n <= 3"
+      (equiv "n ≤ l + 2" ans_unit));
+
 ]
 
 

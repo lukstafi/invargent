@@ -1328,6 +1328,178 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
          | exception Checker.Rejected { refuted = false; msg; _ } ->
            assert_failure ("expected refuted, got undecided:\n" ^ msg)));
 
+    "#257: Checker.query rational-vs-real guard sees opaque declarations" >:: (fun () ->
+        let all_facts decls = Checker.decl_facts_of_summary (Checker.analyze_declarations decls) in
+        (* 1. Unit tests of [Checker.analyze_declarations]. *)
+        assert_equal Checker.empty_decl_facts (all_facts []);
+        let linear_real = [
+          "(define-fun |coeff| () Real 2.0)";
+          "(define-fun |helper| ((x Real)) Bool (<= (* (- (/ 1.0 |coeff|)) x) 1.0))";
+          "(define-fun |p| ((x Real) (n Int)) Bool \
+             (let ((c (/ 1.0 |coeff|))) \
+               (and (|helper| x) \
+                    (<= (+ (* c x) (* |coeff| x) (/ x |coeff|) (to_real n)) (abs x)) \
+                    (= (to_int x) n) (is_int x))))";
+        ] in
+        assert_equal Checker.empty_decl_facts (all_facts linear_real);
+        let int_nonlinear = [
+          "(define-fun |p_int| ((n Int) (m Int)) Bool \
+             (forall ((k Int)) \
+               (! (=> (= k (* n m)) \
+                    (and ((_ divisible 2) (+ k (div n 2) (mod m 3))) (<= 0 k))) \
+                  :weight 0)))";
+        ] in
+        assert_equal
+          { Checker.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = false }
+          (all_facts int_nonlinear);
+        let linear_real_quant = [
+          "(define-fun |p| ((x Real)) Bool ( exists ((y Real)) (<= x y)))";
+        ] in
+        assert_equal
+          { Checker.has_nonlinear_real = false; has_quantifier = true; has_real_quantifier = true }
+          (all_facts linear_real_quant);
+        (* Scoped per-predicate facts: unused nonlinear helper does not taint a linear predicate,
+           while a caller of that helper inherits its facts transitively. *)
+        let scoped_summary = Checker.analyze_declarations [
+          "(define-fun |unused_sq| ((x Real)) Real (* x x))";
+          "(define-fun |lin_p| ((x Real)) Bool (= (* 2.0 x) 1.0))";
+          "(define-fun |bad_p| ((x Real)) Bool (= (|unused_sq| x) 2.0))";
+        ] in
+        assert_equal Checker.empty_decl_facts
+          (Checker.decl_facts_for_pred scoped_summary "lin_p");
+        assert_equal
+          { Checker.has_nonlinear_real = true; has_quantifier = false; has_real_quantifier = false }
+          (Checker.decl_facts_for_pred scoped_summary "bad_p");
+        (* Repeated constant squaring in nested [let]s stays bounded and does not blow up memory. *)
+        let nested_squares =
+          let rec chain i k body =
+            if i > k then body
+            else
+              let prev = if i = 1 then "v0" else "v" ^ string_of_int (i - 1) in
+              let cur = "v" ^ string_of_int i in
+              Printf.sprintf "(let ((%s (* %s %s))) %s)" cur prev prev (chain (i + 1) k body) in
+          "(define-fun |big| ((x Real)) Bool (let ((v0 1000000000.0)) "
+          ^ chain 1 40 "(= (* v40 x) 1.0)" ^ "))" in
+        assert_bool "over-cap folded Real constant falls back conservatively"
+          (all_facts [nested_squares]).has_nonlinear_real;
+        let nonlinear_cases = [
+          "real product", ["(define-fun |p| ((x Real)) Bool (= (* x x) 2.0))"];
+          "quoted mul", ["(define-fun |p| ((x |Real|)) Bool (= (|*| x x) 2.0))"];
+          "mixed int*real", ["(define-fun |p| ((n Int) (x Real)) Bool (= (* (to_real n) x) 2.0))"];
+          "let alias", ["(define-fun |p| ((x Real)) Bool (let ((y x)) (= (* x y) 2.0)))"];
+          "parallel let shadow",
+          ["(define-fun |p| ((x Real)) Bool (let ((x 2.0) (y x)) (= (* y y) 2.0)))"];
+          "div by variable", ["(define-fun |p| ((x Real)) Bool (= (/ 2.0 x) x))"];
+          "div by zero", ["(define-fun |p| ((x Real)) Bool (= (/ x 0.0) 1.0))"];
+          "div by folded zero", ["(define-fun |p| ((x Real)) Bool (= (/ x (- 1.0 1.0)) 1.0))"];
+          "div by nullary zero helper",
+          ["(define-fun |z| () Real (- 1.0 1.0))";
+           "(define-fun |p| ((x Real)) Bool (= (/ x |z|) 1.0))"];
+          "helper real product",
+          ["(define-fun |sq| ((x Real)) Real (* x x))";
+           "(define-fun |p| ((x Real)) Bool (= (|sq| x) 2.0))"];
+        ] in
+        List.iter (fun (label, decls) ->
+            let facts = all_facts decls in
+            assert_bool (label ^ " must set has_nonlinear_real") facts.has_nonlinear_real)
+          nonlinear_cases;
+        let opaque_cases = [
+          "unknown operator", ["(define-fun |p| ((x Real)) Bool (= (^ x 2.0) 2.0))"];
+          "Ty field selector", ["(define-fun |p| ((t Ty)) Bool (<= 0.0 (|T_Num/1.0| t)))"];
+          "named annotation", ["(define-fun |p| ((x Real)) Bool (! (= x 0.0) :named secret))"];
+          "Z3 lambda array equality",
+          ["(define-fun |p| ((n Int)) Bool \
+              (not (= (lambda ((x Real)) (= (* x x) (to_real n))) \
+                      (lambda ((x Real)) false))))"];
+          "non-define-fun command", ["(assert true)"];
+          "unclosed define-fun", ["(define-fun |p| ((x Real)) Bool (= (* x x) 2.0)"];
+        ] in
+        List.iter (fun (label, decls) ->
+            assert_equal ~msg:label Checker.unsafe_decl_facts (all_facts decls))
+          opaque_cases;
+
+        (* 2. End-to-end [Checker.check_items ~declarations] checks across all branches of [query]. *)
+        let saved_preds = Hashtbl.fold (fun k v acc -> (k, v) :: acc) Smt.predicates [] in
+        Fun.protect
+          ~finally:(fun () ->
+              Hashtbl.reset Smt.predicates;
+              List.iter (fun (k, v) -> Hashtbl.replace Smt.predicates k v) saved_preds)
+          (fun () ->
+              Hashtbl.reset Smt.predicates;
+              Hashtbl.replace Smt.predicates 0 ("p_real", [Num_sort]);
+              Hashtbl.replace Smt.predicates 1 ("p_int", [Int_sort]);
+              let x = VNam (Num_sort, "x") and n = VNam (Int_sort, "n") in
+              let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; what = "t" } in
+              let p_real_x = Smt.pred_atom 0 [TVar x] dummy_loc in
+              let p_int_n = Smt.pred_atom 1 [TVar n] dummy_loc in
+              let expect_undecided label substr decls items =
+                match Checker.check_items ~declarations:decls items with
+                | () -> assert_failure (label ^ ": expected undecided rejection, got accepted")
+                | exception Checker.Rejected { refuted = false; msg; _ } ->
+                  assert_bool (label ^ ": expected " ^ substr ^ " in:\n" ^ msg)
+                    (contains msg substr)
+                | exception Checker.Rejected { refuted = true; msg; _ } ->
+                  assert_failure (label ^ ": expected undecided, got refuted:\n" ^ msg) in
+              let sqrt2_def = ["(define-fun |p_real| ((x Real)) Bool (= (* x x) 2.0))"] in
+              (* Closed existential with planted nonlinear Real witness -> undecided. *)
+              expect_undecided "closed existential irrational witness"
+                "nonlinear rational witness" sqrt2_def
+                ["t", Checker.Ex ([x], Checker.Atoms [mk_leaf p_real_x])];
+              (* Open existential under universal binder -> undecided before Z3. *)
+              let n_nonneg = A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, n), dummy_loc))) in
+              expect_undecided "open existential irrational witness"
+                "nonlinear rational existential" sqrt2_def
+                ["t", Checker.All ([n], Checker.Imp ([n_nonneg],
+                    Checker.Ex ([x], Checker.Atoms [mk_leaf p_real_x])))];
+              (* Universal goal with irrational countermodel -> undecided (not false refutation). *)
+              expect_undecided "universal irrational countermodel"
+                "nonlinear rational countermodel" sqrt2_def
+                ["t", Checker.All ([x], Checker.Imp ([p_real_x],
+                    Checker.Atoms [mk_leaf (CFalse dummy_loc)]))];
+              (* Quantifier-free unsatisfiable existential is still refuted. *)
+              let neg1_def = ["(define-fun |p_real| ((x Real)) Bool (= (* x x) (- 1.0)))"] in
+              (match Checker.check_items ~declarations:neg1_def
+                       ["t", Checker.Ex ([x], Checker.Atoms [mk_leaf p_real_x])] with
+               | () -> assert_failure "unsatisfiable x*x = -1 must be rejected"
+               | exception Checker.Rejected { refuted = true; _ } -> ()
+               | exception Checker.Rejected { refuted = false; msg; _ } ->
+                 assert_failure ("expected refuted for x*x = -1, got undecided:\n" ^ msg));
+              (* Quantifier-free universal valid nonlinear Real holds over Q too. *)
+              let nonneg_def = ["(define-fun |p_real| ((x Real)) Bool (<= 0.0 (* x x)))"] in
+              Checker.check_items ~declarations:nonneg_def
+                ["t", Checker.All ([x], Checker.Atoms [mk_leaf p_real_x])];
+              (* Quantified nonlinear Real hidden inside define-fun on an Int-only obligation:
+                 positive [exists Real], premise [forall Real], and Z3 [lambda] array equality
+                 must all be undecided. *)
+              let n_eq_2 = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, n), NumDefs.Cst (2, 1), dummy_loc))) in
+              let hidden_ex =
+                ["(define-fun |p_int| ((n Int)) Bool (exists ((x Real)) (= (* x x) (to_real n))))"] in
+              expect_undecided "hidden exists Real in Int-only obligation"
+                "nonlinear rational quantifier in declarations" hidden_ex
+                ["t", Checker.All ([n], Checker.Imp ([n_eq_2], Checker.Atoms [mk_leaf p_int_n]))];
+              let hidden_all =
+                ["(define-fun |p_int| ((n Int)) Bool (forall ((x Real)) (not (= (* x x) (to_real n)))))"] in
+              expect_undecided "hidden forall Real in premise of Int-only obligation"
+                "nonlinear rational quantifier in declarations" hidden_all
+                ["t", Checker.All ([n], Checker.Imp ([n_eq_2; p_int_n],
+                    Checker.Atoms [mk_leaf (CFalse dummy_loc)]))];
+              let hidden_lambda =
+                ["(define-fun |p_int| ((n Int)) Bool \
+                    (not (= (lambda ((x Real)) (= (* x x) (to_real n))) \
+                            (lambda ((x Real)) false))))"] in
+              expect_undecided "hidden Z3 lambda Real quantification in Int-only obligation"
+                "nonlinear rational quantifier in declarations" hidden_lambda
+                ["t", Checker.All ([n], Checker.Imp ([n_eq_2], Checker.Atoms [mk_leaf p_int_n]))];
+              (* Neighbouring linear Real define-fun (using a nullary constant helper and
+                 alongside an unused nonlinear helper) on closed existential is accepted. *)
+              let linear_def = [
+                "(define-fun |unused_sq| ((x Real)) Real (* x x))";
+                "(define-fun |coeff| () Real 2.0)";
+                "(define-fun |p_real| ((x Real)) Bool (= (* |coeff| x) 1.0))";
+              ] in
+              Checker.check_items ~declarations:linear_def
+                ["t", Checker.Ex ([x], Checker.Atoms [mk_leaf p_real_x])]));
+
     "#28: order rejection classes, term-witness rule, multi-order replay, and sessions" >:: (fun () ->
         let expect_refuted label annot =
           match Checker.check_program annot with

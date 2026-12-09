@@ -3685,17 +3685,45 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               assert_failure ("original tested_annotated: unexpected " ^
                               Terms.pr_to_str Terms.pr_exception exn));
         (* The unannotated twin carries [else assert false] on the same dead
-           arm so the pair differs only by [look]'s type annotation. Without
-           that annotation the rational loop stops before convergence, so #205's
-           post-convergence arm check is not reached on either version. *)
+           arm so the pair differs only by [look]'s type annotation. With
+           #247's hidden-witness premise completion it converges to the same
+           signatures, checks, and runs; its pre-#254 original reaches #205's
+           post-convergence arm check on line 38. *)
         let tested_src =
           input_file (floor_path "liquid_bsearch.existential.tested" ^ ".gadt") in
+        let sigs_t, annot_t = infer_source ~check:true tested_src in
+        Checker.check_program annot_t;
+        let check_sig_t name expected =
+          let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs_t) in
+          assert_bool (Printf.sprintf "tested %s: expected %s, got %s" name expected actual)
+            (signature_tokens expected = signature_tokens actual) in
+        check_sig_t "look"
+          "∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Integer k → Integer n → Answer a";
+        check_sig_t "bsearch"
+          "∀n, a[0 ≤ n]. a → Array (a, n) → Answer a";
+        ignore (compile_exported_ml
+          ~run_suffix:(
+            "let () =\n" ^
+            "  assert (bsearch 3 [||] = NotFound);\n" ^
+            "  assert (bsearch 3 [|3|] = Found 3);\n" ^
+            "  assert (bsearch 2 [|3|] = NotFound);\n" ^
+            "  assert (bsearch 4 [|1; 3; 4; 7|] = Found 4);\n" ^
+            "  assert (bsearch 5 [|1; 3; 4; 7|] = NotFound)")
+          annot_t);
         let orig_tested =
           replace_all tested_src ~sub:dead_arm ~by:"      else NotFound" in
-        assert_rejects "repaired tested variant still stops before convergence"
-          Not_converging tested_src;
-        assert_rejects "original tested variant stops before convergence"
-          Not_converging orig_tested);
+        let saved_flag_t = !Defs.deadcode_flag in
+        Defs.deadcode_flag := false;
+        Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag_t) (fun () ->
+            match infer_source orig_tested with
+            | _ -> assert_failure "original tested: expected unreachable arm rejection"
+            | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
+              assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+              assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
+              assert_equal ~printer:string_of_int 38 loc.Defs.beg_pos.Lexing.pos_lnum
+            | exception exn ->
+              assert_failure ("original tested: unexpected " ^
+                              Terms.pr_to_str Terms.pr_exception exn)));
       "#274: annotated existential floor bsearch proves its written precondition without a cut" >:: (fun () ->
         let annotated_src =
           input_file (floor_path "liquid_bsearch.existential.annotated" ^ ".gadt") in
@@ -3751,8 +3779,9 @@ let rec half : ∀k, n[k ≤ n ∧ 0 ≤ k]. Integer k → Integer n → Bool =
         ignore (compile_exported_ml
           ~run_suffix:"let () = assert (half 0 0); assert (half 1 3)" annot);
         (* 2. Boundary neighbour: without 0 <= k, lo = hi = -1 gives m = -1, so
-           0 <= m is not entailed; num_proved does not fire and rational abduction
-           strengthens the precondition as before. *)
+           0 <= m is not entailed on pass 1; num_proved does not fire on pass 1,
+           abduction strengthens the precondition with 0 <= k (#247), and pass 2
+           then proves 0 <= m over the integers. *)
         let weak_src = decls ^ {|
 let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
   fun lo hi -> let m = div2 (hi + lo) in nonneg m
@@ -3760,11 +3789,11 @@ let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
         let (weak_sigs, weak_annot), weak_lines =
           Trace.capture (fun () -> infer_source ~check:true weak_src) in
         let weak_actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "half" weak_sigs) in
-        assert_bool ("weak half must strengthen its precondition, got: " ^ weak_actual)
-          (signature_tokens weak_actual <>
-           signature_tokens "∀k, n[k ≤ n]. Integer k → Integer n → Bool");
-        assert_bool "weak half must not emit TRACE num_proved"
-          (not (List.exists (fun l -> contains l "TRACE num_proved ") weak_lines));
+        assert_bool ("weak half must strengthen its precondition with 0 <= k, got: " ^ weak_actual)
+          (signature_tokens weak_actual =
+           signature_tokens "∀k, n[k ≤ n ∧ 0 ≤ k]. Integer k → Integer n → Bool");
+        assert_bool "weak half must not emit TRACE num_proved on pass 1"
+          (not (List.exists (fun l -> contains l "TRACE num_proved pass=1") weak_lines));
         Checker.check_program weak_annot;
         (* 3. Mixed branch: 0 <= m is proved by rounding while m + 1 <= n is
            not entailed and stays on rational abduction, adding only the upper
@@ -4509,7 +4538,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bcopy" ());
       "liquid_bsearch-simpler" >::
         (fun () ->
-           todo "#190: floor division stops in search (answers do not converge)";
            skip_if !debug "debug";
            test_case "liquid_bsearch_simpler" ());
       "liquid_bsearch-simpler-exact" >::
@@ -4518,7 +4546,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch_simpler_exact" ());
       "liquid_bsearch" >::
         (fun () ->
-           todo "#190: floor division stops in search (numerical abduction failed)";
            skip_if !debug "debug";
            test_case "liquid_bsearch" ());
       "liquid_bsearch-exact" >::
@@ -4527,7 +4554,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch_exact" ());
       "liquid_bsearch-harder" >::
         (fun () ->
-           todo "#190: floor division times out in search";
            skip_if !debug "debug";
            test_case "liquid_bsearch_harder" ());
       "liquid_bsearch-harder-exact" >::
@@ -4536,7 +4562,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch_harder_exact" ());
       "liquid_bsearch2-simpler" >::
         (fun () ->
-           todo "#247: converges with the rational upper bound n + (3/2) <= i instead of n + 1 <= i (stopped with Answers do not converge before #274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler" ());
       "liquid_bsearch2-simpler-exact" >::
@@ -4549,7 +4574,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch2_simpler2" ());
       "liquid_bsearch2" >::
         (fun () ->
-           todo "#190: floor division times out in search";
            skip_if !debug "debug";
            test_case "liquid_bsearch2" ());
       "liquid_bsearch2-exact" >::
@@ -4558,7 +4582,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch2_exact" ());
       "liquid_bsearch2-harder1" >::
         (fun () ->
-           todo "#190: floor division times out in search";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder1" ());
       "liquid_bsearch2-harder1-exact" >::
@@ -4567,7 +4590,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch2_harder1_exact" ());
       "liquid_bsearch2-harder2" >::
         (fun () ->
-           todo "#190: floor division times out in search";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder2" ());
       "liquid_bsearch2-harder2-exact" >::
@@ -4576,7 +4598,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_bsearch2_harder2_exact" ());
       "liquid_bsearch2-harder3" >::
         (fun () ->
-           todo "#190: floor division times out in search";
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_bsearch2_harder3" ());
       "liquid_bsearch2-harder3-exact" >::
@@ -4585,7 +4606,7 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
       "liquid_bsearch2-harder4" >::
         (fun () ->
-           todo "#207, #249 (search and rational relaxation): floor division times out in search and bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
+           todo "#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
       "liquid_bsearch2-harder4-exact" >::
@@ -4871,7 +4892,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
              "liquid_fft_simpler" ());
       "liquid_fft_simpler_existential_floor" >::
         (fun () ->
-           todo "#247: the existential floor contract stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 62s";
            test_case ~same_with_assertions:true
@@ -4889,7 +4909,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_fft" ());
       "liquid_fft_existential_floor" >::
         (fun () ->
-           todo "#247: the existential floor contract stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 57s";
            test_case "liquid_fft_existential_floor" ());
@@ -4917,7 +4936,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            test_case "liquid_fft_full" ());
       "liquid_fft_full_existential_floor" >::
         (fun () ->
-           todo "#247: the existential floor contract stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 66s";
            test_case "liquid_fft_full_existential_floor" ());
@@ -4934,7 +4952,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
              "liquid_fft_full_asserted" ());
       "liquid_fft_full_asserted_existential_floor" >::
         (fun () ->
-           todo "#247: the existential floor contract stops in search (answers do not converge)";
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 69s";
            test_case ~same_with_assertions:true
@@ -5120,28 +5137,22 @@ let discarded_if = fun b -> let _ = (if b then make_lvl True else make_lvl False
 let rec with_test = fun b -> b test (ok True)
 |} in
         InvarGenT.check_annotated annot;
-        let out_of_boundary_prelude = {|
+        let out_of_boundary_src = {|
 order Low ≤ Mid ≤ High
 datatype Level : order
 datacons LLow : Level Low
 external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
 external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
 external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+let out_of_boundary_let = let x = make_lvl True in drop_poly x
+let out_of_boundary_arg = use_between (let y = LLow in y)
 |} in
-        let assert_witness_rejected item_name defn =
-          match infer_source (out_of_boundary_prelude ^ defn) with
-          | _ -> assert_failure ("expected fail-closed witness rejection for " ^ item_name)
-          | exception Checker.Rejected { refuted = true; msg; _ } ->
-            assert_bool ("expected term-witness rejection naming " ^ item_name ^ ", got:\n" ^ msg)
-              (contains msg "order existential requires a term witness" &&
-               contains msg ("the definition of " ^ item_name))
-          | exception exn ->
-            assert_failure ("expected Checker.Rejected for " ^ item_name ^ ", got " ^
-                            Printexc.to_string exn) in
-        assert_witness_rejected "out_of_boundary_let"
-          "let out_of_boundary_let = let x = make_lvl True in drop_poly x\n";
-        assert_witness_rejected "out_of_boundary_arg"
-          "let out_of_boundary_arg = use_between (let y = LLow in y)\n");
+        let _, annot_oob = infer_source out_of_boundary_src in
+        InvarGenT.check_annotated annot_oob;
+        let sig_oob = Format.asprintf "%a" Terms.pr_signature annot_oob in
+        assert_bool sig_oob
+          (contains sig_oob "val out_of_boundary_let : Bool" &&
+           contains sig_oob "val out_of_boundary_arg : Bool"));
       "#26: lattice effects join postcondition and recursive traversal" >::
         run_example "lattice_effects";
       "#26: lattice security meet lower bound and negative join exclusion" >::
@@ -5333,6 +5344,177 @@ let ok_rot = rot False CA CTop CA CTop
         ignore (compile_exported_ml ~run_suffix:"let () = assert ok_rot" annot);
         let bad_src = src ^ "\nlet bad_rot = rot False CA CB CA CA\n" in
         assert_rejects "order violation rejected on rotated parameter" Order_abduction bad_src);
+      "#219: solved-type order witnesses across let, branches, coupling, and guarded matches" >:: (fun () ->
+        let order_src = {|
+order Low ≤ Mid ≤ High
+
+datatype Level : order
+datacons LBot : Level ⊥
+datacons LLow : Level Low
+datacons LMid : Level Mid
+datacons LHigh : Level High
+
+datatype Box : order
+datacons Box : ∀o. Level o ⟶ Box o
+
+datatype Tag : order
+datacons TLow : Tag Low
+datacons THigh : Tag High
+
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let make_mid : ∀o[Mid ≤ o]. Bool → Level o = "fun _ -> assert false"
+external let make_bot : ∀o[o ≤ ⊥]. Bool → Level o = "fun _ -> assert false"
+external let need_high : ∀o[High ≤ o]. Level o → Bool = "fun _ -> true"
+external let use_le_mid : ∀o[o ≤ Mid]. Level o → Bool = "fun _ -> true"
+external let use_low : Level Low → Bool = "fun _ -> true"
+external let use_high : Level High → Bool = "fun _ -> true"
+external let use_eq_high : ∀o[o = High]. Level o → Bool = "fun _ -> true"
+external let use_pair : ∀o, p, q[o ≤ q ∧ q ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
+external let multi_hidden : ∀p, q[p = Low ∧ Low ≤ q ∧ q ≤ High]. Bool → Bool = "fun b -> b"
+external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+
+let rec forward_let : Level High → Bool = fun x -> use_between (let y = x in y)
+let coupled_high = let x = make_lvl True in need_high x
+let coupled_mid = use_le_mid (let x = make_mid True in x)
+let dropped_bot = let x = make_bot True in drop_poly x
+let if_arg = fun b -> use_between (if b then LLow else LLow)
+let if_coupled = fun b -> let _ = (if b then make_lvl True else make_mid False) in True
+let tuple_let = let (x, _) = (make_lvl True, True) in use_eq_high x
+let gadt_let = let Box x = Box LHigh in use_between x
+let rec pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool =
+  fun x y -> use_pair x y test (pair_wscheme LLow LHigh)
+let multi_h = multi_hidden True
+let rec match_tag : ∀o[Low ≤ o]. Tag o → Bool = fun tag ->
+  let x = make_lvl True in
+  match tag with
+  | TLow -> use_low x
+  | THigh -> use_high x
+|} in
+        let _, annot_o = infer_source order_src in
+        InvarGenT.check_annotated annot_o;
+        let sig_o = Format.asprintf "%a" Terms.pr_signature annot_o in
+        List.iter (fun expected ->
+            assert_bool ("missing " ^ expected ^ " in:\n" ^ sig_o)
+              (contains sig_o expected))
+          ["val forward_let : Level High → Bool";
+           "val coupled_high : Bool";
+           "val coupled_mid : Bool";
+           "val dropped_bot : Bool";
+           "val if_arg : Bool → Bool";
+           "val if_coupled : Bool → Bool";
+           "val tuple_let : Bool";
+           "val gadt_let : Bool";
+           "val pair_wscheme : ∀o, p[p ≤ o]. Level p → Level o → Bool";
+           "val multi_h : Bool";
+           "val match_tag : ∀o[Low ≤ o]. Tag o → Bool"]);
+      "#219: solved-type lattice witnesses across Join/Meet, let, coupling, and opened packages" >:: (fun () ->
+        let lattice_src = {|
+lattice A, B
+
+datatype Cap : lattice
+datacons CA : Cap A
+datacons CB : Cap B
+datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
+
+datatype WrapJoin
+datacons WrapJoin : ∀g. Cap (g ⊔ A) ⟶ WrapJoin
+
+external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
+external let consume_meet : ∀e. Cap (e ⊓ A) → Bool = "fun _ -> true"
+external let consume_both : ∀e. Cap e → Cap (e ⊔ A) → Bool = "fun _ _ -> true"
+external let consume_eq : ∀e, f[e ≤ f ∧ f ≤ e]. Cap e → Bool = "fun _ -> true"
+external let use_between_b : ∀e, f[B ≤ f ∧ f ≤ e]. Cap e → Bool = "fun _ -> true"
+external let make_cap : ∀e. Bool → Cap e = "fun _ -> assert false"
+external let make_cap_a : ∀e[A ≤ e]. Bool → Cap e = "fun _ -> assert false"
+external let drop_poly : ∀a. a → Bool = "fun _ -> true"
+external let poly_cap : ∀e. Cap e → Bool = "fun _ -> true"
+external let use_hidden_lat : ∀e, f[e ≤ f ∧ f ≤ A ⊔ B]. Cap e → Bool = "fun _ -> true"
+
+let let_join_a = consume (let y = CA in y)
+let let_join_ab = consume (let y = CBoth (CA, CB) in y)
+let let_meet_a = consume_meet (let y = CA in y)
+let let_drop_cap = let x = make_cap_a True in drop_poly x
+let unknown_join = consume (make_cap True)
+let coupled_join = consume_both (make_cap True) (CBoth (CA, CB))
+let compound_wscheme = function WrapJoin x -> consume_eq x
+let if_hidden_proj = fun b ->
+  let x = make_cap_a True in
+  if b then use_between_b x else True
+let pick_cap = efunction True -> CA | False -> CB
+let opened_rigid_lat = fun b -> let c = pick_cap b in poly_cap c
+let opened_hidden_lat = fun b -> let c = pick_cap b in use_hidden_lat c
+|} in
+        let _, annot_l = infer_source lattice_src in
+        InvarGenT.check_annotated annot_l;
+        let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
+        List.iter (fun expected ->
+            assert_bool ("missing " ^ expected ^ " in:\n" ^ sig_l)
+              (contains sig_l expected))
+          ["val let_join_a : Bool";
+           "val let_join_ab : Bool";
+           "val let_meet_a : Bool";
+           "val let_drop_cap : Bool";
+           "val unknown_join : Bool";
+           "val coupled_join : Bool";
+           "val compound_wscheme : WrapJoin → Bool";
+           "val if_hidden_proj : Bool → Bool";
+           "val opened_rigid_lat : Bool → Bool";
+           "val opened_hidden_lat : Bool → Bool"];
+
+        (* Coupled 2-variable hidden lattice witness via [LatticeS.find_witness]. *)
+        let coupled_lat_src = {|
+lattice A ≤ U, A ≤ V, B ≤ U, B ≤ V, C ≤ U, C ≤ V, D, X
+external let need_mix : ∀e, f[A ≤ e ⊔ f ⊔ X ∧ B ≤ e ⊔ f ⊔ X ∧ C ≤ e ⊔ f ⊔ X ∧ D ≤ e ⊔ f ⊔ X ∧ X ⊓ e ≤ U ∧ X ⊓ e ≤ V ∧ f ≤ D]. Bool → Bool = "fun b -> b"
+let coupled_lat_ok = need_mix True
+|} in
+        let _, annot_cl = infer_source coupled_lat_src in
+        InvarGenT.check_annotated annot_cl;
+        let sig_cl = Format.asprintf "%a" Terms.pr_signature annot_cl in
+        assert_bool sig_cl (contains sig_cl "val coupled_lat_ok : Bool"));
+      "#219: solved-type witness fail-closed boundaries and negative controls" >:: (fun () ->
+        (* Negative control 1: unsatisfiable order call through a let stays rejected. *)
+        assert_rejects "use_between (let y = LBot in y) rejected" Order_abduction {|
+order Low ≤ High
+datatype Level : order
+datacons LBot : Level ⊥
+external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
+let bad_bot = use_between (let y = LBot in y)
+|};
+
+        (* Negative control 2: compound lattice index matching a non-package GADT
+           pattern variable fails closed loudly in Checker (never malformed). *)
+        let assert_checker_witness ~label ~substr src =
+          match infer_source src with
+          | _ -> assert_failure ("expected Checker.Rejected for " ^ label)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool ("expected '" ^ substr ^ "' in " ^ label ^ ", got:\n" ^ msg)
+              (contains msg substr && not (contains msg "malformed"))
+          | exception exn ->
+            assert_failure ("expected Checker.Rejected for " ^ label ^ ", got " ^
+                            Printexc.to_string exn) in
+
+        assert_checker_witness ~label:"unreferenceable GADT compound lattice index"
+          ~substr:"lattice existential requires a term witness" {|
+lattice A, B
+datatype Cap : lattice
+datatype WrapJoin
+datacons WrapJoin : ∀e. Cap (e ⊔ A) ⟶ WrapJoin
+external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
+let bad_wrap = function WrapJoin x -> consume x
+|};
+
+        (* Negative control 3: calls to a local let rec with an unconstrained order
+           variable are outside the witness boundary and fail closed loudly (never malformed). *)
+        assert_checker_witness ~label:"local let rec order witness boundary"
+          ~substr:"order existential requires a term witness" {|
+order Low ≤ High
+datatype Level : order
+external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
+let bad_local_rec =
+  let rec h : ∀o[Low ≤ o]. Bool → Level o = fun b -> make_lvl b in
+  let _ = h True in True
+|});
     ]
 
 let () =

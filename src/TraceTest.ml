@@ -395,8 +395,10 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
               assert_bool ("answer line must end with time: " ^ l) (has_time l)))
           ans_lines;
         (* 2. Pin exact pass-by-pass content on the guarded bsearch precondition
-              chain (#247): extract the fresh predicate id and parameter names from
-              pass 0 and assert the exact body (minus t=) on passes 1, 2, and 11. *)
+              chain (#247): with [hidden_witness_bounds] off, extract the fresh
+              predicate id and parameter names from pass 0 and assert the exact
+              body (minus t=) on passes 1, 2, and 11; by default the same source
+              converges to the inductive signature. *)
         let bsearch_chain_source = {|
 datatype Array : type * int
 external let array_get :
@@ -425,9 +427,11 @@ let rec look key vec lo hi =
     else assert false
   else NotFound
 |} in
-        let bsearch_outcome, chain_lines = Trace.capture ~search:false ~answers:true (fun () ->
-            try ignore (InvarGenTTest.infer_source bsearch_chain_source); `Ok
-            with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg) in
+        let bsearch_outcome, chain_lines =
+          Strategy.without ["hidden_witness_bounds"] (fun () ->
+              Trace.capture ~search:false ~answers:true (fun () ->
+                  try ignore (InvarGenTTest.infer_source bsearch_chain_source); `Ok
+                  with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
         assert_equal (`NoAnswer "Answers do not converge") bsearch_outcome;
         let pass0 =
           List.find (starts_with "TRACE answer pass=0 kind=pre X") chain_lines
@@ -462,6 +466,9 @@ let rec look key vec lo hi =
           (Printf.sprintf "%s ∧ (2047/2048) %s + (1/2048) %s + (2047/1024) ≤ %s ∧ (1/2) %s + (1/2) %s + 1 ≤ %s ∧ 0 ≤ %s"
              (expected_prefix 11) hi lo len hi lo len lo)
           (find_pass 11);
+        InvarGenTTest.assert_scheme ~check:true
+          "∀i, k, n, a[n + 1 ≤ i ∧ 0 ≤ k]. a → Array (a, i) → Integer k → Integer n → Answer a"
+          "look" bsearch_chain_source;
         (* 3. Combined trace interleaves pass and answer lines; non-converging
               runs still report every pass reached before stopping. *)
         let saved = !Invariants.timeout_count in
