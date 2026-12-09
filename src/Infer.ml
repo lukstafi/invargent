@@ -5093,7 +5093,6 @@ let prenexize cn =
   let copy_quant ~src ~dst =
     Hashtbl.replace parent_param dst (find_parent src);
     Hashtbl.replace quant dst (Hashtbl.find quant src);
-    Hashtbl.replace allvars dst ();
     if Hashtbl.mem univars src
     then Hashtbl.replace univars dst (Hashtbl.find univars src)
     else Hashtbl.remove univars dst in
