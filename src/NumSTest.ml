@@ -2913,7 +2913,7 @@ let tests = "NumS" >::: [
     ] in
     let domain = numeric_formula (String.concat " ∧ " domain_rows) in
     let run () = Cycles.replay_cycle ~params ~guard ~fields domain dummy_loc in
-    let pinned_budget = 766 in
+    let pinned_budget = 586 in
     let proved, lines = with_search_rows pinned_budget (fun () -> Trace.capture run) in
     assert_bool "switched-axis replay succeeds within the pinned budget" proved;
     assert_equal ~printer:string_of_int 0
@@ -2925,8 +2925,19 @@ let tests = "NumS" >::: [
     let incomplete = numeric_formula (String.concat " ∧ " (List.rev (List.tl (List.rev domain_rows)))) in
     assert_bool "dropping the final word guard breaks closure"
       (not (Cycles.replay_cycle ~params ~guard ~fields incomplete dummy_loc));
-    (* Non-linear / extremum guards still fall back to [check] when [cycle_rows] raises [Not_found]. *)
+    (* Each implication check gets its own budget, matching [check]. *)
     let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+    assert_bool "guard and identity field each get a fresh one-row budget"
+      (with_search_rows 1 (fun () ->
+           Cycles.replay_cycle ~params:[x] ~guard:(numeric_formula "x <= 0")
+             ~fields:[[Lin (1, 1, x)]] (numeric_formula "x <= 0") dummy_loc));
+    (* Exhausting the unprojected budget on a hidden index still tries projection. *)
+    assert_bool "projected proof succeeds after unprojected replay hits a tight budget"
+      (with_search_rows 2 (fun () ->
+           Cycles.replay_cycle ~params:[x] ~guard:(numeric_formula "0 <= x")
+             ~fields:[[Add [Lin (1, 1, x); Cst (1, 1)]]]
+             (numeric_formula "0 <= x ∧ y = x + 1") dummy_loc));
+    (* Non-linear / extremum guards still fall back to [check] when [cycle_rows] raises [Not_found]. *)
     assert_bool "extremum guard falls back to check and accepts a valid domain"
       (Cycles.replay_cycle ~params:[x; y] ~guard:(numeric_formula "min(x, y) <= 0")
          ~fields:[] (numeric_formula "x <= 0 ∧ 0 <= y") dummy_loc);
