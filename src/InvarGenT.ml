@@ -96,9 +96,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      with exn -> close_out_noerr channel; raise exn);
     close_out channel in
   let base = Filename.chop_extension fname in
+  let sig_fname = base ^ ".gadti" in
   if do_sig then (
-    write_file (base^".gadti") pr_signature;
-    Format.printf "InvarGenT: Generated file %s@\n%!" (base^".gadti"));
+    write_file sig_fname pr_signature;
+    Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
   let ml_fname =
     match ml_fname with
     | None -> base^".ml"
@@ -115,19 +116,29 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       ml_fname;
   (* An .ml file this run did not write may be stale: verifying it would
      say nothing about the current program. *)
-  if generate_ml && verif_ml then
+  if generate_ml && verif_ml then (
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
     let res = Sys.command cmd in
     Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
       cmd res;
-    if res = 0 || full_annot || not infer_annot_fun then Some res
-    else (
-      write_ml ~funtys:true ~lettys:!let_in_fallback;
-      Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
-      let res = Sys.command cmd in
-      Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
-        cmd res;
-      Some res)
+    let res =
+      if res = 0 || full_annot || not infer_annot_fun then res
+      else (
+        write_ml ~funtys:true ~lettys:!let_in_fallback;
+        Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
+        let res = Sys.command cmd in
+        Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
+          cmd res;
+        res) in
+    if res <> 0 then
+      if do_sig then
+        Format.printf
+          "InvarGenT: Wrote interface %s, but OCaml export %s did not compile.@\n%!"
+          sig_fname ml_fname
+      else
+        Format.printf
+          "InvarGenT: OCaml export %s did not compile.@\n%!" ml_fname;
+    Some res)
   else None
 
 let set_pow_scaling v =
@@ -330,7 +341,10 @@ let main () =
     match process_file !fname ~do_sig:!do_sig ~do_ml:!do_ml
          ~overwrite_ml:!overwrite_ml ?ml_fname
          ~verif_ml:!verif_ml ~full_annot:!full_annot with
-    | Some status when status <> 0 -> exit status
+    | Some status when status <> 0 ->
+      Format.printf
+        "To skip OCaml export, use -no_ml; to skip compilation, use -no_verif.@\n%!";
+      exit (if status > 0 && status < 256 then status else 2)
     | _ -> ()
   with
   | Checker.Rejected {msg; loc; _} ->
