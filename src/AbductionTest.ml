@@ -363,7 +363,24 @@ let tests = "Abduction" >::: [
                        [p_formula "n ≤ 0", dummy_loc]);
              false
            with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
-         assert_bool "discarded negative guard must fail rather than drop search_neg" rejected));
+         assert_bool "discarded negative guard must fail rather than drop search_neg" rejected;
+         (* Stale budget flags from an earlier recovered pass must not mark a fresh
+            ordinary numerical abduction failure as budget exhaustion. *)
+         let k_var = VNam (Int_sort, "k") in
+         let q_k = {q with uni_v = (fun v -> v = k_var)} in
+         NumS.abd_timeout_flag := true;
+         let stale_rejected =
+           try
+             ignore (abd q_k ~bvs ~xbvs:[] ~upward_of:q_k.upward_of ~nonparam_vars:VarSet.empty
+                       ~discard:empty_discard
+                       [true, [], p_formula "k = 0", p_formula "n = 1";
+                        true, [], p_formula "k = 1", p_formula "n = 2"]
+                       [p_formula "n = 1", dummy_loc]);
+             false
+           with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+         assert_bool "conflicting positive branches must still fail" stale_rejected;
+         assert_bool "stale timeout flag must not leak onto current failure"
+           (not !NumS.abd_timeout_flag)));
 
   "simple abduction: eval" >::
     (fun () ->

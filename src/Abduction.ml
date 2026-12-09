@@ -1359,9 +1359,9 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           if recover_caller && neg_brs=[] then
             Some (List.map (fun (_, _, prem, concl) -> prem, concl) proved_verif_brs_num)
           else None in
-        let run_abd ~round_int neg_atoms =
+        let run_abd ?(required=true) ~round_int neg_atoms =
           NumS.abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?caller_checks
-            ~discard:discard.at_num ~iter_no ?trace_site ~round_int
+            ~required ~discard:discard.at_num ~iter_no ?trace_site ~round_int
             (* [true] means non-recursive *)
             ((true, [], [], neg_atoms)::brs_num) in
         let saved_deadcode = !deadcode_flag in
@@ -1391,7 +1391,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           linear neg_atoms &&
           List.for_all (fun (_, _, prem, concl) -> linear prem && linear concl)
             brs_num in
-        let solve_with neg_atoms run_fn =
+        let solve_with ?exhausted neg_atoms run_fn =
           try
             run_fn false
           with
@@ -1411,38 +1411,49 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                  try Some (run_fn true)
                  with Suspect _ | Contradiction _ | NoAnswer _ -> None) with
              | Some (Some res) -> res
-             | Some None | None -> fallback ()) in
+             | Some None -> fallback ()
+             | None ->
+               Option.iter (fun r -> r := true) exhausted;
+               fallback ()) in
+        let rounded_exhausted = ref false in
         NumS.clear_abd_flags ();
         let res =
           try
-            solve_with search_neg choose
+            solve_with ~exhausted:rounded_exhausted search_neg choose
           with
           | (Contradiction _ | Suspect _) as first
-            when search_neg <> [] && discard.at_num = [] && not (hit_num_budget ()) ->
+            when search_neg <> [] && discard.at_num = []
+                 && not (hit_num_budget () || !rounded_exhausted) ->
             (* A negative proposal from [neg_num] can contradict the positive
                obligations (for example, negating a return-type equality forced
                by a live arm) or be mutually inconsistent across arms. When
                the positive obligations alone are solvable without hitting a
                numeric budget limit, return that answer so
                [Invariants.check_neg_clause] can name the reachable
-               [assert false] at its location. *)
+               [assert false] at its location. Mark the probe optional so a
+               projection cap there does not consume a guarded search's
+               required-projection allowance. *)
             let failed_flags = NumS.save_abd_flags ()
             and failed_deadcode = !deadcode_flag in
             NumS.clear_abd_flags ();
             deadcode_flag := saved_deadcode;
             (try
                solve_with [] (fun round_int ->
-                   let nvs, ans_num = run_abd ~round_int [] in
+                   let nvs, ans_num = run_abd ~required:false ~round_int [] in
                    nvs, ans_num, [], [])
              with
              | Contradiction _ | Suspect _ | NoAnswer _ ->
-               NumS.restore_abd_flags
-                 (NumS.merge_abd_flags saved_num_flags failed_flags);
+               (* Publish only the flags from the reported failure so stale
+                  budget flags from an earlier recovered pass cannot mark an
+                  ordinary failure as a solver limit. *)
+               NumS.restore_abd_flags failed_flags;
                deadcode_flag := failed_deadcode;
                raise first
              | exn ->
                merge_num_flags ();
                raise exn)
+          | (Contradiction _ | Suspect _ | NoAnswer _) as exn ->
+            raise exn
           | exn ->
             merge_num_flags ();
             raise exn in
