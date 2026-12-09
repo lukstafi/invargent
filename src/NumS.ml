@@ -6492,12 +6492,12 @@ let symbolic_interval_calls ~inputs ~key ~bands ~package pre loc =
 let implies_cnj_charged ~charge ?round_int state cnj =
   let uni_v _ = false in
   let cmp_v = state_cmp_v and cmp_w = state_cmp_w in
-  try
-    let eqs, ineqs, optis, suboptis = rekey_state ~charge ~cmp_v ~cmp_w state in
+  match rekey_state ~charge ~cmp_v ~cmp_w state with
+  | exception Terms.Contradiction _ -> true
+  | eqs, ineqs, optis, suboptis ->
     let c_eqn, c_ineqn, c_optis, c_suboptis = split_flatten ~charge ~cmp_v cnj in
     implies ~charge ?round_int ~cmp_v ~cmp_w uni_v eqs ineqs optis suboptis
       c_eqn c_ineqn c_optis c_suboptis
-  with Terms.Contradiction _ -> true
 
 let implies_cnj ?max_rows ?round_int state cnj =
   implies_cnj_charged ~charge:(row_charge max_rows) ?round_int state cnj
