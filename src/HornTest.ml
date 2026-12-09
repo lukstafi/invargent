@@ -697,6 +697,97 @@ let id : ∀x[x * x = 2]. R x → R x = fun r -> r
                    | exception Defs.Report_toplevel (msg, None) ->
                      assert_failure ("expected located error, got: " ^ msg)))
                 [false; true]));
+
+    "#257: -horn_model rejects planted nonlinear Real define-fun and accepts linear models" >:: (fun () ->
+        (* Integer-only nonlinear program (; Arithmetic: nonlinear.) that also
+           carries a [num] predicate with an existential head. *)
+        let src = {|
+datatype Box : int
+datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n
+datatype PairGate : num * num
+datacons PairLive : ∀x, y[x + y = 0]. PairGate (x, y)
+datacons Zero : PairGate (0, 0)
+let id = function Mk v -> Mk v
+let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
+let keep = function PairLive -> True | Zero -> assert false
+let pair = keep PairLive
+|} in
+        let annot, _, text = export src in
+        assert_header text "; Arithmetic: nonlinear.";
+        assert_header text "; Existential heads: 1.";
+        check_answer annot;
+        let write_model content =
+          let file = Filename.temp_file "invargent_m257_" ".model" in
+          Out_channel.with_open_text file (fun ch -> output_string ch content);
+          file in
+        let with_model content k =
+          let file = write_model content in
+          Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
+            (fun () -> k file) in
+        (* 1. Valid linear Real + integer model (with a nullary Real constant helper
+           and an unused nonlinear helper) is accepted. *)
+        with_model
+          "sat\n(\n\
+          \  (define-fun unused_sq ((x!0 Real)) Real (* x!0 x!0))\n\
+          \  (define-fun coeff () Real 2.0)\n\
+          \  (define-fun pre_id ((x!0 Int)) Bool (<= 0 x!0))\n\
+          \  (define-fun pre_keep ((x!0 Real) (x!1 Real)) Bool (<= 1.0 (* coeff x!0)))\n\
+          )\n"
+          (fun m -> check_model annot m);
+        (* 2. Bogus linear Real model is still definitely refuted, not undecided. *)
+        with_model
+          "sat\n(\n\
+          \  (define-fun pre_id ((x!0 Int)) Bool (<= 0 x!0))\n\
+          \  (define-fun pre_keep ((x!0 Real) (x!1 Real)) Bool true)\n\
+          )\n"
+          (fun m ->
+              match check_model annot m with
+              | () -> assert_failure "bogus linear model must be rejected"
+              | exception Checker.Rejected { refuted = true; _ } -> ()
+              | exception Checker.Rejected { refuted = false; msg; _ } ->
+                assert_failure ("expected refuted for bogus linear model, got undecided:\n" ^ msg));
+        (* 3. Planted quantifier-free nonlinear Real define-fun (x*x = 2 has only
+           irrational roots) must be rejected as undecided, not accepted. *)
+        with_model
+          "sat\n(\n\
+          \  (define-fun pre_id ((x!0 Int)) Bool (<= 0 x!0))\n\
+          \  (define-fun pre_keep ((x!0 Real) (x!1 Real)) Bool (= (* x!0 x!0) 2.0))\n\
+          )\n"
+          (fun m ->
+              match check_model annot m with
+              | () -> assert_failure "planted nonlinear Real model must not be accepted"
+              | exception Checker.Rejected { refuted = false; msg; _ } ->
+                assert_bool ("expected nonlinear rational witness reason, got:\n" ^ msg)
+                  (contains msg "nonlinear rational witness")
+              | exception Checker.Rejected { refuted = true; msg; _ } ->
+                assert_failure ("expected undecided, got refuted:\n" ^ msg)));
+
+    "#257: -horn_model rejects quantified nonlinear Real define-fun on Int-only program" >:: (fun () ->
+        let int_only_src = {|
+datatype Box : int
+datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n
+let id = function Mk v -> Mk v
+let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
+|} in
+        let int_annot, _, int_text = export int_only_src in
+        assert_header int_text "; Arithmetic: nonlinear.";
+        assert_header int_text "; Existential heads: 0.";
+        let file = Filename.temp_file "invargent_m257q_" ".model" in
+        Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
+          (fun () ->
+              Out_channel.with_open_text file (fun ch ->
+                  output_string ch
+                    "sat\n(\n\
+                    \  (define-fun pre_id ((x!0 Int)) Bool \
+                         (and (<= 0 x!0) (exists ((y Real)) (= (* y y) 2.0))))\n\
+                    )\n");
+              match check_model int_annot file with
+              | () -> assert_failure "planted quantified nonlinear Real model must not be accepted"
+              | exception Checker.Rejected { refuted = false; msg; _ } ->
+                assert_bool ("expected nonlinear rational quantifier reason, got:\n" ^ msg)
+                  (contains msg "nonlinear rational quantifier in declarations")
+              | exception Checker.Rejected { refuted = true; msg; _ } ->
+                assert_failure ("expected undecided, got refuted:\n" ^ msg)));
     "order sort ground elements and Bot/Top user names export and validate" >:: (fun () ->
         let loc = Defs.dummy_loc in
         let ground = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "Secret", loc))) in
