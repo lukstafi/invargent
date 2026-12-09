@@ -2405,6 +2405,27 @@ let pick = efunction
              "datatype Outer : int\n" ^
              "datacons Wrap : ∀n, a[a = Box n]. a ⟶ Outer n\n" ^
              "let f : ∀n[n ≤ -1]. Outer n → Bool = fun o -> assert false"));
+        "polynomial expansion limit in constructor bounds does not abort unrelated inference" >:: (fun () ->
+          let vars = List.init 65 (fun i -> Printf.sprintf "n%d" i) in
+          let binders = String.concat ", " ("n" :: "a" :: "m" :: vars) in
+          let sum = String.concat " + " vars in
+          let source =
+            "datatype Box : int\n" ^
+            "datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Box n\n" ^
+            "datatype Big : int\n" ^
+            Printf.sprintf
+              "datacons Pack : ∀%s[a = Box (m * m) ∧ m = %s]. a ⟶ Big n\n"
+              binders sum ^
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let f = fun x -> need x" in
+          let (schemes, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source source in
+                res, List.memq Strategy.value_patterns (Strategy.reached ())) in
+          assert_bool "unrelated function must not reach value_patterns" (not reached);
+          InvarGenT.check_annotated annot;
+          assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
+            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
       ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->

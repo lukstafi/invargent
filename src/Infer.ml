@@ -898,9 +898,15 @@ let constructor_value_bounds decls =
       | _ -> [] in
     let next = List.map (fun (name,_,rules,pool) ->
         let checks = List.map (fun (guard,fields,args,loc) ->
-            let state = NumS.satisfiable (guard @ concat_map (child loc) fields) in
-            fun bound -> match state with Left _ -> true | Right state ->
-              NumS.implies_cnj state [index_bound args loc bound]) rules in
+            match
+              try Some (NumS.satisfiable (guard @ concat_map (child loc) fields))
+              with NumS.Projection_limit -> None
+            with
+            | None -> fun _ -> false
+            | Some (Left _) -> fun _ -> true
+            | Some (Right state) -> fun bound ->
+              try NumS.implies_cnj state [index_bound args loc bound]
+              with NumS.Projection_limit -> false) rules in
         let prior = List.assoc name previous in
         name, List.filter (fun bound -> List.mem bound prior ||
             List.for_all (fun check -> check bound) checks) pool)
