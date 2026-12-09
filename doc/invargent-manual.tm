@@ -1292,6 +1292,29 @@
     <verbatim|function> nodes annotated. This option additionally annotates
     <verbatim|let>..<verbatim|in> nodes with types in the regenerated
     <verbatim|.ml> file.
+
+    <item*|<verbatim|-check_rlimit>>Base resource limit for each solver query
+    of the independent SMT checker (default 1000000). Because resource counts
+    do not depend on machine speed or load, this limit gives reproducible
+    verdicts across machines for a given solver version. Under
+    <verbatim|z3>, the checker scales this base limit per tactic step (ten
+    times for plain queries, <verbatim|default>, and <verbatim|qsat>; one
+    hundred times for <verbatim|qe>).
+
+    <item*|<verbatim|-check_timeout>>Wall-clock time limit in milliseconds
+    for each solver query of the independent SMT checker, and a shared
+    wall-clock budget for follow-up diagnosis queries (default 10000). Each
+    obligation check runs without an overall deadline, so each solver step
+    gets the full limit. Under <verbatim|z3>, a quantified obligation runs a
+    portfolio of two or three tactics in turn (<verbatim|qsat> and
+    <verbatim|qe>, preceded by <verbatim|default> when needed), so one
+    obligation can take up to three times <verbatim|-check_timeout>. When a
+    program check fails, its follow-up diagnosis queries share a single
+    budget of <verbatim|-check_timeout> milliseconds, with each query and
+    portfolio step getting at most what remains. With
+    <verbatim|-check_timeout 0>, no solver step has a wall-clock limit and
+    diagnosis has no wall-clock budget. The solver's resource limit
+    (<verbatim|-check_rlimit>) alone bounds each query.
   </description>
 
   Let us have a look at tests from the <verbatim|examples> direcotory that
