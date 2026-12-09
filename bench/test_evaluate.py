@@ -487,22 +487,29 @@ class ExportOnlyTest(unittest.TestCase):
                         "binomial_heap", "binomial_heap_nonrec", "broader_guard",
                         "liquid_bcopy", "liquid_bcopy_simpler"]
 
-            def export(directory, check_timeout):
+            def export(directory, check_timeout=None):
                 out = os.path.join(scratch, directory)
-                proc = run_evaluate([
+                cmd = [
                     "--export-only", "--compiler", compiler, "--jobs", "2",
-                    "--infer-timeout", "1", "--check-timeout", check_timeout,
+                    "--infer-timeout", "1",
                     "--solvers", "golem", "--out", out,
-                ] + programs, env=dict(os.environ, PATH=scratch))
+                ]
+                if check_timeout is not None:
+                    cmd += ["--check-timeout", check_timeout]
+                proc = run_evaluate(cmd + programs, env=dict(os.environ, PATH=scratch))
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(os.listdir(out), ["export_only.csv"])
                 return os.path.join(out, "export_only.csv")
 
-            baseline = export("baseline", "60000")
+            baseline = export("baseline")
             header, fields, records = evaluate.read_csv_with_header(baseline)
             meta = evaluate.parse_header_meta(header)
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(compiler))
             self.assertEqual(meta["invargent"], "unknown (supplied binary)")
+            self.assertEqual(
+                meta["limits"],
+                "InvarGenT 1 s per program, checker -check_timeout 60000 (60 s)",
+            )
             self.assertNotIn("golem", fields)
             self.assertNotIn("answer_solves", fields)
             self.assertEqual([r["program"] for r in records], programs)
@@ -512,7 +519,7 @@ class ExportOnlyTest(unittest.TestCase):
                 for program in programs
             ])
             for row in records:
-                self.assertEqual(row["flags"], "-check_timeout 60000")
+                self.assertEqual(row["flags"], "")
                 self.assertEqual(row["fixture_sha256"], evaluate.fixture_sha256(row["program"]))
             by_name = {r["program"]: r for r in records}
             for program, expected in (("affine_tag", "undecided"), ("avl_tree", ""),
@@ -539,10 +546,13 @@ class ExportOnlyTest(unittest.TestCase):
 
             changed = run_compare(baseline, export("changed", "30000"))
             self.assertEqual(changed.returncode, 0, changed.stderr)
-            self.assertEqual(changed.stdout.count(
-                "input changed: flags ('-check_timeout 60000' -> '-check_timeout 30000')"
-            ), len(programs), changed.stdout)
-            self.assertNotIn("Run limits changed", changed.stdout)
+            self.assertIn(
+                "Run limits changed: limits ("
+                "'InvarGenT 1 s per program, checker -check_timeout 60000 (60 s)' -> "
+                "'InvarGenT 1 s per program, checker -check_timeout 30000 (30 s)')",
+                changed.stdout,
+            )
+            self.assertNotIn("input changed: flags", changed.stdout)
             self.assertNotIn("Only timings changed.", changed.stdout)
 
             same = run_compare(baseline, export("same", "60000"))
@@ -580,12 +590,18 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertTrue(meta.get(key), f"missing {key} in results.csv header")
             self.assertEqual(meta["invargent"], evaluate.invargent_rev())
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
+            expected_limits = (
+                "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
+                "each CHC solver 60 s"
+            )
+            self.assertEqual(meta["limits"], expected_limits)
             rows = {r["program"]: r for r in csv_rows}
             self.assertEqual(set(rows), set(SMOKE_PROGRAMS))
             for prog in SMOKE_PROGRAMS:
                 self.assertEqual(rows[prog]["invargent"], "accepts", prog)
                 self.assertEqual(rows[prog]["spacer"], "sat", prog)
                 self.assertEqual(rows[prog]["spacer_model"], "passes", prog)
+                self.assertEqual(rows[prog]["flags"], "", prog)
                 self.assertEqual(
                     rows[prog]["fixture_sha256"],
                     evaluate.fixture_sha256(prog),
@@ -596,6 +612,8 @@ class EvaluateSmokeTest(unittest.TestCase):
             for key in ("invargent:", "compiler_sha256:", "z3:", "box:", "limits:"):
                 self.assertIn(key, md)
                 self.assertIn(key, tc)
+            self.assertIn("- limits: " + expected_limits, md)
+            self.assertIn("limits: " + expected_limits, tc.splitlines())
             for skipped in ("eldarica", "golem"):
                 status = "not run" if shutil.which(evaluate.SOLVERS[skipped]["exe"]) else "not installed"
                 line = f"{skipped}: {status}"
@@ -940,6 +958,11 @@ class EvaluateSmokeTest(unittest.TestCase):
             meta = evaluate.parse_header_meta(header)
             for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in entry_any.csv header")
+            expected_limits = (
+                "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
+                "each CHC solver 60 s"
+            )
+            self.assertEqual(meta["limits"], expected_limits)
             self.assertIn("any_answer_stops_at_json", fieldnames)
             self.assertIn("any_answer_stops_at_int_json", fieldnames)
             self.assertIn("fixture_sha256", fieldnames)
@@ -961,6 +984,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                 ["the entry of bcopy"],
             )
             first_md = read_text(md_path)
+            self.assertIn("- limits: " + expected_limits, first_md)
             self.assertIn("Every definite verdict agrees with the prediction for its reading.", first_md)
             for skipped in ("eldarica", "golem"):
                 status = "not run" if shutil.which(evaluate.SOLVERS[skipped]["exe"]) else "not installed"
@@ -986,10 +1010,13 @@ class EvaluateSmokeTest(unittest.TestCase):
             md_path = os.path.join(out, "floor_division.md")
             header, _, rows = evaluate.read_csv_with_header(csv_path)
             meta = evaluate.parse_header_meta(header)
-            for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limit"):
+            for key in ("invargent", "compiler_sha256", "z3", "box", "machine", "limits"):
                 self.assertTrue(meta.get(key), f"missing {key} in floor_division.csv")
+            expected_limits = "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s)"
+            self.assertEqual(meta["limits"], expected_limits)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["program"], "liquid_bcopy")
+            self.assertEqual(rows[0]["flags"], "")
             self.assertEqual(
                 rows[0]["fixture_sha256"], evaluate.fixture_sha256("liquid_bcopy")
             )
@@ -997,6 +1024,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(md.count("- z3: "), 1)
             self.assertIn("- box: ", md)
             self.assertIn("- compiler_sha256: ", md)
+            self.assertIn("- limits: " + expected_limits, md)
 
     def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
         gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
@@ -1983,9 +2011,9 @@ class ManifestTagsTest(unittest.TestCase):
                 ("with_entry_any_render", ["--reached-only", "--entry-any-render"],
                  "--reached-only cannot be combined with ablation or entry comparison"),
                 ("with_compiler", ["--reached-only", "--compiler", sys.executable, "broader_guard"],
-                 "--compiler and --check-timeout require --export-only"),
+                 "--compiler requires --export-only"),
                 ("with_check_timeout", ["--reached-only", "--check-timeout", "1000", "broader_guard"],
-                 "--compiler and --check-timeout require --export-only"),
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
             ]
             for label, extra_args, expected_err in cases:
                 with self.subTest(label=label):
@@ -2660,6 +2688,189 @@ class SelectionValidationTest(unittest.TestCase):
             self.assertIn("selection matches no programs", proc.stderr)
             self.assertEqual(read_text(existing_csv), "sentinel\n")
             self.assertFalse(os.path.exists(dune_trap))
+
+
+class CheckerTimeoutTest(unittest.TestCase):
+    def test_evaluate_and_entry_any_pass_checker_timeout_to_every_invargent_call(self):
+        horn_text = (
+            "; pre_f: description\n"
+            "; Clauses: 1 rules, 1 queries.\n"
+            "; Existential heads: 0.\n"
+            "; Quantified bodies: 0.\n"
+            "; Entries (-horn_entry inferred): f\n"
+            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
+            "(check-sat)\n"
+        )
+        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+
+        for configured, expected in ((None, "60000"), (1500, "1500"), (0, "0")):
+            with self.subTest(check_timeout=configured):
+                invargent_cmds = []
+
+                def fake_run(cmd, timeout, cwd=None, stdin=None):
+                    if cmd[0] == evaluate.EXE:
+                        invargent_cmds.append(list(cmd))
+                        if "-horn" in cmd:
+                            horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                            with open(horn_path, "w", encoding="utf-8") as f:
+                                f.write(horn_text)
+                        if "-no_sig" not in cmd:
+                            with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
+                                f.write(gadti_text)
+                        return 0, "", 0.01
+                    return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", 0.01
+
+                row = ["broader_guard", "sprint", "-prefer_guess", "", ""]
+                args = types.SimpleNamespace(
+                    infer_timeout=180,
+                    chc_timeout=60,
+                    check_timeout=configured,
+                    entry="any",
+                    export_only=False,
+                    compiler=None,
+                    keep=False,
+                )
+                with mock.patch.object(evaluate, "run", side_effect=fake_run):
+                    res = evaluate.evaluate(row, args, ["spacer", "spacer_int"])
+
+                self.assertEqual(res["invargent"], "accepts")
+                self.assertEqual(res["flags"], "-prefer_guess")
+                # Typing check + int export/answer + default answer + 2 default
+                # model checks + 2 entry-any exports/answers + 2 entry-any model checks.
+                self.assertEqual(len(invargent_cmds), 9)
+                for cmd in invargent_cmds:
+                    idx = cmd.index("-check_timeout")
+                    self.assertEqual(cmd[idx + 1], expected, cmd)
+                    self.assertIn("-prefer_guess", cmd)
+
+    def test_cli_check_timeout_provenance_and_manifest_flags(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-check-timeout-cli-", dir=temp_parent()
+        ) as scratch:
+            cases = [
+                ("default", [], "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), each CHC solver 60 s"),
+                ("ms", ["--check-timeout", "1500"], "InvarGenT 180 s per program, checker -check_timeout 1500 ms, each CHC solver 60 s"),
+                ("zero", ["--check-timeout", "0"], "InvarGenT 180 s per program, checker -check_timeout 0 (resource limit alone), each CHC solver 60 s"),
+            ]
+            for label, extra, expected_limits in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_evaluate([
+                        "--no-build", "--jobs", "1", "--solvers", "",
+                        "--out", out,
+                    ] + extra + ["broader_guard"])
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    header, _, rows = evaluate.read_csv_with_header(
+                        os.path.join(out, "results.csv")
+                    )
+                    meta = evaluate.parse_header_meta(header)
+                    self.assertEqual(meta["limits"], expected_limits)
+                    self.assertEqual(rows[0]["flags"], "")
+                    self.assertIn(
+                        "- limits: " + expected_limits,
+                        read_text(os.path.join(out, "results.md")),
+                    )
+                    self.assertIn(
+                        "limits: " + expected_limits,
+                        read_text(os.path.join(out, "toolchain.txt")).splitlines(),
+                    )
+
+    def test_floor_division_passes_checker_timeout_and_records_limits(self):
+        recorded = []
+
+        def fake_run(cmd, timeout, cwd=None, stdin=None):
+            recorded.append(list(cmd))
+            with open(os.path.join(cwd, "liquid_bcopy.gadti"), "w", encoding="utf-8") as f:
+                f.write("val f : Integer 0\n")
+            return 0, "", 0.01
+
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            floor_division.run_one("liquid_bcopy", ["-prefer_guess"], "let x = 0\n", 180)
+            floor_division.run_one(
+                "liquid_bcopy", ["-prefer_guess"], "let x = 0\n", 180, check_timeout=2500
+            )
+            floor_division.run_one(
+                "liquid_bcopy", [], "let x = 0\n", 180, check_timeout=0
+            )
+        self.assertEqual(len(recorded), 3)
+        for cmd, expected in zip(recorded, ("60000", "2500", "0")):
+            idx = cmd.index("-check_timeout")
+            self.assertEqual(cmd[idx + 1], expected, cmd)
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-floor-timeout-", dir=temp_parent()
+        ) as scratch:
+            out = os.path.join(scratch, "custom")
+            proc = run_floor([
+                "--no-build", "--check-timeout", "2500", "--out", out, "liquid_bcopy",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            header, _, rows = evaluate.read_csv_with_header(
+                os.path.join(out, "floor_division.csv")
+            )
+            meta = evaluate.parse_header_meta(header)
+            expected = "InvarGenT 180 s per program, checker -check_timeout 2500 ms"
+            self.assertEqual(meta["limits"], expected)
+            self.assertEqual(rows[0]["flags"], "")
+            self.assertIn("- limits: " + expected, read_text(os.path.join(out, "floor_division.md")))
+
+            neg_out = os.path.join(scratch, "neg")
+            neg = run_floor(["--no-build", "--check-timeout", "-1", "--out", neg_out, "liquid_bcopy"])
+            self.assertNotEqual(neg.returncode, 0)
+            self.assertIn("--check-timeout must be non-negative", neg.stderr)
+            self.assertFalse(os.path.exists(neg_out))
+
+    def test_non_checker_modes_and_negative_check_timeout_rejected(self):
+        # Ablation and recheck run with -no_check and never pass -check_timeout.
+        seen_cmds = []
+
+        def fake_run(cmd, timeout, cwd=None, stdin=None):
+            seen_cmds.append(list(cmd))
+            with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
+                f.write("val f : Integer 0\n")
+            return 0, "Strategies reached: \n", 0.01
+
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            evaluate.infer_alone(
+                ["broader_guard", "sprint", "", "", ""],
+                types.SimpleNamespace(infer_timeout=180),
+                [],
+                b"let x = 0\n",
+            )
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertIn("-no_check", seen_cmds[0])
+        self.assertNotIn("-check_timeout", seen_cmds[0])
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-check-timeout-reject-", dir=temp_parent()
+        ) as scratch:
+            cases = [
+                ("ablation", ["--ablation", "--check-timeout", "60000", "broader_guard"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("ablation_full", ["--ablation-full", "--check-timeout", "60000", "broader_guard"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("recheck", ["--recheck", "--check-timeout", "60000"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("ablation_render", ["--ablation-render", "--check-timeout", "60000"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("reached_only", ["--reached-only", "--check-timeout", "60000", "broader_guard"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("entry_any_render", ["--entry-any-render", "--check-timeout", "60000"],
+                 "--check-timeout cannot be used with ablation, reached-only, or render modes"),
+                ("negative_default", ["--no-build", "--solvers", "", "--check-timeout", "-1", "broader_guard"],
+                 "--check-timeout must be non-negative"),
+                ("negative_entry_any", ["--no-build", "--entry", "any", "--check-timeout", "-1", "broader_guard"],
+                 "--check-timeout must be non-negative"),
+                ("negative_export_only", ["--no-build", "--export-only", "--check-timeout", "-1", "broader_guard"],
+                 "--check-timeout must be non-negative"),
+            ]
+            for label, extra, expected_err in cases:
+                with self.subTest(label=label):
+                    out = os.path.join(scratch, label)
+                    proc = run_evaluate(["--out", out] + extra)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertFalse(os.path.exists(out), label)
 
 
 class DoctestTest(unittest.TestCase):

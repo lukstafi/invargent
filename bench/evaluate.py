@@ -132,6 +132,46 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
 EXE = os.path.join(ROOT, "_build", "default", "src", "Main.exe")
+# Matches CI's INVARGENT_CHECK_TIMEOUT_MS so the resource limit decides each
+# obligation across machines while still bounding runaway queries.
+DEFAULT_CHECK_TIMEOUT_MS = 60000
+
+
+def effective_check_timeout(args):
+    """Configured -check_timeout value in ms for checker-running modes."""
+    timeout = getattr(args, "check_timeout", None)
+    return DEFAULT_CHECK_TIMEOUT_MS if timeout is None else timeout
+
+
+def checker_timeout_flags(args):
+    return ["-check_timeout", str(effective_check_timeout(args))]
+
+
+def format_checker_limit(timeout_ms):
+    """Format the configured -check_timeout value for the `limits` header.
+
+    >>> format_checker_limit(60000)
+    'checker -check_timeout 60000 (60 s)'
+    >>> format_checker_limit(1500)
+    'checker -check_timeout 1500 ms'
+    >>> format_checker_limit(0)
+    'checker -check_timeout 0 (resource limit alone)'
+    """
+    if timeout_ms == 0:
+        return "checker -check_timeout 0 (resource limit alone)"
+    if timeout_ms % 1000 == 0:
+        return "checker -check_timeout %d (%d s)" % (timeout_ms, timeout_ms // 1000)
+    return "checker -check_timeout %d ms" % timeout_ms
+
+
+def limits_line(args, *, include_chc=True):
+    parts = [
+        "InvarGenT %d s per program" % args.infer_timeout,
+        format_checker_limit(effective_check_timeout(args)),
+    ]
+    if include_chc:
+        parts.append("each CHC solver %d s" % args.chc_timeout)
+    return "limits: " + ", ".join(parts)
 
 
 def run(cmd, timeout, cwd=None, stdin=None):
@@ -627,7 +667,7 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
             status, out, _ = run(
                 [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
                  col + ".model"] + entry + (["-horn_int"] if spec["int"] else [])
-                + flags + [gadt],
+                + flags + checker_timeout_flags(args) + [gadt],
                 args.infer_timeout, cwd=work)
             res[col + "_model"] = undecided_or(status, out)
 
@@ -709,12 +749,14 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     gadt = name + ".gadt"
     entry = ["-horn_entry", "any"]
     base = [EXE, "-no_verif", "-no_ml", "-no_sig"] + entry
+    check_flags = checker_timeout_flags(args)
     horn_any = os.path.join(work, name + ".any.smt2")
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
     status, out, complete = export(
-        base + ["-horn", name + ".any.smt2", "-horn_check_answer"] + flags + [gadt],
+        base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
+        + flags + check_flags + [gadt],
         horn_any, res, args, work)
     if not complete:
         res["any_export"] = "error"
@@ -734,7 +776,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     if any(SOLVERS[s]["int"] for s in solvers):
         status, out, complete = export(
             base + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"]
-            + flags + [gadt], horn_any_int, res, args, work)
+            + flags + check_flags + [gadt], horn_any_int, res, args, work)
         if complete:
             res["any_answer_solves_int"] = undecided_or(status, out)
             res["any_answer_stops_at_int"] = checker_items(out)
@@ -771,8 +813,7 @@ def expected_for(res, solver):
 def evaluate(row, args, solvers):
     name, tier, flags, _tags, note = row
     flags = flags.split()
-    if args.export_only and args.check_timeout is not None:
-        flags += ["-check_timeout", str(args.check_timeout)]
+    check_flags = checker_timeout_flags(args)
     work = tempfile.mkdtemp(prefix="invargent-bench-")
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
@@ -790,7 +831,8 @@ def evaluate(row, args, solvers):
             res["assertion_hints"] = len(ASSERTION.findall(code))
         compiler = args.compiler or EXE
         status, out, secs = run(
-            [compiler, "-no_verif", "-no_ml", "-horn", name + ".smt2"] + flags + [gadt],
+            [compiler, "-no_verif", "-no_ml", "-horn", name + ".smt2"]
+            + flags + check_flags + [gadt],
             args.infer_timeout, cwd=work)
         res["infer_time"] = "%.2f" % secs
         if status is None:
@@ -846,7 +888,8 @@ def evaluate(row, args, solvers):
             # The integer reading, and InvarGenT's answer checked against it.
             status, out, _ = run(
                 [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_int", "-horn",
-                 name + ".int.smt2", "-horn_check_answer"] + flags + [gadt],
+                 name + ".int.smt2", "-horn_check_answer"]
+                + flags + check_flags + [gadt],
                 args.infer_timeout, cwd=work)
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
@@ -857,7 +900,7 @@ def evaluate(row, args, solvers):
             # no more than the problem InvarGenT solved.
             status, out, _ = run(
                 [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_check_answer"]
-                + flags + [gadt], args.infer_timeout, cwd=work)
+                + flags + check_flags + [gadt], args.infer_timeout, cwd=work)
             res["answer_solves"] = undecided_or(status, out)
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
         if args.entry == "any" and st["predicates"] \
@@ -1646,7 +1689,7 @@ def write_export_only(results, tc, args):
                "quantified", "flags", "fixture_sha256", "note", "detail"]
     path = os.path.join(args.out, "export_only.csv")
     with open(path, "w", encoding="utf-8", newline="") as f:
-        for line in tc + [f"limit: InvarGenT {args.infer_timeout} s per program"]:
+        for line in tc + [limits_line(args, include_chc=False)]:
             f.write(f"# {line}\n")
         w = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
         w.writeheader()
@@ -1689,8 +1732,7 @@ def markdown(results, solvers, tc, args):
     out = ["# InvarGenT and CHC solvers on the benchmark set", ""]
     out += ["Generated by `bench/evaluate.py`. Toolchain and machine:", ""]
     out += ["- " + l for l in tc]
-    out += ["- limits: InvarGenT %d s per program, each CHC solver %d s"
-            % (args.infer_timeout, args.chc_timeout), ""]
+    out += ["- " + limits_line(args), ""]
     out += ["The CHC problem keeps the type shapes of InvarGenT's answer and asks for "
             "its numeric constraints. Each definition that no later definition uses "
             "starts from the precondition InvarGenT inferred for it (`-horn_entry "
@@ -1826,8 +1868,7 @@ def disagreements(rs, solvers):
 def entry_any_markdown(rs, solvers, tc, args=None):
     header = list(tc)
     if args is not None and not any(l.startswith("limits: ") for l in header):
-        header.append("limits: InvarGenT %d s per program, each CHC solver %d s"
-                      % (args.infer_timeout, args.chc_timeout))
+        header.append(limits_line(args))
     ints = [s for s in solvers if SOLVERS[s]["int"]]
     unsat_some = [r for r in rs if any(r.get("any_" + s) == "unsat" for s in solvers)]
     unsat_all = [r for r in unsat_some if all(r.get("any_" + s) == "unsat" for s in solvers)]
@@ -2032,8 +2073,7 @@ def write_entry_any(results, solvers, tc, args):
     cols += ["any_export_note", "flags", "fixture_sha256"]
     header = list(tc)
     if args is not None and not any(l.startswith("limits: ") for l in header):
-        header.append("limits: InvarGenT %d s per program, each CHC solver %d s"
-                      % (args.infer_timeout, args.chc_timeout))
+        header.append(limits_line(args))
     with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
@@ -2134,7 +2174,9 @@ def main():
                     help="run the compiler and Horn export only and write export_only.csv")
     ap.add_argument("--compiler", help="with --export-only, use this binary and skip the build")
     ap.add_argument("--check-timeout", type=int, metavar="MS",
-                    help="with --export-only, pass -check_timeout MS to the compiler")
+                    help="value in ms passed to the compiler's -check_timeout "
+                    "(default %d; 0 uses the resource limit alone)"
+                    % DEFAULT_CHECK_TIMEOUT_MS)
     ap.add_argument("--ablation", action="store_true",
                     help="run InvarGenT alone with each proposal strategy off in turn, "
                     "and write ablation.{csv,md} instead of the solver table")
@@ -2163,8 +2205,15 @@ def main():
         ap.error("--export-only cannot be combined with ablation, reached-only, or entry comparison")
     if args.reached_only and (ablation_mode or args.entry == "any" or args.entry_any_render):
         ap.error("--reached-only cannot be combined with ablation or entry comparison")
-    if not args.export_only and (args.compiler is not None or args.check_timeout is not None):
-        ap.error("--compiler and --check-timeout require --export-only")
+    if not args.export_only and args.compiler is not None:
+        ap.error("--compiler requires --export-only")
+    if args.check_timeout is not None:
+        if ablation_mode or args.reached_only or args.entry_any_render:
+            ap.error(
+                "--check-timeout cannot be used with ablation, reached-only, or render modes"
+            )
+        if args.check_timeout < 0:
+            ap.error("--check-timeout must be non-negative")
     if args.compiler is not None:
         args.compiler = os.path.abspath(args.compiler)
         if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):
@@ -2271,10 +2320,9 @@ def main():
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
         + ["flags", "fixture_sha256", "note", "detail"] + METRIC_COLUMNS
-    limits_line = "limits: InvarGenT %d s per program, each CHC solver %d s" % (
-        args.infer_timeout, args.chc_timeout)
+    limits = limits_line(args)
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
-        for l in tc + [limits_line]:
+        for l in tc + [limits]:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
@@ -2283,7 +2331,7 @@ def main():
     with open(os.path.join(args.out, "results.md"), "w") as f:
         f.write(markdown(results, solvers, tc, args))
     with open(os.path.join(args.out, "toolchain.txt"), "w") as f:
-        f.write("\n".join(tc + [limits_line]) + "\n")
+        f.write("\n".join(tc + [limits]) + "\n")
     print("Wrote %s/results.{csv,md}" % args.out, file=sys.stderr)
 
 
