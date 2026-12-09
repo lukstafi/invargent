@@ -1,0 +1,7 @@
+datatype A
+
+datacons A : A
+
+datacons B : A
+
+val f : ∀n[n ≤ 0]. Integer n → A → Integer 1

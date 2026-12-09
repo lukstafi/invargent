@@ -709,6 +709,63 @@ let tests = "NumS" >::: [
       ("mixed negation_elim must not mention variable i from the unsat guard: " ^
        Format.asprintf "%a" pr_formula mixed_ans)
       (not (VarSet.mem i (fvs_formula mixed_ans))));
+  "negation_elim_pre_solved prefers premise-killing guards over conclusion-refuting negations (#323)" >:: (fun () ->
+    let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+    let bvs = vars_of_list [n; m] in
+    let prem1 = satisfiable_exn (numeric_formula "1≤n")
+    and full1 = satisfiable_exn (numeric_formula "1≤n ∧ m=n")
+    and prem2 = satisfiable_exn (numeric_formula "n≤0")
+    and full2 = satisfiable_exn (numeric_formula "n≤0 ∧ m=1") in
+    let verif_pairs = [Lazy.from_val prem1, full1; Lazy.from_val prem2, full2] in
+    let assert_kills_premise label bad =
+      let ans = negation_elim_pre_solved q ~bvs ~verif_cns:verif_pairs [bad, dummy_loc, None] in
+      let msg = label ^ ": got " ^ Format.asprintf "%a" pr_formula ans in
+      assert_bool (msg ^ " must kill 1≤n")
+        (match satisfiable (ans @ numeric_formula "1≤n") with Left _ -> true | Right _ -> false);
+      assert_bool (msg ^ " must preserve n≤0 ∧ m=1")
+        (match satisfiable ~state:full2 ans with Right _ -> true | Left _ -> false);
+      assert_bool (msg ^ " must imply n≤0")
+        (implies_cnj (satisfiable_exn ans) (numeric_formula "n≤0")) in
+    (* Both atom orders and the equation-rewritten form [m=n ∧ 1≤m] pick [n≤0]. *)
+    assert_kills_premise "eq before guard" (numeric_formula "m=n ∧ 1≤n");
+    assert_kills_premise "guard before eq" (numeric_formula "1≤n ∧ m=n");
+    assert_kills_premise "simplified onto m" (numeric_formula "m=n ∧ 1≤m");
+    (* Control: without premises, negation_elim breaks the broken=1 tie by larger
+       formula_size and picks a negation that leaves 1≤n satisfiable. *)
+    let no_prem_ans =
+      negation_elim q ~bvs ~verif_cns:[full1; full2] [numeric_formula "m=n ∧ 1≤n", dummy_loc] in
+    assert_bool
+      ("without premises, tie should leave 1≤n satisfiable; got " ^
+       Format.asprintf "%a" pr_formula no_prem_ans)
+      (match satisfiable (no_prem_ans @ numeric_formula "1≤n") with Right _ -> true | Left _ -> false);
+    (* Eq two-sided tie: 1≤n refutes [n=0] while leaving [0≤n] alive; n≤-1 kills [0≤n]. *)
+    let eq_verif =
+      [Lazy.from_val (satisfiable_exn (numeric_formula "0≤n")),
+       satisfiable_exn (numeric_formula "n=0")] in
+    let eq_ans =
+      negation_elim_pre_solved q ~bvs:(VarSet.singleton n) ~verif_cns:eq_verif
+        [numeric_formula "n=0", dummy_loc, None] in
+    assert_bool
+      ("Eq tie must pick premise-killing n≤-1; got " ^ Format.asprintf "%a" pr_formula eq_ans)
+      (match satisfiable (eq_ans @ numeric_formula "0≤n") with Left _ -> true | Right _ -> false);
+    (* All-refuted sentinel: when every candidate has broken=refuted=n_live, still pick one. *)
+    let all_refuted_verif =
+      [Lazy.from_val (satisfiable_exn []), satisfiable_exn (numeric_formula "n=0")] in
+    let all_refuted_ans =
+      negation_elim_pre_solved q ~bvs:(VarSet.singleton n) ~verif_cns:all_refuted_verif
+        [numeric_formula "n=0", dummy_loc, None] in
+    assert_bool "all-refuted branch must still return a non-empty guard" (all_refuted_ans <> []);
+    assert_bool "all-refuted guard must exclude n=0"
+      (match satisfiable (all_refuted_ans @ numeric_formula "n=0") with Left _ -> true | Right _ -> false);
+    (* Equal (broken, refuted) ties still break by larger formula_size. *)
+    let tie_state = satisfiable_exn (numeric_formula "1≤n ∧ 1≤m") in
+    let tie_ans =
+      negation_elim_pre_solved q ~bvs ~verif_cns:[Lazy.from_val tie_state, tie_state]
+        [numeric_formula "1≤n ∧ 2≤n+m", dummy_loc, None] in
+    assert_bool
+      ("equal (broken, refuted) tie must keep larger formula_size; got " ^
+       Format.asprintf "%a" pr_formula tie_ans)
+      (VarSet.mem m (fvs_formula tie_ans)));
   "guarded budget caps repeated separating_guard row limits without breaking unsat checks (#251)" >:: (fun () ->
     let i = VNam (Int_sort, "i")
     and j = VNam (Int_sort, "j")

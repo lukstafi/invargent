@@ -1,0 +1,4 @@
+datatype A
+datacons A : A
+datacons B : A
+let f = fun n -> if 1 <= n then (function A -> assert false | B -> n) else (function _ -> 1)

@@ -3138,6 +3138,24 @@ let pick = efunction
       "an opaque guard admits a type valid on either outcome" >::
         run_example ~nodeadcode:false "opaque_guard";
       "a guard inside an opened package excludes both marked calls" >:: run_example "guard_contract";
+      "a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)" >::
+        run_example ~nodeadcode:false "guard_kills_sibling_arm";
+      "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
+        let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            let ok_source =
+              source ^
+              "\nexternal let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"" ^
+              "\nlet ok = check (f 0 A)" in
+            let sigs, annot = infer_source ok_source in
+            let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
+            assert_bool actual
+              (equal_signature_tokens "∀n[n ≤ 0]. Integer n → A → Integer 1" actual);
+            check_and_run annot;
+            assert_rejects "positive argument violates f's inferred precondition" Num_abduction
+              (source ^ "\nlet bad = f 1 A")));
       "arithmetic can wrap before a constructor match" >::
         run_example ~nodeadcode:false "guard_overflow";
       "a local guard helper can keep its inferred index" >::
@@ -3525,8 +3543,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             name >:: (fun () ->
                 assert_rejects "unreachable numeric real-code arm under default flags"
                   Unreachable_arm (input_file (example_path name ^ ".gadt"))))
-          ["guard_overflow"; "local_guard_helper"; "only_guarded_arm"; "opaque_guard";
-           "separate_precondition"];
+          ["guard_kills_sibling_arm"; "guard_overflow"; "local_guard_helper";
+           "only_guarded_arm"; "opaque_guard"; "separate_precondition"];
       "#205: extremum split rejects when a guard excludes the surviving case" >:: (fun () ->
         let source =
           "datatype Pair : int * int\n" ^

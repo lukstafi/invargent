@@ -444,10 +444,15 @@ val negation_elim :
   (NumDefs.formula * Defs.loc) list ->
   NumDefs.formula
 (** Like {!negation_elim}, reusing pre-solved states from the caller's
-    liveness check when available instead of solving each guard again. *)
+    liveness check when available instead of solving each guard again.
+    Each entry of [verif_cns] pairs the lazy premise state of a verification
+    branch with the full state of its premise and conclusions; on tied
+    contradiction counts, candidates that kill a branch's premise are
+    preferred to those that leave the premise satisfiable while contradicting
+    its conclusion, with {!NumDefs.formula_size} as the next tie-break. *)
 val negation_elim_pre_solved :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
-  verif_cns:state list ->
+  verif_cns:(state Lazy.t * state) list ->
   (NumDefs.formula * Defs.loc * state option) list ->
   NumDefs.formula
 val separate_subst :

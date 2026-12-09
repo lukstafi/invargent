@@ -69,6 +69,7 @@ four_state_interval	sprint			assert false form (#74)
 fractional_guard_result	sprint			assert false form (#74)
 function_alias	sprint			
 guard_contract	sprint			assert false form (#74)
+guard_kills_sibling_arm	sprint	-allow_dead_code		
 guard_overflow	sprint	-allow_dead_code		
 guarded_client_key	sprint			
 guarded_interval_bands	sprint			assert false form (#74)
