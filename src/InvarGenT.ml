@@ -145,12 +145,15 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
           cmd res;
         res) in
     if res <> 0 then (
-      (* Move a failing export aside so a rerun without -overwrite_ml
-         regenerates and rechecks it instead of treating it as a user's .ml. *)
+      (* Move a failing export aside (or remove it if the rename fails) so a
+         rerun without -overwrite_ml regenerates and rechecks it instead of
+         treating it as a user's .ml. *)
       let failed_ml_fname = ml_fname ^ ".failed" in
       let move_outcome =
-        try Sys.rename ml_fname failed_ml_fname; Ok ()
-        with Sys_error msg -> Error msg in
+        try Sys.rename ml_fname failed_ml_fname; `Moved
+        with Sys_error msg ->
+          (try Sys.remove ml_fname; `Removed msg
+           with Sys_error _ -> `Left msg) in
       if do_sig then
         Format.printf
           "InvarGenT: Wrote interface %s, but OCaml export %s did not compile."
@@ -159,10 +162,15 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
         Format.printf
           "InvarGenT: OCaml export %s did not compile." ml_fname;
       match move_outcome with
-      | Ok () ->
+      | `Moved ->
         Format.printf " Moved the failed export to %s.@\n%!" failed_ml_fname
-      | Error msg ->
-        Format.printf " Could not move %s to %s (%s). Left %s in place.@\n%!"
+      | `Removed msg ->
+        Format.printf
+          " Could not move %s to %s (%s). Removed %s so a rerun regenerates it.@\n%!"
+          ml_fname failed_ml_fname msg ml_fname
+      | `Left msg ->
+        Format.printf
+          " Could not move %s to %s (%s) and left %s in place. Rerun with -overwrite_ml.@\n%!"
           ml_fname failed_ml_fname msg ml_fname);
     Some res)
   else None

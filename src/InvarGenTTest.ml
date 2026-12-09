@@ -414,6 +414,14 @@ let pr_process_status = function
   | Unix.WSIGNALED n -> Printf.sprintf "WSIGNALED %d" n
   | Unix.WSTOPPED n -> Printf.sprintf "WSTOPPED %d" n
 
+let write_text_file path text =
+  let channel = open_out path in
+  Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
+      output_string channel text; close_out channel)
+
+let remove_if_exists path =
+  if Sys.file_exists path then Sys.remove path
+
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
     instead of passing as the expected rejection. *)
@@ -1904,12 +1912,10 @@ test (let rec g : Integer = 1 in g)
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
         Fun.protect ~finally:(fun () ->
-            List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
+            List.iter (fun ext -> remove_if_exists (base ^ ext))
               [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
-            let write path text =
-              let channel = open_out path in output_string channel text; close_out channel in
-            write source "let x = 1";
-            write (base ^ ".ml") "let x : int = \"stale\"";
+            write_text_file source "let x = 1";
+            write_text_file (base ^ ".ml") "let x : int = \"stale\"";
             Terms.reset_state (); Infer.reset_state ();
             let status = InvarGenT.process_file ~do_ml:true ~overwrite_ml:false
                 ~check:ignore source in
@@ -1917,12 +1923,6 @@ test (let rec g : Integer = 1 in g)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
-        let write path text =
-          let channel = open_out path in
-          Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
-              output_string channel text; close_out channel) in
-        let remove_if_exists path =
-          if Sys.file_exists path then Sys.remove path in
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
         let ok_source = Filename.temp_file "invargent_278_ok" ".gadt" in
@@ -1931,7 +1931,7 @@ test (let rec g : Integer = 1 in g)
           List.iter (fun ext -> remove_if_exists (base ^ ext))
             [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
         Fun.protect ~finally:(fun () -> cleanup bad_base; cleanup ok_base) (fun () ->
-            write bad_source
+            write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_278\"\n\
                let x = bad\n";
             (* Default run: writes .gadti and .ml, fails ocamlc (and fallback),
@@ -1999,7 +1999,7 @@ test (let rec g : Integer = 1 in g)
             assert_bool "-no_verif writes .ml"
               (Sys.file_exists (bad_base ^ ".ml"));
             (* Neighbouring valid export compiles, exits 0, and runs under ocaml. *)
-            write ok_source
+            write_text_file ok_source
               "external let ok : Int = \"42\"\n\
                let x = ok\n";
             let status, out = run_invargent_cli [ok_source] in
@@ -2008,12 +2008,6 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"valid export runs under ocaml" ~printer:string_of_int
               0 (Sys.command ("ocaml -noinit " ^ Filename.quote (ok_base ^ ".ml")))));
       "#335: rerunning after a failed ocamlc check regenerates and exits non-zero" >:: (fun () ->
-        let write path text =
-          let channel = open_out path in
-          Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
-              output_string channel text; close_out channel) in
-        let remove_if_exists path =
-          if Sys.file_exists path then Sys.remove path in
         let bad_source = Filename.temp_file "invargent_335_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
         let custom_ml = bad_base ^ "_custom.ml" in
@@ -2033,7 +2027,7 @@ test (let rec g : Integer = 1 in g)
             (if Sys.file_exists blocked_dir && Sys.is_directory blocked_dir then
                Unix.rmdir blocked_dir);
             cleanup blocked_base) (fun () ->
-            write bad_source
+            write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_335\"\n\
                let x = bad\n";
             (* First default run fails ocamlc and moves .ml aside to .ml.failed. *)
@@ -2065,7 +2059,7 @@ test (let rec g : Integer = 1 in g)
             assert_bool "second run keeps failing export at .ml.failed"
               (Sys.file_exists failed_ml);
             (* Once the source is fixed, a default rerun without -overwrite_ml succeeds. *)
-            write bad_source
+            write_text_file bad_source
               "external let ok : Int = \"42\"\n\
                let x = ok\n";
             let status3, out3 = run_invargent_cli [bad_source] in
@@ -2075,7 +2069,7 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"fixed rerun export runs under ocaml" ~printer:string_of_int
               0 (Sys.command ("ocaml -noinit " ^ Filename.quote (bad_base ^ ".ml")));
             (* -ml_file moves a failing export aside to <ml_file>.failed and reruns fail too. *)
-            write bad_source
+            write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_335_custom\"\n\
                let x = bad\n";
             let custom_failed = custom_ml ^ ".failed" in
@@ -2093,11 +2087,11 @@ test (let rec g : Integer = 1 in g)
               (not (contains out_c2 "not generated or verified"));
             (* A rerun over a user's own .ml without -overwrite_ml keeps exit status 0
                and leaves the user's file untouched. *)
-            write user_source
+            write_text_file user_source
               "external let bad : Int = \"unbound_ocaml_identifier_335_user\"\n\
                let x = bad\n";
             let user_ml_text = "(* user-owned file *)\nlet x = 0\n" in
-            write (user_base ^ ".ml") user_ml_text;
+            write_text_file (user_base ^ ".ml") user_ml_text;
             let status_u, out_u = run_invargent_cli [user_source] in
             assert_equal ~msg:("user .ml run output:\n" ^ out_u) ~printer:pr_process_status
               (Unix.WEXITED 0) status_u;
@@ -2106,27 +2100,39 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~printer:Fun.id user_ml_text (input_file (user_base ^ ".ml"));
             assert_bool "user .ml run creates no .ml.failed"
               (not (Sys.file_exists (user_base ^ ".ml.failed")));
-            (* If renaming to .ml.failed fails, invargent still reports the compile error
-               and exits non-zero without claiming the file was moved. *)
-            write blocked_source
+            (* If renaming to .ml.failed fails, invargent removes .ml so a rerun
+               without -overwrite_ml still regenerates and exits non-zero. *)
+            write_text_file blocked_source
               "external let bad : Int = \"unbound_ocaml_identifier_335_blocked\"\n\
                let x = bad\n";
             Unix.mkdir blocked_dir 0o700;
-            let status_b, out_b = run_invargent_cli [blocked_source] in
-            assert_equal ~msg:("blocked rename output:\n" ^ out_b) ~printer:pr_process_status
-              (Unix.WEXITED 2) status_b;
-            assert_bool ("blocked rename reports compile failure:\n" ^ out_b)
-              (contains out_b
+            let status_b1, out_b1 = run_invargent_cli [blocked_source] in
+            assert_equal ~msg:("blocked rename first run:\n" ^ out_b1) ~printer:pr_process_status
+              (Unix.WEXITED 2) status_b1;
+            assert_bool ("blocked rename reports compile failure:\n" ^ out_b1)
+              (contains out_b1
                  (Printf.sprintf
                     "InvarGenT: Wrote interface %s, but OCaml export %s did not compile."
                     (blocked_base ^ ".gadti") (blocked_base ^ ".ml")));
-            assert_bool ("blocked rename reports rename failure:\n" ^ out_b)
-              (contains out_b
-                 (Printf.sprintf "Could not move %s to %s" (blocked_base ^ ".ml") blocked_dir));
-            assert_bool ("blocked rename does not claim move succeeded:\n" ^ out_b)
-              (not (contains out_b "Moved the failed export to"));
-            assert_bool "blocked rename leaves .ml in place"
-              (Sys.file_exists (blocked_base ^ ".ml"))));
+            assert_bool ("blocked rename reports rename failure and removal:\n" ^ out_b1)
+              (contains out_b1
+                 (Printf.sprintf "Could not move %s to %s" (blocked_base ^ ".ml") blocked_dir)
+               && contains out_b1
+                    (Printf.sprintf "Removed %s so a rerun regenerates it." (blocked_base ^ ".ml")));
+            assert_bool ("blocked rename does not claim move succeeded:\n" ^ out_b1)
+              (not (contains out_b1 "Moved the failed export to"));
+            assert_bool "blocked rename removes failing .ml"
+              (not (Sys.file_exists (blocked_base ^ ".ml")));
+            let status_b2, out_b2 = run_invargent_cli [blocked_source] in
+            assert_equal ~msg:("blocked rename second run:\n" ^ out_b2) ~printer:pr_process_status
+              (Unix.WEXITED 2) status_b2;
+            assert_bool ("blocked rename second run regenerates .ml:\n" ^ out_b2)
+              (contains out_b2
+                 (Printf.sprintf "InvarGenT: Generated file %s" (blocked_base ^ ".ml")));
+            assert_bool ("blocked rename second run does not skip:\n" ^ out_b2)
+              (not (contains out_b2 "not generated or verified"));
+            assert_bool "blocked rename second run removes failing .ml"
+              (not (Sys.file_exists (blocked_base ^ ".ml")))));
       "every rotating field must accept the caller" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
         assert_rejects "the second field violates the next guard" Num_abduction
