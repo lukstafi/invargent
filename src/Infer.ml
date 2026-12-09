@@ -5088,48 +5088,33 @@ let prenexize cn =
   let univars = Hashtbl.create 32 in
   let allvars = Hashtbl.create 64 in
   let parent_param = Hashtbl.create 32 in
+  let find_parent v =
+    try Hashtbl.find parent_param v with Not_found -> v in
+  let copy_quant ~src ~dst =
+    Hashtbl.replace parent_param dst (find_parent src);
+    Hashtbl.replace quant dst (Hashtbl.find quant src);
+    Hashtbl.replace allvars dst ();
+    if Hashtbl.mem univars src
+    then Hashtbl.replace univars dst (Hashtbl.find univars src)
+    else Hashtbl.remove univars dst in
   let same_as v1 v2 =
-    if Hashtbl.mem quant v1
-    then (
-      Hashtbl.replace parent_param v2 v1;
-      let q_id = Hashtbl.find quant v1 in
-      Hashtbl.replace quant v2 q_id;
-      if Hashtbl.mem univars v1
-      then Hashtbl.replace univars v2 (Hashtbl.find univars v1)
-      else Hashtbl.remove univars v2)
-    else if Hashtbl.mem quant v2
-    then (
-      Hashtbl.replace parent_param v1 v2;
-      let q_id = Hashtbl.find quant v2 in
-      Hashtbl.replace quant v1 q_id;
-      if Hashtbl.mem univars v2
-      then Hashtbl.replace univars v1 (Hashtbl.find univars v2)
-      else Hashtbl.remove univars v1)
+    if Hashtbl.mem quant v1 then copy_quant ~src:v1 ~dst:v2
+    else if Hashtbl.mem quant v2 then copy_quant ~src:v2 ~dst:v1
     else (
       (*[* Format.printf "same_as: unknown vars %s, %s@\n%!"
         (var_str v1) (var_str v2); *]*)
       assert false) in
   let cmp_v v1 v2 =
-    let par1 = try Hashtbl.find parent_param v1 with Not_found -> v1
-    and par2 = try Hashtbl.find parent_param v2 with Not_found -> v2 in
-    if par1 = par2 then Same_params
+    if find_parent v1 = find_parent v2 then Same_params
     else
-      try
-        let id1 = Hashtbl.find quant v1
-        and id2 = Hashtbl.find quant v2 in
+      match Hashtbl.find_opt quant v1, Hashtbl.find_opt quant v2 with
+      | Some id1, Some id2 ->
         if id1 < id2 then Left_of
         else if id1 = id2 then Same_quant
         else Right_of
-      with Not_found ->
-        let c1 = not (Hashtbl.mem allvars v1)
-        and c2 = not (Hashtbl.mem allvars v2) in
-        if c1 && c2 then Same_quant
-        else if c1 then Right_of
-        else if c2 then Left_of
-        else (
-          (*[* Format.printf "cmp_v: unknown vars %s, %s@\n%!"
-            (var_str v1) (var_str v2); *]*)
-          assert false) in
+      | None, None -> Same_quant
+      | None, Some _ -> Right_of
+      | Some _, None -> Left_of in
   let uni_v v =
     try Hashtbl.find univars v with Not_found -> false in
   let upward_of v1 v2 =

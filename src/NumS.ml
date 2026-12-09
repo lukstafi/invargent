@@ -3542,14 +3542,62 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
     *]*)
     None
 
-let make_cmp q v1 v2 =
+let make_cmp ?(within = fun v1 v2 -> compare v2 v1) q =
   (* Order: variables more to the right in the quantifier should be more
-     to the left in the sum. *)
-  match q.cmp_v v1 v2 with
-  | Left_of -> 1
-  | Right_of -> -1
-  | Same_params -> compare v2 v1
-  | Same_quant -> compare v2 v1
+     to the left in the sum. Keep a per-closure chain of ranked variables so
+     the returned comparator is a strict total order for every [q]. *)
+  let ranks = Hashtbl.create 16 in
+  let ordered = ref [||] in
+  let count = ref 0 in
+  let place v =
+    let n = !count in
+    let arr = !ordered in
+    let lo = ref 0 and hi = ref n in
+    for i = 0 to n - 1 do
+      match q.cmp_v v arr.(i) with
+      | Left_of -> lo := i + 1
+      | Right_of -> if i < !hi then hi := i
+      | Same_params | Same_quant -> ()
+    done;
+    let start, stop =
+      if !lo <= !hi then !lo, !hi
+      else
+        let hi' = ref n in
+        for i = !lo to n - 1 do
+          if q.cmp_v v arr.(i) = Right_of && i < !hi' then hi' := i
+        done;
+        !lo, !hi' in
+    let rec find i =
+      if i >= stop then stop
+      else if within v arr.(i) < 0 then i
+      else find (i + 1) in
+    let idx = find start in
+    let arr =
+      if n < Array.length arr then arr
+      else
+        let cap = if n = 0 then 16 else n * 2 in
+        let a = Array.make cap v in
+        Array.blit arr 0 a 0 n;
+        ordered := a;
+        a in
+    if idx < n then Array.blit arr idx arr (idx + 1) (n - idx);
+    arr.(idx) <- v;
+    for i = idx to n do
+      Hashtbl.replace ranks arr.(i) i
+    done;
+    count := n + 1 in
+  let ensure v =
+    if not (Hashtbl.mem ranks v) then place v in
+  fun v1 v2 ->
+    if v1 == v2 then 0
+    else
+      try Int.compare (Hashtbl.find ranks v1) (Hashtbl.find ranks v2)
+      with Not_found ->
+        if v1 = v2 then 0
+        else (
+          ensure v1;
+          ensure v2;
+          Int.compare (Hashtbl.find ranks v1) (Hashtbl.find ranks v2))
 
 
 module NumAbd = struct
@@ -8180,28 +8228,19 @@ let subst_formula sb phi =
   if VarMap.is_empty sb then phi
   else List.map (subst_atom Terms.num_v_unbox sb) phi
 
-(* match q.cmp_v v1 v2 with
-  | Left_of -> 1
-  | Right_of -> -1
-  | Same_params -> compare v2 v1
-  | Same_quant -> compare v2 v1
- *)
 let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
-  let base_cmp = make_cmp q in
+  (* Within one quantifier block, eliminate rational variables before
+     integer ones so mixed equations like [2 y = n] stay sort-valid. *)
+  let within v1 v2 =
+    match var_sort v1, var_sort v2 with
+    | Num_sort, Int_sort -> -1
+    | Int_sort, Num_sort -> 1
+    | _ -> compare v2 v1 in
+  let base_cmp = make_cmp ~within q in
   let cmp_v v1 v2 =
     let c1 = VarSet.mem v1 keep and c2 = VarSet.mem v2 keep in
     if c1 <> c2 then (if c1 then 1 else -1)
-    else
-      (* Within one quantifier block, eliminate rational variables before
-         integer ones so mixed equations like [2 y = n] stay sort-valid. *)
-      match q.cmp_v v1 v2 with
-      | Left_of -> 1
-      | Right_of -> -1
-      | Same_params | Same_quant ->
-        (match var_sort v1, var_sort v2 with
-         | Num_sort, Int_sort -> -1
-         | Int_sort, Num_sort -> 1
-         | _ -> base_cmp v1 v2) in
+    else base_cmp v1 v2 in
   let cmp_w = order_rows cmp_v in
   let eqs, _, _, _ =
     solve ~cnj ~cmp_v ~cmp_w q.uni_v in
