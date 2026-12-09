@@ -724,11 +724,14 @@ let pair = keep PairLive
           let file = write_model content in
           Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
             (fun () -> k file) in
-        (* 1. Valid linear Real + integer model is accepted. *)
+        (* 1. Valid linear Real + integer model (with a nullary Real constant helper
+           and an unused nonlinear helper) is accepted. *)
         with_model
           "sat\n(\n\
+          \  (define-fun unused_sq ((x!0 Real)) Real (* x!0 x!0))\n\
+          \  (define-fun coeff () Real 2.0)\n\
           \  (define-fun pre_id ((x!0 Int)) Bool (<= 0 x!0))\n\
-          \  (define-fun pre_keep ((x!0 Real) (x!1 Real)) Bool (<= 1.0 (* 2.0 x!0)))\n\
+          \  (define-fun pre_keep ((x!0 Real) (x!1 Real)) Bool (<= 1.0 (* coeff x!0)))\n\
           )\n"
           (fun m -> check_model annot m);
         (* 2. Bogus linear Real model is still definitely refuted, not undecided. *)
