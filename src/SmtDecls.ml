@@ -79,7 +79,14 @@ type token =
   | RParen
   | Atom of sexpr
 
-let tokenize s =
+type spanned_token = {
+  tok : token;
+  start : int;
+  stop : int;
+  quoted : bool;
+}
+
+let tokenize_spans s =
   let n = String.length s in
   let rec skip_ws i =
     if i >= n then n else
@@ -92,21 +99,23 @@ let tokenize s =
         else skip_line (j + 1) in
       skip_line (i + 1)
     | _ -> i in
+  let mk ?(quoted = false) start stop tok = { tok; start; stop; quoted } in
   let rec scan i acc =
     let i = skip_ws i in
     if i >= n then Ok (List.rev acc) else
     match s.[i] with
-    | '(' -> scan (i + 1) (LParen :: acc)
-    | ')' -> scan (i + 1) (RParen :: acc)
+    | '(' -> scan (i + 1) (mk i (i + 1) LParen :: acc)
+    | ')' -> scan (i + 1) (mk i (i + 1) RParen :: acc)
     | '|' ->
       let rec close j =
         if j >= n || s.[j] = '\\' then None
         else if s.[j] = '|' then Some j
         else close (j + 1) in
       (match close (i + 1) with
-       | None -> Error ()
+       | None -> Error "malformed quoted symbol"
        | Some stop ->
-         scan (stop + 1) (Atom (Sym (String.sub s (i + 1) (stop - i - 1))) :: acc))
+         let sym = Atom (Sym (String.sub s (i + 1) (stop - i - 1))) in
+         scan (stop + 1) (mk ~quoted:true i (stop + 1) sym :: acc))
     | '"' ->
       let rec close j =
         if j >= n then None
@@ -115,46 +124,132 @@ let tokenize s =
           else Some j
         else close (j + 1) in
       (match close (i + 1) with
-       | None -> Error ()
-       | Some stop -> scan (stop + 1) (Atom Str_lit :: acc))
+       | None -> Error "unterminated string literal"
+       | Some stop -> scan (stop + 1) (mk i (stop + 1) (Atom Str_lit) :: acc))
     | '#' ->
-      if i + 2 >= n then Error () else
+      if i + 2 >= n then Error "malformed SMT-LIB token" else
       let pred = match s.[i + 1] with
         | 'b' -> Some (function '0' | '1' -> true | _ -> false)
         | 'x' -> Some is_hex
         | _ -> None in
       (match pred with
-       | None -> Error ()
+       | None -> Error "malformed SMT-LIB token"
        | Some ok ->
          let rec digits j = if j < n && ok s.[j] then digits (j + 1) else j in
          let stop = digits (i + 2) in
-         if stop = i + 2 || not (is_delim s stop) then Error ()
-         else scan stop (Atom Bv_lit :: acc))
+         if stop = i + 2 || not (is_delim s stop) then Error "malformed SMT-LIB token"
+         else scan stop (mk i stop (Atom Bv_lit) :: acc))
     | '0'..'9' ->
       let rec digits j = if j < n && is_digit s.[j] then digits (j + 1) else j in
       let j = digits i in
       if j < n && s.[j] = '.' then
         let k = digits (j + 1) in
-        if k = j + 1 || not (is_delim s k) then Error ()
+        if k = j + 1 || not (is_delim s k) then Error "malformed SMT-LIB token"
         else
           let a = String.sub s i (j - i)
           and b = String.sub s (j + 1) (k - j - 1) in
-          scan k (Atom (Dec_lit (a, b)) :: acc)
+          scan k (mk i k (Atom (Dec_lit (a, b))) :: acc)
       else if is_delim s j then
-        scan j (Atom (Int_lit (String.sub s i (j - i))) :: acc)
-      else Error ()
+        scan j (mk i j (Atom (Int_lit (String.sub s i (j - i)))) :: acc)
+      else Error "malformed SMT-LIB token"
     | ':' ->
       let rec rest j = if j < n && is_sym_char s.[j] then rest (j + 1) else j in
       let stop = rest (i + 1) in
-      if stop = i + 1 || not (is_delim s stop) then Error ()
-      else scan stop (Atom (Sym (String.sub s i (stop - i))) :: acc)
+      if stop = i + 1 || not (is_delim s stop) then Error "malformed SMT-LIB token"
+      else scan stop (mk i stop (Atom (Sym (String.sub s i (stop - i)))) :: acc)
     | c when is_sym_char c ->
       let rec rest j = if j < n && is_sym_char s.[j] then rest (j + 1) else j in
       let stop = rest (i + 1) in
-      if not (is_delim s stop) then Error ()
-      else scan stop (Atom (Sym (String.sub s i (stop - i))) :: acc)
-    | _ -> Error () in
+      if not (is_delim s stop) then Error "malformed SMT-LIB token"
+      else scan stop (mk i stop (Atom (Sym (String.sub s i (stop - i)))) :: acc)
+    | _ -> Error "malformed SMT-LIB token" in
   scan 0 []
+
+let tokenize s =
+  match tokenize_spans s with
+  | Ok toks -> Ok (List.map (fun t -> t.tok) toks)
+  | Error _ -> Error ()
+
+(* Consume tokens after an opening [LParen] through its matching [RParen],
+   returning the closing [RParen]'s exclusive end offset and the remaining
+   tokens. *)
+let rec close_list depth = function
+  | [] -> Error "unbalanced parentheses"
+  | { tok = LParen; _ } :: rest -> close_list (depth + 1) rest
+  | { tok = RParen; stop; _ } :: rest ->
+    if depth = 1 then Ok (stop, rest) else close_list (depth - 1) rest
+  | { tok = Atom _; _ } :: rest -> close_list depth rest
+
+(* If [rest] (starting right after an opening [LParen]) begins with an
+   unquoted [define-fun], return [Some name_opt], where [name_opt] is
+   [Some sym] for a valid simple or quoted symbol name and [None]
+   otherwise. *)
+let define_fun_name = function
+  | { tok = Atom (Sym "define-fun"); quoted = false; _ } :: tail ->
+    let name = match tail with
+      | { tok = Atom (Sym n); quoted; _ } :: _
+        when quoted || (n <> "" && n.[0] <> ':') -> Some n
+      | _ -> None in
+    Some name
+  | _ -> None
+
+let is_model_head = function
+  | { tok = Atom (Sym "model"); quoted = false; _ } :: _ -> true
+  | _ -> false
+
+let take_command text start rest =
+  match close_list 1 rest with
+  | Error _ as err -> err
+  | Ok (stop, after) ->
+    let item = match define_fun_name rest with
+      | Some name -> Some (name, String.sub text start (stop - start))
+      | None -> None in
+    Ok (item, after)
+
+let define_funs_named text =
+  match tokenize_spans text with
+  | Error _ as err -> err
+  | Ok toks ->
+    let cons_opt x acc = match x with Some v -> v :: acc | None -> acc in
+    let rec scan_container acc = function
+      | [] -> Error "unbalanced parentheses"
+      | { tok = RParen; _ } :: rest -> Ok (acc, rest)
+      | { tok = LParen; start; _ } :: rest ->
+        (match take_command text start rest with
+         | Error _ as err -> err
+         | Ok (item, after) -> scan_container (cons_opt item acc) after)
+      | { tok = Atom _; _ } :: rest -> scan_container acc rest in
+    let rec scan_top acc = function
+      | [] -> Ok (List.rev acc)
+      | { tok = RParen; _ } :: _ -> Error "unbalanced parentheses"
+      | { tok = Atom _; _ } :: rest -> scan_top acc rest
+      | { tok = LParen; start; _ } :: rest ->
+        if is_model_head rest then
+          (match scan_container acc (List.tl rest) with
+           | Error _ as err -> err
+           | Ok (acc, after) -> scan_top acc after)
+        else
+          (match rest with
+           | { tok = LParen | RParen; _ } :: _ ->
+             (match scan_container acc rest with
+              | Error _ as err -> err
+              | Ok (acc, after) -> scan_top acc after)
+           | _ ->
+             (match take_command text start rest with
+              | Error _ as err -> err
+              | Ok (item, after) -> scan_top (cons_opt item acc) after)) in
+    scan_top [] toks
+
+let define_funs text =
+  Result.map (List.map snd) (define_funs_named text)
+
+let defined_name d =
+  match tokenize_spans d with
+  | Ok ({ tok = LParen; _ } :: rest) ->
+    (match define_fun_name rest, close_list 1 rest with
+     | Some (Some name), Ok (_, []) -> Some name
+     | _ -> None)
+  | _ -> None
 
 let max_depth = 4096
 let max_lit_digits = 1000

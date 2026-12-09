@@ -245,6 +245,96 @@ let tests = "Horn" >::: [
                 Out_channel.with_open_text model (fun ch -> output_string ch text);
                 check_model annot model)));
 
+    "#330: Horn.definitions and defined_name ignore SMT-LIB comments and strings" >:: (fun () ->
+        (* Constructed regressions: no solver output is known to emit these. *)
+        let d_comment =
+          "(define-fun ; comment with ) ( \" |\n  |pre_a| ; another )\n  ((x Int)) Bool ; body )\n  (<= 0 x))" in
+        let d_tight =
+          "( ; comment )\n define-fun;comment )\n pre_b ((x Int)) Bool true)" in
+        let d_str =
+          "(define-fun str_helper () String \"close ) open ( quote \"\")\"\" semi ; bar |\")" in
+        let d_quoted =
+          "(define-fun |sym)with(bar| () Bool true)" in
+        let model_text =
+          "sat\n; (define-fun fake ((x Int)) Bool true) unmatched ( \" |\n(\n"
+          ^ "  (define-fun-rec skip_me ((x Int)) Bool (define-fun inner () Bool true))\n"
+          ^ "  " ^ d_comment ^ "\n"
+          ^ "  " ^ d_tight ^ "\n"
+          ^ "  " ^ d_str ^ "\n"
+          ^ "  " ^ d_quoted ^ "\n"
+          ^ ")\n; trailing comment with (\n" in
+        let defs = Horn.definitions model_text in
+        assert_equal [d_comment; d_tight; d_str; d_quoted] defs;
+        assert_equal
+          [Some "pre_a"; Some "pre_b"; Some "str_helper"; Some "sym)with(bar"]
+          (List.map SmtDecls.defined_name defs);
+        (* Pre-2.6 (model ...) container and bare top-level define-fun. *)
+        assert_equal [d_str]
+          (Horn.definitions ("sat\n(model\n  " ^ d_str ^ "\n)\n"));
+        assert_equal [d_comment] (Horn.definitions d_comment);
+        (* Fail-closed on unbalanced parentheses and lexical errors. *)
+        let assert_definitions_fail expected_msg input =
+          match Horn.definitions input with
+          | _ -> assert_failure ("expected failure on: " ^ input)
+          | exception Failure msg ->
+            assert_equal ~printer:Fun.id expected_msg msg in
+        assert_definitions_fail "Horn: unbalanced parentheses in the model"
+          "(define-fun p () Bool true";
+        assert_definitions_fail "Horn: unbalanced parentheses in the model"
+          "sat\n(\n  (define-fun p () Bool true)\n";
+        assert_definitions_fail "Horn: unbalanced parentheses in the model"
+          "(define-fun p () Bool true))";
+        assert_definitions_fail "Horn: unterminated string literal in the model"
+          "(define-fun p () String \"unclosed )";
+        assert_definitions_fail "Horn: malformed quoted symbol in the model"
+          "(define-fun |unclosed () Bool true)";
+        assert_definitions_fail "Horn: malformed quoted symbol in the model"
+          "(define-fun |bad\\sym| () Bool true)";
+        List.iter (fun bad ->
+            assert_equal ~msg:bad None (SmtDecls.defined_name bad))
+          ["(define-fun-rec p () Bool true)";
+           "(|define-fun| p () Bool true)";
+           "(define-fun :kw () Bool true)";
+           "(define-fun p () Bool true";
+           "(define-fun p () Bool true) (define-fun q () Bool true)"]);
+
+    "#330: check_model accepts comments and strings with parentheses" >:: (fun () ->
+        (* Constructed end-to-end regression: comments and string literals
+           containing parentheses, plus a commented datatype-symbol definition
+           that check_model must recognise and drop. *)
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                let base_text = InvarGenTTest.input_file model in
+                let replace sub by text = CheckerTest.replace_once text ~sub ~by in
+                let text =
+                  replace "(define-fun pre_look "
+                    "(define-fun ; comment with ) ( \" |\n  pre_look " base_text in
+                let text =
+                  replace "(define-fun pre_bsearch "
+                    "(define-fun ; comment )\n  Fun () Int unknown_if_not_filtered)\n\
+                    \  (define-fun unused_str () String \"a)b\"\"c(d;e|f\")\n\
+                    \  (define-fun unused_open () String \"open(\")\n\
+                    \  (define-fun pre_bsearch ; body comment )\n  " text in
+                let text = "; header (define-fun fake ( \" |\n" ^ text in
+                Out_channel.with_open_text model (fun ch -> output_string ch text);
+                check_model annot model;
+                (* A string literal with ')' inside a referenced predicate is
+                   kept intact and rejected by SmtDecls as undecided, not
+                   truncated or flagged as unbalanced parentheses. *)
+                let str_in_pred =
+                  "sat\n(\n\
+                  \  (define-fun pre_look ((x!0 Int) (x!1 Int) (x!2 Int)) Bool (= \"a)\" \"a)\"))\n\
+                  \  (define-fun pre_bsearch ((x!0 Int)) Bool (<= 0 x!0))\n)\n" in
+                Out_channel.with_open_text model (fun ch -> output_string ch str_in_pred);
+                match check_model annot model with
+                | () -> assert_failure "string literal in predicate must fail closed"
+                | exception Checker.Rejected { refuted = false; msg; _ } ->
+                  assert_bool ("expected fail-closed declaration rejection, got:\n" ^ msg)
+                    (contains msg "nonlinear rational quantifier in declarations")
+                | exception Checker.Rejected { refuted = true; msg; _ } ->
+                  assert_failure ("expected undecided, got refuted:\n" ^ msg))));
+
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in

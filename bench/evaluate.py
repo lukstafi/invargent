@@ -210,18 +210,27 @@ def limits_line(args, *, include_chc=True):
     return "limits: " + ", ".join(parts)
 
 
-def run(cmd, timeout, cwd=None, stdin=None):
-    """Run a command; return (status, stdout+stderr, seconds). The status
+def run_split(cmd, timeout, cwd=None, stdin=None):
+    """Run a command; return (status, stdout, stderr, seconds). The status
     is the exit code, or None on a timeout."""
     start = time.monotonic()
     try:
         p = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True,
                            text=True, timeout=timeout)
-        return p.returncode, p.stdout + p.stderr, time.monotonic() - start
+        return p.returncode, p.stdout, p.stderr, time.monotonic() - start
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"")
         out = out.decode() if isinstance(out, bytes) else out
-        return None, out, time.monotonic() - start
+        err = (e.stderr or b"")
+        err = err.decode() if isinstance(err, bytes) else err
+        return None, out, err, time.monotonic() - start
+
+
+def run(cmd, timeout, cwd=None, stdin=None):
+    """Run a command; return (status, stdout+stderr, seconds). The status
+    is the exit code, or None on a timeout."""
+    status, out, err, secs = run_split(cmd, timeout, cwd=cwd, stdin=stdin)
+    return status, out + err, secs
 
 
 def first_line(cmd):
@@ -732,17 +741,22 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
         if path is None or not os.path.exists(path):
             res[col] = "error"
             continue
-        status, out, secs = run(spec["cmd"](path, args.chc_timeout),
-                                args.chc_timeout + (10 if spec["own_limit"] else 0),
-                                cwd=work,
-                                stdin=spec["stdin"](path))
-        v = verdict(out, status)
+        status, stdout, stderr, secs = run_split(
+            spec["cmd"](path, args.chc_timeout),
+            args.chc_timeout + (10 if spec["own_limit"] else 0),
+            cwd=work,
+            stdin=spec["stdin"](path),
+        )
+        v = verdict(stdout + stderr, status)
         res[col] = v
         res[col + "_time"] = "%.2f" % secs
         if v == "sat" and spec["model"]:
             model = os.path.join(work, col + ".model")
             with open(model, "w") as f:
-                f.write(out)
+                f.write(stdout)
+            if stderr:
+                with open(os.path.join(work, col + ".stderr"), "w") as f:
+                    f.write(stderr)
             status, out, _ = run(
                 [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
                  col + ".model"] + entry + (["-horn_int"] if spec["int"] else [])
