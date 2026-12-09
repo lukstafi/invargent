@@ -1112,26 +1112,9 @@ let export ~source annot =
 
 (* The [define-fun] commands in a solver's output, as written. *)
 let definitions text =
-  let n = String.length text in
-  let rec close i depth quoted =
-    if i >= n then failwith "Horn: unbalanced parentheses in the model" else
-    match text.[i] with
-    | '|' -> close (i + 1) depth (not quoted)
-    | '(' when not quoted -> close (i + 1) (depth + 1) quoted
-    | ')' when not quoted ->
-      if depth = 1 then i + 1 else close (i + 1) (depth - 1) quoted
-    | _ -> close (i + 1) depth quoted in
-  let key = "(define-fun" in
-  let k = String.length key in
-  let rec scan i acc =
-    if i + k > n then List.rev acc
-    (* The keyword alone: define-fun-rec and define-funs-rec are others. *)
-    else if String.sub text i k = key
-         && (i + k = n || List.mem text.[i + k] [' '; '\t'; '\n'; '\r']) then
-      let j = close i 0 false in
-      scan j (String.sub text i (j - i) :: acc)
-    else scan (i + 1) acc in
-  scan 0 []
+  match SmtDecls.define_funs text with
+  | Ok defs -> defs
+  | Error msg -> failwith ("Horn: " ^ msg ^ " in the model")
 
 let read_file fname =
   let ch = open_in_bin fname in
@@ -1156,26 +1139,13 @@ let check_model ?(full=false) annot =
           "clause " ^ string_of_int (i + 1),
           Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal),
           c.lattice) cls, lookup in
-  (* A symbol may be written with or without the bars. *)
-  let defined_name d =
-    let rest = String.trim (String.sub d 11 (String.length d - 11)) in
-    if rest = "" then "" else
-    if rest.[0] = '|' then
-      (match String.index_from_opt rest 1 '|' with
-       | Some stop -> String.sub rest 1 (stop - 1)
-       | None -> "")
-    else
-      (* An unquoted symbol ends at SMT-LIB whitespace or a parenthesis. *)
-      let rec stop i =
-        if i >= String.length rest then i else
-        match rest.[i] with
-        | ' ' | '\t' | '\n' | '\r' | '(' -> i
-        | _ -> stop (i + 1) in
-      String.sub rest 0 (stop 0) in
-  let defs = List.filter (fun d ->
-      let n = defined_name d in
-      not (Smt.datatype_symbol n || Smt.datatype_symbol ("|" ^ n ^ "|"))) defs in
-  let names = List.map defined_name defs in
+  let defs = List.filter_map (fun d ->
+      match SmtDecls.defined_name d with
+      | Some n when Smt.datatype_symbol n || Smt.datatype_symbol ("|" ^ n ^ "|") -> None
+      | Some n -> Some (n, d)
+      | None -> Some ("", d)) defs in
+  let names = List.map fst defs in
+  let defs = List.map snd defs in
   List.iter (fun pr ->
       if not (List.mem (Smt.escape pr.name) names) then
         raise (Report_toplevel
