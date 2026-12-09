@@ -1718,6 +1718,62 @@ test (let rec g : Integer = 1 in g)
             assert_bool ("unprintable unanchored refutation must fall back:\n" ^ rendered)
               (not (contains rendered "-> .")))
           [false, false; true, true]);
+      "#332: occurs-check equality export compiles and runs" >::
+        run_example "occurs_check_refutation";
+      "#332: occurs-check equality export compiles and runs (full_annot)" >::
+        run_example ~full_annot:true "occurs_check_refutation";
+      "#332: occurs-check falls back to assert false while head clash keeps refutation" >:: (fun () ->
+        let eq_list_header =
+          "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+           datatype List : type\ndatacons Nil : ∀a. List a\n\
+           datacons Cons : ∀a. a * List a ⟶ List a\n" in
+        let check_fallback label src =
+          let _, annot = infer_source src in
+          Checker.check_program annot;
+          List.iter (fun (drop_assert_false, funtys, lettys) ->
+              let rendered =
+                compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
+              assert_bool (label ^ " must not emit -> .:\n" ^ rendered)
+                (not (contains rendered "-> ."));
+              assert_bool (label ^ " should fall back to assert false:\n" ^ rendered)
+                (contains rendered "assert false"))
+            [true, false, false; false, false, false; false, true, true] in
+        let check_refutes label src =
+          let _, annot = infer_source src in
+          Checker.check_program annot;
+          List.iter (fun (drop_assert_false, funtys, lettys) ->
+              let rendered =
+                compile_exported_ml ~drop_assert_false ~funtys ~lettys
+                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
+              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
+                (contains rendered "-> ."))
+            [true, false, false; false, false, false; false, true, true] in
+        check_fallback "local let on Eq (a, List a)" (eq_list_header ^
+          "let f_poly : ∀a. Eq (a, List a) → Bool = fun x ->\n  \
+           let h = (function Refl -> assert false) in h x");
+        check_fallback "direct function on Eq (a, List a)" (eq_list_header ^
+          "let f : ∀a. Eq (a, List a) → Bool = function Refl -> assert false");
+        check_fallback "match on Eq (a, List a)" (eq_list_header ^
+          "let f : ∀a. Eq (a, List a) → Bool = fun x -> match x with Refl -> assert false");
+        check_fallback "mutual occurs-check across two Eq arguments" (eq_list_header ^
+          "let f : ∀a, b. Eq (a, List b) → Eq (b, List a) → Bool = fun e1 e2 ->\n  \
+           match e1 with Refl -> (match e2 with Refl -> assert false)");
+        check_fallback "single-constructor wrapper around Eq (a, List a)" (eq_list_header ^
+          "datatype Box : type\ndatacons Mk : ∀a. Eq (a, List a) ⟶ Box a\n\
+           let f : ∀a. Box a → Bool = function Mk Refl -> assert false");
+        check_fallback "multi-constructor GADT with occurs-check constructor" (eq_list_header ^
+          "datatype M : type * type\n\
+           datacons M1 : ∀b. M (b, b)\n\
+           datacons M2 : M (Int, Bool)\n\
+           let f : ∀a. M (a, List a) → Bool = function M1 -> assert false | M2 -> assert false");
+        check_refutes "head clash under List constructor" (eq_list_header ^
+          "let f : Eq (List Int, List Bool) → Bool = function Refl -> assert false");
+        check_refutes "multi-constructor GADT where every constructor has head clash" (eq_list_header ^
+          "datatype M : type * type\n\
+           datacons M1 : ∀b. M (b, b)\n\
+           datacons M2 : M (Int, Bool)\n\
+           let f : M (Bool, Int) → Bool = function M1 -> assert false | M2 -> assert false"));
       "a default run verifies only the OCaml file it wrote" >:: (fun () ->
         let source = Filename.temp_file "invargent_stale" ".gadt" in
         let base = Filename.chop_suffix source ".gadt" in
