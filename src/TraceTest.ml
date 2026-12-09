@@ -146,23 +146,23 @@ let tests = "Trace" >::: [
     "keep-dead retry preserves retry usage on TRACE num_abd and TRACE num_retry" >:: (fun () ->
         let numeric_formula s =
           NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)) in
+        let split_branch =
+          true, [], numeric_formula "0=min(i, 1 + -i) ∧ 0<=j", numeric_formula "i<=j" in
         let branches =
-          [true, [], numeric_formula "i<=0 ∧ n<=j ∧ n<=k", numeric_formula "1<=n";
-           false, [], numeric_formula "i<=0", numeric_formula "1<=i"] in
+          [split_branch;
+           split_branch;
+           true, [], numeric_formula "0<=i ∧ i<=2", numeric_formula "j<=0"] in
         let public = Defs.vars_of_list
-            (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"; "k"; "n"]) in
-        let q = {Defs.cmp_v = (fun _ _ -> Defs.Same_quant);
+            (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"]) in
+        let q = {Defs.cmp_v = (fun _ _ -> Defs.Same_params);
                  uni_v = (fun _ -> false);
                  same_as = (fun _ _ -> ());
                  upward_of = (fun _ _ -> false);
                  b_renaming = (fun _ -> Defs.VarMap.empty)} in
-        let saved = !NumS.early_num_abduction in
         let _, lines =
-          Fun.protect ~finally:(fun () -> NumS.early_num_abduction := saved) (fun () ->
-              NumS.early_num_abduction := false;
-              Trace.capture (fun () ->
-                  NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
-                    ~nonparam_vars:Defs.VarSet.empty ~discard:[] ~iter_no:1 branches)) in
+          Trace.capture (fun () ->
+              NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+                ~nonparam_vars:Defs.VarSet.empty ~discard:[] branches) in
         assert_has_line ~msg:"expected +keep-dead num_abd line carrying retry usage"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "+keep-dead " &&

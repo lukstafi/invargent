@@ -6,9 +6,6 @@
     @since Mar 2013
 *)
 
-let early_num_abduction = ref (* false *)true
-let branch_enforced ~iter_no nonrecursive_branch =
-  nonrecursive_branch || iter_no > 1 || !early_num_abduction
 let abd_rotations = ref (* 2 *)3(* 4 *)
 let abd_prune_at = ref (* 4 *)6(* 10 *)
 let abd_timeout_count = ref (* 500 *)1000(* 5000 *)
@@ -3950,7 +3947,7 @@ module JCA = Joint.JointAbduction (NumAbd)
 let empty_renaming = Hashtbl.create 0
 let empty_b_of_v v = v
 
-let fvs_br_prem (_, _, _, (d_eqn, d_ineqn), _) =
+let fvs_br_prem (_, _, (d_eqn, d_ineqn), _) =
   vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
 
 let fvs_sep_w_formula (c_eqn, c_ineqn, c_optis, c_suboptis) =
@@ -4125,7 +4122,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
    them with both premise and conclusion of a branch. *)
 let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
     ?(orig_ren=empty_renaming) ?(b_of_v=empty_b_of_v) ~upward_of
-    ~nonparam_vars ~discard ?(iter_no=2) ?caller_checks brs =
+    ~nonparam_vars ~discard ?caller_checks brs =
   let brs0 = brs and discard0 = discard in
   let want_split = !split in
   split := false;
@@ -4135,7 +4132,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let brs = List.map
-      (fun (nonrecursive_branch, chi_pos, prem, concl) ->
+      (fun (_, chi_pos, prem, concl) ->
          let d_eqn, d_ineqn, d_optis, d_suboptis =
            split_flatten ~cmp_v prem in
          let fixed = fixed_for prem in
@@ -4189,7 +4186,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                        all read the same case premise. *)
                     let eqn = d_opti_eqn @ o_eqn @ d_eqn
                     and ineqn = d_extremum_bounds @ o_ineqn @ d_ineqn in
-                    Some (nonrecursive_branch, chi_pos, d_suboptis,
+                    Some (chi_pos, d_suboptis,
                           d_eqs, d_opti_eqn, d_ineqs, (eqn, ineqn), concl)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
@@ -4226,7 +4223,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       (fun obrs ->
          let contr_exc = ref None in
          let res = map_some
-             (fun ((nonrecursive_branch, chi_pos, prem_suboptis,
+             (fun ((chi_pos, prem_suboptis,
                     d_eqs, d_opti_eqn, d_ineqs, (d_eqn, d_ineqn),
                     (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
                let br =
@@ -4237,7 +4234,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                    let (g_eqn, g_ineqn, g_optis, g_suboptis) =
                      List.fold_left
                        (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
-                         ((_, _, _, _, _, _, (d2_eqn, d2_ineqn),
+                         ((_, _, _, _, _, (d2_eqn, d2_ineqn),
                            (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
                          if br == br2 then g_acc
                          else if implies_case ~charge:(search_row_charge "abd_branches.guard_implies")
@@ -4270,11 +4267,11 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                              ~eqs ~eqn:c_eqn ~cmp_v ~cmp_w q.uni_v in
                          Some point
                        with Terms.Contradiction _ -> None in
-                   Some ((nonrecursive_branch, chi_pos, prem_suboptis, (d_eqn, d_ineqn),
+                   Some ((chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                           (c_eqn, c_ineqn, c_optis, c_suboptis)),
                          (d_eqs, d_opti_eqn), sample)
                  with Terms.Contradiction _ as e ->
-                   discarded := (nonrecursive_branch, chi_pos, d_eqs, d_ineqs,
+                   discarded := (chi_pos, d_eqs, d_ineqs,
                                  (d_eqn, d_ineqn),
                                  (c_eqn, c_ineqn, c_optis, c_suboptis))
                                 :: !discarded;
@@ -4293,7 +4290,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let brs_r = ref brs_n in
            let brs_live = ref false in
            List.map (fun (br, (d_eqs, d_opti_eqn), sample) ->
-               let (_, _, _, (d_eqn, d_ineqn), concl) = br in
+               let (_, _, (d_eqn, d_ineqn), concl) = br in
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
@@ -4415,7 +4412,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       List.iter
         (fun (br_vs, br_d_eq_adj, br_prem_vs, br_prem_nonlin,
               brs_r, brs_live, (_ (*[* as brs_n *]*)),
-              (_, chi_pos, _, (d_eqn, d_ineqn),
+              (chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
           let touches_concl =
             varset_intersects cand_added_vs br_vs ||
@@ -4511,40 +4508,36 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       raise e in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
-     keeps the bounds its normalization found. [deferred] holds the
-     equations returned beside the answer. On the first iteration
-     recursive branches wait for the invariants, and so do their discarded
-     cases. *)
-  let check_discarded ~deferred (eqs, ineqs, optis, suboptis) =
+     keeps the bounds its normalization found. *)
+  let check_discarded (eqs, ineqs, optis, suboptis) =
     let chi_sb = local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis in
     List.iter
-      (fun (nonrecursive_branch, chi_pos, d_eqs, d_ineqs, (d_eqn, d_ineqn),
+      (fun (chi_pos, d_eqs, d_ineqs, (d_eqn, d_ineqn),
             (c_eqn, c_ineqn, c_optis, c_suboptis)) ->
-         if branch_enforced ~iter_no nonrecursive_branch then
-           match solve ~charge:(search_row_charge "abd_branches.check_discarded")
-                   ~eqs ~ineqs ~optis ~suboptis
-                   ~eqn:(deferred @ unsubst d_eqs @ d_eqn)
-                   ~ineqn:(unsolve d_ineqs @ d_ineqn)
-                   ~cmp_v ~cmp_w q.uni_v with
-           | exception Terms.Contradiction _ -> ()
-           | eqs, ineqs, optis, suboptis ->
-             let u_eqn, u_ineqn, u_optis, u_suboptis =
-               subst_chi ~cmp_v chi_sb chi_pos in
-             let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
-             if not (search_implies ~round_int "abd_branches.discarded_implies" ~cmp_v ~cmp_w q.uni_v
-                       eqs ineqs optis suboptis
-                       c_eqn c_ineqn (u_optis @ c_optis)
-                       (u_suboptis @ c_suboptis))
-             then raise (Terms.Contradiction
-                           (Num_sort, "A branch discarded as dead code \
-                                       is live and fails its requirement",
-                            None, eqineq_loc_union (c_eqn, c_ineqn))))
+         match solve ~charge:(search_row_charge "abd_branches.check_discarded")
+                 ~eqs ~ineqs ~optis ~suboptis
+                 ~eqn:(unsubst d_eqs @ d_eqn)
+                 ~ineqn:(unsolve d_ineqs @ d_ineqn)
+                 ~cmp_v ~cmp_w q.uni_v with
+         | exception Terms.Contradiction _ -> ()
+         | eqs, ineqs, optis, suboptis ->
+           let u_eqn, u_ineqn, u_optis, u_suboptis =
+             subst_chi ~cmp_v chi_sb chi_pos in
+           let c_eqn = u_eqn @ c_eqn and c_ineqn = u_ineqn @ c_ineqn in
+           if not (search_implies ~round_int "abd_branches.discarded_implies" ~cmp_v ~cmp_w q.uni_v
+                     eqs ineqs optis suboptis
+                     c_eqn c_ineqn (u_optis @ c_optis)
+                     (u_suboptis @ c_suboptis))
+           then raise (Terms.Contradiction
+                         (Num_sort, "A branch discarded as dead code \
+                                     is live and fails its requirement",
+                          None, eqineq_loc_union (c_eqn, c_ineqn))))
       (List.rev !discarded) in
   let validation =
     map_some
       (fun (br_vs, _, _, _, brs_r, _, brs_n,
-            (_, chi_pos, _,
+            (chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
          try
@@ -4564,12 +4557,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
        (fun ppf (_, (_, _, _, s)) -> pr_state ppf s)) validation; *]*)
   (* We currently do not make use of negative constraints. *)
   let neg_validate _ = 0 in
-  let brs, unproc_brs =
-    List.partition
-      (fun (nonrecursive_branch, _, _, _, _) ->
-         branch_enforced ~iter_no nonrecursive_branch) brs in
   let shared_br_vars =
-    let fvs_of_br (_, _, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis)) =
+    let fvs_of_br (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis)) =
       VarSet.union
         (vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn))
         (vars_of_map fvs_2w (c_optis @ c_suboptis)) in
@@ -4579,10 +4568,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
           if VarSet.mem v !seen then shared := VarSet.add v !shared
           else seen := VarSet.add v !seen) vs in
     List.iter (fun br -> add_vs (fvs_of_br br)) brs;
-    List.iter (fun br -> add_vs (fvs_of_br br)) unproc_brs;
     !shared in
   let brs = List.map
-      (fun (_, chi_pos, prem_suboptis, prem, concl) -> prem_suboptis, prem, concl)
+      (fun (_, prem_suboptis, prem, concl) -> prem_suboptis, prem, concl)
       brs in
   let brs = List.stable_sort
       (fun (_,(pe1,pi1),_) (_,(pe2,pi2),_) ->
@@ -4618,31 +4606,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   (*[* Format.printf "NumS.abd: split-brs=@\n| %a@\n%!"
     (pr_line_list "| " pr_sep_br) brs;
    *]*)
-  (*[* Format.printf "NumS.abd: unproc_brs=@\n| %a@\n%!"
-    (pr_line_list "| " pr_sep_br)
-    (List.map
-       (fun (_, _, prem_suboptis, prem, concl) -> prem_suboptis, prem, concl)
-       unproc_brs);
-   *]*)
   let discard =
     List.map (split_flatten ~cmp_v) discard in
-  let elim_uni =
-    (* FIXME: rethink *)
-    concat_map
-      (fun (_,_,_,_,(concl_eqs, _, _, _)) ->
-         List.filter
-           (function
-             | Eq (Lin (_,_,v), Lin (_,_,w), lc)
-               when q.uni_v v && q.uni_v w -> false
-             | Eq (Lin (_,_,b), t, lc)
-               when q.uni_v b && not (has_var_term b t) &&
-                    Terms.var_not_left_of q b (Terms.num t) -> true
-             | Eq (t, Lin (_,_,b), lc)
-               when q.uni_v b && not (has_var_term b t) &&
-                    Terms.var_not_left_of q b (Terms.num t) -> true
-             | _ -> false)
-           (List.map (expand_atom true) concl_eqs))
-      unproc_brs in
   let brs = List.mapi (fun id br -> id, br) brs in
   let branch_source_extrema =
     map_some (fun (id, (_, (d_eqn, d_ineqn), (c_eqn, _, c_optis, c_suboptis))) ->
@@ -4712,7 +4677,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
         is_integer_num c &&
         List.for_all (fun (m, k) -> Mon.degree m <= 1 && is_integer_num k) vs in
       let check_branch (_, _, j_prem_vs, j_prem_nonlin, _, _, brs_n,
-                        (_, _, _, (jd_eqn, jd_ineqn), _)) =
+                        (_, _, (jd_eqn, jd_ineqn), _)) =
         if brs_n <> 1 || j_prem_nonlin then false
         else
           let keep_vs = VarSet.union bvs j_prem_vs in
@@ -4839,9 +4804,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
     | _ -> ans in
-  let deferred, _, _, _ = split_flatten ~cmp_v elim_uni in
-  match check_discarded ~deferred ans with
-  | () -> [], elim_uni @ ans_to_num_formula ans
+  match check_discarded ans with
+  | () -> [], ans_to_num_formula ans
   | exception (Terms.Contradiction _ as e)
     when discard_dead && Strategy.on Strategy.keep_discarded_retry ->
     (* Another answer may make the discarded cases dead: under default flags,
@@ -4861,7 +4825,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
           let ans = abd_branches ~discard_dead:false ~round_int ~kept_dead
             ~kept_dead_budget ~split:inner_split fixed_for
             q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
-            ~discard:discard0 ~iter_no ?caller_checks brs0 in
+            ~discard:discard0 ?caller_checks brs0 in
           split := !inner_split;
           kept_dead := true;
           kept_dead_budget := retry_pool_usage ();
@@ -6356,7 +6320,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
     ~discard ?(iter_no=2) ?trace_site ?caller_checks ?(round_int=false) brs =
   let run_split ~kept_dead ~kept_dead_budget split fixed_for =
     abd_branches ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
-      ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard ~iter_no
+      ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ~discard
       ?caller_checks brs in
   (* Establishing witness equations first can leave no answer where the
      whole conclusion has one: the moving-floor climb loses its stationary
@@ -6442,14 +6406,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       abd_fail_flag := first_failed;
       abd_candidates_flag := first_exhausted;
       raise first in
-    let active = List.filter (fun (ordinary,_,_,_) ->
-        branch_enforced ~iter_no ordinary) brs in
-    let given = concat_map (function _,_,[],c -> c | _ -> []) active in
+    let given = concat_map (function _,_,[],c -> c | _ -> []) brs in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
     if VarSet.is_empty used then give_up ();
     let providers = map_some (function
         | _,_,(_::_ as d),(_::_ as c) -> Some (List.length d,d,c)
-        | _ -> None) active in
+        | _ -> None) brs in
     let guards = lazy (unique_sorted (List.map (fun (_,_,d,_) -> d) brs)) in
     let has_candidate =
       given <> [] ||

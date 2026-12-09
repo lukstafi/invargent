@@ -1,0 +1,240 @@
+(** Per-solve predicate-variable quantifier environment and substitution.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+open Defs
+open Terms
+open Aux
+open Problem
+
+type t = {
+  op : quant_ops;
+  cmp_v : var_name -> var_name -> var_scope;
+  uni_v : var_name -> bool;
+  positive_b : var_name -> bool;
+  is_chiK : int -> bool;
+  add_b_vs_of : var_name -> hvsubst -> unit;
+  b_vs : (var_name, VarSet.t) Hashtbl.t;
+  b_qvs : (var_name, var_name list) Hashtbl.t;
+  b_renaming : (var_name, hvsubst) Hashtbl.t;
+  add_bchi : var_name -> int -> posi:bool -> chiK:bool -> unit;
+  chiK_anchor : (int, var_name) Hashtbl.t;
+  get_recbvs : unit -> VarSet.t;
+  param_renaming : var_name -> bool;
+  find_b : int -> var_name list;
+  find_b_of_v : var_name -> var_name;
+  find_chi : var_name -> int;
+  mutable allbvs : VarSet.t;
+  mutable allchi : Ints.t;
+  mutable negbs : var_name list;
+  recover_escaping : (int, subst) Hashtbl.t;
+}
+
+let create q_ops =
+  let posi_b = Hashtbl.create 8 in
+  let chiK_i = Hashtbl.create 8 in
+  let chiK_anchor = Hashtbl.create 8 in
+  let positive_b v = Hashtbl.mem posi_b v in
+  let is_chiK i = Hashtbl.mem chiK_i i in
+  let b_vs = Hashtbl.create 16 in
+  let b_renaming = Hashtbl.create 16 in
+  let b_qvs = Hashtbl.create 16 in
+  let chi_b = Hashtbl.create 16 in
+  let b_chi = Hashtbl.create 16 in
+  let v_b = Hashtbl.create 16 in
+  let recbvs = ref VarSet.empty in
+  let param_ren = Hashtbl.create 16 in
+  let orig_ren = Hashtbl.create 16 in
+  let get_recbvs () = !recbvs in
+  let param_renaming v = Hashtbl.mem param_ren v in
+  let find_b i = Hashtbl.find_all chi_b i in
+  let find_b_of_v v = Hashtbl.find v_b v in
+  let find_chi b = Hashtbl.find b_chi b in
+  let rec add_bchi b i ~posi ~chiK =
+    Hashtbl.replace v_b b b;
+    if Hashtbl.mem b_chi b then
+      assert (Hashtbl.find b_chi b = i)
+    else (
+      if posi then Hashtbl.add posi_b b ()
+      else q.negbs <- b :: q.negbs;
+      if chiK then Hashtbl.add chiK_i i ()
+      else if not posi then recbvs := VarSet.add b !recbvs;
+      q.allchi <- Ints.add i q.allchi;
+      Hashtbl.add chi_b i b;
+      Hashtbl.add b_chi b i;
+      q.add_b_vs_of b (VarMap.singleton delta b))
+  and add_b_vs_of b rvs =
+    let b_is_chiK =
+      try is_chiK (find_chi b)
+      with Not_found -> Hashtbl.replace posi_b b (); true in
+    let qvs = try Hashtbl.find b_qvs b with Not_found -> [] in
+    let rvs = VarMap.filter (fun _ v -> not (List.mem v qvs)) rvs in
+    let vs = varmap_codom rvs in
+    let vss = vars_of_list vs in
+    if not (positive_b b) && not b_is_chiK then
+      recbvs := VarSet.union vss !recbvs;
+    if not (positive_b b) && b_is_chiK then
+      VarMap.iter (fun o v ->
+          Hashtbl.add orig_ren v o;
+          if VarSet.mem o !recbvs then Hashtbl.add param_ren v ())
+        rvs;
+    List.iter (fun v -> q_ops.same_as v b; Hashtbl.replace v_b v b) vs;
+    q.allbvs <- VarSet.union q.allbvs vss;
+    if Hashtbl.mem posi_b b then
+      List.iter (fun v -> Hashtbl.add posi_b v ()) vs;
+    try
+      let ovs = Hashtbl.find b_vs b in
+      Hashtbl.replace b_vs b (VarSet.union ovs vss);
+      let orenaming = Hashtbl.find b_renaming b in
+      Hashtbl.replace b_renaming b (varmap_merge rvs orenaming);
+      Hashtbl.replace b_qvs b (vs @ qvs)
+    with Not_found ->
+      Hashtbl.add b_vs b (vars_of_list (b :: vs));
+      Hashtbl.add b_renaming b rvs;
+      Hashtbl.add b_qvs b vs
+  and q = {
+    op = q_ops;
+    cmp_v = q_ops.cmp_v;
+    uni_v = q_ops.uni_v;
+    add_b_vs_of;
+    allchi = Ints.empty;
+    chiK_anchor;
+    b_vs;
+    b_renaming;
+    b_qvs;
+    allbvs = VarSet.empty;
+    add_bchi;
+    find_b;
+    find_b_of_v;
+    find_chi;
+    is_chiK;
+    positive_b;
+    negbs = [];
+    get_recbvs;
+    param_renaming;
+    recover_escaping = Hashtbl.create 8;
+  } in
+  q, orig_ren
+
+let modify_uni ~uni_vars q =
+  let q_uni = q.uni_v in
+  let uni_v v = if VarSet.mem v uni_vars then true else q_uni v in
+  let op = { q.op with uni_v } in
+  { q with op; uni_v }
+
+let upward_of q v1 v2 =
+  let b1 = try q.find_b_of_v v1 with Not_found -> v1 in
+  let b2 = try q.find_b_of_v v2 with Not_found -> v2 in
+  q.op.upward_of b1 b2
+
+let pred_of_id q i =
+  let kind = if q.is_chiK i then Pred.Postcondition else Pred.Invariant in
+  Pred.make ~kind i
+
+let renaming_sb = VarMap.map (fun w -> TVar w, dummy_loc)
+
+let renaming_assoc sb =
+  varmap_of_assoc (List.map (fun (v, w) -> v, (TVar w, dummy_loc)) sb)
+
+let matchup_vars ?(readonly = false) ~self_owned q b vs =
+  let orvs =
+    if readonly then Hashtbl.find q.b_renaming b
+    else try Hashtbl.find q.b_renaming b with Not_found -> assert false in
+  let nvs = List.filter (fun v -> not (VarMap.mem v orvs)) vs in
+  let nrvs =
+    if self_owned then List.map (fun v -> v, v) nvs
+    else List.map (fun v -> v, freshen_var v) nvs in
+  let nrvs = varmap_of_assoc nrvs in
+  if not readonly then q.add_b_vs_of b nrvs;
+  varmap_merge nrvs orvs
+
+let sb_atom_PredU q posi psb = function
+  | PredVarU (i, (TVar b as t), loc) ->
+    (match Pred.Map.find_opt (pred_of_id q i) psb with
+     | Some (vs, phi) ->
+       let renaming =
+         renaming_sb (matchup_vars ~self_owned:(not posi) q b vs) in
+       replace_loc loc (sb_phi_unary t (subst_formula renaming phi))
+     | None -> [])
+  | PredVarB _ -> []
+  | a -> [a]
+
+let sb_formula_PredU q posi psb phi =
+  concat_map (sb_atom_PredU q posi psb) phi
+
+let sb_brs_PredU q sol (brs : raw_branch list) : u_subst_branch list =
+  List.map (fun ({ is_nonrec; prem; concl } : raw_branch) -> ({
+      is_nonrec;
+      chi_pos =
+        map_some (function
+            | PredVarU (i, t, _) -> Some ({ pred = pred_of_id q i; arg = t } : chi_use)
+            | _ -> None) concl;
+      chiK_neg =
+        map_some (function
+            | PredVarB (i, t1, t2, lc) ->
+              Some ({ pred = pred_of_id q i; arg = t1; param = t2; loc = lc } : chiK_use)
+            | _ -> None) prem;
+      chiK_pos =
+        map_some (function
+            | PredVarB (i, t1, t2, lc) ->
+              Some ({ pred = pred_of_id q i; arg = t1; param = t2; loc = lc } : chiK_use)
+            | _ -> None) concl;
+      prem = sb_formula_PredU q false sol prem;
+      concl = sb_formula_PredU q true sol concl;
+    } : u_subst_branch)) brs
+
+let sb_PredB q posi psb { pred; arg; param; loc } =
+  match arg with
+  | TVar b ->
+    (match Pred.Map.find_opt pred psb with
+     | Some (vs, phi) ->
+       let renaming =
+         renaming_sb (matchup_vars ~self_owned:posi q b vs) in
+       replace_loc loc (sb_phi_binary arg param (subst_formula renaming phi))
+     | None -> [])
+  | _ -> []
+
+let sb_PredB_par psb ({ pred; arg } : chi_use) =
+  match Pred.Map.find_opt pred psb with
+  | Some (_, phi) -> sb_phi_binary arg arg phi
+  | None -> []
+
+let sb_brs_PredB q rol par (brs : u_subst_branch list) : subst_branch list =
+  List.map (fun ({ is_nonrec; chi_pos; chiK_neg; chiK_pos; prem; concl } : u_subst_branch) -> ({
+      is_nonrec;
+      chi_pos;
+      chiK_pos;
+      prem = concat_map (sb_PredB q false rol) chiK_neg @ prem;
+      concl = concat_map (sb_PredB_par par) chi_pos @ concl;
+    } : subst_branch)) brs
+
+let sb_atom_pred ?(readonly = false) q posi rol sol = function
+  | PredVarU (i, (TVar b as t), loc) as a ->
+    if readonly && not (Hashtbl.mem q.b_renaming b) then [a]
+    else
+      (match Pred.Map.find_opt (pred_of_id q i) sol with
+       | Some (vs, phi) ->
+         let renaming =
+           renaming_sb (matchup_vars ~readonly ~self_owned:(not posi) q b vs) in
+         replace_loc loc (sb_phi_unary t (subst_formula renaming phi))
+       | None -> [a])
+  | PredVarB (i, (TVar b as t1), t2, loc) as a ->
+    if readonly && not (Hashtbl.mem q.b_renaming b) then [a]
+    else
+      (match Pred.Map.find_opt (pred_of_id q i) rol with
+       | Some (vs, phi) ->
+         let renaming =
+           renaming_sb (matchup_vars ~readonly ~self_owned:posi q b vs) in
+         replace_loc loc (sb_phi_binary t1 t2 (subst_formula renaming phi))
+       | None -> [a])
+  | a -> [a]
+
+let sb_formula_pred ?readonly q posi rol sol phi =
+  concat_map (sb_atom_pred ?readonly q posi rol sol) phi
+
+let bparams ~include_postconds q =
+  if not include_postconds then q.get_recbvs ()
+  else
+    List.fold_left (fun bvs b -> VarSet.union bvs (Hashtbl.find q.b_vs b))
+      VarSet.empty q.negbs

@@ -14,22 +14,34 @@ open Defs
 open Terms
 open Aux
 
-let solve_checked_with ?on_unreachable_arm check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+type search =
+  | Old_search
+  | New_search
+
+let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
+    check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
   let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
   (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
-  Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+  match search with
+  | Old_search ->
+    Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+  | New_search ->
+    SearchAdapters.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
-let solve_checked check_only = solve_checked_with check_only
+let solve_checked ?search check_only =
+  solve_checked_with ?search check_only
 
-let solver = solve_checked []
+let default_check_excluded check_only = solve_checked check_only
+
+let solver = default_check_excluded []
 
 (** Single composition root for inference: wires {!Cycles} as an outer
     {!Proposer} plugin when {!Cycles.enabled} is set, and checks every
     candidate inside the driver when [check] is true. *)
-let infer ?(check_excluded = solve_checked) ?(solver = solver)
+let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit prog =
   let extra_layers = if !Cycles.enabled then Cycles.layers () else [] in
@@ -56,7 +68,7 @@ let check_annotated annot =
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
         Checker.stats.obligations Checker.stats.queries Checker.stats.time)
 
-let process_file ?(do_sig=false) ?(do_ml=false)
+let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?check fname =
   current_file_name := fname;
@@ -76,8 +88,10 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
+  let check_excluded check_only = solve_checked ~search check_only in
+  let solver = check_excluded [] in
   let _, annot =
-    try infer ~check:check_in_driver (Infer.normalize_program parsed)
+    try infer ~check_excluded ~solver ~check:check_in_driver (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
   (match check with
@@ -153,7 +167,8 @@ let main () =
   and ml_fname = ref ""
   and do_sig = ref true
   and verif_ml = ref true
-  and full_annot = ref false in
+  and full_annot = ref false
+  and search = ref Old_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
   let cli = [
@@ -186,8 +201,6 @@ let main () =
     "Limit on backtracking steps in term joint abduction (default 4)";
     "-no_alien_prem", Arg.Set Abduction.no_alien_prem,
     "Do not include alien (e.g. numerical) premise info in term abduction";
-    "-early_num_abduction", Arg.Set NumS.early_num_abduction,
-    "Include recursive branches in numerical abduction from the start";
     "-convergence_step", Arg.Int set_convergence_step,
     "First iteration for widening numeric postconditions. After a postcondition \
      restart past this threshold, allow a longer window before widening. Keep \
@@ -331,6 +344,8 @@ let main () =
     " Print each search pass and which numeric abduction attempt answered, to stderr";
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,
     " Print each search pass's proposed predicate answers, to stderr";
+    "-new_search", Arg.Unit (fun () -> search := New_search),
+    "Use the rewritten phase-driven search loop (#349)";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in
@@ -339,7 +354,7 @@ let main () =
   Arg.parse (Arg.align cli) anon_fun msg;
   let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
   try
-    match process_file !fname ~do_sig:!do_sig ~do_ml:!do_ml
+    match process_file ~search:!search !fname ~do_sig:!do_sig ~do_ml:!do_ml
          ~overwrite_ml:!overwrite_ml ?ml_fname
          ~verif_ml:!verif_ml ~full_annot:!full_annot with
     | Some status when status <> 0 ->

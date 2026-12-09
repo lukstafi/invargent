@@ -49,7 +49,7 @@
 (library
  (name invargent_driver)
  (wrapped false)
- (modules InvarGenT)
+ (modules SearchAdapters InvarGenT)
  (libraries invargent_shared invargent_old_search invargent_search))
 
 (executable
@@ -87,6 +87,7 @@
   AbductionTest
   DisjElimTest
   InvariantsTest
+  SearchTest
   InvarGenTTest
   CheckerTest
   HornTest
@@ -107,7 +108,8 @@
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
-  (env_var INVARGENT_TEST_SLICE)))
+  (env_var INVARGENT_TEST_SLICE)
+  (env_var INVARGENT_SEARCH)))
 
 (test
  (name CheckProgramFlags)
@@ -124,3 +126,11 @@
  (libraries invargent_shared invargent_old_search invargent_driver)
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
+
+(test
+ (name CheckSearchPurity)
+ (modules CheckSearchPurity)
+ (package invargent)
+ (libraries compiler-libs.common)
+ (deps (glob_files search/*.ml))
+ (action (run %{test} %{deps})))

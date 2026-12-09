@@ -1,0 +1,737 @@
+(** Unit and integration tests for the rewritten search library
+    ({!Invargent_search}), adapters ({!SearchAdapters}), and [-new_search]
+    flag (#349).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+open OUnit
+open Invargent_search
+
+(* Reference model of [Invariants.ml:2230-2233, 2323-2325, 2419-2421, 2513-2515,
+   2681-2682, 2692, 2902, 3048, 3053, 3088] using pass numbers and [disj_step],
+   to verify that [Phase.facts] and [Phase.next] match the old schedule under
+   both quiet and restarting event sequences. *)
+type old_model_state = {
+  iter_no : int;
+  jump_at : int;
+  initstep : bool;
+  fallback_postcond : bool;
+  supplier_pass : int option;
+}
+
+let model_initial ~widen_after = {
+  iter_no = 0;
+  jump_at = widen_after;
+  initstep = true;
+  fallback_postcond = false;
+  supplier_pass = None;
+}
+
+let model_step_facts ~disj_step m =
+  let iter_no = m.iter_no in
+  let jump_at =
+    if m.fallback_postcond && iter_no > m.jump_at then
+      if iter_no > (max_int - 1) / 2 then max_int else 2 * iter_no + 1
+    else m.jump_at in
+  let old_initstep = m.initstep in
+  let initstep = m.fallback_postcond || iter_no < disj_step.(2) in
+  let is_restart = m.fallback_postcond in
+  let check_only = initstep || old_initstep || iter_no < jump_at in
+  let widen = not check_only in
+  let facts : Phase.facts = {
+    postconditions = iter_no >= disj_step.(0);
+    num_postconditions = iter_no >= disj_step.(1);
+    initial = initstep;
+    after_initial = old_initstep;
+    drop_crossparams = (iter_no = 2);
+    check_negatives = iter_no > 1;
+    forcing = iter_no >= disj_step.(3);
+    guess = iter_no < disj_step.(4);
+    widen;
+    recover_caps = widen && (m.supplier_pass = Some iter_no);
+    can_try_supplier = (m.supplier_pass = None && iter_no >= jump_at && not initstep);
+    check_recursive_guards = (iter_no = 1);
+    is_prologue_keep_sol = (iter_no = 1);
+    is_restart;
+  } in
+  facts, { m with jump_at; initstep; fallback_postcond = false }
+
+let model_advance m ~postcond_restarted ~request_supplier =
+  let supplier_pass =
+    if m.supplier_pass = None && request_supplier then Some (m.iter_no + 1)
+    else m.supplier_pass in
+  { m with
+    iter_no = m.iter_no + 1;
+    fallback_postcond = postcond_restarted;
+    supplier_pass }
+
+let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
+  let rec go step_idx ph m = function
+    | [] -> ()
+    | (postcond_restarted, request_supplier) :: rest ->
+      let expected, m' = model_step_facts ~disj_step m in
+      let actual = Phase.facts ph in
+      assert_equal
+        ~msg:(Printf.sprintf "%s at round %d" label step_idx)
+        expected actual;
+      let req = request_supplier && expected.can_try_supplier in
+      let ev : Phase.events = {
+        postcond_restarted;
+        request_supplier = req;
+        pure_finite_progress = false;
+        prologue_finished = false;
+      } in
+      match Phase.next settings ph ev with
+      | None ->
+        assert_equal
+          ~msg:(Printf.sprintf "%s expected exhaustion at budget=%d" label settings.budget)
+          settings.budget step_idx
+      | Some ph' ->
+        let m'' = model_advance m' ~postcond_restarted ~request_supplier:req in
+        go (step_idx + 1) ph' m'' rest in
+  go 0 (Phase.initial settings) (model_initial ~widen_after:disj_step.(5))
+    events_seq
+
+let infer_source_with ?(search = InvarGenT.Old_search) ?settings ?(check = true) src =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let prog = InvarGenT.parse (Lexing.from_string src) in
+  let check_excluded check_only =
+    InvarGenT.solve_checked_with ~search ?settings check_only in
+  let solver = check_excluded [] in
+  InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
+
+let example_path name =
+  let p = "./examples/" ^ name in
+  if Sys.file_exists (p ^ ".gadt") then p else "../examples/" ^ name
+
+let input_file path =
+  In_channel.with_open_text path In_channel.input_all
+
+let signature_tokens text =
+  let buf = Lexing.from_string text in
+  let rec read acc = match Lexer.token buf with
+    | Parser.EOF -> List.rev acc
+    | tok -> read (tok :: acc) in
+  read []
+
+let run_new_search_fixture name () =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let file = example_path name in
+  let copy = Filename.temp_file ("invargent_new_" ^ name ^ "_") ".gadt" in
+  let base = Filename.chop_suffix copy ".gadt" in
+  let cleanup () =
+    List.iter (fun ext ->
+        let p = base ^ ext in
+        if Sys.file_exists p then Sys.remove p)
+      [".gadt"; ".gadti"; ".ml"; ".mli"; ".cmi"; ".cmo"] in
+  Fun.protect ~finally:cleanup (fun () ->
+      Out_channel.with_open_bin copy (fun ch ->
+          output_string ch (input_file (file ^ ".gadt")));
+      let verif_res =
+        InvarGenT.process_file ~search:InvarGenT.New_search
+          ~do_sig:true ~do_ml:true ~verif_ml:true (base ^ ".gadt") in
+      assert_bool ("OCaml verification failed for " ^ name)
+        (verif_res = None || verif_res = Some 0);
+      let expected = input_file (file ^ ".gadti.target") in
+      let actual = input_file (base ^ ".gadti") in
+      assert_equal ~msg:("signature mismatch under -new_search for " ^ name)
+        ~cmp:(fun a b -> signature_tokens a = signature_tokens b)
+        ~printer:Fun.id expected actual)
+
+let tests = "Search" >::: [
+  "Phase.facts matches Invariants.disj_step across rounds 0..11 with and without restarts" >:: (fun () ->
+      let default_ds = Array.copy Invariants.disj_step in
+      let quiet n = List.init n (fun _ -> false, false) in
+      (* 1. Quiet run across default budget 0..11. *)
+      assert_phase_matches_model ~label:"quiet" ~settings:Settings.default
+        ~disj_step:default_ds (quiet 12);
+      (* 2. Restart from pass 5 (before widening, no doubling). *)
+      let restart_at k len =
+        List.init len (fun i -> i = k, false) in
+      assert_phase_matches_model ~label:"restart-at-5"
+        ~settings:{ Settings.default with budget = 25 }
+        ~disj_step:default_ds (restart_at 5 20);
+      (* 3. Restart from pass 7 (last strengthening pass: 8 > 8 is false, no doubling;
+         pass 8 is Restart_base, pass 9 settles with check_only, pass 10 widens). *)
+      assert_phase_matches_model ~label:"restart-at-7-no-double"
+        ~settings:{ Settings.default with budget = 25 }
+        ~disj_step:default_ds (restart_at 7 20);
+      (* 4. Restart from pass 8 (widening: 9 > 8 doubles jump_at to 19). *)
+      assert_phase_matches_model ~label:"restart-at-8-doubles"
+        ~settings:{ Settings.default with budget = 25 }
+        ~disj_step:default_ds (restart_at 8 24);
+      (* 5. Restart from pass 9 (widening: 10 > 8 doubles jump_at to 21). *)
+      assert_phase_matches_model ~label:"restart-at-9-doubles"
+        ~settings:{ Settings.default with budget = 25 }
+        ~disj_step:default_ds (restart_at 9 24);
+      (* 6. Early widen_after = 2. *)
+      let ds_early = Array.copy default_ds in
+      ds_early.(5) <- 2;
+      assert_phase_matches_model ~label:"early-widen-2"
+        ~settings:{ Settings.default with widen_after = 2; budget = 15 }
+        ~disj_step:ds_early (restart_at 4 14);
+      (* 7. Supplier pass triggers once in widening and outlives restart. *)
+      let supplier_then_restart =
+        List.init 16 (fun i -> i = 10, i = 8 || i = 12) in
+      assert_phase_matches_model ~label:"supplier-and-restart"
+        ~settings:{ Settings.default with budget = 20 }
+        ~disj_step:default_ds supplier_then_restart;
+      (* Negative control: mutating widen_after in Settings breaks equality
+         with the default disj_step model. *)
+      let diverged =
+        try
+          assert_phase_matches_model ~label:"neg-control"
+            ~settings:{ Settings.default with widen_after = 5 }
+            ~disj_step:default_ds (quiet 10);
+          false
+        with OUnitTest.OUnit_failure _ -> true in
+      assert_bool "changing widen_after must diverge from default disj_step model"
+        diverged);
+
+  "Phase.next halts after exactly settings.budget non-converged steps" >:: (fun () ->
+      List.iter (fun budget ->
+          let settings = { Settings.default with budget } in
+          let rec count steps ph =
+            let ev : Phase.events = {
+              postcond_restarted = (steps mod 3 = 2);
+              request_supplier = (steps = 8);
+              pure_finite_progress = false;
+              prologue_finished = false;
+            } in
+            match Phase.next settings ph ev with
+            | None -> steps
+            | Some ph' -> count (steps + 1) ph' in
+          assert_equal ~printer:string_of_int
+            ~msg:(Printf.sprintf "budget=%d" budget)
+            budget (count 0 (Phase.initial settings)))
+        [0; 1; 3; 8; 11; 15]);
+
+  "error message constants match Invariants" >:: (fun () ->
+      assert_equal ~printer:Fun.id
+        Invariants.reachable_assert_msg Problem.reachable_assert_msg;
+      assert_equal ~printer:Fun.id
+        Invariants.unreachable_arm_msg Problem.unreachable_arm_msg);
+
+  "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
+      let cut_calls = ref 0 in
+      let abd_calls = ref 0 in
+      let run_mock ~cut_on_round2 =
+        cut_calls := 0;
+        abd_calls := 0;
+        Terms.reset_state ();
+        let module Mock_sorts = struct let sorts = [] end in
+        let b = Terms.fresh_typ_var () in
+        let dummy_atom =
+          Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
+        let module Mock_host : Sort.HOST with type discard = int = struct
+          type discard = int
+          let no_discard = 0
+          let is_empty_discard d = d = 0
+          let cut sort _ d =
+            incr cut_calls;
+            if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
+          let sort_discards _ _ = []
+          let is_solver_limit _ _ = false
+          let allow_fractional _ _ = false
+          let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
+              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_ ~recover_caller:_
+              ~discard:_ _ _ =
+            incr abd_calls;
+            if round = 0 then
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                  Defs.empty_solver_flags)
+            else if round = 1 then
+              (* Return an atom so round 1 does not stabilize (takes [Step_continue]
+                 instead of [Step_advance_no_cut]), creating two nested [finish]
+                 frames (round 0 and round 1) around round 2. *)
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
+                  Defs.empty_solver_flags)
+            else
+              Error Problem.{
+                  sort = Defs.Num_sort;
+                  exn = Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc);
+                  flags = Defs.empty_solver_flags;
+                  limit = false;
+                }
+          let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+            Ok (false, [], ([], []), [])
+        end in
+        let module Mock_legacy : Sort.LEGACY = struct
+          let check_recursive_guards _ _ _ _ = ()
+          let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+        end in
+        let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+        let brs = [
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
+        ] in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
+        S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
+          q_mock [] (Hashtbl.create 1) brs in
+      (* When round 1's finish gets cut = None on round 2's failure, it returns
+         Abort so round 0's finish must NOT call cut or retry round 0. *)
+      (match run_mock ~cut_on_round2:false with
+       | Error _ -> ()
+       | Ok _ -> assert_failure "expected mock failure");
+      assert_equal ~msg:"Abort must skip outer finish frames"
+        ~printer:string_of_int 1 !cut_calls;
+      assert_equal ~msg:"no retry of round 0 after round 1 Abort"
+        ~printer:string_of_int 3 !abd_calls;
+      (* Contrast: when cut succeeds once, round 1 retries and then round 2
+         fails a second time with cut = None -> Abort skipping round 0. *)
+      (match run_mock ~cut_on_round2:true with
+       | Error _ -> ()
+       | Ok _ -> assert_failure "expected mock failure");
+      assert_equal ~msg:"one successful cut then one un-cuttable Abort"
+        ~printer:string_of_int 2 !cut_calls;
+      assert_equal ~msg:"retry ran round 1 and round 2 once more"
+        ~printer:string_of_int 5 !abd_calls);
+
+  "Host.abd captures solver flags into results and restores global refs" >:: (fun () ->
+      let saved_cand = !NumS.abd_candidates_count
+      and saved_flags = Defs.save_solver_flags () in
+      Fun.protect ~finally:(fun () ->
+          NumS.abd_candidates_count := saved_cand;
+          Defs.restore_solver_flags saved_flags) (fun () ->
+          Terms.reset_state ();
+          Defs.clear_solver_flags ();
+          let n = Defs.VNam (Defs.Int_sort, "n") in
+          let bvs = Defs.vars_of_list [n] in
+          let q = { Defs.empty_q with uni_v = (fun v -> v = n) } in
+          let leq a b = Terms.a_num (NumDefs.Leq (a, b, Defs.dummy_loc)) in
+          let lin v = NumDefs.Lin (1, 1, v) in
+          let brs : Problem.abd_branch list = [
+            { is_nonrec = true; chi_pos = [];
+              prem = [leq (NumDefs.Cst (0, 1)) (lin n)];
+              concl = [leq (NumDefs.Cst (1, 1)) (lin n)] };
+          ] in
+          let pred = Problem.Pred.make ~kind:Invariant 1 in
+          NumS.abd_candidates_count := 0;
+          (* Adapter call: captures num_candidates in failure.flags and restores
+             global NumS.abd_candidates_flag back to false. *)
+          (match
+             SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
+               ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
+               ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
+               ~allow_fractional:(fun _ -> false)
+               ~round:2 ~trace_site:"test" ~recover_caller:false
+               ~discard:SearchAdapters.Host.no_discard brs []
+           with
+           | Error f ->
+             assert_bool "adapter failure must record num_candidates flag"
+               f.flags.num_candidates;
+             assert_bool "adapter must restore global abd_candidates_flag"
+               (not !NumS.abd_candidates_flag)
+           | Ok _ ->
+             assert_failure "expected candidate-limit failure with abd_candidates_count=0");
+          (* Negative control: calling Abduction.abd directly leaks the global flag. *)
+          let raw_brs = List.map (fun (br : Problem.abd_branch) ->
+              br.is_nonrec, [], br.prem, br.concl) brs in
+          (try
+             ignore (Abduction.abd q ~bvs ~xbvs:[1, bvs] ~upward_of:(fun _ _ -> false)
+                       ~nonparam_vars:Defs.VarSet.empty ~iter_no:2
+                       ~discard:Invariants.empty_dl raw_brs []);
+             assert_failure "expected raw Abduction.abd to fail at abd_candidates_count=0"
+           with Terms.NoAnswer _ ->
+             assert_bool "negative control: raw Abduction.abd leaves global flag set"
+               !NumS.abd_candidates_flag);
+          (* Restore budget and verify a subsequent passing adapter call returns
+             clean flags. *)
+          Defs.clear_solver_flags ();
+          NumS.abd_candidates_count := saved_cand;
+          match
+            SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
+              ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
+              ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
+              ~allow_fractional:(fun _ -> false)
+              ~round:2 ~trace_site:"test" ~recover_caller:false
+              ~discard:SearchAdapters.Host.no_discard brs []
+          with
+          | Ok (_, flags) ->
+            assert_bool "clean call must not set num_candidates" (not flags.num_candidates);
+            assert_bool "clean call must not set num_timeout" (not flags.num_timeout);
+            assert_bool "clean call must not set num_fail" (not flags.num_fail)
+          | Error f ->
+            assert_failure ("expected passing Host.abd call, got: " ^
+                            Printexc.to_string f.exn)));
+
+  "pure finite-domain progress bypasses tight budget on lattice fixpoint" >:: (fun () ->
+      let src = {|
+lattice A, B
+datatype Cap : lattice
+datacons CA : Cap A
+datacons CB : Cap B
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+external let touch : ∀e, f, g, h. Cap e → Cap f → Cap g → Cap h → Bool = "fun _ _ _ _ -> true"
+let rec rot = fun b c1 c2 c3 c4 ->
+  let _ = touch c1 c2 c3 c4 in
+  if b then need_a c1 else rot True c2 c3 c4 c1
+|} in
+      let settings_on =
+        { Settings.default with budget = 2; pure_lattice_bypass = true } in
+      let _, annot =
+        infer_source_with ~search:InvarGenT.New_search ~settings:settings_on src in
+      InvarGenT.check_annotated annot;
+      assert_bool "expected pure-lattice fixpoint to run past budget=2"
+        (!Invariants.last_solve_pass > 2);
+      (* Negative control: disabling pure_lattice_bypass hits budget=2. *)
+      let settings_off =
+        { Settings.default with budget = 2; pure_lattice_bypass = false } in
+      match infer_source_with ~search:InvarGenT.New_search ~settings:settings_off src with
+      | _ -> assert_failure "expected non-convergence with pure_lattice_bypass=false"
+      | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
+
+  "routing controls: Old_search and New_search obey their own budgets" >:: (fun () ->
+      let src = {|
+datatype Nat : int
+datacons Z : Nat 0
+datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)
+let rec id = function Z -> Z | S x -> S (id x)
+|} in
+      let saved_timeout = !Invariants.timeout_count in
+      Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved_timeout) (fun () ->
+          (* Control 1: Old_search fails when Invariants.timeout_count=0,
+             while New_search with explicit default Settings passes. *)
+          Invariants.timeout_count := 0;
+          (match infer_source_with ~search:InvarGenT.Old_search src with
+           | _ -> assert_failure "expected Old_search to fail at timeout_count=0"
+           | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
+          ignore (infer_source_with ~search:InvarGenT.New_search
+                    ~settings:Settings.default src);
+          (* Control 2: New_search fails when Settings.budget=0,
+             while Old_search with default timeout_count passes. *)
+          Invariants.timeout_count := saved_timeout;
+          ignore (infer_source_with ~search:InvarGenT.Old_search src);
+          match infer_source_with ~search:InvarGenT.New_search
+                  ~settings:{ Settings.default with budget = 0 } src with
+          | _ -> assert_failure "expected New_search to fail at budget=0"
+          | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ()));
+
+  "CLI -new_search flag runs end-to-end" >:: (fun () ->
+      let tmp = Filename.temp_file "invargent_cli_new_search_" ".gadt" in
+      let base = Filename.chop_suffix tmp ".gadt" in
+      let gadti = base ^ ".gadti" in
+      let cleanup () =
+        List.iter (fun p -> if Sys.file_exists p then Sys.remove p) [tmp; gadti] in
+      Fun.protect ~finally:cleanup (fun () ->
+          Out_channel.with_open_text tmp (fun ch ->
+              output_string ch
+                "datatype Nat : int\n\
+                 datacons Z : Nat 0\n\
+                 datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
+                 let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n");
+          let exe =
+            Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+          let cmd =
+            Printf.sprintf "%s -new_search -no_ml -no_verif %s > /dev/null"
+              (Filename.quote exe) (Filename.quote tmp) in
+          let rc = Sys.command cmd in
+          assert_equal ~printer:string_of_int ~msg:"CLI -new_search exit code" 0 rc;
+          assert_bool "CLI -new_search must write .gadti" (Sys.file_exists gadti);
+          let sig_text = input_file gadti in
+          assert_bool ("unexpected signature: " ^ sig_text)
+            (String.length sig_text > 0)));
+
+  "New_search fixture: without postconditions (eval)" >::
+    run_new_search_fixture "eval";
+  "New_search fixture: existential postcondition (avl_tree)" >::
+    run_new_search_fixture "avl_tree";
+  "New_search fixture: widening pass (capped_climb)" >:: (fun () ->
+      let (), lines = Trace.capture (run_new_search_fixture "capped_climb") in
+      let reached_widening =
+        List.exists (fun line ->
+            String.length line >= 12 &&
+            String.sub line 0 11 = "TRACE pass " &&
+            let rest = String.sub line 11 (String.length line - 11) in
+            match String.split_on_char ' ' rest with
+            | n :: _ -> (match int_of_string_opt n with Some k -> k >= 8 | None -> false)
+            | [] -> false) lines in
+      assert_bool "expected capped_climb to reach widening (pass >= 8)"
+        reached_widening);
+  "New_search fixture: order sort (order_security)" >::
+    run_new_search_fixture "order_security";
+  "New_search fixture: lattice sort (lattice_guard)" >::
+    run_new_search_fixture "lattice_guard";
+
+  "New_search preserves #313 fractional-premise allowlist" >:: (fun () ->
+      let frac_loop_src = {|
+external let at_most_three_halves : ∀n[2 n ≤ 3]. Integer n → Bool = "fun _ -> true"
+external let at_most_succ : ∀n, k[n ≤ k + 1]. Integer n → Integer k → Bool = "fun _ _ -> true"
+let f b n =
+  let rec loop k =
+    if b then at_most_succ n k else loop k in
+  if at_most_three_halves n then loop 0 else False
+|} in
+      let fl_sigs, fl_annot =
+        infer_source_with ~search:InvarGenT.New_search ~check:true frac_loop_src in
+      let fl_actual =
+        Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" fl_sigs) in
+      assert_bool
+        ("New_search fractional-premise loop should tighten past n <= 3/2, got: " ^ fl_actual)
+        (signature_tokens fl_actual =
+         signature_tokens "∀n[n ≤ 0]. Bool → Integer n → Bool");
+      Checker.check_program fl_annot;
+      let written_frac_src = {|
+external let mk_half : ∀x. Num x → ∃n[n ≤ 1/2 ∧ x ≤ n]. Integer n = "fun _ -> 0"
+external let nonpos : ∀n[n ≤ 0]. Integer n → Bool = "fun n -> n <= 0"
+let check_half : ∀x. Num x → Bool = fun x ->
+  let n = mk_half x in nonpos n
+|} in
+      let wf_sigs, wf_annot =
+        infer_source_with ~search:InvarGenT.New_search ~check:true written_frac_src in
+      let wf_actual =
+        Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
+      assert_bool
+        ("New_search written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
+        (signature_tokens wf_actual =
+         signature_tokens "∀x. Num x → Bool");
+      Checker.check_program wf_annot);
+
+  "NumDefs.ratio compares large quotients without fixed-width overflow" >:: (fun () ->
+      let big1 = 1 lsl 32 in
+      let big2 = 1 lsl 33 in
+      let r1 =
+        NumDefs.div_ratio (NumDefs.ratio_of_pair big1 1)
+          (NumDefs.ratio_of_pair 1 big1) in
+      let r2 =
+        NumDefs.div_ratio (NumDefs.ratio_of_pair big2 1)
+          (NumDefs.ratio_of_pair 1 big1) in
+      assert_bool "2^64 must not equal 2^65" (not (NumDefs.equal_ratio r1 r2));
+      assert_bool "2^64 must equal itself" (NumDefs.equal_ratio r1 r1));
+
+  "clean later abduction pass clears stale per-attempt budget flags" >:: (fun () ->
+      (* Test on a failing descent (where post-convergence settlement does not
+         run) so clearing is proven by [replace_abd_flags], not settlement. *)
+      let module Mock_sorts = struct let sorts = [] end in
+      let b = Terms.fresh_typ_var () in
+      let dummy_atom =
+        Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
+      let module Mock_host : Sort.HOST with type discard = int = struct
+        type discard = int
+        let no_discard = 0
+        let is_empty_discard d = d = 0
+        let cut _ _ _ = None
+        let sort_discards _ _ = []
+        let is_solver_limit _ _ = false
+        let allow_fractional _ _ = false
+        let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
+            ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
+            ~recover_caller:_ ~discard:_ _ _ =
+          if round = 0 then
+            (* Pass 0 succeeds after an internal timeout flag was raised. *)
+            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                { Defs.empty_solver_flags with num_timeout = true })
+          else if round = 1 then
+            (* Pass 1 succeeds cleanly with a non-empty answer to advance to round 2. *)
+            Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
+                Defs.empty_solver_flags)
+          else
+            (* Pass 2 fails cleanly with empty flags; stale num_timeout must stay clear. *)
+            Error Problem.{
+                sort = Defs.Num_sort;
+                exn = Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc);
+                flags = Defs.empty_solver_flags;
+                limit = false;
+              }
+        let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let module Mock_legacy : Sort.LEGACY = struct
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+      end in
+      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let brs = [
+        [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
+        [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
+      ] in
+      let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
+      match S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
+              q_mock [] (Hashtbl.create 1) brs with
+      | Error (f, _) ->
+        assert_bool "stale num_timeout from pass 0 must be cleared by clean later passes"
+          (not f.flags.num_timeout)
+      | Ok _ ->
+        assert_failure "expected mock failure on round 2");
+
+  "backtracking retries spend budget and stop with Answers do not converge" >:: (fun () ->
+      (* Mock where [cut] always succeeds and round 2 always fails. Without
+         charging retries against the round budget, round 1 retries forever. *)
+      let check_budget budget =
+        let abd_calls = ref 0 in
+        let cut_calls = ref 0 in
+        Terms.reset_state ();
+        let module Mock_sorts = struct let sorts = [] end in
+        let b = Terms.fresh_typ_var () in
+        let dummy_atom =
+          Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
+        let module Mock_host : Sort.HOST with type discard = int = struct
+          type discard = int
+          let no_discard = 0
+          let is_empty_discard d = d = 0
+          let cut sort _ d =
+            incr cut_calls;
+            Some (sort, d + 1)
+          let sort_discards _ _ = []
+          let is_solver_limit flags exn = Invariants.is_solver_limit_with flags exn
+          let allow_fractional _ _ = false
+          let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
+              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
+              ~recover_caller:_ ~discard:_ _ _ =
+            incr abd_calls;
+            if !abd_calls > 25 then
+              failwith "unbounded retry loop exceeded safety cap";
+            if round = 0 then
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
+                  Defs.empty_solver_flags)
+            else if round = 1 then
+              Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
+                  Defs.empty_solver_flags)
+            else
+              Error Problem.{
+                  sort = Defs.Num_sort;
+                  exn = Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc);
+                  flags = Defs.empty_solver_flags;
+                  limit = false;
+                }
+          let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+            Ok (false, [], ([], []), [])
+        end in
+        let module Mock_legacy : Sort.LEGACY = struct
+          let check_recursive_guards _ _ _ _ = ()
+          let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+        end in
+        let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+        let brs = [
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
+          [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
+        ] in
+        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
+        let settings = { Settings.default with budget } in
+        match S.solve ~settings ~check_only:[] ~arms:[]
+                q_mock [] (Hashtbl.create 1) brs with
+        | Ok _ -> assert_failure "expected timeout on repeating retry cycle"
+        | Error (f, _) ->
+          assert_bool "iter_timeout flag must be set" f.flags.iter_timeout;
+          (match f.exn with
+           | Terms.NoAnswer (_, "Answers do not converge", _, _) -> ()
+           | other ->
+             assert_failure
+               ("expected Answers do not converge, got: " ^ Printexc.to_string other));
+          assert_bool
+            (Printf.sprintf "budget=%d: expected abd_calls <= %d, got %d"
+               budget (budget + 1) !abd_calls)
+            (!abd_calls <= budget + 1);
+          assert_bool "at least one cut must have been attempted" (!cut_calls >= 1) in
+      check_budget 4;
+      check_budget 5);
+
+  "over-budget prologue retry does not advance past budget" >:: (fun () ->
+      let settings = { Settings.default with budget = 1 } in
+      let p0 = Phase.initial settings in
+      let quiet : Phase.events = {
+        postcond_restarted = false;
+        request_supplier = false;
+        pure_finite_progress = false;
+        prologue_finished = false;
+      } in
+      let p1 = match Phase.next settings p0 quiet with
+        | Some p -> p
+        | None -> assert_failure "pass 0 with budget=1 should advance to pass 1" in
+      assert_equal ~printer:string_of_int 2 p1.entries;
+      assert_equal ~printer:string_of_int 0 p1.rounds_left;
+      let prolog_ev = { quiet with prologue_finished = true } in
+      (* Unretried pass 1 (entries = 2) still advances to pass 2. *)
+      assert_bool "unretried Nonrecursive_branches (entries=2) may advance"
+        (Option.is_some (Phase.next settings p1 prolog_ev));
+      (* After an initialization retry, pass 1 reaches entries = 4 with
+         rounds_left = 0 and must NOT take the prologue exemption. *)
+      let s3 = { Settings.default with budget = 3 } in
+      let q0 = Phase.initial s3 in
+      let q1 = Option.get (Phase.next s3 q0 quiet) in
+      let q0_retry =
+        Option.get (Phase.retry ~allow_finite_retry:false q0 ~after_failure:q1) in
+      let q1_after_retry = Option.get (Phase.next s3 q0_retry quiet) in
+      assert_equal ~printer:string_of_int 4 q1_after_retry.entries;
+      assert_equal ~printer:string_of_int 0 q1_after_retry.rounds_left;
+      assert_bool "over-budget retried Nonrecursive_branches (entries=4) must stop"
+        (Option.is_none (Phase.next s3 q1_after_retry prolog_ev)));
+
+  "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
+      let module MS = Sorts.Make (struct
+        let sorts = [Sort.Sort (module SearchAdapters.Lattice_sort)]
+      end) in
+      let v = Defs.VNam (Defs.Lattice_sort, "l") in
+      let a1 = Terms.A (Terms.Lattice_atom
+        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Bot, Defs.dummy_loc))) in
+      let a2 = Terms.A (Terms.Lattice_atom
+        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Top, Defs.dummy_loc))) in
+      assert_bool "fresh lattice discard must be detected"
+        (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a2]; [a1]]);
+      assert_bool "repeated equivalent lattice discard must be rejected"
+        (not (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a1]]));
+      assert_bool "non-finite sort never triggers finite retry bypass"
+        (not (MS.has_new_finite_discard ~sort:Defs.Num_sort ~prev:[] ~next:[[a1]]));
+      let s0 = { Settings.default with budget = 0 } in
+      let p0 = Phase.initial s0 in
+      assert_bool "retry at rounds_left=0 refused without allow_finite_retry"
+        (Option.is_none (Phase.retry ~allow_finite_retry:false p0 ~after_failure:p0));
+      assert_bool "retry at rounds_left=0 allowed with allow_finite_retry"
+        (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
+
+  "#339: liquid_simplex_step_4 stops at budget across pass 8 retry under New_search" >:: (fun () ->
+      let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
+      let saved_flags = Defs.save_solver_flags () in
+      let starts_with prefix s =
+        let n = String.length prefix in
+        String.length s >= n && String.sub s 0 n = prefix in
+      Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+          Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+              let check ~limit ~expect_retry ~expect_timeout_pass =
+                let saved_to = !Invariants.timeout_count in
+                let flag, trace =
+                  Fun.protect
+                    ~finally:(fun () -> Invariants.timeout_count := saved_to)
+                    (fun () ->
+                       Invariants.timeout_count := limit;
+                       Trace.capture (fun () ->
+                           let got_timeout =
+                             try
+                               ignore (infer_source_with ~search:InvarGenT.New_search
+                                         ~check:false src);
+                               false
+                             with Terms.NoAnswer (_, "Answers do not converge", _, _) ->
+                               true in
+                           assert_bool
+                             (Printf.sprintf
+                                "New_search liquid_simplex_step_4 must stop with \
+                                 Answers do not converge at limit=%d" limit)
+                             got_timeout;
+                           !Invariants.timeout_flag)) in
+                let passes = List.filter (starts_with "TRACE pass ") trace in
+                assert_bool "iteration timeout flag must be set" flag;
+                assert_equal ~msg:"retry presence" ~printer:string_of_bool
+                  expect_retry
+                  (List.exists (starts_with "TRACE pass 8 retry ") passes);
+                assert_bool
+                  (Printf.sprintf "expected TRACE solve timeout pass=%d, got:\n%s"
+                     expect_timeout_pass (String.concat "\n" trace))
+                  (List.exists
+                     (starts_with
+                        (Printf.sprintf "TRACE solve timeout pass=%d "
+                           expect_timeout_pass))
+                     trace);
+                assert_bool
+                  (Printf.sprintf "expected at most %d passes, got %d"
+                     (limit + 1) (List.length passes))
+                  (List.length passes <= limit + 1) in
+              check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
+              check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
+]

@@ -279,21 +279,29 @@ let collapse_storeable poset state atoms =
       else prune (a :: kept) rest in
   prune [] (dedup_formula combined)
 
+let quantifier_consequences q state cl =
+  let poset = Cl.poset cl in
+  List.filter_map (fun a ->
+      if implies_atom ~poset state a then None
+      else
+        let vs = fvs_atom a in
+        if VarSet.is_empty vs then None
+        else
+          let v = rightmost_var q vs in
+          if q.uni_v v then Some (v, a) else None)
+    (all_implied_leqs cl)
+
 let holds q avs state cnj =
   if cnj = [] then state else
   let next = satisfiable_exn ~state cnj in
   match next with
   | Empty -> Empty
   | Closed cl ->
-    List.iter (fun a ->
-        if not (implies_atom state a) then
-          let vs = fvs_atom a in
-          if not (VarSet.is_empty vs) then
-            let v = rightmost_var q vs in
-            if q.uni_v v && not (VarSet.mem v avs) then
-              raise (Terms.Contradiction
-                       (Order_sort, "Order quantifier violation", None, atom_loc a)))
-      (all_implied_leqs cl);
+    List.iter (fun (v, a) ->
+        if not (VarSet.mem v avs) then
+          raise (Terms.Contradiction
+                   (Order_sort, "Order quantifier violation", None, atom_loc a)))
+      (quantifier_consequences q state cl);
     next
 
 let abductive_holds q ~bvs state cnj =
@@ -304,17 +312,12 @@ let abductive_holds q ~bvs state cnj =
   | Empty -> Empty, []
   | Closed cl ->
     let storeable = ref [] in
-    List.iter (fun a ->
-        if not (implies_atom state a) then
-          let vs = fvs_atom a in
-          if not (VarSet.is_empty vs) then
-            let v = rightmost_var q vs in
-            if q.uni_v v then
-              if VarSet.mem v bvs then storeable := a :: !storeable
-              else
-                raise (Terms.Contradiction
-                         (Order_sort, "Order quantifier violation", None, atom_loc a)))
-      (all_implied_leqs cl);
+    List.iter (fun (v, a) ->
+        if VarSet.mem v bvs then storeable := a :: !storeable
+        else
+          raise (Terms.Contradiction
+                   (Order_sort, "Order quantifier violation", None, atom_loc a)))
+      (quantifier_consequences q state cl);
     let more = collapse_storeable poset state (List.rev !storeable) in
     (* Keep exact input orientation when an input atom is itself storeable,
        so [Invariants.abductive_holds] recognizes it in [old_ord]. *)
@@ -677,7 +680,21 @@ module OrderAbdParams = struct
     if implies_discard args.poset ans discard then None else
     match satisfiable ~poset:args.poset ans with
     | Left _ -> None
-    | Right _ ->
+    | Right st_ans ->
+      (* Reject candidates whose closure constrains a universal variable
+         outside [args.bvs] (e.g., an opened existential package variable),
+         so search backtracks before [Invariants.split] hits [OrderS.holds]. *)
+      let has_foreign_uni =
+        VarSet.exists (fun v -> args.q.uni_v v && not (VarSet.mem v args.bvs))
+          (fvs_formula ans) in
+      let qviol =
+        has_foreign_uni &&
+        (match st_ans with
+         | Empty -> false
+         | Closed cl ->
+           List.exists (fun (v, _) -> not (VarSet.mem v args.bvs))
+             (quantifier_consequences args.q Empty cl)) in
+      if qviol then None else
       let ok_verif = List.for_all (fun st ->
           is_right (satisfiable ~poset:args.poset ~state:st ans)) args.verif_cns in
       if not ok_verif then None else
