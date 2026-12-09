@@ -1068,6 +1068,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertIn(r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "), macros["ValueRestrictionList"])
             line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
             self.assertIn(" & value restr. & ", line)
+        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
         qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
         self.assertIn(" & parse error & ", qsort_line)
 

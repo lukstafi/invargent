@@ -63,8 +63,9 @@ Of these programs, \NAllExistentialTypes{} have an existential type in an inferr
 The median time is \NAllMedianTime\,s and the maximum \NAllMaxTime\,s, and \NAllOverTen{} programs take more than ten seconds.
 
 The search fails on \NAllSearchFails{} programs and times out on \NAllTimeout.
-In addition, \NAllParseErrors{} file (\texttt{liquid\_\allowbreak quicksort}) contains untranslated OCaml and fails to parse as GADT source.
-The remaining \NAllValueRestriction{} rejected programs (\NValueRestrictionList) are refused by the value restriction~(\S\ref{sec:types}), which is by design rather than a search failure.
+The value restriction~(\S\ref{sec:types}) refuses \NAllValueRestriction{} programs by design (\NValueRestrictionList).
+Parsing rejects \NAllParseErrors{} (\NParseErrorList).
+The quicksort file contains untranslated OCaml.
 
 When the type is accepted and is not the expected one, it is still a checked typing.
 There are \NAllUnexpected{} such cases.

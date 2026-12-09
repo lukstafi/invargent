@@ -237,6 +237,9 @@ def main():
     vr_programs = sorted(r["program"] for r in rows if is_value_restriction(r))
     define("ValueRestrictionList",
            ", ".join(r"\texttt{%s}" % brk(p) for p in vr_programs))
+    parse_err_programs = sorted(r["program"] for r in rows if is_parse_error(r))
+    define("ParseErrorList",
+           ", ".join(r"\texttt{%s}" % brk(p) for p in parse_err_programs))
     define("ResultsCommit", toolchain.get("invargent", "?")[:7])
     define("ResultsDate", toolchain.get("date", "?")[:10])
     define("ResultsMachine", toolchain.get("machine", "?").split(",", 1)[-1].strip())
