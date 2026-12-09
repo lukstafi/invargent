@@ -2305,6 +2305,23 @@ class FloorDivisionControlsTest(unittest.TestCase):
             os.path.join(evaluate.EXAMPLES, "liquid_bcopy.gadt"),
         )
 
+    def test_universal_bsearch_harder_fixture_matches_variant(self):
+        exact_src = read_text(
+            os.path.join(evaluate.EXAMPLES, "liquid_bsearch_harder_exact.gadt")
+        )
+        fixture_path = os.path.join(
+            floor_division.FLOOR, "liquid_bsearch_harder.universal.gadt"
+        )
+        self.assertEqual(
+            read_text(fixture_path),
+            floor_division.variant(exact_src, "universal"),
+        )
+        self.assertEqual(
+            floor_division.edits("liquid_bsearch_harder", "universal"),
+            [],
+            "generated universal fixture must not match hand-edited NAME.FORM.*.gadt",
+        )
+
     def test_no_non_control_fixture_declares_exact_division(self):
         # Broader than floor_division.EXACT, which stays anchored to column-one
         # single-line declarations for the rewriter; this guard also catches

@@ -407,14 +407,19 @@ type quant_block =
 val quantified_clauses_valid :
   ?max_rows:int -> prefix:quant_block list ->
   (NumDefs.formula * NumDefs.formula) list -> bool
-(** Incremental check whether |= Q.A. Raises [Contradiction]. *)
+(** Incremental check whether |= Q.A. Raises [Contradiction]. Passing
+    [cmp_v] reuses a {!make_cmp} order across incremental calls on the same
+    quantifier prefix. *)
 val holds :
+  ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.quant_ops -> Defs.VarSet.t ->
   state -> NumDefs.formula -> state
 (** Incremental check whether |= Q.A. Collects implied formulas that
     would not hold if the given parameters were universally quantified.
-    Raises [Contradiction]. *)
+    Raises [Contradiction]. Passing [cmp_v] reuses a {!make_cmp} order across
+    incremental calls on the same quantifier prefix. *)
 val abductive_holds :
+  ?cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   state -> NumDefs.formula -> state * NumDefs.formula
 (** Search over [variables] for affine forms that jointly separate [live] from
