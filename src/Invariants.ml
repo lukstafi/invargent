@@ -432,9 +432,8 @@ let add_discard sort s_discard discard =
       finitely many times. If an earlier semantic state recurs without
       converging, [pure_lattice_progress] returns [false], so the loop
       immediately halts with [exhausted] ("Answers do not converge"). *)
-let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
-    ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat =
-  if not !pure_lattice_budget_bypass || dissoc_abdsj || dropped_from_sol then false else
+let pure_lattice_parts ~dissoc_abdsj ~dropped_from_sol ~rol1 ~rol2 ~sol1 ~sol2 =
+  if not !pure_lattice_budget_bypass || dissoc_abdsj || dropped_from_sol then None else
   let non_lat_part phi =
     List.filter (function A (Lattice_atom _) -> false | _ -> true) phi in
   let lat_part phi =
@@ -444,13 +443,19 @@ let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
   let non_lat_same_rol = List.for_all2 (fun (_, (_, a2)) (_, (_, a1)) ->
       let n1 = non_lat_part a1 and n2 = non_lat_part a2 in
       subformula n2 n1 && subformula n1 n2) rol2 rol1 in
-  if not (non_lat_same_sol && non_lat_same_rol) then false else
+  if not (non_lat_same_sol && non_lat_same_rol) then None else
   let snap_rol = List.map (fun (i, (_, a)) -> i, lat_part a) rol2 in
   let snap_sol = List.map (fun (i, (_, a)) -> i, lat_part a) sol2 in
   let has_lat =
     List.exists (fun (_, l) -> l <> []) snap_rol
     || List.exists (fun (_, l) -> l <> []) snap_sol in
-  if not has_lat then false else
+  if not has_lat then None else Some (snap_rol, snap_sol)
+
+let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
+    ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat =
+  match pure_lattice_parts ~dissoc_abdsj ~dropped_from_sol ~rol1 ~rol2 ~sol1 ~sol2 with
+  | None -> false
+  | Some (snap_rol, snap_sol) ->
   let snap = snap_rol, snap_sol, discard_lat in
   let subset_discard d1 d2 =
     List.for_all (fun f1 -> List.exists (LatticeS.equiv_formula f1) d2) d1 in
@@ -2240,7 +2245,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       keep ()
     | exception Failure msg when msg = "int_of_big_int" -> keep () in
   let seen_lat_states = ref [] in
+  (* Count every [loop] entry so [finish] retries cannot cycle below
+     [!timeout_count] without advancing [iter_no]. *)
+  let pass_count = ref 0 in
+  let over_budget () = !pass_count > !timeout_count in
   let rec loop ~branches ?(call_inputs=[]) ?retry_proposal ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans1_res =
+    incr pass_count;
     last_pass := iter_no;
     last_solve_pass := iter_no;
     Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
@@ -2759,10 +2769,24 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                "solve-finish: ultimately sort=%s@ disc_ty=%a@ disc_num=%a@\n%!"
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
+             let prev_discard_lat = discard.at_lat in
              let discard = add_discard sort s_discard discard in
              let retry () =
-               loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
-                 ~jump_at iter_no discard rol1 sol1 ans_res in
+               let allow_lattice_retry () =
+                 sort = Lattice_sort &&
+                 pure_lattice_parts ~dissoc_abdsj ~dropped_from_sol:!dropped_from_sol
+                   ~rol1 ~rol2 ~sol1 ~sol2 <> None &&
+                 not (List.exists (LatticeS.equiv_formula s_discard.at_lat)
+                        prev_discard_lat) in
+               if over_budget () && not (allow_lattice_retry ()) then
+                 let loc = match e with
+                   | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
+                     when lc <> dummy_loc -> lc
+                   | _ -> formula_loc more_discard in
+                 exhausted loc
+               else
+                 loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
+                   ~jump_at iter_no discard rol1 sol1 ans_res in
              if is_reachable_assert e then
                preserve_reachable_assert orig_err retry
              else if sort = Type_sort then (
@@ -3068,15 +3092,16 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       if not !initstep && finished
       then                              (* final solution *)
         Aux.Right (iter_no, ans_res, rol2, sol2)
-        (* Do at least three iterations: 0, 1, 2. *)
-      else if iter_no <= 1 && finished
+        (* Do at least three iterations: 0, 1, 2, without letting an
+           over-budget initialization retry advance past [!timeout_count]. *)
+      else if iter_no <= 1 && finished && (!pass_count <= 2 || not (over_budget ()))
       then loop ~branches ?supplier_pass ~jump_at (iter_no+1)
           (if !use_prior_discards then discard else empty_dl)
           rol2 sol1 ans_res
       else (
         if iter_no = 1 && not finished1 && retry_proposal = None && discard = empty_dl then
           check_recursive_guards q chi_rec branches (List.map fst sol1);
-        if iter_no >= !timeout_count &&
+        if (iter_no >= !timeout_count || over_budget ()) &&
            not (pure_lattice_progress ~seen:seen_lat_states ~dissoc_abdsj
                   ~dropped_from_sol:!dropped_from_sol
                   ~rol1 ~rol2 ~sol1 ~sol2 ~discard_lat:discard.at_lat)
@@ -3103,6 +3128,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
           let loc = formula_loc
               (!unfinished_postcond @
                  unfinished1 @ unfinished2 @ unfinished3) in
+          let loc = if loc = dummy_loc then formula_loc ans_res else loc in
           exhausted loc
         else
           (* Both predicates can repeat while widening renews a caller demand.
@@ -3121,6 +3147,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     initstep := true;
     fallback_postcond := false;
     seen_lat_states := [];
+    pass_count := 0;
     loop ~branches ~call_inputs ~jump_at:disj_step.(5) 0 empty_dl rolT solT [] in
   (* An external package opening may demand a type before its captured
      parameters are known. Keep the calls that constrain the input, infer
@@ -3141,7 +3168,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                     (fun () -> start ~call_inputs producers) with
             | Aux.Left _ as res -> res, None
             | Aux.Right (pass, _, rol, sol) ->
-              if pass >= !timeout_count then
+              if pass >= !timeout_count || over_budget () then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
               loop ~branches:brs ~jump_at:disj_step.(5) (pass+1) empty_dl rol sol [], Some (rol, sol) in
           let previous = if callers = [] then err, None else propose [] in
@@ -3236,7 +3263,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (* An inconsistent residual would make every assert-false guard
          appear unreachable. *)
       let residual_state = satisfiable q empty_state ans_res in
-      let can_export = check_only = [] && pass < !timeout_count in
+      let can_export =
+        check_only = [] && pass < !timeout_count && not (over_budget ()) in
       match check_hidden_extrema q ~can_export ~written ~brs rol sol ans_res with
       | Covered replacement ->
         let residual_state = match replacement with
