@@ -1306,15 +1306,18 @@
 
     <item*|<verbatim|-check_timeout>>Wall-clock time limit in milliseconds
     for each solver query of the independent SMT checker, and a shared
-    wall-clock budget for follow-up diagnosis queries (default 10000). Each
-    obligation check runs without an overall deadline, so each solver step
-    gets the full limit. Under <verbatim|z3>, a quantified obligation runs a
+    wall-clock budget for follow-up diagnosis queries (default 10000).
+    Non-diagnosis queries run without an overall deadline, so each solver
+    step gets the full limit. Under <verbatim|z3>, a quantified query runs a
     portfolio of two or three tactics in turn (<verbatim|qsat> and
-    <verbatim|qe>, preceded by <verbatim|default> when needed), so one
-    obligation can take up to three times <verbatim|-check_timeout>. When a
-    program check fails, its follow-up diagnosis queries share a single
-    budget of <verbatim|-check_timeout> milliseconds. Under <verbatim|z3>,
-    each diagnosis query and portfolio step gets at most what remains; under
+    <verbatim|qe>, preceded by <verbatim|default> when needed), so one query
+    can take up to three times <verbatim|-check_timeout>. An obligation that
+    needs several queries (such as term-witness checks for order or lattice
+    existentials) can take several times that, and a failing definition is
+    also rechecked after deriving datatype invariants. When a program check
+    fails, its follow-up diagnosis queries share a single budget of
+    <verbatim|-check_timeout> milliseconds. Under <verbatim|z3>, each
+    diagnosis query and portfolio step gets at most what remains; under
     <verbatim|cvc5>, the checker tests the deadline before starting a query,
     but a started query keeps its session per-query limit. With
     <verbatim|-check_timeout 0>, no solver step has a wall-clock limit and
