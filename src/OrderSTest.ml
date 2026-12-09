@@ -305,4 +305,84 @@ let tests = "OrderS" >::: [
            assert_bool "each witness satisfies High <= t" (poset_leq_term chain (c "High") t)) defs
      | None -> assert_failure "expected witness for 16-variable High <= pi constraint"));
 
+  "OrderClosure.rank_goal_candidates and OrderS.abd prefer equality-preserving bounds over strict jumps" >:: (fun () ->
+    let p = poset_exn [["A"]; ["B"]] in
+    let o1 = v "o1" and o2 = v "o2" and o2_loc = v "o2_loc" in
+    let bvs = VarSet.of_list [o1; o2] in
+    let module Cl = OrderClosure.Make (struct
+      type t = OrderDefs.term
+      type poset = OrderDefs.poset
+      let compare = Stdlib.compare
+      let bot = OrderDefs.Bot
+      let top = OrderDefs.Top
+      let is_const = OrderDefs.poset_term_const_id
+      let const_leq = OrderDefs.poset_leq_id
+      let const_of_id = OrderDefs.poset_term_of_id
+      let const_count = OrderDefs.poset_size
+      let describe t = Format.asprintf "%a" OrderDefs.pr_term t
+    end) in
+    (* Premise: A <= o1 and o2_loc = o2. Goal: A <= o2_loc.
+       Both (A, o2) and (o1, o2) derive the goal; (A, o2) preserves equality on both
+       endpoints (strict_jumps = 0), while (o1, o2) jumps strictly from A to o1. *)
+    let prem_cl = match Cl.close p [
+        (c "A", OVar o1, loc);
+        (OVar o2_loc, OVar o2, loc);
+        (OVar o2, OVar o2_loc, loc);
+      ] with
+      | Ok st -> st
+      | Error (msg, _) -> assert_failure msg in
+    let n_consts = poset_size p in
+    let const_terms = List.init n_consts (poset_term_of_id p) in
+    let ranked =
+      OrderClosure.rank_goal_candidates
+        ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
+        ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
+        ~exact_weak_bonus:(n_consts + 1)
+        ~implies_leq:(Cl.implies_leq prem_cl)
+        ~scope_ok:(fun _ _ -> true)
+        ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
+        ~pool:(Cl.nodes prem_cl @ [OVar o1; OVar o2] @ const_terms)
+        (c "A", OVar o2_loc) in
+    (match ranked with
+     | (u, w) :: _ ->
+       assert_equal ~msg:"top-ranked candidate must be A <= o2 (strict_jumps = 0)"
+         (c "A", OVar o2) (u, w)
+     | [] -> assert_failure "expected non-empty ranked candidates");
+    (* End-to-end OrderS.abd on the same rotating-call branch shape. *)
+    with_order p @@ fun () ->
+    let q_ord = make_q ~uni_v:(fun x -> x = o1 || x = o2) () in
+    let _, ans = abd q_ord ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~discard:[]
+        [(true, [], [leq (c "A") (OVar o1); eq (OVar o2_loc) (OVar o2)],
+          [leq (c "A") (OVar o2_loc)])] in
+    assert_bool "abduced A <= o2" (List.exists (eq_atom (leq (c "A") (OVar o2))) ans);
+    assert_bool "did not over-strengthen to o1 <= o2"
+      (not (List.exists (eq_atom (leq (OVar o1) (OVar o2))) ans));
+    (* Fewer non-bvs variables still beats strict_jumps: for local goal x <= y
+       with premise x <= o1 (o1 in bvs), o1 <= y (nb=1, strict_jumps=1) ranks
+       ahead of x <= y (nb=2, strict_jumps=0). *)
+    let ox = v "ox" and oy = v "oy" in
+    let prem_nb = match Cl.close p [(OVar ox, OVar o1, loc)] with
+      | Ok st -> st
+      | Error (msg, _) -> assert_failure msg in
+    let ranked_nb =
+      OrderClosure.rank_goal_candidates
+        ~bvs:(VarSet.singleton o1) ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
+        ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
+        ~exact_weak_bonus:(n_consts + 1)
+        ~implies_leq:(Cl.implies_leq prem_nb)
+        ~scope_ok:(fun _ _ -> true)
+        ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
+        ~pool:(Cl.nodes prem_nb @ [OVar o1; OVar ox; OVar oy] @ const_terms)
+        (OVar ox, OVar oy) in
+    (match ranked_nb with
+     | (u, w) :: _ ->
+       assert_equal ~msg:"fewer non-bvs variables (o1 <= oy) must beat strict_jumps (ox <= oy)"
+         (OVar o1, OVar oy) (u, w)
+     | [] -> assert_failure "expected non-empty ranked candidates"));
+
 ]

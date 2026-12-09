@@ -5200,6 +5200,53 @@ let ok_ab = consume (CBoth (CA, CB))
         InvarGenT.check_annotated annot_cw;
         let sig_cw = Format.asprintf "%a" Terms.pr_signature annot_cw in
         assert_bool sig_cw (contains sig_cw "val ok_a : Bool" && contains sig_cw "val ok_ab : Bool"));
+      "#264: rotating order parameters stay distinct and accept heterogeneous callers" >:: (fun () ->
+        let src = {|
+order A, B
+datatype Cap : order
+datacons CA : Cap A
+datacons CB : Cap B
+datacons CTop : Cap ⊤
+external let need_a : ∀o[A ≤ o]. Cap o → Bool = "fun _ -> true"
+external let touch : ∀o, p, q, o1. Cap o → Cap p → Cap q → Cap o1 → Bool = "fun _ _ _ _ -> true"
+let rec rot = fun b c1 c2 c3 c4 ->
+  let _ = touch c1 c2 c3 c4 in
+  if b then need_a c1 else rot True c2 c3 c4 c1
+let ok_rot = rot False CA CTop CA CTop
+|} in
+        let _, annot = infer_source src in
+        InvarGenT.check_annotated annot;
+        let rot_scheme = List.find_map (function
+            | Terms.ILetRecVal (_, "rot", _, scheme, _, _, _, _) -> Some scheme
+            | _ -> None) annot in
+        (match rot_scheme with
+         | None -> assert_failure "expected inferred scheme for rot"
+         | Some (vs, phi, ty) ->
+           let rec cap_vars = function
+             | Terms.Fun (Terms.TCons (Terms.CNam "Cap", [Terms.TVar v]), rest) ->
+               v :: cap_vars rest
+             | Terms.Fun (_, rest) -> cap_vars rest
+             | _ -> [] in
+           let params = cap_vars ty in
+           assert_equal ~printer:string_of_int 4 (List.length params);
+           assert_equal ~printer:string_of_int 4
+             (Defs.VarSet.cardinal (Defs.vars_of_list params));
+           let ord_atoms = List.filter_map (function
+               | Terms.A (Terms.Order_atom a) -> Some a
+               | _ -> None) phi in
+           let expected = List.map (fun v ->
+               OrderDefs.Leq (OrderDefs.Const "A", OrderDefs.OVar v, Defs.dummy_loc))
+               params in
+           let st_got = OrderS.satisfiable_exn ord_atoms in
+           let st_exp = OrderS.satisfiable_exn expected in
+           assert_bool
+             (Format.asprintf
+                "expected rot guard equivalent to A ≤ o on all 4 parameters (vs=%a), got:\n%a"
+                Defs.pr_vars (Defs.vars_of_list vs) Terms.pr_signature annot)
+             (OrderS.implies_cnj st_got expected && OrderS.implies_cnj st_exp ord_atoms));
+        ignore (compile_exported_ml ~run_suffix:"let () = assert ok_rot" annot);
+        let bad_src = src ^ "\nlet bad_rot = rot False CA CB CA CA\n" in
+        assert_rejects "order violation rejected on rotated parameter" Order_abduction bad_src);
     ]
 
 let () =

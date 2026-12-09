@@ -698,57 +698,40 @@ module OrderAbdParams = struct
     let node_terms = Cl.nodes prem_cl in
     let bvs_terms = List.map (fun v -> OVar v)
         (VarSet.elements (VarSet.filter (fun v -> var_sort v = Order_sort) args.bvs)) in
-    let pool = List.sort_uniq Stdlib.compare (a :: b :: node_terms @ bvs_terms @ const_terms) in
-    let uppers_of_a = List.filter (fun u -> Cl.implies_leq prem_cl a u) pool in
-    let lowers_of_b = List.filter (fun v -> Cl.implies_leq prem_cl v b) pool in
-    let is_const t = poset_term_const_id poset t <> None in
-    let is_ext = function Bot | Top -> true | _ -> false in
-    let not_bvs = function
-      | OVar x -> if VarSet.mem x args.bvs then 0 else 1
-      | Bot | Top | Const _ -> 0 in
-    let score u v =
-      let new_ext =
-        (if is_ext u && u <> a then 1 else 0)
-        + (if is_ext v && v <> b then 1 else 0) in
-      let non_bvs = not_bvs u + not_bvs v in
-      let exact = if u = a && v = b then 0 else 1 in
-      let nonparam =
-        let np = function OVar x -> if VarSet.mem x args.nonparam_vars then 1 else 0 | _ -> 0 in
-        np u + np v in
-      let ext = (if is_ext u then 1 else 0) + (if is_ext v then 1 else 0) in
-      let kind = match is_const u, is_const v with
-        | false, false -> 0
-        | true, false | false, true -> 1
-        | true, true -> 2 in
-      (* Prefer smaller u (closer to a) and larger v (closer to b): weaker atom. *)
-      let u_weak =
-        match poset_term_const_id poset u with
-        | Some id ->
-          let above = ref 0 in
-          for i = 0 to n_consts - 1 do
-            if poset_leq_id poset id i then incr above
-          done;
-          - !above
-        | None -> if u = a then -n_consts - 1 else 0 in
-      let v_weak =
-        match poset_term_const_id poset v with
-        | Some id ->
-          let below = ref 0 in
-          for i = 0 to n_consts - 1 do
-            if poset_leq_id poset i id then incr below
-          done;
-          - !below
-        | None -> if v = b then -n_consts - 1 else 0 in
-      (new_ext, non_bvs, nonparam, exact, ext, kind, u_weak + v_weak, Stdlib.compare u v) in
-    let cands = ref [] in
-    List.iter (fun u ->
-        List.iter (fun v ->
-            if scope_ok args.q ~bvs:args.bvs ~upward_of:args.upward_of u v then
-              let atom = Leq (u, v, lc) in
-              if not (taut_atom ~poset atom) then
-                cands := (score u v, atom) :: !cands) lowers_of_b) uppers_of_a;
-    let sorted = List.sort (fun (s1, _) (s2, _) -> compare s1 s2) !cands in
-    List.map snd sorted
+    let consts_above u =
+      match poset_term_const_id poset u with
+      | Some id ->
+        let above = ref 0 in
+        for i = 0 to n_consts - 1 do
+          if poset_leq_id poset id i then incr above
+        done;
+        !above
+      | None -> 0 in
+    let consts_below v =
+      match poset_term_const_id poset v with
+      | Some id ->
+        let below = ref 0 in
+        for i = 0 to n_consts - 1 do
+          if poset_leq_id poset i id then incr below
+        done;
+        !below
+      | None -> 0 in
+    let pairs =
+      OrderClosure.rank_goal_candidates
+        ~bvs:args.bvs
+        ~nonparam_vars:args.nonparam_vars
+        ~fvs:fvs_term
+        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~term_size
+        ~consts_above
+        ~consts_below
+        ~exact_weak_bonus:(n_consts + 1)
+        ~implies_leq:(Cl.implies_leq prem_cl)
+        ~scope_ok:(scope_ok args.q ~bvs:args.bvs ~upward_of:args.upward_of)
+        ~is_taut:(fun u v -> taut_atom ~poset (Leq (u, v, lc)))
+        ~pool:(node_terms @ bvs_terms @ const_terms)
+        (a, b) in
+    List.map (fun (u, v) -> Leq (u, v, lc)) pairs
 
   let abd_simple args ~discard ~validation ~validate:_ ~neg_validate:_ acc (prem, concl) =
     let steps = ref 0 in
