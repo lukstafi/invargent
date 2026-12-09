@@ -1284,10 +1284,11 @@ let make_guard_search_budget () =
      item. Each replay has its own local counter. *)
   let stops = ref 0 and max_stops = 4 in
   (* Affine separator search is an optional proposal heuristic inside
-     [negation_elim]. Once repeated checks exceed [separating_guard_max_rows],
-     skip further separator projections for this item rather than aborting
-     the guarded search: accepted fixtures like [lattice_guard] hit the
-     separator row cap on early strategies before a later strategy succeeds. *)
+     [negation_elim]. Once four checks exceed [separating_guard_max_rows],
+     skip further separator projections for this item so repeated blowups
+     do not exhaust the shared work budget. Leaving the guarded search
+     running still lets forbidden-branch satisfiability checks, later
+     strategies, and call-key admission checks succeed or refute the item. *)
   let max_separator_limits = 4 in
   let trace_summary () =
     Trace.guard_work ~used:!used ~limit ~separator:!separator

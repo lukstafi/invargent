@@ -392,8 +392,9 @@ val revert_renaming : subst -> subst
     perform an update of the term substitution. *)
 val update_sep :
    ?typ_updated:bool -> more:sep_formula -> sep_formula -> sep_formula
-(** Separate atoms into their sorts. Warning: ignores type sort atoms
-    which are not solved form equations. *)
+(** Separate atoms into their sorts. Fails with [Assert_failure] on
+    type-sort [Eqty] atoms that are not solved-form equations; see internal
+    [sep_unsolved] in [Terms.ml] for unsolved type equations. *)
 val sep_formulas : formula -> sep_formula
 val unsep_formulas : sep_formula -> formula
 val map_in_subst : (typ -> typ) -> subst -> subst
