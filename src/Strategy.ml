@@ -14,7 +14,7 @@
     program only with the strategies its default run reached.
 
     The driver of {!Proposer} owns the selection of enabled strategies for
-    all item-level layers and passes it to each strategy decision. Eight
+    all item-level layers and passes it to each strategy decision. Nine
     solver-internal and abduction-internal switches in [NumS], [Abduction],
     and [Invariants] still read the active selection through {!on} until
     stage 4 (#25) replaces those modules.
@@ -113,6 +113,8 @@ let fixed_for_retry = define "fixed_for_retry"
     "abduction: retry with constants forced by unconditional or weaker branches"
 let keep_discarded_retry = define "keep_discarded_retry"
     "abduction: retry with discarded cases kept when their check fails"
+let hidden_witness_bounds = define "hidden_witness_bounds"
+    "abduction: complete and round scaled linear premise bounds on hidden witnesses"
 
 (* The cyclic-value cascade of Infer.infer. *)
 let cycle_written = define "cycle_written"
