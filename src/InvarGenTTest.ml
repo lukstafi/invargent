@@ -4184,6 +4184,37 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
          | exception exn ->
            assert_failure ("order toplevel let: unexpected " ^ Terms.pr_to_str Terms.pr_exception exn));
         ignore (check_lifted order_dead);
+        (* Type-index clashes stay Type_mismatch under both default flags and
+           -allow_dead_code because OCaml retains GADT type indices, whereas
+           numeric mismatches inside a type index are erased by OCaml and
+           still lift under -allow_dead_code. *)
+        let type_idx_dead =
+          "datatype Tag : type\n" ^
+          "datacons A : Tag Bool\n" ^
+          "datacons B : Tag String\n" ^
+          "let A = B" in
+        assert_rejects "type-index mismatch in toplevel let stays Type_mismatch by default"
+          Type_mismatch type_idx_dead;
+        let saved_nodeadcode = !Defs.nodeadcode in
+        Defs.nodeadcode := false;
+        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+            assert_rejects "type-index mismatch in toplevel let stays Type_mismatch under -allow_dead_code"
+              Type_mismatch type_idx_dead);
+        let mixed_idx_dead =
+          "datatype Tag : type * int\n" ^
+          "datacons A : ∀k[k = 0]. Tag (Bool, k)\n" ^
+          "datacons B : ∀k[1 ≤ k]. Tag (String, k)\n" ^
+          "let A = B" in
+        assert_rejects "mixed type+numeric mismatch stays Type_mismatch by default"
+          Type_mismatch mixed_idx_dead;
+        let box_num_dead =
+          "datatype Box : type\n" ^
+          "datacons A : Integer 0 ⟶ Box (Integer 0)\n" ^
+          "datacons B : Integer 1 ⟶ Box (Integer 1)\n" ^
+          "let A n = B 1" in
+        assert_rejects "numeric mismatch inside type index reports Unreachable_arm"
+          Unreachable_arm box_num_dead;
+        ignore (check_lifted box_num_dead);
         assert_rejects "toplevel single constructor with numeric refinement is checked"
           Unreachable_arm
           ("datatype Only : int\n" ^

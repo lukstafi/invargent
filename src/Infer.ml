@@ -1658,11 +1658,34 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
 let constr_gen_letrec ?paired_openings ?package_openings ?call_signature ?(assume_precondition=true) ?(separate_precondition=false) ?(value_patterns=[]) ?(call_constraints=Restrict_calls []) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~separate_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
+let rec erase_index_args extra = function
+  | TVar v as t when var_sort v = Type_sort -> t
+  | (TVar _ | Alien _) as t ->
+    let v' = fresh_var (typ_sort t) in
+    extra := VarSet.add v' !extra;
+    TVar v'
+  | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
+  | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
+
 let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
   let is_arm = refutable_pat p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
   let (cn, e), elim_cell, preserve = gen_expr ?package_openings ~erase_bodies gamma e ta in
+  (* OCaml retains GADT type indices on toplevel [let] patterns even when
+     index-sort contradictions are allowed, so enforce type-level pattern
+     equations unconditionally while erasing index arguments. *)
+  let type_cn =
+    let type_bs, _, type_phi, _ = envfrag_gen_pat_split 0 p ta in
+    let extra = ref VarSet.empty in
+    let type_eqs = List.filter_map (function
+        | Eqty (t1, t2, lc) when typ_sort t1 = Type_sort && typ_sort t2 = Type_sort ->
+          Some (Eqty (erase_index_args extra t1, erase_index_args extra t2, lc))
+        | _ -> None) type_phi in
+    if type_eqs = [] then And []
+    else
+      let vs = VarSet.union type_bs !extra in
+      if VarSet.is_empty vs then A type_eqs else Ex (vs, A type_eqs) in
   let arm_cn =
     if is_arm then
       (* Fresh pattern binders keep [bs] out of [prenexize]'s universal set,
@@ -1673,7 +1696,7 @@ let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
         let check = impl arm_prem (ArmCheck (pat_loc p)) in
         if VarSet.is_empty arm_bs then check else All (arm_bs, check)
     else And [] in
-  is_arm, bs, exeqs, exphi, env, cn_and (cn_and pcns cn) arm_cn,
+  is_arm, bs, exeqs, exphi, env, cn_and (cn_and pcns type_cn) (cn_and cn arm_cn),
   (p, e), elim_cell, preserve
 
 type solution =
@@ -4925,7 +4948,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let exphi = subst_formula sb exphi in
               let exsb, exphi =
                 try separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi
-                with Contradiction _ when is_arm ->
+                with Contradiction (sort, _, _, _) when is_arm && sort <> Type_sort ->
                   (* An unreachable refutable pattern allowed through by
                      [-allow_dead_code] or [on_unreachable_arm] still needs
                      structural bindings for its pattern variables. *)
