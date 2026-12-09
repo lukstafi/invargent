@@ -88,8 +88,15 @@ asks for safety on every input, and the same solvers run on it. The
 verdicts are set beside those of the default export and beside InvarGenT's
 own answer, and go to entry_any.csv and entry_any.md; the files of the
 default run are left alone. The comparison reads the InvarGenT Horn
-export's header and clause lines, top-level `val` signatures for display,
-and checker diagnostics for the answer cross-check. It displays root
+export's header and SMT-LIB S-expressions, top-level `val` signatures for
+display, and checker diagnostics for the answer cross-check. To compare
+default and `any` exports, `clauses_of` parses SMT-LIB 2 S-expressions
+(ignoring `;` comments and whitespace), alpha-normalizes `forall`,
+`exists`, and `let` binders (ordering quantifier binders by first free
+occurrence in the body and unused binders by sort), and fails closed on
+malformed syntax or binder lists; it does not rewrite `define-fun`
+parameters, sort expressions, term attributes (`!`), `match` binders, or
+operator operand order. It displays root
 preconditions only for names with a single signature. A passing `any`
 check predicts sat. Only a passing default check and reported failures
 at entry obligations predict unsat. An export is usable once its clause
@@ -97,7 +104,8 @@ counts and final check-sat are present. A completed run without a usable
 `any` export gets one retry, and a timed-out run is recorded as incomplete.
 The comparison uses the solver's verdict line and checks models through
 `-horn_model`. It does not infer predictions from source annotations, parse
-arbitrary SMT-LIB, or validate an unsat certificate.
+arbitrary SMT-LIB beyond those S-expression binding forms, or validate an
+unsat certificate.
 
 With --entry-any-render, the script rebuilds entry_any.md from the
 entry_any.csv in --out without invoking InvarGenT or any CHC solver. It
@@ -692,8 +700,216 @@ def root_preconditions(horn, gadti):
     return roots, pres
 
 
+def _smt_tokenize(text):
+    """Tokenize SMT-LIB 2 text into parentheses, quoted symbols, string
+    literals, and simple tokens, skipping whitespace and `;` comments."""
+    tokens = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+        elif c == ";":
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif c in "()":
+            tokens.append(c)
+            i += 1
+        elif c == "|":
+            j = text.find("|", i + 1)
+            if j < 0:
+                raise ValueError("unclosed SMT-LIB quoted symbol")
+            tokens.append(text[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '"':
+                    if j + 1 < n and text[j + 1] == '"':
+                        j += 2
+                    else:
+                        j += 1
+                        break
+                else:
+                    j += 1
+            else:
+                raise ValueError("unclosed SMT-LIB string literal")
+            tokens.append(text[i:j])
+            i = j
+        else:
+            j = i + 1
+            while j < n and text[j] not in ' \t\r\n();|"':
+                j += 1
+            tokens.append(text[i:j])
+            i = j
+    return tokens
+
+
+def _smt_parse_sexps(text):
+    """Parse SMT-LIB 2 text into a list of S-expressions, failing closed on
+    unbalanced parentheses."""
+    stack = [[]]
+    for tok in _smt_tokenize(text):
+        if tok == "(":
+            lst = []
+            stack[-1].append(lst)
+            stack.append(lst)
+        elif tok == ")":
+            if len(stack) == 1:
+                raise ValueError("unexpected ')' in SMT-LIB")
+            stack.pop()
+        else:
+            stack[-1].append(tok)
+    if len(stack) != 1:
+        raise ValueError("unclosed '(' in SMT-LIB")
+    return stack[0]
+
+
+def _smt_binding_pairs(expr):
+    """Validate `(forall|exists|let ((v rhs) ...) body)` and return
+    `(head, [(v, rhs), ...], body)`, failing closed on malformed or
+    duplicate binders."""
+    head = expr[0]
+    if len(expr) != 3 or not isinstance(expr[1], list) or not expr[1]:
+        raise ValueError("malformed SMT-LIB %s form" % head)
+    pairs = []
+    seen = set()
+    for binding in expr[1]:
+        if (not isinstance(binding, list) or len(binding) != 2
+                or not isinstance(binding[0], str) or binding[0].startswith('"')):
+            raise ValueError("malformed SMT-LIB %s binder" % head)
+        name = binding[0]
+        if name in seen:
+            raise ValueError("duplicate SMT-LIB %s binder: %s" % (head, name))
+        seen.add(name)
+        pairs.append((name, binding[1]))
+    return head, pairs, expr[2]
+
+
+def _smt_collect_free_syms(expr, bound):
+    if isinstance(expr, str):
+        return set() if expr in bound else {expr}
+    if not expr:
+        return set()
+    head = expr[0]
+    if head in ("forall", "exists"):
+        _, pairs, body = _smt_binding_pairs(expr)
+        res = set()
+        inner = set(bound)
+        for name, sort_expr in pairs:
+            inner.add(name)
+            res |= _smt_collect_free_syms(sort_expr, set())
+        res |= _smt_collect_free_syms(body, inner)
+        return res
+    if head == "let":
+        _, pairs, body = _smt_binding_pairs(expr)
+        res = set()
+        inner = set(bound)
+        for name, rhs in pairs:
+            res |= _smt_collect_free_syms(rhs, bound)
+            inner.add(name)
+        res |= _smt_collect_free_syms(body, inner)
+        return res
+    res = set()
+    for sub in expr:
+        res |= _smt_collect_free_syms(sub, bound)
+    return res
+
+
+def _smt_collect_first_occurrences(expr, targets, shadowed, order):
+    if isinstance(expr, str):
+        if expr in targets and expr not in shadowed and expr not in order:
+            order.append(expr)
+        return
+    if not expr:
+        return
+    head = expr[0]
+    if head in ("forall", "exists"):
+        _, pairs, body = _smt_binding_pairs(expr)
+        inner = shadowed | {name for name, _ in pairs}
+        _smt_collect_first_occurrences(body, targets, inner, order)
+    elif head == "let":
+        _, pairs, body = _smt_binding_pairs(expr)
+        for _, rhs in pairs:
+            _smt_collect_first_occurrences(rhs, targets, shadowed, order)
+        inner = shadowed | {name for name, _ in pairs}
+        _smt_collect_first_occurrences(body, targets, inner, order)
+    else:
+        for sub in expr:
+            _smt_collect_first_occurrences(sub, targets, shadowed, order)
+
+
+def _smt_format_sexp(expr):
+    if isinstance(expr, str):
+        return expr
+    return "(" + " ".join(_smt_format_sexp(sub) for sub in expr) + ")"
+
+
+def _smt_alpha_normalize(expr):
+    """Alpha-normalize `forall`, `exists`, and `let` binders in one SMT-LIB
+    S-expression. Quantifier binders are ordered by first free occurrence in
+    the body (then unused binders by sort) so counter shifts across digit
+    boundaries do not alter the canonical form."""
+    free = _smt_collect_free_syms(expr, set())
+    counter = [0]
+
+    def fresh():
+        while True:
+            idx = counter[0]
+            counter[0] += 1
+            cand = "|_v%d|" % idx
+            if cand not in free and ("_v%d" % idx) not in free:
+                return cand
+
+    def go(node, env):
+        if isinstance(node, str):
+            return env.get(node, node)
+        if not node:
+            return []
+        head = node[0]
+        if head in ("forall", "exists"):
+            _, pairs, body = _smt_binding_pairs(node)
+            sorts = dict(pairs)
+            order = []
+            _smt_collect_first_occurrences(body, set(sorts), set(), order)
+            unused = sorted(
+                (name for name in sorts if name not in order),
+                key=lambda name: _smt_format_sexp(sorts[name]),
+            )
+            ordered = order + unused
+            env2 = dict(env)
+            new_binders = []
+            for name in ordered:
+                nv = fresh()
+                env2[name] = nv
+                new_binders.append([nv, sorts[name]])
+            return [head, new_binders, go(body, env2)]
+        if head == "let":
+            _, pairs, body = _smt_binding_pairs(node)
+            new_bindings = []
+            env2 = dict(env)
+            for name, rhs in pairs:
+                norm_rhs = go(rhs, env)
+                nv = fresh()
+                env2[name] = nv
+                new_bindings.append([nv, norm_rhs])
+            return [head, new_bindings, go(body, env2)]
+        return [go(sub, env) for sub in node]
+
+    return _smt_format_sexp(go(expr, {}))
+
+
 def clauses_of(path):
-    return [l for l in read_text(path).splitlines() if not l.startswith("; Entries")]
+    """Return alpha-normalized SMT-LIB S-expressions from a Horn export.
+
+    Reads SMT-LIB 2 commands from `path`, ignoring `;` comments and
+    whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
+    Does not rewrite `define-fun` parameters, sort expressions, term
+    attributes (`!`), `match` binders, or commutative/associative operand
+    order; raises `ValueError` on malformed S-expressions or binder lists.
+    """
+    return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]
 
 
 def checker_items(out):
@@ -1928,7 +2144,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             + (" The integer reading restricts rational indices to integers. An unsat "
                "verdict on that reading also rules out a solution on the default "
                "export." if ints else ""), ""]
-    head = ["tier", "problems", "export text differs", "answer stops at an entry",
+    head = ["tier", "problems", "entry clauses change", "answer stops at an entry",
             "unsat by some solver", "unsat by every solver"]
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
@@ -1946,9 +2162,9 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             cells += [tally(ts, s), tally(ts, "any_" + s)]
         out.append("| " + " | ".join(cells) + " |")
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
-            "unknown, a timeout or an error. \"Export text differs\" counts the "
-            "problems whose two exported clause files differ textually (including "
-            "binder numbering, even when no root has a numeric precondition). "
+            "unknown, a timeout or an error. \"Entry clauses change\" counts the "
+            "problems whose two exports differ up to bound-variable renaming, "
+            "which happens when a root's inferred scheme has a numeric constraint. "
             "\"Answer stops at an entry\" counts those where InvarGenT's answer "
             "solves the default clauses and no longer solves the `any` clauses, "
             "using the default index sorts.", ""]

@@ -1349,9 +1349,9 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
             self.assertIn("**Of the 1 problems, 1 received an unsat verdict", md)
-            self.assertIn("| tier | problems | export text differs |", md)
-            self.assertIn("differ textually (including binder numbering", md)
-            self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
+            self.assertIn("| tier | problems | entry clauses change |", md)
+            self.assertIn("differ up to bound-variable renaming, which happens when a root's inferred scheme has a numeric constraint", md)
+            self.assertNotIn("export text differs", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
 
     def test_entry_any_render_fails_closed_on_malformed_csv(self):
@@ -1618,6 +1618,149 @@ class EntryAnyControlsTest(unittest.TestCase):
                 evaluate.entry_any(res, "semi", st, horn_default, ["spacer"], [], work, args)
             self.assertEqual(res["any_expected"], "unsat")
             self.assertEqual(evaluate.disagreements([res], ["spacer"]), [])
+
+    def test_clauses_of_alpha_normalizes_binders(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-clauses-alpha-", dir=temp_parent()
+        ) as work:
+            def write_smt(name, text):
+                p = os.path.join(work, name)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                return p
+
+            # 1. Renumbered-but-equal pair (the PR #297 gensym shift) and
+            #    binder-order flip across a digit boundary (%98/%99 vs %99/%100).
+            inf = write_smt(
+                "inf.smt2",
+                "; Clauses: 2 rules, 0 queries.\n"
+                "; Existential heads: 0.\n"
+                "; Quantified bodies: 0.\n"
+                "; Entries (-horn_entry inferred): climb\n"
+                "(set-logic HORN)\n"
+                "(declare-fun |post_1| (Int Int) Bool)\n"
+                "(declare-fun |pre_climb| (Int) Bool)\n"
+                "(assert (forall ((|i_~2598| Int) (|i_~2599| Int) (|i_n~2561| Int)) "
+                "(=> (and (|pre_climb| |i_n~2561|) (= |i_~2598| (+ 1 |i_~2599|))) "
+                "(|post_1| |i_~2598| |i_~2599|))))\n"
+                "(assert (forall ((|i_n~2561| Int)) (=> true (|pre_climb| |i_n~2561|))))\n"
+                "(check-sat)\n",
+            )
+            any_renum = write_smt(
+                "any_renum.smt2",
+                "; Clauses: 2 rules, 0 queries.\n"
+                "; Existential heads: 0.\n"
+                "; Quantified bodies: 0.\n"
+                "; Entries (-horn_entry any): climb\n"
+                "(set-logic HORN)\n"
+                "(declare-fun |post_1| (Int Int) Bool)\n"
+                "(declare-fun |pre_climb| (Int) Bool)\n"
+                "(assert (forall ((|i_~25100| Int) (|i_~2599| Int) (|i_n~2561| Int)) "
+                "(=> (and (|pre_climb| |i_n~2561|) (= |i_~2599| (+ 1 |i_~25100|))) "
+                "(|post_1| |i_~2599| |i_~25100|))))\n"
+                "(assert (forall ((|i_n~2562| Int)) (=> true (|pre_climb| |i_n~2562|))))\n"
+                "(check-sat)\n",
+            )
+            self.assertEqual(evaluate.clauses_of(inf), evaluate.clauses_of(any_renum))
+
+            # Wire the renumbered pair through entry_any itself to verify entries_differ="no".
+            with open(os.path.join(work, "climb.gadti"), "w", encoding="utf-8") as f:
+                f.write("val climb : ∀n. Integer n -> Int\n")
+
+            def fake_export(cmd, path, res_arg, args_arg, work_arg):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(read_text(any_renum))
+                return 0, "", True
+
+            def fake_solve(res_arg, prefix, *rest):
+                res_arg[prefix + "spacer"] = "sat"
+
+            res = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
+            st = evaluate.horn_stats(inf)
+            args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
+            with mock.patch.object(evaluate, "export", side_effect=fake_export), \
+                 mock.patch.object(evaluate, "solve", side_effect=fake_solve):
+                evaluate.entry_any(res, "climb", st, inf, ["spacer"], [], work, args)
+            self.assertEqual(res["entries_differ"], "no")
+
+            # 2. A genuine root precondition change still compares unequal.
+            inf_pre = write_smt(
+                "inf_pre.smt2",
+                "(assert (forall ((|i_n~2561| Int)) (=> (<= 0 |i_n~2561|) (|pre_climb| |i_n~2561|))))\n",
+            )
+            any_nopre = write_smt(
+                "any_nopre.smt2",
+                "(assert (forall ((|i_n~2562| Int)) (=> true (|pre_climb| |i_n~2562|))))\n",
+            )
+            self.assertNotEqual(evaluate.clauses_of(inf_pre), evaluate.clauses_of(any_nopre))
+
+            # 3. Nested quantifiers, shadowing, unused binders, let, and collision with |_v0|.
+            nested_a = write_smt(
+                "nested_a.smt2",
+                "(assert (forall ((x Int) (u Real) (y Int)) "
+                "(let ((z (+ y |_v0|))) "
+                "(exists ((x Int)) (and (= x z) (<= 0 y))))))\n",
+            )
+            nested_b = write_smt(
+                "nested_b.smt2",
+                "(assert (forall ((b Int) (a Int) (w Real)) "
+                "(let ((t (+ b |_v0|))) "
+                "(exists ((c Int)) (and (= c t) (<= 0 b))))))\n",
+            )
+            self.assertEqual(evaluate.clauses_of(nested_a), evaluate.clauses_of(nested_b))
+
+            # Swapping bound-variable roles, changing a sort, or turning a free
+            # symbol into a bound variable must compare unequal.
+            role_a = write_smt("role_a.smt2", "(assert (forall ((x Int) (y Int)) (<= x y)))\n")
+            role_b = write_smt("role_b.smt2", "(assert (forall ((x Int) (y Int)) (<= x x)))\n")
+            sort_b = write_smt("sort_b.smt2", "(assert (forall ((x Real) (y Int)) (<= x y)))\n")
+            free_a = write_smt("free_a.smt2", "(assert (forall ((x Int)) (= x |_v0|)))\n")
+            free_b = write_smt("free_b.smt2", "(assert (forall ((y Int)) (= y |_v0|)))\n")
+            bound_c = write_smt("bound_c.smt2", "(assert (forall ((x Int)) (= x x)))\n")
+            self.assertNotEqual(evaluate.clauses_of(role_a), evaluate.clauses_of(role_b))
+            self.assertNotEqual(evaluate.clauses_of(role_a), evaluate.clauses_of(sort_b))
+            self.assertEqual(evaluate.clauses_of(free_a), evaluate.clauses_of(free_b))
+            self.assertNotEqual(evaluate.clauses_of(free_a), evaluate.clauses_of(bound_c))
+
+            # 4. Malformed SMT-LIB fails closed.
+            bad_cases = [
+                ("unclosed_paren.smt2", "(assert (forall ((x Int)) true)\n"),
+                ("extra_paren.smt2", "(check-sat))\n"),
+                ("unclosed_sym.smt2", "(assert |unclosed)\n"),
+                ("unclosed_str.smt2", '(assert "unclosed)\n'),
+                ("empty_binders.smt2", "(assert (forall () true))\n"),
+                ("dup_binders.smt2", "(assert (forall ((x Int) (x Int)) (= x 0)))\n"),
+                ("bad_binder.smt2", "(assert (forall ((x)) true))\n"),
+                ("bad_arity.smt2", "(assert (forall ((x Int))))\n"),
+            ]
+            for fname, text in bad_cases:
+                with self.subTest(malformed=fname):
+                    p = write_smt(fname, text)
+                    with self.assertRaises(ValueError):
+                        evaluate.clauses_of(p)
+
+    def test_entry_any_live_unconstrained_root_no_change(self):
+        # capped_climb has an unconstrained root whose two exports differ only
+        # in fresh binder numbers (#314).
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-entry-any-unconstrained-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--entry", "any", "--jobs", "1",
+                "--solvers", "spacer",
+                "--out", out,
+                "capped_climb",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = {
+                r["program"]: r
+                for r in read_csv_rows(os.path.join(out, "entry_any.csv"))
+            }
+            self.assertEqual(rows["capped_climb"]["root_preconditions"], "")
+            self.assertEqual(rows["capped_climb"]["entries_differ"], "no")
+            md = read_text(os.path.join(out, "entry_any.md"))
+            self.assertIn("| tier | problems | entry clauses change |", md)
+            self.assertIn("| sprint | 1 | 0 |", md)
 
 
 class ManifestTagsTest(unittest.TestCase):
