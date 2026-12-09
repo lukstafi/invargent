@@ -1350,8 +1350,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     else [], [], [], 0, 0 in
   let search_neg = live_proposal @ dead_hints in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
-  let nvs, ans_num, used_dead_hints =
-    if not run_num_abd then [], [], []
+  let nvs, ans_num, used_live_proposal, used_dead_hints =
+    if not run_num_abd then [], [], [], []
     else
       try
         (* [tvs] includes alien variables! *)
@@ -1365,45 +1365,89 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
             (* [true] means non-recursive *)
             ((true, [], [], neg_atoms)::brs_num) in
         let saved_deadcode = !deadcode_flag in
+        let saved_num_flags = NumS.save_abd_flags () in
+        let merge_num_flags () =
+          NumS.restore_abd_flags
+            (NumS.merge_abd_flags saved_num_flags (NumS.save_abd_flags ())) in
+        let hit_num_budget () =
+          !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag in
         let choose round_int =
           try
             let nvs, ans_num = run_abd ~round_int search_neg in
-            nvs, ans_num, dead_hints
+            nvs, ans_num, live_proposal, dead_hints
           with
           | (Contradiction _ | Suspect _) when live_proposal <> [] && dead_hints <> [] ->
             (* An independent dead hint can conflict with a live proposal. *)
             deadcode_flag := saved_deadcode;
+            NumS.clear_abd_flags ();
             let nvs, ans_num = run_abd ~round_int live_proposal in
-            nvs, ans_num, [] in
+            nvs, ans_num, live_proposal, [] in
         let integer_goal = function
           | A (Num_atom atom) ->
             integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
           | _ -> false in
-        let integer_linear_problem () =
+        let integer_linear_problem neg_atoms =
           let linear = List.for_all integer_linear in
-          linear search_neg &&
+          linear neg_atoms &&
           List.for_all (fun (_, _, prem, concl) -> linear prem && linear concl)
             brs_num in
-        try
-          choose false
-        with
-        | Suspect (goal, _) as first
-          when List.exists integer_goal goal && integer_linear_problem () ->
-          (* Keep the rounded retry for goals the pre-check cannot decide
-             beforehand, namely equations between locals and goals that
-             require atoms from the abduced answer. Package choices with
-             extrema or rational keys keep their existing search. *)
-          let keep = NumS.keep_abd_failure first in
-          let failed_deadcode = !deadcode_flag in
-          deadcode_flag := saved_deadcode;
-          let fallback () =
-            deadcode_flag := failed_deadcode;
-            keep () in
-          (match NumS.with_retry_budget ~check:"abd.rounded_retry" (fun () ->
-               try Some (choose true)
-               with Suspect _ | Contradiction _ | NoAnswer _ -> None) with
-           | Some (Some res) -> res
-           | Some None | None -> fallback ())
+        let solve_with neg_atoms run_fn =
+          try
+            run_fn false
+          with
+          | Suspect (goal, _) as first
+            when List.exists integer_goal goal && integer_linear_problem neg_atoms ->
+            (* Keep the rounded retry for goals the pre-check cannot decide
+               beforehand, namely equations between locals and goals that
+               require atoms from the abduced answer. Package choices with
+               extrema or rational keys keep their existing search. *)
+            let keep = NumS.keep_abd_failure first in
+            let failed_deadcode = !deadcode_flag in
+            deadcode_flag := saved_deadcode;
+            let fallback () =
+              deadcode_flag := failed_deadcode;
+              keep () in
+            (match NumS.with_retry_budget ~check:"abd.rounded_retry" (fun () ->
+                 try Some (run_fn true)
+                 with Suspect _ | Contradiction _ | NoAnswer _ -> None) with
+             | Some (Some res) -> res
+             | Some None | None -> fallback ()) in
+        NumS.clear_abd_flags ();
+        let res =
+          try
+            solve_with search_neg choose
+          with
+          | (Contradiction _ | Suspect _) as first
+            when search_neg <> [] && discard.at_num = [] && not (hit_num_budget ()) ->
+            (* A negative proposal from [neg_num] can contradict the positive
+               obligations (for example, negating a return-type equality forced
+               by a live arm) or be mutually inconsistent across arms. When
+               the positive obligations alone are solvable without hitting a
+               numeric budget limit, return that answer so
+               [Invariants.check_neg_clause] can name the reachable
+               [assert false] at its location. *)
+            let failed_flags = NumS.save_abd_flags ()
+            and failed_deadcode = !deadcode_flag in
+            NumS.clear_abd_flags ();
+            deadcode_flag := saved_deadcode;
+            (try
+               solve_with [] (fun round_int ->
+                   let nvs, ans_num = run_abd ~round_int [] in
+                   nvs, ans_num, [], [])
+             with
+             | Contradiction _ | Suspect _ | NoAnswer _ ->
+               NumS.restore_abd_flags
+                 (NumS.merge_abd_flags saved_num_flags failed_flags);
+               deadcode_flag := failed_deadcode;
+               raise first
+             | exn ->
+               merge_num_flags ();
+               raise exn)
+          | exn ->
+            merge_num_flags ();
+            raise exn in
+        merge_num_flags ();
+        res
       with
       | Contradiction _ as e ->
         (*[* Format.printf "abd: num dead code@\n%!"; *]*)
@@ -1485,7 +1529,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      untouched. Bound optional weakening by [-num_search_rows] and a check
      budget so cleanup stays fast and falls back to the last validated answer
      on limit exhaustion. *)
-  let used_search_neg = live_proposal @ used_dead_hints in
+  let used_search_neg = used_live_proposal @ used_dead_hints in
   let nvs, ans_num =
     if not (!neg_before_abd && run_num_abd) || used_search_neg = [] || discard.at_num <> []
     then nvs, ans_num

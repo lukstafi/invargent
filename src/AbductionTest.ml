@@ -326,6 +326,45 @@ let tests = "Abduction" >::: [
           (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula kept_point)))))
       [live_high, "i = 0"; live_low, "i = 1"]);
 
+  "a conflicting live negative proposal falls back to positive obligations unless discarded" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let n_var = VNam (Int_sort, "n") in
+    let bvs = VarSet.singleton n_var in
+    let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let saved_num_flags = NumS.save_abd_flags () in
+    NumS.clear_abd_flags ();
+    Fun.protect
+      ~finally:(fun () -> NumS.restore_abd_flags saved_num_flags)
+      (fun () ->
+         (* Positive branch forces n = 1 while the negative branch also carries n = 1,
+            so neg_num proposes n <= 0. Falling back to the positive branch keeps n = 1
+            and leaves solver budget flags clear. *)
+         let _, _, (_, answer) =
+           abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+             ~discard:empty_discard
+             [true, [], [], p_formula "n = 1"]
+             [p_formula "n = 1", dummy_loc] in
+         let ans_num = num_of answer in
+         assert_bool ("expected n = 1; got " ^ pr_to_str pr_formula answer)
+           (NumS.implies_cnj (NumS.satisfiable_exn ans_num) (num_of (p_formula "n = 1")));
+         assert_bool "num timeout flag should stay clear" (not !NumS.abd_timeout_flag);
+         assert_bool "num candidates flag should stay clear" (not !NumS.abd_candidates_flag);
+         assert_bool "num fail flag should stay clear" (not !NumS.abd_fail_flag);
+         (* When the valid negative guard itself is in discard.at_num, do not drop
+            search_neg to manufacture an unguarded answer. *)
+         let disc_guard = {empty_discard with at_num = [num_of (p_formula "1 ≤ n")]} in
+         let rejected =
+           try
+             ignore (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+                       ~discard:disc_guard
+                       [true, [], [], []]
+                       [p_formula "n ≤ 0", dummy_loc]);
+             false
+           with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+         assert_bool "discarded negative guard must fail rather than drop search_neg" rejected));
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";
