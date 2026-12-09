@@ -449,7 +449,11 @@ val negation_elim :
     branch with the full state of its premise and conclusions; on tied
     contradiction counts, candidates that kill a branch's premise are
     preferred to those that leave the premise satisfiable while contradicting
-    its conclusion, with {!NumDefs.formula_size} as the next tie-break. *)
+    its conclusion, with {!NumDefs.formula_size} as the next tie-break.
+    When every direct atom of a forbidden branch still contradicts a live
+    state, also streams deduplicated single-variable linear-equation rewrites
+    of its inequalities (bounded by {!abd_timeout_count}), adopting a rewrite
+    only when it strictly improves [(broken, refuted)]. *)
 val negation_elim_pre_solved :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:(state Lazy.t * state) list ->

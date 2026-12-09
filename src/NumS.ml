@@ -8442,6 +8442,8 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
     broken, refuted, formula_size d in
   let better (b1, r1, s1) (b2, r2, s2) =
     b1 < b2 || (b1 = b2 && (r1 < r2 || (r1 = r2 && s1 > s2))) in
+  let strictly_better_br (b1, r1, _) (b2, r2, _) =
+    b1 < b2 || (b1 = b2 && r1 < r2) in
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let cmp_v v1 v2 =
@@ -8472,20 +8474,22 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
          let guard_cnj, cnj = List.partition
              (fun a -> VarSet.exists uni_v (fvs_atom a)) cnj in
          prune_redund ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
-  let try_candidate ?key ((_, sel) as acc) d =
+  let try_candidate ?(cmp=better) ?key ((_, sel) as acc) d =
     let key = match key with Some k -> k | None -> score d in
-    if better key sel then (d, key) else acc in
-  let try_leq loc acc lhs rhs =
+    if cmp key sel then (d, key) else acc in
+  let try_leq ?cmp loc acc lhs rhs =
     let w = NumDefs.diff lhs rhs in
     let k = denom w in
     match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
     | None -> acc
-    | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)] in
+    | Some lhs -> try_candidate ?cmp acc [Leq (lhs, Cst (-1, 1), loc)] in
   (* An equality in [cnj] (for example from sibling-branch enrichment) can
      make [NumS.simplify] rewrite a guard inequality onto a different variable.
      When direct atoms still break a live branch, stream deduplicated
      inequalities obtained by eliminating one shared linear variable using a
-     linear equation in [cnj], bounded by [!abd_timeout_count]. *)
+     linear equation in [cnj], bounded by [!abd_timeout_count], and adopt a
+     rewrite only when it strictly improves [(broken, refuted)] so larger
+     rewrites never displace a direct candidate on an equal score. *)
   let try_rewritten_leqs loc cnj acc =
     let eq_rows = map_some (function
         | Eq (lhs, rhs, lc) ->
@@ -8530,7 +8534,7 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
                              | Some (Leq (lhs, rhs, _))
                                when not (Hashtbl.mem seen (lhs, rhs)) ->
                                Hashtbl.add seen (lhs, rhs) ();
-                               best := try_leq loc !best lhs rhs
+                               best := try_leq ~cmp:strictly_better_br loc !best lhs rhs
                              | _ -> ())
                         | _ -> ())
                      | _ -> ()) eq_vars) leq_rows) eq_rows

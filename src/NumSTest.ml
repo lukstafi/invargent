@@ -766,6 +766,20 @@ let tests = "NumS" >::: [
       ("equal (broken, refuted) tie must keep larger formula_size; got " ^
        Format.asprintf "%a" pr_formula tie_ans)
       (VarSet.mem m (fvs_formula tie_ans));
+    (* A larger equation-rewritten inequality must not displace a direct guard
+       on an equal (broken, refuted) score. *)
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
+    let rw_bvs = vars_of_list [n; i; j] in
+    let rw_s1 = satisfiable_exn (numeric_formula "1≤n ∧ n=i+j")
+    and rw_s2 = satisfiable_exn (numeric_formula "n≤0 ∧ n=i+j") in
+    let rw_ans =
+      negation_elim_pre_solved q ~bvs:rw_bvs
+        ~verif_cns:[Lazy.from_val rw_s1, rw_s1; Lazy.from_val rw_s2, rw_s2]
+        [numeric_formula "1≤n ∧ n=i+j", dummy_loc, None] in
+    assert_bool
+      ("equal-score rewrite must not displace direct n≤0 with larger i+j≤0; got " ^
+       Format.asprintf "%a" pr_formula rw_ans)
+      (not (VarSet.mem i (fvs_formula rw_ans)) && not (VarSet.mem j (fvs_formula rw_ans)));
     (* Rewritten-guard budget exhaustion keeps the best direct candidate. *)
     let saved_timeout = !abd_timeout_count in
     abd_timeout_count := 0;
