@@ -410,6 +410,40 @@ let tests = "Abduction" >::: [
               assert_bool "budget-stopped rounded retry must block positive-only fallback"
                 retry_blocked)));
 
+  "integer-impossible dead guard skips negation_elim without conflicting hints (#245)" >:: (fun () ->
+    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
+    let i_var = VNam (Int_sort, "i") and j_var = VNam (Int_sort, "j") in
+    let bvs = VarSet.add j_var (VarSet.singleton i_var) in
+    let domain = p_formula
+        ("0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ l ∧ " ^
+         "min(l, 11 + -5 i + -5 l) ≤ 0 ∧ min(l, 5 i + 5 l + -19) ≤ 0 ∧ " ^
+         "min(l, -4 + -5 i + 5 l) ≤ 0 ∧ min(l, 5 i + -5 l + -4) ≤ 0") in
+    let guard = p_formula "1 ≤ l ∧ l ≤ j" in
+    let (_, _, (_, answer)), lines =
+      Trace.capture (fun () ->
+          abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+            [true, [], domain, p_formula "0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ j"]
+            [domain @ guard, dummy_loc]) in
+    let ans_num = num_of answer in
+    assert_bool ("answer must admit i = 2 and j = 2; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 2 ∧ j = 2"))));
+    let contains s sub =
+      let n = String.length s and m = String.length sub in
+      let rec loop i =
+        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
+      loop 0 in
+    assert_bool
+      ("dead integer-impossible guard must emit kept=[] dropped=[]; trace was:\n" ^
+       String.concat "\n" lines)
+      (List.exists (fun l ->
+           String.length l >= 14 && String.sub l 0 14 = "TRACE neg_num " &&
+           contains l "live=0 dead=1 " &&
+           contains l "kept=[] " &&
+           contains l "dropped=[] ") lines));
+
   "simple abduction: eval" >::
     (fun () ->
        skip_if !debug "debug";

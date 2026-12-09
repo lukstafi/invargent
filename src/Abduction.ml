@@ -1151,8 +1151,6 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              else Some (cnj, loc)
            with Contradiction _ -> None)
         neg_brs in
-  let mentions_input a =
-    VarSet.exists (fun v -> VarSet.mem v bvs || q.uni_v v) (NumDefs.fvs_atom a) in
   let all_input a =
     let vs = NumDefs.fvs_atom a in
     not (VarSet.is_empty vs) &&
@@ -1189,7 +1187,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       (fun (_, _, prem2, concl2) ->
          if NumDefs.subformula prem2 prem then concl2 else [])
       verif_brs_num in
-  let neg_num ~stage ~allow_hints ans_num =
+  let neg_num ~stage ans_num =
     if neg_cns_post = [] then [], [], [], 0, 0
     else
       (* Branches to verify disjuncts from negative
@@ -1243,34 +1241,16 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           trim_atoms (fun a others ->
               all_input a && excludes (ans_num @ others))
             [] step1 in
-      (* Impossible guards need no exclusion, but a bound mentioning a
-         parameter or universal can still guide positive abduction. Keep only
-         such input bounds compatible with [live_proposal] for search, then
-         revalidate them after abduction. *)
-      let dead_raw =
-        if dead_neg = [] || not allow_hints then []
-        else
-          NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
-            (List.map (fun (_, guard, lc) -> guard, lc) dead_neg) in
-      let compatible_hints base hints =
-        if base = [] then hints
-        else
-          let rec keep acc = function
-            | [] -> List.rev acc
-            | h::rest ->
-              let next = h :: acc in
-              if is_right (NumS.satisfiable (base @ next)) then keep next rest
-              else keep acc rest in
-          keep [] hints in
-      let dead_hints =
-        if allow_hints then
-          compatible_hints live_proposal (List.filter mentions_input dead_raw)
-        else [] in
+      (* Guards already proved unsatisfiable by [NumS.satisfiable] or
+         [sorted_live] need no exclusion; skip [NumS.negation_elim] and
+         [sparse_separating_guard] on [dead_neg] so impossible guards neither
+         spend separator work nor inject conflicting hints. *)
+      let dead_hints = [] in
       let live_count = List.length live_neg
       and dead_count = List.length dead_neg in
       if Trace.enabled () && num_neg_cns <> [] then (
-        let kept = live_proposal @ dead_hints in
-        let dropped = dropped_atoms (live_raw @ dead_raw) kept in
+        let kept = live_proposal in
+        let dropped = dropped_atoms live_raw kept in
         Trace.neg_num ~iter_no ~site:trace_site ~stage
           ~live:live_count ~dead:dead_count
           ~kept:(pr_to_str NumDefs.pr_formula kept)
@@ -1346,7 +1326,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           verif_brs_num proved_verif [] in
       proved_verif, pruned_brs in
   let live_proposal, dead_hints, live_origs, live_count, dead_count =
-    if !neg_before_abd then neg_num ~stage:"search" ~allow_hints:run_num_abd []
+    if !neg_before_abd then neg_num ~stage:"search" []
     else [], [], [], 0, 0 in
   let search_neg = live_proposal @ dead_hints in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
@@ -1785,7 +1765,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let ans_typ = to_formula ans_typ in
   let final_num =
     if not !neg_before_abd then
-      let live_post, _, _, _, _ = neg_num ~stage:"post" ~allow_hints:false ans_num in
+      let live_post, _, _, _, _ = neg_num ~stage:"post" ans_num in
       live_post @ ans_num
     else if run_num_abd then ans_num
     else live_proposal @ ans_num in

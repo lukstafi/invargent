@@ -423,6 +423,9 @@ val separating_guard :
   accept:(NumDefs.term list -> 'a option) ->
   Defs.loc ->
   'a option
+(** Synthesize a guard that excludes the satisfiable branches in [neg_cns]
+    while preserving witnesses in [verif_cns]. Drops branches proved
+    unsatisfiable up front and returns [[]] immediately when none remain. *)
 val negation_elim :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:state list ->
