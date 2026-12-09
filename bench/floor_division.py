@@ -115,8 +115,10 @@ def run_one(name, flags, source, limit, check_timeout=ev.DEFAULT_CHECK_TIMEOUT_M
         with open(os.path.join(work, name + ".gadt"), "wb") as f:
             f.write(data)
         status, out, secs = ev.run(
-            [ev.EXE, "-no_verif", "-no_ml"] + flags
-            + ["-check_timeout", str(check_timeout), name + ".gadt"],
+            ev.checked_invargent_cmd(
+                ev.EXE, [], flags, name + ".gadt",
+                argparse.Namespace(check_timeout=check_timeout),
+            ),
             limit, cwd=work)
         res = {
             "time": "%.2f" % secs,

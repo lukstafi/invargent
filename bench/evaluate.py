@@ -28,8 +28,12 @@ bytes).
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
 Other diagnostics supply no verdict. For non-checker rejections
-(`invargent == "rejects"`), `rejection_kind` classifies the full compiler
-output before `detail` is truncated to 160 characters: `value_restriction`
+(`invargent == "rejects"`), `detail` keeps the last non-empty diagnostic
+line before any trailing hint line (`Perhaps`, `To allow`, `To skip`,
+skipping `Strategies reached:` lines), capped at 160 characters;
+`budget_hints` records the emitted budget-limit parameters (see below);
+and `rejection_kind` classifies the full compiler output before `detail`
+is truncated to 160 characters: `value_restriction`
 for exact full-line matches of the two value-restriction templates in
 `src/Terms.ml` (`non_value_letrec_msg`, `non_value_generalized_msg`),
 `parse_error` for a line equal to "Syntax error" or starting with
@@ -58,16 +62,21 @@ strategy switched off in turn (-disable), with `-no_cycles` on programs
 tagged `cyclic` or reaching a cyclic strategy (all programs under
 `--ablation-full`), and with `-disable all`, writing ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
-changes, and per program, the strategies it needs. Each rejecting row of
-ablation.csv records the compiler's emitted budget-limit hints in a
-comma-separated `budget_hints` column (in emission order, deduplicated).
+changes, and per program, the strategies it needs. Each non-checker
+rejecting row of results.csv, export_only.csv, and ablation.csv records
+the compiler's emitted budget-limit hints in a comma-separated
+`budget_hints` column (in emission order, deduplicated; blank for other
+outcomes or when no budget hint was printed).
 The hint scanner reads only lines whose stripped text begins `Perhaps increase`
 matching `Perhaps increase the -<param> parameter.` (or `... or try one of the
 options: ....`) against the closed allowlist of `InvarGenT.ml`'s eight
 budget parameters (`-term_abduction_timeout`, `-term_abduction_fail`,
 `-num_abduction_timeout`, `-num_abduction_candidates`, `-num_search_rows`,
 `-guard_abduction_work`, `-num_abduction_fail`, `-iterations_timeout`),
-failing closed on any other `Perhaps increase` line; it deliberately
+failing closed on any other `Perhaps increase` line for the checkout's own
+compiler (when `--compiler` supplies an external binary in `--export-only`
+mode, unrecognized `Perhaps increase` lines are skipped so a comparison run
+against another revision still writes `export_only.csv`); it deliberately
 ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
 diagnostic bodies (including mid-line text), and `Strategies reached:` lines.
 
@@ -181,6 +190,12 @@ def effective_check_timeout(args):
 
 def checker_timeout_flags(args):
     return ["-check_timeout", str(effective_check_timeout(args))]
+
+
+def checked_invargent_cmd(binary, mode_args, flags, gadt, args):
+    """Build the argv for a checker-running `invargent` invocation."""
+    return ([binary, "-no_verif", "-no_ml"] + list(mode_args)
+            + list(flags) + checker_timeout_flags(args) + [gadt])
 
 
 def format_checker_limit(timeout_ms):
@@ -758,9 +773,12 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
                 with open(os.path.join(work, col + ".stderr"), "w") as f:
                     f.write(stderr)
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_model",
-                 col + ".model"] + entry + (["-horn_int"] if spec["int"] else [])
-                + flags + checker_timeout_flags(args) + [gadt],
+                checked_invargent_cmd(
+                    EXE,
+                    ["-no_sig", "-horn_model", col + ".model"]
+                    + entry + (["-horn_int"] if spec["int"] else []),
+                    flags, gadt, args,
+                ),
                 args.infer_timeout, cwd=work)
             res[col + "_model"] = undecided_or(status, out)
 
@@ -1069,15 +1087,16 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     solvers run on it."""
     gadt = name + ".gadt"
     entry = ["-horn_entry", "any"]
-    base = [EXE, "-no_verif", "-no_ml", "-no_sig"] + entry
-    check_flags = checker_timeout_flags(args)
     horn_any = os.path.join(work, name + ".any.smt2")
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
     status, out, complete = export(
-        base + ["-horn", name + ".any.smt2", "-horn_check_answer"]
-        + flags + check_flags + [gadt],
+        checked_invargent_cmd(
+            EXE,
+            ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
+            flags, gadt, args,
+        ),
         horn_any, res, args, work)
     if not complete:
         res["any_export"] = "error"
@@ -1104,8 +1123,13 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
         status, out, complete = export(
-            base + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"]
-            + flags + check_flags + [gadt], horn_any_int, res, args, work)
+            checked_invargent_cmd(
+                EXE,
+                ["-no_sig"] + entry
+                + ["-horn_int", "-horn", name + ".any.int.smt2", "-horn_check_answer"],
+                flags, gadt, args,
+            ),
+            horn_any_int, res, args, work)
         if complete:
             res["any_answer_solves_int"] = undecided_or(status, out)
             res["any_answer_stops_at_int"] = checker_items(out)
@@ -1142,7 +1166,6 @@ def expected_for(res, solver):
 def evaluate(row, args, solvers):
     name, tier, flags, _tags, note = row
     flags = flags.split()
-    check_flags = checker_timeout_flags(args)
     work = tempfile.mkdtemp(prefix="invargent-bench-")
     res = {"program": name, "tier": tier, "flags": " ".join(flags), "note": note}
     try:
@@ -1160,8 +1183,7 @@ def evaluate(row, args, solvers):
             res["assertion_hints"] = len(ASSERTION.findall(code))
         compiler = args.compiler or EXE
         status, out, secs = run(
-            [compiler, "-no_verif", "-no_ml", "-horn", name + ".smt2"]
-            + flags + check_flags + [gadt],
+            checked_invargent_cmd(compiler, ["-horn", name + ".smt2"], flags, gadt, args),
             args.infer_timeout, cwd=work)
         res["infer_time"] = "%.2f" % secs
         if status is None:
@@ -1170,9 +1192,14 @@ def evaluate(row, args, solvers):
             rejection = CHECKER_REJECTION.search(out)
             checker = [l for l in out.splitlines() if l.startswith("Checker:")]
             res["invargent"] = "checker rejects" if checker else "rejects"
-            res["detail"] = (checker or out.strip().splitlines()[-1:] or [""])[0][:160]
-            if not checker:
+            if checker:
+                res["detail"] = checker[0][:160]
+            else:
+                res["detail"] = rejection_detail(out)
                 res["rejection_kind"] = classify_rejection(out)
+                res["budget_hints"] = format_budget_hints(
+                    extract_budget_hints(out, strict=args.compiler is None)
+                )
             if rejection:
                 res["checker_verdict"] = rejection.group(1)
                 res["detail"] = rejection.group()[:160]
@@ -1218,9 +1245,11 @@ def evaluate(row, args, solvers):
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
             # The integer reading, and InvarGenT's answer checked against it.
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_int", "-horn",
-                 name + ".int.smt2", "-horn_check_answer"]
-                + flags + check_flags + [gadt],
+                checked_invargent_cmd(
+                    EXE,
+                    ["-no_sig", "-horn_int", "-horn", name + ".int.smt2", "-horn_check_answer"],
+                    flags, gadt, args,
+                ),
                 args.infer_timeout, cwd=work)
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
@@ -1230,8 +1259,8 @@ def evaluate(row, args, solvers):
             # InvarGenT's own answer must solve the clauses: the export asks
             # no more than the problem InvarGenT solved.
             status, out, _ = run(
-                [EXE, "-no_verif", "-no_ml", "-no_sig", "-horn_check_answer"]
-                + flags + check_flags + [gadt], args.infer_timeout, cwd=work)
+                checked_invargent_cmd(EXE, ["-no_sig", "-horn_check_answer"], flags, gadt, args),
+                args.infer_timeout, cwd=work)
             res["answer_solves"] = undecided_or(status, out)
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
         if args.entry == "any" and st["predicates"] \
@@ -1269,14 +1298,17 @@ BUDGET_HINT_LINE = re.compile(
 )
 
 
-def extract_budget_hints(out):
+def extract_budget_hints(out, *, strict=True):
     r"""Extract emitted `Perhaps increase` budget parameters from compiler output.
 
-    Reads only lines whose stripped text starts with `Perhaps increase` and
+    Reads only lines whose stripped text starts with `Perhaps increase` and,
+    when `strict` is true (the default, used for the checkout's own compiler),
     fails closed on any unrecognized wording or parameter outside
-    `BUDGET_HINT_FLAGS`. Non-budget hints (`To allow`, `To skip`,
-    `Perhaps some`), diagnostic lines (including mid-line text), and
-    `Strategies reached:` lines are ignored.
+    `BUDGET_HINT_FLAGS`. With `strict=False` (used for external `--compiler`
+    binaries in `--export-only` mode), unrecognized `Perhaps increase` lines
+    are skipped while recognized parameters are kept. Non-budget hints (`To
+    allow`, `To skip`, `Perhaps some`), diagnostic lines (including mid-line
+    text), and `Strategies reached:` lines are ignored.
 
     >>> extract_budget_hints(
     ...     "No answer in num: numerical abduction failed\n"
@@ -1301,9 +1333,13 @@ def extract_budget_hints(out):
             continue
         m = BUDGET_HINT_LINE.match(line)
         if not m:
+            if not strict:
+                continue
             raise ValueError("unrecognized budget hint line: %r" % line)
         flag = m.group(1)
         if flag not in BUDGET_HINT_FLAGS:
+            if not strict:
+                continue
             raise ValueError(
                 "unknown budget hint parameter %r in line: %r" % (flag, line)
             )
@@ -1315,6 +1351,28 @@ def extract_budget_hints(out):
 
 def format_budget_hints(hints):
     return ",".join(hints)
+
+
+def rejection_detail(out):
+    r"""Last non-empty diagnostic line before trailing hints, capped at 160 chars.
+
+    Stops at the first line whose stripped text begins with an entry in
+    `HINT_LINE_PREFIXES` and ignores `Strategies reached:` lines.
+
+    >>> rejection_detail(
+    ...     'File "p.gadt", line 11, characters 18-43:\n'
+    ...     "No answer in type: term abduction failed\n\n"
+    ...     "Perhaps increase the -term_abduction_timeout parameter.\n"
+    ... )
+    'No answer in type: term abduction failed'
+    """
+    lines = []
+    for line in out.splitlines():
+        if line.lstrip().startswith(HINT_LINE_PREFIXES):
+            break
+        if line.strip() and not REACHED.match(line):
+            lines.append(line.strip())
+    return (lines[-1:] or [""])[0][:160]
 
 
 def ablation_variant_flags(disable):
@@ -1368,14 +1426,7 @@ def infer_alone(row, args, disable, source_bytes):
             res["detail"] = "signal %d" % -status
         elif status != 0:
             res["verdict"] = "rejects"
-            # The error, without the hints printed after it.
-            lines = []
-            for l in out.splitlines():
-                if l.lstrip().startswith(HINT_LINE_PREFIXES):
-                    break
-                if l.strip() and not REACHED.match(l):
-                    lines.append(l.strip())
-            res["detail"] = (lines[-1:] or [""])[0][:160]
+            res["detail"] = rejection_detail(out)
             res["budget_hints"] = extract_budget_hints(out)
         else:
             res["verdict"] = "accepts"
@@ -1766,6 +1817,7 @@ def recheck_timeouts(args):
         # The default run again, for the signature the rechecked cells are
         # compared with.
         base = infer_alone(row, args, [], sources[name])
+        none_rerun = False
         for r in records:
             if r["program"] != name or not timed_out(r):
                 continue
@@ -1776,6 +1828,7 @@ def recheck_timeouts(args):
             count += 1
             if r["strategy"] == "none":
                 again, outcome = base, base["verdict"]
+                none_rerun = True
             else:
                 again = infer_alone(row, args, [r["strategy"]], sources[name])
                 outcome = compare(base, again)
@@ -1787,6 +1840,7 @@ def recheck_timeouts(args):
             r["budget_hints"] = format_budget_hints(again["budget_hints"])
             if r["strategy"] == "none":
                 r["baseline"] = outcome
+                r["baseline_time"] = "%.2f" % base["time"]
                 r["detail"] = "reached: " + ("unknown" if base["reached"] is None
                                              else ",".join(base["reached"]))
             else:
@@ -1796,6 +1850,8 @@ def recheck_timeouts(args):
         for r in records:
             if r["program"] == name:
                 r["baseline"] = base["verdict"]
+                if none_rerun:
+                    r["baseline_time"] = "%.2f" % base["time"]
         # A default run that finishes now, where it timed out before, has no
         # strategy cells yet: run the strategies it reached, and all of them.
         if not any(r["program"] == name and r["strategy"] != "none" for r in records):
@@ -2096,7 +2152,8 @@ METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
 def write_export_only(results, tc, args):
     columns = ["program", "tier", "invargent", "checker_verdict", "infer_time",
                "horn_export", "predicates", "rules", "queries", "existential",
-               "quantified", "flags", "fixture_sha256", "note", "detail"]
+               "quantified", "flags", "fixture_sha256", "note", "detail",
+               "budget_hints"]
     path = os.path.join(args.out, "export_only.csv")
     with open(path, "w", encoding="utf-8", newline="") as f:
         for line in tc + [limits_line(args, include_chc=False)]:
@@ -2757,7 +2814,7 @@ def main():
         write_entry_any(results, solvers, tc, args)
         return
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
-        + ["flags", "fixture_sha256", "note", "detail"] + METRIC_COLUMNS
+        + ["flags", "fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
     limits = limits_line(args)
     with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
         for l in tc + [limits]:
