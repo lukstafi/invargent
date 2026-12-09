@@ -209,21 +209,21 @@ let is_folded_domain ~params domain loc =
 
 let linear_cycle_check ?pivot ?make_charge ~guard maps cell_rows loc =
   let guard_rows = cycle_rows guard in
-  let run_with f = match make_charge with
-    | None -> f pivot ignore
+  let budget () = match make_charge with
+    | None -> pivot, ignore
     | Some mk ->
       let charge = mk () in
-      let step () = Option.iter (fun p -> p ()) pivot; charge 1 in
-      f (Some step) (fun () -> charge 1) in
+      Some (fun () -> Option.iter (fun p -> p ()) pivot; charge 1),
+      (fun () -> charge 1) in
   let parents = List.filter (fun rs ->
-      run_with (fun pivot _ -> cycle_point ?pivot rs<>None)) cell_rows in
+      let pivot, _ = budget () in cycle_point ?pivot rs<>None) cell_rows in
   if parents=[] then false else
   let children = List.map (fun sb -> List.map (List.map (subst_w ~cmp_v:state_cmp_v sb)) cell_rows) maps in
   List.for_all (fun parent ->
       let includes rows =
-        run_with (fun pivot on_row ->
-            let entails = cycle_entails ?pivot parent loc in
-            List.for_all (fun row -> on_row (); entails row) rows) in
+        let pivot, on_row = budget () in
+        let entails = cycle_entails ?pivot parent loc in
+        List.for_all (fun row -> on_row (); entails row) rows in
       includes guard_rows && List.for_all (List.exists includes) children) parents
 
 (* For one required field T, look for a second-order orbit of the guard g.
