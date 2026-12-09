@@ -1408,6 +1408,27 @@ class RejectionKindTest(unittest.TestCase):
         self.assertNotIn("rejection_kind", res)
         self.assertNotIn("budget_hints", res)
 
+        # Checkout compiler fails closed on unknown budget hints; an external
+        # --compiler binary skips unrecognized hints while keeping known ones.
+        unknown_hint_out = (
+            'File "p.gadt", line 10, characters 0-12:\n'
+            "No answer in num: numerical abduction failed\n"
+            "Perhaps increase the -future_budget parameter.\n"
+            "Perhaps increase the -num_search_rows parameter.\n"
+            "Perhaps increase something else.\n"
+        )
+        with mock.patch.object(evaluate, "run", return_value=(2, unknown_hint_out, 0.01)):
+            with self.assertRaises(ValueError):
+                evaluate.evaluate(row, eval_args, [])
+            supplied_args = types.SimpleNamespace(
+                export_only=True, compiler="/other/invargent", infer_timeout=10,
+                chc_timeout=10, check_timeout=60000, entry="inferred", keep=False,
+            )
+            res = evaluate.evaluate(row, supplied_args, [])
+        self.assertEqual(res["invargent"], "rejects")
+        self.assertEqual(res["detail"], "No answer in num: numerical abduction failed")
+        self.assertEqual(res["budget_hints"], "-num_search_rows")
+
         with mock.patch.object(evaluate, "run", return_value=(None, "", 10.0)):
             res = evaluate.evaluate(row, eval_args, [])
         self.assertEqual(res["invargent"], "timeout")

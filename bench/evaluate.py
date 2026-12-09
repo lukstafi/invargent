@@ -73,7 +73,10 @@ options: ....`) against the closed allowlist of `InvarGenT.ml`'s eight
 budget parameters (`-term_abduction_timeout`, `-term_abduction_fail`,
 `-num_abduction_timeout`, `-num_abduction_candidates`, `-num_search_rows`,
 `-guard_abduction_work`, `-num_abduction_fail`, `-iterations_timeout`),
-failing closed on any other `Perhaps increase` line; it deliberately
+failing closed on any other `Perhaps increase` line for the checkout's own
+compiler (when `--compiler` supplies an external binary in `--export-only`
+mode, unrecognized `Perhaps increase` lines are skipped so a comparison run
+against another revision still writes `export_only.csv`); it deliberately
 ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
 diagnostic bodies (including mid-line text), and `Strategies reached:` lines.
 
@@ -1194,7 +1197,9 @@ def evaluate(row, args, solvers):
             else:
                 res["detail"] = rejection_detail(out)
                 res["rejection_kind"] = classify_rejection(out)
-                res["budget_hints"] = format_budget_hints(extract_budget_hints(out))
+                res["budget_hints"] = format_budget_hints(
+                    extract_budget_hints(out, strict=args.compiler is None)
+                )
             if rejection:
                 res["checker_verdict"] = rejection.group(1)
                 res["detail"] = rejection.group()[:160]
@@ -1293,14 +1298,17 @@ BUDGET_HINT_LINE = re.compile(
 )
 
 
-def extract_budget_hints(out):
+def extract_budget_hints(out, *, strict=True):
     r"""Extract emitted `Perhaps increase` budget parameters from compiler output.
 
-    Reads only lines whose stripped text starts with `Perhaps increase` and
+    Reads only lines whose stripped text starts with `Perhaps increase` and,
+    when `strict` is true (the default, used for the checkout's own compiler),
     fails closed on any unrecognized wording or parameter outside
-    `BUDGET_HINT_FLAGS`. Non-budget hints (`To allow`, `To skip`,
-    `Perhaps some`), diagnostic lines (including mid-line text), and
-    `Strategies reached:` lines are ignored.
+    `BUDGET_HINT_FLAGS`. With `strict=False` (used for external `--compiler`
+    binaries in `--export-only` mode), unrecognized `Perhaps increase` lines
+    are skipped while recognized parameters are kept. Non-budget hints (`To
+    allow`, `To skip`, `Perhaps some`), diagnostic lines (including mid-line
+    text), and `Strategies reached:` lines are ignored.
 
     >>> extract_budget_hints(
     ...     "No answer in num: numerical abduction failed\n"
@@ -1325,9 +1333,13 @@ def extract_budget_hints(out):
             continue
         m = BUDGET_HINT_LINE.match(line)
         if not m:
+            if not strict:
+                continue
             raise ValueError("unrecognized budget hint line: %r" % line)
         flag = m.group(1)
         if flag not in BUDGET_HINT_FLAGS:
+            if not strict:
+                continue
             raise ValueError(
                 "unknown budget hint parameter %r in line: %r" % (flag, line)
             )
