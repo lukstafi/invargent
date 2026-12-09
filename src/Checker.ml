@@ -1415,21 +1415,17 @@ let rec has_real_existential = function
     List.exists (fun v -> var_sort v = Num_sort || var_sort v = Type_sort) vs
     || has_real_existential g
 
-let pred_name_of_id id =
-  match Hashtbl.find_opt Smt.predicates id with
-  | Some (name, _) -> Smt.escape name
-  | None -> "P" ^ string_of_int id
-
 let facts_for_obligation summary ob goal =
   if not (SmtDecls.has_decls summary) then SmtDecls.global_facts summary else
   let acc = ref (SmtDecls.global_facts summary) in
   let seen = Hashtbl.create 8 in
-  let add_atom = function
-    | PredVarU (id, TCons (c, _), _) when id >= 0 && c = tuple ->
+  let add_atom a =
+    match a with
+    | PredVarU (id, _, _) when Smt.is_pred_atom a ->
       if not (Hashtbl.mem seen id) then (
         Hashtbl.add seen id ();
         acc := SmtDecls.merge_facts !acc
-            (SmtDecls.facts_for_pred summary (pred_name_of_id id)))
+            (SmtDecls.facts_for_pred summary (Smt.pred_name id)))
     | _ -> () in
   let rec add_f = function
     | Atoms ls -> List.iter (fun l -> add_atom l.atom) ls
