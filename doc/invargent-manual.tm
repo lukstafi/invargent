@@ -1101,13 +1101,6 @@
     <item*|<verbatim|-no_alien_prem>>Do not include alien (e.g. numerical)
     premise information in term abduction.
 
-    <item*|<verbatim|-early_num_abduction>>Include recursive branches in
-    numerical abduction from the start. By default, in the second iteration
-    of solving constraints, which is the first iteration that numerical
-    abduction is performed, we only pass non-recursive branches to numerical
-    abduction. This makes it faster but less likely to find the correct
-    solution.
-
     <item*|<verbatim|-convergence_step>>The iteration at which to start
     widening numerical postconditions (default 8). Keep common atoms and old
     inequalities implied by the new numeric constraints.

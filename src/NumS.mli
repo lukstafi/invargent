@@ -21,12 +21,6 @@ val guard_choice : search_mode ref
 
 (** Try four times as many linear combinations (k,-k,1/k,-1/k). *)
 val abd_rotations : int ref
-(** Start abduction on all branches rather than only non-recursive. *)
-val early_num_abduction : bool ref
-(** Whether numeric abduction enforces a branch at pass [iter_no]:
-    non-recursive branches, passes past pass 1, or whenever
-    {!early_num_abduction} is set. *)
-val branch_enforced : iter_no:int -> bool -> bool
 (** Keep less than N elements in abduction sums (default <6). *)
 val abd_prune_at : int ref
 val abd_timeout_count : int ref

@@ -2053,20 +2053,14 @@
     postconditions. Remove atoms with variables containing postcondition
     parameters from conclusions sent to abduction.
 
-    <item><math|j<rsub|2>\<leqslant\>k\<less\>j<rsub|3>> Both term abduction
-    and numerical abduction are performed, but numerical abduction only for
-    non-recursive branches.
-
-    <item><math|j<rsub|3>\<leqslant\>k> Abduction is performed on all
+    <item><math|j<rsub|2>\<leqslant\>k> Abduction is performed on all
     branches -- type and numerical invariants are found.
   </enumerate>
 
-  Default settings is <math|<around*|[|j<rsub|0>;j<rsub|1>;j<rsub|2>;j<rsub|3>|]>=<around*|[|0;1;1;2|]>>.
-  <math|j<rsub|1>> is not tied to <math|j<rsub|0>,j<rsub|2>,j<rsub|3>>. We
-  have options: <verbatim|early_postcond_abd> and
-  <verbatim|early_num_abduction> that set <math|j<rsub|1>=0> and
-  <math|j<rsub|3>=1> respectively. In a single iteration, disjunction
-  elimination precedes abduction.
+  Default settings is <math|<around*|[|j<rsub|0>;j<rsub|1>;j<rsub|2>|]>=<around*|[|0;1;1|]>>.
+  <math|j<rsub|1>> is not tied to <math|j<rsub|0>,j<rsub|2>>. We have an
+  option <verbatim|early_postcond_abd> that sets <math|j<rsub|1>=0>. In a
+  single iteration, disjunction elimination precedes abduction.
 
   <\enumerate>
     <item><math|k<rsub|0>\<leqslant\>k\<less\>k<rsub|1>> Term disjunction
