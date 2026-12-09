@@ -423,10 +423,20 @@ val separating_guard :
   accept:(NumDefs.term list -> 'a option) ->
   Defs.loc ->
   'a option
+(** Synthesize a guard that excludes the satisfiable branches in [neg_cns]
+    while preserving witnesses in [verif_cns]. Drops branches proved
+    unsatisfiable up front and returns [[]] immediately when none remain. *)
 val negation_elim :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:state list ->
   (NumDefs.formula * Defs.loc) list ->
+  NumDefs.formula
+(** Like {!negation_elim}, reusing pre-solved states from the caller's
+    liveness check when available instead of solving each guard again. *)
+val negation_elim_pre_solved :
+  Defs.quant_ops -> bvs:Defs.VarSet.t ->
+  verif_cns:state list ->
+  (NumDefs.formula * Defs.loc * state option) list ->
   NumDefs.formula
 val separate_subst :
   Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->

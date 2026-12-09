@@ -7944,26 +7944,33 @@ let guard_separator_exhausted () =
   | None -> false
   | Some budget -> budget.separator_exhausted ()
 
-let separating_guard_charge ?(capped=true) () =
+let separating_guard_charge () =
   let on_limit _ =
     Option.iter (fun budget -> budget.separator_limit ()) !active_guard_budget in
   let rows = row_charge ~on_limit (Some separating_guard_max_rows) in
-  let rows =
-    if not capped then rows
-    else match !active_guard_budget with
-      | None -> rows
-      | Some budget ->
-        fun n ->
-          if budget.separator_exhausted () then raise Projection_limit;
-          rows n in
+  let rows = match !active_guard_budget with
+    | None -> rows
+    | Some budget ->
+      fun n ->
+        if budget.separator_exhausted () then raise Projection_limit;
+        rows n in
   charge_guard_rows ~kind:Guard_separator rows
 
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
    description. Project them away before comparing the forbidden and live
    cells, so a live cell may keep any one of its points. *)
-let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
-  if guard_separator_exhausted () then None else
+let solve_forbidden ~charge forbidden =
+  let rec loop states = function
+    | [] -> Some (List.rev states)
+    | (cnj, _) :: rest ->
+      match satisfiable_charged ~charge:(charge ()) cnj with
+      | Left _ -> loop states rest
+      | Right state -> loop (state :: states) rest in
+  try loop [] forbidden with Projection_limit | Nonlinear_elimination -> None
+
+let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept loc =
+  if forbidden_states = [] || guard_separator_exhausted () then None else
   (* Every solve here is capped. Running out of rows ends the search like
      running out of fuel: no guard is found. *)
   let charge = separating_guard_charge in
@@ -7988,8 +7995,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
     (* Returning false asks the visitor to continue through every feasible arm. *)
     ignore (state_has_case ~charge:(charge ()) collect state);
     !cases in
-  let forbidden_cones = concat_map (fun (cnj,_) -> match satisfiable cnj with
-      | Left _ -> [] | Right state -> case_cones state) forbidden in
+  let forbidden_cones = concat_map case_cones forbidden_states in
   (* Without a satisfiable forbidden cell there is nothing to separate from;
      solving over [live_cones] alone would synthesize an arbitrary bound. *)
   if forbidden_cones = [] then None else
@@ -8126,6 +8132,13 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         refine 0 [!/0])
   with Projection_limit | Nonlinear_elimination -> None
 
+let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  if guard_separator_exhausted () then None else
+  match solve_forbidden ~charge:separating_guard_charge forbidden with
+  | None | Some [] -> None
+  | Some forbidden_states ->
+    separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept loc
+
 (* The fuel of [separating_guard] bounds the number of satisfiability
    checks, and [separating_guard_max_rows] the rows one check may create.
    Eliminating variables from the cones costs more with each dimension of
@@ -8135,10 +8148,10 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
    in the examples have two variables. *)
 let separating_guard_max_variables = 3
 
-let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
-  if guard_separator_exhausted () then None else
+let sparse_separating_guard ~variables ~live ~forbidden_states ~fuel ~accept loc =
+  if forbidden_states = [] || guard_separator_exhausted () then None else
   let search variables =
-    separating_guard ~variables ~live ~forbidden ~fuel ~accept loc in
+    separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept loc in
   if VarSet.cardinal variables <= separating_guard_max_variables
   then search variables else
     let vs = VarSet.elements variables in
@@ -8157,11 +8170,38 @@ let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
         | guard -> guard in
     of_size 1
 
-let negation_elim q ~bvs ~verif_cns neg_cns =
+let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
   (*[* Format.printf "NumS.negation_elim:@\nneg_cns=@ %a@\n%!"
-    (pr_line_list "| " pr_formula) (List.map fst neg_cns); *]*)
+    (pr_line_list "| " pr_formula) (List.map (fun (cnj, _, _) -> cnj) neg_cns); *]*)
   (*[* Format.printf "verif_cns=@ %a@\n%!"
     (pr_line_list "| " pr_state) verif_cns; *]*)
+  if neg_cns = [] then [] else
+  (* Pre-solve any forbidden branch the caller has not already solved: drop
+     branches proved unsatisfiable so syntactic negation, [choose], and
+     [sparse_separating_guard] never run on impossible guards, and reuse the
+     solved states across [excludes] and every subset in
+     [sparse_separating_guard]. Keep entries whose check hits the row cap so
+     budget exhaustion falls back conservatively, without charging the shared
+     guard-work budget before [sparse_separating_guard] is actually entered. *)
+  let neg_cns, forbidden_states, hit_limit =
+    let rec loop kept states hit = function
+      | [] -> List.rev kept, List.rev states, hit
+      | (bad, loc, Some state) :: rest ->
+        loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
+      | (bad, loc, None) :: rest ->
+        let outcome =
+          try Some (satisfiable_charged
+                      ~charge:(row_charge (Some separating_guard_max_rows))
+                      bad)
+          with Projection_limit -> None in
+        match outcome with
+        | Some (Left _) -> loop kept states hit rest
+        | Some (Right state) ->
+          loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
+        | None ->
+          loop (((bad, loc), None) :: kept) states true rest in
+    loop [] [] false neg_cns in
+  if neg_cns = [] then [] else
   let validated_num d =
     List.fold_left
       (fun count state ->
@@ -8189,7 +8229,7 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
   (* The formula will be conjoined to the branches. Note that the
           branch will be non-recursive.  *)
   let public = List.map
-      (fun (cnj, loc) ->
+      (fun ((cnj, loc), _) ->
          let rev_sb = revert cnj in
          let cnj = List.map (nsubst_atom rev_sb) cnj in
          (*[* Format.printf
@@ -8250,9 +8290,12 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
   (* A fixed unit gap can eliminate a live fractional instance, and two
      independently chosen sides can eliminate it only in conjunction.
      Retry with one strict separating alternative per forbidden branch. *)
-  let excludes formula = List.for_all (fun (bad,_) ->
-      match satisfiable (formula @ bad) with Left _ -> true | Right _ -> false) neg_cns in
-  if neg_cns = [] || verif_cns = [] || (validated_num res = 0 && excludes res) then res else
+  let excludes formula = List.for_all (fun ((bad, _), state_opt) ->
+      let sat = match state_opt with
+        | Some state -> satisfiable ~state formula
+        | None -> satisfiable (formula @ bad) in
+      match sat with Left _ -> true | Right _ -> false) neg_cns in
+  if verif_cns = [] || (validated_num res = 0 && excludes res) then res else
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1,1,gap) and zero = Cst (0,1) in
   let positive loc a b = Leq (Add [b;epsilon],a,loc) in
@@ -8283,35 +8326,25 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
   try match choose verif_cns [] choices with
     | Some formula -> formula
     | None ->
-      (* Reuse the separator's row-capped check: when every forbidden branch is
-         proved unsatisfiable, the empty guard excludes them without falling
-         back to an unvalidated [res], while budget exhaustion stays [res].
-         Keep this satisfiability check active even after repeated affine
-         separator projections are capped, so later replays still recognize
-         unsatisfiable guards. *)
-      let check_forbidden () =
-        try
-          if List.exists (fun (bad,_) ->
-              match satisfiable_charged ~charge:(separating_guard_charge ~capped:false ()) bad with
-              | Left _ -> false | Right _ -> true) neg_cns
-          then `Has_sat
-          else `All_unsat
-        with Projection_limit -> `Limit in
-      (match check_forbidden () with
-       | `All_unsat -> []
-       | `Limit -> res
-       | `Has_sat ->
-         let variables = vars_of_map (fun (cnj,_) -> fvs_formula cnj) public in
-         let loc = List.fold_left (fun lc (_,next) -> loc_union lc next) dummy_loc neg_cns in
-         let accept forms =
-           let chosen = List.map (fun w -> Leq (epsilon,w,loc)) forms in
-           let has_margin state = match satisfiable ~state chosen with
-             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-           if List.for_all has_margin verif_cns then specialize chosen 1 else None in
-         (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden:neg_cns
-                  ~fuel:(ref !abd_timeout_count) ~accept loc with
-          | Some guard -> guard | None -> res))
+      if hit_limit then (
+        Option.iter (fun budget -> budget.separator_limit ()) !active_guard_budget;
+        res)
+      else
+        let variables = vars_of_map (fun (cnj,_) -> fvs_formula cnj) public in
+        let loc = List.fold_left (fun lc ((_,next), _) -> loc_union lc next) dummy_loc neg_cns in
+        let accept forms =
+          let chosen = List.map (fun w -> Leq (epsilon,w,loc)) forms in
+          let has_margin state = match satisfiable ~state chosen with
+            | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
+          if List.for_all has_margin verif_cns then specialize chosen 1 else None in
+        (match sparse_separating_guard ~variables ~live:verif_cns ~forbidden_states
+                 ~fuel:(ref !abd_timeout_count) ~accept loc with
+         | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
+
+let negation_elim q ~bvs ~verif_cns neg_cns =
+  negation_elim_pre_solved q ~bvs ~verif_cns
+    (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)
 
 type subst = (term * loc) VarMap.t
 

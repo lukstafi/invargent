@@ -683,7 +683,32 @@ let tests = "NumS" >::: [
      | _ -> assert_failure "expected a separating guard for the satisfiable forbidden entry");
     let answer = negation_elim q ~bvs:VarSet.empty ~verif_cns:live [unsat_split, dummy_loc] in
     assert_equal ~msg:"negation_elim must return [] when all forbidden guards are unsatisfiable"
-      ~printer:(Format.asprintf "%a" pr_formula) [] answer);
+      ~printer:(Format.asprintf "%a" pr_formula) [] answer;
+    (* Early paths of negation_elim must also return [] when forbidden guards are
+       unsatisfiable, even when syntactic negation validates against live or verif_cns is empty (#245). *)
+    let live_two = [satisfiable_exn (numeric_formula "i=2")] in
+    let unsat_linear = numeric_formula "i≤0 ∧ 1≤i" in
+    assert_equal ~msg:"negation_elim must drop linearly unsat guard on early path"
+      ~printer:(Format.asprintf "%a" pr_formula) []
+      (negation_elim q ~bvs:VarSet.empty ~verif_cns:live_two [unsat_linear, dummy_loc]);
+    assert_equal ~msg:"negation_elim must drop extremum-unsat guard on early path"
+      ~printer:(Format.asprintf "%a" pr_formula) []
+      (negation_elim q ~bvs:VarSet.empty ~verif_cns:live_two [unsat_split, dummy_loc]);
+    assert_equal ~msg:"negation_elim must return [] for unsat guard with empty verif_cns"
+      ~printer:(Format.asprintf "%a" pr_formula) []
+      (negation_elim q ~bvs:VarSet.empty ~verif_cns:[] [unsat_split, dummy_loc]);
+    let live_ij = [satisfiable_exn (numeric_formula "i=2 ∧ j=0")] in
+    let mixed_ans =
+      negation_elim q ~bvs:VarSet.empty ~verif_cns:live_ij
+        [unsat_split, dummy_loc; numeric_formula "1≤j", dummy_loc] in
+    assert_bool "mixed negation_elim must preserve the live state"
+      (match satisfiable ~state:(List.hd live_ij) mixed_ans with Right _ -> true | Left _ -> false);
+    assert_bool "mixed negation_elim must exclude the satisfiable guard"
+      (match satisfiable (mixed_ans @ numeric_formula "1≤j") with Left _ -> true | Right _ -> false);
+    assert_bool
+      ("mixed negation_elim must not mention variable i from the unsat guard: " ^
+       Format.asprintf "%a" pr_formula mixed_ans)
+      (not (VarSet.mem i (fvs_formula mixed_ans))));
   "guarded budget caps repeated separating_guard row limits without breaking unsat checks (#251)" >:: (fun () ->
     let i = VNam (Int_sort, "i")
     and j = VNam (Int_sort, "j")

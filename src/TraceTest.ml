@@ -272,12 +272,13 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                     InvarGenTTest.contains l "dropped=[] " &&
                     has_time l) lines;
         assert_bool
-          ("state_dependent_interval must not emit spurious 1 ≤ ... proposals:\n" ^
+          ("state_dependent_interval must not emit any proposal for dead guards:\n" ^
            String.concat "\n" lines)
-          (not (List.exists (fun l ->
-               starts_with "TRACE neg_num " l &&
-               InvarGenTTest.contains l "live=0 dead=1 " &&
-               InvarGenTTest.contains l "dropped=[1 ≤ ") lines));
+          (List.for_all (fun l ->
+               not (starts_with "TRACE neg_num " l &&
+                    InvarGenTTest.contains l "live=0 dead=1 ") ||
+               (InvarGenTTest.contains l "kept=[] " &&
+                InvarGenTTest.contains l "dropped=[] ")) lines);
         let drop_source =
           "let f = fun s -> match s with x when x <= 0 -> assert false | x when x <= 1 -> assert false | _ -> 0\n" in
         let _, lines = Trace.capture (fun () ->
@@ -289,24 +290,49 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                     InvarGenTTest.contains l "dropped=[" &&
                     not (InvarGenTTest.contains l "dropped=[] ") &&
                     has_time l) lines;
+        assert_has_line ~msg:"expected answer-stage revalidation line for live guards"
+          (fun l -> starts_with "TRACE neg_num pass=1 " l &&
+                    InvarGenTTest.contains l "stage=answer " &&
+                    InvarGenTTest.contains l "live=2 dead=0 " &&
+                    InvarGenTTest.contains l "dropped=[] " &&
+                    has_time l) lines;
         let source =
           "external let need : ∀i,k[min(k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" ^
           "let f = fun s -> let y = need s in (match s with x when 1 <= x -> assert false | _ -> y)\n" in
         let _, lines = Trace.capture (fun () ->
             InvarGenTTest.infer_source source) in
-        assert_has_line ~msg:"expected search-stage hint line"
+        assert_has_line ~msg:"expected dead guard to skip negation_elim at search stage"
           (fun l -> starts_with "TRACE neg_num pass=1 " l &&
                     InvarGenTTest.contains l "stage=search " &&
                     InvarGenTTest.contains l "live=0 dead=1 " &&
+                    InvarGenTTest.contains l "kept=[] " &&
                     InvarGenTTest.contains l "dropped=[] " &&
                     has_time l) lines;
-        assert_has_line ~msg:"expected answer-stage revalidation line keeping parameter bound"
+        assert_bool "dead guard alone must not trigger answer-stage hint revalidation"
+          (not (List.exists (fun l ->
+               starts_with "TRACE neg_num " l &&
+               InvarGenTTest.contains l "stage=answer ") lines));
+        InvarGenTTest.assert_scheme "∀n[n ≤ 0]. Integer n → Bool" "f" source;
+        let _, lat_lines = Trace.capture (fun () -> infer_fixture "lattice_guard") in
+        assert_has_line ~msg:"expected lattice_guard to classify guard as dead with no proposal"
           (fun l -> starts_with "TRACE neg_num pass=1 " l &&
-                    InvarGenTTest.contains l "stage=answer " &&
+                    InvarGenTTest.contains l "stage=search " &&
                     InvarGenTTest.contains l "live=0 dead=1 " &&
-                    InvarGenTTest.contains l "≤ 0" &&
+                    InvarGenTTest.contains l "kept=[] " &&
                     InvarGenTTest.contains l "dropped=[] " &&
-                    has_time l) lines);
+                    has_time l) lat_lines;
+        assert_bool
+          ("lattice_guard must not emit conflicting dead-guard proposals:\n" ^
+           String.concat "\n" lat_lines)
+          (List.for_all (fun l ->
+               not (starts_with "TRACE neg_num " l &&
+                    InvarGenTTest.contains l "live=0 dead=1 ") ||
+               (InvarGenTTest.contains l "kept=[] " &&
+                InvarGenTTest.contains l "dropped=[] ")) lat_lines);
+        assert_has_line ~msg:"expected zero separator rows on lattice_guard dead guard"
+          (fun l -> starts_with "TRACE guard_work " l &&
+                    InvarGenTTest.contains l " separator=0 " &&
+                    has_time l) lat_lines);
 
     "guarded search trace separates separator rows, candidate validations, and attempts" >:: (fun () ->
         let saved_timeout = !NumS.abd_timeout_count in
@@ -359,15 +385,19 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
           Scanf.sscanf line
             "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
             (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
+        (* After #245 skips [negation_elim] on proven-dead guards, [lattice_guard]
+           no longer enters [sparse_separating_guard]; [separated_result_keys]
+           below still exercises the live-guard separator row-limit cap. *)
         let _, lat_lines = Trace.capture (fun () -> infer_fixture "lattice_guard") in
         let sep_lim_lines = List.filter (fun l ->
-            InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
+            InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators ")
             lat_lines in
-        assert_equal ~printer:string_of_int 1 (List.length sep_lim_lines);
+        assert_equal ~printer:string_of_int 0 (List.length sep_lim_lines);
         let used, _, sep, sep_lim, validate, cands, prep, other, stops =
           parse_guard_work lat_lines in
         assert_equal ~printer:string_of_int used (sep + validate + cands + prep + other);
-        assert_equal ~printer:string_of_int 4 sep_lim;
+        assert_equal ~printer:string_of_int 0 sep;
+        assert_equal ~printer:string_of_int 0 sep_lim;
         assert_equal ~printer:string_of_int 0 stops;
         let outcome, sep_lines =
           Trace.capture (fun () ->
