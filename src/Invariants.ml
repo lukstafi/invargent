@@ -359,7 +359,10 @@ let check_neg_clause q ans (cnj, loc) =
       unify ~use_quants:false q.op (ans @ cnj) in
     if num_cn = [] && ord_cn = [] && lat_cn = [] then
       raise (NoAnswer (Type_sort, reachable_assert_msg, None, loc));
-    let num_sat = num_cn = [] || Aux.is_right (NumS.satisfiable num_cn) in
+    let num_sat =
+      num_cn = [] ||
+      (Aux.is_right (NumS.satisfiable num_cn) &&
+       NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn) in
     let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
     let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
     if num_sat && ord_sat && lat_sat then

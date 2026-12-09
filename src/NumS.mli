@@ -423,16 +423,37 @@ val separating_guard :
   accept:(NumDefs.term list -> 'a option) ->
   Defs.loc ->
   'a option
+(** Synthesize a guard that excludes the satisfiable branches in [neg_cns]
+    while preserving witnesses in [verif_cns]. Drops branches proved
+    unsatisfiable up front and returns [[]] immediately when none remain. *)
 val negation_elim :
   Defs.quant_ops -> bvs:Defs.VarSet.t ->
   verif_cns:state list ->
   (NumDefs.formula * Defs.loc) list ->
+  NumDefs.formula
+(** Like {!negation_elim}, reusing pre-solved states from the caller's
+    liveness check when available instead of solving each guard again. *)
+val negation_elim_pre_solved :
+  Defs.quant_ops -> bvs:Defs.VarSet.t ->
+  verif_cns:state list ->
+  (NumDefs.formula * Defs.loc * state option) list ->
   NumDefs.formula
 val separate_subst :
   Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
   ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->
   apply:bool -> NumDefs.formula ->
   Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
+
+(** Build a strict total variable order for one numeric solve from [q.cmp_v],
+    ordering rightmost quantifier variables first and breaking ties within a
+    block by [within] (a strict total order, default reverse variable name).
+    The closure ranks variables on first sight, matches the raw quantifier
+    order on every total preorder, preserves every explicit
+    [Left_of]/[Right_of] edge of a strict partial order, and breaks cycles
+    deterministically. *)
+val make_cmp :
+  ?within:(Defs.var_name -> Defs.var_name -> int) ->
+  Defs.quant_ops -> Defs.var_name -> Defs.var_name -> int
 
 val transitive_cl : Defs.quant_ops -> NumDefs.formula -> NumDefs.formula
 
