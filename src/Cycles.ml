@@ -207,12 +207,15 @@ let is_folded_domain ~params domain loc =
 (* Fourier-Motzkin projection, choosing the pivot with the fewest output
    rows and merging parallel half-spaces at every stage. *)
 
-let linear_cycle_check ?pivot ~guard maps cell_rows loc =
+let linear_cycle_check ?pivot ?(on_row=ignore) ~guard maps cell_rows loc =
+  let guard_rows = cycle_rows guard in
   let parents = List.filter (fun rs -> cycle_point ?pivot rs<>None) cell_rows in
+  if parents=[] then false else
   let children = List.map (fun sb -> List.map (List.map (subst_w ~cmp_v:state_cmp_v sb)) cell_rows) maps in
-  parents<>[] && List.for_all (fun parent ->
-      let includes = List.for_all (cycle_entails ?pivot parent loc) in
-      List.for_all (List.exists includes) children && includes (cycle_rows guard)) parents
+  List.for_all (fun parent ->
+      let entails = cycle_entails ?pivot parent loc in
+      let includes rows = List.for_all (fun row -> on_row (); entails row) rows in
+      includes guard_rows && List.for_all (List.exists includes) children) parents
 
 (* For one required field T, look for a second-order orbit of the guard g.
    If (T-r)(T-a)g=0 with r>=a>0, safety along T^n implies (T-a)g<=0:
@@ -362,18 +365,25 @@ let replay_cycle ~params ~guard ~fields domain loc =
           entails state guard && List.for_all (List.exists (entails state)) children)
         feasible
     with Not_found -> false in
+  (* Linear domains stay in rational LP entailment so dense polyhedra do not
+     blow up Fourier-Motzkin; non-linear or extremum guards raise [Not_found]
+     in [cycle_rows] and fall back to [check]. *)
+  let linear_check cell_rows =
+    let charge = search_row_charge "replay_cycle.implies" in
+    let step () = charge 1 in
+    linear_cycle_check ~pivot:step ~on_row:step ~guard maps cell_rows loc in
+  let validate cells =
+    try linear_check (List.map cycle_rows cells)
+    with Not_found -> check cells in
   try
     let hidden = VarSet.diff (fvs_formula domain) (vars_of_list params) in
-    if VarSet.is_empty hidden then check [domain] else
-    let validate cells =
-      try linear_cycle_check ~guard maps (List.map cycle_rows cells) loc
-      with Not_found -> check cells in
+    if VarSet.is_empty hidden then validate [domain] else
     replay_quadratic_fold ~guard maps hidden domain loc ||
     (try folded_cycle ~params ~guard maps domain loc with Not_found -> false) ||
     validate [domain] ||
     (* A projected face can have larger coefficients than every source atom.
        Keep it in rational arithmetic when it is used only for this proof. *)
-    (try linear_cycle_check ~guard maps [project_cycle_domain ~preserve_int:true hidden domain loc] loc
+    (try linear_check [project_cycle_domain ~preserve_int:true hidden domain loc]
      with Not_found -> validate (project_exists ~vars:hidden domain))
   with Terms.Contradiction _ | Projection_limit | Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false

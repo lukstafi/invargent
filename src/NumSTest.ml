@@ -2888,6 +2888,52 @@ let tests = "NumS" >::: [
     assert_row_stop ~check:"replay_cycle.implies" ~used:0 ~limit:0 lines;
     assert_bool "one row establishes the implication" (with_search_rows 1 run));
 
+  "switched-axis rational cyclic replay stays within a tight row budget (#336)" >:: (fun () ->
+    let params = List.map (fun n -> VNam (Num_sort, n)) ["x"; "y"; "z"; "w"] in
+    let field terms = List.map (fun s -> match numeric_formula ("x1=" ^ s) with
+        | [Eq (_, term, _)] -> term | _ -> assert false) terms in
+    let fields = List.map field [
+      ["3/5 x + -4/5 y"; "4/5 x + 3/5 y"; "z"; "2 w"];
+      ["x"; "y"; "-z"; "2 w"];
+    ] in
+    let guard = numeric_formula "x + z <= 1 + w" in
+    let domain_rows = [
+      "1 <= w";
+      "x + z <= 1 + w";
+      "3/5 x + -4/5 y + z <= 1 + 2 w";
+      "x + -z <= 1 + 2 w";
+      "-7/25 x + -24/25 y + z <= 1 + 4 w";
+      "3/5 x + -4/5 y + -z <= 1 + 4 w";
+      "-117/125 x + -44/125 y + z <= 1 + 8 w";
+      "-7/25 x + -24/25 y + -z <= 1 + 8 w";
+      "-117/125 x + -44/125 y + -z <= 1 + 16 w";
+      "-527/625 x + 336/625 y + z <= 1 + 16 w";
+      "-527/625 x + 336/625 y + -z <= 1 + 32 w";
+      "-237/3125 x + 3116/3125 y + z <= 1 + 32 w";
+    ] in
+    let domain = numeric_formula (String.concat " ∧ " domain_rows) in
+    let run () = Cycles.replay_cycle ~params ~guard ~fields domain dummy_loc in
+    let pinned_budget = 766 in
+    let proved, lines = with_search_rows pinned_budget (fun () -> Trace.capture run) in
+    assert_bool "switched-axis replay succeeds within the pinned budget" proved;
+    assert_equal ~printer:string_of_int 0
+      (List.length (List.filter (String.starts_with ~prefix:"TRACE num_limit") lines));
+    let stopped, stop_lines = with_search_rows (pinned_budget - 1) (fun () -> Trace.capture run) in
+    assert_bool "one step under budget stops replay" (not stopped);
+    assert_row_stop ~check:"replay_cycle.implies"
+      ~used:(pinned_budget - 1) ~limit:(pinned_budget - 1) stop_lines;
+    let incomplete = numeric_formula (String.concat " ∧ " (List.rev (List.tl (List.rev domain_rows)))) in
+    assert_bool "dropping the final word guard breaks closure"
+      (not (Cycles.replay_cycle ~params ~guard ~fields incomplete dummy_loc));
+    (* Non-linear / extremum guards still fall back to [check] when [cycle_rows] raises [Not_found]. *)
+    let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+    assert_bool "extremum guard falls back to check and accepts a valid domain"
+      (Cycles.replay_cycle ~params:[x; y] ~guard:(numeric_formula "min(x, y) <= 0")
+         ~fields:[] (numeric_formula "x <= 0 ∧ 0 <= y") dummy_loc);
+    assert_bool "extremum guard falls back to check and rejects an invalid domain"
+      (not (Cycles.replay_cycle ~params:[x; y] ~guard:(numeric_formula "min(x, y) <= 0")
+              ~fields:[] (numeric_formula "1 <= x ∧ 1 <= y") dummy_loc)));
+
   "a capped check answers as the uncapped one or not at all" >:: (fun () ->
     (* Random conjunctions over four variables, solved in two batches.
        Under every cap a check either raises [Projection_limit] or returns
