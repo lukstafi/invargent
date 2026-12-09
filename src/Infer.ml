@@ -862,20 +862,35 @@ let index_bound args loc (left,right) =
     | Some i -> NumS.num_of (List.nth args i) in
   NumDefs.Leq (term left,term right,loc)
 
-let constructor_value_bounds prog =
+(* Extract numeric facts from a constructor guard without requiring solved
+   type equalities: [constructor_subst] falls back to the raw guard on
+   coefficient overflow, and dropping non-numeric atoms only weakens the
+   premise. *)
+let numeric_guard phi =
+  map_some (function
+      | Terms.A (Num_atom a) -> Some a
+      | Eqty (t1, t2, lc)
+        when is_numeric_sort (typ_sort t1) && is_numeric_sort (typ_sort t2) ->
+        Some (NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc))
+      | CFalse lc ->
+        Some (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc))
+      | _ -> None) phi
+
+let constructor_value_bounds decls =
   let families = map_some (function
-      | _, TypConstr (_,(CNam _ as name),sorts,_) when List.exists is_numeric_sort sorts ->
+      | ITypConstr (_,(CNam _ as name),sorts,_)
+        when List.exists is_numeric_sort sorts && name <> numtype && name <> integertype ->
         let rules = map_some (function
-            | _, ValConstr (_,_,_,phi,fields,parent,params,loc) when parent=name ->
-              Some ((sep_formulas phi).cnj_num, fields, List.map (fun v -> TVar v) params,loc)
-            | _ -> None) prog in
+            | IValConstr (_,_,_,phi,fields,parent,params,_,loc) when parent=name ->
+              Some (numeric_guard phi, fields, params, loc)
+            | _ -> None) decls in
         if rules=[] then None else
         let positions = None :: map_some (fun (i,s) ->
             if is_numeric_sort s then Some (Some i) else None) (List.mapi (fun i s -> i,s) sorts) in
         let pool = concat_map (fun i -> map_some (fun j ->
             if i=j then None else Some (i,j)) positions) positions in
         Some (name,sorts,rules,pool)
-      | _ -> None) prog in
+      | _ -> None) decls in
   let rec close previous =
     let child loc = function
       | TCons (name,args) when List.mem_assoc name previous ->
@@ -883,9 +898,15 @@ let constructor_value_bounds prog =
       | _ -> [] in
     let next = List.map (fun (name,_,rules,pool) ->
         let checks = List.map (fun (guard,fields,args,loc) ->
-            let state = NumS.satisfiable (guard @ concat_map (child loc) fields) in
-            fun bound -> match state with Left _ -> true | Right state ->
-              NumS.implies_cnj state [index_bound args loc bound]) rules in
+            match
+              try Some (NumS.satisfiable (guard @ concat_map (child loc) fields))
+              with NumS.Projection_limit -> None
+            with
+            | None -> fun _ -> false
+            | Some (Left _) -> fun _ -> true
+            | Some (Right state) -> fun bound ->
+              try NumS.implies_cnj state [index_bound args loc bound]
+              with NumS.Projection_limit -> false) rules in
         let prior = List.assoc name previous in
         name, List.filter (fun bound -> List.mem bound prior ||
             List.for_all (fun check -> check bound) checks) pool)
@@ -4447,11 +4468,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | IValConstr (_, name, vs, phi, args, c_n, c_args, _, _) ->
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
-    record_decls (program_declarations prog);
+    let declarations = program_declarations prog in
+    record_decls declarations;
     let on_commit items =
       record_decls items;
       on_commit items in
-    let value_families = lazy (try constructor_value_bounds prog with
+    let value_families = lazy (try constructor_value_bounds declarations with
         Failure msg when msg = "int_of_big_int" -> []) in
     let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
     let ntime = ref (Sys.time ()) in
