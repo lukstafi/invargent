@@ -5194,7 +5194,7 @@ let ok_ab = consume (CBoth (CA, CB))
         InvarGenT.check_annotated annot_cw;
         let sig_cw = Format.asprintf "%a" Terms.pr_signature annot_cw in
         assert_bool sig_cw (contains sig_cw "val ok_a : Bool" && contains sig_cw "val ok_ab : Bool"));
-      "#219: solved-type order and lattice witnesses across let, branches, coupling, and fail-closed boundaries" >:: (fun () ->
+      "#219: solved-type order witnesses across let, branches, coupling, and guarded matches" >:: (fun () ->
         let order_src = {|
 order Low ≤ Mid ≤ High
 
@@ -5232,7 +5232,8 @@ let if_arg = fun b -> use_between (if b then LLow else LLow)
 let if_coupled = fun b -> let _ = (if b then make_lvl True else make_mid False) in True
 let tuple_let = let (x, _) = (make_lvl True, True) in use_eq_high x
 let gadt_let = let Box x = Box LHigh in use_between x
-let rec pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool = fun x y -> use_pair x y
+let rec pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool =
+  fun x y -> use_pair x y test (pair_wscheme LLow LHigh)
 let multi_h = multi_hidden True
 let rec match_tag : ∀o[Low ≤ o]. Tag o → Bool = fun tag ->
   let x = make_lvl True in
@@ -5254,10 +5255,10 @@ let rec match_tag : ∀o[Low ≤ o]. Tag o → Bool = fun tag ->
            "val if_coupled : Bool → Bool";
            "val tuple_let : Bool";
            "val gadt_let : Bool";
-           "val pair_wscheme :";
+           "val pair_wscheme : ∀o, p[p ≤ o]. Level p → Level o → Bool";
            "val multi_h : Bool";
-           "val match_tag :"];
-
+           "val match_tag : ∀o[Low ≤ o]. Tag o → Bool"]);
+      "#219: solved-type lattice witnesses across Join/Meet, let, coupling, and opened packages" >:: (fun () ->
         let lattice_src = {|
 lattice A, B
 
@@ -5311,6 +5312,17 @@ let opened_hidden_lat = fun b -> let c = pick_cap b in use_hidden_lat c
            "val opened_rigid_lat : Bool → Bool";
            "val opened_hidden_lat : Bool → Bool"];
 
+        (* Coupled 2-variable hidden lattice witness via [LatticeS.find_witness]. *)
+        let coupled_lat_src = {|
+lattice A ≤ U, A ≤ V, B ≤ U, B ≤ V, C ≤ U, C ≤ V, D, X
+external let need_mix : ∀e, f[A ≤ e ⊔ f ⊔ X ∧ B ≤ e ⊔ f ⊔ X ∧ C ≤ e ⊔ f ⊔ X ∧ D ≤ e ⊔ f ⊔ X ∧ X ⊓ e ≤ U ∧ X ⊓ e ≤ V ∧ f ≤ D]. Bool → Bool = "fun b -> b"
+let coupled_lat_ok = need_mix True
+|} in
+        let _, annot_cl = infer_source coupled_lat_src in
+        InvarGenT.check_annotated annot_cl;
+        let sig_cl = Format.asprintf "%a" Terms.pr_signature annot_cl in
+        assert_bool sig_cl (contains sig_cl "val coupled_lat_ok : Bool"));
+      "#219: solved-type witness fail-closed boundaries and negative controls" >:: (fun () ->
         (* Negative control 1: unsatisfiable order call through a let stays rejected. *)
         assert_rejects "use_between (let y = LBot in y) rejected" Order_abduction {|
 order Low ≤ High
@@ -5352,18 +5364,7 @@ external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert fal
 let bad_local_rec =
   let rec h : ∀o[Low ≤ o]. Bool → Level o = fun b -> make_lvl b in
   let _ = h True in True
-|};
-
-        (* Coupled 2-variable hidden lattice witness via [LatticeS.find_witness]. *)
-        let coupled_lat_src = {|
-lattice A ≤ U, A ≤ V, B ≤ U, B ≤ V, C ≤ U, C ≤ V, D, X
-external let need_mix : ∀e, f[A ≤ e ⊔ f ⊔ X ∧ B ≤ e ⊔ f ⊔ X ∧ C ≤ e ⊔ f ⊔ X ∧ D ≤ e ⊔ f ⊔ X ∧ X ⊓ e ≤ U ∧ X ⊓ e ≤ V ∧ f ≤ D]. Bool → Bool = "fun b -> b"
-let coupled_lat_ok = need_mix True
-|} in
-        let _, annot_cl = infer_source coupled_lat_src in
-        InvarGenT.check_annotated annot_cl;
-        let sig_cl = Format.asprintf "%a" Terms.pr_signature annot_cl in
-        assert_bool sig_cl (contains sig_cl "val coupled_lat_ok : Bool"));
+|});
     ]
 
 let () =
