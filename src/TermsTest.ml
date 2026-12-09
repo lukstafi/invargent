@@ -427,5 +427,72 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal None (var_at_path (Alien (Order_term (OrderDefs.Const "A"))) []);
       assert_equal None (var_at_path (Alien (Lattice_term (LatticeDefs.Const "A"))) []));
 
+  "#338: num_term_of and numeric_guard_atom match numeric sorts without polynomial expansion" >::
+    (fun () ->
+      let loc = dummy_loc in
+      let n = VNam (Int_sort, "n") in
+      let x = VNam (Num_sort, "x") in
+      let a = VNam (Type_sort, "a") in
+      let o = VNam (Order_sort, "o") in
+      let e = VNam (Lattice_sort, "e") in
+      let normal_typs = [
+        TVar n;
+        TVar x;
+        TVar a;
+        TVar o;
+        TVar e;
+        TCons (CNam "Bool", []);
+        TCons (integertype, [TVar n]);
+        Fun (TVar a, TVar a);
+        Alien (Num_term (Cst (3, 1)));
+        Alien (Num_term (Cst (1, 2)));
+        Alien (Num_term (Add [Lin (1, 1, n); Cst (1, 1)]));
+        Alien (Num_term (Add [Lin (1, 1, x); Cst (1, 2)]));
+        Alien (Order_term (OrderDefs.OVar o));
+        Alien (Lattice_term (LatticeDefs.LVar e));
+      ] in
+      List.iter (fun t ->
+          assert_equal
+            ~msg:("num_term_of agrees with is_numeric_sort (typ_sort _) on " ^ pr_to_str pr_ty t)
+            ~printer:string_of_bool
+            (is_numeric_sort (typ_sort t))
+            (num_term_of t <> None))
+        normal_typs;
+      let xs = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "x%d" i))) in
+      let ys = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" i))) in
+      let big_poly = Mul [Add xs; Add ys] in
+      let big_typ = Alien (Num_term big_poly) in
+      assert_bool "typ_sort hits polynomial expansion limit on large rational product"
+        (try ignore (typ_sort big_typ); false
+         with Report_toplevel ("Polynomial expansion exceeded term limit", None) -> true);
+      assert_equal (Some big_poly) (num_term_of big_typ);
+      assert_equal
+        (Some (Guard_num (Eq (Lin (1, 1, x), big_poly, loc))))
+        (numeric_guard_atom (Eqty (TVar x, big_typ, loc)));
+      let leq = Leq (Cst (0, 1), Lin (1, 1, n), loc) in
+      assert_equal (Some (Guard_num leq)) (numeric_guard_atom (A (Num_atom leq)));
+      assert_equal (Some (Guard_false loc)) (numeric_guard_atom (CFalse loc));
+      assert_equal
+        (Some (Guard_num (Eq (Lin (1, 1, n), Lin (1, 1, x), loc))))
+        (numeric_guard_atom (Eqty (TVar n, TVar x, loc)));
+      List.iter (fun atom ->
+          assert_equal ~msg:("dropped: " ^ pr_to_str pr_atom atom) None
+            (numeric_guard_atom atom))
+        [
+          Eqty (TVar a, TCons (CNam "Bool", []), loc);
+          Eqty (TVar n, TVar a, loc);
+          Eqty (TVar a, TVar n, loc);
+          Eqty (TCons (integertype, [TVar n]), TCons (integertype, [TVar n]), loc);
+          Eqty (Fun (TVar a, TVar a), Fun (TVar a, TVar a), loc);
+          Eqty (TVar o, Alien (Order_term OrderDefs.Bot), loc);
+          Eqty (TVar e, Alien (Lattice_term LatticeDefs.Top), loc);
+          A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o, OrderDefs.Top, loc)));
+          A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e, LatticeDefs.Top, loc)));
+          PredVarU (0, TVar a, loc);
+          PredVarB (0, TVar a, TVar a, loc);
+          NotEx (TVar a, loc);
+          RetType (TVar a, TVar a, loc);
+        ]);
+
 ]
 

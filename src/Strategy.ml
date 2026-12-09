@@ -81,18 +81,10 @@ let boundary_probes = define "boundary_probes"
     "retry probing the boundaries of ambiguous comparisons"
 let value_patterns = define "value_patterns"
     "retry with patterns of the constructor values the program builds"
-let separate_precondition = define "separate_precondition"
-    "retry a recursive written signature with separated precondition clauses"
 
-(* Call typings proposed for a definition with a written signature. *)
+(* Call typing proposed for a definition with a written signature. *)
 let exclude_bands = define "exclude_bands"
     "call proposal: open a call's result outside the observed guard bands"
-let sampled_calls = define "sampled_calls"
-    "call proposal: restrict calls by intervals fitted to constructor samples"
-let symbolic_calls = define "symbolic_calls"
-    "call proposal: restrict calls by symbolic intervals"
-let guarded_calls = define "guarded_calls"
-    "call proposal: restrict calls by intervals from the guards they reach"
 
 (* Whole-search retries and iteration passes of Invariants.solve. *)
 let call_inputs = define "call_inputs"

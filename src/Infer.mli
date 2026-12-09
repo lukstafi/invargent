@@ -68,6 +68,7 @@ val recursive_answer :
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
 val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
+val numeric_guard : Terms.formula -> NumDefs.formula
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
   cns_table:(Terms.cns_name,

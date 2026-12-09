@@ -2549,8 +2549,8 @@ class ManifestTagsTest(unittest.TestCase):
         self.assertEqual(evaluate.ablation_variant_flags([]), [])
         self.assertEqual(evaluate.ablation_variant_flags(["no_cycles"]), ["-no_cycles"])
         self.assertEqual(
-            evaluate.ablation_variant_flags(["separate_precondition"]),
-            ["-disable", "separate_precondition"],
+            evaluate.ablation_variant_flags(["export_precondition"]),
+            ["-disable", "export_precondition"],
         )
         self.assertEqual(evaluate.ablation_variant_flags(["all"]), ["-disable", "all"])
         with self.assertRaises(ValueError):
@@ -2585,7 +2585,8 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
             by_key = {(r["program"], r["strategy"]): r for r in rows}
 
             # Since #181, separate_precondition passes on the first attempt without
-            # reaching Strategy.separate_precondition or needing any strategy switch.
+            # needing any strategy switch, and the separate_precondition strategy
+            # has been removed (#348).
             sep_base = by_key[("separate_precondition", "none")]
             self.assertEqual(sep_base["outcome"], "accepts")
             self.assertNotIn("separate_precondition", sep_base["detail"])
@@ -2605,12 +2606,7 @@ class SeparatePreconditionAndNoCyclesTest(unittest.TestCase):
                 self.assertEqual(by_key[(prog, "no_cycles")]["outcome"], "rejects", prog)
 
             md = read_text(md_path)
-            self.assertIn(
-                "| separate_precondition | retry a recursive written signature with "
-                "separated precondition clauses | 0 | 0 |  |",
-                md,
-            )
-            self.assertNotIn("| separate_precondition | sprint |", md)
+            self.assertNotIn("| separate_precondition |", md)
             self.assertIn(
                 "| cycle_written | cyclic value: replay a written scheme on a direct "
                 "constructor cycle (Cycles.written_cycle) | 2 | 2 | "
