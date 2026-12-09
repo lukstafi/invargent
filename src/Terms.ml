@@ -1014,6 +1014,18 @@ type choices = {
 
 let no_choices = { opened = []; packages = []; uses = [] }
 
+let rec var_at_path t path =
+  match t, path with
+  | (TVar v
+     | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+     | Alien (Order_term (OrderDefs.OVar v))
+     | Alien (Lattice_term (LatticeDefs.LVar v))), [] -> Some v
+  | TCons (_, args), i :: rest when i >= 0 && i < List.length args ->
+    var_at_path (List.nth args i) rest
+  | Fun (a, _), 0 :: rest -> var_at_path a rest
+  | Fun (_, r), 1 :: rest -> var_at_path r rest
+  | _ -> None
+
 type annot_item =
 | IOrderDecl of string option * string list list * loc
 | ILatticeDecl of string option * string list list * loc

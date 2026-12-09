@@ -233,19 +233,6 @@ let reject detail loc =
 let malformed what loc =
   reject ("the search's witness " ^ what ^ " is malformed") loc
 
-(* The variable at a path in a type: an argument index at each step. *)
-let rec var_at_path t path =
-  match t, path with
-  | TVar v, [] -> Some v
-  | Alien (Num_term (NumDefs.Lin (1, 1, v))), [] -> Some v
-  | Alien (Order_term (OrderDefs.OVar v)), [] -> Some v
-  | Alien (Lattice_term (LatticeDefs.LVar v)), [] -> Some v
-  | TCons (_, args), i :: path when i >= 0 && i < List.length args ->
-    var_at_path (List.nth args i) path
-  | Fun (a, _), 0 :: path -> var_at_path a path
-  | Fun (_, r), 1 :: path -> var_at_path r path
-  | _ -> None
-
 (* The checker variable each placeholder stands for. [scheme] renames the
    variables of an instantiated scheme that a witness may mention. *)
 let resolve_refs st ~scheme what loc (refs : wrefs) =

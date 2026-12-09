@@ -1942,7 +1942,7 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
 let annotate_expr q res_sb chi_sb nice_sb e : texpr =
   fst (annotate_expr_with_scopes q res_sb chi_sb nice_sb VarSet.empty e)
 
-(* The path to [v] in [solved], restricted to steps that [Checker.var_at_path]
+(* The path to [v] in [solved], restricted to steps that [Terms.var_at_path]
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
@@ -3483,16 +3483,6 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         let entry = all_vs, orig_vs, orig_params, eqs @ phi, args, c_n, params in
         Hashtbl.replace cns_cache k entry;
         Some entry in
-  let rec var_at_path t path =
-    match t, path with
-    | (TVar v | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-       | Alien (Order_term (OrderDefs.OVar v))
-       | Alien (Lattice_term (LatticeDefs.LVar v))), [] -> Some v
-    | TCons (_, args), i :: rest when i >= 0 && i < List.length args ->
-      var_at_path (List.nth args i) rest
-    | Fun (a, _), 0 :: rest -> var_at_path a rest
-    | Fun (_, r), 1 :: rest -> var_at_path r rest
-    | _ -> None in
   let resolve_pkg_refs ren opened_envs refs =
     try
       Some (List.fold_left (fun sb (ph, r) ->

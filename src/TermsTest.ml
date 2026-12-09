@@ -401,5 +401,31 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "external f : ∀o, e[o = e]. Bool";
       reset_state ());
 
+  "var_at_path resolves variables across all sorts and rejects invalid paths" >::
+    (fun () ->
+      let a = VNam (Type_sort, "a") in
+      let n = VNam (Int_sort, "n") in
+      let o = VNam (Order_sort, "o") in
+      let e = VNam (Lattice_sort, "e") in
+      let t_num = Alien (Num_term (NumDefs.Lin (1, 1, n))) in
+      let t_ord = Alien (Order_term (OrderDefs.OVar o)) in
+      let t_lat = Alien (Lattice_term (LatticeDefs.LVar e)) in
+      let ty = Fun (TCons (CNam "T", [TVar a; t_num; t_ord]), t_lat) in
+      assert_equal (Some a) (var_at_path ty [0; 0]);
+      assert_equal (Some n) (var_at_path ty [0; 1]);
+      assert_equal (Some o) (var_at_path ty [0; 2]);
+      assert_equal (Some e) (var_at_path ty [1]);
+      assert_equal None (var_at_path ty []);
+      assert_equal None (var_at_path ty [0]);
+      assert_equal None (var_at_path ty [0; -1]);
+      assert_equal None (var_at_path ty [0; 3]);
+      assert_equal None (var_at_path ty [2]);
+      assert_equal None (var_at_path ty [1; 0]);
+      assert_equal None (var_at_path (Alien (Num_term (NumDefs.Lin (2, 1, n)))) []);
+      assert_equal None (var_at_path (Alien (Num_term (NumDefs.Lin (1, 2, n)))) []);
+      assert_equal None (var_at_path (Alien (Num_term (NumDefs.Cst (1, 1)))) []);
+      assert_equal None (var_at_path (Alien (Order_term (OrderDefs.Const "A"))) []);
+      assert_equal None (var_at_path (Alien (Lattice_term (LatticeDefs.Const "A"))) []));
+
 ]
 
