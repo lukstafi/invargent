@@ -19,7 +19,7 @@ python3 -B bench/evaluate.py --export-only --compiler /path/to/invargent \
 
 Export-only mode runs the compiler once per selected manifest row, with the usual typing checker and Horn export. It writes `export_only.csv` with the compiler and checker verdicts, the elapsed time and the printed counts for predicates, rules, queries, existential heads and quantified bodies. A successful compiler run with a missing or incomplete export leaves the count cells empty. Older checkers supply a verdict when their headline explicitly reports a refutation or says the solver could not decide. The runner skips CHC solvers and answer and model checks. Without `--compiler` it builds the checkout's compiler as usual. A supplied executable skips the build, and the header records its SHA-256 with an unknown source revision.
 
-`--infer-timeout SECONDS` caps the whole compiler run. Use `--check-timeout MS` to override the compiler's checker time limit and record that flag in each row. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`.
+`--infer-timeout SECONDS` caps the whole compiler run. `--check-timeout MS` sets the checker's per-obligation wall-clock limit across the modes that run the checker (default 60000 ms, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`; 0 uses the resource limit alone) and records it in the `limits` provenance line. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`.
 
 ## The problems without the root preconditions
 
@@ -108,7 +108,7 @@ python3 -B bench/pre_witness.py --out /path/to/scratch
 
 ## Limits
 
-InvarGenT gets 180 s per program, the limit of the review drivers of #10. Each CHC solver gets 60 s. The machine and the versions are recorded in `results/toolchain.txt` and at the top of `results/results.md`.
+InvarGenT gets 180 s per program, the limit of the review drivers of #10. The checker gets 60 s per obligation (`-check_timeout 60000`, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`; `--check-timeout MS` overrides it) so the resource limit decides each obligation across machines. Each CHC solver gets 60 s. The machine, the versions, and all three limits are recorded in `results/toolchain.txt`, at the top of `results/results.md`, and in the `# limits:` provenance header of each checker-running CSV.
 
 ## The ablation
 
@@ -204,6 +204,6 @@ The five `liquid_fft*` fixtures state the contract universally, `div2 : ∀n, k[
 python3 bench/floor_division.py
 ```
 
-The script takes each program of the `dsolve` tier — reading `<name>_exact.gadt` as the exact baseline when present — replaces exact `div2`/`div4` declarations with floor-division types, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. Use `--check-timeout MS` to select the checker limit per obligation.
+The script takes each program of the `dsolve` tier — reading `<name>_exact.gadt` as the exact baseline when present — replaces exact `div2`/`div4` declarations with floor-division types, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. `--check-timeout MS` sets the checker limit per obligation (default 60000 ms), recorded in the `limits` provenance line.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The experiment notes](floor/NOTES.md) record the original run at `72d7d32` and the run with integer elimination.
