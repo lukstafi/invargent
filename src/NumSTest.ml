@@ -49,6 +49,17 @@ let run_abd q ~bvs branches =
   snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
          ~nonparam_vars:VarSet.empty ~discard:[] branches)
 
+let run_brs ~unis brs =
+  let qc = {q with cmp_v = (fun _ _ -> Same_params);
+                   uni_v = (fun v -> VarSet.mem v unis)} in
+  let bvs =
+    List.fold_left (fun acc (_, c) ->
+        VarSet.union acc (VarSet.diff (fvs_formula c) unis))
+      VarSet.empty brs in
+  let brs = List.map (fun (p, c) -> true, [], p, c) brs in
+  abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
+    ~discard:[] brs
+
 let sorted_result_possible ?alternatives ~keys ~witnesses ~admissions ~post pre =
   match common_result_check ?alternatives ~keys ~witnesses ~admissions ~post pre with
   | Covered -> false
@@ -58,6 +69,13 @@ let with_search_rows limit f =
   let saved = !search_max_rows in
   search_max_rows := limit;
   Fun.protect ~finally:(fun () -> search_max_rows := saved) f
+
+let with_nodeadcode flag f =
+  let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
+  nodeadcode := flag;
+  Fun.protect ~finally:(fun () ->
+      nodeadcode := saved_nodeadcode;
+      deadcode_flag := saved_deadcode) f
 
 let assert_row_stop ~check ~used ~limit lines =
   let prefix = Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d " check used limit in
@@ -1856,11 +1874,7 @@ let tests = "NumS" >::: [
 
   "normalized extremum bounds reach validation under nodeadcode" >:: (fun () ->
     (* Validation sees normalized extremum bounds and rejects a candidate that kills a branch. *)
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    nodeadcode := true;
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
+    with_nodeadcode true (fun () ->
         let prem1 = numeric_formula "min(1,i)<=0"
         and concl1 = numeric_formula "i<=j"
         and prem2 = numeric_formula "0<=k" in
@@ -1886,10 +1900,7 @@ let tests = "NumS" >::: [
              (numeric_formula "0<=i"))));
 
   "validation checks dead code on premise-only variables under nodeadcode" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
+    with_nodeadcode true (fun () ->
         (* Direct premise-only kill: i appears only in b1's premise, not in 0<=j. *)
         let prem1 = numeric_formula "min(1,i)<=0"
         and concl1 = numeric_formula "0<=j"
@@ -1976,10 +1987,7 @@ let tests = "NumS" >::: [
           (implies_cnj (satisfiable_exn (a_prem2 @ avoid_ans)) a_concl2)));
 
   "#237: premise-only validation peeling preserves dead-code detection" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
+    with_nodeadcode true (fun () ->
         let concl1 = numeric_formula "0<=j" in
         (* Under [Same_params], [make_cmp] sorts variable names in reverse
            alphabetical order, so naming premise variables [n1]/[n2] and free
@@ -2058,21 +2066,7 @@ let tests = "NumS" >::: [
           [numeric_formula "0<=m", numeric_formula "i * k = 1"]));
 
   "#259: abd_simple passes optin and suboptin variables to validate" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let assert_suspect msg ~unis brs expected_concl =
           deadcode_flag := false;
           match run_brs ~unis brs with
@@ -2195,21 +2189,7 @@ let tests = "NumS" >::: [
           opt_bad_concl));
 
   "#331: pattern-bound d_eqs triggers Opti_w conclusion validation" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let pat_opt_unis = fvs_formula (numeric_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
         let opt_bad_concl = numeric_formula "0 = max(n, k)" in
         (match run_brs ~unis:pat_opt_unis
@@ -2233,21 +2213,7 @@ let tests = "NumS" >::: [
              (numeric_formula "1 <= max(n, m) ∧ 0 = max(n + -1, k)"))));
 
   "#331: pattern-bound d_eqs triggers Subopti_w conclusion validation" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let pat_sub_unis = fvs_formula (numeric_formula "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4") in
         let sub_bad_concl = numeric_formula "min(1 + -k, i) <= 0" in
         (match run_brs ~unis:pat_sub_unis
@@ -2271,21 +2237,7 @@ let tests = "NumS" >::: [
              (numeric_formula "min(i, k) <= 0 ∧ 0 <= k ∧ min(-k, i) <= 0"))));
 
   "#331: candidate alias in eqs triggers conclusion validation" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let assert_suspect msg ~unis brs =
           deadcode_flag := false;
           match run_brs ~unis brs with
@@ -2320,21 +2272,7 @@ let tests = "NumS" >::: [
                            (alias_ok @ numeric_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")))));
 
   "#331: constant-collapse alias keeps pre-update eqs_acc0 link in validate" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let alias_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
         (* [n1 = n2] sits in [eqs_acc0] as [n2 -> n1]. Adding [n1 = 0] collapses
            post-update [eqs_acc] to [{n1 -> 0; n2 -> 0}] without popping [n2],
@@ -2363,21 +2301,7 @@ let tests = "NumS" >::: [
                            (collapse_ok @ numeric_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")))));
 
   "#331: alternating eqs and d_eqs chain triggers conclusion validation" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let run_brs ~unis brs =
-          let qc = {q with cmp_v = (fun _ _ -> Same_params);
-                           uni_v = (fun v -> VarSet.mem v unis)} in
-          let bvs =
-            List.fold_left (fun acc (_, c) ->
-                VarSet.union acc (VarSet.diff (fvs_formula c) unis))
-              VarSet.empty brs in
-          let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-          abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[] brs in
+    with_nodeadcode true (fun () ->
         let chain_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
         (match run_brs ~unis:chain_unis
                  [[], numeric_formula "n1 = n2 ∧ n3 = n4";
@@ -2425,10 +2349,7 @@ let tests = "NumS" >::: [
       mons);
 
   "#237: substitution preserves pivot order under non-transitive cmp_v" >:: (fun () ->
-    let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
+    with_nodeadcode true (fun () ->
         let vi = VNam (Int_sort, "i")
         and vj = VNam (Int_sort, "j")
         and vk = VNam (Int_sort, "k")
@@ -3965,45 +3886,40 @@ let tests = "NumS" >::: [
       (equiv "n ≤ l + 2" ans_unit));
 
   "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
-    let saved_flags = save_abd_flags ()
-    and saved_nodeadcode = !nodeadcode
-    and saved_deadcode = !deadcode_flag in
-    Fun.protect ~finally:(fun () ->
-        restore_abd_flags saved_flags;
-        nodeadcode := saved_nodeadcode;
-        deadcode_flag := saved_deadcode) (fun () ->
-        nodeadcode := true;
-        let vn = VNam (Int_sort, "n") in
-        let q = make_q ~unis:[vn] [vn] in
-        let bvs = VarSet.singleton vn in
-        (* 1. Contradictory premise raises Contradiction before Joint.abd runs. *)
-        abd_fail_flag := true;
-        (match abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-                 ~nonparam_vars:VarSet.empty ~discard:[]
-                 [true, [], numeric_formula "n = 0 ∧ n = 1", numeric_formula "0 ≤ n"] with
-         | _ -> assert_failure "expected Contradiction on unsatisfiable premise"
-         | exception Terms.Contradiction _ ->
-           assert_bool "early Contradiction must clear stale abd_fail_flag"
-             (not !abd_fail_flag));
-        (* 2. Empty branch list succeeds without calling Joint.abd. *)
-        abd_fail_flag := true;
-        let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-            ~nonparam_vars:VarSet.empty ~discard:[] [] in
-        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
-        assert_bool "empty branch list must clear stale abd_fail_flag"
-          (not !abd_fail_flag);
-        (* 3. Local-universal rotation stays available when discard mentions a
-           downstream existential that the rotation can bind (k = 0 => m = 0). *)
-        let vk = VNam (Int_sort, "k") and vm = VNam (Int_sort, "m") in
-        let q_rot = make_q ~unis:[vk] [vk; vm] in
-        let _, ans_rot = abd q_rot ~bvs:VarSet.empty ~xbvs:[]
-            ~upward_of:q_rot.upward_of ~nonparam_vars:VarSet.empty
-            ~discard:[numeric_formula "m = 0"]
-            [true, [], numeric_formula "k = 0", numeric_formula "m = 0"] in
-        assert_bool "rotation proves k = 0 => m = 0 without implying discarded m = 0"
-          (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
-             (numeric_formula "m = 0") &&
-           not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0")))));
+    let saved_flags = save_abd_flags () in
+    Fun.protect ~finally:(fun () -> restore_abd_flags saved_flags) (fun () ->
+        with_nodeadcode true (fun () ->
+            let vn = VNam (Int_sort, "n") in
+            let q = make_q ~unis:[vn] [vn] in
+            let bvs = VarSet.singleton vn in
+            (* 1. Contradictory premise raises Contradiction before Joint.abd runs. *)
+            abd_fail_flag := true;
+            (match abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                     ~nonparam_vars:VarSet.empty ~discard:[]
+                     [true, [], numeric_formula "n = 0 ∧ n = 1", numeric_formula "0 ≤ n"] with
+             | _ -> assert_failure "expected Contradiction on unsatisfiable premise"
+             | exception Terms.Contradiction _ ->
+               assert_bool "early Contradiction must clear stale abd_fail_flag"
+                 (not !abd_fail_flag));
+            (* 2. Empty branch list succeeds without calling Joint.abd. *)
+            abd_fail_flag := true;
+            let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                ~nonparam_vars:VarSet.empty ~discard:[] [] in
+            assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
+            assert_bool "empty branch list must clear stale abd_fail_flag"
+              (not !abd_fail_flag);
+            (* 3. Local-universal rotation stays available when discard mentions a
+               downstream existential that the rotation can bind (k = 0 => m = 0). *)
+            let vk = VNam (Int_sort, "k") and vm = VNam (Int_sort, "m") in
+            let q_rot = make_q ~unis:[vk] [vk; vm] in
+            let _, ans_rot = abd q_rot ~bvs:VarSet.empty ~xbvs:[]
+                ~upward_of:q_rot.upward_of ~nonparam_vars:VarSet.empty
+                ~discard:[numeric_formula "m = 0"]
+                [true, [], numeric_formula "k = 0", numeric_formula "m = 0"] in
+            assert_bool "rotation proves k = 0 => m = 0 without implying discarded m = 0"
+              (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
+                 (numeric_formula "m = 0") &&
+               not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0"))))));
 
 ]
 
