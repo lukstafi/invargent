@@ -4888,39 +4888,6 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
                  (not flags.Defs.term_timeout)));
       ];
       "#315: budget hints stay clear on ordinary refusals and stay set on real exhaustion" >::: [
-        "Joint.abd clears transient timeout flag when a later branch order succeeds" >:: (fun () ->
-          let module MockParams = struct
-            type accu = int list
-            type args = unit
-            type answer = int list
-            type discarded = int list
-            type branch = int
-            type br_state = unit
-            type validation = (Defs.VarSet.t * br_state) list
-            let abd_fail_timeout = ref 4
-            let abd_fail_flag = ref false
-            let abd_simple () ~discard:_ ~validation ~validate:_ ~neg_validate:_ acc br =
-              if br = 1 && acc = [] then (
-                Defs.term_abd_timeout_flag := true;
-                None)
-              else Some (br :: acc, validation)
-            let extract_ans acc = acc
-            let discard_ans acc = acc
-            let concl_of_br _ = []
-            let is_taut ans = ans = []
-            let pr_branch ppf br = Format.fprintf ppf "br%d" br
-            let pr_ans ppf ans =
-              Format.fprintf ppf "[%s]" (String.concat ";" (List.map string_of_int ans))
-          end in
-          let module J = Joint.JointAbduction (MockParams) in
-          let saved = Defs.save_solver_flags () in
-          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
-              Defs.clear_solver_flags ();
-              let ans = J.abd () ~discard:[] [] ~validate:(fun _ _ -> ())
-                  ~neg_validate:(fun _ -> 0) [] [1; 2] in
-              assert_equal [1; 2] ans;
-              assert_bool "transient term_timeout is cleared once Joint.abd succeeds"
-                (not !Defs.term_abd_timeout_flag)));
         "CLI refusals on subopti_bad and tuple-wrapped refutable let print no budget hint, while real exhaustion still does" >:: (fun () ->
           let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
           assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);

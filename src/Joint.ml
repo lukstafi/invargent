@@ -151,11 +151,7 @@ module JointAbduction (P : ABD_PARAMS) = struct
 
     and check_aside fails best discard acc validation
         done_brs = function
-      | [] ->
-        (* Discard timeout/candidate/deadcode flags set only on abandoned
-           branch orderings once joint abduction finds an answer. *)
-        Defs.restore_solver_flags saved_entry;
-        acc
+      | [] -> acc
       | br::aside_brs as all_aside ->
         (*[* let ddepth = incr debug_dep; !debug_dep in *]*)
         (*[* Format.printf
