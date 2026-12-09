@@ -71,6 +71,7 @@ Two checks guard the export:
 
 - `InvarGenT`: accepts, rejects, checker rejects (the checker of #16 refutes the answer or cannot decide it), or timeout.
 - `checker_verdict`: accepted, refuted or undecided. The cell is blank when the run produces no checker verdict.
+- `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.

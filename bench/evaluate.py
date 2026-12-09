@@ -27,7 +27,18 @@ bytes).
 
 The CSV records a checker verdict on success with checking enabled or
 from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
-Other diagnostics supply no verdict. The source metrics count nonblank
+Other diagnostics supply no verdict. For non-checker rejections
+(`invargent == "rejects"`), `rejection_kind` classifies the full compiler
+output before `detail` is truncated to 160 characters: `value_restriction`
+for exact full-line matches of the two value-restriction templates in
+`src/Terms.ml` (`non_value_letrec_msg`, `non_value_generalized_msg`),
+`parse_error` for a line equal to "Syntax error" or starting with
+"Syntax error: " or "Lexer error: " (`src/InvarGenT.ml`, `src/Parser.mly`,
+`src/Lexer.mll`), and `search_failure` for all other non-checker refusals.
+Other outcomes (`accepts`, `checker rejects`, `timeout`) leave
+`rejection_kind` blank. Free-text `note` cells, non-`rejects` outputs, and
+other `Report_toplevel` messages are deliberately not classified as
+`value_restriction` or `parse_error`. The source metrics count nonblank
 lines and, outside nested comments (including `(**` doc comments) and
 strings, the tokens efunction, ematch, eif, assert num, assert type, and
 definition type annotations. A definition annotation is a `let` token
@@ -467,6 +478,48 @@ def legacy_checker_verdict(headline):
     if headline == REFUTED_HEADLINES[0] or headline.startswith(REFUTED_HEADLINES[1]):
         return "refuted"
     return None
+
+
+REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
+_NON_VALUE_LETREC = re.compile(
+    r"^The right-hand side of let rec \S+ is not a value: "
+    r"a function, a constructor applied to values, or another variable$"
+)
+_NON_VALUE_GENERALIZED = re.compile(
+    r"^The definition of \S+ is not a value, "
+    r"so its type cannot be generalized over .+$"
+)
+
+
+def classify_rejection(out):
+    r"""Classify a non-checker compiler refusal from its full untruncated output.
+
+    >>> classify_rejection('File "p.gadt", line 1, characters 0-1:\nSyntax error\n')
+    'parse_error'
+    >>> classify_rejection('Lexer error: unterminated comment\n')
+    'parse_error'
+    >>> classify_rejection(
+    ...     'The right-hand side of let rec ' + 'x' * 150
+    ...     + ' is not a value: a function, a constructor applied to values, or another variable\n'
+    ... )
+    'value_restriction'
+    >>> classify_rejection(
+    ...     'The definition of ' + 'x' * 150
+    ...     + ' is not a value, so its type cannot be generalized over a\n'
+    ... )
+    'value_restriction'
+    >>> classify_rejection('No answer in type: assert false is reachable\n')
+    'search_failure'
+    """
+    for line in out.splitlines():
+        if (_NON_VALUE_LETREC.fullmatch(line) is not None
+                or _NON_VALUE_GENERALIZED.fullmatch(line) is not None):
+            return "value_restriction"
+        if (line == "Syntax error"
+                or line.startswith("Syntax error: ")
+                or line.startswith("Lexer error: ")):
+            return "parse_error"
+    return "search_failure"
 
 
 def undecided_or(status, out):
@@ -1093,6 +1146,8 @@ def evaluate(row, args, solvers):
             checker = [l for l in out.splitlines() if l.startswith("Checker:")]
             res["invargent"] = "checker rejects" if checker else "rejects"
             res["detail"] = (checker or out.strip().splitlines()[-1:] or [""])[0][:160]
+            if not checker:
+                res["rejection_kind"] = classify_rejection(out)
             if rejection:
                 res["checker_verdict"] = rejection.group(1)
                 res["detail"] = rejection.group()[:160]
@@ -1930,8 +1985,9 @@ COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "annotations", "predicates", "rules", "queries", "existential",
            "quantified", "answer_solves", "answer_solves_int",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
-METRIC_COLUMNS = ["checker_verdict", "source_lines", "existential_markers",
-                  "assertion_hints", "definitions", "existential_signature"]
+METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
+                  "existential_markers", "assertion_hints", "definitions",
+                  "existential_signature"]
 
 
 def write_export_only(results, tc, args):

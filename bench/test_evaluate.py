@@ -1110,6 +1110,10 @@ class EvaluateSmokeTest(unittest.TestCase):
         base_vr = int(macros["AllValueRestriction"])
         base_pe = int(macros["AllParseErrors"])
         base_sf = int(macros["AllSearchFails"])
+        # Legacy schema (without rejection_kind): strip rejection_kind explicitly
+        # so these fallback controls keep testing the detail-matching path after
+        # bench/results/results.csv is regenerated with rejection_kind (#351).
+        legacy_cols = [c for c in cols if c != "rejection_kind"]
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-vr-", dir=temp_parent()
         ) as tmp:
@@ -1149,7 +1153,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = "The definition of bcopy is not a value, so its type cannot be generalized over a"
                 elif r["program"] == "liquid_dotprod":
                     r["detail"] = "Syntax error"
-            proc, out_dir = run_gen(mutated, cols)
+            proc, out_dir = run_gen(mutated, legacy_cols)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr)
@@ -1168,18 +1172,294 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = trunc_detail
                 elif r["program"] == "pointwise_head":
                     r["detail"] = "Syntax error: expected datatype"
-            proc, out_dir = run_gen(mutated, cols)
+            proc, out_dir = run_gen(mutated, legacy_cols)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
             self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
             self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
 
-            # 3. Missing detail column fails closed.
-            cols_no_detail = [c for c in cols if c != "detail"]
+            # 3. Missing both rejection_kind and detail fails closed.
+            cols_no_detail = [c for c in legacy_cols if c != "detail"]
             proc, _ = run_gen(base_rows, cols_no_detail)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no 'detail' column", proc.stderr)
+
+    def test_results_csv_records_rejection_kind_live(self):
+        programs = [
+            "diverging_result",
+            "pointwise_zip2_harder",
+            "liquid_quicksort",
+            "non_pointwise_vary",
+            "broader_guard",
+        ]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-rejection-kind-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--jobs", "2",
+                "--solvers", "",
+                "--out", out,
+            ] + programs)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            _, fields, csv_rows = evaluate.read_csv_with_header(
+                os.path.join(out, "results.csv")
+            )
+            self.assertIn("rejection_kind", fields)
+            by_name = {r["program"]: r for r in csv_rows}
+            expected = {
+                "diverging_result": ("rejects", "value_restriction"),
+                "pointwise_zip2_harder": ("rejects", "value_restriction"),
+                "liquid_quicksort": ("rejects", "parse_error"),
+                "non_pointwise_vary": ("rejects", "search_failure"),
+                "broader_guard": ("accepts", ""),
+            }
+            for prog, (exp_inv, exp_kind) in expected.items():
+                self.assertEqual(by_name[prog]["invargent"], exp_inv, prog)
+                self.assertEqual(by_name[prog]["rejection_kind"], exp_kind, prog)
+
+
+class RejectionKindTest(unittest.TestCase):
+    def test_classify_rejection_and_evaluate_rejection_kind(self):
+        long_id = "x" * 150
+        long_letrec = (
+            f'File "p.gadt", line 1, characters 0-180:\n'
+            f"The right-hand side of let rec {long_id} is not a value: "
+            "a function, a constructor applied to values, or another variable\n"
+        )
+        long_gen = (
+            f'File "p.gadt", line 1, characters 0-180:\n'
+            f"The definition of {long_id} is not a value, "
+            "so its type cannot be generalized over a, b\n"
+        )
+        gen_with_hint = (
+            'File "p.gadt", line 5, characters 0-10:\n'
+            "The definition of f is not a value, so its type cannot be generalized over a\n"
+            "Perhaps increase the -term_abduction_timeout parameter.\n"
+        )
+        wrapped_unclosed = (
+            'File "p.gadt", line 5, characters 0-1:\n'
+            'Syntax error: unclosed "(" at line 1, characters 0-1:\n'
+            '")" expected at line 5, characters 0-1\n'
+        )
+        cases = [
+            (long_letrec, "value_restriction"),
+            (long_gen, "value_restriction"),
+            (gen_with_hint, "value_restriction"),
+            ('File "p.gadt", line 1, characters 0-1:\nSyntax error\n', "parse_error"),
+            ('File "p.gadt", line 1, characters 0-1:\nSyntax error: expected datatype\n', "parse_error"),
+            (wrapped_unclosed, "parse_error"),
+            ('File "p.gadt", line 1, characters 0-1:\nLexer error: unterminated comment\n', "parse_error"),
+            ("Contradiction in num: No admitted call key avoids every guarded band\n", "search_failure"),
+            ("No answer in type: assert false is reachable\n", "search_failure"),
+            ("Perhaps increase the -num_search_rows parameter.\n", "search_failure"),
+            ("Undefined variable foo\n", "search_failure"),
+            (long_letrec.splitlines()[1][:160], "search_failure"),
+            ("Note: not a value (#261)\n", "search_failure"),
+            ("Note: Syntax error in comment\n", "search_failure"),
+            ("", "search_failure"),
+        ]
+        for out_text, expected in cases:
+            with self.subTest(expected=expected, out=out_text[:50]):
+                self.assertEqual(evaluate.classify_rejection(out_text), expected)
+
+        # Verify evaluate() classifies on the full output before truncating detail,
+        # and leaves rejection_kind unset for checker rejects and timeouts.
+        row = ["broader_guard", "sprint", "", "", ""]
+        eval_args = types.SimpleNamespace(
+            export_only=False, compiler=None, infer_timeout=10,
+            chc_timeout=10, check_timeout=60000, entry="inferred", keep=False,
+        )
+        with mock.patch.object(evaluate, "run", return_value=(2, long_gen, 0.01)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "rejects")
+        self.assertEqual(res["rejection_kind"], "value_restriction")
+        self.assertEqual(len(res["detail"]), 160)
+        self.assertNotIn("is not a value", res["detail"])
+
+        with mock.patch.object(evaluate, "run", return_value=(2, long_letrec, 0.01)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "rejects")
+        self.assertEqual(res["rejection_kind"], "value_restriction")
+        self.assertEqual(len(res["detail"]), 160)
+        self.assertNotIn("is not a value:", res["detail"])
+
+        with mock.patch.object(evaluate, "run", return_value=(2, wrapped_unclosed, 0.01)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "rejects")
+        self.assertEqual(res["rejection_kind"], "parse_error")
+
+        checker_out = 'File "p.gadt", line 1, characters 0-1:\nChecker: [refuted] 1 obligation fails\n'
+        with mock.patch.object(evaluate, "run", return_value=(2, checker_out, 0.01)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "checker rejects")
+        self.assertEqual(res["checker_verdict"], "refuted")
+        self.assertNotIn("rejection_kind", res)
+
+        with mock.patch.object(evaluate, "run", return_value=(None, "", 10.0)):
+            res = evaluate.evaluate(row, eval_args, [])
+        self.assertEqual(res["invargent"], "timeout")
+        self.assertNotIn("rejection_kind", res)
+
+    def test_gen_numbers_reads_rejection_kind_column_and_fails_closed(self):
+        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+
+        def parse_macros(tex_text):
+            return dict(
+                re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text)
+            )
+
+        header, base_cols, base_rows = evaluate.read_csv_with_header(
+            os.path.join(ROOT, "bench", "results", "results.csv")
+        )
+        base_macros = parse_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
+        base_vr = int(base_macros["AllValueRestriction"])
+        base_pe = int(base_macros["AllParseErrors"])
+        base_sf = int(base_macros["AllSearchFails"])
+
+        # Populate structured rejection_kind on a copy of the committed rows
+        # without duplicating the column once results.csv already carries it.
+        cols_with_kind = list(base_cols)
+        if "rejection_kind" not in cols_with_kind:
+            cols_with_kind.insert(cols_with_kind.index("checker_verdict") + 1, "rejection_kind")
+        typed_rows = []
+        for r in base_rows:
+            row = dict(r)
+            if "rejection_kind" not in base_cols:
+                row["rejection_kind"] = (
+                    evaluate.classify_rejection(row["detail"])
+                    if row["invargent"] == "rejects" else ""
+                )
+            typed_rows.append(row)
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-rk-", dir=temp_parent()
+        ) as tmp:
+            fake_root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(fake_root, "bench", "results"))
+            for rel in (
+                os.path.join("bench", "dsolve.tsv"),
+                os.path.join("bench", "liquidhaskell.tsv"),
+                os.path.join("bench", "results", "toolchain.txt"),
+            ):
+                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
+
+            def run_gen(rows_to_write, fieldnames):
+                csv_path = os.path.join(fake_root, "bench", "results", "results.csv")
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    for h in header:
+                        f.write("# " + h + "\n")
+                    w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+                    w.writeheader()
+                    for r in rows_to_write:
+                        w.writerow(r)
+                out_dir = os.path.join(tmp, "out")
+                os.makedirs(out_dir, exist_ok=True)
+                proc = subprocess.run(
+                    [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
+                    capture_output=True, text=True, timeout=60,
+                )
+                return proc, out_dir
+
+            # 1. Exact parity on committed rows once rejection_kind is populated.
+            proc, out_dir = run_gen(typed_rows, cols_with_kind)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for fn in ("numbers.tex", "tables.tex"):
+                self.assertEqual(
+                    read_text(os.path.join(out_dir, fn)),
+                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
+                    fn,
+                )
+
+            # 2. Structured rejection_kind overrides truncated or empty detail,
+            #    including an identifier so long that "is not a value" fell past
+            #    the 160-character detail cut.
+            overridden = [dict(r) for r in typed_rows]
+            for r in overridden:
+                if r["program"] == "non_pointwise_vary":
+                    r["detail"] = ("The definition of " + "x" * 150)[:160]
+                    r["rejection_kind"] = "value_restriction"
+                elif r["program"] == "pointwise_head":
+                    r["detail"] = ""
+                    r["rejection_kind"] = "parse_error"
+            proc, out_dir = run_gen(overridden, cols_with_kind)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            tables = read_text(os.path.join(out_dir, "tables.tex"))
+            self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
+            self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
+            self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
+            self.assertIn(r"\texttt{non\_\allowbreak pointwise\_\allowbreak vary}", got["ValueRestrictionList"])
+            self.assertIn(r"\texttt{pointwise\_\allowbreak head}", got["ParseErrorList"])
+            vary_line = next(l for l in tables.splitlines() if r"\texttt{non\_pointwise\_vary} &" in l)
+            self.assertIn(" & value restr. & ", vary_line)
+            head_line = next(l for l in tables.splitlines() if r"\texttt{pointwise\_head} &" in l)
+            self.assertIn(" & parse error & ", head_line)
+
+            # 3. With rejection_kind present, detail column is not required.
+            cols_no_detail = [c for c in cols_with_kind if c != "detail"]
+            proc, out_dir = run_gen(overridden, cols_no_detail)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_no_detail = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            self.assertEqual(int(got_no_detail["AllValueRestriction"]), base_vr + 1)
+            self.assertEqual(int(got_no_detail["AllParseErrors"]), base_pe + 1)
+            self.assertEqual(int(got_no_detail["AllSearchFails"]), base_sf - 2)
+
+            # 4. Fail-closed negative controls when rejection_kind is present.
+            def mutate_one(target_prog, new_kind, new_invargent=None):
+                copy = [dict(r) for r in typed_rows]
+                for r in copy:
+                    if r["program"] == target_prog:
+                        if new_invargent is not None:
+                            r["invargent"] = new_invargent
+                        r["rejection_kind"] = new_kind
+                return copy
+
+            negative_cases = [
+                ("blank_on_rejects", mutate_one("non_pointwise_vary", ""), "invalid rejection_kind"),
+                ("unknown_on_rejects", mutate_one("non_pointwise_vary", "typo"), "invalid rejection_kind"),
+                ("nonblank_on_accepts", mutate_one("liquid_bcopy", "value_restriction"), "unexpected rejection_kind"),
+                ("nonblank_on_checker", mutate_one("non_pointwise_vary", "search_failure", "checker rejects"), "unexpected rejection_kind"),
+                ("nonblank_on_timeout", mutate_one("non_pointwise_vary", "search_failure", "timeout"), "unexpected rejection_kind"),
+            ]
+            for label, bad_rows, expected_msg in negative_cases:
+                with self.subTest(label=label):
+                    proc, _ = run_gen(bad_rows, cols_with_kind)
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_msg, proc.stderr, label)
+
+            # Duplicate rejection_kind column fails closed.
+            dup_csv = os.path.join(fake_root, "bench", "results", "results.csv")
+            with open(dup_csv, "w", encoding="utf-8", newline="") as f:
+                for h in header:
+                    f.write("# " + h + "\n")
+                w = csv.writer(f)
+                w.writerow(cols_with_kind + ["rejection_kind"])
+                for r in typed_rows:
+                    w.writerow([r.get(c, "") for c in cols_with_kind] + [r.get("rejection_kind", "")])
+            out_dir = os.path.join(tmp, "out-dup")
+            os.makedirs(out_dir, exist_ok=True)
+            proc = subprocess.run(
+                [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("duplicate CSV columns", proc.stderr)
+
+            # 5. compare.py treats rejection_kind as a verdict field.
+            left = os.path.join(tmp, "left.csv")
+            right = os.path.join(tmp, "right.csv")
+            for p, rk in ((left, "search_failure"), (right, "value_restriction")):
+                with open(p, "w", encoding="utf-8", newline="") as f:
+                    f.write("# invargent: abc\n")
+                    f.write("program,fixture_sha256,flags,invargent,rejection_kind\n")
+                    f.write(f"p1,hash1,,rejects,{rk}\n")
+            cmp_proc = run_compare(left, right)
+            self.assertEqual(cmp_proc.returncode, 0, cmp_proc.stderr)
+            self.assertIn(
+                "verdict changed: rejection_kind ('search_failure' -> 'value_restriction')",
+                cmp_proc.stdout,
+            )
 
 
 class EntryAnyControlsTest(unittest.TestCase):
