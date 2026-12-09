@@ -1847,7 +1847,8 @@ let tests = "NumS" >::: [
         and vj = VNam (Int_sort, "j")
         and vk = VNam (Int_sort, "k")
         and vm = VNam (Int_sort, "m") in
-        (* Non-transitive cycle: make_cmp orders i < j < k < i. *)
+        (* Cyclic oracle [i Right_of j Right_of k Right_of i]; [make_cmp]
+           linearizes it into a strict total order so both rows share a pivot. *)
         let cmp_v v1 v2 =
           if v1 = v2 then Same_params
           else match v1, v2 with
@@ -1857,9 +1858,9 @@ let tests = "NumS" >::: [
               Left_of
             | _ -> Same_params in
         let q_cyc = {q with cmp_v; uni_v = (fun v -> v = vm)} in
-        (* Group [i + (j + k)] so flattening merges [j] with [k] -> [j; k] and
-           then [i] before [j] -> [i; j; k]; removing [j = 0] must re-pivot
-           [i; k] to [k; i] to match [1 <= k + i]. *)
+        (* Group [i + (j + k)] so flattening visits [j], [k], then [i]; after
+           removing [j = 0], [i + k <= 0] and [1 <= k + i] share the same pivot
+           under [make_cmp]'s linearized total order and derive a contradiction. *)
         let prem1 =
           Leq (Add [Lin (1, 1, vi); Add [Lin (1, 1, vj); Lin (1, 1, vk)]],
                Cst (0, 1), dummy_loc) ::
@@ -1883,6 +1884,166 @@ let tests = "NumS" >::: [
           with Terms.Suspect _ -> !deadcode_flag in
         assert_bool "j=0 kills i+j+k<=0 /\\ 1<=k+i under non-transitive cmp_v"
           rejected));
+
+  "#246: make_cmp enforces strict total order across cyclic, partial, and total oracles" >:: (fun () ->
+    let sign x = if x < 0 then -1 else if x > 0 then 1 else 0 in
+    let assert_strict_total_order label cmp vars =
+      List.iter (fun a ->
+          assert_equal ~msg:(label ^ ": irreflexive") 0 (cmp a a);
+          let a_copy =
+            match a with
+            | VNam (s, name) -> VNam (s, String.cat name "")
+            | VId (s, i) -> VId (s, i) in
+          assert_equal ~msg:(label ^ ": equal copy") 0 (cmp a a_copy))
+        vars;
+      List.iter (fun a ->
+          List.iter (fun b ->
+              let cab = cmp a b and cba = cmp b a in
+              assert_equal ~msg:(label ^ ": antisymmetric")
+                (- (sign cab)) (sign cba);
+              if a <> b then
+                assert_bool (label ^ ": distinct vars compare nonzero") (cab <> 0);
+              List.iter (fun c ->
+                  if cab < 0 && cmp b c < 0 then
+                    assert_bool (label ^ ": transitive") (cmp a c < 0))
+                vars)
+            vars)
+        vars in
+    let vi = VNam (Int_sort, "i")
+    and vj = VNam (Int_sort, "j")
+    and vk = VNam (Int_sort, "k")
+    and vn133 = VNam (Int_sort, "n133")
+    and vn336 = VNam (Int_sort, "n336")
+    and vn338 = VNam (Int_sort, "n338") in
+    (* 1. Cyclic oracle [i Right_of j Right_of k Right_of i] under different arrival orders. *)
+    let q_cyc = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_params
+          else match v1, v2 with
+            | a, b when (a = vi && b = vj) || (a = vj && b = vk) || (a = vk && b = vi) ->
+              Right_of
+            | a, b when (a = vj && b = vi) || (a = vk && b = vj) || (a = vi && b = vk) ->
+              Left_of
+            | _ -> Same_params);
+    } in
+    List.iter (fun arrival ->
+        let cmp = make_cmp q_cyc in
+        ignore (List.sort cmp arrival);
+        assert_strict_total_order "cyclic" cmp [vi; vj; vk])
+      [[vi; vj; vk]; [vj; vk; vi]; [vk; vi; vj]];
+    (* 2. Oracle shaped like the prenexize allvars/quant cycle [n133 < n338 < n336 < n133]. *)
+    let q_allvars_cyc = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_params
+          else match v1, v2 with
+            | a, b when a = vn133 && b = vn338 -> Right_of
+            | a, b when a = vn338 && b = vn133 -> Left_of
+            | a, b when a = vn336 && b = vn133 -> Right_of
+            | a, b when a = vn133 && b = vn336 -> Left_of
+            | _ -> Same_quant);
+    } in
+    let cmp_ac = make_cmp q_allvars_cyc in
+    assert_strict_total_order "allvars-shaped cycle" cmp_ac [vn338; vn336; vn133];
+    (* 3. Non-antisymmetric oracle. *)
+    let q_nonanti = {
+      q with
+      cmp_v = (fun v1 v2 -> if v1 = v2 then Same_quant else Left_of);
+    } in
+    let cmp_na = make_cmp q_nonanti in
+    assert_strict_total_order "non-antisymmetric" cmp_na [vi; vj; vk];
+    (* 4. Acyclic partial order [k Left_of i] with incomparable [j] and ["i" < "j" < "k"]:
+       reverse-name tie-breaking cycles on raw [q.cmp_v], while [make_cmp] extends
+       the partial order without reversing [k Left_of i] for all 3! arrival orders. *)
+    let q_partial = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = vk && v2 = vi then Left_of
+          else if v1 = vi && v2 = vk then Right_of
+          else Same_quant);
+    } in
+    let perms = [
+      [vi; vj; vk]; [vi; vk; vj]; [vj; vi; vk];
+      [vj; vk; vi]; [vk; vi; vj]; [vk; vj; vi];
+    ] in
+    List.iter (fun arrival ->
+        let cmp = make_cmp q_partial in
+        ignore (List.sort cmp arrival);
+        assert_strict_total_order "partial order" cmp [vi; vj; vk];
+        assert_bool "partial order keeps explicit k Left_of i (i before k)"
+          (cmp vi vk < 0))
+      perms;
+    (* 5. Total preorder agreement, including >16 variables to exercise array growth. *)
+    let many_vs =
+      List.init 25 (fun idx -> VNam (Int_sort, Printf.sprintf "n%02d" idx)) in
+    let q_tot = make_q ~unis:[] many_vs in
+    let raw_tot v1 v2 =
+      match q_tot.cmp_v v1 v2 with
+      | Left_of -> 1
+      | Right_of -> -1
+      | Same_params | Same_quant -> compare v2 v1 in
+    let cmp_tot = make_cmp q_tot in
+    assert_strict_total_order "total preorder (25 vars)" cmp_tot many_vs;
+    List.iter (fun a ->
+        List.iter (fun b ->
+            assert_equal ~msg:"agrees with raw total preorder"
+              (sign (raw_tot a b)) (sign (cmp_tot a b)))
+          many_vs)
+      many_vs;
+    (* 6. Infer.prenexize + same_as keeps cmp_v transitive against unquantified vars. *)
+    let anchor = VNam (Int_sort, "t237") in
+    let cn =
+      Infer.Ex (VarSet.singleton anchor,
+        Infer.All (VarSet.singleton vn133, Infer.And [])) in
+    let q_prenex, _ = Infer.prenexize cn in
+    q_prenex.same_as vn338 anchor;
+    assert_equal ~msg:"same_as copy stays Left_of unquantified fresh var"
+      Left_of (q_prenex.cmp_v vn338 vn336);
+    assert_equal ~msg:"unquantified fresh var stays Right_of same_as copy"
+      Right_of (q_prenex.cmp_v vn336 vn338);
+    let cmp_pr = make_cmp q_prenex in
+    assert_strict_total_order "prenexize + same_as" cmp_pr [anchor; vn338; vn336; vn133]);
+
+  "#246: separate_subst sort tie-break and cyclic re-pivoting terminate" >:: (fun () ->
+    let vx = VNam (Num_sort, "x")
+    and vn = VNam (Int_sort, "n")
+    and vi = VNam (Int_sort, "i")
+    and vj = VNam (Int_sort, "j")
+    and vk = VNam (Int_sort, "k") in
+    (* Within one quantifier block, separate_subst eliminates rational [x] before integer [n]. *)
+    let q_same = {q with cmp_v = (fun _ _ -> Same_quant)} in
+    let _, num_sb, residual =
+      separate_subst q_same ~keep:VarSet.empty ~bvs:VarSet.empty ~apply:true
+        (numeric_formula "2 * x = n") in
+    assert_bool "rational x eliminated before integer n" (VarMap.mem vx num_sb);
+    assert_bool "integer n not bound to fractional term" (not (VarMap.mem vn num_sb));
+    assert_equal ~msg:"no residual equation after eliminating x" [] residual;
+    (* Cyclic oracle in holds, simplify, and separate_subst terminates and preserves semantics. *)
+    let q_cyc = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_params
+          else match v1, v2 with
+            | a, b when (a = vi && b = vj) || (a = vj && b = vk) || (a = vk && b = vi) ->
+              Right_of
+            | a, b when (a = vj && b = vi) || (a = vk && b = vj) || (a = vi && b = vk) ->
+              Left_of
+            | _ -> Same_params);
+    } in
+    let coupled = numeric_formula "i = j + k ∧ j = k + 1 ∧ i + j <= 10 ∧ k + i <= 3" in
+    let _, simplified = simplify q_cyc VarSet.empty coupled in
+    let st_orig = satisfiable_exn coupled
+    and st_simp = satisfiable_exn simplified in
+    assert_bool "cyclic simplify preserves models"
+      (implies_cnj st_orig simplified && implies_cnj st_simp coupled);
+    let st_holds = holds q_cyc VarSet.empty empty_state coupled in
+    assert_bool "cyclic holds entails k <= 1" (implies_cnj st_holds (numeric_formula "k <= 1"));
+    let _, cyc_sb, cyc_rem =
+      separate_subst q_cyc ~keep:VarSet.empty ~bvs:VarSet.empty ~apply:true
+        (numeric_formula "i = j + k ∧ j = k + 1 ∧ k = 0") in
+    assert_bool "cyclic separate_subst terminates and produces substitution"
+      (not (VarMap.is_empty cyc_sb) || cyc_rem <> []));
 
   "pruning keeps bounds that fail on an equality face" >:: (fun () ->
     let check premise conclusion redundant =
