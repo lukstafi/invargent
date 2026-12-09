@@ -460,6 +460,197 @@ let tests = "NumS" >::: [
            implies_cnj (satisfiable_exn direct_eq)
              (numeric_formula ("i + " ^ ms ^ " = k"))));
     ]);
+  "#326: ineq_transitive_cl keeps tighter offset regardless of path or edge order" >::: (
+    let ms = string_of_int max_int in
+    let v s = VNam (Int_sort, s) in
+    let i = v "i" and j = v "j" and k = v "k" and m = v "m" and n = v "n" in
+    let vi = Lin (1, 1, i) and vj = Lin (1, 1, j) and vn = Lin (1, 1, n) in
+    [
+      "TermSideTable disjelim keeps tighter path over oversized loose path" >:: (fun () ->
+        (* Every variable coefficient fits in int, so disjelim_aux uses
+           TermSideTable (ineq_transitive_cl). Checking both j-loose and
+           k-loose guarantees one hits the loose intermediate node first
+           under any hash order. *)
+        let preserve = vars_of_list [i; j; k; n; m] in
+        let check label br1 =
+          let brs = [[], numeric_formula br1; [], numeric_formula "i ≤ m"] in
+          let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+              ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~guess:false ~initstep:false brs in
+          assert_bool (label ^ ": tighter path i <= n survives alongside oversized i <= n + 2*M")
+            (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")) in
+        check "j-loose max_int"
+          ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n");
+        check "k-loose max_int"
+          ("i ≤ k + " ^ ms ^ " ∧ k ≤ n + " ^ ms ^ " ∧ i ≤ j ∧ j ≤ n");
+        check "j-loose small"
+          "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
+        check "k-loose small"
+          "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
+        let check_direct label atoms =
+          let out = transitive_cl q atoms in
+          assert_bool (label ^ ": tighter direct edge i <= n survives")
+            (implies_cnj (satisfiable_exn out) (numeric_formula "i ≤ n"));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_direct "tight then loose" (numeric_formula "i ≤ n ∧ i ≤ n + 10");
+        check_direct "loose then tight" (numeric_formula "i ≤ n + 10 ∧ i ≤ n");
+        let check_path label s =
+          let atoms = numeric_formula s in
+          let out = transitive_cl q atoms in
+          let direct_in = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out in
+          assert_bool (label ^ ": derived direct i <= n edge exists")
+            (direct_in <> [] &&
+             implies_cnj (satisfiable_exn direct_in) (numeric_formula "i ≤ n"));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_path "j-loose max_int"
+          ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n");
+        check_path "k-loose max_int"
+          ("i ≤ k + " ^ ms ^ " ∧ k ≤ n + " ^ ms ^ " ∧ i ≤ j ∧ j ≤ n");
+        check_path "j-loose small"
+          "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
+        check_path "k-loose small"
+          "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "affine displacement preserves embedded constant difference" >:: (fun () ->
+        (* An unnormalized Add with a non-trailing constant leaves the constant
+           inside the node key; affine displacement must keep its sign instead
+           of dropping it to 0. *)
+        let shifted = Add [vi; Cst (1, 1); vj] in
+        let plain = Add [vi; vj] in
+        let atoms = [Leq (shifted, vn, dummy_loc); Leq (plain, vn, dummy_loc)] in
+        let out = transitive_cl q atoms in
+        assert_bool "i = 0, j = 0, n = 1 satisfies closure"
+          (is_right (satisfiable (out @ numeric_formula "i = 0 ∧ j = 0 ∧ n = 1")));
+        assert_bool "input implies closure"
+          (implies_cnj (satisfiable_exn atoms) out));
+      "unrepresentable tighter path preserves representable lower bound and exact closure" >:: (fun () ->
+        let ms1 = string_of_int (max_int - 1) in
+        let l = v "l" and l1 = v "l1" in
+        (* i + M <= j and j + M <= n derive unrepresentable i + 2*M <= n.
+           Exact closure keeps +2*M so cancellation n <= l + M yields i + M <= l,
+           while output and TermSideTable.fold clamp > max_int to max_int so
+           every downstream node (like l1 after n <= l1) keeps a representable
+           bound independent of pivot order. *)
+        let check_tcl label s target expected =
+          let atoms = numeric_formula s in
+          let out = transitive_cl q atoms in
+          let direct = List.filter (fun a ->
+              VarSet.equal (fvs_atom a) (vars_of_list [i; target])) out in
+          assert_bool (label ^ ": direct edge implies " ^ expected)
+            (direct <> [] &&
+             implies_cnj (satisfiable_exn direct) (numeric_formula expected));
+          assert_bool (label ^ ": input implies closure")
+            (implies_cnj (satisfiable_exn atoms) out) in
+        check_tcl "direct i <= n"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms)
+          n "i ≤ n";
+        check_tcl "exact cancellation to l"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ n ∧ n ≤ l + " ^ ms)
+          l ("i + " ^ ms ^ " ≤ l");
+        (* Multi-hop downstream propagation in both j/k orientations. *)
+        check_tcl "downstream j-tighter"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l1")
+          l1 "i ≤ l1";
+        check_tcl "downstream k-tighter"
+          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n ∧ n ≤ l1")
+          l1 "i ≤ l1";
+        (* Two-sided wide prefix followed by k <= n (Codex inline counterexample). *)
+        let wide_prefix = [
+          Leq (Add [vi; Cst (max_int, 1)], Add [Lin (1, 1, k); Cst (-max_int, 1)], dummy_loc);
+          Leq (vi, Lin (1, 1, k), dummy_loc);
+          Leq (Lin (1, 1, k), vn, dummy_loc);
+        ] in
+        let out_wide = transitive_cl q wide_prefix in
+        let direct_wide = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [i; n])) out_wide in
+        assert_bool "wide prefix propagates representable i <= n"
+          (direct_wide <> [] &&
+           implies_cnj (satisfiable_exn direct_wide) (numeric_formula "i ≤ n"));
+        assert_bool "wide prefix input implies closure"
+          (implies_cnj (satisfiable_exn wide_prefix) out_wide);
+        (* Fractional denominator overflow preserves representable fractional bounds:
+           1/2 + 1/M approximates from below >= 1/2, and -1/2 + 1/M >= -1/2
+           (both over Int and Num/rational variables). *)
+        check_tcl "fractional positive overflow"
+          ("i + 1/" ^ ms ^ " ≤ j ∧ j + 1/" ^ ms1 ^ " ≤ n")
+          n "i ≤ n";
+        check_tcl "fractional 1/2 + 1/M preserves 1/2 bound"
+          ("i + 1/2 ≤ n ∧ i + 1/2 ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i + 1/2 ≤ n";
+        check_tcl "fractional 10 + 1/2 + 1/M (f > 0, p_u > 0)"
+          ("i + 21/2 ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i + 21/2 ≤ n";
+        check_tcl "fractional -1/2 + 1/M (f = -1, p_u = 0)"
+          ("i ≤ n + 1/2 ∧ i ≤ j + 1/2 ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i ≤ n + 1/2";
+        check_tcl "fractional -10 + 1/2 + 1/M (f < -1, p_u < 0)"
+          ("i ≤ j + 19/2 ∧ j + 1/" ^ ms ^ " ≤ n")
+          n "i ≤ n + 19/2";
+        check_tcl "fractional near min_int (f = min_int)"
+          ("i + " ^ string_of_int min_int ^ " ≤ j ∧ j + 1/" ^ ms ^ " ≤ n")
+          n ("i + " ^ string_of_int min_int ^ " ≤ n");
+        (* Rational (Num_sort) variables: 1/2 + 1/M stays <= 1/2 + 1/M and >= 1/2. *)
+        let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y")
+        and z = VNam (Num_sort, "z") and w = VNam (Num_sort, "w") in
+        let rat_atoms = numeric_formula
+            ("x + 1/2 ≤ z ∧ x + 1/2 ≤ y ∧ y + 1/" ^ ms ^ " ≤ z") in
+        let rat_out = transitive_cl q rat_atoms in
+        let rat_direct = List.filter (fun a ->
+            VarSet.equal (fvs_atom a) (vars_of_list [x; z])) rat_out in
+        assert_bool "rational 1/2 + 1/M direct edge implies x + 1/2 <= z"
+          (rat_direct <> [] &&
+           implies_cnj (satisfiable_exn rat_direct) (numeric_formula "x + 1/2 ≤ z"));
+        assert_bool "rational 1/2 + 1/M input implies closure"
+          (implies_cnj (satisfiable_exn rat_atoms) rat_out);
+        let rat_brs = [
+          [], numeric_formula ("x + 1/2 ≤ z ∧ x + 1/2 ≤ y ∧ y + 1/" ^ ms ^ " ≤ z");
+          [], numeric_formula "x ≤ w";
+        ] in
+        let _, _, rat_ans, _ = disjelim q ~target_vs:(VarSet.singleton x)
+            ~preserve:(vars_of_list [x; y; z; w])
+            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false rat_brs in
+        assert_bool "disjelim preserves fractional bound x <= max(z - 1/2, w)"
+          (implies_cnj (satisfiable_exn rat_ans)
+             (numeric_formula "x ≤ max(z + -1/2, w)"));
+        (* Multi-hop downstream disjelim in both j/k orientations. *)
+        let preserve_hop = vars_of_list [i; j; k; n; m; l1] in
+        let check_disj_hop label br1 goal =
+          let brs = [[], numeric_formula br1; [], numeric_formula "i ≤ m"] in
+          let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+              ~preserve:preserve_hop ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~guess:false ~initstep:false brs in
+          assert_bool (label ^ ": yields " ^ goal)
+            (implies_cnj (satisfiable_exn ans) (numeric_formula goal)) in
+        check_disj_hop "disjelim j-tighter downstream"
+          ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n ∧ n ≤ l1")
+          "i ≤ max(l1, m)";
+        check_disj_hop "disjelim k-tighter downstream"
+          ("i + " ^ ms ^ " ≤ k ∧ k + " ^ ms ^ " ≤ n ∧ i ≤ j ∧ j ≤ n ∧ n ≤ l1")
+          "i ≤ max(l1, m)";
+        (* Already-representable norm_by_gcd edge 2*i + 2*M <= 2*n keeps i + M <= n. *)
+        let preserve_gcd = vars_of_list [i; j; n; m] in
+        let brs_gcd = [
+          [], numeric_formula ("2 i + " ^ ms ^ " ≤ 2 j ∧ 2 j + " ^ ms ^ " ≤ 2 n");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let _, _, ans_gcd, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_gcd ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_gcd in
+        assert_bool "norm_by_gcd edge 2*i + 2*M <= 2*n is not weakened"
+          (implies_cnj (satisfiable_exn ans_gcd)
+             (numeric_formula ("i ≤ max(n + -" ^ ms ^ ", m)")));
+        (* Gated-FW order counterexample in both l1/l2 orientations. *)
+        check_tcl "gated-FW order l1/l2"
+          ("i ≤ l1 ∧ i + " ^ ms ^ " ≤ l2 ∧ l2 ≤ l1 ∧ l1 + " ^ ms ^ " ≤ n")
+          n ("i + " ^ ms ^ " ≤ n");
+        check_tcl "gated-FW order l2/l1"
+          ("i ≤ l2 ∧ i + " ^ ms ^ " ≤ l1 ∧ l1 ≤ l2 ∧ l2 + " ^ ms ^ " ≤ n")
+          n ("i + " ^ ms ^ " ≤ n"));
+    ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in
     let field terms = List.map (fun s -> match numeric_formula ("n="^s) with

@@ -996,43 +996,110 @@ let clean_ws' iseq eqs = List.filter
 let taut_ineq (vars, cst, _) = vars = [] && cst <=/ !/0
 let taut_strict_ineq (vars, cst, _) = vars = [] && cst </ !/0
 
-(* Transitive closure modulo constants. *)
+(* Transitive closure modulo constants, keeping the largest (tightest)
+   constant offset for every pair of nodes. *)
 let ineq_transitive_cl ~cmp_v edge_l =
   let edges = Hashtbl.create 8 in
   let nodes = Hashtbl.create 8 in
+  let add_node t loc =
+    if loc <> dummy_loc || not (Hashtbl.mem nodes t) then
+      Hashtbl.replace nodes t loc in
+  let add_tighter key (cst, _ as entry) =
+    match Hashtbl.find_opt edges key with
+    | Some (old_cst, _) when old_cst >=/ cst -> ()
+    | _ -> Hashtbl.replace edges key entry in
   List.iter
     (fun (t1, t2, cst, loc) ->
-       Hashtbl.replace nodes t1 (cst, loc);
-       Hashtbl.replace nodes t2 (!/0, dummy_loc);
-       Hashtbl.replace edges (t1, t2) (cst, loc))
+       add_node t1 loc;
+       add_node t2 dummy_loc;
+       add_tighter (t1, t2) (cst, loc))
     edge_l;
   (* More edges by affine displacement. *)
   Hashtbl.iter
-    (fun i (c1, lc1) ->
+    (fun i lc1 ->
        Hashtbl.iter
-         (fun j (c2, lc2) ->
-            let vars, _, _ =
+         (fun j lc2 ->
+            let vars, diff_cst, _ =
               unexpand_sides ~cmp_v ((i, j), dummy_loc) in
-            let cst = c1 -/ c2 in
-            let w = vars, cst, dummy_loc in
-            if taut_w false w
-            then Hashtbl.add edges (i, j) (cst, loc_union lc1 lc2))
+            if vars = [] then
+              add_tighter (i, j) (minus_num diff_cst, loc_union lc1 lc2))
          nodes) nodes;
   (* Floyd-Warshall algo *)
-  let add i j k =
-    if not (Hashtbl.mem edges (i, j)) then
-      let c1, lc1 = Hashtbl.find edges (i, k)
-      and c2, lc2 = Hashtbl.find edges (k, j) in
-      let lc = loc_union lc1 lc2 in
-      Hashtbl.add edges (i, j) (c1 +/ c2, lc) in
   Hashtbl.iter
     (fun k _ ->
        Hashtbl.iter
          (fun i _ ->
-            Hashtbl.iter
-              (fun j _ -> try add i j k with Not_found -> ())
-              nodes) nodes) nodes;
+            match Hashtbl.find_opt edges (i, k) with
+            | None -> ()
+            | Some (c1, lc1) ->
+              Hashtbl.iter
+                (fun j _ ->
+                   match Hashtbl.find_opt edges (k, j) with
+                   | None -> ()
+                   | Some (c2, lc2) ->
+                     add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2))
+                nodes)
+         nodes)
+    nodes;
   edges
+
+(* Largest rational p/q <= [cst] fitting in [min_int, max_int] / [1, max_int].
+   Precondition: [min_int < cst < max_int] and [not (num_fits_int cst)].
+   Accelerated Stern-Brocot walk maintains [p_l/q_l < cst < p_u/q_u] with
+   [p_u*q_l - p_l*q_u = 1] and same-sign [p_l, p_u], stopping once no
+   mediant in [(p_l/q_l, cst]] fits in OCaml [int]. *)
+let best_lower_fraction cst =
+  let open Big_int in
+  let min_b = big_int_of_int min_int and max_b = big_int_of_int max_int in
+  let fits p q =
+    le_big_int q max_b && le_big_int min_b p && le_big_int p max_b in
+  let r = Num.ratio_of_num cst in
+  let num_n = Ratio.numerator_ratio r and den_d = Ratio.denominator_ratio r in
+  let f = Num.big_int_of_num (floor_num cst) in
+  let p_l = f and q_l = unit_big_int in
+  let p_u = succ_big_int f and q_u = unit_big_int in
+  let u = sub_big_int (mult_big_int num_n q_l) (mult_big_int den_d p_l) in
+  let v = sub_big_int (mult_big_int den_d p_u) (mult_big_int num_n q_u) in
+  let rec loop p_l q_l p_u q_u u v =
+    if ge_big_int u v then begin
+      let k_ord, _ = quomod_big_int u v in
+      let k_q = div_big_int (sub_big_int max_b q_l) q_u in
+      let k_fit =
+        match sign_big_int p_u with
+        | s when s > 0 ->
+          min_big_int k_q (div_big_int (sub_big_int max_b p_l) p_u)
+        | s when s < 0 ->
+          min_big_int k_q
+            (div_big_int (sub_big_int p_l min_b) (minus_big_int p_u))
+        | _ -> k_q in
+      let k = min_big_int k_ord k_fit in
+      if sign_big_int k <= 0 then p_l, q_l
+      else
+        let p_l' = add_big_int p_l (mult_big_int k p_u) in
+        let q_l' = add_big_int q_l (mult_big_int k q_u) in
+        let u' = sub_big_int u (mult_big_int k v) in
+        if sign_big_int u' = 0 || lt_big_int k k_ord then p_l', q_l'
+        else loop p_l' q_l' p_u q_u u' v
+    end else begin
+      let k = div_big_int (pred_big_int v) u in
+      let p_u' = add_big_int p_u (mult_big_int k p_l) in
+      let q_u' = add_big_int q_u (mult_big_int k q_l) in
+      if not (fits p_u' q_u') then p_l, q_l
+      else
+        let v' = sub_big_int v (mult_big_int k u) in
+        loop p_l q_l p_u' q_u' u v'
+    end in
+  let p, q = loop p_l q_l p_u q_u u v in
+  Num.div_num (Num.num_of_big_int p) (Num.num_of_big_int q)
+
+(* Tightest representable constant offset <= [cst], when one exists.
+   An inequality [lhs + cst <= rhs] implies [lhs + r <= rhs] for any
+   [r <= cst]; when [cst < min_int], no representable offset is implied. *)
+let representable_lower_bound cst =
+  if num_fits_int cst then Some cst
+  else if cst >/ !/max_int then Some !/max_int
+  else if cst </ !/min_int then None
+  else Some (best_lower_fraction cst)
 
 (* Transitive closure modulo constants in exact rationals. *)
 let w_transitive_cl edge_l =
@@ -1087,11 +1154,23 @@ let pr_transitive_cl (type k t)
 
 module TermSideTable : SideTable = struct
   type key = term * term
-  type t = (key, num * loc) Hashtbl.t
+  type t = (var_name -> var_name -> int) * (key, num * loc) Hashtbl.t
   let build ~cmp_v ws =
-    ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
-  let find_opt tbl k = Hashtbl.find_opt tbl k
-  let fold = Hashtbl.fold
+    cmp_v, ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
+  let find_opt (_, edges) k = Hashtbl.find_opt edges k
+  let fold f (cmp_v, edges) acc =
+    Hashtbl.fold
+      (fun k (cst, lc as entry) acc ->
+         let entry =
+           if num_fits_int cst ||
+              can_expand_w (unexpand_sides_cst ~cmp_v (k, cst, lc)) then
+             entry
+           else
+             match representable_lower_bound cst with
+             | Some rcst -> rcst, lc
+             | None -> entry in
+         f k entry acc)
+      edges acc
   let unsplit = unexpand_sides_cst
 end
 
@@ -9034,7 +9113,13 @@ let transitive_cl q cnj =
       (fun (i,j) (cst, lc) cnj ->
          match expand_of_cst_opt i j cst with
          | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
-         | None -> cnj)
+         | None ->
+           match representable_lower_bound cst with
+           | Some rcst ->
+             (match expand_of_cst_opt i j rcst with
+              | Some (lhs, rhs) -> Leq (lhs, rhs, lc)::cnj
+              | None -> cnj)
+           | None -> cnj)
       ineqs cnj in
   other @ cnj
 
