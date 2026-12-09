@@ -58,7 +58,18 @@ strategy switched off in turn (-disable), with `-no_cycles` on programs
 tagged `cyclic` or reaching a cyclic strategy (all programs under
 `--ablation-full`), and with `-disable all`, writing ablation.csv and
 ablation.md: per strategy, the programs whose verdict or inferred type
-changes, and per program, the strategies it needs.
+changes, and per program, the strategies it needs. Each rejecting row of
+ablation.csv records the compiler's emitted budget-limit hints in a
+comma-separated `budget_hints` column (in emission order, deduplicated).
+The hint scanner reads only lines beginning `Perhaps increase` matching
+`Perhaps increase the -<param> parameter.` (or `... or try one of the
+options: ....`) against the closed allowlist of `InvarGenT.ml`'s eight
+budget parameters (`-term_abduction_timeout`, `-term_abduction_fail`,
+`-num_abduction_timeout`, `-num_abduction_candidates`, `-num_search_rows`,
+`-guard_abduction_work`, `-num_abduction_fail`, `-iterations_timeout`),
+failing closed on any other `Perhaps increase` line; it deliberately
+ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
+diagnostic bodies, and `Strategies reached:` lines.
 
 With --reached-only, the script runs only the default run of each selected
 program with `-no_check -no_verif -no_ml -reached`, prints per-strategy
@@ -1226,6 +1237,70 @@ def evaluate(row, args, solvers):
 ABLATION_FLAGS = ["-no_check", "-no_verif", "-no_ml", "-reached"]
 NO_CYCLES_VARIANT = "no_cycles"
 REACHED = re.compile(r"^Strategies reached: (.*)$", re.M)
+HINT_LINE_PREFIXES = ("Perhaps", "To allow", "To skip")
+# Closed allowlist of the budget-limit hints `src/InvarGenT.ml` prints on exit.
+BUDGET_HINT_FLAGS = (
+    "-term_abduction_timeout",
+    "-term_abduction_fail",
+    "-num_abduction_timeout",
+    "-num_abduction_candidates",
+    "-num_search_rows",
+    "-guard_abduction_work",
+    "-num_abduction_fail",
+    "-iterations_timeout",
+)
+KNOWN_BUDGET_HINTS = frozenset(BUDGET_HINT_FLAGS)
+BUDGET_HINT_LINE = re.compile(
+    r"^Perhaps increase the (-[a-z][a-z0-9_]*) parameter"
+    r"(?:\.| or try one of the options: .*\.)$"
+)
+
+
+def extract_budget_hints(out):
+    r"""Extract emitted `Perhaps increase` budget parameters from compiler output.
+
+    Reads only lines starting with `Perhaps increase` and fails closed on any
+    unrecognized wording or parameter outside `KNOWN_BUDGET_HINTS`. Non-budget
+    hints (`To allow`, `To skip`, `Perhaps some`), diagnostic lines, and
+    `Strategies reached:` lines are ignored.
+
+    >>> extract_budget_hints(
+    ...     "No answer in num: numerical abduction failed\n"
+    ...     "Perhaps increase the -num_abduction_timeout parameter.\n"
+    ...     "Perhaps increase the -num_abduction_candidates parameter.\n"
+    ...     "Perhaps increase the -num_abduction_fail parameter.\n"
+    ...     "Strategies reached: fixed_for_retry\n"
+    ... )
+    ['-num_abduction_timeout', '-num_abduction_candidates', '-num_abduction_fail']
+    >>> extract_budget_hints(
+    ...     "Perhaps increase the -iterations_timeout parameter or try one "
+    ...     "of the options: -more_existential, -prefer_guess, -prefer_bound_to_local.\n"
+    ...     "Perhaps some definition is used with requirements on its inferred postcondition.\n"
+    ... )
+    ['-iterations_timeout']
+    """
+    hints = []
+    seen = set()
+    for raw_line in out.splitlines():
+        line = raw_line.rstrip()
+        if not line.startswith("Perhaps increase"):
+            continue
+        m = BUDGET_HINT_LINE.match(line)
+        if not m:
+            raise ValueError("unrecognized budget hint line: %r" % line)
+        flag = m.group(1)
+        if flag not in KNOWN_BUDGET_HINTS:
+            raise ValueError(
+                "unknown budget hint parameter %r in line: %r" % (flag, line)
+            )
+        if flag not in seen:
+            seen.add(flag)
+            hints.append(flag)
+    return hints
+
+
+def format_budget_hints(hints):
+    return ",".join(hints)
 
 
 def ablation_variant_flags(disable):
@@ -1259,7 +1334,8 @@ def infer_alone(row, args, disable, source_bytes):
     """One InvarGenT run on a program, with the strategies in `disable` off.
     Returns its verdict (accepts, rejects or timeout), the time, the
     normalized signature of an accepted program, the strategies the run
-    reached, and the last line of a rejection."""
+    reached, the last line of a rejection, and any budget-limit hints the
+    rejection printed."""
     name, flags = row[0], row[2].split()
     work = tempfile.mkdtemp(prefix="invargent-ablation-")
     try:
@@ -1269,7 +1345,7 @@ def infer_alone(row, args, disable, source_bytes):
             [EXE] + ABLATION_FLAGS + ablation_variant_flags(disable)
             + flags + [name + ".gadt"], args.infer_timeout, cwd=work)
         got = os.path.join(work, name + ".gadti")
-        res = {"time": secs, "signature": None, "detail": ""}
+        res = {"time": secs, "signature": None, "detail": "", "budget_hints": []}
         if status is None:
             res["verdict"] = "timeout"
         elif status < 0:
@@ -1281,11 +1357,12 @@ def infer_alone(row, args, disable, source_bytes):
             # The error, without the hints printed after it.
             lines = []
             for l in out.splitlines():
-                if l.startswith(("Perhaps", "To allow", "To skip")):
+                if l.startswith(HINT_LINE_PREFIXES):
                     break
                 if l.strip() and not REACHED.match(l):
                     lines.append(l.strip())
             res["detail"] = (lines[-1:] or [""])[0][:160]
+            res["budget_hints"] = extract_budget_hints(out)
         else:
             res["verdict"] = "accepts"
             res["signature"] = normalize(read_text(got)) if os.path.exists(got) else ""
@@ -1488,9 +1565,7 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
         for l in header:
             f.write("# " + l + "\n")
         w = csv.writer(f)
-        w.writerow(["program", "tier", "strategy", "outcome", "time",
-                    "baseline", "baseline_time", "detail", "flags",
-                    "fixture_sha256", "tags"])
+        w.writerow(list(ABLATION_REQUIRED_COLS))
         for row in rows:
             b = base[row[0]]
             flags = normalize_flags(row[2])
@@ -1500,19 +1575,22 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
                         b["verdict"], "%.2f" % b["time"],
                         "reached: " + ("unknown" if b["reached"] is None
                                        else ",".join(b["reached"])),
+                        format_budget_hints(b["budget_hints"]),
                         flags, fhash, tags])
             for s in names + [NO_CYCLES_VARIANT, "all"]:
                 if (row[0], s) in cells:
                     outcome, r = cells[(row[0], s)]
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
                                 b["verdict"], "%.2f" % b["time"], r["detail"],
+                                format_budget_hints(r["budget_hints"]),
                                 flags, fhash, tags])
     render_ablation(args.out, header)
 
 
 ABLATION_REQUIRED_COLS = (
     "program", "tier", "strategy", "outcome", "time",
-    "baseline", "baseline_time", "detail", "flags", "fixture_sha256", "tags",
+    "baseline", "baseline_time", "detail", "budget_hints",
+    "flags", "fixture_sha256", "tags",
 )
 ABLATION_REQUIRED_META = (
     "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
@@ -1686,10 +1764,13 @@ def recheck_timeouts(args):
             r["first_outcome"] = r["outcome"]
             r["outcome"] = outcome
             r["time"] = "%.2f" % again["time"]
+            r["budget_hints"] = format_budget_hints(again["budget_hints"])
             if r["strategy"] == "none":
                 r["baseline"] = outcome
                 r["detail"] = "reached: " + ("unknown" if base["reached"] is None
                                              else ",".join(base["reached"]))
+            else:
+                r["detail"] = again["detail"]
         if base["verdict"] in ("timeout", "killed"):
             continue
         for r in records:
@@ -1714,7 +1795,9 @@ def recheck_timeouts(args):
                     "program": name, "tier": row[1], "strategy": s,
                     "outcome": compare(base, again), "time": "%.2f" % again["time"],
                     "baseline": base["verdict"], "baseline_time": "%.2f" % base["time"],
-                    "detail": again["detail"], "first_outcome": "not run",
+                    "detail": again["detail"],
+                    "budget_hints": format_budget_hints(again["budget_hints"]),
+                    "first_outcome": "not run",
                     "flags": norm, "fixture_sha256": fhash, "tags": tags})
     header = prior_header + [
         "recheck (`--recheck`): %d cells that timed out were run again, one at a "
@@ -1722,7 +1805,7 @@ def recheck_timeouts(args):
         % (count, datetime.datetime.now().isoformat(timespec="seconds"),
            current_box(), load_start, load_average())]
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
-              "baseline_time", "detail", "first_outcome", "flags",
+              "baseline_time", "detail", "budget_hints", "first_outcome", "flags",
               "fixture_sha256", "tags"]
     with open(path, "w", newline="") as f:
         for l in header:
