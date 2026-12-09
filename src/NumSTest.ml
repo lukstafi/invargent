@@ -3042,14 +3042,19 @@ let tests = "NumS" >::: [
                  [true, [], prem, goal]) in
         assert_limit ~expected_msg:abd_projection_limit_msg
           ~check:"abd_branches.choices" ~limit:!search_max_rows run;
-        let outcome, lines =
-          with_search_rows max_int (fun () ->
-              Trace.capture (fun () ->
-                  try Ok (ignore (run ())) with
-                  | Terms.NoAnswer (Num_sort, msg, _, _) when msg = abd_projection_limit_msg ->
-                    Error ())) in
-        assert_equal ~msg:"overflow at max_int limit must still refuse" (Error ()) outcome;
-        assert_row_stop ~check:"abd_branches.choices" ~used:max_int ~limit:max_int lines);
+        let saved_work = !guard_abduction_work in
+        guard_abduction_work := 100;
+        Fun.protect ~finally:(fun () -> guard_abduction_work := saved_work) (fun () ->
+            with_guard_search_budget (make_guard_search_budget ()) (fun () ->
+                let outcome, lines =
+                  with_search_rows max_int (fun () ->
+                      Trace.capture (fun () ->
+                          try Ok (ignore (run ())) with
+                          | Terms.NoAnswer (Num_sort, msg, _, _) when msg = abd_projection_limit_msg ->
+                            Error ())) in
+                assert_equal ~msg:"overflow at max_int limit must refuse locally before guard budget"
+                  (Error ()) outcome;
+                assert_row_stop ~check:"abd_branches.choices" ~used:0 ~limit:max_int lines)));
 
       "prune_redund charges keep_nonredund_subopti choices" >:: (fun () ->
         let f3 = suboptis 3 in
@@ -3101,7 +3106,19 @@ let tests = "NumS" >::: [
           (fun () -> converge q ~guard:guard13 ~initstep:false linear linear);
         assert_limit ~expected_msg:case_split_limit_msg
           ~check:"prune_redund.optis" ~limit:!search_max_rows
-          (fun () -> negation_elim q ~bvs:(fvs_formula guard13) ~verif_cns:[] [guard13, dummy_loc]));
+          (fun () -> negation_elim q ~bvs:(fvs_formula guard13) ~verif_cns:[] [guard13, dummy_loc]);
+        (* Empty candidate inequalities skip the guard case split even with 13 extrema. *)
+        let empty = assert_no_limit ~check:"prune_redund.atoms" ~limit:!search_max_rows
+            (fun () -> prune_redundant q ~guard:guard13 ~initstep:false []) in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] empty;
+        (* Repeated guard extrema are deduplicated and budgeted in validation too. *)
+        let dup_guard =
+          numeric_formula "-1 ≤ x0 ∧ x0 ≤ 1" @ List.concat (List.init 20 (fun _ -> optis 1)) in
+        let pruned_dup = assert_no_limit ~check:"prune_redund.entails" ~limit:!search_max_rows
+            (fun () ->
+               prune_redundant q ~guard:dup_guard ~initstep:false
+                 (numeric_formula "x0 ≤ 2 y0 + 1")) in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] pruned_dup);
 
       "disjelim charges branch case-split rows and refuses past limit" >:: (fun () ->
         let vx = mk_var "x" 0 in

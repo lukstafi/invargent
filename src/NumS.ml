@@ -1332,13 +1332,14 @@ let with_guard_search_budget budget search =
   active_guard_budget := Some budget;
   Fun.protect ~finally:(fun () -> active_guard_budget := previous) search
 
-(* One count of created rows, shared by every solve it is passed to. *)
+(* One count of created rows, shared by every solve it is passed to.
+   Negative [n] signals an overflowed charge and trips the limit immediately. *)
 let row_charge ?(on_limit=ignore) = function
   | None -> ignore
   | Some limit ->
     let rows = ref 0 in
     fun n ->
-      if n > limit - !rows then (on_limit !rows; raise Projection_limit);
+      if n < 0 || n > limit - !rows then (on_limit !rows; raise Projection_limit);
       rows := !rows + n
 
 let charge_guard_rows ?(kind=Guard_other_rows) rows =
@@ -1816,18 +1817,37 @@ let charge_choice_arms ~charge arms =
   match choice_expansion_cost arms with
   | Some 0 -> ()
   | Some visits -> charge visits
-  | None -> charge max_int; charge 1
+  | None -> charge (-1)
 
-let dedup_extrema ~cmp_v pairs =
+(* Deduplicate structurally identical extrema (including swapped arms),
+   stopping once unique extrema exceed [limit] expansion visits so oversized
+   inputs fail without quadratic pair scanning. *)
+let dedup_extrema_pair ~cmp_v ~limit optis suboptis =
   let same (a1, b1) (a2, b2) =
     (equal_w ~cmp_v a1 a2 && equal_w ~cmp_v b1 b2) ||
     (equal_w ~cmp_v a1 b2 && equal_w ~cmp_v b1 a2) in
-  let rec go seen acc = function
-    | [] -> List.rev acc
+  let step prod total =
+    if prod > max_int / 2 then None
+    else
+      let next = prod * 2 in
+      if next > max_int - total then None
+      else Some (next, total + next) in
+  let rec go prod total seen acc = function
+    | [] -> List.rev acc, prod, total, false
     | p :: rest ->
-      if List.exists (same p) seen then go seen acc rest
-      else go (p :: seen) (p :: acc) rest in
-  go [] [] pairs
+      if List.exists (same p) seen then go prod total seen acc rest
+      else
+        let acc = p :: acc in
+        match step prod total with
+        | None -> List.rev acc, prod, total, true
+        | Some (prod', total') ->
+          if total' > limit then List.rev acc, prod', total', true
+          else go prod' total' (p :: seen) acc rest in
+  let optis', prod, total, exceeded = go 1 0 [] [] optis in
+  if exceeded then optis', []
+  else
+    let suboptis', _, _, _ = go prod total [] [] suboptis in
+    optis', suboptis'
 
 let choices ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
   let arms = choice_arms ~cmp_v ~intro_cho_ineq optis suboptis in
@@ -3969,6 +3989,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
            let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
            let contr_exc = ref None in
+           let split_optis, split_suboptis =
+             dedup_extrema_pair ~cmp_v ~limit:!search_max_rows d_optis d_suboptis in
            let res = map_some
                (fun opti_subopti ->
                   (* eqs come from opti, ineqs from both *)
@@ -3996,8 +4018,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     then contr_exc := Some e;
                     None)
                (choices ~charge:(search_row_charge "abd_branches.choices")
-                  ~cmp_v ~intro_cho_ineq:true
-                  (dedup_extrema ~cmp_v d_optis) (dedup_extrema ~cmp_v d_suboptis)) in
+                  ~cmp_v ~intro_cho_ineq:true split_optis split_suboptis) in
            if !nodeadcode && res=[] && !contr_exc<>None
            then (deadcode_flag := true; raise (unsome !contr_exc))
            else (
@@ -4907,19 +4928,26 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
   (* The derived inequalities are candidates below, so they cannot also
      be premises of their own redundancy checks. *)
   let ineqs = project ~cmp_v ~cmp_w init_ineqs more_eq_ineqn in
-  (* FIXME:  ~intro_cho_ineq:true? *)
-  let opti_subopti = case_split "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
-      (dedup_extrema ~cmp_v (g_optis @ optis))
-      (dedup_extrema ~cmp_v (g_suboptis @ suboptis)) in
-  (* Keep the union of atoms kept for each disjunct. *)
-  let ineqn, _ = List.fold_left
-      (fun (ineqn, cands) cho ->
-         let o_ineqn = ineqn_of_eqineq_w cho in
-         let ineqs = project ~cmp_v ~cmp_w ineqs o_ineqn in
-         let _, more_ineqn, dropped =
-           keep_nonredund ~cmp_v ~cmp_w ~check:(sorted_strict_sat ~cmp_v ~cmp_w) ineqs cands in
-         more_ineqn @ ineqn, dropped)
-      ([], more_ineqn @ ineqn) opti_subopti in
+  let cands = more_ineqn @ ineqn in
+  let ineqn =
+    if cands = [] then []
+    else
+      (* FIXME:  ~intro_cho_ineq:true? *)
+      let split_optis, split_suboptis =
+        dedup_extrema_pair ~cmp_v ~limit:!search_max_rows
+          (g_optis @ optis) (g_suboptis @ suboptis) in
+      let opti_subopti = case_split "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
+          split_optis split_suboptis in
+      (* Keep the union of atoms kept for each disjunct. *)
+      let ineqn, _ = List.fold_left
+          (fun (ineqn, cands) cho ->
+             let o_ineqn = ineqn_of_eqineq_w cho in
+             let ineqs = project ~cmp_v ~cmp_w ineqs o_ineqn in
+             let _, more_ineqn, dropped =
+               keep_nonredund ~cmp_v ~cmp_w ~check:(sorted_strict_sat ~cmp_v ~cmp_w) ineqs cands in
+             more_ineqn @ ineqn, dropped)
+          ([], cands) opti_subopti in
+      ineqn in
   (* For now, optis and suboptis are filtered only in
      [prune_single_redund] at the beginning. *)
   (*[* Format.printf "NumS.prune_redund: result@\nineqn=@ %a@\n%!"
@@ -4934,10 +4962,15 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
     missing = [] ||
     let eqn, ineqn, opt, sub = split_flatten ~cmp_v missing in
     let uni_v _ = false in
+    let charge = traced_row_charge "prune_redund.entails" in
     try
-      let eqs, ineqs, opts, subs = solve ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
-      implies ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
-    with Terms.Contradiction _ -> true in
+      let eqs, ineqs, opts, subs =
+        solve ~charge ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
+      let opts, subs = dedup_extrema_pair ~cmp_v ~limit:!search_max_rows opts subs in
+      implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
+    with
+    | Terms.Contradiction _ -> true
+    | Projection_limit -> false in
   if not (has_extremum guard || has_extremum formula) ||
      (allow_weakening || entails candidate formula) && entails formula candidate
   then candidate else formula
@@ -5078,8 +5111,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
-           let split_optis = dedup_extrema ~cmp_v optis
-           and split_suboptis = dedup_extrema ~cmp_v suboptis in
+           let split_optis, split_suboptis =
+             dedup_extrema_pair ~cmp_v ~limit:!search_max_rows optis suboptis in
            let regions = map_some
              (fun opti_subopti ->
                 try
