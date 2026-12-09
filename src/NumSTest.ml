@@ -305,6 +305,43 @@ let tests = "NumS" >::: [
         assert_bool "fallback does not assert unguarded i <= k + l + M"
           (not (implies_cnj (satisfiable_exn ans_guard)
                   (numeric_formula ("i ≤ k + l + " ^ ms)))));
+      "min_int common equation survives negated orientation" >:: (fun () ->
+        (* When a common equation has constant -min_int = max_int + 1 in the
+           initial orientation (n - i - min_int = 0), orient_expandable_eq and
+           expand_atom_opt flip it to i - n + min_int = 0 instead of dropping it. *)
+        let min_s = string_of_int min_int in
+        let brs_min = [
+          [], numeric_formula ("n = i + " ^ min_s ^ " ∧ 0 ≤ i");
+          [], numeric_formula ("n = i + " ^ min_s ^ " ∧ i ≤ 0");
+        ] in
+        let preserve_min = vars_of_list [i; n] in
+        let _, _, ans_min, dsj_min = disjelim q ~target_vs:(VarSet.singleton n)
+            ~preserve:preserve_min ~bvs:preserve_min ~param_bvs:preserve_min
+            ~guess:false ~initstep:false brs_min in
+        let expected = numeric_formula ("n = i + " ^ min_s) in
+        assert_bool "common equation n = i + min_int is preserved in ans"
+          (implies_cnj (satisfiable_exn ans_min) expected);
+        List.iter (fun br ->
+            assert_bool "projected polytope preserves n = i + min_int"
+              (implies_cnj (satisfiable_exn br) expected))
+          dsj_min);
+      "exact transitive closure replaces looser oversized path with tighter one" >:: (fun () ->
+        (* In exact mode (triggered by an unrelated M*(M-1) variable coefficient),
+           if region 1 has both a looser path i <= j + M, j <= n + M (sum 2*M)
+           and a tighter path i <= k, k <= n (sum 0), exact closure replaces the
+           oversized edge so i <= max(n, m) is still generated. *)
+        let brs_tight = [
+          [], numeric_formula
+            ("i ≤ j + " ^ ms ^ " ∧ j ≤ n + " ^ ms ^ " ∧ i ≤ k ∧ k ≤ n" ^
+             " ∧ l1 + 1/" ^ ms ^ " l2 ≤ k0 ∧ k0 ≤ 1/" ^ ms1 ^ " l2");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let preserve_tight = vars_of_list [i; j; k; n; m; l1; l2] in
+        let _, _, ans_tight, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve:preserve_tight ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs_tight in
+        assert_bool "tighter path i <= n survives alongside oversized i <= n + 2*M"
+          (implies_cnj (satisfiable_exn ans_tight) (numeric_formula "i ≤ max(n, m)")));
     ]);
   "a pair of reflections exposes the positive definite form to synthesis" >:: (fun () ->
     let params = List.map (fun n -> VNam (Int_sort,n)) ["i";"j";"k"] in

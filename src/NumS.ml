@@ -758,6 +758,12 @@ let row_fits_sides (vars, cst, _ as row) =
 
 let can_expand_w w = row_fits_int (norm_by_gcd w)
 
+let orient_expandable_eq w =
+  if can_expand_w w then Some w
+  else
+    let neg = mult !/(-1) w in
+    if can_expand_w neg then Some neg else None
+
 let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
 
 let denom_of_num k =
@@ -857,7 +863,11 @@ let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
 
 let expand_atom_opt equ w =
   let row = norm_by_gcd w in
-  if row_fits_int row then Some (expand_atom_row equ row) else None
+  if row_fits_int row then Some (expand_atom_row equ row)
+  else if equ then
+    let neg_row = norm_by_gcd (mult !/(-1) w) in
+    if row_fits_int neg_row then Some (expand_atom_row true neg_row) else None
+  else None
 
 (* Internal elimination uses unbounded rationals. A row is already known to
    be contradictory here; attaching printable source terms is optional. *)
@@ -1020,15 +1030,19 @@ let ineq_transitive_cl ~cmp_v edge_l =
 
 (* Transitive closure modulo constants in exact rationals. *)
 let w_transitive_cl edge_l =
+  let add_tighter key (cst, loc) edges =
+    match CombPairMap.find_opt key edges with
+    | Some (old_cst, _) when old_cst >=/ cst -> edges
+    | _ -> CombPairMap.add key (cst, loc) edges in
   let nodes, edges =
     List.fold_left (fun (nodes, edges) (t1, t2, cst, loc) ->
         let nodes = CombMap.add t2 dummy_loc (CombMap.add t1 loc nodes) in
-        let edges = CombPairMap.add (t1, t2) (cst, loc) edges in
+        let edges = add_tighter (t1, t2) (cst, loc) edges in
         nodes, edges)
       (CombMap.empty, CombPairMap.empty) edge_l in
   let edges =
     CombMap.fold (fun i lc edges ->
-        CombPairMap.add (i, i) (!/0, lc) edges)
+        add_tighter (i, i) (!/0, lc) edges)
       nodes edges in
   let node_keys = List.map fst (CombMap.bindings nodes) in
   List.fold_left (fun edges k ->
@@ -1037,21 +1051,13 @@ let w_transitive_cl edge_l =
           | None -> edges
           | Some (c1, lc1) ->
             List.fold_left (fun edges j ->
-                if CombPairMap.mem (i, j) edges then edges
-                else match CombPairMap.find_opt (k, j) edges with
-                  | None -> edges
-                  | Some (c2, lc2) ->
-                    CombPairMap.add (i, j) (c1 +/ c2, loc_union lc1 lc2) edges)
+                match CombPairMap.find_opt (k, j) edges with
+                | None -> edges
+                | Some (c2, lc2) ->
+                  add_tighter (i, j) (c1 +/ c2, loc_union lc1 lc2) edges)
               edges node_keys)
         edges node_keys)
     edges node_keys
-
-let pr_transitive_cl ~cmp_v ppf edges =
-  let ineqn = CombPairMap.fold
-    (fun key (cst, lc) ineqn ->
-      unsplit_sides_w ~cmp_v (key, cst, lc)::ineqn)
-    edges [] in
-  pr_ineqn ppf ineqn
 
 (* Transitive-closure table for [disjelim_aux]. Keeps the legacy [Hashtbl]
    key order when every variable coefficient fits in [int], and switches to
@@ -1064,6 +1070,14 @@ module type SideTable = sig
   val fold : (key -> num * loc -> 'a -> 'a) -> t -> 'a -> 'a
   val unsplit : cmp_v:(var_name -> var_name -> int) -> key * num * loc -> w
 end
+
+let pr_transitive_cl (type k t)
+    (module S : SideTable with type key = k and type t = t) ~cmp_v ppf edges =
+  let ineqn = S.fold
+    (fun key (cst, lc) ineqn ->
+      S.unsplit ~cmp_v (key, cst, lc)::ineqn)
+    edges [] in
+  pr_ineqn ppf ineqn
 
 module TermSideTable : SideTable = struct
   type key = term * term
@@ -4868,13 +4882,17 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
           proves (eqs, ineqs)
         with Terms.Contradiction _ -> false in
       let params = fvs_w order in
+      let expandable_arm =
+        if equation then orient_expandable_eq arm
+        else if can_expand_w arm then Some arm
+        else None in
       if List.for_all proves polytopes then
-        if can_expand_w arm then Some (Right ([], arm)) else None
-      else if initstep && can_expand_w arm && can_expand_w order &&
+        map_opt expandable_arm (fun arm -> Right ([], arm))
+      else if initstep && expandable_arm <> None && can_expand_w order &&
           VarSet.cardinal params = 1 &&
           VarSet.subset params param_bvs && VarSet.is_empty (VarSet.inter params target_vs) &&
           List.for_all under_order polytopes
-      then Some (Right ([order], arm))
+      then map_opt expandable_arm (fun arm -> Right ([order], arm))
       (* Defer mixed-parameter guesses until the result interface settles. *)
       else if guess && List.exists (fun w ->
           VarSet.cardinal (VarSet.diff (fvs_w w) target_vs) > 1) [w1; w2]
@@ -4936,8 +4954,9 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
           not (zero_p (subst_w ~cmp_v known row))) common
     | _ -> common_equations in
   (* Drop unrepresentable equations before redundancy checks so they neither
-     fail export nor cause representable inequalities to be pruned away. *)
-  let common_equations = List.filter can_expand_w common_equations in
+     fail export nor cause representable inequalities to be pruned away.
+     Try both orientations so a [min_int] constant is not lost to [-min_int]. *)
+  let common_equations = map_some orient_expandable_eq common_equations in
   (*[* Format.printf
     "NumS.disjelim: polytope-ineqs=@\n%a@\nfaces=@\n%a@\nequations=@\n%a@\n%!"
     (pr_line_list "| " pr_ineqs) (List.map snd polytopes)
@@ -5259,7 +5278,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
              Format.printf
              "NumS.disjelim: subopti step@\nleft=%a;@ right=%a@\nptope=%a@\n%!"
              pr_ineqn left pr_suboptis right
-             (pr_transitive_cl ~cmp_v) ptope; *]*)
+             (pr_transitive_cl (module SubS) ~cmp_v) ptope; *]*)
            List.fold_left (fun suboptis ->
                function
                | Left (_, w_c, _ as w, w_key, lc) as cand ->
