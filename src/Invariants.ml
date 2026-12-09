@@ -480,7 +480,7 @@ let hidden_extremum_budget_msg =
 
 (* Explicit iteration and numeric budget stops; term-abduction step timeouts
    are excluded because discarding the only valid type can spin term search. *)
-let is_solver_limit = function
+let is_solver_limit_with (flags : Defs.solver_flags) = function
   | NoAnswer (Type_sort, "Answers do not converge", _, _) -> true
   | NoAnswer (Num_sort, msg, _, _) ->
     msg = NumS.abd_projection_limit_msg
@@ -488,9 +488,17 @@ let is_solver_limit = function
     || msg = NumS.guard_search_limit_msg
     || msg = NumS.guard_projection_limit_msg
     || (msg = "numerical abduction failed"
-        && (!NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag))
+        && (flags.num_timeout || flags.num_candidates || flags.num_fail))
   | Contradiction (Num_sort, msg, _, _) -> msg = hidden_extremum_budget_msg
   | _ -> false
+
+let is_solver_limit exn =
+  is_solver_limit_with
+    { Defs.empty_solver_flags with
+      num_timeout = !NumS.abd_timeout_flag;
+      num_candidates = !NumS.abd_candidates_flag;
+      num_fail = !NumS.abd_fail_flag }
+    exn
 
 let owner_predicate q b = PredVarU (q.find_chi b, TVar b, dummy_loc)
 
@@ -1161,6 +1169,38 @@ let check_hidden_extrema_clauses q_ops ~owners ~brs sol residual =
   | Covered replaced -> replaced
   | Export _ -> assert false
 
+type q_view = q_with_bvs
+
+let make_q_view ~op ~positive_b ~is_chiK ~add_b_vs_of ~b_vs ~b_qvs ~b_renaming
+    ~add_bchi ~chiK_anchor ~get_recbvs ~param_renaming ~find_b ~find_b_of_v
+    ~find_chi ~allbvs ~allchi ~negbs ~recover_escaping : q_view = {
+  op;
+  cmp_v = op.cmp_v;
+  uni_v = op.uni_v;
+  positive_b;
+  is_chiK;
+  add_b_vs_of;
+  b_vs;
+  b_qvs;
+  b_renaming;
+  add_bchi;
+  chiK_anchor;
+  get_recbvs;
+  param_renaming;
+  find_b;
+  find_b_of_v;
+  find_chi;
+  allbvs;
+  allchi;
+  negbs;
+  recover_escaping;
+}
+
+let check_hidden_extrema_live q ~written ~brs ~rol ~sol residual =
+  match check_hidden_extrema q ~can_export:false ~written ~brs rol sol residual with
+  | Covered replaced -> replaced
+  | Export _ -> assert false
+
 (* 10 *)
 let strat q bvs b ans =
   let (_, ans_r), ans = fold_map
@@ -1717,8 +1757,12 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
 
 let neg_constrns = ref true
 
-let empty_disc = {at_typ=[],VarMap.empty; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
-let empty_dl = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
+type discard_entry =
+  (var_name list * subst,
+   NumDefs.formula, OrderDefs.formula, LatticeDefs.formula, unit) sep_sorts
+
+let empty_disc : discard_entry = {at_typ=[],VarMap.empty; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
+let empty_dl : Abduction.discarded = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
 
 (* A call can exclude an input pattern if every legal assignment strategy
    has a play reaching the call. Separate samples can use different plays. *)
@@ -3426,10 +3470,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     Trace.solve_end "failed-after-convergence" !last_pass;
     Printexc.raise_with_backtrace exn bt
 
-let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
-  timeout_flag := false;
-  unfinished_postcond_flag := false;
-  let run () = solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs in
+let with_assertion_settings ~uses_pos_assertions run =
   if not uses_pos_assertions || !same_with_assertions then run () else
   let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
   let restore () =
@@ -3439,3 +3480,10 @@ let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_ass
   NumS.prefer_bound_to_local := true;
   try let result = run () in restore (); result
   with err -> restore (); raise err
+
+let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
+  timeout_flag := false;
+  unfinished_postcond_flag := false;
+  with_assertion_settings ~uses_pos_assertions (fun () ->
+      solve_constraints check_only arms on_unreachable_arm written q_ops
+        new_ex_types exty_res_chi brs)

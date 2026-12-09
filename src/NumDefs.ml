@@ -584,3 +584,9 @@ let pr_nsubst ppf sb =
 let term_no_parens t = match strip_zero_addends t with
   | Lin (1, 1, _) | Cst _ -> true
   | _ -> false
+
+type ratio = Num.num
+let ratio_of_pair a b = Num.(num_of_int a // num_of_int b)
+let div_ratio a b = Num.(a // b)
+let inv_ratio a = Num.(num_of_int 1 // a)
+let equal_ratio a b = Num.(a =/ b)

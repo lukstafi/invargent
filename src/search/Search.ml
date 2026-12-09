@@ -1,0 +1,1044 @@
+(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
+    {!Sort.LEGACY} (#349).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+open Defs
+open Terms
+open Aux
+open Problem
+
+(* Constants kept internal (not exposed in [Invariants.mli] and never toggled). *)
+let drop_crossparam_at_strengthening = true
+let use_solution_in_postcond = false
+
+(* Reuse witness binders when a backtracking retry reproduces an exact variant
+   of the prior proposal (matches [Invariants.retry_witness_names]). *)
+let retry_witness_names ~occupied ~fresh ~parameters (old_vs, old_phi) (vs, phi) =
+  if List.length old_vs <> List.length vs then VarMap.empty
+  else
+    try
+      let names = List.fold_left2 (fun names v old ->
+          if v = old then names
+          else if var_sort v = var_sort old && VarSet.mem v fresh &&
+                  not (VarSet.mem v parameters || VarSet.mem old occupied)
+          then VarMap.add v old names
+          else raise Not_found) VarMap.empty vs old_vs in
+      if VarMap.is_empty names then names
+      else
+        let renamed = hvsubst_formula names phi in
+        if subformula renamed old_phi && subformula old_phi renamed then names
+        else VarMap.empty
+    with Not_found -> VarMap.empty
+
+let clear_num_budget_flags (f : solver_flags) : solver_flags =
+  { f with num_timeout = false; num_candidates = false; num_fail = false }
+
+(* Each [Abduction.abd] attempt resets its own abduction flags; preserve
+   loop-level flags ([deadcode], [iter_timeout], [unfinished_postcond]) while
+   replacing the seven per-attempt abduction flags with the latest attempt's. *)
+let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_flags = {
+  call with
+  deadcode = base.deadcode || call.deadcode;
+  iter_timeout = base.iter_timeout || call.iter_timeout;
+  unfinished_postcond = base.unfinished_postcond || call.unfinished_postcond;
+}
+
+module Make
+    (L : sig val sorts : Sort.packed list end)
+    (_ : Sort.NUM)
+    (Host : Sort.HOST)
+    (Legacy : Sort.LEGACY) = struct
+  module MS = Sorts.Make (L)
+
+  type state = {
+    phase : Phase.t;
+    discard : Host.discard;
+    solution : solution;
+    residual : formula;
+    retry_proposal : answer Pred.Map.t option;
+    flags : solver_flags;
+    seen_finite_states : Sorts.finite_history;
+  }
+
+  type converged = {
+    final_round : int;
+    residual : formula;
+    solution : solution;
+  }
+
+  type descent = {
+    d_phase : Phase.t;
+    d_seen_finite_states : Sorts.finite_history;
+  }
+
+  type run_outcome =
+    | Run_ok of converged
+    | Backtrack of failure * descent
+    | Abort of failure * descent
+
+  type step_outcome =
+    | Step_converged of converged
+    | Step_advance_no_cut of state
+    | Step_continue of {
+        next : state;
+        cuts : formula;
+        retry_proposal : answer Pred.Map.t;
+        residual_for_retry : formula;
+        pure_finite_only : bool;
+      }
+    | Step_backtrack of failure
+    | Step_abort of failure
+
+  let solve ~(settings : Settings.t) ~check_only ~arms ?on_unreachable_arm
+      ?written q_ops new_ex_types exty_res_chi brs =
+    let q, orig_ren = Quantifier.create q_ops in
+    let upward_of = Quantifier.upward_of q in
+    let tpar_vs = Hashtbl.create 16 in
+    List.iter (fun (prem, concl) ->
+        let record = function
+          | PredVarB (_, _, TVar a, _) -> Hashtbl.replace tpar_vs a ()
+          | PredVarB _ -> assert false
+          | Eqty (TCons (Extype _, [TVar a]), _, _)
+          | Eqty (_, TCons (Extype _, [TVar a]), _) ->
+            Hashtbl.replace tpar_vs a ()
+          | _ -> () in
+        List.iter record prem;
+        List.iter record concl) brs;
+    let raw_neg_brs, brs = List.partition
+        (fun (_, concl) ->
+           List.exists (function CFalse _ -> true | _ -> false) concl)
+        brs in
+    let neg_brs = List.map (fun (prem, concl) ->
+        let more = concat_map snd
+            (List.filter (fun (prem2, _) -> list_diff prem2 prem = []) brs) in
+        more @ prem, concl) raw_neg_brs in
+    let neg_cns = List.map (fun (prem, concl) ->
+        let loc =
+          match List.find (function CFalse _ -> true | _ -> false) concl with
+          | CFalse loc -> loc
+          | _ -> assert false in
+        prem, loc) neg_brs in
+    let search_negatives =
+      List.filter (fun (_, loc) -> not (List.mem loc check_only)) neg_cns in
+    let chi_rec = Hashtbl.create 2 in
+    List.iter (fun (prem, concl) ->
+        List.iter (function
+            | PredVarU (i, TVar b, _) ->
+              Hashtbl.replace chi_rec i ();
+              q.add_bchi b i ~posi:false ~chiK:false
+            | PredVarB (i, TVar b, TVar _, _) ->
+              q.add_bchi b i ~posi:false ~chiK:true
+            | PredVarU _ | PredVarB _ -> assert false
+            | _ -> ()) prem;
+        List.iter (function
+            | PredVarB (i, TVar b, TVar _, _) ->
+              q.add_bchi b i ~posi:true ~chiK:true
+            | PredVarB _ -> assert false
+            | _ -> ()) concl) brs;
+    List.iter (fun (prem, _) ->
+        List.iter (function
+            | PredVarU (i, TVar b, _) when not (Hashtbl.mem q.b_renaming b) ->
+              Hashtbl.replace chi_rec i ();
+              q.add_bchi b i ~posi:false ~chiK:false
+            | PredVarB (i, TVar b, TVar _, _)
+              when q.is_chiK i && not (Hashtbl.mem q.b_renaming b) ->
+              q.add_bchi b i ~posi:false ~chiK:true
+            | _ -> ()) prem) raw_neg_brs;
+    List.iter (fun (_, concl) ->
+        List.iter (function
+            | PredVarU (i, TVar a, _) when q.is_chiK i ->
+              Hashtbl.add q.chiK_anchor i a
+            | PredVarU (i, TVar b, _) when not (q.is_chiK i) ->
+              q.add_bchi b i ~posi:true ~chiK:false
+            | PredVarU _ -> assert false
+            | _ -> ()) concl) brs;
+    List.iter (fun (_, concl) ->
+        List.iter (function
+            | PredVarU (i, TVar a, _)
+              when q.is_chiK i && not (Hashtbl.mem q.chiK_anchor i) ->
+              Hashtbl.add q.chiK_anchor i a
+            | _ -> ()) concl) raw_neg_brs;
+    let exty_of_chi = Hashtbl.create 4 in
+    List.iter (fun (ety, _) ->
+        match Hashtbl.find sigma (Extype ety) with
+        | _, (PredVarB (chi, _, _, _)) :: _, _, _, _ ->
+          Hashtbl.add exty_of_chi chi ety
+        | _ -> assert false) new_ex_types;
+    let is_rec_exchi exchi =
+      let exty = Hashtbl.find exty_of_chi exchi in
+      Hashtbl.mem exty_res_chi exty in
+    let branches : raw_branch list = List.map (fun (prem, concl) ->
+        let is_nonrec =
+          not (List.exists (function
+              | PredVarU (i, _, _) -> Hashtbl.mem chi_rec i
+              | _ -> false) concl) &&
+          not (List.exists (function
+              | PredVarB (i, _, _, _) -> is_rec_exchi i
+              | _ -> false) prem) in
+        { is_nonrec; prem; concl }) brs in
+    let allow_fractional = Host.allow_fractional branches in
+    let init_solution =
+      List.fold_left (fun acc i ->
+          let p = Quantifier.pred_of_id q i in
+          if Pred.is_postcond p then
+            { acc with rol = Pred.Map.add p ([], []) acc.rol }
+          else
+            { acc with sol = Pred.Map.add p ([], []) acc.sol })
+        { sol = Pred.Map.empty; rol = Pred.Map.empty }
+        (Ints.elements q.allchi) in
+    let last_round = ref (-1) in
+
+    let get_g_par brs0 rol =
+      Pred.Map.mapi (fun pred _ ->
+          try
+            let pv =
+              find_some (fun (br : u_subst_branch) ->
+                  try
+                    Some (find_some (fun (u : chiK_use) ->
+                        if Pred.equal u.pred pred then Some u.param else None)
+                        br.chiK_pos)
+                  with Not_found -> None) brs0 in
+            let pms =
+              find_some (function
+                  | Eqty (v, tpar, lc) when v = tdelta' ->
+                    Some (Eqty (pv, tpar, lc))
+                  | _ -> None)
+                (snd (Pred.Map.find pred rol)) in
+            [], [pms]
+          with Not_found -> [], []) rol in
+
+    let step (st : state) : step_outcome =
+      let round = st.phase.elapsed in
+      last_round := round;
+      let facts = Phase.facts st.phase in
+      Trace.pass ~restart:facts.is_restart ~retry:(st.retry_proposal <> None)
+        ~supplier:facts.recover_caps round;
+      let flags = st.flags in
+      let { sol = sol1; rol = rol1 } = st.solution in
+      try
+        let dropped_from_sol = ref false in
+        let sol1 =
+          if drop_crossparam_at_strengthening && facts.drop_crossparams then
+            Pred.Map.map (fun (vs, cnj) ->
+                vs,
+                List.filter (fun c ->
+                    let cvs = fvs_atom c in
+                    let res =
+                      atom_sort c <> Type_sort &&
+                      VarSet.exists (fun v1 ->
+                          VarSet.exists (fun v2 -> upward_of v1 v2) cvs) cvs in
+                    if res then dropped_from_sol := true;
+                    not res) cnj) sol1
+          else sol1 in
+        let dropped = !dropped_from_sol in
+        let brs0 = Quantifier.sb_brs_PredU q sol1 branches in
+        let g_par = get_g_par brs0 rol1 in
+        let brs1 = Quantifier.sb_brs_PredB q rol1 g_par brs0 in
+        let verif_brs = map_some (fun (br : subst_branch) ->
+            let allconcl = concat_map (fun (br2 : subst_branch) ->
+                if subformula br2.prem br.prem then br2.concl else []) brs1 in
+            let dead_case =
+              try
+                ignore (MS.satisfiable q MS.empty_state (br.prem @ allconcl));
+                false
+              with Contradiction _ -> true in
+            if dead_case then None
+            else Some { br with concl = allconcl }) brs1 in
+        let guard =
+          Pred.Map.fold (fun _ (_, cnj) acc -> acc @ cnj) sol1 [] in
+        let include_postconds =
+          facts.postconditions || settings.early_postcond_abd in
+        let bvs = Quantifier.bparams ~include_postconds q in
+        let pc_step_res : (postcond_step, failure) result =
+          if not facts.postconditions then
+            Ok {
+              sol = sol1;
+              branches = brs1;
+              abdsjelim = [];
+              dissoc_abdsj = false;
+              g_rol = rol1;
+              g_rol_brs =
+                List.map (fun (p, ans) -> p, ans, []) (Pred.Map.bindings rol1);
+            }
+          else
+            let g_collect broad =
+              collect (concat_map (fun (br : subst_branch) ->
+                  if br.is_nonrec || broad then
+                    List.map (fun (u : chiK_use) ->
+                        let phi = Eqty (tdelta, u.arg, u.loc) :: br.prem @ br.concl in
+                        Pred.id u.pred, (br.prem, phi)) br.chiK_pos
+                  else []) verif_brs) in
+            let g_rol_map = g_collect (not facts.initial) in
+            let g_rol_all =
+              if facts.initial then lazy (g_collect true) else lazy [] in
+            let abdsjelim_acc = ref [] in
+            let dissoc_acc = ref false in
+            let disjelim_err = ref None in
+            let g_rol_brs = List.map (fun (pred, (_, old_ans)) ->
+                let i = Pred.id pred in
+                let anchor =
+                  try Hashtbl.find q.chiK_anchor i
+                  with Not_found -> assert false in
+                match !disjelim_err with
+                | Some _ -> pred, ([], []), []
+                | None ->
+                  try
+                    let previous_type = find_map (function
+                        | Eqty (TVar v, t, _) when v = delta -> Some t
+                        | Eqty (t, TVar v, _) when v = delta -> Some t
+                        | _ -> None) old_ans in
+                    let cnjs =
+                      try List.assoc i g_rol_map
+                      with Not_found -> List.assoc i (Lazy.force g_rol_all) in
+                    let param_bvs =
+                      VarSet.filter (fun v ->
+                          let b1 =
+                            try q.find_b_of_v v with Not_found -> v in
+                          upward_of b1 anchor && not (q.param_renaming v))
+                        bvs in
+                    let up_of_anchor v = upward_of v anchor in
+                    let residuum =
+                      if use_solution_in_postcond then st.residual else [] in
+                    match
+                      Host.disjelim q_ops ?previous_type ~previous:old_ans
+                        ~bvs ~param_bvs ~up_of_anchor
+                        ~do_num:facts.num_postconditions
+                        ~guess:facts.guess
+                        ~initstep:facts.initial
+                        ~residuum cnjs
+                    with
+                    | Error f ->
+                      disjelim_err := Some f;
+                      pred, ([], []), []
+                    | Ok (dissoc, g_abd, (g_vs, g_ans), g_brs) ->
+                      dissoc_acc := !dissoc_acc || dissoc;
+                      abdsjelim_acc := g_abd @ !abdsjelim_acc;
+                      let ans = g_vs, g_ans in
+                      pred,
+                      (if facts.initial then connected [delta] ans else ans),
+                      g_brs
+                  with Not_found -> pred, ([], []), [])
+                (Pred.Map.bindings rol1) in
+            match !disjelim_err with
+            | Some f -> Error f
+            | None ->
+              let abdsjelim = List.filter (function
+                  | Eqty (TVar v, TCons (cn, _), _) when cn = tuple ->
+                    not (Hashtbl.mem tpar_vs v)
+                  | _ -> true) !abdsjelim_acc in
+              let lift_ex_types pred (g_vs, g_ans) =
+                let fvs = VarSet.diff (fvs_formula g_ans)
+                    (vars_of_list [delta; delta']) in
+                let localvs = VarSet.inter (vars_of_list g_vs) fvs in
+                let anchor =
+                  try Hashtbl.find q.chiK_anchor (Pred.id pred)
+                  with Not_found -> assert false in
+                let pvs, e_vs = VarSet.partition
+                    (fun v -> upward_of v anchor) fvs in
+                let e_vs = VarSet.elements e_vs in
+                let pvs = VarSet.elements (VarSet.diff pvs localvs) in
+                let pvs, _uvs = List.partition
+                    (fun v -> not (q.uni_v v) || VarSet.mem v bvs) pvs in
+                let targs = List.map (fun v -> TVar v) pvs in
+                let tpar = TCons (tuple, targs) in
+                e_vs, Eqty (tdelta', tpar, dummy_loc) :: g_ans in
+              let context =
+                VarSet.union (fvs_formula guard) (fvs_formula abdsjelim) in
+              let occupied, fixed = List.fold_left
+                  (fun (seen, shared) (_, (_, ans), brs_i) ->
+                     let names = VarSet.union (fvs_formula ans)
+                         (vars_of_map fvs_formula brs_i) in
+                     VarSet.union seen names,
+                     VarSet.union shared (VarSet.inter seen names))
+                  (context, context) g_rol_brs in
+              let rol1_list = Pred.Map.bindings rol1 in
+              let _, g_rol_pairs = rev_fold_map2
+                  (fun used (p1, old) (p2, (fresh, _ as incoming), brs_i) ->
+                     assert (Pred.equal p1 p2);
+                     let lifted = lift_ex_types p1 incoming in
+                     let fresh = VarSet.diff (vars_of_list fresh) fixed in
+                     let names, tpar, (vs, phi as result) =
+                       MS.converge q.op ~occupied:used ~fresh
+                         ~guard ~branches:brs_i ~initstep:facts.initial
+                         ~recover_caps:facts.recover_caps
+                         ~check_only:(not facts.widen)
+                         old lifted in
+                     let names, (vs, _ as result) =
+                       match st.retry_proposal with
+                       | None -> names, result
+                       | Some previous ->
+                         let occupied = add_vars (varmap_codom names)
+                             (VarSet.union used (fvs_formula phi)) in
+                         let extra =
+                           retry_witness_names ~occupied ~fresh
+                             ~parameters:(fvs_typ tpar)
+                             (Pred.Map.find p1 previous) result in
+                         let rename v =
+                           try VarMap.find v extra with Not_found -> v in
+                         varmap_merge (VarMap.map rename names) extra,
+                         (List.map rename vs, hvsubst_formula extra phi) in
+                     let anchor = Hashtbl.find q.chiK_anchor (Pred.id p1) in
+                     if vs <> [] then
+                       q.add_b_vs_of anchor
+                         (varmap_of_assoc (List.map (fun v -> v, v) vs));
+                     let brs_i = List.map (hvsubst_formula names) brs_i in
+                     let used =
+                       VarMap.fold (fun _ v acc -> VarSet.add v acc) names used in
+                     used, ((p1, tpar), (p1, result, brs_i)))
+                  occupied (List.rev rol1_list) (List.rev g_rol_brs) in
+              let tpars, g_rol_brs = List.split g_rol_pairs in
+              let g_rol = List.fold_left (fun m (p, ans2, _) ->
+                  Pred.Map.add p ans2 m) Pred.Map.empty g_rol_brs in
+              let g_par = get_g_par brs0 g_rol in
+              let esb = List.map (fun (p, tpar) ->
+                  let n = Extype (Hashtbl.find exty_of_chi (Pred.id p)) in
+                  n, fun _old -> TCons (n, [tpar])) tpars in
+              let esb_formula = List.map (function
+                  | Eqty (t1, t2, lc) ->
+                    Eqty (n_subst_typ esb t1, n_subst_typ esb t2, lc)
+                  | a -> a) in
+              let sol1 = Pred.Map.mapi (fun pred (vs, old_phi) ->
+                  let i = Pred.id pred in
+                  let recover_escaping =
+                    try Hashtbl.find q.recover_escaping i
+                    with Not_found -> VarMap.empty in
+                  let phi =
+                    subst_formula recover_escaping (esb_formula old_phi) in
+                  match List.find_opt (not % q.positive_b) (q.find_b i) with
+                  | None -> vs, phi
+                  | Some b ->
+                    let fvs = VarSet.elements
+                        (VarSet.diff (fvs_formula phi)
+                           (vars_of_list (delta :: delta' :: vs))) in
+                    let ibvs = Hashtbl.find q.b_vs b in
+                    let rvs = List.filter (fun v ->
+                        VarSet.mem v ibvs && not (List.mem v vs)) fvs in
+                    let nvs = List.filter (fun v -> q.cmp_v b v = Left_of) fvs in
+                    let nvs =
+                      varmap_of_assoc (List.map (fun v -> v, freshen_var v) nvs) in
+                    let escaping_sb = Quantifier.renaming_sb nvs in
+                    Hashtbl.replace q.recover_escaping i
+                      (varmap_merge escaping_sb recover_escaping);
+                    let phi = subst_formula escaping_sb phi in
+                    if not (VarMap.is_empty nvs) then q.add_b_vs_of b nvs;
+                    varmap_codom nvs @ rvs @ vs, phi) sol1 in
+              let brs0 = Quantifier.sb_brs_PredU q sol1 branches in
+              let brs1 = Quantifier.sb_brs_PredB q g_rol g_par brs0 in
+              Ok {
+                sol = sol1;
+                branches = brs1;
+                abdsjelim;
+                dissoc_abdsj = !dissoc_acc;
+                g_rol;
+                g_rol_brs;
+              } in
+        match pc_step_res with
+        | Error f ->
+          (* [DisjElim.disjelim] sits outside the [answer] handler in [Invariants.ml],
+             so failures unwind past enclosing [finish] frames. *)
+          Step_abort { f with flags = merge_flags flags f.flags }
+        | Ok pc ->
+          let sol1 = pc.sol in
+          let neg_cns1 = List.map (fun (prem, loc) ->
+              Quantifier.sb_formula_pred q false pc.g_rol sol1 prem, loc)
+              search_negatives in
+          let bvs = Quantifier.bparams ~include_postconds q in
+          let recbvs = q.get_recbvs () in
+          let nonparam_vars =
+            List.fold_left (fun acc b ->
+                try
+                  let chi = q.find_chi b in
+                  if q.is_chiK chi then VarSet.union acc (Hashtbl.find q.b_vs b)
+                  else acc
+                with Not_found -> acc)
+              VarSet.empty q.negbs in
+          let early_chiKbs =
+            if include_postconds then VarSet.empty
+            else VarSet.diff (Quantifier.bparams ~include_postconds:true q) bvs in
+          let abd_brs : abd_branch list = List.map (fun (br : subst_branch) ->
+              let chi_pos = List.map (fun (u : chi_use) ->
+                  match u.arg with
+                  | TVar b ->
+                    (match Pred.Map.find_opt u.pred sol1 with
+                     | Some (vs, _) ->
+                       u.pred, Quantifier.matchup_vars ~self_owned:true q b vs
+                     | None -> u.pred, VarMap.empty)
+                  | _ -> assert false) br.chi_pos in
+              let concl =
+                if include_postconds then br.concl
+                else
+                  List.filter (fun a ->
+                      VarSet.is_empty (VarSet.inter (fvs_atom a) early_chiKbs))
+                    br.concl in
+              { is_nonrec = br.is_nonrec; chi_pos; prem = br.prem; concl })
+              pc.branches in
+          let abd_brs =
+            if pc.abdsjelim = [] then abd_brs
+            else { is_nonrec = true; chi_pos = []; prem = []; concl = pc.abdsjelim }
+                 :: abd_brs in
+          let xbvs = Hashtbl.fold (fun x xvs acc ->
+              try
+                if q.positive_b x then acc
+                else (Quantifier.pred_of_id q (q.find_chi x), xvs) :: acc
+              with Not_found -> acc) q.b_vs [] in
+          let recover_caller =
+            not (Pred.Map.is_empty rol1) &&
+            st.retry_proposal = None &&
+            facts.widen in
+          let abd_res =
+            Host.abd q.op ~bvs ~xbvs ~orig_ren
+              ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
+              ~allow_fractional
+              ~round ~trace_site:"main" ~recover_caller
+              ~discard:st.discard abd_brs neg_cns1 in
+          match abd_res with
+          | Error f ->
+            Step_backtrack { f with flags = replace_abd_flags ~base:flags ~call:f.flags }
+          | Ok ((_cand_bvs, alien_eqs, (vs, ans)), abd_flags) ->
+            let flags = replace_abd_flags ~base:flags ~call:abd_flags in
+            let split_res =
+              try
+                if settings.check_negatives && facts.check_negatives then
+                  List.iter (MS.check_neg_clause q ans) neg_cns1;
+                let ans_res, more_discard, ans_sol =
+                  MS.split include_postconds ~avs:vs ans ~bvs q in
+                Ok (ans_res, more_discard, ans_sol)
+              with
+              | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+                Error { sort; exn; flags; limit = Host.is_solver_limit flags exn } in
+            match split_res with
+            | Error f -> Step_backtrack f
+            | Ok (ans_res, more_discard, ans_sol) ->
+              let more_discard =
+                if VarMap.is_empty alien_eqs then more_discard
+                else subst_formula alien_eqs more_discard in
+              let ans_sb, _ =
+                let cmp_v v1 v2 =
+                  let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
+                  if c1 && c2 then Same_quant
+                  else if c1 then Left_of
+                  else if c2 then Right_of
+                  else q.op.Defs.cmp_v v1 v2 in
+                let q_op = { q.op with cmp_v } in
+                MS.separate_subst ~avoid:bvs ~bvs ~apply:false q_op ans_res in
+              let flags = { flags with unfinished_postcond = false } in
+              let unfinished_postcond = ref [] in
+              let postcond_forcing = ref [] in
+              let postcond_restarted = ref false in
+              let postcond_flags = ref flags in
+              let rol2 =
+                if not facts.postconditions then rol1
+                else
+                  List.fold_left (fun acc (pred, (gvs, g_ans), g_brs) ->
+                      let i = Pred.id pred in
+                      let tpar, g_ans = List.partition (function
+                          | Eqty (tv, _, _) when tv = tdelta' -> true
+                          | _ -> false) g_ans in
+                      let tpar =
+                        match tpar with
+                        | [Eqty (_, tpar, _)] -> tpar
+                        | _ -> assert false in
+                      let source =
+                        try
+                          Some (List.find (function
+                              | Eqty (tv, _, _) when tv = tdelta -> true
+                              | Eqty (_, tv, _) when tv = tdelta -> true
+                              | _ -> false) g_ans)
+                        with Not_found -> None in
+                      let source, source_vs =
+                        match source with
+                        | Some (Eqty (tv, src, lc)) when tv = tdelta ->
+                          Some (lc, src), fvs_typ src
+                        | Some (Eqty (src, tv, lc)) when tv = tdelta ->
+                          Some (lc, src), fvs_typ src
+                        | _ -> None, VarSet.empty in
+                      let bs =
+                        if not include_postconds then []
+                        else List.filter (not % q.positive_b) (q.find_b i) in
+                      let ds = List.map (fun b -> b, List.assoc b ans_sol) bs in
+                      let dvs, dans = fold_map (fun dvs0 (b, (dvs, dans)) ->
+                          let target, dans = List.partition (function
+                              | Eqty (tv, _, _) when tv = TVar b -> true
+                              | Eqty (_, tv, _) when tv = TVar b -> true
+                              | _ -> false) dans in
+                          let target =
+                            match target with
+                            | [Eqty (tv, tgt, lc)] when tv = TVar b -> Some (tgt, lc)
+                            | [Eqty (tgt, tv, lc)] when tv = TVar b -> Some (tgt, lc)
+                            | [] -> None
+                            | _ :: _ -> assert false in
+                          let sb =
+                            List.map (fun (v, w) -> w, v)
+                              (varmap_to_assoc (Hashtbl.find q.b_renaming b)) in
+                          let sb = List.filter (fun (v, w) -> v <> w) sb in
+                          let sb = Quantifier.renaming_assoc ((b, delta) :: sb) in
+                          let sb, dans =
+                            match source, target with
+                            | None, _ | _, None -> sb, dans
+                            | Some (_, src), Some (tgt, lc) ->
+                              let target_cnj =
+                                unify ~use_quants:false ~sb q.op
+                                  [Eqty (tgt, src, lc)] in
+                              let sb, more_dans =
+                                MS.separate_sep_subst ~keep_uni:true ~apply:true
+                                  q.op target_cnj in
+                              let more_cnj =
+                                assoc_to_formula
+                                  (List.filter (fun (v, _) -> VarSet.mem v source_vs)
+                                     (varmap_to_assoc sb)) in
+                              sb, more_cnj @ more_dans @ dans in
+                          let dvs = List.filter (fun v -> not (VarMap.mem v sb)) dvs in
+                          dvs @ dvs0, subst_formula sb dans) [] ds in
+                      let dvs = gvs @ dvs in
+                      let dans = List.concat dans in
+                      if dans <> [] then (
+                        postcond_flags := { !postcond_flags with unfinished_postcond = true };
+                        unfinished_postcond := dans @ !unfinished_postcond;
+                        let dvs_set = vars_of_list dvs in
+                        let uvs = VarSet.diff dvs_set recbvs in
+                        let q' = Quantifier.modify_uni ~uni_vars:uvs q in
+                        let pbrs : abd_branch list = List.map (fun br ->
+                            let br_vs = fvs_formula br in
+                            let b_ans = List.filter (fun c ->
+                                var_subset (fvs_atom c) br_vs) dans in
+                            { is_nonrec = false; chi_pos = []; prem = br; concl = b_ans })
+                            g_brs in
+                        if facts.forcing then
+                          match
+                            Host.abd q'.op ~bvs:recbvs ~xbvs ~orig_ren
+                              ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
+                              ~allow_fractional
+                              ~round ~trace_site:"postcond"
+                              ~recover_caller:false ~discard:st.discard pbrs []
+                          with
+                          | Ok ((_, p_alien_eqs, (p_vs, dans_ans)), p_flags) ->
+                            assert (VarMap.is_empty p_alien_eqs);
+                            assert (p_vs = []);
+                            postcond_flags :=
+                              replace_abd_flags ~base:!postcond_flags ~call:p_flags;
+                            postcond_forcing := dans_ans @ !postcond_forcing
+                          | Error _ ->
+                            (* Discard postcondition-abduction failure flags,
+                               matching [Invariants.ml:2914-2915]. *)
+                            postcond_restarted := true);
+                      let pvs = fvs_typ tpar in
+                      let localvs = VarSet.diff (vars_of_list dvs) pvs in
+                      let vs = VarSet.elements localvs @ VarSet.elements pvs in
+                      let targs = List.map (fun v -> TVar v) (VarSet.elements pvs) in
+                      let tpar' = TCons (tuple, targs) in
+                      Pred.Map.add pred
+                        (vs, Eqty (tdelta', tpar', dummy_loc) :: dans @ g_ans) acc)
+                    Pred.Map.empty pc.g_rol_brs in
+              let flags = !postcond_flags in
+              let residual, _, ans_sol' =
+                MS.split false ~avs:[] !postcond_forcing ~bvs:recbvs q in
+              let res_state = lazy (MS.satisfiable q MS.empty_state ans_res) in
+              let unproved = List.filter (fun a ->
+                  not (List.exists (eq_atom a) ans_res) &&
+                  match a with
+                  | A _ -> not (MS.implies q (Lazy.force res_state) [a])
+                  | _ -> true) residual in
+              match unproved with
+              | a :: _ ->
+                let sort = atom_sort a in
+                let exn = NoAnswer (sort, "unproved postcondition residual",
+                                    None, formula_loc unproved) in
+                Step_backtrack
+                  { sort; exn; flags; limit = Host.is_solver_limit flags exn }
+              | [] ->
+                let new_sbs, sol2_list =
+                  List.split (List.map (fun (pred, (vs, ans)) ->
+                      let i = Pred.id pred in
+                      let ans = subst_formula ans_sb ans in
+                      let bs = List.filter (not % q.positive_b) (q.find_b i) in
+                      match bs with
+                      | [] -> VarMap.empty, (pred, (vs, ans))
+                      | [b] ->
+                        let dvs, dans = List.assoc b ans_sol in
+                        let _, g_ans = List.assoc b ans_sol' in
+                        let dans =
+                          subst_formula (VarMap.singleton b (tdelta, dummy_loc)) dans in
+                        let vs' = dvs @ vs in
+                        let sb, (_, ans') =
+                          MS.simplify q.op ~bvs (vs', g_ans @ dans @ ans) in
+                        sb, (pred, (vs', ans'))
+                      | _ -> assert false) (Pred.Map.bindings sol1)) in
+                let new_sb = varmap_concat new_sbs in
+                let sol2 = List.fold_left (fun acc (pred, (vs, ans)) ->
+                    let ans = subst_formula new_sb ans in
+                    let ans_vs = fvs_formula ans in
+                    let vs = List.filter (fun v -> VarSet.mem v ans_vs) vs in
+                    Pred.Map.add pred (vs, ans) acc) Pred.Map.empty sol2_list in
+                if Trace.answers_enabled () then (
+                  Pred.Map.iter (fun p ans ->
+                      Trace.answer ~iter_no:round ~kind:Trace.Pre
+                        (Pred.id p) (pr_to_str pr_ans ans)) sol2;
+                  Pred.Map.iter (fun p ans ->
+                      Trace.answer ~iter_no:round ~kind:Trace.Post
+                        (Pred.id p) (pr_to_str pr_ans ans)) rol2);
+                let map_subformula m2 m1 =
+                  List.for_all2 (fun (p2, (_, a2)) (p1, (_, a1)) ->
+                      assert (Pred.equal p2 p1);
+                      subformula a2 a1)
+                    (Pred.Map.bindings m2) (Pred.Map.bindings m1) in
+                let finished1 = facts.postconditions && map_subformula sol2 sol1 in
+                let finished2 = map_subformula rol2 rol1 in
+                let finished3 = map_subformula rol1 rol2 in
+                let finished =
+                  not pc.dissoc_abdsj && not flags.unfinished_postcond &&
+                  not dropped && finished1 && finished2 && finished3 in
+                if not facts.initial && finished then
+                  Step_converged {
+                    final_round = round;
+                    residual = ans_res;
+                    solution = { sol = sol2; rol = rol2 };
+                  }
+                else
+                  let prologue_advance =
+                    if facts.is_prologue_keep_sol && finished then
+                      Phase.next settings st.phase {
+                        postcond_restarted = !postcond_restarted;
+                        request_supplier = false;
+                        pure_finite_progress = false;
+                        prologue_finished = true;
+                      }
+                    else None in
+                  match prologue_advance with
+                  | Some next_phase ->
+                    let next_discard =
+                      if settings.use_prior_discards then st.discard
+                      else Host.no_discard in
+                    Step_advance_no_cut {
+                      phase = next_phase;
+                      discard = next_discard;
+                      solution = { sol = sol1; rol = rol2 };
+                      residual = ans_res;
+                      retry_proposal = None;
+                      flags;
+                      seen_finite_states = st.seen_finite_states;
+                    }
+                  | None ->
+                    if facts.check_recursive_guards && not finished1 &&
+                       st.retry_proposal = None && Host.is_empty_discard st.discard then
+                      Legacy.check_recursive_guards q chi_rec branches
+                        (List.map fst (Pred.Map.bindings sol1));
+                    let pure_progress, next_history =
+                      if st.phase.rounds_left > 0 then false, st.seen_finite_states
+                      else
+                        MS.pure_finite_progress
+                          ~enabled:settings.pure_lattice_bypass
+                          ~history:st.seen_finite_states
+                          ~dissoc_abdsj:pc.dissoc_abdsj
+                          ~dropped_from_sol:dropped
+                          ~rol1 ~rol2 ~sol1 ~sol2
+                          ~sort_discards:(fun s -> Host.sort_discards s st.discard) in
+                    let request_supplier =
+                      facts.can_try_supplier &&
+                      flags.unfinished_postcond &&
+                      finished1 && finished2 && finished3 &&
+                      not pc.dissoc_abdsj && not dropped &&
+                      settings.supplier_pass () in
+                    let events : Phase.events = {
+                      postcond_restarted = !postcond_restarted;
+                      request_supplier;
+                      pure_finite_progress = pure_progress;
+                      prologue_finished = false;
+                    } in
+                    match Phase.next settings st.phase events with
+                    | None ->
+                      let map_diff m2 m1 =
+                        concat_map2 (fun (_, (_, a2)) (_, (_, a1)) ->
+                            formula_diff a2 a1)
+                          (Pred.Map.bindings m2) (Pred.Map.bindings m1) in
+                      let unfinished1 = map_diff sol2 sol1 in
+                      let unfinished2 = map_diff rol2 rol1 in
+                      let unfinished3 = map_diff rol1 rol2 in
+                      let loc = formula_loc
+                          (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
+                      let loc = if loc = dummy_loc then formula_loc ans_res else loc in
+                      let flags = { flags with iter_timeout = true } in
+                      let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
+                      Step_abort { sort = Type_sort; exn; flags; limit = true }
+                    | Some next_phase ->
+                      let pure_finite_only =
+                        MS.is_pure_finite_step
+                          ~enabled:settings.pure_lattice_bypass
+                          ~dissoc_abdsj:pc.dissoc_abdsj
+                          ~dropped_from_sol:dropped
+                          ~rol1 ~rol2 ~sol1 ~sol2 in
+                      let next_discard =
+                        if settings.use_prior_discards then st.discard
+                        else Host.no_discard in
+                      Step_continue {
+                        next = {
+                          phase = next_phase;
+                          discard = next_discard;
+                          solution = { sol = sol2; rol = rol2 };
+                          residual = ans_res;
+                          retry_proposal = None;
+                          flags;
+                          seen_finite_states = next_history;
+                        };
+                        cuts = more_discard;
+                        retry_proposal = pc.g_rol;
+                        residual_for_retry = ans_res;
+                        pure_finite_only;
+                      }
+      with
+      | Sorts.Inconsistent_proposal (sort, exn) ->
+        Step_backtrack { sort; exn; flags; limit = Host.is_solver_limit flags exn }
+      | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+        (* Exceptions from [Legacy.check_recursive_guards] or other unguarded
+           steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
+        Step_abort { sort; exn; flags; limit = Host.is_solver_limit flags exn } in
+
+    (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
+       rebased onto #339/#366):
+       1. Round bound: [st.phase.rounds_left] starts at [settings.budget]
+          (default 11) and falls by 1 on every [step] entry — both forward
+          advances ({!Phase.next}) and backtracking retries ({!Phase.retry}) —
+          with no refill. Every [Backtrack] and [Abort] returns the failing
+          descent's [Phase.t], so retries never restore spent budget. Outside
+          the finite-domain bypass below, [run] executes at most
+          [settings.budget + 1] calls to [step] (or 3 when [budget = 1] and
+          [Nonrecursive_branches] finishes cleanly with [entries <= 2],
+          matching the unretried prologue guard).
+       2. Finite-domain bypass: once [rounds_left = 0], only a finite-domain
+          sort with semantic equivalence ([Sort.S.finite_equiv]) may continue:
+          forward advances require a fresh semantic snapshot in the monotonic
+          [seen_finite_states] history ([pure_finite_progress]), and retries
+          require a pure-finite step adding a semantically new discard for that
+          sort ([has_new_finite_discard]). Both draw from finite quotient
+          spaces and halt once states or discards recur.
+       3. Post-parity target: once parity with the old search is established,
+          the loop moves to the decided lexicographic measure
+          [(least postcondition atom count since widening began,
+            strengthening rounds left since it last fell)]
+          by adding a budget refill on strict drops in [Phase.next]. *)
+    let rec run (st : state) : run_outcome =
+      let descent_of (st : state) =
+        { d_phase = st.phase; d_seen_finite_states = st.seen_finite_states } in
+      match step st with
+      | Step_converged c -> Run_ok c
+      | Step_backtrack f -> Backtrack (f, descent_of st)
+      | Step_abort f -> Abort (f, descent_of st)
+      | Step_advance_no_cut next_st -> run next_st
+      | Step_continue { next; cuts; retry_proposal; residual_for_retry;
+                        pure_finite_only } ->
+        match run next with
+        | Run_ok _ as res -> res
+        | Abort _ as abort -> abort
+        | Backtrack (orig_f, d) ->
+          match Host.cut orig_f.sort cuts st.discard with
+          | None -> Abort (orig_f, d)
+          | Some (cut_sort, next_discard) ->
+            let allow_finite_retry =
+              d.d_phase.rounds_left <= 0 &&
+              pure_finite_only &&
+              MS.has_new_finite_discard ~sort:cut_sort
+                ~prev:(Host.sort_discards cut_sort st.discard)
+                ~next:(Host.sort_discards cut_sort next_discard) in
+            match Phase.retry ~allow_finite_retry st.phase ~after_failure:d.d_phase with
+            | None ->
+              let loc = match orig_f.exn with
+                | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
+                  when lc <> dummy_loc -> lc
+                | _ -> formula_loc cuts in
+              let flags = { orig_f.flags with iter_timeout = true } in
+              let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
+              Abort ({ sort = Type_sort; exn; flags; limit = true }, d)
+            | Some retry_phase ->
+              let retry_st = {
+                st with
+                phase = retry_phase;
+                discard = next_discard;
+                residual = residual_for_retry;
+                retry_proposal = Some retry_proposal;
+                seen_finite_states = d.d_seen_finite_states;
+              } in
+              if is_reachable_assert orig_f.exn then
+                let saved_round = !last_round in
+                let keep_original after_d =
+                  last_round := saved_round;
+                  Backtrack (orig_f, after_d) in
+                let retry_st = {
+                  retry_st with
+                  flags = clear_num_budget_flags retry_st.flags;
+                } in
+                match run retry_st with
+                | Run_ok _ as res -> res
+                | Backtrack (retry_f, rd) when retry_f.limit ->
+                  Backtrack (retry_f, rd)
+                | Abort (retry_f, rd) when retry_f.limit ->
+                  Abort (retry_f, rd)
+                | Backtrack (_, rd) | Abort (_, rd) -> keep_original rd
+              else if cut_sort = Type_sort then
+                let saved_round = !last_round in
+                let keep_original after_d =
+                  last_round := saved_round;
+                  Backtrack (orig_f, after_d) in
+                match run retry_st with
+                | Backtrack ({ sort = Type_sort;
+                               exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ },
+                             rd)
+                | Abort ({ sort = Type_sort;
+                           exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ },
+                         rd) ->
+                  keep_original rd
+                | other -> other
+              else
+                run retry_st in
+
+    let initial_state = {
+      phase = Phase.initial settings;
+      discard = Host.no_discard;
+      solution = init_solution;
+      residual = [];
+      retry_proposal = None;
+      flags = Defs.empty_solver_flags;
+      seen_finite_states = Sorts.empty_finite_history;
+    } in
+
+    Trace.solve_begin ();
+    match run initial_state with
+    | Backtrack (f, _) | Abort (f, _) ->
+      Trace.solve_end (if f.flags.iter_timeout then "timeout" else "failed") !last_round;
+      Error (f, !last_round)
+    | Run_ok { final_round; residual = ans_res; solution = { sol; rol } } ->
+      let check_arm residual_state (arm_prem, arm_guard, arm_loc) =
+        let cnj =
+          Quantifier.sb_formula_pred ~readonly:true q false rol sol arm_prem @
+          Quantifier.sb_formula_pred ~readonly:true q true rol sol arm_guard in
+        try
+          ignore (MS.satisfiable ~charge_label:"check_arm.satisfiable"
+                    q residual_state cnj);
+          None
+        with
+        | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
+        | Sort.Charge_limit -> None in
+      (* The fixpoint loop converged; post-convergence refusals must not
+         inherit budget or dead-code flags left behind by earlier passes
+         (mirrors [Invariants.ml] #363). *)
+      let settle_flags = ref Defs.empty_solver_flags in
+      try
+        let residual_state = MS.satisfiable q MS.empty_state ans_res in
+        let replacement =
+          Legacy.check_hidden_extrema q ~written ~brs:branches ~rol ~sol
+            ~residual:ans_res in
+        let residual_state = match replacement with
+          | None -> residual_state
+          | Some num_formula ->
+            MS.replace_sort ~sort:Num_sort residual_state num_formula in
+        List.iter (fun (cnj, loc) ->
+            let reachable =
+              try
+                let guard = Quantifier.sb_formula_pred q false rol sol cnj in
+                ignore (MS.satisfiable q residual_state guard);
+                true
+              with Contradiction _ -> false in
+            if reachable then
+              raise (Contradiction (Type_sort, reachable_assert_msg, None, loc)))
+          neg_cns;
+        (match on_unreachable_arm with
+         | None when settings.nodeadcode ->
+           List.iter (fun arm ->
+               match check_arm residual_state arm with
+               | None -> ()
+               | Some (sort, arm_loc) ->
+                 settle_flags := { !settle_flags with deadcode = true };
+                 raise (Contradiction (sort, unreachable_arm_msg, None, arm_loc)))
+             arms
+         | _ -> ());
+        (match on_unreachable_arm with
+         | Some report ->
+           List.iter (fun arm ->
+               match check_arm residual_state arm with
+               | None -> ()
+               | Some (sort, arm_loc) -> report sort arm_loc)
+             arms
+         | None -> ());
+        let bvs = Quantifier.bparams ~include_postconds:true q in
+        let q_op =
+          let cmp_v v1 v2 =
+            let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
+            if c1 && c2 then Same_quant
+            else if c1 then Left_of
+            else if c2 then Right_of
+            else q.op.Defs.cmp_v v1 v2 in
+          { q.op with cmp_v } in
+        let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
+        let etys_sb = List.map (fun (ex_i, _) ->
+            let n = Extype ex_i in
+            n, (function
+                | [TCons (t, args)] when t = tuple -> TCons (n, args)
+                | targs -> TCons (n, targs))) new_ex_types in
+        let esb_formula = List.map (function
+            | Eqty (t1, t2, lc) ->
+              Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
+            | a -> a) in
+        let ans_res = esb_formula ans_res in
+        let sol_out =
+          List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
+            (Pred.Map.bindings sol) in
+        let packages = List.map (fun (ex_i, _) ->
+            let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
+            let ty = match ty with [ty] -> ty | _ -> assert false in
+            let chi_i, t1, t2 =
+              match exphi with
+              | PredVarB (chi_i, t1, t2, _) :: _ -> chi_i, t1, t2
+              | _ -> assert false in
+            assert (ty = t1 && t1 = tdelta);
+            assert (t2 = tdelta' && pvs = [delta']);
+            let chi_vs, phi =
+              match Pred.Map.find_opt (Pred.make ~kind:Postcondition chi_i) rol with
+              | Some ans -> ans
+              | None -> [], [] in
+            let sb, rphi =
+              MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
+                ~apply:true q_op phi in
+            let sb = update_sb ~more_sb:ans_sb sb in
+            let sb = List.map (function
+                | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->
+                  v2, (TVar v, lc)
+                | sv -> sv) (varmap_to_assoc sb) in
+            let sb = varmap_of_assoc sb in
+            let rty = subst_typ sb ty
+            and rphi = subst_formula sb rphi in
+            let pvs =
+              try
+                match fst (VarMap.find delta' sb) with
+                | TCons (t, args) when t = tuple ->
+                  concat_map (fun a -> VarSet.elements (fvs_typ a)) args
+                | t -> VarSet.elements (fvs_typ t)
+              with Not_found -> [delta'] in
+            let allvs =
+              add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
+            let ety_n = Extype ex_i in
+            ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
+            new_ex_types in
+        Trace.solve_end "converged" final_round;
+        let final_q_ops = {
+          q.op with
+          b_renaming = (fun b ->
+              try Hashtbl.find q.b_renaming b with Not_found -> VarMap.empty);
+        } in
+        Ok {
+          q_ops = final_q_ops;
+          residual = ans_res;
+          sol = sol_out;
+          packages;
+          flags = !settle_flags;
+          last_round = final_round;
+        }
+      with
+      | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+        Trace.solve_end "failed-after-convergence" !last_round;
+        let flags = !settle_flags in
+        Error ({ sort; exn; flags; limit = Host.is_solver_limit flags exn }, !last_round)
+      | exn ->
+        let bt = Printexc.get_raw_backtrace () in
+        Trace.solve_end "failed-after-convergence" !last_round;
+        Printexc.raise_with_backtrace exn bt
+end
