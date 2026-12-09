@@ -417,6 +417,13 @@ let check_export ~expect ?(run_suffix="") label src =
           (contains rendered "assert false"))
     [true, false, false; false, false, false; false, true, true]
 
+let check_neighbour_main label source =
+  let gamma, annot = infer_source source in
+  Checker.check_program annot;
+  assert_bool (label ^ " infers f and main")
+    (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
+  ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)
+
 let write_text_file path text =
   let channel = open_out path in
   Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
@@ -576,6 +583,16 @@ let assert_rejects msg expected source =
   Defs.current_file_name := "<inline source>";
   Fun.protect ~finally:(fun () -> Defs.current_file_name := file) (fun () ->
       assert_rejected msg expected (fun () -> ignore (infer_source source)))
+
+let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
+  let prefix = match flag_label with Some label -> label | None -> msg in
+  assert_rejects msg expected source;
+  if abd_fail then
+    assert_bool (prefix ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag
+  else
+    assert_bool (prefix ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
+  assert_bool (prefix ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+  assert_bool (prefix ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag)
 
 
 (** {2 Guarded arms of real code (#6, #12)}
@@ -751,6 +768,14 @@ let with_iterations n k =
   let old = !Invariants.timeout_count in
   Invariants.timeout_count := n;
   Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
+
+let with_nodeadcode flag k =
+  let saved_nodeadcode = !Defs.nodeadcode
+  and saved_deadcode = !Defs.deadcode_flag in
+  Defs.nodeadcode := flag;
+  Fun.protect ~finally:(fun () ->
+      Defs.nodeadcode := saved_nodeadcode;
+      Defs.deadcode_flag := saved_deadcode) k
 
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
@@ -1306,33 +1331,15 @@ test (let p = run 3 (S (S Z)) in observe p)
              let _ = f A0 1 0 in\n\
              let _ = f B 1 0 in\n\
              f (A (0, 0, 0)) 1 0" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        let assert_clean_num_reject expected msg source =
-          assert_rejects msg expected source;
-          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
-          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_clean_num_reject Num_abduction
+        with_nodeadcode true (fun () ->
+            assert_num_reject Num_abduction
               "Opti_w contradicting B's conclusion is refused during abduction"
               opti_bad;
-            assert_clean_num_reject Num_deadcode
+            assert_num_reject Num_deadcode
               "Subopti_w contradicting B's conclusion is refused during abduction"
               subopti_bad;
-            let opti_gamma, opti_annot = infer_source opti_ok in
-            Checker.check_program opti_annot;
-            assert_bool "Opti_w neighbour infers f and main"
-              (List.mem_assoc "f" opti_gamma && List.mem_assoc "main" opti_gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" opti_annot);
-            let sub_gamma, sub_annot = infer_source subopti_ok in
-            Checker.check_program sub_annot;
-            assert_bool "Subopti_w neighbour infers f and main"
-              (List.mem_assoc "f" sub_gamma && List.mem_assoc "main" sub_gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" sub_annot);
+            check_neighbour_main "Opti_w neighbour" opti_ok;
+            check_neighbour_main "Subopti_w neighbour" subopti_ok;
             Defs.nodeadcode := false;
             let dead_gamma, dead_annot = infer_source opti_bad in
             Checker.check_program dead_annot;
@@ -1345,7 +1352,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             let opti_live_bad =
               replace_all opti_bad ~sub:"datacons B : ∀m [m ≤ 0]. Branch m"
                 ~by:"datacons B : ∀m [0 ≤ m]. Branch m" in
-            assert_clean_num_reject Num_abduction
+            assert_num_reject Num_abduction
               "Opti_w against a live B arm is still refused under -allow_dead_code"
               opti_live_bad));
       "#331: opti_tied eqs alias triggers conclusion validation" >:: (fun () ->
@@ -1364,27 +1371,12 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 0 1 1 0 in\n\
            \  let _ = f B 0 1 1 0 in\n\
            \  f (A (0, 0)) 0 1 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "opti_tied: candidate alias in eqs refuses during abduction"
-              Num_budget opti_tied;
-            assert_bool "opti_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "opti_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "opti_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            assert_rejects "lin_tied: linear candidate alias in eqs refuses during abduction"
-              Num_budget lin_tied;
-            assert_bool "lin_tied: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "lin_tied: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "lin_tied: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source opti_tied_ok in
-            Checker.check_program annot;
-            assert_bool "opti_tied neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:true ~flag_label:"opti_tied" Num_budget
+              "opti_tied: candidate alias in eqs refuses during abduction" opti_tied;
+            assert_num_reject ~abd_fail:true ~flag_label:"lin_tied" Num_budget
+              "lin_tied: linear candidate alias in eqs refuses during abduction" lin_tied;
+            check_neighbour_main "opti_tied neighbour" opti_tied_ok));
       "#331: opti_bad2 pattern-bound d_eqs triggers Opti_w validation" >:: (fun () ->
         let opti_bad2 = input_file (example_path "opti_bad2" ^ ".gadt") in
         let opti_bad2_ok =
@@ -1393,22 +1385,10 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 0 1 0 in\n\
            \  let _ = f (B 1) 0 1 0 in\n\
            \  f (A (0, 0)) 0 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "opti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_abduction opti_bad2;
-            assert_bool "opti_bad2: Joint abd_fail_flag did not fire" (not !NumS.abd_fail_flag);
-            assert_bool "opti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "opti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source opti_bad2_ok in
-            Checker.check_program annot;
-            assert_bool "opti_bad2 neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:false ~flag_label:"opti_bad2" Num_abduction
+              "opti_bad2: pattern-bound index in d_eqs refuses during abduction" opti_bad2;
+            check_neighbour_main "opti_bad2 neighbour" opti_bad2_ok));
       "#331: subopti_bad2 pattern-bound d_eqs triggers Subopti_w validation" >:: (fun () ->
         let subopti_bad2 = input_file (example_path "subopti_bad2" ^ ".gadt") in
         let subopti_bad2_ok =
@@ -1417,22 +1397,10 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f A0 1 0 in\n\
            \  let _ = f (B 0) 1 0 in\n\
            \  f (A (0, 0, 0)) 1 0\n" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
-            assert_rejects "subopti_bad2: pattern-bound index in d_eqs refuses during abduction"
-              Num_budget subopti_bad2;
-            assert_bool "subopti_bad2: Joint abd_fail_flag fired" !NumS.abd_fail_flag;
-            assert_bool "subopti_bad2: step budget did not fire" (not !NumS.abd_timeout_flag);
-            assert_bool "subopti_bad2: candidate budget did not fire" (not !NumS.abd_candidates_flag);
-            let gamma, annot = infer_source subopti_bad2_ok in
-            Checker.check_program annot;
-            assert_bool "subopti_bad2 neighbour infers f and main"
-              (List.mem_assoc "f" gamma && List.mem_assoc "main" gamma);
-            ignore (compile_exported_ml ~run_suffix:"let () = assert main" annot)));
+        with_nodeadcode true (fun () ->
+            assert_num_reject ~abd_fail:true ~flag_label:"subopti_bad2" Num_budget
+              "subopti_bad2: pattern-bound index in d_eqs refuses during abduction" subopti_bad2;
+            check_neighbour_main "subopti_bad2 neighbour" subopti_bad2_ok));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
@@ -2388,10 +2356,6 @@ let pick = efunction
       "#192/#181: recursive written precondition fixture passes" >::
         run_example ~nodeadcode:false "separate_precondition";
       "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
-        let with_nodeadcode flag f =
-          let saved = !Defs.nodeadcode in
-          Defs.nodeadcode := flag;
-          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) f in
         let check_single_solve ?(nodeadcode=true) source =
           let written_calls = ref 0 in
           let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
@@ -3418,24 +3382,24 @@ let pick = efunction
           "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
         (* Unsound outer-witness controls fail cleanly in numeric abduction
            without tripping Joint.abd's fail flag or step/candidate budgets (#244). *)
-        let assert_rejects_clean_num msg source =
-          assert_rejects msg Num_abduction source;
-          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
-          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
-        assert_rejects_clean_num "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+        assert_num_reject Num_abduction
+          "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
           (alt_decls "-1 ≤ n ∧ n ≤ 2");
-        assert_rejects_clean_num "second sibling arm with n <= 6 exceeds k <= 5"
+        assert_num_reject Num_abduction
+          "second sibling arm with n <= 6 exceeds k <= 5"
           (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
            "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
-        assert_rejects_clean_num "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
+        assert_num_reject Num_abduction
+          "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
-        assert_rejects_clean_num "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
+        assert_num_reject Num_abduction
+          "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
-        assert_rejects_clean_num "incompatible sibling arms sharing outer k must be refused"
+        assert_num_reject Num_abduction
+          "incompatible sibling arms sharing outer k must be refused"
           (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
            "datatype Phantom : int\n" ^
            "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
