@@ -5207,12 +5207,18 @@ datacons LHigh : Level High
 datatype Box : order
 datacons Box : ∀o. Level o ⟶ Box o
 
+datatype Tag : order
+datacons TLow : Tag Low
+datacons THigh : Tag High
+
 external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "fun _ -> true"
 external let make_lvl : ∀o[Low ≤ o]. Bool → Level o = "fun _ -> assert false"
 external let make_mid : ∀o[Mid ≤ o]. Bool → Level o = "fun _ -> assert false"
 external let make_bot : ∀o[o ≤ ⊥]. Bool → Level o = "fun _ -> assert false"
 external let need_high : ∀o[High ≤ o]. Level o → Bool = "fun _ -> true"
 external let use_le_mid : ∀o[o ≤ Mid]. Level o → Bool = "fun _ -> true"
+external let use_low : Level Low → Bool = "fun _ -> true"
+external let use_high : Level High → Bool = "fun _ -> true"
 external let use_eq_high : ∀o[o = High]. Level o → Bool = "fun _ -> true"
 external let use_pair : ∀o, p, q[o ≤ q ∧ q ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
 external let multi_hidden : ∀p, q[p = Low ∧ Low ≤ q ∧ q ≤ High]. Bool → Bool = "fun b -> b"
@@ -5228,6 +5234,11 @@ let tuple_let = let (x, _) = (make_lvl True, True) in use_eq_high x
 let gadt_let = let Box x = Box LHigh in use_between x
 let rec pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool = fun x y -> use_pair x y
 let multi_h = multi_hidden True
+let rec match_tag : ∀o[Low ≤ o]. Tag o → Bool = fun tag ->
+  let x = make_lvl True in
+  match tag with
+  | TLow -> use_low x
+  | THigh -> use_high x
 |} in
         let _, annot_o = infer_source order_src in
         InvarGenT.check_annotated annot_o;
@@ -5244,7 +5255,8 @@ let multi_h = multi_hidden True
            "val tuple_let : Bool";
            "val gadt_let : Bool";
            "val pair_wscheme :";
-           "val multi_h : Bool"];
+           "val multi_h : Bool";
+           "val match_tag :"];
 
         let lattice_src = {|
 lattice A, B
@@ -5254,9 +5266,14 @@ datacons CA : Cap A
 datacons CB : Cap B
 datacons CBoth : ∀e, f. Cap e * Cap f ⟶ Cap (e ⊔ f)
 
+datatype WrapJoin
+datacons WrapJoin : ∀g. Cap (g ⊔ A) ⟶ WrapJoin
+
 external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 external let consume_meet : ∀e. Cap (e ⊓ A) → Bool = "fun _ -> true"
 external let consume_both : ∀e. Cap e → Cap (e ⊔ A) → Bool = "fun _ _ -> true"
+external let consume_eq : ∀e, f[e ≤ f ∧ f ≤ e]. Cap e → Bool = "fun _ -> true"
+external let use_between_b : ∀e, f[B ≤ f ∧ f ≤ e]. Cap e → Bool = "fun _ -> true"
 external let make_cap : ∀e. Bool → Cap e = "fun _ -> assert false"
 external let make_cap_a : ∀e[A ≤ e]. Bool → Cap e = "fun _ -> assert false"
 external let drop_poly : ∀a. a → Bool = "fun _ -> true"
@@ -5269,6 +5286,10 @@ let let_meet_a = consume_meet (let y = CA in y)
 let let_drop_cap = let x = make_cap_a True in drop_poly x
 let unknown_join = consume (make_cap True)
 let coupled_join = consume_both (make_cap True) (CBoth (CA, CB))
+let compound_wscheme = function WrapJoin x -> consume_eq x
+let if_hidden_proj = fun b ->
+  let x = make_cap_a True in
+  if b then use_between_b x else True
 let pick_cap = efunction True -> CA | False -> CB
 let opened_rigid_lat = fun b -> let c = pick_cap b in poly_cap c
 let opened_hidden_lat = fun b -> let c = pick_cap b in use_hidden_lat c
@@ -5285,6 +5306,8 @@ let opened_hidden_lat = fun b -> let c = pick_cap b in use_hidden_lat c
            "val let_drop_cap : Bool";
            "val unknown_join : Bool";
            "val coupled_join : Bool";
+           "val compound_wscheme : WrapJoin → Bool";
+           "val if_hidden_proj : Bool → Bool";
            "val opened_rigid_lat : Bool → Bool";
            "val opened_hidden_lat : Bool → Bool"];
 
