@@ -42,8 +42,62 @@ module JointAbduction (P : ABD_PARAMS) = struct
       ~validate ~neg_validate
       init_acc brs =
     P.abd_fail_flag := false;
+    let saved_entry = Defs.save_solver_flags () in
+    let init_discard = discard in
     let culprit = ref None
     and best_done = ref (-1) in
+    let fail_stop ~exhausted br =
+      let concl =
+        match !culprit with
+        | None -> []
+        | Some br -> P.concl_of_br br in
+      let lc = List.fold_left loc_union dummy_loc
+          (List.map atom_loc concl) in
+      if exhausted then (
+        (* Only hint at increasing the backtracking limit when every failing
+           branch is individually solvable; an individually unsolvable branch
+           cannot be rescued by more joint backtracking, and budget flags set
+           only while backtracking over discarded accumulators should not hide
+           that clean refusal. *)
+        let saved = Defs.save_solver_flags () in
+        let unsolvable b =
+          Defs.term_abd_timeout_flag := false;
+          Defs.num_abd_timeout_flag := false;
+          Defs.num_abd_candidates_flag := false;
+          Defs.order_abd_timeout_flag := false;
+          Defs.deadcode_flag := false;
+          match P.abd_simple args ~discard:init_discard
+                  ~validation:init_validation ~validate ~neg_validate
+                  init_acc b with
+          | None ->
+            let hit_budget =
+              !Defs.term_abd_timeout_flag || !Defs.num_abd_timeout_flag
+              || !Defs.num_abd_candidates_flag || !Defs.order_abd_timeout_flag in
+            let hit_deadcode = !Defs.deadcode_flag in
+            if not hit_budget then (
+              Defs.restore_solver_flags saved;
+              Defs.term_abd_timeout_flag := saved_entry.Defs.term_timeout;
+              Defs.num_abd_timeout_flag := saved_entry.Defs.num_timeout;
+              Defs.num_abd_candidates_flag := saved_entry.Defs.num_candidates;
+              Defs.order_abd_timeout_flag := saved_entry.Defs.order_timeout;
+              if hit_deadcode then Defs.deadcode_flag := true;
+              true)
+            else (
+              Defs.restore_solver_flags saved;
+              false)
+          | Some _ ->
+            Defs.restore_solver_flags saved;
+            false
+          | exception exn ->
+            Defs.restore_solver_flags saved;
+            raise exn in
+        let is_unsolvable =
+          unsolvable br ||
+          (match !culprit with
+           | Some cbr when cbr != br -> unsolvable cbr
+           | _ -> false) in
+        if not is_unsolvable then P.abd_fail_flag := true);
+      raise (Suspect (concl, lc)) in
     let rec loop fails discard acc validation
         done_brs aside_brs = function
       | [] ->
@@ -71,14 +125,9 @@ module JointAbduction (P : ABD_PARAMS) = struct
               "Joint.abd-loop: TIMEOUT %d failed [%d] at@ ans=%a@\n%!"
               fails ddepth
               P.pr_ans (P.extract_ans acc); *]*)
-            let concl =
-              match !culprit with
-              | None -> []
-              | Some br -> P.concl_of_br br in
-            let lc = List.fold_left loc_union dummy_loc
-                (List.map atom_loc concl) in
-            P.abd_fail_flag := true;
-            raise (Suspect (concl, lc)));
+            fail_stop
+              ~exhausted:(not (more_brs = [] && P.is_taut (P.extract_ans acc)))
+              br);
           loop (fails+1) discard acc validation done_brs
             (br::aside_brs) more_brs
 
@@ -104,14 +153,10 @@ module JointAbduction (P : ABD_PARAMS) = struct
               "abd-check_aside: quit failed [%d] at fails=%d@ \
                fail_timeout=%d@ ans=%a@\n%!" ddepth fails !P.abd_fail_timeout
               P.pr_ans (P.extract_ans acc); *]*)
-            let concl =
-              match !culprit with
-              | None -> []
-              | Some br -> P.concl_of_br br in
-            let lc = List.fold_left loc_union dummy_loc
-                (List.map atom_loc concl) in
-            if fails > !P.abd_fail_timeout then P.abd_fail_flag := true;
-            raise (Suspect (concl, lc)))
+            fail_stop
+              ~exhausted:(not (P.is_taut (P.extract_ans acc)) &&
+                          fails > !P.abd_fail_timeout)
+              br)
           else
             loop (fails+1) (P.discard_ans acc::discard)
               init_acc init_validation [] []

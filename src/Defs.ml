@@ -70,6 +70,16 @@ let restore_solver_flags f =
   unfinished_postcond_flag := f.unfinished_postcond
 
 let clear_solver_flags () = restore_solver_flags empty_solver_flags
+
+let clear_abduction_flags () =
+  deadcode_flag := false;
+  term_abd_timeout_flag := false;
+  term_abd_fail_flag := false;
+  num_abd_timeout_flag := false;
+  num_abd_candidates_flag := false;
+  num_abd_fail_flag := false;
+  order_abd_timeout_flag := false;
+  order_abd_fail_flag := false
 let guess_from_postcond = ref true
 
 open Lexing

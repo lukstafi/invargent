@@ -2760,14 +2760,17 @@ let joint_sample_rotations ~spend_first ~cmp_v samples premises goals =
 
 (* We currently do not measure satisfiability of negative constraints. *)
 (* TODO: guess equalities between parameters. *)
-let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
+let rec abd_simple ?(allow_deadcode_probe=true) ~round_int ~samples ~qcmp_v ~cmp_w
     ~orig_ren ~b_of_v ~upward_of cmp_v uni_v
     ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
     ~discard ~validation ~validate
-    ~neg_validate:_
-    skip ((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids)
-    (br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) =
-  let skip = ref skip in
+    ~neg_validate
+    skip_init
+    (((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids) as acc_init)
+    ((br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) as br_init) =
+  let saved_deadcode = !deadcode_flag in
+  deadcode_flag := false;
+  let skip = ref skip_init in
   let counter = ref 0 in
   let limit = !abd_candidates_count in
   let candidates = ref 0 in
@@ -3360,9 +3363,11 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
             with Terms.Contradiction _ -> () in
         try_fits sample_rotations;
         if use_fit joint_search then try_fits joint_sample_rotations);
+      deadcode_flag := saved_deadcode || !deadcode_flag;
       None
     with Result (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
                  ans_src_optis, ans_src_suboptis, validation) ->
+      deadcode_flag := saved_deadcode;
       (*[* Format.printf "NumS.abd_simple: result:\
                            @\neqs=@ %a@\nineqs=@ %a@\n%!"
         pr_w_subst ans_eqs pr_ineqs ans_ineqs; *]*)
@@ -3537,13 +3542,58 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       else
         run_premise base_premise
   with (* failed premise/\conclusion *)
-  | Terms.Contradiction _ -> None
+  | Terms.Contradiction _ ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
+    None
   | Candidates_exhausted ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
     abd_candidates_flag := true;
     Trace.num_limit "abd_simple.candidates" !candidates limit;
     None
   | Timeout ->
-    abd_timeout_flag := true;
+    let hit_deadcode = !deadcode_flag in
+    deadcode_flag := saved_deadcode || hit_deadcode;
+    (* When validation under [nodeadcode] rejects every candidate, rotations can
+       spin to the step limit even though relaxing [nodeadcode] immediately
+       solves the branch. Keep [abd_timeout_flag] clear in that case so the CLI
+       points to [-allow_dead_code] instead of [-num_abduction_timeout]. *)
+    let blocked_by_deadcode =
+      allow_deadcode_probe && !nodeadcode && hit_deadcode &&
+      let saved_nd = !nodeadcode
+      and saved_dc = !deadcode_flag
+      and saved_tc = !abd_timeout_count
+      and saved_cc = !abd_candidates_count
+      and saved_tf = !abd_timeout_flag
+      and saved_cf = !abd_candidates_flag
+      and saved_rf = !retry_fuel
+      and saved_gb = !active_guard_budget in
+      Fun.protect
+        ~finally:(fun () ->
+            nodeadcode := saved_nd;
+            deadcode_flag := saved_dc;
+            abd_timeout_count := saved_tc;
+            abd_candidates_count := saved_cc;
+            abd_timeout_flag := saved_tf;
+            abd_candidates_flag := saved_cf;
+            retry_fuel := saved_rf;
+            active_guard_budget := saved_gb)
+        (fun () ->
+            nodeadcode := false;
+            abd_timeout_count := min 64 saved_tc;
+            abd_candidates_count := min 64 saved_cc;
+            retry_fuel := None;
+            active_guard_budget := None;
+            try
+              Option.is_some
+                (abd_simple ~allow_deadcode_probe:false ~round_int ~samples
+                   ~qcmp_v ~cmp_w ~orig_ren ~b_of_v ~upward_of cmp_v uni_v
+                   ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
+                   ~discard ~validation ~validate ~neg_validate
+                   skip_init acc_init br_init)
+            with
+            | Projection_limit -> false
+            | Failure msg when msg = "int_of_big_int" -> false) in
+    if not blocked_by_deadcode then abd_timeout_flag := true;
     (*[* Format.printf
       "NumS.abd_simple: TIMEOUT@\neqs_i=@ %a@\nineqs_i=@ \
        %a@\noptis_i=@ %a@\nsuboptis_i=@ %a@\nd_eqn=@ %a@ d_ineqn=@ %a@\nc_eqn=@ %a@\nc_ineqn=@ %a@\n%!"
@@ -3552,6 +3602,9 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       pr_eqn c_eqn pr_ineqn c_ineqn;
     *]*)
     None
+  | exn ->
+    deadcode_flag := saved_deadcode || !deadcode_flag;
+    raise exn
 
 let make_cmp q v1 v2 =
   (* Order: variables more to the right in the quantifier should be more
@@ -4326,6 +4379,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 with Terms.Contradiction _ | Projection_limit -> MonMap.empty in
             Some (id, eqns, sb0, pairs))
       brs in
+  let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
       (JCA.abd
@@ -4333,6 +4387,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}
          ~discard validation ~validate ~neg_validate
          ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
+  deadcode_flag := saved_deadcode;
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
         recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
@@ -5828,11 +5883,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
     | exception (Terms.Suspect _ as e)
       when !split && Strategy.on Strategy.unsplit_retry ->
       let timed_out = !abd_timeout_flag and exhausted = !abd_candidates_flag
-      and failed = !abd_fail_flag in
+      and failed = !abd_fail_flag and deadcode = !deadcode_flag in
       let keep_split_failure () =
         abd_timeout_flag := timed_out;
         abd_candidates_flag := exhausted;
-        abd_fail_flag := failed in
+        abd_fail_flag := failed;
+        deadcode_flag := deadcode in
       let unsplit_kept_dead = ref false in
       let unsplit () =
         (* [unsplit] always runs inside the unsplit-fallback pool or an outer
@@ -5846,9 +5902,16 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       try
         match with_retry_pool ~kind:"unsplit-fallback" ~limit:!abd_timeout_count unsplit with
         | Some ans -> ans
-        | None -> raise e
+        | None -> keep_split_failure (); raise e
       with
-      | Terms.Suspect _ | Terms.Contradiction _ | Projection_limit ->
+      | Terms.Suspect _ | Terms.Contradiction _ ->
+        (* When the unsplit search finished without hitting any budget, keep
+           its clean verdict rather than restoring a budget flag caused only
+           by splitting equations away from extrema. *)
+        if !abd_timeout_flag || !abd_candidates_flag || !abd_fail_flag then
+          keep_split_failure ();
+        raise e
+      | Projection_limit ->
         keep_split_failure (); raise e
       | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
       | exn -> keep_split_failure (); raise exn in

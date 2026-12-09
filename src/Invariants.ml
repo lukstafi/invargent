@@ -2713,8 +2713,29 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                (sort_str sort) pr_subst (snd s_discard.at_typ)
                NumDefs.pr_formula s_discard.at_num; *]*)
              let discard = add_discard sort s_discard discard in
-             preserve_reachable_assert orig_err (fun () ->
-                 loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass ~jump_at iter_no discard rol1 sol1 ans_res) in
+             let retry () =
+               loop ~branches ~call_inputs ~retry_proposal:g_rol ?supplier_pass
+                 ~jump_at iter_no discard rol1 sol1 ans_res in
+             if is_reachable_assert e then
+               preserve_reachable_assert orig_err retry
+             else if sort = Type_sort then (
+               (* Discarding the only valid type can spin term abduction to its
+                  step or backtrack cap; keep the original pass's error and
+                  flags when the term-abduction retry finds no alternative. *)
+               let saved_flags = Defs.save_solver_flags ()
+               and saved_pass = !last_pass in
+               let keep_original () =
+                 Defs.restore_solver_flags saved_flags;
+                 last_pass := saved_pass;
+                 last_solve_pass := saved_pass;
+                 orig_err in
+               match retry () with
+               | Aux.Left (Type_sort, NoAnswer (Type_sort, "term abduction failed", _, _)) ->
+                 keep_original ()
+               | res -> res
+               | exception NoAnswer (Type_sort, "term abduction failed", _, _) ->
+                 keep_original ())
+             else retry () in
       (* 7-8 *)
       (* Avoid substituting [bvs] -- treat them like leftmost. *)
       let ans_sb, _ =
@@ -2852,6 +2873,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                  (*[* Format.printf
                    "Invariants: iter_no=%d postcond-forced \
                     abduction:@\n%!" iter_no; *]*)
+                 let saved_postcond_flags = Defs.save_solver_flags () in
                  try
                    if iter_no >= disj_step.(3) then
                      let _, alien_eqs, (vs, dans_ans) =
@@ -2865,6 +2887,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
                    (*[* Format.printf
                      "Postcond-abd-ans: failed iter_no=%d;@ error=@\n%a@\n%!"
                      iter_no pr_exception e; *]*)
+                   Defs.restore_solver_flags saved_postcond_flags;
                    fallback_postcond := true;
                    ());
                let pvs = fvs_typ tpar in
@@ -3070,6 +3093,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
             | Aux.Left _ ->
               Defs.restore_solver_flags saved_err_flags;
               err, None
+            | exception (NoAnswer _ | Contradiction _) ->
+              Defs.restore_solver_flags saved_err_flags;
+              err, None
+            | exception Failure msg when msg = "int_of_big_int" ->
+              Defs.restore_solver_flags saved_err_flags;
+              err, None
             | Aux.Right (pass, _, rol, sol) ->
               if pass >= !timeout_count then
                 exhausted (formula_loc (concat_map (fun (_, prem, _) -> prem) callers));
@@ -3139,6 +3168,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
               match search (List.map strengthen brs) with
               | Aux.Right _ as answer -> answer
               | Aux.Left _ ->
+                Defs.restore_solver_flags saved_err_flags;
+                err
+              | exception (NoAnswer _ | Contradiction _) ->
+                Defs.restore_solver_flags saved_err_flags;
+                err
+              | exception Failure msg when msg = "int_of_big_int" ->
                 Defs.restore_solver_flags saved_err_flags;
                 err)
         | result -> result in

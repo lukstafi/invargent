@@ -389,6 +389,7 @@ type rejection =
   | Quantifier_violation  (** a type answer would let a variable escape its quantifier *)
   | Num_contradiction  (** numeric constraints, such as min/max alternatives, have no solution *)
   | Num_abduction  (** numeric abduction finds no guard that admits the program *)
+  | Num_deadcode  (** numeric abduction rejects every candidate under [nodeadcode] *)
   | Order_contradiction  (** order constraints have no finite-domain solution *)
   | Order_abduction  (** order abduction finds no guard that admits the program *)
   | Lattice_contradiction  (** lattice constraints have no distributive-lattice solution *)
@@ -410,6 +411,7 @@ let pr_rejection = function
   | Quantifier_violation -> "a quantifier violation"
   | Num_contradiction -> "a numeric contradiction"
   | Num_abduction -> "a failed numeric abduction"
+  | Num_deadcode -> "a numeric dead-code rejection"
   | Order_contradiction -> "an order contradiction"
   | Order_abduction -> "a failed order abduction"
   | Lattice_contradiction -> "a lattice contradiction"
@@ -466,6 +468,8 @@ let rejection_of = function
     (* The same flags select the command line's hints to raise a limit. *)
     if !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag
     then Some Num_budget
+    else if !Defs.deadcode_flag && !Defs.nodeadcode
+    then Some Num_deadcode
     else Some Num_abduction
   | Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> Some Not_converging
   | Terms.NoAnswer (Defs.Type_sort, "term abduction failed", _, _) -> Some Type_abduction
@@ -534,7 +538,7 @@ let real_code_originals = [
   "guard_contract", ["m when 1 <= m", {|
       let unused = efunction x -> x in
       let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in
-      let (x,y) = f (First Box) (S Z) in same x Box|}], Type_abduction;
+      let (x,y) = f (First Box) (S Z) in same x Box|}], Type_mismatch;
   "guarded_interval_bands", ["1 <= r && r <= 2", "True"], Type_mismatch;
   "interior_interval", ["(-1) <= r && r <= 0", "True"; "4 <= r && r <= 5", "True"], Type_mismatch;
   "interior_result_key", ["1 <= r && r <= flag", "True"], Type_mismatch;
@@ -570,7 +574,7 @@ let real_code_originals = [
   "translated_coordinate", ["r when r <= 1", "3"], Unreachable_arm;
   "two_input_interval", ["2 <= r && r <= 4", "True"], Type_mismatch;
   "unavailable_interval_key", ["0 <= r && r <= 0", "True"; "(-2) <= q && q <= (-2)", "True"], Type_mismatch;
-  "unreachable_payload", ["tick n <= n && 1 <= n", " let unused = efunction x -> x in let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in let (x,y) = f (First Box) (S Z) in same x Box"], Type_abduction;
+  "unreachable_payload", ["tick n <= n && 1 <= n", " let unused = efunction x -> x in let ok = (let (x,y) = f (Third Box) (S Z) in same x Box) in let (x,y) = f (First Box) (S Z) in same x Box"], Type_mismatch;
   "unused_result_key", ["1 <= r && r <= size", "True"; "r <= (-1)", "True"], Type_mismatch;
   "variable_width_interval", ["0 <= r && r <= 0", "True"], Type_mismatch;
 ]
@@ -1085,9 +1089,30 @@ test (let p = run 3 (S (S Z)) in observe p)
             Defs.nodeadcode := true;
             Defs.deadcode_flag := false;
             assert_rejects "1<=n kills Low arm even when n is premise-only"
-              Num_budget dead_prog;
+              Num_deadcode dead_prog;
             assert_bool "deadcode_flag is set on premise-only dead-code rejection"
               !Defs.deadcode_flag;
+            assert_bool "premise-only dead code does not trip num timeout"
+              (not !NumS.abd_timeout_flag);
+            assert_bool "premise-only dead code does not trip num candidates"
+              (not !NumS.abd_candidates_flag);
+            assert_bool "premise-only dead code does not trip num fail"
+              (not !NumS.abd_fail_flag);
+            let overlap_dead_prog =
+              "datatype Positive : int\n\
+               datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+               datatype Choice : int\n\
+               datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+               datacons High : ∀n [0 ≤ n]. Integer n ⟶ Choice n\n\
+               let f = function\n\
+               | Low x -> let _ = Pos (0 - x) in 0\n\
+               | High x -> let _ = Pos (x + -1) in 0" in
+            assert_rejects "conclusion-overlap dead code rejects cleanly under nodeadcode"
+              Num_deadcode overlap_dead_prog;
+            assert_bool "conclusion-overlap dead code does not trip num timeout"
+              (not !NumS.abd_timeout_flag);
+            assert_bool "conclusion-overlap dead code does not trip num fail"
+              (not !NumS.abd_fail_flag);
             let gamma, annot = infer_source live_prog in
             Checker.check_program annot;
             assert_bool "neighbouring live program infers f and calls both arms"
@@ -1161,13 +1186,20 @@ test (let p = run 3 (S (S Z)) in observe p)
           assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
           assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
           assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
+        let assert_clean_num_reject expected msg source =
+          assert_rejects msg expected source;
+          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
+          assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
+          assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         Fun.protect ~finally:(fun () ->
             Defs.nodeadcode := saved_nodeadcode;
             Defs.deadcode_flag := saved_deadcode) (fun () ->
             Defs.nodeadcode := true;
-            assert_abd_fail "Opti_w contradicting B's conclusion is refused during abduction"
+            assert_clean_num_reject Num_abduction
+              "Opti_w contradicting B's conclusion is refused during abduction"
               opti_bad;
-            assert_abd_fail "Subopti_w contradicting B's conclusion is refused during abduction"
+            assert_abd_fail
+              "Subopti_w contradicting B's conclusion is refused during abduction"
               subopti_bad;
             let opti_gamma, opti_annot = infer_source opti_ok in
             Checker.check_program opti_annot;
@@ -1187,7 +1219,8 @@ test (let p = run 3 (S (S Z)) in observe p)
             let opti_live_bad =
               replace_all opti_bad ~sub:"datacons B : ∀m [m ≤ 0]. Branch m"
                 ~by:"datacons B : ∀m [0 ≤ m]. Branch m" in
-            assert_abd_fail "Opti_w against a live B arm is still refused under -allow_dead_code"
+            assert_clean_num_reject Num_abduction
+              "Opti_w against a live B arm is still refused under -allow_dead_code"
               opti_live_bad));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
@@ -2918,26 +2951,26 @@ let pick = efunction
           "external let mk : ∀k. Integer 0 → T k = \"fun _ -> MkT\"\n" ^
           "external let use : ∀m, i, k[m ≤ k ∧ k ≤ max (m + i, m + -1)]. Integer m → Integer i → T k → Bool = \"fun _ _ _ -> true\"\n" ^
           "let f = function OWrap a -> let t = mk 0 in function BWrap x -> use a x t" in
-        (* Unsound outer-witness controls fail in Joint abduction (abd_fail_flag),
-           not by exhausting the step or candidate budgets. *)
-        let assert_rejects_abd_fail msg source =
-          assert_rejects msg Num_budget source;
-          assert_bool (msg ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag;
+        (* Unsound outer-witness controls fail cleanly in numeric abduction
+           without tripping Joint.abd's fail flag or step/candidate budgets (#244). *)
+        let assert_rejects_clean_num msg source =
+          assert_rejects msg Num_abduction source;
+          assert_bool (msg ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
           assert_bool (msg ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
           assert_bool (msg ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag) in
         assert_scheme ~check:true "Outer → Bounded → Bool" "f" (alt_decls "0 ≤ n ∧ n ≤ 2");
-        assert_rejects_abd_fail "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
+        assert_rejects_clean_num "negative n in alternating ∀m. ∃k. ∀n leaves m <= k <= m - 1 empty"
           (alt_decls "-1 ≤ n ∧ n ≤ 2");
-        assert_rejects_abd_fail "second sibling arm with n <= 6 exceeds k <= 5"
+        assert_rejects_clean_num "second sibling arm with n <= 6 exceeds k <= 5"
           (choice_decls "n ≤ 5" "n ≤ 6" ^ phantom_max5 ^
            "let f = fun c -> let t = mk 0 in match c with A x -> use x t | B x -> use x t");
-        assert_rejects_abd_fail "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
+        assert_rejects_clean_num "unbounded Wrap cannot satisfy i <= max(k, 3) with outer k <= 5"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> use x t");
-        assert_rejects_abd_fail "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
+        assert_rejects_clean_num "unguarded alias y = x + 1 cannot satisfy i <= max(k, 3)"
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in use y t");
-        assert_rejects_abd_fail "incompatible sibling arms sharing outer k must be refused"
+        assert_rejects_clean_num "incompatible sibling arms sharing outer k must be refused"
           (choice_decls "n ≤ 5" "0 ≤ n ∧ n ≤ 3" ^
            "datatype Phantom : int\n" ^
            "external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n" ^
@@ -3134,7 +3167,7 @@ let pick = efunction
           |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
           |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
         assert_rejects "only S would reach the guard, and Mark 0 is empty"
-          Num_budget source);
+          Num_abduction source);
       "a refuting key cannot depend on the result" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
@@ -4174,12 +4207,12 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
                  (not (has_failed off_trace));
                assert_equal ~msg:"disabling value_patterns keeps the same iteration flags"
                  off_flags default_flags));
-        "value_patterns preserves attempt 1's numeric timeout without leaking retry's fail hint" >:: (fun () ->
+        "value_patterns preserves attempt 1's numeric timeout without leaking retry's deadcode hint" >:: (fun () ->
           let header =
             "datatype Packet : int\n\
              datacons Pack : ∀n[0 ≤ n]. Integer n ⟶ Packet n\n\
              external let need_neg : ∀n[n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n" in
-          let num_timeout_vs_fail =
+          let num_timeout_vs_deadcode =
             header ^
             "let rec loop : ∀n. Packet n → Integer n → Bool =\n\
                fun p x -> if x <= 0 then need_neg x else loop p (x - 1)\n" in
@@ -4193,36 +4226,336 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
             (fun () ->
                let retry_flags =
                  Strategy.without ["value_patterns"] (fun () ->
-                     assert_rejected "unpacked retry exhausts numeric fail limit" Num_budget
+                     assert_rejected "unpacked retry hits deadcode under Pack" Num_budget
                        (fun () -> ignore (infer_source ~check:false unpacked_retry));
                      Defs.save_solver_flags ()) in
-               assert_bool "unpacked value-pattern search must actually set num_fail"
-                 retry_flags.Defs.num_fail;
+               assert_bool "unpacked value-pattern search must actually set deadcode"
+                 retry_flags.Defs.deadcode;
                let count_failed lines =
                  List.length (List.filter (starts_with "TRACE solve failed") lines) in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
                      Strategy.without [] (fun () ->
                          assert_rejected "attempt 1 exhausts numeric timeout" Num_budget
-                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_deadcode));
                          Defs.save_solver_flags (), Strategy.reached ())) in
-               assert_bool "value_patterns should be reached on num_timeout_vs_fail"
+               assert_bool "value_patterns should be reached on num_timeout_vs_deadcode"
                  (List.memq Strategy.value_patterns reached);
                assert_bool "numeric timeout flag from attempt 1 must survive"
                  default_flags.Defs.num_timeout;
-               assert_bool "numeric fail flag from value_patterns retry must not leak"
+               assert_bool "deadcode flag from value_patterns retry must not leak"
+                 (not default_flags.Defs.deadcode);
+               assert_bool "numeric fail flag must stay clear"
                  (not default_flags.Defs.num_fail);
                let off_flags, off_trace =
                  Trace.capture (fun () ->
                      Strategy.without ["value_patterns"] (fun () ->
                          assert_rejected "without value_patterns attempt 1 exhausts numeric timeout"
                            Num_budget
-                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_fail));
+                           (fun () -> ignore (infer_source ~check:false num_timeout_vs_deadcode));
                          Defs.save_solver_flags ())) in
                assert_bool "value_patterns retry must run additional solver attempts"
                  (count_failed default_trace > count_failed off_trace);
                assert_equal ~msg:"disabling value_patterns keeps the same numeric flags"
                  off_flags default_flags));
+      ];
+      "#244: ordinary refusals keep budget flags clear and Invariants restores flags" >::: [
+        "Joint.abd sets abd_fail_flag only when failing branches are individually solvable" >:: (fun () ->
+          let fail_timeout = ref 1 in
+          let fail_flag = ref false in
+          let module MockParams = struct
+            type accu = int list
+            type args = unit
+            type answer = int list
+            type discarded = int list
+            (* Each branch specifies its answers on init_acc and on non-empty acc,
+               plus whether abd_simple simulates a step timeout. *)
+            type branch = {
+              id : int;
+              on_empty : int list;
+              on_nonempty : int list;
+              timeout_on_empty : bool;
+            }
+            type br_state = unit
+            type validation = (Defs.VarSet.t * br_state) list
+            let abd_fail_timeout = fail_timeout
+            let abd_fail_flag = fail_flag
+            let abd_simple () ~discard ~validation ~validate:_ ~neg_validate:_ acc br =
+              if acc = [] && br.timeout_on_empty then (
+                Defs.num_abd_timeout_flag := true;
+                None)
+              else
+                let cands = if acc = [] then br.on_empty else br.on_nonempty in
+                match List.find_opt (fun a ->
+                    not (List.exists (fun d -> List.mem a d) discard)) cands with
+                | None -> None
+                | Some a -> Some (a :: acc, validation)
+            let extract_ans acc = acc
+            let discard_ans acc = acc
+            let concl_of_br _ = []
+            let is_taut ans = ans = []
+            let pr_branch ppf br = Format.fprintf ppf "br%d" br.id
+            let pr_ans ppf ans =
+              Format.fprintf ppf "[%s]" (String.concat ";" (List.map string_of_int ans))
+          end in
+          let module J = Joint.JointAbduction (MockParams) in
+          let run brs =
+            Defs.clear_solver_flags ();
+            fail_flag := false;
+            try
+              ignore (J.abd () ~discard:[] [] ~validate:(fun _ _ -> ())
+                        ~neg_validate:(fun _ -> 0) [] brs);
+              assert_failure "expected Joint.abd to raise Suspect"
+            with Terms.Suspect _ -> !fail_flag, !Defs.num_abd_timeout_flag in
+          let saved = Defs.save_solver_flags () in
+          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
+              (* Branch 1 has many answers, branch 2 is individually unsolvable:
+                 Joint.abd must not set abd_fail_flag. *)
+              let f_unsolv, t_unsolv =
+                run [MockParams.{ id = 1; on_empty = [1; 2; 3; 4]; on_nonempty = []; timeout_on_empty = false };
+                     MockParams.{ id = 2; on_empty = []; on_nonempty = []; timeout_on_empty = false }] in
+              assert_bool "individually unsolvable branch leaves abd_fail_flag clear"
+                (not f_unsolv);
+              assert_bool "individually unsolvable probe leaves timeout clear"
+                (not t_unsolv);
+              (* Exhausting all candidates down to is_taut even past fail_timeout
+                 must not set abd_fail_flag. *)
+              let f_taut, _ =
+                run [MockParams.{ id = 1; on_empty = [1]; on_nonempty = []; timeout_on_empty = false };
+                     MockParams.{ id = 2; on_empty = [2]; on_nonempty = []; timeout_on_empty = false }] in
+              assert_bool "both branches individually solvable past fail_timeout set abd_fail_flag"
+                f_taut;
+              fail_timeout := 0;
+              let f_taut_only, _ =
+                run [MockParams.{ id = 1; on_empty = []; on_nonempty = []; timeout_on_empty = false }] in
+              assert_bool "is_taut stop at fail_timeout=0 leaves abd_fail_flag clear"
+                (not f_taut_only);
+              (* If the probe itself hits an abd_simple timeout, abd_fail_flag is
+                 still set because the branch was not proven unsolvable. *)
+              fail_timeout := 1;
+              let f_to, t_to =
+                run [MockParams.{ id = 1; on_empty = [1; 2; 3; 4]; on_nonempty = []; timeout_on_empty = false };
+                     MockParams.{ id = 2; on_empty = []; on_nonempty = []; timeout_on_empty = true }] in
+              assert_bool "timed-out probe keeps abd_fail_flag set" f_to;
+              assert_bool "timed-out probe preserves saved timeout state" t_to));
+        "non-split individually unsolvable numeric branch keeps num_fail clear" >:: (fun () ->
+          let source =
+            "datatype Hidden\n\
+             datacons Wrap : ∀n. Integer n ⟶ Hidden\n\
+             datatype Box : int\n\
+             datacons B : ∀m. Integer m ⟶ Box m\n\
+             external let tie : ∀m. Box m → Integer m → Box m = \"fun b _ -> b\"\n\
+             external let mk : ∀k[k ≤ 5]. Integer 0 → Integer k = \"fun _ -> 0\"\n\
+             external let use : ∀i, k[i ≤ k]. Integer i → Integer k → Bool = \"fun _ _ -> true\"\n\
+             let f = fun b m h ->\n\
+               let _ = tie b m in\n\
+               let t = mk 0 in\n\
+               match h with Wrap x -> use x t\n" in
+          let saved = Defs.save_solver_flags () in
+          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
+              assert_rejects "unbounded Wrap with linear use is plain Num_abduction"
+                Num_abduction source;
+              assert_bool "num_fail stays clear" (not !NumS.abd_fail_flag);
+              assert_bool "num_timeout stays clear" (not !NumS.abd_timeout_flag);
+              assert_bool "num_candidates stays clear" (not !NumS.abd_candidates_flag)));
+        "term-abduction discard retries preserve Type_mismatch and clean flags" >:: (fun () ->
+          let rec_timeout =
+            "let rec f = fun x -> match x with True -> f 0 | False -> True" in
+          let rec_fail =
+            "datatype Box : type\n\
+             datacons B : ∀a. a ⟶ Box a\n\
+             let rec f = fun x -> match x with B True -> f (B 0) | B False -> True" in
+          let rec_ok =
+            "let rec f = fun x -> match x with True -> f False | False -> True\n\
+             external let check : Bool → Bool = \"fun b -> assert b; b\"\n\
+             let ok = check (f True)" in
+          let saved = Defs.save_solver_flags () in
+          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
+              assert_rejects "recursive call with 0 reports Type_mismatch, not term timeout"
+                Type_mismatch rec_timeout;
+              assert_bool "rec_timeout leaves term_timeout clear"
+                (not !Abduction.abd_timeout_flag);
+              assert_bool "rec_timeout leaves term_fail clear"
+                (not !Abduction.abd_fail_flag);
+              assert_rejects "boxed recursive call with 0 reports Type_mismatch, not term fail"
+                Type_mismatch rec_fail;
+              assert_bool "rec_fail leaves term_timeout clear"
+                (not !Abduction.abd_timeout_flag);
+              assert_bool "rec_fail leaves term_fail clear"
+                (not !Abduction.abd_fail_flag);
+              let _, annot = infer_source rec_ok in
+              check_and_run annot));
+        "Invariants call_inputs fallback restores original flags when producers fail" >:: (fun () ->
+          let producers_only =
+            "datatype Positive : int\n\
+             datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+             datatype Choice : int\n\
+             datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+             datacons High : ∀n, m [0 ≤ m]. Integer n * Integer m ⟶ Choice n\n\
+             datatype Tag : type\n\
+             datacons TBool : Tag Bool\n\
+             datacons TInt : Tag (Integer 0)\n\
+             external let need_int : Tag (Integer 0) → Bool = \"fun _ -> true\"\n\
+             let rec f = efunction\n\
+               | Low _, y -> let _ = Pos y in TBool\n\
+               | High (x, _), _ -> let _ = Pos (x + -1) in f (Low 0, 0)\n" in
+          let with_caller =
+            producers_only ^ "test (let p = f (Low 0, 0) in need_int p)\n" in
+          let saved_nodeadcode = !Defs.nodeadcode
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Defs.nodeadcode := saved_nodeadcode;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               Defs.nodeadcode := true;
+               assert_rejected "producers alone fail with numeric dead code" Num_deadcode
+                 (fun () -> ignore (infer_source ~check:false producers_only));
+               let prod_flags = Defs.save_solver_flags () in
+               assert_bool "producers must actually set deadcode" prod_flags.Defs.deadcode;
+               assert_bool "producers do not set term_timeout" (not prod_flags.Defs.term_timeout);
+               let default_flags, reached =
+                 Strategy.without [] (fun () ->
+                     assert_rejected "caller opening fails in term abduction" Type_abduction
+                       (fun () -> ignore (infer_source ~check:false with_caller));
+                     Defs.save_solver_flags (), Strategy.reached ()) in
+               assert_bool "call_inputs should be reached"
+                 (List.memq Strategy.call_inputs reached);
+               assert_bool "producers' deadcode must not leak past call_inputs fallback"
+                 (not default_flags.Defs.deadcode);
+               assert_bool "ordinary term failure keeps term_timeout clear"
+                 (not default_flags.Defs.term_timeout)));
+        "Invariants guardless_callers fallback restores original flags" >:: (fun () ->
+          let source =
+            "datatype Positive : int\n\
+             datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
+             datatype Choice : int\n\
+             datacons Low : ∀n [n ≤ 0]. Integer n ⟶ Choice n\n\
+             datacons High : ∀n [0 ≤ n]. Integer n ⟶ Choice n\n\
+             datatype Marker\n\
+             datacons Mark : Marker\n\
+             datatype Cargo\n\
+             datacons Box : Cargo\n\
+             datatype Tag : type * type * type * type\n\
+             datacons First : ∀a. a ⟶ Tag (a, Marker, Marker, Marker)\n\
+             datacons Second : ∀a. a ⟶ Tag (Marker, a, Marker, Marker)\n\
+             datacons Third : ∀a. a ⟶ Tag (Marker, Marker, a, Marker)\n\
+             datacons Fourth : ∀a. a ⟶ Tag (Marker, Marker, Marker, a)\n\
+             datatype Nat\n\
+             datacons Z : Nat\n\
+             datacons S : Nat ⟶ Nat\n\
+             external let same : ∀a. a → a → Bool = \"fun a b -> assert (a = b); true\"\n\
+             datatype Seed\n\
+             datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed\n\
+             external let observed : ∀i. Integer i → Integer i = \"fun n -> n\"\n\
+             external let seed : Seed = \"Pick 0\"\n\
+             let rec f t = efunction\n\
+               | Z -> let z = (match t with First x -> x | Second x -> x | Third x -> x | Fourth x -> x) in (z,z)\n\
+               | S n -> f t n\n\
+             test (let rec relay n = function Z -> observed n | S d -> relay n d in match seed with\n\
+               | Pick n when 1 <= relay n (S Z) ->\n\
+                   let _ = (function\n\
+                     | Low x -> let _ = Pos (0 - x) in 0\n\
+                     | High x -> let _ = Pos (x + -1) in 0) in\n\
+                   let (x,y) = f (Third Box) (S Z) in same x Box\n\
+               | _ -> True)\n" in
+          let saved_nodeadcode = !Defs.nodeadcode
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Defs.nodeadcode := saved_nodeadcode;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               Defs.nodeadcode := true;
+               let (flags, reached), trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["branch_packages"; "value_patterns"] (fun () ->
+                         assert_rejected "original failure reports Type_mismatch"
+                           Type_mismatch
+                           (fun () -> ignore (infer_source ~check:false source));
+                         Defs.save_solver_flags (), Strategy.reached ())) in
+               assert_bool "guardless_callers should be reached"
+                 (List.memq Strategy.guardless_callers reached);
+               assert_bool "guardless_callers retry should actually run"
+                 (List.exists (starts_with "TRACE solve retry=guardless_callers") trace);
+               assert_bool "guardless_callers retry must actually hit numeric budget/deadcode"
+                 (List.exists (starts_with "TRACE num_retry kind=const-retry-global") trace);
+               assert_bool "guardless_callers retry's num_timeout must not leak"
+                 (not flags.Defs.num_timeout);
+               assert_bool "guardless_callers retry's deadcode must not leak"
+                 (not flags.Defs.deadcode)));
+        "Invariants export_precondition fallback restores flags when replay hits dead code" >:: (fun () ->
+          let source =
+            need_min ^
+            "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s ->\n\
+               let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n\
+             let at_boundary = f -1\n" in
+          let saved_nodeadcode = !Defs.nodeadcode
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                Defs.nodeadcode := saved_nodeadcode;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               Defs.nodeadcode := true;
+               let (flags, reached), trace =
+                 Trace.capture (fun () ->
+                     Strategy.without ["separate_precondition"] (fun () ->
+                         assert_rejected "failed export replay preserves Hidden_extremum"
+                           Hidden_extremum
+                           (fun () -> ignore (infer_source ~check:false source));
+                         Defs.save_solver_flags (), Strategy.reached ())) in
+               assert_bool "export_precondition should be reached"
+                 (List.memq Strategy.export_precondition reached);
+               assert_bool "export_precondition replay should actually run"
+                 (List.exists (starts_with "TRACE solve retry=export_precondition") trace);
+               assert_bool "deadcode from failed export replay must not leak"
+                 (not flags.Defs.deadcode);
+               assert_bool "iteration timeout must stay clear"
+                 (not flags.Defs.iter_timeout)));
+        "cross-sort pass transition clears recovered numeric flags before term-abduction failure" >:: (fun () ->
+          let source =
+            "datatype Tag : type\n\
+             datacons TBool : Tag Bool\n\
+             datacons TInt : Tag (Integer 0)\n\
+             datatype Phantom : int\n\
+             external let mk : ∀k. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+             external let need_le : ∀n, k [n ≤ k]. Integer n → Phantom k → Bool = \"fun _ _ -> true\"\n\
+             datatype Chain : int\n\
+             datacons Heavy : ∀n, m1, m2, m3, m4, m5, m6, m7, m8 [n ≤ m1 ∧ n ≤ m2 ∧ n ≤ m3 ∧ n ≤ m4 ∧ n ≤ m5 ∧ n ≤ m6 ∧ n ≤ m7 ∧ n ≤ m8]. Integer n ⟶ Chain n\n\
+             datacons Light : ∀n, k1, k2, k3, k4, k5, k6, k7, k8, k9 [0 ≤ k1 ∧ 0 ≤ k2 ∧ 0 ≤ k3 ∧ 0 ≤ k4 ∧ 0 ≤ k5 ∧ 0 ≤ k6 ∧ 0 ≤ k7 ∧ 0 ≤ k8 ∧ 0 ≤ k9]. Integer n ⟶ Chain n\n\
+             external let ch0 : Chain 0 = \"Light 0\"\n\
+             let rec f = fun ch -> efunction\n\
+               | x when x <= 0 ->\n\
+                 let t = mk 0 in\n\
+                 let _ = match ch with\n\
+                   | Heavy b -> need_le b t\n\
+                   | Light b -> need_le b t in\n\
+                 TBool\n\
+               | x -> let _ = f ch (x - 1) in TInt\n\
+             test (let p = f ch0 1 in match p with True -> True | False -> False)\n" in
+          let saved_cands = !NumS.abd_candidates_count
+          and saved_flags = Defs.save_solver_flags () in
+          Fun.protect
+            ~finally:(fun () ->
+                NumS.abd_candidates_count := saved_cands;
+                Defs.restore_solver_flags saved_flags)
+            (fun () ->
+               NumS.abd_candidates_count := 14;
+               let flags, trace =
+                 Trace.capture (fun () ->
+                     assert_rejected "pass 4 fails in term abduction" Type_abduction
+                       (fun () -> ignore (infer_source ~check:false source));
+                     Defs.save_solver_flags ()) in
+               assert_bool "earlier numeric pass must actually hit and recover from candidate limit"
+                 (List.exists (starts_with "TRACE num_limit check=abd_simple.candidates") trace &&
+                  List.exists (starts_with "TRACE num_abd pass=3 ") trace);
+               assert_bool "pass 4 must be reached"
+                 (List.exists (starts_with "TRACE pass 4 ") trace);
+               assert_bool "stale num_candidates from recovered pass 3 must not leak onto pass 4 term error"
+                 (not flags.Defs.num_candidates);
+               assert_bool "pass 4 ordinary term failure keeps term_timeout clear"
+                 (not flags.Defs.term_timeout)));
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
