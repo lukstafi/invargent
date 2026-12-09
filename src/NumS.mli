@@ -431,6 +431,13 @@ val negation_elim :
   verif_cns:state list ->
   (NumDefs.formula * Defs.loc) list ->
   NumDefs.formula
+(** Like {!negation_elim}, reusing pre-solved states from the caller's
+    liveness check when available instead of solving each guard again. *)
+val negation_elim_pre_solved :
+  Defs.quant_ops -> bvs:Defs.VarSet.t ->
+  verif_cns:state list ->
+  (NumDefs.formula * Defs.loc * state option) list ->
+  NumDefs.formula
 val separate_subst :
   Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
   ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->

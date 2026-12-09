@@ -160,101 +160,144 @@ let tests = "Abduction" >::: [
 
   "revalidation keeps an owned bound when only a private witness implies it" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let contains s sub =
+      let n = String.length s and m = String.length sub in
+      let rec loop i =
+        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
+      loop 0 in
     Terms.reset_state ();
     Infer.reset_state ();
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
-    let i_var = VNam (Int_sort, "i") and m_var = VNam (Int_sort, "m") in
-    let scope_i = VarSet.singleton i_var and scope_m = VarSet.singleton m_var in
-    let domain = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
-    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 5" in
-    (* With [xbvs = [1, {i}]], [i <= m ∧ m <= 1] implies [i <= 1] globally from
-       outside [{i}], while the dead hint [i <= 0] swallows [i <= 1] inside
-       [{i}]. Dropping [i <= 0] without checking [{i}] leaves [{i}] empty even
-       though the full conjunction still satisfies the branch via [m].
-       Revalidation must keep [i <= 1] implied inside [{i}]'s own scope. *)
+    let i_var = VNam (Int_sort, "i")
+    and m_var = VNam (Int_sort, "m")
+    and n_var = VNam (Int_sort, "n") in
+    let scope_i = VarSet.singleton i_var in
+    let bvs = VarSet.of_list [i_var; m_var; n_var] in
+    (* Negating [1 <= i] has larger formula size than negating [0 <= n], so
+       [negation_elim] proposes [i <= 0] for the live guard [1 <= i ∧ 0 <= n],
+       swallowing [i <= 1] inside [{i}] even though [n <= -1] from the positive
+       obligation already excludes the guard. Dropping [i <= 0] without checking
+       [{i}] would leave [{i}] empty even though [i <= m ∧ m <= 1] implies
+       [i <= 1] globally. Revalidation must run and keep [i <= 1] inside [{i}]. *)
+    let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
     let q_nested =
       {q with
        cmp_v = (fun a b ->
-           if a = i_var && b = m_var then Left_of
-           else if a = m_var && b = i_var then Right_of
+           if a = i_var && (b = m_var || b = n_var) then Left_of
+           else if (a = m_var || a = n_var) && b = i_var then Right_of
            else Same_quant);
        upward_of = (fun _ _ -> true)} in
-    let _, _, (_, answer) =
-      abd q_nested ~bvs:(VarSet.union scope_i scope_m) ~xbvs:[1, scope_i]
-        ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
-        [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1";
-         true, [], p_formula "i = -2 ∧ m = -2", p_formula "i ≤ m";
-         true, [], domain, []]
-        [domain @ impossible, dummy_loc] in
+    let (_, _, (_, answer)), lines =
+      Trace.capture (fun () ->
+          abd q_nested ~bvs ~xbvs:[1, scope_i]
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
+            [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
+             true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
+            [live_guard, dummy_loc]) in
+    assert_bool ("answer-stage revalidation must run; trace was:\n" ^ String.concat "\n" lines)
+      (List.exists (fun l ->
+           contains l "TRACE neg_num " &&
+           contains l "stage=answer " &&
+           contains l "live=1 dead=0 ") lines);
     let ans_num = num_of answer in
     let owned_atoms = List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
     assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
       (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
-    assert_bool ("answer must admit i = 1, m = 1; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1")))));
+    assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
+      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of live_guard))));
+    assert_bool ("answer must admit i = 1, m = 1, n = -1; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "unrelated owner scopes do not exhaust revalidation budget" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let contains s sub =
+      let n = String.length s and m = String.length sub in
+      let rec loop i =
+        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
+      loop 0 in
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
     (* At the default Reval_budget (1000), eager scope_checks spends 6 checks
        per scope on the 200 unrelated scopes before [pass] tests any atom and
-       falls back to the untrimmed answer. *)
-    let i_var = VNam (Int_sort, "i") in
+       falls back to the untrimmed answer. The live guard [1 <= i ∧ 0 <= n]
+       proposes [i <= 0], merging with [0 <= i] into [i = 0] until revalidation
+       relaxes it back because [n <= -1] already excludes the guard. *)
+    let i_var = VNam (Int_sort, "i") and n_var = VNam (Int_sort, "n") in
     let scope_i = VarSet.singleton i_var in
-    let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
-    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
+    let bvs = VarSet.add n_var scope_i in
+    let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
     Terms.reset_state ();
     Infer.reset_state ();
-    let _, _, (_, answer) =
-      abd q ~bvs:scope_i ~xbvs:((1, scope_i) :: extra_scopes)
-        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
-        [true, [], [], p_formula "0 ≤ i ∧ -1 ≤ i ∧ -2 ≤ i ∧ -3 ≤ i";
-         true, [], domain, []]
-        [domain @ impossible, dummy_loc] in
+    let (_, _, (_, answer)), lines =
+      Trace.capture (fun () ->
+          abd q ~bvs ~xbvs:((1, scope_i) :: extra_scopes)
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+            [true, [], [], p_formula "0 ≤ i ∧ -1 ≤ i ∧ -2 ≤ i ∧ -3 ≤ i ∧ n ≤ -1"]
+            [live_guard, dummy_loc]) in
+    assert_bool ("answer-stage revalidation must run; trace was:\n" ^ String.concat "\n" lines)
+      (List.exists (fun l ->
+           contains l "TRACE neg_num " &&
+           contains l "stage=answer " &&
+           contains l "live=1 dead=0 ") lines);
     let ans_num = num_of answer in
     let ans_state = NumS.satisfiable_exn ans_num in
+    assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
+      (not (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of live_guard))));
     List.iter (fun point ->
         assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
           (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
-      ["i = 0"; "i = 1"]);
+      ["i = 0 ∧ n = -1"; "i = 1 ∧ n = -1"]);
 
   "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
+    let contains s sub =
+      let n = String.length s and m = String.length sub in
+      let rec loop i =
+        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
+      loop 0 in
     let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
     Terms.reset_state ();
     Infer.reset_state ();
-    let i_var = VNam (Int_sort, "i") and m_var = VNam (Int_sort, "m") in
-    let scope_i = VarSet.singleton i_var and scope_m = VarSet.singleton m_var in
-    let domain = p_formula "0 ≤ i ∧ i ≤ 2 ∧ min(i, 2 + -i) ≤ 0" in
-    let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 5" in
+    let i_var = VNam (Int_sort, "i")
+    and m_var = VNam (Int_sort, "m")
+    and n_var = VNam (Int_sort, "n") in
+    let scope_i = VarSet.singleton i_var in
+    let bvs = VarSet.of_list [i_var; m_var; n_var] in
+    let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
     let q_nested =
       {q with
        cmp_v = (fun a b ->
-           if a = i_var && b = m_var then Left_of
-           else if a = m_var && b = i_var then Right_of
+           if a = i_var && (b = m_var || b = n_var) then Left_of
+           else if (a = m_var || a = n_var) && b = i_var then Right_of
            else Same_quant);
        upward_of = (fun _ _ -> true)} in
-    let _, _, (_, answer) =
-      abd q_nested ~bvs:(VarSet.union scope_i scope_m)
-        ~xbvs:((1, scope_i) :: extra_scopes)
-        ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
-        [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1";
-         true, [], p_formula "i = -2 ∧ m = -2", p_formula "i ≤ m";
-         true, [], domain, []]
-        [domain @ impossible, dummy_loc] in
+    let (_, _, (_, answer)), lines =
+      Trace.capture (fun () ->
+          abd q_nested ~bvs
+            ~xbvs:((1, scope_i) :: extra_scopes)
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
+            [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
+             true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
+            [live_guard, dummy_loc]) in
+    assert_bool ("answer-stage revalidation must run; trace was:\n" ^ String.concat "\n" lines)
+      (List.exists (fun l ->
+           contains l "TRACE neg_num " &&
+           contains l "stage=answer " &&
+           contains l "live=1 dead=0 ") lines);
     let ans_num = num_of answer in
     let owned_atoms =
       List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
     assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
       (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
-    assert_bool ("answer must admit i = 1, m = 1; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1")))));
+    assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
+      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of live_guard))));
+    assert_bool ("answer must admit i = 1, m = 1, n = -1; got " ^ pr_to_str pr_formula answer)
+      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
     let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in

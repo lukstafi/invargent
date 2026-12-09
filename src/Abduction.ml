@@ -1219,17 +1219,22 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       let sorted_live cnj =
         NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows cnj in
       let live_neg, dead_neg =
-        List.partition
-          (fun (orig, guard, _) ->
-             is_right (NumS.satisfiable (ans_num @ guard)) &&
-             sorted_live (ans_num @ orig))
-          num_neg_cns in
-      let live_origs = List.map (fun (orig, _, _) -> orig) live_neg in
+        let rec partition live dead = function
+          | [] -> List.rev live, List.rev dead
+          | (orig, guard, lc) :: rest ->
+            (match NumS.satisfiable (ans_num @ guard) with
+             | Right st when sorted_live (ans_num @ orig) ->
+               let guard_st = if ans_num = [] then Some st else None in
+               partition ((orig, guard, lc, guard_st) :: live) dead rest
+             | _ ->
+               partition live ((orig, guard, lc) :: dead) rest) in
+        partition [] [] num_neg_cns in
+      let live_origs = List.map (fun (orig, _, _, _) -> orig) live_neg in
       let live_raw =
         if live_neg = [] then []
         else
-          NumS.negation_elim q ~bvs ~verif_cns:verif_cns_num
-            (List.map (fun (_, guard, lc) -> guard, lc) live_neg) in
+          NumS.negation_elim_pre_solved q ~bvs ~verif_cns:verif_cns_num
+            (List.map (fun (_, guard, lc, st) -> guard, lc, st) live_neg) in
       let live_proposal =
         if live_raw = [] then []
         else

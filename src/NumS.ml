@@ -8170,33 +8170,36 @@ let sparse_separating_guard ~variables ~live ~forbidden_states ~fuel ~accept loc
         | guard -> guard in
     of_size 1
 
-let negation_elim q ~bvs ~verif_cns neg_cns =
+let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
   (*[* Format.printf "NumS.negation_elim:@\nneg_cns=@ %a@\n%!"
-    (pr_line_list "| " pr_formula) (List.map fst neg_cns); *]*)
+    (pr_line_list "| " pr_formula) (List.map (fun (cnj, _, _) -> cnj) neg_cns); *]*)
   (*[* Format.printf "verif_cns=@ %a@\n%!"
     (pr_line_list "| " pr_state) verif_cns; *]*)
   if neg_cns = [] then [] else
-  (* Pre-solve every forbidden branch once: drop branches already proved
-     unsatisfiable so syntactic negation, [choose], and
+  (* Pre-solve any forbidden branch the caller has not already solved: drop
+     branches proved unsatisfiable so syntactic negation, [choose], and
      [sparse_separating_guard] never run on impossible guards, and reuse the
      solved states across [excludes] and every subset in
      [sparse_separating_guard]. Keep entries whose check hits the row cap so
-     budget exhaustion falls back conservatively. *)
+     budget exhaustion falls back conservatively, without charging the shared
+     guard-work budget before [sparse_separating_guard] is actually entered. *)
   let neg_cns, forbidden_states, hit_limit =
     let rec loop kept states hit = function
       | [] -> List.rev kept, List.rev states, hit
-      | (bad, _ as entry) :: rest ->
+      | (bad, loc, Some state) :: rest ->
+        loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
+      | (bad, loc, None) :: rest ->
         let outcome =
           try Some (satisfiable_charged
-                      ~charge:(charge_guard_rows (row_charge (Some separating_guard_max_rows)))
+                      ~charge:(row_charge (Some separating_guard_max_rows))
                       bad)
           with Projection_limit -> None in
         match outcome with
         | Some (Left _) -> loop kept states hit rest
         | Some (Right state) ->
-          loop ((entry, Some state) :: kept) (state :: states) hit rest
+          loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
         | None ->
-          loop ((entry, None) :: kept) states true rest in
+          loop (((bad, loc), None) :: kept) states true rest in
     loop [] [] false neg_cns in
   if neg_cns = [] then [] else
   let validated_num d =
@@ -8338,6 +8341,10 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
                  ~fuel:(ref !abd_timeout_count) ~accept loc with
          | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
+
+let negation_elim q ~bvs ~verif_cns neg_cns =
+  negation_elim_pre_solved q ~bvs ~verif_cns
+    (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)
 
 type subst = (term * loc) VarMap.t
 
