@@ -380,7 +380,35 @@ let tests = "Abduction" >::: [
            with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
          assert_bool "conflicting positive branches must still fail" stale_rejected;
          assert_bool "stale timeout flag must not leak onto current failure"
-           (not !NumS.abd_timeout_flag)));
+           (not !NumS.abd_timeout_flag);
+         (* A clean later abduction also clears stale budget flags on success. *)
+         NumS.abd_timeout_flag := true;
+         let _, _, (_, ok_answer) =
+           abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+             ~discard:empty_discard
+             [true, [], [], p_formula "n = 1"] [] in
+         assert_bool ("expected n = 1; got " ^ pr_to_str pr_formula ok_answer)
+           (NumS.implies_cnj (NumS.satisfiable_exn (num_of ok_answer)) (num_of (p_formula "n = 1")));
+         assert_bool "clean abduction must clear stale timeout flag on success"
+           (not !NumS.abd_timeout_flag);
+         (* A rounded retry that stops at its budget (pool exhaustion or local cap)
+            must block the positive-only fallback even when the rational failure
+            left its flags clear. *)
+         let saved_to = !NumS.abd_timeout_count in
+         NumS.abd_timeout_count := 1;
+         Fun.protect
+           ~finally:(fun () -> NumS.abd_timeout_count := saved_to)
+           (fun () ->
+              let retry_blocked =
+                try
+                  ignore (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+                            ~discard:empty_discard
+                            [true, [], [], p_formula "n = 1"]
+                            [p_formula "n = 1", dummy_loc]);
+                  false
+                with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+              assert_bool "budget-stopped rounded retry must block positive-only fallback"
+                retry_blocked)));
 
   "simple abduction: eval" >::
     (fun () ->
