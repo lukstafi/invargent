@@ -1912,7 +1912,6 @@ let tests = "NumS" >::: [
           let bvs = fvs_formula (concl1 @ concl2) in
           abd qk ~bvs ~xbvs:[] ~upward_of:qk.upward_of ~nonparam_vars:VarSet.empty
             ~discard:[] [true, [], prem1, concl1; true, [], prem2, concl2] in
-        nodeadcode := true;
         deadcode_flag := false;
         let rejected =
           try
@@ -2009,7 +2008,6 @@ let tests = "NumS" >::: [
           abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
             ~discard:[] brs in
         let assert_dead msg prem1 extra_brs =
-          nodeadcode := true;
           deadcode_flag := false;
           let rejected =
             try
@@ -2037,7 +2035,6 @@ let tests = "NumS" >::: [
            numeric_formula "0<=l", numeric_formula "min(1 + -i, 1 + -k) <= 0"];
         (* 4. Triangular free-RHS equations stay live: n1 = i + k, n2 = i pivot on n1, n2
               and peel in two passes, leaving n1<=0 /\ 1<=n2 live. *)
-        nodeadcode := true;
         deadcode_flag := false;
         let tri_prem = numeric_formula "n1<=0 ∧ 1<=n2" in
         let _, tri_ans =
@@ -2376,7 +2373,6 @@ let tests = "NumS" >::: [
         and prem2 = numeric_formula "0 <= m"
         and concl2 = numeric_formula "j = 0" in
         let bvs = fvs_formula (concl1 @ concl2) in
-        nodeadcode := true;
         deadcode_flag := false;
         let rejected =
           try

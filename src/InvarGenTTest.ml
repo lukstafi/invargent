@@ -526,6 +526,10 @@ let rejection_of = function
     when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
   | Terms.NoAnswer (sort, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some (Quantifier_violation sort)
+  (* Keep Contradiction quantifier violations distinct from both NoAnswer
+     Quantifier_violation and the sort-contradiction catch-alls below. *)
+  | Terms.Contradiction (_, msg, _, _)
+    when starts_with "Quantifier violation" msg -> None
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
