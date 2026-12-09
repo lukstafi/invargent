@@ -1110,6 +1110,10 @@ class EvaluateSmokeTest(unittest.TestCase):
         base_vr = int(macros["AllValueRestriction"])
         base_pe = int(macros["AllParseErrors"])
         base_sf = int(macros["AllSearchFails"])
+        # Legacy schema (without rejection_kind): strip rejection_kind explicitly
+        # so these fallback controls keep testing the detail-matching path after
+        # bench/results/results.csv is regenerated with rejection_kind (#351).
+        legacy_cols = [c for c in cols if c != "rejection_kind"]
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-vr-", dir=temp_parent()
         ) as tmp:
@@ -1149,7 +1153,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = "The definition of bcopy is not a value, so its type cannot be generalized over a"
                 elif r["program"] == "liquid_dotprod":
                     r["detail"] = "Syntax error"
-            proc, out_dir = run_gen(mutated, cols)
+            proc, out_dir = run_gen(mutated, legacy_cols)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr)
@@ -1168,15 +1172,15 @@ class EvaluateSmokeTest(unittest.TestCase):
                     r["detail"] = trunc_detail
                 elif r["program"] == "pointwise_head":
                     r["detail"] = "Syntax error: expected datatype"
-            proc, out_dir = run_gen(mutated, cols)
+            proc, out_dir = run_gen(mutated, legacy_cols)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
             self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
             self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
             self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
 
-            # 3. Missing detail column fails closed.
-            cols_no_detail = [c for c in cols if c != "detail"]
+            # 3. Missing both rejection_kind and detail fails closed.
+            cols_no_detail = [c for c in legacy_cols if c != "detail"]
             proc, _ = run_gen(base_rows, cols_no_detail)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no 'detail' column", proc.stderr)
@@ -1313,16 +1317,19 @@ class RejectionKindTest(unittest.TestCase):
         base_pe = int(base_macros["AllParseErrors"])
         base_sf = int(base_macros["AllSearchFails"])
 
-        # Populate structured rejection_kind on a copy of the committed rows.
+        # Populate structured rejection_kind on a copy of the committed rows
+        # without duplicating the column once results.csv already carries it.
         cols_with_kind = list(base_cols)
-        cols_with_kind.insert(cols_with_kind.index("checker_verdict") + 1, "rejection_kind")
+        if "rejection_kind" not in cols_with_kind:
+            cols_with_kind.insert(cols_with_kind.index("checker_verdict") + 1, "rejection_kind")
         typed_rows = []
         for r in base_rows:
             row = dict(r)
-            if row["invargent"] == "rejects":
-                row["rejection_kind"] = evaluate.classify_rejection(row["detail"])
-            else:
-                row["rejection_kind"] = ""
+            if "rejection_kind" not in base_cols:
+                row["rejection_kind"] = (
+                    evaluate.classify_rejection(row["detail"])
+                    if row["invargent"] == "rejects" else ""
+                )
             typed_rows.append(row)
 
         with tempfile.TemporaryDirectory(
