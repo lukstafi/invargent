@@ -129,7 +129,16 @@ val checker_accept : Checker.session -> Terms.annot_item list -> verdict
 
 val gamma : driver -> (string * Terms.typ_scheme) list
 val reusable_cycle_schemes : driver -> Terms.typ_scheme list
+
+(** Consult the driver's selection for [s] via {!Strategy.consult}, marking
+    [s] reached. *)
 val is_enabled : driver -> Strategy.t -> bool
+
+(** Query the driver's selection for [s] without marking [s] reached. Use
+    before an applicability check whose [None] branch must leave [s] unreached
+    while still letting [-disable] skip the check. *)
+val peek_enabled : driver -> Strategy.t -> bool
+
 val results : driver -> (string * Terms.typ_scheme) list * Terms.annot_item list
 
 (** Solve one item through [layers] (innermost first) over [leaf], finishing

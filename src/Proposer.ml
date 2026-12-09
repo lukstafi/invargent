@@ -145,6 +145,7 @@ let checker_accept session items =
 let gamma d = d.gamma
 let reusable_cycle_schemes d = d.reusable_cycle_schemes
 let is_enabled d s = Strategy.consult ~enabled:d.enabled s
+let peek_enabled d s = d.enabled s
 let results d = List.rev d.gamma, List.rev d.rev_items
 
 (* Internal control exceptions for hard stops that bypass ordinary fallbacks. *)

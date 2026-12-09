@@ -82,7 +82,13 @@ val problem_source : problem -> (int * Defs.loc) list * Terms.struct_item
 val problem_remaining : problem -> program
 val problem_gamma : problem -> (string * Terms.typ_scheme) list
 val problem_reusable_cycles : problem -> Terms.typ_scheme list
+
+(** Consult the driver's selection for [s], marking [s] reached. *)
 val problem_enabled : problem -> Strategy.t -> bool
+
+(** Query the driver's selection for [s] without marking [s] reached. *)
+val problem_peek_enabled : problem -> Strategy.t -> bool
+
 val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> problem
 
 val direct_answer : Proposer.finished_candidate -> answer

@@ -138,6 +138,33 @@ let tests = "Proposer" >::: [
             assert_bool "inapplicable joint_retry not marked reached"
               (not (List.memq Strategy.joint_retry reached))));
 
+    "Proposer.peek_enabled queries driver selection without marking reached; is_enabled marks reached" >:: (fun () ->
+        let default_driver = Proposer.create () in
+        Strategy.without [] (fun () ->
+            assert_bool "default driver peeks enabled"
+              (Proposer.peek_enabled default_driver Strategy.cycle_written);
+            assert_equal [] (Strategy.reached ());
+            assert_bool "default driver is_enabled marks reached"
+              (Proposer.is_enabled default_driver Strategy.cycle_written);
+            assert_bool "cycle_written marked reached after is_enabled"
+              (List.memq Strategy.cycle_written (Strategy.reached ())));
+        Strategy.without ["cycle_written"] (fun () ->
+            assert_bool "disabled strategy peeks false"
+              (not (Proposer.peek_enabled default_driver Strategy.cycle_written));
+            assert_equal [] (Strategy.reached ()));
+        let custom_driver =
+          Proposer.create ~enabled:(fun s -> s == Strategy.cycle_written) () in
+        Strategy.without [] (fun () ->
+            assert_bool "custom driver peeks true for selected strategy"
+              (Proposer.peek_enabled custom_driver Strategy.cycle_written);
+            assert_bool "custom driver peeks false for unselected strategy"
+              (not (Proposer.peek_enabled custom_driver Strategy.value_patterns));
+            assert_equal [] (Strategy.reached ());
+            assert_bool "custom driver is_enabled returns false for unselected strategy"
+              (not (Proposer.is_enabled custom_driver Strategy.value_patterns));
+            assert_bool "unselected strategy is marked reached after is_enabled"
+              (List.memq Strategy.value_patterns (Strategy.reached ()))));
+
     "failing attempt restores all_ex_types, sigma, and extype_id; Keep reinstates incumbent state" >:: (fun () ->
         Terms.reset_state ();
         let ex1 = Extype 1 in

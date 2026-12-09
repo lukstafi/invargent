@@ -2647,6 +2647,86 @@ let pick = efunction
                 (List.memq Strategy.name_consumed_matches reached))
             ["ncm-only default", []; "ncm-only disabled", ["name_consumed_matches"]]);
       ];
+      "#319: written_cycle_strat marks cycle_written reached only when written_cycle applies" >::: [
+        "non-variable result index leaves cycle_written unreached" >:: (fun () ->
+          let const_arg_src =
+            "datatype Scale : num\n" ^
+            "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
+            "let rec fixed : Scale (-1) = Grow fixed\n" in
+          List.iter (fun (label, disabled) ->
+              let (schemes, annot), reached =
+                Strategy.without disabled (fun () ->
+                    let res = infer_source const_arg_src in
+                    res, Strategy.reached ()) in
+              InvarGenT.check_annotated annot;
+              assert_equal ~msg:label ~printer:(fun s -> s) "Scale -1"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "fixed" schemes));
+              assert_bool (label ^ ": cycle_written must stay unreached on non-variable index")
+                (not (List.memq Strategy.cycle_written reached)))
+            ["const-arg default", []; "const-arg disabled", ["cycle_written"]]);
+        "repeated result parameter leaves cycle_written unreached" >:: (fun () ->
+          let repeated_param_src =
+            "datatype Pair : num * num\n" ^
+            "datacons Mk : ∀x,y[x≤0 ∧ y≤0]. Pair (x, y) ⟶ Pair (x, y)\n" ^
+            "let rec p : ∀x[x≤0]. Pair (x, x) = Mk p\n" in
+          let (_, annot_pair), reached_pair =
+            Strategy.without [] (fun () ->
+                let res = infer_source repeated_param_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_pair;
+          assert_bool "cycle_written must stay unreached on repeated result parameter"
+            (not (List.memq Strategy.cycle_written reached_pair)));
+        "non-inductive written domain leaves cycle_written unreached" >:: (fun () ->
+          let non_inductive_src =
+            "datatype Scale : num\n" ^
+            "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
+            "let rec bad : ∀z[z≤0]. Scale z = Grow bad\n" in
+          List.iter (fun (label, disabled) ->
+              let reached =
+                Strategy.without disabled (fun () ->
+                    assert_rejected label Not_converging
+                      (fun () -> ignore (infer_source ~check:false non_inductive_src));
+                    Strategy.reached ()) in
+              assert_bool (label ^ ": cycle_written must stay unreached when written_cycle fails")
+                (not (List.memq Strategy.cycle_written reached)))
+            ["non-inductive default", [];
+             "non-inductive disabled", ["cycle_written"];
+             "non-inductive all-disabled", ["all"]]);
+        "applicable written cycles mark cycle_written reached when enabled and leave it unreached when disabled" >:: (fun () ->
+          let orbit_src = input_file (example_path "fixed_orbit" ^ ".gadt") in
+          let (_, annot_orbit), reached_orbit =
+            Strategy.without [] (fun () ->
+                let res = infer_source orbit_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_orbit;
+          assert_bool "cycle_written should be reached on fixed_orbit"
+            (List.memq Strategy.cycle_written reached_orbit);
+          let reached_orbit_off =
+            Strategy.without ["cycle_written"] (fun () ->
+                assert_rejected "fixed_orbit without cycle_written" Num_budget
+                  (fun () -> ignore (infer_source ~check:false orbit_src));
+                Strategy.reached ()) in
+          assert_bool "disabled cycle_written must not mark reached on fixed_orbit"
+            (not (List.memq Strategy.cycle_written reached_orbit_off));
+          let small_src =
+            "datatype Scale : num\n" ^
+            "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
+            "let rec forever : ∀z[z≤-1]. Scale z = Grow forever\n" in
+          let (_, annot_small), reached_small =
+            Strategy.without [] (fun () ->
+                let res = infer_source small_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_small;
+          assert_bool "cycle_written should be reached on inductive written cycle"
+            (List.memq Strategy.cycle_written reached_small);
+          let (_, annot_small_off), reached_small_off =
+            Strategy.without ["cycle_written"] (fun () ->
+                let res = infer_source small_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_small_off;
+          assert_bool "disabled cycle_written must stay unreached on inductive written cycle"
+            (not (List.memq Strategy.cycle_written reached_small_off)));
+      ];
       "#93: a max requirement projects onto the parameter" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->

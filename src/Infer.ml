@@ -2982,6 +2982,7 @@ type item_context = {
   gamma : (string * Terms.typ_scheme) list;
   reusable_cycle_schemes : Terms.typ_scheme list;
   enabled : Strategy.t -> bool;
+  peek_enabled : Strategy.t -> bool;
   check_guards : bool;
   constructor_samples : (Terms.cns_name * int) list;
   value_families : (Terms.cns_name * (Defs.sort list * (int option * int option) list)) list Lazy.t;
@@ -3019,6 +3020,7 @@ let problem_remaining p = p.ctx.remaining
 let problem_gamma p = p.ctx.gamma
 let problem_reusable_cycles p = p.ctx.reusable_cycle_schemes
 let problem_enabled p s = p.ctx.enabled s
+let problem_peek_enabled p s = p.ctx.peek_enabled s
 let problem_with_contract contract p = { p with contract }
 
 let direct_answer fc = Direct fc
@@ -4506,6 +4508,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         gamma = Proposer.gamma driver;
         reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver;
         enabled = Proposer.is_enabled driver;
+        peek_enabled = Proposer.peek_enabled driver;
         check_guards;
         constructor_samples = !constructor_samples;
         value_families;
@@ -4731,11 +4734,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               {
                 switch = Some Strategy.value_patterns;
                 ask = On_failure (fun p fail ->
-                    (* Check [enabled] without marking reached so [-disable value_patterns]
+                    (* Check [peek_enabled] without marking reached so [-disable value_patterns]
                        skips forcing [value_families]. *)
                     match defsig, fail.exn with
                     | Some (_, _, ty), (NoAnswer _ | Contradiction _)
-                      when enabled Strategy.value_patterns ->
+                      when p.ctx.peek_enabled Strategy.value_patterns ->
                       (match value_patterns (Lazy.force p.ctx.value_families)
                                (fvs_typ ty) p.expr ty with
                        | [] -> None
@@ -4788,7 +4791,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 {
                   switch = Some Strategy.value_patterns;
                   ask = On_answer (fun p incumbent ->
-                      if not (enabled Strategy.value_patterns) then None
+                      (* Check [peek_enabled] without marking reached so [-disable value_patterns]
+                         skips [covers_written_domain] and forcing [value_families]. *)
+                      if not (p.ctx.peek_enabled Strategy.value_patterns) then None
                       else
                         let ans = found_value incumbent in
                         match answer_packages ans, answer_scheme ans with
