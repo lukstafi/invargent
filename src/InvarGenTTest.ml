@@ -369,6 +369,11 @@ let check_and_run annot =
       assert_equal ~printer:string_of_int 0
         (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
 
+let contains text part =
+  let n = String.length text and k = String.length part in
+  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
+  at 0
+
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
@@ -392,6 +397,25 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
         assert_equal ~msg:("ocaml -noinit failed:\n" ^ rendered) ~printer:string_of_int 0
           (Sys.command ("ocaml -noinit " ^ Filename.quote ml));
       rendered)
+
+let check_export ~expect ?(run_suffix="") label src =
+  let _, annot = infer_source src in
+  Checker.check_program annot;
+  List.iter (fun (drop_assert_false, funtys, lettys) ->
+      let rendered =
+        compile_exported_ml ~drop_assert_false ~funtys ~lettys
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix annot in
+      match expect with
+      | `Refutes ->
+        assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
+          (contains rendered "-> .")
+      | `Falls_back ->
+        assert_bool (label ^ " must not emit -> .:\n" ^ rendered)
+          (not (contains rendered "-> ."));
+        assert_bool (label ^ " should fall back to assert false:\n" ^ rendered)
+          (contains rendered "assert false"))
+    [true, false, false; false, false, false; false, true, true]
 
 let write_text_file path text =
   let channel = open_out path in
@@ -479,11 +503,6 @@ let pr_rejection = function
   | Unreachable_arm -> "an unreachable real-code match arm"
   | Type_abduction -> "a failed term abduction"
   | Source s -> "a source error mentioning \"" ^ s ^ "\""
-
-let contains text part =
-  let n = String.length text and k = String.length part in
-  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
-  at 0
 
 let starts_with prefix text = String.starts_with ~prefix text
 
@@ -1810,45 +1829,34 @@ test (let rec g : Integer = 1 in g)
       "#260: neighbouring local-let assert-false export shapes compile" >:: (fun () ->
         let eq_header =
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n" in
-        let check_refutes ?(run_suffix="") label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                  ~run_suffix annot in
-              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
-                (contains rendered "-> ."))
-            [true, false, false; false, false, false; false, true, true] in
-        check_refutes "local let wrapping single-clause match" (eq_header ^
+        check_export ~expect:`Refutes "local let wrapping single-clause match" (eq_header ^
           "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
            let h = (fun y -> match y with Refl -> assert false) in h x");
-        check_refutes "multi-argument single-clause assert false lambda" (eq_header ^
+        check_export ~expect:`Refutes "multi-argument single-clause assert false lambda" (eq_header ^
           "let f : Int → Eq (Int, Bool) → Bool = fun y x ->\n  \
            let h = (fun _ Refl -> assert false) in h y x");
-        check_refutes "local let binding match returning single-clause refutation lambdas"
+        check_export ~expect:`Refutes "local let binding match returning single-clause refutation lambdas"
           (eq_header ^
            "let f : Bool → Eq (Int, Bool) → Bool = fun b x ->\n  \
             let h = match b with\n    \
             | True -> (function Refl -> assert false)\n    \
             | False -> (function Refl -> assert false) in h x");
-        check_refutes "local higher-order apply of single-clause refutation lambda"
+        check_export ~expect:`Refutes "local higher-order apply of single-clause refutation lambda"
           (eq_header ^
            "let f : Eq (Int, Bool) → Bool = fun x ->\n  \
             let apply = fun g y -> g y in\n  \
             apply (function Refl -> assert false) x");
-        check_refutes "local let under enclosing Refl refinement" (eq_header ^
+        check_export ~expect:`Refutes "local let under enclosing Refl refinement" (eq_header ^
           "let f : ∀a. Eq (a, Int) → Eq (a, Bool) → Bool = fun e1 e2 ->\n  \
            match e1 with Refl -> let h = (function Refl -> assert false) in h e2");
-        check_refutes ~run_suffix:"let () = assert (decide (Mk (TInt, Refl)))"
+        check_export ~expect:`Refutes ~run_suffix:"let () = assert (decide (Mk (TInt, Refl)))"
           "local let under GADT existential refinement" (eq_header ^
           "datatype Tag : type\ndatacons TInt : Tag Int\ndatacons TBool : Tag Bool\n\
            datatype Box\ndatacons Mk : ∀a. Tag a * Eq (a, Int) ⟶ Box\n\
            let rec decide : Box → Bool = function\n  \
            | Mk (TInt, Refl) -> True\n  \
            | Mk (TBool, eq) -> let h = (function Refl -> assert false) in h eq");
-        check_refutes "local let under Letin existential disjunction" (eq_header ^
+        check_export ~expect:`Refutes "local let under Letin existential disjunction" (eq_header ^
           "let packaged = efunction | True -> 0 | False -> 1\n\
            let f : Eq (Int, Bool) → Bool = fun x ->\n  \
            let _ = packaged True in\n  \
@@ -1903,49 +1911,27 @@ test (let rec g : Integer = 1 in g)
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
            datatype List : type\ndatacons Nil : ∀a. List a\n\
            datacons Cons : ∀a. a * List a ⟶ List a\n" in
-        let check_fallback label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
-              assert_bool (label ^ " must not emit -> .:\n" ^ rendered)
-                (not (contains rendered "-> ."));
-              assert_bool (label ^ " should fall back to assert false:\n" ^ rendered)
-                (contains rendered "assert false"))
-            [true, false, false; false, false, false; false, true, true] in
-        let check_refutes label src =
-          let _, annot = infer_source src in
-          Checker.check_program annot;
-          List.iter (fun (drop_assert_false, funtys, lettys) ->
-              let rendered =
-                compile_exported_ml ~drop_assert_false ~funtys ~lettys
-                  ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
-              assert_bool (label ^ " should emit refutation -> .:\n" ^ rendered)
-                (contains rendered "-> ."))
-            [true, false, false; false, false, false; false, true, true] in
-        check_fallback "local let on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "local let on Eq (a, List a)" (eq_list_header ^
           "let f_poly : ∀a. Eq (a, List a) → Bool = fun x ->\n  \
            let h = (function Refl -> assert false) in h x");
-        check_fallback "direct function on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "direct function on Eq (a, List a)" (eq_list_header ^
           "let f : ∀a. Eq (a, List a) → Bool = function Refl -> assert false");
-        check_fallback "match on Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "match on Eq (a, List a)" (eq_list_header ^
           "let f : ∀a. Eq (a, List a) → Bool = fun x -> match x with Refl -> assert false");
-        check_fallback "mutual occurs-check across two Eq arguments" (eq_list_header ^
+        check_export ~expect:`Falls_back "mutual occurs-check across two Eq arguments" (eq_list_header ^
           "let f : ∀a, b. Eq (a, List b) → Eq (b, List a) → Bool = fun e1 e2 ->\n  \
            match e1 with Refl -> (match e2 with Refl -> assert false)");
-        check_fallback "single-constructor wrapper around Eq (a, List a)" (eq_list_header ^
+        check_export ~expect:`Falls_back "single-constructor wrapper around Eq (a, List a)" (eq_list_header ^
           "datatype Box : type\ndatacons Mk : ∀a. Eq (a, List a) ⟶ Box a\n\
            let f : ∀a. Box a → Bool = function Mk Refl -> assert false");
-        check_fallback "multi-constructor GADT with occurs-check constructor" (eq_list_header ^
+        check_export ~expect:`Falls_back "multi-constructor GADT with occurs-check constructor" (eq_list_header ^
           "datatype M : type * type\n\
            datacons M1 : ∀b. M (b, b)\n\
            datacons M2 : M (Int, Bool)\n\
            let f : ∀a. M (a, List a) → Bool = function M1 -> assert false | M2 -> assert false");
-        check_refutes "head clash under List constructor" (eq_list_header ^
+        check_export ~expect:`Refutes "head clash under List constructor" (eq_list_header ^
           "let f : Eq (List Int, List Bool) → Bool = function Refl -> assert false");
-        check_refutes "multi-constructor GADT where every constructor has head clash" (eq_list_header ^
+        check_export ~expect:`Refutes "multi-constructor GADT where every constructor has head clash" (eq_list_header ^
           "datatype M : type * type\n\
            datacons M1 : ∀b. M (b, b)\n\
            datacons M2 : M (Int, Bool)\n\
