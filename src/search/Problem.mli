@@ -111,7 +111,7 @@ type arm_premise = Terms.formula * Terms.formula * Defs.loc
 (** Written contract [(pred_id, declared_typ, written_precondition)]. *)
 type written_contract = int * Terms.typ * Terms.formula
 
-(** Existential package definition to install in {!Terms.sigma} on success. *)
+(** Existential package definition to install in {!Terms.val-sigma} on success. *)
 type package_entry =
   Terms.cns_name *
   (Defs.var_name list * Terms.formula * Terms.typ list *

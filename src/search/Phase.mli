@@ -1,6 +1,6 @@
 (** Named search phases and their single transition function.
 
-    The loop tests only the boolean predicates of {!facts} and never compares a
+    The loop tests only the boolean predicates of {!val-facts} and never compares a
     pass number against a threshold. Every phase transition goes through
     {!next}.
 

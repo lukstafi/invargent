@@ -1,7 +1,7 @@
 (** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
     {!Sort.LEGACY} (#349).
 
-    The loop tests only {!Phase.facts} and never compares a pass number against
+    The loop tests only {!Phase.val-facts} and never compares a pass number against
     a threshold. All phase transitions go through {!Phase.next}. No top-level
     reference or mutable state exists in this module.
 

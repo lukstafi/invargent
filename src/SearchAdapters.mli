@@ -30,7 +30,7 @@ val settings_of_globals : unit -> Invargent_search.Settings.t
 
 (** Entry point matching {!Invariants.solve}, using the rewritten search loop.
     When [settings] is omitted, reads current settings via
-    {!settings_of_globals}. Commits existential packages to {!Terms.sigma} on
+    {!settings_of_globals}. Commits existential packages to {!Terms.val-sigma} on
     success and syncs {!Defs.solver_flags} and {!Invariants.last_solve_pass}
     on both success and failure. *)
 val solve :

@@ -126,10 +126,19 @@ let solver_version () =
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
 
+let selected_search () =
+  match Sys.getenv_opt "INVARGENT_SEARCH" with
+  | None | Some "" | Some "old" -> InvarGenT.Old_search
+  | Some "new" -> InvarGenT.New_search
+  | Some other ->
+    failwith (Printf.sprintf
+        "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
+
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
 let run_fixture ~do_ml ~full_annot file out =
+  let search = selected_search () in
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
@@ -145,23 +154,23 @@ let run_fixture ~do_ml ~full_annot file out =
       Checker.timeout_ms := 0;
       Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
         (fun () ->
-           InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt")))
+           InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt")))
     else if List.mem name quantifier_free then (
       let before = Checker.stats.Checker.quantified in
-      let res = InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
         ~msg:("quantified solver queries for " ^ name) 0
         (Checker.stats.Checker.quantified - before);
       res)
     else
-      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
   match listed with
   | Some issue ->
     let verif_res =
-      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
     Terms.reset_state ();
     Infer.reset_state ();
-    (match InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
+    (match InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
      | _ ->
        assert_failure (explain (Printf.sprintf
                                   "the checker now accepts %s: remove it from the \
@@ -180,7 +189,7 @@ let run_fixture ~do_ml ~full_annot file out =
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
       Infer.reset_state ();
-      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
 
 let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false

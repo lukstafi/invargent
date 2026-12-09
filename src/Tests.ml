@@ -4,7 +4,7 @@ let subsuites =
   [TermsTest.tests; InferTest.tests;
    OrderSTest.tests; LatticeSTest.tests; NumSTest.tests;
    AbductionTest.tests; DisjElimTest.tests;
-   InvariantsTest.tests; InvarGenTTest.tests;
+   InvariantsTest.tests; SearchTest.tests; InvarGenTTest.tests;
    CheckerTest.tests; HornTest.tests;
    StrategyTest.tests; ProposerTest.tests; TraceTest.tests]
 
