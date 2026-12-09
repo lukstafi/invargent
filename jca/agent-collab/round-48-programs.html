@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-09">
+  <meta property="og:title" content="JCA Round 48: Two Implications Are the Typing Constraint of a Two-Case Match">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-48-programs.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>JCA Round 48: Two Implications Are the Typing Constraint of a
+Two-Case Match</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">JCA Round 48: Two implications are the typing
+constraint of a two-case match</h1>
+<p class="byline">2026-12-09</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#the-program" id="toc-the-program">The program</a></li>
+<li><a href="#the-constraint-that-the-thesis-generates"
+id="toc-the-constraint-that-the-thesis-generates">The constraint that
+the thesis generates</a></li>
+<li><a href="#proof" id="toc-proof">Proof</a></li>
+<li><a href="#the-signature-of-types"
+id="toc-the-signature-of-types">The signature of types</a></li>
+<li><a href="#replay" id="toc-replay">Replay</a></li>
+<li><a href="#what-remains-open" id="toc-what-remains-open">What remains
+open</a></li>
+</ul>
+</nav>
+<p><strong>Theorem.</strong> Let <span class="math inline">\(I\)</span>
+be a JCA instance with two implications over a signature <span
+class="math inline">\(\Sigma\)</span>. There is a recursion-free
+function with one match of two cases, over four declared datatypes,
+whose typing constraint has a solution in the sense of thesis Definition
+3.5 exactly when <span class="math inline">\(I\)</span> has an answer
+over <span class="math inline">\(\Sigma^+\)</span>. Here <span
+class="math inline">\(\Sigma^+\)</span> is <span
+class="math inline">\(\Sigma\)</span> with the four datatypes and the
+function arrow. The types of the function under those solutions are
+<span class="math inline">\(T(P)\to R\)</span> for the answer patterns
+<span class="math inline">\(P\)</span> of <span
+class="math inline">\(I\)</span>. With round 25 it is undecidable
+whether such a function has a type under which both cases are reachable.
+This answers question 6 of the November stocktake. <a
+href="round-25-binary.html">Two implications</a> · <a
+href="../Herbrand_JCA.html#research-directions">Question 6</a></p>
+<section id="the-program" class="level2">
+<h2>The program</h2>
+<p>Let <span class="math inline">\(I\)</span> consist of <span
+class="math inline">\(D_1\Rightarrow C_1\)</span> and <span
+class="math inline">\(D_2\Rightarrow C_2\)</span> over variables <span
+class="math inline">\(v_1,\ldots,v_n\)</span>. If some <span
+class="math inline">\(D_i\land C_i\)</span> is not unifiable, <span
+class="math inline">\(I\)</span> has no answer. Otherwise let <span
+class="math inline">\(\mu_i\)</span> be an idempotent most general
+unifier of <span class="math inline">\(D_i\)</span> with residual
+variables <span class="math inline">\(\vec\beta_i\)</span>, and let
+<span class="math inline">\(\nu_i\)</span> be an idempotent most general
+unifier of <span class="math inline">\(C_i\mu_i\)</span> with residual
+variables <span class="math inline">\(\vec\gamma_i\)</span>. The
+residual variables of <span class="math inline">\(\mu_i\)</span> are
+among <span class="math inline">\(\vec v\)</span>, and those of <span
+class="math inline">\(\nu_i\)</span> among <span
+class="math inline">\(\vec\beta_i\)</span>.</p>
+<p>Declare a type constructor for every symbol of <span
+class="math inline">\(\Sigma\)</span>, datatypes <span
+class="math inline">\(T\)</span> with <span
+class="math inline">\(n\)</span> parameters, <span
+class="math inline">\(E_1\)</span>, <span
+class="math inline">\(E_2\)</span> and <span
+class="math inline">\(R\)</span>, and the constructors</p>
+<p><span class="math display">\[K_i:\forall\vec\beta_i.\
+E_i(\vec\beta_i)\to T(\vec v\mu_i),\qquad U_i:\forall\vec\gamma_i.\
+E_i(\vec\beta_i\nu_i)\to R.\]</span></p>
+<p>The program is
+<code>function K1 w -&gt; U1 w | K2 w -&gt; U2 w</code>. The result
+indices of <span class="math inline">\(K_i\)</span> spell out the
+solutions of <span class="math inline">\(D_i\)</span>. The argument type
+of <span class="math inline">\(U_i\)</span> spells out the solutions of
+<span class="math inline">\(C_i\)</span> among them.</p>
+</section>
+<section id="the-constraint-that-the-thesis-generates" class="level2">
+<h2>The constraint that the thesis generates</h2>
+<p>The thesis writes the result indices of a constructor as variables
+under a constraint, so <span class="math inline">\(K_i\)</span> has the
+type <span
+class="math inline">\(\forall\vec\alpha\vec\beta_i[\vec\alpha\doteq\vec
+v\mu_i].\,E_i(\vec\beta_i)\to T(\vec\alpha)\)</span>. Three rules of
+Tables 3.6 to 3.8 apply to case <span class="math inline">\(i\)</span>
+at the function type <span
+class="math inline">\(\delta_1\to\delta_2\)</span>. <a
+href="../../doc/lukstafi-phd-thesis.pdf#page=47">Thesis, Tables 3.6 to
+3.8</a></p>
+<ul>
+<li>The rule that checks the pattern against the scrutinee gives <span
+class="math inline">\(\exists\vec\alpha&#39;_i.\
+T(\vec\alpha&#39;_i)\doteq\delta_1\)</span>.</li>
+<li>The rule that opens the pattern gives the premise <span
+class="math inline">\(T(\vec\alpha_i)\doteq\delta_1\land\vec\alpha_i\doteq\vec
+v\mu_i\)</span> under <span
+class="math inline">\(\forall\vec\alpha_i\vec\beta_i\)</span>, and the
+type <span class="math inline">\(E_i(\vec\beta_i)\)</span> for <span
+class="math inline">\(w\)</span>.</li>
+<li>The rule for a constructor application gives the conclusion <span
+class="math inline">\(\exists\vec\gamma_i.\
+\vec\beta_i\doteq\vec\beta_i\nu_i\land R\doteq\delta_2\)</span>.</li>
+</ul>
+<p>In the normal form of Proposition 3.4 the prefix is <span
+class="math inline">\(\exists\delta_1\delta_2\vec\alpha&#39;_1\vec\alpha&#39;_2\)</span>
+followed by <span
+class="math inline">\(\forall\vec\alpha_i\vec\beta_i\,\exists\vec\gamma_i\)</span>
+for both cases. There are four implications. Two are <span
+class="math inline">\(\top\Rightarrow
+T(\vec\alpha&#39;_i)\doteq\delta_1\)</span>. The other two are</p>
+<p><span
+class="math display">\[T(\vec\alpha_i)\doteq\delta_1\land\vec\alpha_i\doteq\vec
+v\mu_i\ \Rightarrow\ \vec\beta_i\doteq\vec\beta_i\nu_i\land
+R\doteq\delta_2,\]</span></p>
+<p>with <span class="math inline">\(\vec\gamma_i\)</span> free in the
+conclusion.</p>
+<p>Definition 3.5 asks three things of a solution <span
+class="math inline">\(F\)</span>. It entails the implications. It is
+valid under the prefix once its fresh variables are replaced by terms.
+Every implication whose premise is satisfiable keeps a satisfiable
+premise together with <span class="math inline">\(F\)</span>. The thesis
+remarks that this allows dead code, namely a case whose premise is
+unsatisfiable on its own. Here all four premises are satisfiable. So the
+third condition is consistency for all of them, and both cases are
+reachable under every solution.</p>
+<p>The earlier sketch of this result took the constraint to be <span
+class="math inline">\(\forall\vec\beta_i.(\vec\alpha\doteq\vec
+u_i(\vec\beta_i)\Rightarrow\Phi_i)\)</span>. The generated constraint
+differs in three places, and none changes the result. The scrutinee type
+gets the conjunct that forces its shape. The pattern’s indices <span
+class="math inline">\(\vec\alpha_i\)</span> are universal variables of
+their own. The instantiation variables <span
+class="math inline">\(\vec\gamma_i\)</span> are existential variables of
+the prefix, so a solution has to define them.</p>
+</section>
+<section id="proof" class="level2">
+<h2>Proof</h2>
+<p>Two facts about the unifiers. Given <span
+class="math inline">\(\delta_1=T(g)\)</span>, the premise of case <span
+class="math inline">\(i\)</span> holds exactly if <span
+class="math inline">\(g\)</span> satisfies <span
+class="math inline">\(D_i\)</span>, and it then sets <span
+class="math inline">\(\vec\beta_i\)</span> to the corresponding
+components of <span class="math inline">\(g\)</span>. A tuple <span
+class="math inline">\(b\)</span> satisfies <span
+class="math inline">\(C_i\mu_i\)</span> exactly if <span
+class="math inline">\(b=\vec\beta_i\nu_i[\vec\gamma_i:=c]\)</span> for
+some <span class="math inline">\(c\)</span>, and <span
+class="math inline">\(c\)</span> is then the corresponding part of <span
+class="math inline">\(b\)</span>.</p>
+<p><em>From an answer.</em> Let <span class="math inline">\(P\)</span>
+be an answer pattern of <span class="math inline">\(I\)</span> over
+<span class="math inline">\(\Sigma^+\)</span>. Let <span
+class="math inline">\(F\)</span> consist of <span
+class="math inline">\(\delta_1\doteq T(P)\)</span>, <span
+class="math inline">\(\delta_2\doteq R\)</span>, <span
+class="math inline">\(\vec\alpha&#39;_i\doteq P\)</span>, and an
+equation between each variable of <span
+class="math inline">\(\vec\gamma_i\)</span> and the corresponding
+variable of <span class="math inline">\(\vec\beta_i\)</span>. Under the
+premise of case <span class="math inline">\(i\)</span> the pattern
+satisfies <span class="math inline">\(D_i\)</span>. By relevance it
+satisfies <span class="math inline">\(C_i\)</span>, so <span
+class="math inline">\(\vec\beta_i\)</span> satisfies <span
+class="math inline">\(C_i\mu_i\)</span>, and the conclusion holds with
+the chosen <span class="math inline">\(\vec\gamma_i\)</span>. An
+instance of <span class="math inline">\(P\)</span> that satisfies <span
+class="math inline">\(D_i\)</span> gives consistency. For validity,
+ground the parameters of <span class="math inline">\(P\)</span>. The
+universal variables are not constrained, and each <span
+class="math inline">\(\vec\gamma_i\)</span> is a term in <span
+class="math inline">\(\vec\beta_i\)</span>, which stands to its
+left.</p>
+<p><em>From a solution.</em> Let <span class="math inline">\(F\)</span>
+be a solution. It entails <span class="math inline">\(\delta_1\doteq
+T(\vec\alpha&#39;_1)\)</span>, so the values of <span
+class="math inline">\(\delta_1\)</span> in its solutions are the
+instances of <span class="math inline">\(T(P)\)</span> for a tuple <span
+class="math inline">\(P\)</span> of types. The conclusions give <span
+class="math inline">\(\delta_2=R\)</span>. Validity makes the public
+relation of <span class="math inline">\(F\)</span> pass the prefix game,
+under the leading and the trailing convention alike. By the prefix
+criterion, <span class="math inline">\(\vec\alpha_i\)</span> and <span
+class="math inline">\(\vec\beta_i\)</span> are distinct parameters in
+the pattern of <span class="math inline">\(F\)</span> and occur nowhere
+in <span class="math inline">\(P\)</span>. So <span
+class="math inline">\(F\)</span> has a solution for every instance <span
+class="math inline">\(g\)</span> of <span
+class="math inline">\(P\)</span> and every value of these variables. If
+<span class="math inline">\(g\)</span> satisfies <span
+class="math inline">\(D_i\)</span>, choose the values that satisfy the
+premise of case <span class="math inline">\(i\)</span>. The conclusion
+says that the components <span
+class="math inline">\(\vec\beta_i\)</span> of <span
+class="math inline">\(g\)</span> satisfy <span
+class="math inline">\(C_i\mu_i\)</span>, so <span
+class="math inline">\(g\)</span> satisfies <span
+class="math inline">\(C_i\)</span>. This is relevance of <span
+class="math inline">\(P\)</span> for <span
+class="math inline">\(I\)</span>. A solution of <span
+class="math inline">\(F\)</span> together with the premise of case <span
+class="math inline">\(i\)</span> has <span
+class="math inline">\(\delta_1=T(g)\)</span> for an instance <span
+class="math inline">\(g\)</span> of <span
+class="math inline">\(P\)</span> that satisfies <span
+class="math inline">\(D_i\)</span>, which is consistency. <span
+class="math inline">\(\square\)</span> <a
+href="round-18-signature-boundary.html#parameter-free-quantifier-prefixes">Prefix
+criterion</a></p>
+</section>
+<section id="the-signature-of-types" class="level2">
+<h2>The signature of types</h2>
+<p>A tuple of types is a tuple of terms over every type constructor in
+scope. New symbols can create answers. Over two constants <span
+class="math inline">\(A,B\)</span> take</p>
+<p><span class="math display">\[h\doteq A\land k\doteq
+B\Rightarrow\top,\qquad u\doteq v\Rightarrow h\doteq B\land k\doteq
+A.\]</span></p>
+<p>The terms for <span class="math inline">\(h\)</span> and <span
+class="math inline">\(k\)</span> are distinct parameters. Over constants
+alone, one equation between the terms for <span
+class="math inline">\(u\)</span> and <span
+class="math inline">\(v\)</span> cannot fix both. With a binary symbol
+<span class="math inline">\(g\)</span> the terms <span
+class="math inline">\(g(h,k)\)</span> and <span
+class="math inline">\(g(B,A)\)</span> do. In a program the function
+arrow is always such a symbol. InvarGenT accepts the annotation
+<code>∀a, b. T (a, b, (a → b), (B → A)) → R</code> on the translation of
+this instance, and rejects it with the two constants exchanged. So the
+constraints of programs are never constraints over a monadic signature,
+and the decision procedure of round 18 says nothing about them. <a
+href="round-18-signature-boundary.html">Monadic signatures</a></p>
+<p>The hard instances keep their status under such extensions. Let <span
+class="math inline">\(\Sigma\)</span> extend <span
+class="math inline">\(\{f,a\}\)</span>, and let <span
+class="math inline">\(\pi\)</span> map terms over <span
+class="math inline">\(\Sigma\)</span> to terms over <span
+class="math inline">\(\{f,a\}\)</span>: it keeps variables, <span
+class="math inline">\(f\)</span> and <span
+class="math inline">\(a\)</span>, and sends a term with any other root
+to <span class="math inline">\(a\)</span>. Then <span
+class="math inline">\(\pi(u\sigma)=\pi(u)(\pi\circ\sigma)\)</span>, and
+<span class="math inline">\(\pi\)</span> fixes the terms of an instance
+of round 25. Take an answer of such an instance over <span
+class="math inline">\(\Sigma\)</span>. The slot argument uses only the
+roots of slot values and the occurs check, and the replay uses only that
+slots are free. Both apply over <span
+class="math inline">\(\Sigma\)</span> and give a pattern over slot
+parameters with one instance per row. Apply <span
+class="math inline">\(\pi\)</span> to the pattern and to both instances.
+A slot still has the value <span class="math inline">\(a\)</span> in its
+checking row and a marker or patched template in the other. The decoding
+of round 25 starts from exactly these data and returns a solution of the
+source system. <a href="round-25-binary.html">Decoding</a></p>
+<p>The thesis has a second sort for numeric indices. A numeric term can
+occur in a type only below <span
+class="math inline">\(\mathrm{Num}\)</span>, which <span
+class="math inline">\(\pi\)</span> sends to <span
+class="math inline">\(a\)</span>. We have not checked the two-sorted
+case beyond this remark.</p>
+</section>
+<section id="replay" class="level2">
+<h2>Replay</h2>
+<p><a href="round-48-programs.py">The script</a> translates any instance
+with two implications. With an InvarGenT executable it runs the program
+and checks an inferred type against the instance with the unifier of
+round 25. Where an answer is known, it also submits that answer as a
+type annotation, and a spoiled copy of it. The table is from revision
+<code>2ece434</code> on an M4 Pro, with the tool’s default budgets and
+900 s per run.</p>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Instance</th>
+<th>Indices</th>
+<th>Index nodes, depth</th>
+<th>Inference</th>
+<th>Known answer as annotation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Thesis Example 4.3</td>
+<td>3</td>
+<td>14, 1</td>
+<td><code>∀a, b. T (a, F (b, a), b) → R</code></td>
+<td></td>
+</tr>
+<tr>
+<td>A slot, solvable</td>
+<td>4</td>
+<td>18, 1</td>
+<td><code>∀a, b. T (a, F (A, b), b, F (A, b)) → R</code></td>
+<td></td>
+</tr>
+<tr>
+<td>A slot, unsolvable</td>
+<td>3</td>
+<td>14, 1</td>
+<td>term abduction fails</td>
+<td></td>
+</tr>
+<tr>
+<td>Two constants</td>
+<td>4</td>
+<td>13, 0</td>
+<td>term abduction fails</td>
+<td>accepted, with <span class="math inline">\(T\)</span> or with the
+arrow</td>
+</tr>
+<tr>
+<td><span class="math inline">\(\vdash a\doteq a\)</span> and <span
+class="math inline">\(\vdash a\doteq a\)</span></td>
+<td>8</td>
+<td>420, 13</td>
+<td>term abduction fails, 0.2 s</td>
+<td>accepted</td>
+</tr>
+<tr>
+<td><span class="math inline">\(\vdash a\doteq b\)</span> and <span
+class="math inline">\(\vdash a\doteq a\)</span>, unsolvable</td>
+<td>8</td>
+<td>472, 14</td>
+<td>term abduction fails, 0.3 s</td>
+<td></td>
+</tr>
+<tr>
+<td><span class="math inline">\(a\doteq b\vdash a\doteq b\)</span> and
+<span class="math inline">\(\vdash x\doteq x\)</span></td>
+<td>13</td>
+<td>796, 21</td>
+<td>term abduction fails, 1.5 s</td>
+<td>accepted, 0.2 s</td>
+</tr>
+<tr>
+<td>Three constraints of round 25</td>
+<td>71</td>
+<td>65,788, 194</td>
+<td>no result in 900 s</td>
+<td>no result in 900 s</td>
+</tr>
+<tr>
+<td>Fixed pair of round 26, empty word</td>
+<td>58</td>
+<td>39,200, 130</td>
+<td>no result in 900 s</td>
+<td>accepted, 109 s</td>
+</tr>
+<tr>
+<td>Fixed pair, word <span class="math inline">\(b\)</span></td>
+<td>58</td>
+<td>41,176, 167</td>
+<td>no result in 900 s</td>
+<td>no result in 900 s</td>
+</tr>
+<tr>
+<td>Fixed pair, word <span class="math inline">\(c\)</span>,
+unsolvable</td>
+<td>58</td>
+<td>41,184, 167</td>
+<td>no result in 900 s</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Every spoiled annotation that was run is rejected with a type
+mismatch.</p>
+<p>InvarGenT infers no type for an instance of the reduction, not even
+for the smallest solvable one. An answer of such an instance is a pair
+of proofs written as lists, and term abduction proposes equations
+between subterms of the constraint. It does check the proofs when they
+are supplied, up to the fixed pair with the empty word. On the two
+largest annotated programs the compiler grew to between 8 and 11 GB
+before the limit. The answers there share large subterms, which the
+source syntax writes out and the tool unifies as trees.</p>
+<p>The reduction for a fixed machine fits in declarations of 140 to 230
+kilobytes with index terms of depth 130 to 194. Declarations that
+programmers write are small.</p>
+</section>
+<section id="what-remains-open" class="level2">
+<h2>What remains open</h2>
+<p>Naming every compound subterm by a variable that both premises define
+bounds the depth of the equations in an instance. It does not bound the
+depth of index terms, because the translation writes the unifier of a
+premise into the result indices of <span
+class="math inline">\(K_i\)</span>, and the unifier nests the named
+subterms again. We do not know whether index terms of bounded depth make
+answer existence decidable.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-48-programs.py                      <span class="co"># translation only</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-48-programs.py <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="at">--timeout</span> 900</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/round-48-programs.py <span class="at">--save</span> programs      <span class="co"># write the .gadt files</span></span></code></pre></div>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>

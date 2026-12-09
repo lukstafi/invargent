@@ -285,10 +285,23 @@ originals. The binary decoding then applies.
 \end{proof}
 
 \begin{remark}\label{rem:extension}
-For $k = 2$ the translation is the identity, and the proof shows that an
-instance of \cref{prop:binary} has an answer over $\{f,a\}$ if and only if
-it has one over a given signature that extends $\{f,a\}$. Answer existence
-is not monotone in the signature in general (\cref{sec:source}).
+An instance of \cref{prop:binary} has an answer over $\{f,a\}$ if and only
+if it has one over a given signature $\Sigma$ that extends $\{f,a\}$. By
+\cref{lem:pattern} a pattern over $\{f,a\}$ that presents an answer presents
+one over $\Sigma$, since the test there does not mention the signature. For
+the converse let $\pi$ map terms over $\Sigma$ to terms over $\{f,a\}$: it
+keeps variables, $f$ and $a$, and sends a term with any other root to $a$.
+Then $\pi(u\sigma) = \pi(u)(\pi \circ \sigma)$ for every term $u$ and
+substitution $\sigma$, and $\pi$ fixes the terms of the instance. Take an
+answer over $\Sigma$. The slot and replay arguments of \cref{app:binary} use
+only the roots of slot values and the occurs check, so they give a pattern
+$P'$ over $\Sigma$ and slot parameters with one replayed instance per row.
+Apply $\pi$ to $P'$ and to both instances. The results are a pattern over
+$f$, $a$ and slot parameters and two instances of it that satisfy the
+premises and the conclusions. A slot again has the value $a$ in its
+checking row and a marker or a patched template in the other row. The
+decoding of \cref{app:binary} starts from exactly these data. Answer
+existence is not monotone in the signature in general (\cref{sec:source}).
 \end{remark}
 
 \subsection{Sharpenings}\label{sec:sharp}

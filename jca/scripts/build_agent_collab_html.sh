@@ -272,6 +272,16 @@ build_html \
   "$collab_dir/round-47-nested.html" \
   "JCA Round 47: A Chain of Input Premises Admits a Polynomial Algorithm"
 
+build_html \
+  "$collab_dir/round-48-programs.md" \
+  "$collab_dir/round-48-programs.html" \
+  "JCA Round 48: Two Implications Are the Typing Constraint of a Two-Case Match"
+
+build_html \
+  "$collab_dir/round-49-ground-edges.md" \
+  "$collab_dir/round-49-ground-edges.html" \
+  "JCA Round 49: Ground Hypotheses Need No Wrapper"
+
 # Build all review files
 build_html \
   "$collab_dir/thesis-review-1.md" \
