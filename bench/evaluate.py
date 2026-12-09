@@ -964,6 +964,11 @@ def load_average():
     return "%.1f" % os.getloadavg()[0] if hasattr(os, "getloadavg") else "?"
 
 
+def load_average_line(load_start):
+    return "load average (1 min): %s at the start, %s at the end, on %d cores" % (
+        load_start, load_average(), os.cpu_count() or 0)
+
+
 def snapshot_fixtures(rows):
     """Read every selected fixture once so runs and hashes see identical bytes."""
     sources = {}
@@ -1003,14 +1008,34 @@ def run_ablation_default(rows, args, sources, pool):
     return base
 
 
+def print_reached_counts(rows, names, base):
+    counts = {s: 0 for s in names}
+    unknown = 0
+    for row in rows:
+        r = base[row[0]]["reached"]
+        if r is None:
+            unknown += 1
+            continue
+        for s in dict.fromkeys(r):
+            counts[s] = counts.get(s, 0) + 1
+    suffix = ", %d unknown" % unknown if unknown else ""
+    print("Reached counts (%d programs%s):" % (len(rows), suffix), file=sys.stderr)
+    reached_any = [(s, c) for s, c in counts.items() if c > 0]
+    if reached_any:
+        for s, c in reached_any:
+            print("  %-24s %d" % (s, c), file=sys.stderr)
+    else:
+        print("  (none)", file=sys.stderr)
+
+
 def reached_only(rows, args, tc):
     names = strategies()
     sources, hashes = snapshot_fixtures(rows)
     load_start = load_average()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         base = run_ablation_default(rows, args, sources, pool)
-    tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
-               % (load_start, load_average(), os.cpu_count() or 0)]
+    tc = tc + [load_average_line(load_start)]
+    print_reached_counts(rows, names, base)
     write_reached(rows, names, base, args, tc, hashes=hashes)
 
 
@@ -1018,13 +1043,14 @@ def write_reached(rows, names, base, args, tc, hashes=None):
     os.makedirs(args.out, exist_ok=True)
     if hashes is None:
         hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
+    ablation_flags = " ".join(ABLATION_FLAGS)
     header = tc + [
         "strategies: " + ", ".join(names),
-        "ablation_flags: " + " ".join(ABLATION_FLAGS),
+        "ablation_flags: " + ablation_flags,
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
-        "InvarGenT runs alone, with `-no_check -reached`: default-run verdicts, "
+        "InvarGenT runs alone, with `%s`: default-run verdicts, "
         "normalized signature hashes, and reached strategies without per-strategy "
-        "ablation runs.",
+        "ablation runs." % ablation_flags,
     ]
     path = os.path.join(args.out, "reached.csv")
     with open(path, "w", encoding="utf-8", newline="") as f:
@@ -1046,23 +1072,6 @@ def write_reached(rows, names, base, args, tc, hashes=None):
             w.writerow([row[0], row[1], b["verdict"], "%.2f" % b["time"],
                         reached, signature_sha256(b["signature"]),
                         b["detail"], flags, fhash, tags])
-    counts = {s: 0 for s in names}
-    unknown = 0
-    for row in rows:
-        r = base[row[0]]["reached"]
-        if r is None:
-            unknown += 1
-            continue
-        for s in dict.fromkeys(r):
-            counts[s] = counts.get(s, 0) + 1
-    suffix = ", %d unknown" % unknown if unknown else ""
-    print("Reached counts (%d programs%s):" % (len(rows), suffix), file=sys.stderr)
-    reached_any = [(s, c) for s, c in counts.items() if c > 0]
-    if reached_any:
-        for s, c in reached_any:
-            print("  %-24s %d" % (s, c), file=sys.stderr)
-    else:
-        print("  (none)", file=sys.stderr)
     print("Wrote %s" % path, file=sys.stderr)
 
 
@@ -1103,8 +1112,7 @@ def ablation(rows, args, tc):
             if again != outcome:
                 outcome = "unstable (%s, then %s)" % (outcome, again)
         cells[(name, s)] = (outcome, r)
-    tc = tc + ["load average (1 min): %s at the start, %s at the end, on %d cores"
-               % (load_start, load_average(), os.cpu_count() or 0)]
+    tc = tc + [load_average_line(load_start)]
     write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
 
 
@@ -2131,8 +2139,9 @@ def main():
                     help="run InvarGenT alone with each proposal strategy off in turn, "
                     "and write ablation.{csv,md} instead of the solver table")
     ap.add_argument("--reached-only", action="store_true",
-                    help="run InvarGenT alone once per program with -no_check -reached "
-                    "and write reached.csv without per-strategy ablation runs")
+                    help="run InvarGenT alone once per program with %s "
+                    "and write reached.csv without per-strategy ablation runs"
+                    % " ".join(ABLATION_FLAGS))
     ap.add_argument("--ablation-full", action="store_true",
                     help="with --ablation, switch every strategy off on every program, "
                     "not only the ones its default run reached")

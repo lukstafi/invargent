@@ -1709,6 +1709,10 @@ class ManifestTagsTest(unittest.TestCase):
             self.assertEqual(meta["strategies"], "guard_erasure, fixed_for_retry, cycle_written")
             self.assertEqual(meta["limit"], "InvarGenT 180 s per run, 2 runs in parallel")
             self.assertTrue(any(l.startswith("load average (1 min): ") for l in header))
+            self.assertTrue(
+                any(" ".join(evaluate.ABLATION_FLAGS) in l and l.startswith("InvarGenT runs alone")
+                    for l in header)
+            )
 
             self.assertEqual([r["program"] for r in records], [row[0] for row in rows])
             by_name = {r["program"]: r for r in records}
