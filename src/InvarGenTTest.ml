@@ -33,9 +33,28 @@ let example_path name =
   let path = "./examples/" ^ name in
   if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
 
+let floor_dir () =
+  if Sys.file_exists "./bench/floor" then "./bench/floor"
+  else "../bench/floor"
+
+(* Closed list of every [bench/floor/*.gadt] variant pinned by a verdict test
+   in this suite (#329). Non-[.gadt] files (such as NOTES.md) are ignored. *)
+let pinned_floor_variants = [
+  "liquid_bsearch.existential.annotated";
+  "liquid_bsearch.existential.tested";
+  "liquid_bsearch.existential.tested_annotated";
+  "liquid_bsearch.universal.annotated";
+  "liquid_bsearch_harder.universal";
+  "liquid_fft.existential.annotated";
+  "liquid_fft.existential.hoisted";
+  "liquid_fft.existential.letbound";
+  "liquid_heapsort.existential.letbound";
+]
+
 let floor_path name =
-  let path = "./bench/floor/" ^ name in
-  if Sys.file_exists (path ^ ".gadt") then path else "../bench/floor/" ^ name
+  if not (List.mem name pinned_floor_variants) then
+    invalid_arg ("unlisted bench/floor variant: " ^ name);
+  Filename.concat (floor_dir ()) name
 
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
@@ -4308,6 +4327,94 @@ let check_half : ∀x. Num x → Bool = fun x ->
         Checker.check_program wf_annot;
         ignore (compile_exported_ml
           ~run_suffix:"let () = assert (check_half 0.0)" wf_annot));
+      "#329: every bench/floor/*.gadt variant has a pinned verdict test" >:: (fun () ->
+        let on_disk =
+          Sys.readdir (floor_dir ()) |> Array.to_list
+          |> List.filter_map (fun file ->
+              if Filename.check_suffix file ".gadt" then
+                Some (Filename.chop_suffix file ".gadt")
+              else None)
+          |> List.sort String.compare in
+        let pinned = List.sort String.compare pinned_floor_variants in
+        assert_equal
+          ~msg:"bench/floor/*.gadt variants must match pinned_floor_variants"
+          ~printer:(String.concat ", ")
+          pinned on_disk);
+      "#329: bench/floor universal annotated bsearch stops without converging" >:: (fun () ->
+        let src =
+          input_file (floor_path "liquid_bsearch.universal.annotated" ^ ".gadt") in
+        assert_rejected "liquid_bsearch.universal.annotated" Not_converging
+          (fun () -> ignore (infer_source ~check:true src)));
+      "#329: bench/floor existential letbound heapsort checks and runs" >:: (fun () ->
+        let src =
+          input_file (floor_path "liquid_heapsort.existential.letbound" ^ ".gadt") in
+        let sigs, annot = infer_source ~check:true src in
+        Checker.check_program annot;
+        let check_sig name expected =
+          let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool (Printf.sprintf "%s: expected %s, got %s" name expected actual)
+            (equal_signature_tokens expected actual) in
+        check_sig "heapify"
+          "∀i, k, n, a[i ≤ k ∧ 0 ≤ n]. Integer i → Array (a, k) → Integer n → ()";
+        check_sig "buildheap"
+          "∀k, n, a[k ≤ n]. Integer k → Array (a, n) → ()";
+        check_sig "heapsort"
+          "∀i, k, n, a[i ≤ k ∧ k ≤ n]. Integer i → Integer k → Array (a, n) → ()";
+        check_sig "print_array"
+          "∀i, k, n[0 ≤ n ∧ k ≤ i]. Array (String, i) → Integer n → Integer k → ()";
+        ignore (compile_exported_ml
+          ~run_suffix:(
+            "let () =\n" ^
+            "  let empty = [||] in\n" ^
+            "  heapsort 0 0 empty;\n" ^
+            "  assert (empty = [||]);\n" ^
+            "  let single = [|7|] in\n" ^
+            "  heapsort 1 1 single;\n" ^
+            "  assert (single = [|7|]);\n" ^
+            "  let data = [|3; 1; 4; 1; 5; 9; 2; 6|] in\n" ^
+            "  heapsort 8 8 data;\n" ^
+            "  assert (data = [|1; 1; 2; 3; 4; 5; 6; 9|])")
+          annot));
+      "#329: bench/floor existential letbound fft checks" >:: (fun () ->
+        (* Note: this fft floor variant takes more than a few seconds; keep it
+           unskipped so CI catches floor-division table regressions. *)
+        let src =
+          input_file (floor_path "liquid_fft.existential.letbound" ^ ".gadt") in
+        let sigs, annot = infer_source ~check:true src in
+        Checker.check_program annot;
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
+        let expected =
+          "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n" in
+        assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
+          (equal_signature_tokens expected actual);
+        ignore (compile_exported_ml annot));
+      "#329: bench/floor existential annotated fft checks" >:: (fun () ->
+        (* Note: this fft floor variant takes more than a few seconds; keep it
+           unskipped so CI catches floor-division table regressions. *)
+        let src =
+          input_file (floor_path "liquid_fft.existential.annotated" ^ ".gadt") in
+        let sigs, annot = infer_source ~check:true src in
+        Checker.check_program annot;
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
+        let expected =
+          "∀k, n[0 ≤ n ∧ n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n" in
+        assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
+          (equal_signature_tokens expected actual);
+        ignore (compile_exported_ml annot));
+      "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation" >:: (fun () ->
+        (* Note: this fft floor variant takes more than a few seconds; keep it
+           unskipped so CI catches floor-division table regressions. *)
+        let src =
+          input_file (floor_path "liquid_fft.existential.hoisted" ^ ".gadt") in
+        match infer_source ~check:true src with
+        | _ ->
+          assert_failure
+            "liquid_fft.existential.hoisted: expected numeric quantifier violation"
+        | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _)
+          when starts_with "Quantifier violation" msg -> ()
+        | exception exn ->
+          assert_failure ("liquid_fft.existential.hoisted: unexpected " ^
+                          Terms.pr_to_str Terms.pr_exception exn));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
