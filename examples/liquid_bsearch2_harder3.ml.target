@@ -1,0 +1,51 @@
+type num = float
+type integer = int
+(** type _ array = built-in *)
+let array_make : (*0 ≤ n*) ((* n *) integer -> 'a -> ('a (* n *)) array) =
+  fun a b -> Array.make a b
+let array_get :
+  (*0 ≤ k ∧ k + 1 ≤ n*) (('a (* n *)) array -> (* k *) integer -> 'a) =
+  fun a b -> Array.get a b
+let array_set :
+  (*0 ≤ k ∧ k + 1 ≤ n*) (('a (* n *)) array -> (* k *) integer -> 'a -> unit) =
+  fun a b c -> Array.set a b c
+let array_length : (*0 ≤ n*) (('a (* n *)) array -> (* n *) integer) =
+  fun a -> Array.length a
+type linOrder =
+  | LE : linOrder
+  | GT : linOrder
+  | EQ : linOrder
+let compare : ('a -> 'a -> linOrder) =
+  fun a b -> let c = Stdlib.compare a b in
+              if c < 0 then LE else if c > 0 then GT else EQ
+let equal : ('a -> 'a -> bool) = fun a b -> a = b
+type ex1 =
+  | Ex1 : (*∀'k, 'n[2 k ≤ n ∧ n ≤ 2 k + 1].*)(* k *) integer -> (* n *) ex1
+let div2 : ((* n *) integer -> (* n *) ex1) =
+  fun a0 -> Ex1 ((fun x -> if x < 0 && x mod 2 <> 0 then x / 2 - 1 else x / 2) a0)
+type ex5 =
+  | Ex5 : (*∀'k, 'n[k + 1 ≤ n ∧ 0 ≤ k + 1].*)(* k *) integer -> (* n *) ex5
+type ex4 =
+  | Ex4 : (*∀'k, 'n[k ≤ n ∧ 0 ≤ k + 1].*)(* k *) integer -> (* n *) ex4
+let bsearch
+  : type (*n*) a (*0 ≤ n*). (a -> (a (* n *)) array -> (* n *) ex5) =
+  (fun key vec ->
+    let Ex4 xcase =
+    let rec look :
+    type (*i*) (*j*) (*k*) b (*k + 1 ≤ j ∧ 0 ≤ i ∧
+    0 ≤ k + 1*). (b -> (b (* j *)) array -> (* i *) integer ->
+                   (* k *) integer -> (* k *) ex4)
+    =
+    (fun key vec lo hi ->
+      (if lo <= hi then
+      let Ex1 m = div2 (hi + lo) in
+      let x = array_get vec m in
+      (((match (compare key x: linOrder) with
+      LE -> let Ex4 xcase = look key vec lo (m + -1) in Ex4 xcase
+        | GT -> let Ex4 xcase = look key vec (m + 1) hi in Ex4 xcase
+        | EQ ->
+            (if equal key x then let xcase = m in Ex4 xcase else
+            let xcase = -1 in Ex4 xcase))) :
+      (* k *) ex4) else let xcase = -1 in Ex4 xcase)) in
+    look key vec 0 (array_length vec + -1) in Ex5 xcase)
+

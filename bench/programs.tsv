@@ -85,18 +85,18 @@ lattice_guard	sprint			assert false form (#74). Bounded joint integer feasibilit
 limit_result_keys	sprint	-num_abduction_timeout 40		assert false form (#74)
 liquid_bcopy	dsolve			
 liquid_bcopy_simpler	dsolve			
-liquid_bsearch	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_exact.
-liquid_bsearch2	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_exact.
-liquid_bsearch2_harder1	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder1_exact.
-liquid_bsearch2_harder2	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder2_exact.
-liquid_bsearch2_harder3	dsolve	-full_annot		Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_harder3_exact.
+liquid_bsearch	dsolve			Floor division (#190, #247); exact control is liquid_bsearch_exact.
+liquid_bsearch2	dsolve			Floor division (#190, #247); exact control is liquid_bsearch2_exact.
+liquid_bsearch2_harder1	dsolve			Floor division (#190, #247); exact control is liquid_bsearch2_harder1_exact.
+liquid_bsearch2_harder2	dsolve			Floor division (#190, #247); exact control is liquid_bsearch2_harder2_exact.
+liquid_bsearch2_harder3	dsolve	-full_annot		Floor division (#190, #247); exact control is liquid_bsearch2_harder3_exact.
 liquid_bsearch2_harder4	dsolve			Floor division (#249): todo in the test suite; exact control is liquid_bsearch2_harder4_exact.
 liquid_bsearch2_harder4_annotated	sprint			
 liquid_bsearch2_harder4_annotated_inplace	sprint			
-liquid_bsearch2_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch2_simpler_exact.
+liquid_bsearch2_simpler	dsolve			Floor division (#190, #247); exact control is liquid_bsearch2_simpler_exact.
 liquid_bsearch2_simpler2	dsolve			
-liquid_bsearch_harder	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_harder_exact.
-liquid_bsearch_simpler	dsolve			Floor division (#190): todo in the test suite; exact control is liquid_bsearch_simpler_exact.
+liquid_bsearch_harder	dsolve			Floor division (#190, #247); exact control is liquid_bsearch_harder_exact.
+liquid_bsearch_simpler	dsolve			Floor division (#190, #247); exact control is liquid_bsearch_simpler_exact.
 liquid_dotprod	dsolve			
 liquid_dotprod_simpler	dsolve			
 liquid_fft	dsolve			Floor division (#190), universal contract (#247); controls are liquid_fft_exact and liquid_fft_existential_floor.

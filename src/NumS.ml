@@ -2688,11 +2688,14 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
       pr_ineqn d_ineqn' pr_ineqs d_ineqs0 pr_eqn d_implicits;
     *]*)
     let d_ineqs = complete_ineqs ~cmp_v d_ineqs0 in
-    (* A weak extremum bound or a bound substituted by [eqs_i] can be a
-       constant tautology; drop it before candidate generation so [cands_cst]
-       does not use it to tighten unrelated affine goals. *)
-    let d_ineqn' = List.filter (not % taut_w false) d_ineqn' in
-    let d_eqn' = d_implicits @ d_eqn' in
+    let base_premise =
+      d_eqs0, d_ineqs0, d_ineqs, d_implicits, d_ineqn, d_ineqn' in
+    let run_premise (d_eqs0, d_ineqs0, d_ineqs, d_implicits, d_ineqn, d_ineqn') =
+      (* A weak extremum bound or a bound substituted by [eqs_i] can be a
+         constant tautology; drop it before candidate generation so [cands_cst]
+         does not use it to tighten unrelated affine goals. *)
+      let d_ineqn' = List.filter (not % taut_w false) d_ineqn' in
+      let d_eqn' = d_implicits @ d_eqn' in
     (* 1a *)
     let zero = [], !/0, dummy_loc in
     let rev_sb = revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs d_eqn' in
@@ -3246,7 +3249,171 @@ let abd_simple ~round_int ~samples ~qcmp_v ~cmp_w
         (pr_line_list "| "
            (fun ppf (_, (_, _, s, _)) -> pr_state ppf s)) validation; *]*)
       Some (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
-             ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids), validation)
+             ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids), validation) in
+    (* Inner universal witnesses (such as opened existential quotients) are
+       processed before parameters in [solve_aux], so [trans_affine] misses
+       parameter guards like [lo <= hi] on [2 m <= hi + lo], and scaled integer
+       witness bounds like [2 lo - 1 <= 2 m] or [-1 <= 2 n4'] stay unrounded.
+       Limit completion to linear bounds where a hidden witness has non-unit
+       integer coefficient (|coef| > 1): unit bounds already let [abd_cands]
+       eliminate the witness in one step, and replacing their parameters with
+       constant bounds over-specializes preconditions (e.g. [avl_tree.merge]
+       and #179). Eliminate a non-hidden variable only when the variable set
+       strictly shrinks, tighten derived integer rows with [round_closed_row],
+       and stop expanding once a row reaches unit witness coefficients. When
+       completion hits a contradiction, candidate budget, or row limit, fall
+       back to the original premise. *)
+    if not (Strategy.is_enabled Strategy.hidden_witness_bounds) then
+      run_premise base_premise
+    else
+      let hidden_witness v = uni_v v && not (VarSet.mem v bvs) in
+      let is_linear_bound (vars, _, _) =
+        List.for_all (fun (m, _) -> Mon.degree m = 1) vars in
+      let norm_row w = norm_by_gcd (norm_by_lcd (norm_w ~cmp_v w)) in
+      let has_scaled_hidden_witness (vars, _, _) =
+        List.exists (function
+            | [v], coef -> hidden_witness v && abs_num coef >/ !/1
+            | _ -> false) vars in
+      let d_rows = unsolve d_ineqs0 in
+      let witness_seeds =
+        map_some (fun w ->
+            if is_linear_bound w then
+              let nw = norm_row w in
+              if has_scaled_hidden_witness nw then Some nw else None
+            else None) d_rows in
+      let has_hidden_witness_candidate () =
+        let max_probe_pairs = 256 in
+        let probe_pairs = ref 0 in
+        let exception Probe_found in
+        let exception Probe_limit in
+        try
+          List.iter (fun nw ->
+              if not (equal_w ~cmp_v (round_closed_row nw) nw) then
+                raise Probe_found)
+            witness_seeds;
+          List.iter (fun ((vars, _, _) as w) ->
+              let vs = fvs_w w in
+              List.iter (function
+                  | [u], coef when not (hidden_witness u) ->
+                    (match Hashtbl.find_opt d_ineqs [u] with
+                     | None -> ()
+                     | Some (lhs, rhs) ->
+                       let ohs = if coef >/ !/0 then lhs else rhs in
+                       CombMap.iter (fun bvars (bcst, blc) ->
+                           if !probe_pairs >= max_probe_pairs then
+                             raise Probe_limit;
+                           incr probe_pairs;
+                           let b = bvars, bcst, blc in
+                           if is_linear_bound b && VarSet.subset (fvs_w b) vs then
+                             raise Probe_found)
+                         ohs)
+                  | _ -> ()) vars) witness_seeds;
+          false
+        with
+        | Probe_found -> true
+        | Probe_limit -> false in
+      let complete_hidden_witness_bounds () =
+        let max_rounds = 3 and max_derived = 64 and max_inspected = 512 in
+        let seen = ref (wset_of_list (List.map norm_row d_rows)) in
+        let derived = ref [] and count = ref 0 and inspected = ref 0 in
+        let exception Expand_limit in
+        let add_row w =
+          if !count < max_derived && is_linear_bound w && not (taut_w false w)
+             && VarSet.exists hidden_witness (fvs_w w) then
+            let w = round_closed_row (norm_row w) in
+            if not (taut_w false w) && VarSet.exists hidden_witness (fvs_w w)
+               && not (WSet.mem w !seen) then (
+              seen := WSet.add w !seen;
+              derived := w :: !derived;
+              incr count;
+              Some w)
+            else None
+          else None in
+        let seed_rounded =
+          map_some (fun nw ->
+              let rw = round_closed_row nw in
+              if equal_w ~cmp_v rw nw then None
+              else match add_row rw with
+                | Some added when has_scaled_hidden_witness added -> Some added
+                | _ -> None)
+            witness_seeds in
+        let rec expand round frontier =
+          if round >= max_rounds || frontier = [] || !count >= max_derived then ()
+          else
+            let next = ref [] in
+            (try
+               List.iter (fun ((vars, cst, lc) as w) ->
+                   if !count >= max_derived then raise Expand_limit;
+                   let vs = fvs_w w in
+                   List.iter (fun ((m, coef), vars1) ->
+                       if !count >= max_derived then raise Expand_limit;
+                       match m with
+                       | [u] when not (hidden_witness u) ->
+                         (match Hashtbl.find_opt d_ineqs m with
+                          | None -> ()
+                          | Some (lhs, rhs) ->
+                            let ohs = if coef >/ !/0 then lhs else rhs in
+                            let c = mult (!/1 // abs_num coef) (vars1, cst, lc) in
+                            CombMap.iter (fun bvars (bcst, blc) ->
+                                if !count >= max_derived || !inspected >= max_inspected then
+                                  raise Expand_limit;
+                                incr inspected;
+                                let b = bvars, bcst, blc in
+                                if is_linear_bound b && VarSet.subset (fvs_w b) vs then (
+                                  spend_first ();
+                                  let w' =
+                                    if coef >/ !/0 then sum_w ~cmp_v c b
+                                    else diff ~cmp_v c b in
+                                  match add_row w' with
+                                  | Some added when has_scaled_hidden_witness added ->
+                                    next := added :: !next
+                                  | _ -> ()))
+                              ohs)
+                       | _ -> ()) (one_out vars)) frontier
+             with Expand_limit -> ());
+            expand (round + 1) (List.rev !next) in
+        expand 0 (seed_rounded @ witness_seeds);
+        List.rev !derived in
+      if witness_seeds <> [] && has_hidden_witness_candidate ()
+         && Strategy.on Strategy.hidden_witness_bounds then
+        let saved_candidates = !candidates
+        and saved_counter = !counter
+        and saved_skip = !skip
+        and saved_retry_fuel = Option.map (fun p -> p.remaining) !retry_fuel in
+        let restore_state () =
+          candidates := saved_candidates;
+          counter := saved_counter;
+          skip := saved_skip;
+          match !retry_fuel, saved_retry_fuel with
+          | Some p, Some v -> p.remaining <- v
+          | _ -> () in
+        let completed_premise =
+          try
+            match complete_hidden_witness_bounds () with
+            | [] -> None
+            | extra_d_ineqn ->
+              let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _ =
+                solve_get_eqn ~use_quants:Ignore_viol
+                  ~charge:(search_row_charge "abd_simple.solve")
+                  ~eqs:d_eqs0 ~eqs':MonMap.empty ~ineqs:d_ineqs0
+                  ~eqn:[] ~ineqn:extra_d_ineqn
+                  ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
+              Some (d_eqs1, d_ineqs1, complete_ineqs ~cmp_v d_ineqs1,
+                    d_implicits1 @ d_implicits,
+                    extra_d_ineqn @ d_ineqn, extra_d_ineqn @ d_ineqn')
+          with Terms.Contradiction _ | Projection_limit | Candidates_exhausted ->
+            None in
+        match completed_premise with
+        | None ->
+          restore_state ();
+          run_premise base_premise
+        | Some completed ->
+          (try run_premise completed
+           with Projection_limit | Candidates_exhausted | Retry_exhausted ->
+             restore_state ();
+             run_premise base_premise)
+      else
+        run_premise base_premise
   with (* failed premise/\conclusion *)
   | Terms.Contradiction _ -> None
   | Candidates_exhausted ->
