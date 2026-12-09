@@ -764,6 +764,10 @@ let orient_expandable_eq w =
     let neg = mult !/(-1) w in
     if can_expand_w neg then Some neg else None
 
+let expandable_row ~equ w =
+  if equ then orient_expandable_eq w
+  else if can_expand_w w then Some w else None
+
 let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
 
 let denom_of_num k =
@@ -862,12 +866,7 @@ let expand_atom_row equ (_, _, loc as row) =
 let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
 
 let expand_atom_opt equ w =
-  let row = norm_by_gcd w in
-  if row_fits_int row then Some (expand_atom_row equ row)
-  else if equ then
-    let neg_row = norm_by_gcd (mult !/(-1) w) in
-    if row_fits_int neg_row then Some (expand_atom_row true neg_row) else None
-  else None
+  map_opt (expandable_row ~equ w) (expand_atom equ)
 
 (* Internal elimination uses unbounded rationals. A row is already known to
    be contradictory here; attaching printable source terms is optional. *)
@@ -4882,10 +4881,7 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
           proves (eqs, ineqs)
         with Terms.Contradiction _ -> false in
       let params = fvs_w order in
-      let expandable_arm =
-        if equation then orient_expandable_eq arm
-        else if can_expand_w arm then Some arm
-        else None in
+      let expandable_arm = expandable_row ~equ:equation arm in
       if List.for_all proves polytopes then
         map_opt expandable_arm (fun arm -> Right ([], arm))
       else if initstep && expandable_arm <> None && can_expand_w order &&

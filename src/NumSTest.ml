@@ -223,32 +223,40 @@ let tests = "NumS" >::: [
         assert_bool "polytope case keeps representable subopti bound i <= max(l1, m)"
           (implies_cnj (satisfiable_exn ans_poly) (numeric_formula "i ≤ max(l1, m)")));
       "shared unrepresentable inequality in ineqn" >:: (fun () ->
-        (* Shared unrepresentable inequality (constant -2*max_int) in ineqn is
-           dropped without hiding the representable shared bound 0 <= i. *)
+        (* The ridge between i <= -(M-1) and M <= k produces the unrepresentable
+           face i <= k - (2*M - 1) in ineqn, which together with k <= M implies
+           i <= -(M-1). Filtering ineqn before nonredundant keeps i <= -(M-1). *)
         let brs_ineq = [
-          [], numeric_formula ("i ≤ j + " ^ ms ^ " ∧ j ≤ k + " ^ ms ^ " ∧ 0 ≤ i");
-          [], numeric_formula ("i ≤ j + " ^ ms ^ " ∧ j ≤ k + " ^ ms ^ " ∧ 0 ≤ i ∧ i ≤ m");
+          [], numeric_formula ("i ≤ -" ^ ms1 ^ " ∧ k = " ^ ms);
+          [], numeric_formula ("i ≤ -" ^ ms ^ " ∧ " ^ ms1 ^ " ≤ k ∧ k ≤ " ^ ms);
         ] in
-        let preserve_ineq = vars_of_list [i; k; m] in
-        let _, _, ans_ineq, _ = disjelim q ~target_vs:(VarSet.singleton i)
+        let preserve_ineq = vars_of_list [i; k] in
+        let _, _, ans_ineq, _ = disjelim q ~target_vs:(vars_of_list [i; k])
             ~preserve:preserve_ineq ~bvs:preserve_ineq ~param_bvs:preserve_ineq
             ~guess:false ~initstep:false brs_ineq in
-        assert_bool "shared unrepresentable face still preserves 0 <= i"
-          (implies_cnj (satisfiable_exn ans_ineq) (numeric_formula "0 ≤ i")));
+        let st_ineq = satisfiable_exn ans_ineq in
+        assert_bool "unrepresentable ridge in ineqn does not prune i <= -(M-1)"
+          (implies_cnj st_ineq (numeric_formula ("i ≤ -" ^ ms1)));
+        assert_bool "representable bounds on k survive alongside dropped ridge"
+          (implies_cnj st_ineq (numeric_formula (ms1 ^ " ≤ k ∧ k ≤ " ^ ms))));
       "shared unrepresentable equation in common_equations" >:: (fun () ->
-        (* Shared unrepresentable equation (constant -2*max_int) in
-           common_equations is dropped without hiding the representable common
-           equation n = k. *)
+        (* intersect_equations derives the unrepresentable common equation
+           i = k - (2*M - 1), which together with M-1 <= k <= M implies both
+           -M <= i and i <= -(M-1). Filtering common_equations before
+           nonredundant keeps all four representable box bounds. *)
         let brs_eq = [
-          [], numeric_formula ("i = j + " ^ ms ^ " ∧ j = k + " ^ ms ^ " ∧ n = k");
-          [], numeric_formula ("i = j + " ^ ms ^ " ∧ j = k + " ^ ms ^ " ∧ n = k ∧ 0 ≤ k");
+          [], numeric_formula ("i = -" ^ ms1 ^ " ∧ k = " ^ ms);
+          [], numeric_formula ("i = -" ^ ms ^ " ∧ k = " ^ ms1);
         ] in
-        let preserve_eq = vars_of_list [i; k; n] in
-        let _, _, ans_eq, _ = disjelim q ~target_vs:(VarSet.singleton i)
-            ~preserve:preserve_eq ~bvs:preserve_eq ~param_bvs:preserve_eq
+        let preserve_eq = vars_of_list [i; k] in
+        let _, _, ans_eq, _ = disjelim q ~target_vs:(vars_of_list [i; k])
+            ~preserve:preserve_eq ~bvs:VarSet.empty ~param_bvs:VarSet.empty
             ~guess:false ~initstep:false brs_eq in
-        assert_bool "shared unrepresentable equation still preserves n = k"
-          (implies_cnj (satisfiable_exn ans_eq) (numeric_formula "n = k")));
+        let st_eq = satisfiable_exn ans_eq in
+        assert_bool "unrepresentable common equation does not prune bounds on i"
+          (implies_cnj st_eq (numeric_formula ("-" ^ ms ^ " ≤ i ∧ i ≤ -" ^ ms1)));
+        assert_bool "unrepresentable common equation does not prune bounds on k"
+          (implies_cnj st_eq (numeric_formula (ms1 ^ " ≤ k ∧ k ≤ " ^ ms))));
       "projected face variable coefficient denominator past max_int" >:: (fun () ->
         (* Eliminating local k produces a projected face with denominator
            M*(M-1) exceeding max_int; transitive closure stays in exact rationals
