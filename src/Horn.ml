@@ -639,7 +639,20 @@ let abstract_program annot =
 let entry_formula r =
   let (vs, phi, ty) = r.orig and (vs', phi', ty') = r.abs in
   let ws, sb = Checker.renaming (Checker.closed_vars vs phi [ty]) in
-  let us, ub = Checker.renaming (Checker.closed_vars vs' phi' [ty']) in
+  (* Under [Entry_inferred], reuse [r.orig]'s binders as witnesses for retained
+     binders in [r.abs] (such as a numeric-only binder kept for a nested scheme)
+     so the entry rule stays an ordinary Horn clause instead of an existential
+     head; only fresh variables introduced by [generalize] remain existential.
+     Under [Entry_any], numeric premises are dropped so hidden binders must stay
+     existentially quantified. *)
+  let us, ub = match !entry with
+    | Entry_inferred ->
+      let extra = List.filter (fun v -> not (VarMap.mem v sb))
+          (Checker.closed_vars vs' phi' [ty']) in
+      let us, extra_sb = Checker.renaming extra in
+      us, VarMap.union (fun _ v _ -> Some v) extra_sb sb
+    | Entry_any | Entry_none ->
+      Checker.renaming (Checker.closed_vars vs' phi' [ty']) in
   let prem = match !entry with
     | Entry_any -> List.filter (fun a -> not (numeric_atom a)) phi
     | Entry_inferred | Entry_none -> phi in
@@ -988,12 +1001,18 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
   (* That some instance of a predicate exists, [∃vs. P(vs)], is the
      inhabitation requirement the export turns off in the checker
      ([Checker.inhabited_obligations]); a published scheme that does not
-     mention the definition's indices asks it too. Entries are what keep a
-     predicate from being vacuously false. *)
+     mention the definition's indices asks it too ([what = "requirement"]).
+     Real call and entry obligations ([what = "requirement of ..."] or
+     ["entry"]) are never dropped, even when a predicate's only parameters are
+     hidden binders. Entries are what keep a predicate from being vacuously
+     false. *)
+  let is_inhabitation_what what =
+    what = "requirement"
+    || String.starts_with ~prefix:"satisfiability of the type of " what in
   let inhabitation = function
-    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}])
-      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); _}]))
-      when id >= 0 && c = tuple ->
+    | (Checker.Ex (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}])
+      | Checker.SatEx (vs, Checker.Atoms [{Checker.atom = PredVarU (id, TCons (c, args), _); what; _}]))
+      when id >= 0 && c = tuple && is_inhabitation_what what ->
       (* The arguments are distinct bound variables: nothing relates them.
          [∃n. P (n, -n)] is a real requirement, not this. *)
       let vars = List.filter_map num_var_of args in

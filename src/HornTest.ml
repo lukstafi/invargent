@@ -758,7 +758,9 @@ let () =
           ~ex_heads:0 ~expected_verdict:"sat"
           continuation_ref;
         (* Toplevel [ILetRecVal] whose numeric-only binder [h] is referenced
-           free by a nested [let rec g]. *)
+           free by a nested [let rec g]. Under the default [Entry_inferred],
+           reusing [h] in the entry rule avoids a spurious existential head so
+           Spacer solves the clauses as sat. *)
         let toplevel_ref =
           let f_body =
             Lam (None,
@@ -767,11 +769,32 @@ let () =
                           App (Var ("g", loc), Var ("x", loc), loc), loc)], loc) in
           [ILetRecVal (None, "f", f_body, loop_sch, [], no_choices, Inferred, loc)] in
         check_case
-          ~entry:Horn.Entry_none
           ~headers:["; pre_f: f : Integer k → (), over k, h\n";
                     "; inv_f_g: f_g : Integer j → (), over j, k, h\n"]
           ~ex_heads:0 ~expected_verdict:"sat"
-          toplevel_ref);
+          toplevel_ref;
+        (* A called local function whose predicate takes only a retained hidden
+           binder [h] generates [∃h. inv_f_loop(h)] at the call site; the
+           [inhabitation] filter must keep that real call obligation. *)
+        let hidden_only_called =
+          let hidden_sch = [h], [leq (cst 0) (lin h); leq (lin h) (cst 0)],
+                           Fun (unit_t, unit_t) in
+          let loop_body =
+            Lam (None,
+                 [PCons (tuple, [], loc), [],
+                  Letrec (None, (g_sch, false, Written), "g", g_body,
+                          App (Var ("g", loc), Num (0, loc), loc), loc)], loc) in
+          let f_body =
+            Lam (None,
+                 [PCons (tuple, [], loc), [],
+                  Letrec (None, (hidden_sch, false, Inferred), "loop", loop_body,
+                          App (Var ("loop", loc), unit_e, loc), loc)], loc) in
+          let f_sch = [], [], Fun (unit_t, unit_t) in
+          [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
+        check_case
+          ~headers:["; inv_f_loop: f_loop : () → (), over h\n"]
+          ~ex_heads:1 ~expected_verdict:"unknown"
+          hidden_only_called);
 
     "the clauses assume the derived bounds of datatype arguments" >:: (fun () ->
         let source = CheckerTest.fixture_source "constructor_value_bounds" in
