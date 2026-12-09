@@ -103,12 +103,12 @@ end
 
     A candidate [(u, v)] derives [a ≤ b] under the premise when
     [implies_leq a u] and [implies_leq v b]. Candidates are ranked by:
-    avoiding new extrema, staying inside [bvs], avoiding [nonparam_vars],
-    preferring equality-preserving goal rewrites ([strict_jumps = 0]) over
-    strict inequality jumps ([a < u] or [v < b]), exact matches, non-bvs
-    count, extrema count, term kind, weakness ([consts_above]/[consts_below]
-    with [exact_weak_bonus] for exact non-constant goal endpoints), term
-    size, and term comparison.
+    avoiding new extrema, minimizing non-[bvs] variables, avoiding
+    [nonparam_vars], preferring equality-preserving goal rewrites
+    ([strict_jumps = 0]) over strict inequality jumps ([a < u] or [v < b]),
+    exact matches, extrema count, term kind, weakness
+    ([consts_above]/[consts_below] with [exact_weak_bonus] for exact
+    non-constant goal endpoints), term size, and term comparison.
 
     Shared by {!OrderS} and {!LatticeS} so both sorts apply one ranking. *)
 val rank_goal_candidates :

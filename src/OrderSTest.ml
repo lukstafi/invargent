@@ -358,6 +358,29 @@ let tests = "OrderS" >::: [
           [leq (c "A") (OVar o2_loc)])] in
     assert_bool "abduced A <= o2" (List.exists (eq_atom (leq (c "A") (OVar o2))) ans);
     assert_bool "did not over-strengthen to o1 <= o2"
-      (not (List.exists (eq_atom (leq (OVar o1) (OVar o2))) ans)));
+      (not (List.exists (eq_atom (leq (OVar o1) (OVar o2))) ans));
+    (* Fewer non-bvs variables still beats strict_jumps: for local goal x <= y
+       with premise x <= o1 (o1 in bvs), o1 <= y (nb=1, strict_jumps=1) ranks
+       ahead of x <= y (nb=2, strict_jumps=0). *)
+    let ox = v "ox" and oy = v "oy" in
+    let prem_nb = match Cl.close p [(OVar ox, OVar o1, loc)] with
+      | Ok st -> st
+      | Error (msg, _) -> assert_failure msg in
+    let ranked_nb =
+      OrderClosure.rank_goal_candidates
+        ~bvs:(VarSet.singleton o1) ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
+        ~exact_weak_bonus:(n_consts + 1)
+        ~implies_leq:(Cl.implies_leq prem_nb)
+        ~scope_ok:(fun _ _ -> true)
+        ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
+        ~pool:(Cl.nodes prem_nb @ [OVar o1; OVar ox; OVar oy] @ const_terms)
+        (OVar ox, OVar oy) in
+    (match ranked_nb with
+     | (u, w) :: _ ->
+       assert_equal ~msg:"fewer non-bvs variables (o1 <= oy) must beat strict_jumps (ox <= oy)"
+         (OVar o1, OVar oy) (u, w)
+     | [] -> assert_failure "expected non-empty ranked candidates"));
 
 ]

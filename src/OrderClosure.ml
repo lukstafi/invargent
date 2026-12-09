@@ -358,7 +358,6 @@ let rank_goal_candidates (type term)
       (if is_ext u && compare u a <> 0 then 1 else 0)
       + (if is_ext v && compare v b <> 0 then 1 else 0) in
     let nb = non_bvs_count u + non_bvs_count v in
-    let has_nb = if nb > 0 then 1 else 0 in
     let np = nonparam_count u + nonparam_count v in
     (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
        under [implies_leq]) over strict inequality jumps ([a < u] or [v < b]),
@@ -379,7 +378,7 @@ let rank_goal_candidates (type term)
     let v_weak =
       if is_const v then -(consts_below v)
       else if compare v b = 0 then -exact_weak_bonus else 0 in
-    (new_ext, has_nb, np, strict_jumps, exact, nb, ext, kind, u_weak + v_weak,
+    (new_ext, nb, np, strict_jumps, exact, ext, kind, u_weak + v_weak,
      term_size u + term_size v, compare u v) in
   let cands = ref [] in
   let seen_pairs = ref PairSet.empty in
