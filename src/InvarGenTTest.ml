@@ -393,12 +393,19 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
           (Sys.command ("ocaml -noinit " ^ Filename.quote ml));
       rendered)
 
+let write_text_file path text =
+  let channel = open_out path in
+  Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
+      output_string channel text; close_out channel)
+
+let remove_if_exists path =
+  if Sys.file_exists path then Sys.remove path
+
 let run_invargent_cli args =
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
   let out_file = Filename.temp_file "invargent_cli_" ".txt" in
-  Fun.protect ~finally:(fun () ->
-      if Sys.file_exists out_file then Sys.remove out_file) (fun () ->
+  Fun.protect ~finally:(fun () -> remove_if_exists out_file) (fun () ->
       let fd =
         Unix.openfile out_file
           [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
@@ -412,18 +419,19 @@ let run_invargent_cli args =
       let _, status = wait () in
       status, input_file out_file)
 
+let run_invargent_cli_on_source extra_args source =
+  let src_file = Filename.temp_file "invargent_cli_src_" ".gadt" in
+  let base = Filename.chop_suffix src_file ".gadt" in
+  Fun.protect ~finally:(fun () ->
+      List.iter (fun ext -> remove_if_exists (base ^ ext))
+        [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+      write_text_file src_file source;
+      run_invargent_cli (extra_args @ [src_file]))
+
 let pr_process_status = function
   | Unix.WEXITED n -> Printf.sprintf "WEXITED %d" n
   | Unix.WSIGNALED n -> Printf.sprintf "WSIGNALED %d" n
   | Unix.WSTOPPED n -> Printf.sprintf "WSTOPPED %d" n
-
-let write_text_file path text =
-  let channel = open_out path in
-  Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
-      output_string channel text; close_out channel)
-
-let remove_if_exists path =
-  if Sys.file_exists path then Sys.remove path
 
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
@@ -4235,34 +4243,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
         (* Verify CLI reports Unreachable match arm with -allow_dead_code hint and lifts it. *)
-        let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-        assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-        let run_cli extra_args source =
-          let src_file = Filename.temp_file "invargent_333_" ".gadt" in
-          let out_file = Filename.temp_file "invargent_333_out_" ".txt" in
-          let base = Filename.chop_suffix src_file ".gadt" in
-          let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
-          Fun.protect ~finally:(fun () ->
-              List.iter (fun ext -> remove_if_exists (base ^ ext))
-                [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
-              remove_if_exists out_file) (fun () ->
-              let ch = open_out src_file in
-              Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                  output_string ch source; close_out ch);
-              let fd =
-                Unix.openfile out_file
-                  [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-              let args = extra_args @ [src_file] in
-              let pid =
-                Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                    Unix.create_process exe (Array.of_list (exe :: args))
-                      Unix.stdin fd fd) in
-              let rec wait () =
-                try Unix.waitpid [] pid
-                with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-              let _, status = wait () in
-              status, input_file out_file) in
-        let status_def, out_def = run_cli ["-no_ml"] dead in
+        let status_def, out_def = run_invargent_cli_on_source ["-no_ml"] dead in
         assert_equal (Unix.WEXITED 2) status_def;
         assert_bool ("expected Unreachable match arm in:\n" ^ out_def)
           (contains out_def "Unreachable match arm");
@@ -4270,7 +4251,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (contains out_def "To allow unreachable branches, try -allow_dead_code.");
         assert_bool ("unexpected budget hint in:\n" ^ out_def)
           (not (contains out_def "Perhaps increase"));
-        let status_ok, out_ok = run_cli ["-allow_dead_code"] dead in
+        let status_ok, out_ok = run_invargent_cli_on_source ["-allow_dead_code"] dead in
         assert_equal ~msg:out_ok (Unix.WEXITED 0) status_ok;
         (* Under -allow_dead_code, the binding is inferred, checked, usable downstream, and compiles. *)
         let saved_nodeadcode = !Defs.nodeadcode in
@@ -5482,33 +5463,6 @@ let check_half : ∀x. Num x → Bool = fun x ->
       ];
       "#315: budget hints stay clear on ordinary refusals and stay set on real exhaustion" >::: [
         "CLI refusals on subopti_bad and tuple-wrapped refutable let print no budget hint, while real exhaustion still does" >:: (fun () ->
-          let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-          assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-          let run_cli_source extra_args source =
-            let src_file = Filename.temp_file "invargent_315_" ".gadt" in
-            let out_file = Filename.temp_file "invargent_315_out_" ".txt" in
-            let base = Filename.chop_suffix src_file ".gadt" in
-            let remove_if_exists p = if Sys.file_exists p then Sys.remove p in
-            Fun.protect ~finally:(fun () ->
-                List.iter (fun ext -> remove_if_exists (base ^ ext))
-                  [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"];
-                remove_if_exists out_file) (fun () ->
-                let ch = open_out src_file in
-                Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                    output_string ch source; close_out ch);
-                let fd =
-                  Unix.openfile out_file
-                    [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-                let args = extra_args @ ["-no_ml"; src_file] in
-                let pid =
-                  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                      Unix.create_process exe (Array.of_list (exe :: args))
-                        Unix.stdin fd fd) in
-                let rec wait () =
-                  try Unix.waitpid [] pid
-                  with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-                let _, status = wait () in
-                status, input_file out_file) in
           let assert_no_budget_flags label (flags : Defs.solver_flags) =
             assert_bool (label ^ ": term_timeout clear") (not flags.term_timeout);
             assert_bool (label ^ ": term_fail clear") (not flags.term_fail);
@@ -5573,7 +5527,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               let rt_flags = Defs.save_solver_flags () in
               assert_bool "refutable tuple sets deadcode_flag" rt_flags.Defs.deadcode;
               assert_no_budget_flags "refutable tuple" rt_flags;
-              let rt_status, rt_out = run_cli_source [] refutable_tuple_bad in
+              let rt_status, rt_out =
+                run_invargent_cli_on_source ["-no_ml"] refutable_tuple_bad in
               assert_equal (Unix.WEXITED 2) rt_status;
               assert_bool ("expected Unreachable match arm in:\n" ^ rt_out)
                 (contains rt_out "Unreachable match arm");
@@ -5587,7 +5542,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_rejects "subopti_bad rejects as Num_deadcode"
                 Num_deadcode subopti_bad;
               assert_no_budget_flags "subopti_bad" (Defs.save_solver_flags ());
-              let sb_status, sb_out = run_cli_source [] subopti_bad in
+              let sb_status, sb_out =
+                run_invargent_cli_on_source ["-no_ml"] subopti_bad in
               assert_equal (Unix.WEXITED 2) sb_status;
               assert_bool ("expected numerical abduction failure in:\n" ^ sb_out)
                 (contains sb_out "No answer in num: numerical abduction failed");
@@ -5597,17 +5553,20 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 (not (contains sb_out "Perhaps increase"));
               (* 3. Real budget exhaustion still prints the matching budget hint. *)
               let t_status, t_out =
-                run_cli_source ["-term_abduction_timeout"; "1"] refutable_tuple_ok in
+                run_invargent_cli_on_source ["-term_abduction_timeout"; "1"; "-no_ml"]
+                  refutable_tuple_ok in
               assert_equal (Unix.WEXITED 2) t_status;
               assert_bool ("expected -term_abduction_timeout hint in:\n" ^ t_out)
                 (contains t_out "Perhaps increase the -term_abduction_timeout parameter.");
               let n_status, n_out =
-                run_cli_source ["-num_abduction_timeout"; "1"] subopti_ok in
+                run_invargent_cli_on_source ["-num_abduction_timeout"; "1"; "-no_ml"]
+                  subopti_ok in
               assert_equal (Unix.WEXITED 2) n_status;
               assert_bool ("expected -num_abduction_timeout hint in:\n" ^ n_out)
                 (contains n_out "Perhaps increase the -num_abduction_timeout parameter.");
               let c_status, c_out =
-                run_cli_source ["-num_abduction_candidates"; "1"] cands_exhaust_prog in
+                run_invargent_cli_on_source ["-num_abduction_candidates"; "1"; "-no_ml"]
+                  cands_exhaust_prog in
               assert_equal (Unix.WEXITED 2) c_status;
               assert_bool ("expected -num_abduction_candidates hint in:\n" ^ c_out)
                 (contains c_out "Perhaps increase the -num_abduction_candidates parameter.")));
