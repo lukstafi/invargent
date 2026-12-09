@@ -102,7 +102,11 @@ def main():
             sig = compile_and_run(root, binary, name, src, error=error,
                                   options=("-full_annot", "-iterations_timeout", str(budget), *opts))
             if expected:
-                assert expected in " ".join(sig.split()), sig
+                flat = " ".join(sig.split())
+                if isinstance(expected, re.Pattern):
+                    assert expected.search(flat), sig
+                else:
+                    assert expected in flat, sig
 
         check("shifted", shifted, expected=f"State n → Nat → ∃.{num_ty} (n + 1)")
         for b in (4, 17, 997, 100003):
@@ -113,7 +117,11 @@ def main():
         rational = (scaled.replace("A : State 0", "A : State 2").replace("B : State 1", "B : State 5")
                     .replace("A -> 0", "A -> 1").replace("-> 4)", "-> 18)").replace("i≤4", "i≤18")
                     .replace("<= 4);", "<= 18);").replace("r <= 0 -> 5", "r <= 1 -> 19"))
-        check("fraction", rational, expected=f"∃.{num_ty} ((17/3) n + (-31/3))")
+        fraction_expected = (
+            re.compile(r"∃(\w+)\[(?:\1 = \(17/3\) n \+ \(-31/3\)|3 \1 = 17 n \+ -31)\]\.Integer \1")
+            if sorted_indices else "∃.Num ((17/3) n + (-31/3))"
+        )
+        check("fraction", rational, expected=fraction_expected)
         negative = (scaled.replace("A -> 0", "A -> 7").replace("-> 4)", "-> (-4))")
                     .replace("i≤4", "(-4)≤i").replace("r <= 4);", "r >= (-4));").replace("r <= 0 -> 5", "7 <= r -> (-5)"))
         check("signed", negative, expected=f"∃.{num_ty} (-11 n + 7)")
@@ -139,8 +147,14 @@ test (let a = check A (project A) in let b = check B (project B) in check C (pro
             for n, src in (("scale", scaled), ("shift", shifted), ("fraction", rational)):
                 check("prior_" + n, adapt_int(src, old_sorted), binary=old, budget=40, error=ABDUCTION)
         if args.trace:
+            traced = args.trace.resolve(strict=True)
+            traced_sorted = replay_support.sorted_indices(traced)
+            trace_implicit = root / "implicit.gadt"
+            if traced_sorted != sorted_indices:
+                trace_implicit = root / "trace_implicit.gadt"
+                trace_implicit.write_text(adapt_int(implicit, traced_sorted))
             for budget in (0, 1, 2, 40, 10000):
-                traced_guard(args.trace.resolve(strict=True), root / "implicit.gadt", budget)
+                traced_guard(traced, trace_implicit, budget)
 
 
 if __name__ == "__main__":

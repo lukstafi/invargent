@@ -156,11 +156,20 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
             check("old_type_guard", adapt_int(typed, old_sorted), binary=old, error="Type mismatch")
         if args.trace:
             traced = args.trace.resolve(strict=True)
+            traced_sorted = replay_support.sorted_indices(traced)
+
+            def trace_path(name):
+                src_path = root / (name + ".gadt")
+                if traced_sorted == sorted_indices:
+                    return src_path
+                dst = root / ("trace_" + name + ".gadt")
+                dst.write_text(adapt_int(src_path.read_text(), traced_sorted))
+                return dst
 
             def events(name, budget):
                 result = subprocess.run([traced, "-inform", "-full_annot", "-no_verif",
                                          "-no_ml", "-no_sig", "-iterations_timeout", str(budget),
-                                         root / (name + ".gadt")], stdout=subprocess.PIPE,
+                                         trace_path(name)], stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, check=True, timeout=60)
                 item, marker, _ = result.stdout.partition("val f :")
                 assert marker, result.stdout
@@ -172,12 +181,13 @@ external let flag : ∀i. {num_ty} i → Flag i = "fun n -> if n >= 1 then Pos e
             assert sum(k == "enter" for k, _ in path) == 34
             assert path[-12:] == [(k, str(i)) for i in range(6) for k in ("enter", "update")]
             assert events("decreasing", 11)[-1] == ("update", "9")
-            rc, cuts, passes = previous["trace"](traced, root / "coordinate_1.gadt", 1)
+            coord_trace = trace_path("coordinate_1")
+            rc, cuts, passes = previous["trace"](traced, coord_trace, 1)
             assert rc and not cuts
             assert passes == [("enter", 0), ("update", 0), ("enter", 1), ("fail", 1)] * 2
-            assert previous["trace"](traced, root / "coordinate_1.gadt", 10000) == (rc, cuts, passes)
+            assert previous["trace"](traced, coord_trace, 10000) == (rc, cuts, passes)
             observed = subprocess.run([traced, "-full_annot", "-no_sig", "-no_ml", "-no_verif",
-                                       root / "coordinate_1.gadt"], capture_output=True, text=True,
+                                       coord_trace], capture_output=True, text=True,
                                       env=dict(os.environ, JCA_TRACE_INTERFACE="1"), timeout=60)
             candidates = re.findall(r"INTERFACE 1 (.*?) CALLS (.*?) END_INTERFACE",
                                     " ".join(observed.stderr.split()))
