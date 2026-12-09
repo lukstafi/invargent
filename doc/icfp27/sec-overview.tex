@@ -10,9 +10,9 @@ Each program is given whole, apart from the declarations of its primitives.
 Arrays are a datatype indexed by their length, and the primitives state their requirements as constraints.
 
 \begin{code}
-datatype Array : type * num
-external let array_get : ∀n, k, a [0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Num k → a
-external let array_length : ∀n, a. Array (a, n) → Num n
+datatype Array : type * int
+external let array_get : ∀n, k, a [0 ≤ k ∧ k+1 ≤ n]. Array (a, n) → Integer k → a
+external let array_length : ∀n, a. Array (a, n) → Integer n
 
 let dotprod v1 v2 =
   let rec loop n sum i =
@@ -41,7 +41,7 @@ The inferred precondition is weaker.
 \label{sec:ov-filter}
 
 \begin{code}
-datatype List : type * num
+datatype List : type * int
 datacons LNil : ∀a. List (a, 0)
 datacons LCons : ∀n, a [0 ≤ n]. a * List (a, n) ⟶ List (a, n+1)
 
@@ -116,7 +116,7 @@ The examples of the GADT tier in \S\ref{sec:eval} are of this kind, and in the o
 \label{sec:ov-reject}
 
 \begin{code}
-external let need : ∀i, k [min (k, i) ≤ 0 ∧ 1 ≤ k]. Num i → Bool
+external let need : ∀i, k [min (k, i) ≤ 0 ∧ 1 ≤ k]. Integer i → Bool
 let f = fun s -> need s
 let bad = f 1
 \end{code}

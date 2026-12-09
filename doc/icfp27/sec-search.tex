@@ -116,5 +116,5 @@ And which of them the results depend on is an empirical question, which \S\ref{s
 
 \paragraph{No completeness}
 Abduction enumerates a finite set of candidates per atom, the iteration has a bound, and widening discards atoms that a longer run might have kept.
-The search can fail on a typable program, and \S\ref{sec:eval} reports \NAllRejects{} such failures and \NAllTimeout{} timeout in our benchmark set.
+The search can fail on a typable program: in our benchmark set~(\S\ref{sec:eval}) it fails on \NAllSearchFails{} and times out on \NAllTimeout, while the value restriction~(\S\ref{sec:types}) refuses \NAllValueRestriction{} and parsing rejects \NAllParseErrors.
 It can also return an answer that is not a solution, which is the subject of the next section.

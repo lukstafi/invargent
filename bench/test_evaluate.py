@@ -1033,6 +1033,126 @@ class EvaluateSmokeTest(unittest.TestCase):
                     fn,
                 )
 
+    def test_gen_numbers_separates_value_restriction_from_search_fails(self):
+        gen_numbers = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+
+        def parse_macros(tex_text):
+            return dict(
+                re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text)
+            )
+
+        # Structural checks on the checked-in TeX files (independent of total
+        # benchmark counts, which change on routine reruns).
+        macros = parse_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
+        tables = read_text(os.path.join(ROOT, "doc", "icfp27", "tables.tex"))
+        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
+            self.assertEqual(
+                int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"]),
+                int(macros[f"{tier}Rejects"]),
+                tier,
+            )
+            self.assertEqual(
+                int(macros[f"{tier}Accepted"])
+                + int(macros[f"{tier}Checker"])
+                + int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"])
+                + int(macros[f"{tier}Timeout"]),
+                int(macros[f"{tier}Programs"]),
+                tier,
+            )
+        self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
+        for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
+            self.assertIn(r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "), macros["ValueRestrictionList"])
+            line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
+            self.assertIn(" & value restr. & ", line)
+        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
+        qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
+        self.assertIn(" & parse error & ", qsort_line)
+
+        # Synthetic delta and boundary controls: note text and non-rejects rows
+        # must not classify as value restriction or parse error; a truncated
+        # 160-char let-rec diagnostic and a prefixed syntax/lexer error must;
+        # a missing detail column must fail closed.
+        header, cols, base_rows = evaluate.read_csv_with_header(
+            os.path.join(ROOT, "bench", "results", "results.csv")
+        )
+        base_vr = int(macros["AllValueRestriction"])
+        base_pe = int(macros["AllParseErrors"])
+        base_sf = int(macros["AllSearchFails"])
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-vr-", dir=temp_parent()
+        ) as tmp:
+            fake_root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(fake_root, "bench", "results"))
+            for rel in (
+                os.path.join("bench", "dsolve.tsv"),
+                os.path.join("bench", "liquidhaskell.tsv"),
+                os.path.join("bench", "results", "toolchain.txt"),
+            ):
+                shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
+
+            def run_gen(rows_to_write, fieldnames):
+                csv_path = os.path.join(fake_root, "bench", "results", "results.csv")
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    for h in header:
+                        f.write("# " + h + "\n")
+                    w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+                    w.writeheader()
+                    for r in rows_to_write:
+                        w.writerow(r)
+                out_dir = os.path.join(tmp, "out")
+                os.makedirs(out_dir, exist_ok=True)
+                proc = subprocess.run(
+                    [sys.executable, "-B", gen_numbers, "--root", fake_root, "--out", out_dir],
+                    capture_output=True, text=True, timeout=60,
+                )
+                return proc, out_dir
+
+            # 1. Free-text note mentioning #261 and non-rejects rows with VR/syntax
+            #    details leave all three counts unchanged.
+            mutated = [dict(r) for r in base_rows]
+            for r in mutated:
+                if r["program"] == "non_pointwise_vary":
+                    r["note"] = "not a value (#261)"
+                elif r["program"] == "liquid_bcopy":
+                    r["detail"] = "The definition of bcopy is not a value, so its type cannot be generalized over a"
+                elif r["program"] == "liquid_dotprod":
+                    r["detail"] = "Syntax error"
+            proc, out_dir = run_gen(mutated, cols)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            self.assertEqual(int(got["AllValueRestriction"]), base_vr)
+            self.assertEqual(int(got["AllParseErrors"]), base_pe)
+            self.assertEqual(int(got["AllSearchFails"]), base_sf)
+
+            # 2. A 160-char truncated let-rec diagnostic moves one search failure to
+            #    value restriction; a prefixed syntax error moves one to parse errors.
+            long_name = "x" * 60
+            trunc_detail = (
+                f"The right-hand side of let rec {long_name} is not a value: "
+                "a function, a constructor applied to values, or another variable"
+            )[:160]
+            for r in mutated:
+                if r["program"] == "non_pointwise_vary":
+                    r["detail"] = trunc_detail
+                elif r["program"] == "pointwise_head":
+                    r["detail"] = "Syntax error: expected datatype"
+            proc, out_dir = run_gen(mutated, cols)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = parse_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
+            self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
+            self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
+
+            # 3. Missing detail column fails closed.
+            cols_no_detail = [c for c in cols if c != "detail"]
+            proc, _ = run_gen(base_rows, cols_no_detail)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("no 'detail' column", proc.stderr)
+
 
 class EntryAnyControlsTest(unittest.TestCase):
     def test_entry_any_rejects_missing_solver(self):

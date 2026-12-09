@@ -3,7 +3,8 @@
 
 \paragraph{The search is incomplete and not characterized}
 We cannot say in advance which programs it types.
-It fails on \NAllRejects{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
+It fails on \NAllSearchFails{} benchmark programs and times out on \NAllTimeout, and \NNondefaultFlags{} programs need an option changed.
+The value restriction~(\S\ref{sec:types}) refuses another \NAllValueRestriction{} programs by design, and parsing rejects \NAllParseErrors.
 
 \paragraph{Search limits versus type expressiveness}
 Failure to infer a type does not separate what the search misses from what the type system cannot state.
