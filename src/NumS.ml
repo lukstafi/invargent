@@ -101,12 +101,6 @@ let merge_abd_flags a b = {
   fail = a.fail || b.fail;
 }
 
-let keep_abd_failure original =
-  let saved = save_abd_flags () in
-  fun () ->
-    restore_abd_flags saved;
-    raise original
-
 open Defs
 open NumDefs
 (* open Terms *)
@@ -4907,12 +4901,6 @@ let keep_nonredund_subopti ~cmp_v ~cmp_w ineqs optis suboptis =
     "NumS.keep_nonredund-subopti: subopti_res=@ %a@\nimplicit=@ %a@\n%!"
     pr_suboptis subopti_res pr_eqn implicit; *]*)
   subopti_res, implicit
-
-let ineqn_of_eqineq_w = concat_map
-    (function
-      | Leq_w w -> [w]
-      | Eq_w w -> [w; mult !/(-1) w]
-      | _ -> [])
 
 (* Checks redundancy of optis with respect to past and remaining
    optis. Returns implicit equations and remaining optis. *)

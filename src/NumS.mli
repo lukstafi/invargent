@@ -164,10 +164,6 @@ val save_abd_flags : unit -> abd_flags
 val restore_abd_flags : abd_flags -> unit
 val clear_abd_flags : unit -> unit
 val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
-(** Call [keep_abd_failure exn] when catching [exn]. It reads the current
-    numeric budget flags and returns a function that restores them and
-    re-raises [exn]. *)
-val keep_abd_failure : exn -> unit -> 'a
 (** Bound a retry of numeric abduction by the shared retry candidate pool,
     defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
     [None] (and emits a trace limit line when [check] is given) when the
