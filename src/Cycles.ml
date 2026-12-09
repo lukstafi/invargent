@@ -1193,16 +1193,21 @@ let layers () =
     let written_cycle_strat = {
       switch = Some Strategy.cycle_written;
       ask = Instead (fun p ->
-          match direct_cycle_match ~expect_written:true p with
-          | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,
-                  name, params, guard, fields) ->
-            Some (fun () ->
-                if written_cycle name params guard fields scheme loc then
+          (* Check [problem_peek_enabled] without marking reached so
+             [-disable cycle_written] skips [written_cycle] replay, and
+             return [None] when [written_cycle] is false so [cycle_written]
+             is marked reached only when a written cycle applies. *)
+          if not (Infer.problem_peek_enabled p Strategy.cycle_written) then None
+          else
+            match direct_cycle_match ~expect_written:true p with
+            | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,
+                    name, params, guard, fields)
+              when written_cycle name params guard fields scheme loc ->
+              Some (fun () ->
                   let fc = build_cycle_candidate ~reusable:false
                       docu x tag args lc written loc scheme in
-                  Answer (Infer.direct_answer fc)
-                else Nothing)
-          | _ -> None);
+                  Answer (Infer.direct_answer fc))
+            | _ -> None);
     } in
     (* One coordinated strategy over inferred direct cycles so [direct_cycle]
        (which freshens the constructor's variables) runs once per item,
