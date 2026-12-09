@@ -16,7 +16,8 @@ supplied compiler, the main table's independently recorded verdicts, the
 manifest rule that no dsolve or gadt row carries a type annotation on a
 definition, toplevel or local, manifest tag validation, exact-division control pairing and
 CheckProgramFlags and CheckCyclicTags negative controls, `separate_precondition` ablation, `-no_cycles` and `cycle_written` ablation
-over written direct cycles, `--reached-only` default-run reached counts and
+over written direct cycles, ablation `budget_hints` extraction and recording,
+`--reached-only` default-run reached counts and
 `compare.py` diffs, `evaluate.py` doctests, and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 Outside scope: running the full benchmark manifest and live Eldarica and
@@ -935,7 +936,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             md_before = read_text(legacy_md)
             res = run_evaluate(["--no-build", "--recheck", "--out", legacy_dir])
             self.assertNotEqual(res.returncode, 0)
-            self.assertIn("missing CSV columns: flags, fixture_sha256", res.stderr)
+            self.assertIn("missing CSV columns: budget_hints, flags, fixture_sha256, tags", res.stderr)
             self.assertIn("missing `#` provenance header", res.stderr)
             self.assertEqual(read_text(legacy_csv), csv_before)
             self.assertEqual(read_text(legacy_md), md_before)
@@ -1769,7 +1770,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                     w = csv.writer(f)
                     w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
                     w.writerow(["broader_guard", "sprint", "none", "accepts", "0.01",
-                                "accepts", "0.01", "reached: ", "", broader_hash, ""])
+                                "accepts", "0.01", "reached: ", "", "", broader_hash, ""])
                 by_name = {"broader_guard": ["broader_guard", "sprint", "", "", ""]}
                 with self.assertRaises(SystemExit) as cm:
                     evaluate.verify_ablation_inputs(bin_csv, by_name)
@@ -3393,6 +3394,406 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn(expected_err, proc.stderr, label)
                     self.assertFalse(os.path.exists(out), label)
+
+
+class BudgetHintsTest(unittest.TestCase):
+    def test_allowlist_matches_driver_source(self):
+        driver_src = read_text(os.path.join(ROOT, "src", "InvarGenT.ml"))
+        found = re.findall(
+            r"Perhaps increase the (-[a-z][a-z0-9_]*) parameter", driver_src
+        )
+        self.assertEqual(tuple(found), evaluate.BUDGET_HINT_FLAGS)
+
+    def test_extract_budget_hints_forms_and_fail_closed(self):
+        for flag in evaluate.BUDGET_HINT_FLAGS:
+            if flag == "-iterations_timeout":
+                line = (
+                    "Perhaps increase the -iterations_timeout parameter or try one "
+                    "of the options: -more_existential, -prefer_guess, "
+                    "-prefer_bound_to_local."
+                )
+            else:
+                line = f"Perhaps increase the {flag} parameter."
+            with self.subTest(flag=flag):
+                self.assertEqual(evaluate.extract_budget_hints(line + "\n"), [flag])
+
+        multi = (
+            'File "binary_plus_harder.gadt", line 10, characters 0-12:\n'
+            "No answer in num: numerical abduction failed\n\n"
+            "To allow unreachable branches, try -allow_dead_code.\n"
+            "Perhaps increase the -num_abduction_timeout parameter.\n"
+            "Perhaps increase the -num_abduction_candidates parameter.\n"
+            "Perhaps increase the -num_abduction_timeout parameter.\n"
+            "Perhaps increase the -num_abduction_fail parameter.\n"
+            "Perhaps some definition is used with requirements on\n"
+            "its inferred postcondition not warranted by the definition.\n"
+            "Strategies reached: affine_retry,fixed_for_retry\n"
+        )
+        self.assertEqual(
+            evaluate.extract_budget_hints(multi),
+            [
+                "-num_abduction_timeout",
+                "-num_abduction_candidates",
+                "-num_abduction_fail",
+            ],
+        )
+
+        self.assertEqual(
+            evaluate.extract_budget_hints(
+                "  Perhaps increase the -num_search_rows parameter.\n"
+            ),
+            ["-num_search_rows"],
+        )
+
+        non_budget = (
+            "No answer in num: numerical abduction failed\n"
+            "To allow unreachable branches, try -allow_dead_code.\n"
+            "To skip this check, use -no_check.\n"
+            "Perhaps some definition is used with requirements on its inferred postcondition.\n"
+            "Note: Perhaps increase the -num_search_rows parameter.\n"
+            "Strategies reached: combined_guards\n"
+        )
+        self.assertEqual(evaluate.extract_budget_hints(non_budget), [])
+
+        for bad_line, expected_err in (
+            ("Perhaps increase the -unknown_budget parameter.\n", "unknown budget hint parameter"),
+            ("Perhaps increase the timeout.\n", "unrecognized budget hint line"),
+            ("Perhaps increase the -num_search_rows parameter\n", "unrecognized budget hint line"),
+            (
+                "Perhaps increase the -iterations_timeout parameter or try one of the options: -foo\n",
+                "unrecognized budget hint line",
+            ),
+        ):
+            with self.subTest(bad_line=bad_line):
+                with self.assertRaisesRegex(ValueError, expected_err):
+                    evaluate.extract_budget_hints(bad_line)
+
+    def test_infer_alone_and_write_ablation_record_multiple_hints(self):
+        row = ["binary_plus_harder", "gadt", "", "", ""]
+        args = types.SimpleNamespace(infer_timeout=180, jobs=1, ablation_full=False)
+
+        def fake_run(cmd, timeout, cwd=None, stdin=None):
+            if "-disable" not in cmd:
+                with open(os.path.join(cwd, "binary_plus_harder.gadti"), "w", encoding="utf-8") as f:
+                    f.write("val plus : Integer 0\n")
+                return 0, "Strategies reached: fixed_for_retry\n", 0.12
+            disabled = cmd[cmd.index("-disable") + 1]
+            if disabled == "fixed_for_retry":
+                return (
+                    2,
+                    "No answer in num: numerical abduction failed\n"
+                    "Perhaps increase the -num_abduction_timeout parameter.\n"
+                    "Perhaps increase the -num_abduction_candidates parameter.\n"
+                    "Perhaps increase the -num_abduction_fail parameter.\n"
+                    "Strategies reached: fixed_for_retry\n",
+                    0.34,
+                )
+            return (
+                2,
+                "No answer in num: numerical abduction failed\n"
+                "Strategies reached: fixed_for_retry\n",
+                0.20,
+            )
+
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            base_res = evaluate.infer_alone(row, args, [], b"let x = 0\n")
+            budget_rej = evaluate.infer_alone(row, args, ["fixed_for_retry"], b"let x = 0\n")
+            plain_rej = evaluate.infer_alone(row, args, ["all"], b"let x = 0\n")
+
+        self.assertEqual(base_res["verdict"], "accepts")
+        self.assertEqual(base_res["budget_hints"], [])
+        self.assertEqual(budget_rej["verdict"], "rejects")
+        self.assertEqual(budget_rej["detail"], "No answer in num: numerical abduction failed")
+        self.assertEqual(
+            budget_rej["budget_hints"],
+            [
+                "-num_abduction_timeout",
+                "-num_abduction_candidates",
+                "-num_abduction_fail",
+            ],
+        )
+        self.assertEqual(plain_rej["verdict"], "rejects")
+        self.assertEqual(plain_rej["detail"], "No answer in num: numerical abduction failed")
+        self.assertEqual(plain_rej["budget_hints"], [])
+
+        # Timeout and signal-killed runs record no budget hints.
+        with mock.patch.object(
+            evaluate, "run", return_value=(None, "Perhaps increase the -num_search_rows parameter.\n", 180.0)
+        ):
+            timed_out = evaluate.infer_alone(row, args, [], b"let x = 0\n")
+        self.assertEqual(timed_out["verdict"], "timeout")
+        self.assertEqual(timed_out["budget_hints"], [])
+
+        with mock.patch.object(evaluate, "run", return_value=(-9, "", 1.0)):
+            killed = evaluate.infer_alone(row, args, [], b"let x = 0\n")
+        self.assertEqual(killed["verdict"], "killed")
+        self.assertEqual(killed["budget_hints"], [])
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-budget-hints-csv-", dir=temp_parent()
+        ) as out:
+            args.out = out
+            tc = [
+                "date: 2026-12-09T00:00:00",
+                "invargent: deadbeef",
+                "compiler_sha256: " + "a" * 64,
+                "ocaml: 5.5.1",
+                "z3: Z3 version 5.4.1 - 64 bit",
+                "box: test-box",
+                "machine: test",
+            ]
+            cells = {
+                ("binary_plus_harder", "fixed_for_retry"): ("rejects", budget_rej),
+                ("binary_plus_harder", "all"): ("rejects", plain_rej),
+            }
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                evaluate.write_ablation(
+                    [row],
+                    ["fixed_for_retry"],
+                    {"binary_plus_harder": base_res},
+                    cells,
+                    args,
+                    tc,
+                    hashes={"binary_plus_harder": "h_bph"},
+                )
+            _, fields, records = evaluate.read_csv_with_header(
+                os.path.join(out, "ablation.csv"), strict=True
+            )
+            self.assertEqual(fields, list(evaluate.ABLATION_REQUIRED_COLS))
+            by_strat = {r["strategy"]: r for r in records}
+            self.assertEqual(by_strat["none"]["budget_hints"], "")
+            self.assertEqual(
+                by_strat["fixed_for_retry"]["budget_hints"],
+                "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
+            )
+            self.assertEqual(
+                by_strat["fixed_for_retry"]["detail"],
+                "No answer in num: numerical abduction failed",
+            )
+            self.assertEqual(by_strat["all"]["budget_hints"], "")
+
+    def test_ablation_automatic_retry_preserves_budget_hints(self):
+        # When a parallel run times out and the automatic serial retry rejects
+        # with budget hints, ablation.csv keeps the retry's detail and hints.
+        rows = [["binary_plus_harder", "gadt", "", "", ""]]
+        calls = {}
+
+        def fake_infer_alone(row, args, disable, source_bytes):
+            key = tuple(disable)
+            calls[key] = calls.get(key, 0) + 1
+            if not disable:
+                return {
+                    "verdict": "accepts", "time": 0.10, "signature": "val f : Integer 0",
+                    "reached": ["fixed_for_retry"], "detail": "", "budget_hints": [],
+                }
+            if disable == ["fixed_for_retry"] and calls[key] == 1:
+                return {
+                    "verdict": "timeout", "time": 180.0, "signature": None,
+                    "reached": None, "detail": "", "budget_hints": [],
+                }
+            if disable == ["all"] and calls[key] == 1:
+                return {
+                    "verdict": "killed", "time": 2.0, "signature": None,
+                    "reached": None, "detail": "signal 9", "budget_hints": [],
+                }
+            return {
+                "verdict": "rejects", "time": 0.40, "signature": None,
+                "reached": ["fixed_for_retry"],
+                "detail": "No answer in num: numerical abduction failed",
+                "budget_hints": [
+                    "-num_abduction_timeout",
+                    "-num_abduction_candidates",
+                    "-num_abduction_fail",
+                ],
+            }
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-ablation-retry-hints-", dir=temp_parent()
+        ) as out:
+            args = types.SimpleNamespace(
+                infer_timeout=180, jobs=1, out=out, ablation_full=False
+            )
+            tc = [
+                "date: 2026-12-09T00:00:00",
+                "invargent: deadbeef",
+                "compiler_sha256: " + "a" * 64,
+                "ocaml: 5.5.1",
+                "z3: Z3 version 5.4.1 - 64 bit",
+                "box: test-box",
+                "machine: test",
+            ]
+            stderr_buf = io.StringIO()
+            with mock.patch.object(
+                evaluate, "strategies", return_value=["fixed_for_retry"]
+            ), mock.patch.object(
+                evaluate, "read_fixture",
+                side_effect=lambda name: (name.encode("utf-8"), "h_" + name),
+            ), mock.patch.object(
+                evaluate, "infer_alone", side_effect=fake_infer_alone
+            ), contextlib.redirect_stderr(stderr_buf):
+                evaluate.ablation(rows, args, tc)
+
+            _, _, records = evaluate.read_csv_with_header(
+                os.path.join(out, "ablation.csv"), strict=True
+            )
+            by_strat = {r["strategy"]: r for r in records}
+            retry_row = by_strat["fixed_for_retry"]
+            self.assertEqual(retry_row["outcome"], "unstable (timeout, then rejects)")
+            self.assertEqual(
+                retry_row["detail"], "No answer in num: numerical abduction failed"
+            )
+            self.assertEqual(
+                retry_row["budget_hints"],
+                "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
+            )
+            killed_row = by_strat["all"]
+            self.assertEqual(killed_row["outcome"], "unstable (killed, then rejects)")
+            self.assertEqual(killed_row["detail"], "signal 9")
+            self.assertEqual(
+                killed_row["budget_hints"],
+                "-num_abduction_timeout,-num_abduction_candidates,-num_abduction_fail",
+            )
+
+    def test_ablation_and_recheck_live_budget_hints(self):
+        if not os.path.exists(evaluate.EXE):
+            raise AssertionError(
+                f"{evaluate.EXE} is missing; run `dune build` first"
+            )
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-live-budget-hints-", dir=temp_parent()
+        ) as out:
+            proc = run_evaluate([
+                "--no-build", "--ablation", "--jobs", "2", "--out", out,
+                "broader_guard", "non_pointwise_vary",
+            ])
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            csv_path = os.path.join(out, "ablation.csv")
+            md_path = os.path.join(out, "ablation.md")
+            hdr, fields, rows = evaluate.read_csv_with_header(csv_path, strict=True)
+            self.assertIn("budget_hints", fields)
+            by_key = {(r["program"], r["strategy"]): r for r in rows}
+
+            # non_pointwise_vary rejects with -term_abduction_timeout on both
+            # its baseline (`none`) row and its strategy rows.
+            npv_base = by_key[("non_pointwise_vary", "none")]
+            self.assertEqual(npv_base["outcome"], "rejects")
+            self.assertEqual(npv_base["budget_hints"], "-term_abduction_timeout")
+            npv_all = by_key[("non_pointwise_vary", "all")]
+            self.assertEqual(npv_all["outcome"], "same")
+            self.assertEqual(npv_all["detail"], "No answer in type: term abduction failed")
+            self.assertEqual(npv_all["budget_hints"], "-term_abduction_timeout")
+
+            # broader_guard accepts on baseline and rejects without any budget
+            # hint when combined_guards is disabled.
+            self.assertEqual(by_key[("broader_guard", "none")]["outcome"], "accepts")
+            self.assertEqual(by_key[("broader_guard", "none")]["budget_hints"], "")
+            bg_off = by_key[("broader_guard", "combined_guards")]
+            self.assertEqual(bg_off["outcome"], "rejects")
+            self.assertEqual(bg_off["budget_hints"], "")
+
+            # --recheck on a timed-out strategy cell restores detail and budget_hints,
+            # while preserving untouched rows' budget_hints.
+            rec_cell_dir = os.path.join(out, "recheck_cell")
+            os.makedirs(rec_cell_dir)
+            mutated = []
+            for r in rows:
+                r = dict(r)
+                if r["program"] == "non_pointwise_vary" and r["strategy"] == "all":
+                    r["outcome"] = "timeout"
+                    r["detail"] = ""
+                    r["budget_hints"] = ""
+                mutated.append(r)
+            rec_cell_csv = os.path.join(rec_cell_dir, "ablation.csv")
+            with open(rec_cell_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(mutated)
+            shutil.copy(md_path, os.path.join(rec_cell_dir, "ablation.md"))
+            recheck1 = run_evaluate(["--no-build", "--recheck", "--out", rec_cell_dir])
+            self.assertEqual(recheck1.returncode, 0, recheck1.stderr)
+            _, rec1_fields, rec1_rows = evaluate.read_csv_with_header(rec_cell_csv, strict=True)
+            self.assertIn("budget_hints", rec1_fields)
+            rec1_by_key = {(r["program"], r["strategy"]): r for r in rec1_rows}
+            self.assertEqual(
+                rec1_by_key[("non_pointwise_vary", "all")]["first_outcome"], "timeout"
+            )
+            self.assertEqual(rec1_by_key[("non_pointwise_vary", "all")]["outcome"], "same")
+            self.assertEqual(
+                rec1_by_key[("non_pointwise_vary", "all")]["detail"],
+                "No answer in type: term abduction failed",
+            )
+            self.assertEqual(
+                rec1_by_key[("non_pointwise_vary", "all")]["budget_hints"],
+                "-term_abduction_timeout",
+            )
+            self.assertEqual(
+                rec1_by_key[("non_pointwise_vary", "none")]["budget_hints"],
+                "-term_abduction_timeout",
+            )
+            self.assertEqual(
+                rec1_by_key[("broader_guard", "combined_guards")]["budget_hints"], ""
+            )
+
+            # --recheck recovering a timed-out baseline restores budget_hints on
+            # both the baseline row and every newly inserted strategy row.
+            rec_base_dir = os.path.join(out, "recheck_base")
+            os.makedirs(rec_base_dir)
+            base_only = []
+            for r in rows:
+                r = dict(r)
+                if r["program"] == "non_pointwise_vary":
+                    if r["strategy"] == "none":
+                        r["outcome"] = "timeout"
+                        r["baseline"] = "timeout"
+                        r["detail"] = "reached: unknown"
+                        r["budget_hints"] = ""
+                        base_only.append(r)
+                else:
+                    base_only.append(r)
+            rec_base_csv = os.path.join(rec_base_dir, "ablation.csv")
+            with open(rec_base_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(base_only)
+            shutil.copy(md_path, os.path.join(rec_base_dir, "ablation.md"))
+            recheck2 = run_evaluate(["--no-build", "--recheck", "--out", rec_base_dir])
+            self.assertEqual(recheck2.returncode, 0, recheck2.stderr)
+            _, _, rec2_rows = evaluate.read_csv_with_header(rec_base_csv, strict=True)
+            rec2_by_key = {(r["program"], r["strategy"]): r for r in rec2_rows}
+            self.assertEqual(
+                rec2_by_key[("non_pointwise_vary", "none")]["budget_hints"],
+                "-term_abduction_timeout",
+            )
+            self.assertEqual(
+                rec2_by_key[("non_pointwise_vary", "all")]["first_outcome"], "not run"
+            )
+            self.assertEqual(
+                rec2_by_key[("non_pointwise_vary", "all")]["budget_hints"],
+                "-term_abduction_timeout",
+            )
+
+            # Negative control: --recheck refuses an ablation.csv missing budget_hints.
+            missing_dir = os.path.join(out, "missing_col")
+            os.makedirs(missing_dir)
+            trimmed_fields = [c for c in fields if c != "budget_hints"]
+            missing_csv = os.path.join(missing_dir, "ablation.csv")
+            with open(missing_csv, "w", newline="") as f:
+                for line in hdr:
+                    f.write("# " + line + "\n")
+                w = csv.DictWriter(f, fieldnames=trimmed_fields, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(rows)
+            shutil.copy(md_path, os.path.join(missing_dir, "ablation.md"))
+            before_csv = read_text(missing_csv)
+            res_missing = run_evaluate(["--no-build", "--recheck", "--out", missing_dir])
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("missing CSV columns: budget_hints", res_missing.stderr)
+            self.assertEqual(read_text(missing_csv), before_csv)
 
 
 class DoctestTest(unittest.TestCase):
