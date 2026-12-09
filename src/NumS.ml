@@ -1258,6 +1258,7 @@ type guard_work_kind =
 type guard_search_budget = {
   spend_work : guard_work_kind -> int -> unit;
   separator_limit : unit -> unit;
+  separator_exhausted : unit -> bool;
   projection_exhausted : unit -> unit;
   trace_summary : unit -> unit;
 }
@@ -1272,6 +1273,12 @@ let make_guard_search_budget () =
   (* A required projection can reach its row limit in every replay of an
      item. Each replay has its own local counter. *)
   let stops = ref 0 and max_stops = 4 in
+  (* Affine separator search is an optional proposal heuristic inside
+     [negation_elim]. Once repeated checks exceed [separating_guard_max_rows],
+     skip further separator projections for this item rather than aborting
+     the guarded search: accepted fixtures like [lattice_guard] hit the
+     separator row cap on early strategies before a later strategy succeeds. *)
+  let max_separator_limits = 4 in
   let trace_summary () =
     Trace.guard_work ~used:!used ~limit ~separator:!separator
       ~separator_limits:!separator_limits ~validate:!validate
@@ -1290,13 +1297,17 @@ let make_guard_search_budget () =
         raise (Guard_search_limit guard_search_limit_msg));
       used := !used + n;
       bucket := !bucket + n in
-  let separator_limit () = incr separator_limits in
+  let separator_limit () =
+    incr separator_limits;
+    if !separator_limits = max_separator_limits then
+      Trace.num_limit "guarded_abduction.separators" !separator_limits max_separator_limits in
+  let separator_exhausted () = !separator_limits >= max_separator_limits in
   let projection_exhausted () =
     incr stops;
     if !stops >= max_stops then (
       Trace.num_limit "guarded_abduction.projections" !stops max_stops;
       raise (Guard_search_limit guard_projection_limit_msg)) in
-  {spend_work; separator_limit; projection_exhausted; trace_summary}
+  {spend_work; separator_limit; separator_exhausted; projection_exhausted; trace_summary}
 
 let trace_guard_search_budget budget = budget.trace_summary ()
 
@@ -7818,17 +7829,31 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
    to 16 s each kept over 2,000. *)
 let separating_guard_max_rows = 1000
 
-let separating_guard_charge () =
+let guard_separator_exhausted () =
+  match !active_guard_budget with
+  | None -> false
+  | Some budget -> budget.separator_exhausted ()
+
+let separating_guard_charge ?(capped=true) () =
   let on_limit _ =
     Option.iter (fun budget -> budget.separator_limit ()) !active_guard_budget in
-  charge_guard_rows ~kind:Guard_separator
-    (row_charge ~on_limit (Some separating_guard_max_rows))
+  let rows = row_charge ~on_limit (Some separating_guard_max_rows) in
+  let rows =
+    if not capped then rows
+    else match !active_guard_budget with
+      | None -> rows
+      | Some budget ->
+        fun n ->
+          if budget.separator_exhausted () then raise Projection_limit;
+          rows n in
+  charge_guard_rows ~kind:Guard_separator rows
 
 (* Valid affine inequalities on a cell form a polyhedral cone in the
    coefficients of the inequality. Farkas multipliers give its existential
    description. Project them away before comparing the forbidden and live
    cells, so a live cell may keep any one of its points. *)
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  if guard_separator_exhausted () then None else
   (* Every solve here is capped. Running out of rows ends the search like
      running out of fuel: no guard is found. *)
   let charge = separating_guard_charge in
@@ -7884,7 +7909,7 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
   match attempt (fun () -> match single (List.concat forbidden_cones) with
       | None -> None | Some w -> accept [w]) with
   | Some _ as answer -> answer
-  | None when List.length forbidden_cones <= 1 -> None
+  | None when List.length forbidden_cones <= 1 || guard_separator_exhausted () -> None
   | None ->
     let cones = List.map satisfiable_exn forbidden_cones in
     (* In different cells independently selected normals may preserve
@@ -8001,18 +8026,23 @@ let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
 let separating_guard_max_variables = 3
 
 let sparse_separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  if guard_separator_exhausted () then None else
   let search variables =
     separating_guard ~variables ~live ~forbidden ~fuel ~accept loc in
   if VarSet.cardinal variables <= separating_guard_max_variables
   then search variables else
-    let rec subsets k = function
-      | _ when k = 0 -> [[]]
-      | [] -> []
-      | v::vs -> List.map (fun s -> v::s) (subsets (k-1) vs) @ subsets k vs in
     let vs = VarSet.elements variables in
+    let rec search_subsets k chosen = function
+      | _ when guard_separator_exhausted () -> None
+      | _ when k = 0 -> search chosen
+      | [] -> None
+      | v::vs ->
+        match search_subsets (k - 1) (VarSet.add v chosen) vs with
+        | Some _ as guard -> guard
+        | None -> search_subsets k chosen vs in
     let rec of_size k =
-      if k > separating_guard_max_variables then None else
-        match find_map (fun s -> search (vars_of_list s)) (subsets k vs) with
+      if k > separating_guard_max_variables || guard_separator_exhausted () then None else
+        match search_subsets k VarSet.empty vs with
         | None -> of_size (k+1)
         | guard -> guard in
     of_size 1
@@ -8145,11 +8175,14 @@ let negation_elim q ~bvs ~verif_cns neg_cns =
     | None ->
       (* Reuse the separator's row-capped check: when every forbidden branch is
          proved unsatisfiable, the empty guard excludes them without falling
-         back to an unvalidated [res], while budget exhaustion stays [res]. *)
+         back to an unvalidated [res], while budget exhaustion stays [res].
+         Keep this satisfiability check active even after repeated affine
+         separator projections are capped, so later replays still recognize
+         unsatisfiable guards. *)
       let check_forbidden () =
         try
           if List.exists (fun (bad,_) ->
-              match satisfiable_charged ~charge:(separating_guard_charge ()) bad with
+              match satisfiable_charged ~charge:(separating_guard_charge ~capped:false ()) bad with
               | Left _ -> false | Right _ -> true) neg_cns
           then `Has_sat
           else `All_unsat

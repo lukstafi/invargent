@@ -175,8 +175,11 @@ val keep_abd_failure : exn -> unit -> 'a
     replenishing it. *)
 val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
-(** One budget for candidates, projected rows and required projection
-    failures across guarded replays. Exhaustion leaves inference undecided. *)
+(** One budget for candidates, projected rows, repeated separator row-cap
+    hits and required projection failures across guarded replays. Exhausting
+    the work or required-projection limit leaves inference undecided; hitting
+    the separator row-cap limit skips further affine separator searches for
+    the item without aborting the guarded search. *)
 type guard_search_budget
 exception Guard_search_limit of string
 val guard_search_limit_msg : string
@@ -409,8 +412,9 @@ val abductive_holds :
     least one form nonpositive, while each [live] state keeps a point where
     every form is strictly positive. Return the first candidate accepted by
     [accept], or [None] when no [forbidden] guard is satisfiable, when a check
-    exceeds the row cap, or when no guard is found. May raise [Not_found] if
-    [fuel] runs out while building cell cones. *)
+    exceeds the row cap, when the active guarded budget has reached its
+    repeated separator row-cap limit, or when no guard is found. May raise
+    [Not_found] if [fuel] runs out while building cell cones. *)
 val separating_guard :
   variables:Defs.VarSet.t ->
   live:state list ->

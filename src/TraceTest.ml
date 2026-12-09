@@ -350,6 +350,38 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 limit0;
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
 
+    "guarded search caps repeated separator row limits (#251)" >:: (fun () ->
+        let parse_guard_work lines =
+          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
+          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
+          let line = List.hd guard_lines in
+          assert_bool ("expected time suffix: " ^ line) (has_time line);
+          Scanf.sscanf line
+            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
+        let _, lat_lines = Trace.capture (fun () -> infer_fixture "lattice_guard") in
+        let sep_lim_lines = List.filter (fun l ->
+            InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
+            lat_lines in
+        assert_equal ~printer:string_of_int 1 (List.length sep_lim_lines);
+        let used, _, sep, sep_lim, validate, cands, prep, other, stops =
+          parse_guard_work lat_lines in
+        assert_equal ~printer:string_of_int used (sep + validate + cands + prep + other);
+        assert_equal ~printer:string_of_int 4 sep_lim;
+        assert_equal ~printer:string_of_int 0 stops;
+        let outcome, sep_lines =
+          Trace.capture (fun () ->
+              try ignore (infer_fixture "separated_result_keys"); `Ok
+              with Terms.Contradiction (Defs.Num_sort, msg, _, _) -> `Contra msg) in
+        assert_equal (`Contra Infer.unavailable_key_msg) outcome;
+        let rej_lim_lines = List.filter (fun l ->
+            InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
+            sep_lines in
+        assert_equal ~printer:string_of_int 1 (List.length rej_lim_lines);
+        let _, _, _, sep_lim2, _, _, _, _, stops2 = parse_guard_work sep_lines in
+        assert_equal ~printer:string_of_int 4 sep_lim2;
+        assert_equal ~printer:string_of_int 0 stops2);
+
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
         let strip_time line =
           assert_bool ("answer line must end with time: " ^ line) (has_time line);
