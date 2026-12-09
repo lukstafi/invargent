@@ -2,39 +2,62 @@
 
 (ocamlyacc Parser)
 
+; Shared front end, syntax, sort definitions, checker, and exporters.
+; Both the old search and the rewritten search (#349) build on this library.
 (library
- (name invargent_lib)
+ (name invargent_shared)
  (wrapped false)
  (modules
-  :standard
-  \
-  Main
-  Tests
-  TermsTest
-  InferTest
-  OrderSTest
-  LatticeSTest
-  NumSTest
-  AbductionTest
-  DisjElimTest
-  InvariantsTest
-  InvarGenTTest
-  CheckProgramFlags
-  CheckCyclicTags
-  CheckerTest
-  HornTest
-  StrategyTest
-  ProposerTest
-  TraceTest
-  MainExePath)
+  Aux
+  Defs
+  Strategy
+  Trace
+  OrderClosure
+  NumDefs
+  OrderDefs
+  LatticeDefs
+  Terms
+  Parser
+  Lexer
+  OCaml
+  SmtDecls
+  Smt
+  Checker
+  Horn)
  (libraries num unix))
+
+; Old search and the modules currently coupled to NumS and its sort solvers.
+; Kept separate from invargent_search (src/search/) so the compiler rejects
+; any reference from the new search to these modules.
+(library
+ (name invargent_old_search)
+ (wrapped false)
+ (modules
+  Joint
+  OrderS
+  LatticeS
+  NumS
+  Proposer
+  Infer
+  DisjElim
+  Abduction
+  Invariants
+  Cycles)
+ (libraries invargent_shared num))
+
+; Driver above both searches: CLI, composition root, and search selection.
+(library
+ (name invargent_driver)
+ (wrapped false)
+ (modules InvarGenT)
+ (libraries invargent_shared invargent_old_search invargent_search))
 
 (executable
  (name Main)
  (public_name invargent)
  (package invargent)
  (modules Main)
- (libraries invargent_lib unix))
+ (libraries invargent_driver unix))
 
 ; Make `Main.exe` a build dependency of `Tests.exe`, so targeted runs via
 ; `dune exec src/Tests.exe -- -only-name ...` always build a fresh CLI binary.
@@ -70,7 +93,14 @@
   StrategyTest
   ProposerTest
   TraceTest)
- (libraries invargent_lib ounit2 unix)
+ (libraries
+  invargent_shared
+  invargent_old_search
+  invargent_search
+  invargent_driver
+  num
+  ounit2
+  unix)
  (deps
   Main.exe
   (source_tree ../examples)
@@ -91,6 +121,6 @@
  (name CheckCyclicTags)
  (modules CheckCyclicTags)
  (package invargent)
- (libraries invargent_lib)
+ (libraries invargent_shared invargent_old_search invargent_driver)
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
