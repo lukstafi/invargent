@@ -8483,10 +8483,10 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
     | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)] in
   (* An equality in [cnj] (for example from sibling-branch enrichment) can
      make [NumS.simplify] rewrite a guard inequality onto a different variable.
-     When direct atoms still break a live branch, also try inequalities
-     obtained by eliminating one shared linear variable using a linear
-     equation in [cnj]. *)
-  let rewritten_leqs cnj =
+     When direct atoms still break a live branch, stream deduplicated
+     inequalities obtained by eliminating one shared linear variable using a
+     linear equation in [cnj], bounded by [!abd_timeout_count]. *)
+  let try_rewritten_leqs loc cnj acc =
     let eq_rows = map_some (function
         | Eq (lhs, rhs, lc) ->
           let vars, _, _ as row =
@@ -8494,29 +8494,48 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
           if vars <> [] && List.for_all (fun (m, _) -> List.length m = 1) vars
           then Some row else None
         | _ -> None) cnj in
-    if eq_rows = [] then []
+    if eq_rows = [] then acc
     else
+      let seen = Hashtbl.create 16 in
       let leq_rows = map_some (function
           | Leq (lhs, rhs, lc) ->
-            Some (diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs))
+            let row =
+              diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
+            (match expand_atom_opt false row with
+             | Some (Leq (l, r, _)) -> Hashtbl.replace seen (l, r) ()
+             | _ -> ());
+            Some row
           | _ -> None) cnj in
-      concat_map (fun (eq_vars, _, _ as eq_w) ->
-          concat_map (fun (ineq_vars, _, _ as ineq_w) ->
-              map_some (fun (m, c_eq) ->
-                  match m with
-                  | [_] when c_eq <>/ !/0 ->
-                    (match List.assoc_opt m ineq_vars with
-                     | Some c_in when c_in <>/ !/0 ->
-                       let elim_w =
-                         sum_w ~cmp_v ineq_w (mult (minus_num (c_in // c_eq)) eq_w) in
-                       let elim_vars, _, _ = elim_w in
-                       if elim_vars = [] then None
-                       else
-                         (match expand_atom_opt false elim_w with
-                          | Some (Leq (lhs, rhs, _)) -> Some (lhs, rhs)
-                          | _ -> None)
-                     | _ -> None)
-                  | _ -> None) eq_vars) leq_rows) eq_rows in
+      let budget = ref !abd_timeout_count in
+      let best = ref acc in
+      let exception Rewrite_done in
+      let stop () =
+        !budget <= 0 ||
+        match !best with _, (0, _, _) -> true | _ -> false in
+      (try
+         List.iter (fun (eq_vars, _, _ as eq_w) ->
+             List.iter (fun (ineq_vars, _, _ as ineq_w) ->
+                 List.iter (fun (m, c_eq) ->
+                     if stop () then raise Rewrite_done;
+                     match m with
+                     | [_] when c_eq <>/ !/0 ->
+                       (match List.assoc_opt m ineq_vars with
+                        | Some c_in when c_in <>/ !/0 ->
+                          decr budget;
+                          let elim_w =
+                            sum_w ~cmp_v ineq_w (mult (minus_num (c_in // c_eq)) eq_w) in
+                          let elim_vars, _, _ = elim_w in
+                          if elim_vars <> [] then
+                            (match expand_atom_opt false elim_w with
+                             | Some (Leq (lhs, rhs, _))
+                               when not (Hashtbl.mem seen (lhs, rhs)) ->
+                               Hashtbl.add seen (lhs, rhs) ();
+                               best := try_leq loc !best lhs rhs
+                             | _ -> ())
+                        | _ -> ())
+                     | _ -> ()) eq_vars) leq_rows) eq_rows
+       with Rewrite_done -> ());
+      !best in
   let n_live = List.length live in
   let res = concat_map (fun (cnj,loc) ->
          let acc = List.fold_left
@@ -8554,9 +8573,7 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
          let d, _ =
            match acc with
            | _, (0, _, _) -> acc
-           | _ ->
-             List.fold_left (fun acc (lhs, rhs) -> try_leq loc acc lhs rhs)
-               acc (rewritten_leqs cnj) in
+           | _ -> try_rewritten_leqs loc cnj acc in
          (*[* Format.printf "NumS.negation_elim: selected d=@ %a@\n%!"
            pr_formula d; *]*)
          d) public in

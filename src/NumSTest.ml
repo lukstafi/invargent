@@ -765,7 +765,19 @@ let tests = "NumS" >::: [
     assert_bool
       ("equal (broken, refuted) tie must keep larger formula_size; got " ^
        Format.asprintf "%a" pr_formula tie_ans)
-      (VarSet.mem m (fvs_formula tie_ans)));
+      (VarSet.mem m (fvs_formula tie_ans));
+    (* Rewritten-guard budget exhaustion keeps the best direct candidate. *)
+    let saved_timeout = !abd_timeout_count in
+    abd_timeout_count := 0;
+    Fun.protect ~finally:(fun () -> abd_timeout_count := saved_timeout) (fun () ->
+        let capped_ans =
+          negation_elim_pre_solved q ~bvs ~verif_cns:verif_pairs
+            [numeric_formula "m=n ∧ 1≤m", dummy_loc, None] in
+        assert_bool "zero rewrite budget still returns the best direct guard"
+          (capped_ans <> []);
+        assert_bool "direct fallback still excludes m=n ∧ 1≤m"
+          (match satisfiable (capped_ans @ numeric_formula "m=n ∧ 1≤m") with
+           | Left _ -> true | Right _ -> false)));
   "guarded budget caps repeated separating_guard row limits without breaking unsat checks (#251)" >:: (fun () ->
     let i = VNam (Int_sort, "i")
     and j = VNam (Int_sort, "j")
