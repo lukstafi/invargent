@@ -166,7 +166,7 @@ Two limits of reading the table:
 - **Strategies can cover for each other.** When two strategies give the same answer, each is "not needed" alone. The row with every strategy off bounds this from the other side.
 - **Switches nest.** `guard_erasure` gates the comparison strategies (`complement_proofs`, `boundary_probes`) and the call proposals they lead to, so a program that needs one of those also changes without `guard_erasure`. `complement_proofs` is the pass that collects the guard bands and the ambiguous comparisons, so without it `boundary_probes` and the call proposals have nothing to work on. Inside numeric abduction, `fixed_for_retry` re-runs abduction with fixed constants, and that retry can itself use `unsplit_retry` and `keep_discarded_retry`. A program that needs either of those only inside the `fixed_for` retry also changes in the `fixed_for_retry` row.
 
-The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Not switched: the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
+The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Run `invargent -list_strategies` for the full registry. The registry excludes the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
 
 ### Default-run reached counts (`--reached-only`)
 

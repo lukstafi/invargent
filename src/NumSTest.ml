@@ -1809,7 +1809,8 @@ let tests = "NumS" >::: [
     let zero = Cst (0, 1) in
     let k = Lin (1, 1, VNam (Int_sort, "k")) in
     let check expected term =
-      assert_equal ~printer:Fun.id expected (Format.asprintf "@[<hov>%a@]" pr_term term) in
+      assert_equal ~printer:Fun.id expected (Format.asprintf "@[<hov>%a@]" pr_term term);
+      assert_equal ~printer:Fun.id expected (Format.asprintf "%a" pr_term term) in
     check "k" (Add [zero; Add [k; Cst (0, 2)]]);
     check "0" (Add [zero; Add []; zero]);
     check "1 + k" (Add [Cst (1, 1); zero; k]));

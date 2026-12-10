@@ -1,14 +1,16 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
 ; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
-; The rule declares no targets so `dune build @all` skips it; `(universe)`
-; ensures reruns restore deleted or reverted outputs (trading away incremental
-; caching on `@paper`).
+; It copies the outputs to the source tree only after the build succeeds.
+; `@paper-check` runs the same build and keeps the outputs in the sandbox.
+; These rules declare no targets, so `dune build @all` skips them.
+; `(universe)` lets `@paper` restore deleted or reverted outputs on reruns.
 
 (rule
  (alias paper)
  (deps
   (universe)
   (sandbox always)
+  build-paper.sh
   gen_numbers.py
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/toolchain.txt
@@ -20,8 +22,7 @@
   appendix.tex)
  (action
   (progn
-   (run python3 gen_numbers.py --root %{project_root} --out .)
-   (run latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex)
+   (run sh build-paper.sh %{project_root})
    (run
     sh
     %{dep:../copy-to-source.sh}
@@ -29,3 +30,20 @@
     numbers.tex
     tables.tex
     paper.pdf))))
+
+(rule
+ (alias paper-check)
+ (deps
+  (universe)
+  (sandbox always)
+  build-paper.sh
+  gen_numbers.py
+  %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/toolchain.txt
+  %{project_root}/bench/dsolve.tsv
+  %{project_root}/bench/liquidhaskell.tsv
+  paper.tex
+  refs.bib
+  (glob_files sec-*.tex)
+  appendix.tex)
+ (action (run sh build-paper.sh %{project_root})))

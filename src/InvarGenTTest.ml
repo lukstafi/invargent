@@ -30,13 +30,8 @@ let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
 let example_path = TestFixtures.example_path
-
-let floor_dir () =
-  if Sys.file_exists "./bench/floor" then "./bench/floor"
-  else "../bench/floor"
-
-let floor_path name =
-  Filename.concat (floor_dir ()) name
+let floor_path = TestFixtures.fixture_path "bench/floor"
+let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
 
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
@@ -359,11 +354,11 @@ let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name ()
         (Sys.command command))
     name ()
 
-let infer_source ?check source =
+let infer_source ?check ?extra_layers source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = InvarGenT.parse (Lexing.from_string source) in
-  InvarGenT.infer ?check (Infer.normalize_program program)
+  InvarGenT.infer ?check ?extra_layers (Infer.normalize_program program)
 
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
@@ -832,8 +827,9 @@ let tests =
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
         let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-            (* The quicksort file holds the untranslated OCaml input. *)
-            if file = "liquid_quicksort.gadt" || not (Filename.check_suffix file ".gadt") then None
+            if not (Filename.check_suffix file ".gadt") ||
+               ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
+            then None
             else (
               Terms.reset_state ();
               let path = Filename.concat dir file in
@@ -1767,7 +1763,7 @@ test (let rec g : Integer = 1 in g)
         assert_bool ("Int/Integer alias must not emit unrefutable -> .:\n" ^ rendered_alias)
           (not (contains rendered_alias "-> ."));
         assert_bool ("Int/Integer alias should retain Refl:\n" ^ rendered_alias)
-          (contains rendered_alias "Refl");
+          (contains rendered_alias "fun Refl ->");
         let _, annot_phantom = infer_source
             "external type Phantom : type = \"unit\"\n\
              datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
@@ -1777,7 +1773,7 @@ test (let rec g : Integer = 1 in g)
         assert_bool ("non-injective external alias must not emit -> .:\n" ^ rendered_phantom)
           (not (contains rendered_phantom "-> ."));
         assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
-          (contains rendered_phantom "Refl");
+          (contains rendered_phantom "fun Refl ->");
         with_nodeadcode false (fun () ->
             let _, annot_phantom_cycle = infer_source
                 "external type Phantom : type = \"unit\"\n\
@@ -2714,14 +2710,29 @@ let pick = efunction
           let on_failure_src =
             weird ^
             "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          let observe_bounds run =
+            let observed = ref None in
+            let observer = Proposer.make_layer
+                ~on_enter:(fun p -> observed := Some p; p) [] in
+            let result = run observer in
+            (match !observed with
+             | None -> assert_failure "the observer must see the inference problem"
+             | Some p ->
+               assert_bool "disabled value_patterns must leave constructor bounds lazy"
+                 (not (Infer.problem_value_bounds_computed p)));
+            result in
           Strategy.without ["value_patterns"] (fun () ->
-              let schemes, annot = infer_source on_answer_src in
+              let schemes, annot =
+                observe_bounds (fun observer ->
+                    infer_source ~extra_layers:[observer] on_answer_src) in
               InvarGenT.check_annotated annot;
               assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
-              assert_rejected "disabled value_patterns skips constructor bounds on failure"
-                Num_contradiction
-                (fun () -> ignore (infer_source ~check:false on_failure_src))));
+              observe_bounds (fun observer ->
+                  assert_rejected "disabled value_patterns skips constructor bounds on failure"
+                    Num_contradiction
+                    (fun () ->
+                       ignore (infer_source ~check:false ~extra_layers:[observer] on_failure_src)))));
       ];
       "#258: constructor_value_bounds handles concrete-type equalities in constructor guards" >::: [
         "concrete-type equality in constructor guard does not crash enabled value_patterns" >:: (fun () ->
@@ -5345,9 +5356,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
                      | High x -> let _ = Pos (x + -1) in 0) in\n\
                    let (x,y) = f (Third Box) (S Z) in same x Box\n\
                | _ -> True)\n" in
-          let saved_flags = Defs.save_solver_flags () in
+          let saved_timeout = !NumS.abd_timeout_count
+          and saved_term_timeout = !Abduction.timeout_count
+          and saved_flags = Defs.save_solver_flags () in
           with_nodeadcode true (fun () ->
-             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
+             Fun.protect
+               ~finally:(fun () ->
+                   NumS.abd_timeout_count := saved_timeout;
+                   Abduction.timeout_count := saved_term_timeout;
+                   Defs.restore_solver_flags saved_flags) @@ fun () ->
+               (* The four constructors are enough to make the original call
+                  fail on types before the guardless retry runs out of budget. *)
+               NumS.abd_timeout_count := 100;
+               Abduction.timeout_count := 150;
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without ["branch_packages"; "value_patterns"] (fun () ->

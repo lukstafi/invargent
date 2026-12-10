@@ -49,6 +49,7 @@ dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3, latexmk, acmart)
+dune build @paper-check # check the same build in a sandbox without updating the draft files
 dune build @doc-private # build the API documentation into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
