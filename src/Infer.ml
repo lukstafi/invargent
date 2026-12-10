@@ -2084,7 +2084,28 @@ let norm_num_atom = function
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
-let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
+let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observations =
+  (* The scheme annotation selected for each local [let rec], keyed by its
+     definition's location, which its predicate variable carries. *)
+  let local_schemes = Hashtbl.create 8 in
+  let rec collect = function
+    | Letrec (_, (sch, _, _), _, e1, e2, _) ->
+      Hashtbl.replace local_schemes (expr_loc e1) sch; collect e1; collect e2
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect a
+    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) -> collect a; collect b
+    | Cons (_, args, _) -> List.iter collect args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> collect a; collect b; collect c
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, guards, body) ->
+          List.iter (fun (a, b) -> collect a; collect b) guards; collect body) cls in
+  List.iter (function
+      | ILetRecVal (_, _, e, _, tests, _, _, _) -> List.iter collect (e :: tests)
+      | ILetVal (_, _, e, _, _, _, _, _) -> collect e
+      | _ -> ()) annotated;
+  let selected_local phi = List.find_map (function
+      | PredVarU (_, _, lc) -> Hashtbl.find_opt local_schemes lc
+      | _ -> None) phi in
   (* [generalized] collects the copies of a predicate solution's own
      variables, which a local scheme quantifies. *)
   let inst_pred ?(generalized = ref VarSet.empty) = function
@@ -2178,6 +2199,10 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
       let kept = snd (connected (VarSet.elements visible) ([], phi)) in
       List.filter (fun a -> List.memq a kept || VarSet.is_empty (fvs_atom a)) phi in
     let binding local (name, (vs, phi0, ty0)) =
+      (* A local [let rec] reports the scheme its annotation selected. *)
+      match selected_local phi0 with
+      | Some sch when local -> {Holes.name; scheme = sch; local}
+      | _ ->
       let generalized = ref VarSet.empty in
       let phi = resolve ~generalized phi0 in
       let sep = unify ~use_quants:false empty_q phi in
@@ -3392,11 +3417,13 @@ type answer =
       scheme : Terms.typ_scheme Lazy.t;
       used_combined : bool;
       finished : Proposer.finished_candidate Lazy.t;
-      holes : Holes.report list Lazy.t;
-      (** Forced only for the candidate selected (#432). *)
+      holes : Terms.annot_item list -> Holes.report list;
+      (** Called only for the candidate selected, with its annotated items
+          (#432). *)
     }
   | Solved_letval of {
-      finish : unit -> Proposer.finished_candidate * Holes.report list Lazy.t;
+      finish : unit -> Proposer.finished_candidate *
+                       (Terms.annot_item list -> Holes.report list);
     }
 
 let problem_source p = p.ctx.source
@@ -3432,7 +3459,7 @@ let refuse_generalization loc (x, (_, _, ty)) =
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
 let finish_with_holes = function
-  | Direct fc -> fc, lazy []
+  | Direct fc -> fc, (fun _ -> [])
   | Solved_letrec r -> Lazy.force r.finished, r.holes
   | Solved_letval r -> r.finish ()
 
@@ -4914,7 +4941,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             fc in
           let selected fc =
             match List.assq_opt fc !produced with
-            | Some holes -> report (Lazy.force holes)
+            | Some holes -> report (holes fc.Proposer.items)
             | None -> () in
           Proposer.item ~selected driver ~finish ~leaf ~layers p
         | _ -> Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
@@ -5083,12 +5110,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 items = ex_items @ [annot_item];
                 reusable_schemes = [];
               }) in
-            let holes = lazy (match holes with
+            let holes annotated = match holes with
                 | None -> []
                 | Some recorded ->
                   let nice_sb, _, sb, typ_sch = Lazy.force answer_tuple in
                   hole_reports ~item:x ~scheme:typ_sch ~written:(defsig <> None)
-                    sb sb_chi nice_sb !recorded) in
+                    ~annotated sb sb_chi nice_sb !recorded in
             Solved_letrec {
               packages;
               scheme;
@@ -5403,11 +5430,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~extra_items:(ex_items @ List.rev !more_items)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
-              let hole_reports = lazy (match holes with
+              let hole_reports annotated = match holes with
                   | None -> []
                   | Some recorded ->
                     hole_reports ~item:(item_name_of_pat p_pat) ~scheme:top_sch
-                      ~written:(defsig <> None) sb_raw sb_chi nice_sb !recorded) in
+                      ~written:(defsig <> None) ~annotated sb_raw sb_chi nice_sb !recorded in
               Proposer.{
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @

@@ -1230,11 +1230,11 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
   let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> ? in f y
 |hole} {hole|File "<src>", line 2, characters 64-65:
 Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
-  goal: Integer k
-  given: 0 ≤ k
+  goal: Integer i
+  given: 0 ≤ i
   y : Integer n
-  f : ∀i[0 ≤ i]. Integer i → Integer i
-  x : Integer k
+  f : ∀j[0 ≤ j]. Integer j → Integer j
+  x : Integer i
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a later failure keeps the reports already made" >:: (fun () ->
@@ -1361,7 +1361,7 @@ File "<src>", line 3, characters 45-46:
 Hole in h : ∀a, b. a → b
   goal: any type
   z : a
-  r : ∀t, a1. a1 → t
+  r : ∀s, t. t → s
   in scope:
     f : ∀n. Integer n → Integer n
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
@@ -1382,10 +1382,33 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       assert_hole_report {hole|let outer = fun y -> let rec g : ∀a. Integer 0 → a = fun x -> ? in g
 |hole} {hole|File "<src>", line 1, characters 66-67:
 Hole in outer : ∀a, b. a → Integer 0 → b
-  goal: c
+  goal: r
   y : a
   g : ∀s. Integer 0 → s
   x : Integer 0
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a local let rec nothing constrains gets the scheme its annotation quantifies" >:: (fun () ->
+      assert_hole_report {hole|let outer = fun x -> let rec g = ? in ?
+|hole} {hole|File "<src>", line 1, characters 33-34:
+Hole in outer : ∀a, b. a → b
+  goal: any type
+  x : a
+  g : ∀s. s
+File "<src>", line 1, characters 38-39:
+Hole in outer : ∀a, b. a → b
+  goal: any type
+  x : a
+  g : ∀r. r
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a local scheme keeps an enclosing type variable free" >:: (fun () ->
+      assert_hole_report {hole|let f : ∀a. a → a = fun x -> let rec g : ∀b[b = (a, a)]. b → a = fun y -> x in ?
+|hole} {hole|File "<src>", line 1, characters 87-88:
+Hole in f : ∀a. a → a
+  goal: a
+  x : a
+  g : (a, a) → a
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: named holes are refused at the token" >:: (fun () ->
