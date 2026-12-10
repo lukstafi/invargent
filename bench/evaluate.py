@@ -174,10 +174,15 @@ lists from `any_answer_stops_at_json` and `any_answer_stops_at_int_json`
 schemas, malformed JSON, or non-empty text without matching JSON, and
 falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
 both `*_json` columns), and recomputes `any_expected` and `any_expected_int`
-from those structured diagnostics. It does not re-verify solver models,
-consult programs.tsv, or rewrite entry_any.csv. In either report mode,
-only `yes` and `no` in `entries_differ` record a comparison. Each tier and
-the total show a separate count when any rows lack one.
+from those structured diagnostics. Near-cap reporting reads only the
+Horn answer and model check cap in the `limits` header and the four
+answer-check time columns. It does not infer times from checker diagnostics
+or classify runs against the main compiler, checker or solver limits.
+Rendering does not re-verify solver models, consult programs.tsv, or rewrite
+entry_any.csv.
+In either report mode, only `yes` and `no` in `entries_differ` record a
+comparison. Each tier and the total show a separate count when any rows
+lack one.
 """
 import argparse
 import concurrent.futures
@@ -194,6 +199,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from decimal import Decimal, InvalidOperation
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
@@ -207,6 +213,16 @@ def effective_check_timeout(args):
     """Configured -check_timeout value in ms for checker-running modes."""
     timeout = getattr(args, "check_timeout", None)
     return DEFAULT_CHECK_TIMEOUT_MS if timeout is None else timeout
+
+
+def effective_answer_timeout(args):
+    """Wall-clock seconds for a Horn answer or model check invocation."""
+    timeout = getattr(args, "answer_timeout", None)
+    if timeout is not None:
+        return timeout
+    tactic_ms = effective_check_timeout(args) or DEFAULT_CHECK_TIMEOUT_MS
+    # Budget for four reported failures, each with up to three tactics.
+    return args.infer_timeout + 12 * tactic_ms / 1000
 
 
 def checker_timeout_flags(args):
@@ -242,6 +258,8 @@ def limits_line(args, *, include_chc=True):
         format_checker_limit(effective_check_timeout(args)),
     ]
     if include_chc:
+        answer_seconds = f"{effective_answer_timeout(args):.3f}".rstrip("0").rstrip(".")
+        parts.append("Horn answer and model checks %s s per run" % answer_seconds)
         parts.append("each CHC solver %d s" % args.chc_timeout)
     return "limits: " + ", ".join(parts)
 
@@ -627,12 +645,12 @@ class CheckerToolError(Exception):
 
 
 def run_horn_check(cmd, label, args, work):
-    status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+    status, out, secs = run(cmd, effective_answer_timeout(args), cwd=work)
     outcome = undecided_or(status, out)
     if outcome == "error":
         headline, _ = checker_failure(out)
         raise CheckerToolError(f"{label}: {headline[:160]}")
-    return outcome, out
+    return outcome, out, secs
 
 
 def normalize(text):
@@ -865,7 +883,7 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
             if stderr:
                 with open(os.path.join(work, col + ".stderr"), "w") as f:
                     f.write(stderr)
-            outcome, _ = run_horn_check(
+            outcome, _, _ = run_horn_check(
                 checked_invargent_cmd(
                     EXE,
                     ["-no_sig", "-horn_model", col + ".model"]
@@ -1158,21 +1176,21 @@ def complete_horn(path):
 
 
 def export(cmd, path, res, args, work):
-    """Retry a completed run that leaves no usable export. Record timeouts."""
+    """Retry a completed run without an export. Return the last attempt's time."""
     label = os.path.basename(path)
-    outcome, out = run_horn_check(cmd, label, args, work)
+    outcome, out, secs = run_horn_check(cmd, label, args, work)
     complete = complete_horn(path)
     if not complete:
         if outcome != "timeout":
             # A partial first file cannot count as the second run's export.
             if os.path.exists(path):
                 os.unlink(path)
-            outcome, out = run_horn_check(cmd, label, args, work)
+            outcome, out, secs = run_horn_check(cmd, label, args, work)
             complete = complete_horn(path)
         note = "%s: %s" % (label, "exported on a second try" if complete else "no complete export")
         previous = res.get("any_export_note")
         res["any_export_note"] = previous + "; " + note if previous else note
-    return outcome, out, complete
+    return outcome, out, complete, secs
 
 
 def entry_any(res, name, st, horn, solvers, flags, work, args):
@@ -1185,13 +1203,14 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
-    outcome, out, complete = export(
+    outcome, out, complete, secs = export(
         checked_invargent_cmd(
             EXE,
             ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
             flags, gadt, args,
         ),
         horn_any, res, args, work)
+    res["any_answer_solves_time"] = "%.2f" % secs
     if not complete:
         res["any_export"] = "error"
         for s in solvers:
@@ -1216,7 +1235,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["any_export_note"] = previous + "; " + note if previous else note
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
-        outcome, out, complete = export(
+        outcome, out, complete, secs = export(
             checked_invargent_cmd(
                 EXE,
                 ["-no_sig"] + entry
@@ -1224,6 +1243,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
                 flags, gadt, args,
             ),
             horn_any_int, res, args, work)
+        res["any_answer_solves_int_time"] = "%.2f" % secs
         if complete:
             res["any_answer_solves_int"] = outcome
             res["any_answer_stops_at_int"] = checker_items(out)
@@ -1343,13 +1363,14 @@ def evaluate(row, args, solvers):
         horn_int = os.path.join(work, name + ".int.smt2")
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
             # The integer reading, and InvarGenT's answer checked against it.
-            outcome, _ = run_horn_check(
+            outcome, _, secs = run_horn_check(
                 checked_invargent_cmd(
                     EXE,
                     ["-no_sig", "-horn_int", "-horn", name + ".int.smt2", "-horn_check_answer"],
                     flags, gadt, args,
                 ),
                 "answer_solves_int", args, work)
+            res["answer_solves_int_time"] = "%.2f" % secs
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
             else:
@@ -1357,10 +1378,11 @@ def evaluate(row, args, solvers):
         if st["predicates"]:
             # InvarGenT's own answer must solve the clauses: the export asks
             # no more than the problem InvarGenT solved.
-            outcome, _ = run_horn_check(
+            outcome, _, secs = run_horn_check(
                 checked_invargent_cmd(EXE, ["-no_sig", "-horn_check_answer"], flags, gadt, args),
                 "answer_solves", args, work)
             res["answer_solves"] = outcome
+            res["answer_solves_time"] = "%.2f" % secs
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
         if args.entry == "any" and st["predicates"] \
                 and not (st["existential"] or st["quantified"]):
@@ -2242,9 +2264,12 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None)
     return lines
 
 
+ANSWER_CHECK_FIELDS = ("answer_solves", "answer_solves_int",
+                       "any_answer_solves", "any_answer_solves_int")
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
            "signature_sha256", "annotations", "predicates", "rules", "queries",
-           "existential", "quantified", "answer_solves", "answer_solves_int",
+           "existential", "quantified", "answer_solves", "answer_solves_time",
+           "answer_solves_int", "answer_solves_int_time",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
 METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
                   "existential_markers", "assertion_hints", "definitions",
@@ -2447,6 +2472,41 @@ def entry_any_clause_comparison(header):
     return mode
 
 
+def near_cap_answer_checks(rs, header):
+    """Name answer checks at or above 95% of the recorded answer-check cap.
+
+    Read the 'Horn answer and model checks N s per run' component of the
+    limits metadata and the four answer-check time fields. Older tables
+    can omit those fields.
+    """
+    if not any(r.get(field + "_time") for r in rs for field in ANSWER_CHECK_FIELDS):
+        return []
+    limits = parse_header_meta(header, keys={"limits"}).get("limits", "")
+    cap_match = re.search(
+        r"(?:^|, )Horn answer and model checks ([0-9]+(?:\.[0-9]{1,3})?) s per run(?:, |$)",
+        limits,
+    )
+    if not cap_match:
+        return []
+    cap = cap_match.group(1)
+    threshold = Decimal("0.95") * Decimal(cap)
+    cells = []
+    for r in rs:
+        for field in ANSWER_CHECK_FIELDS:
+            elapsed = r.get(field + "_time", "")
+            if not elapsed:
+                continue
+            try:
+                seconds = Decimal(elapsed)
+            except InvalidOperation:
+                raise ValueError(f"{r['program']}: invalid {field}_time {elapsed!r}") from None
+            if not seconds.is_finite() or seconds < 0:
+                raise ValueError(f"{r['program']}: invalid {field}_time {elapsed!r}")
+            if seconds >= threshold:
+                cells.append(f"- `{r['program']}` · `{field}` · {elapsed} s (cap {cap} s)")
+    return cells
+
+
 def entry_any_markdown(rs, solvers, tc, args=None):
     header = list(tc)
     if args is not None and not any(l.startswith("limits: ") for l in header):
@@ -2581,6 +2641,9 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
         out += ["| " + " | ".join(row) + " |" for row in undecided]
         out.append("")
+    near_cap = near_cap_answer_checks(rs, header)
+    if near_cap:
+        out += ["## Answer checks near their wall-clock cap", ""] + near_cap + [""]
     out += ["## Programs", "",
             "\"Root preconditions\" shows the constraints of roots that have one "
             "signature each. \"Answer\" is InvarGenT's "
@@ -2668,8 +2731,10 @@ def write_entry_any(results, solvers, tc, args):
     rs = [r for r in results if "any_export" in r]
     cols = ["program", "tier", "predicates", "rules", "queries", "roots",
             "root_preconditions", "entries_differ", "any_export", "answer_solves",
-            "answer_solves_int", "any_answer_solves", "any_answer_stops_at",
+            "answer_solves_time", "answer_solves_int", "answer_solves_int_time",
+            "any_answer_solves", "any_answer_solves_time", "any_answer_stops_at",
             "any_answer_stops_at_json", "any_expected", "any_answer_solves_int",
+            "any_answer_solves_int_time",
             "any_answer_stops_at_int", "any_answer_stops_at_int_json",
             "any_expected_int"]
     for s in solvers:
@@ -2746,9 +2811,9 @@ def render_entry_any(out_dir):
                 r, "any_answer_stops_at_int", has_json)
             r["any_expected"] = expected(r, "")
             r["any_expected_int"] = expected(r, "_int")
+        md = entry_any_markdown(records, solvers, header)
     except ValueError as e:
         sys.exit("Cannot render %s: %s" % (path, e))
-    md = entry_any_markdown(records, solvers, header)
     with open(os.path.join(out_dir, "entry_any.md"), "w") as f:
         f.write(md)
     print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
@@ -2765,7 +2830,11 @@ def main():
                     "time limits are wall-clock, so a loaded machine can turn a "
                     "verdict into 'undecided'")
     ap.add_argument("--infer-timeout", type=int, default=180,
-                    help="seconds for one InvarGenT run (default 180)")
+                    help="seconds for the main InvarGenT run (default 180)")
+    ap.add_argument("--answer-timeout", type=int, metavar="SECONDS",
+                    help="seconds for one Horn answer or model check "
+                    "(default: --infer-timeout plus 12 times --check-timeout in "
+                    "seconds, using 60 s when --check-timeout is 0)")
     ap.add_argument("--chc-timeout", type=int, default=60,
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
@@ -2822,6 +2891,11 @@ def main():
             )
         if args.check_timeout < 0:
             ap.error("--check-timeout must be non-negative")
+    if args.answer_timeout is not None:
+        if args.export_only or ablation_mode or args.reached_only or args.entry_any_render:
+            ap.error("--answer-timeout requires a default or --entry any evaluation")
+        if args.answer_timeout <= 0:
+            ap.error("--answer-timeout must be positive")
     if args.compiler is not None:
         args.compiler = os.path.abspath(args.compiler)
         if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):

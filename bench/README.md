@@ -19,7 +19,7 @@ python3 -B bench/evaluate.py --export-only --compiler /path/to/invargent \
 
 Export-only mode runs the compiler once per selected manifest row, with the usual typing checker and Horn export. It writes `export_only.csv` with the compiler and checker verdicts, the elapsed time and the printed counts for predicates, rules, queries, existential heads and quantified bodies. A successful compiler run with a missing or incomplete export leaves the count cells empty. Older checkers supply a verdict when their headline explicitly reports a refutation or says the solver could not decide. The runner skips CHC solvers and answer and model checks. Without `--compiler` it builds the checkout's compiler as usual. A supplied executable skips the build, and the header records its SHA-256 with an unknown source revision.
 
-`--infer-timeout SECONDS` caps the whole compiler run. `--check-timeout MS` sets the compiler's `-check_timeout MS` option across the modes that run the checker (default 60000 ms, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`; 0 uses the resource limit alone) and records it in the `limits` provenance line. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`. For two `ablation.csv` tables whose strategy sets differ, pass `--ablation` (and optionally `--ignore-strategies a,b` to set aside added or removed strategies); see [Comparing benchmark runs](#comparing-benchmark-runs).
+`--infer-timeout SECONDS` caps the main compiler run. `--answer-timeout SECONDS` caps each `-horn_check_answer` or `-horn_model` invocation in the default and `--entry any` evaluations. `--check-timeout MS` sets the compiler's `-check_timeout MS` option across the modes that run the checker (default 60000 ms, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`). A value of 0 uses the resource limit alone. See [Limits](#limits) for the defaults. To compare two compilers, run each into its own output directory with the same selection and limits, then pass the CSVs to `bench/compare.py`. For two `ablation.csv` tables whose strategy sets differ, pass `--ablation` (and optionally `--ignore-strategies a,b` to set aside added or removed strategies); see [Comparing benchmark runs](#comparing-benchmark-runs).
 
 ## The problems without the root preconditions
 
@@ -28,6 +28,8 @@ python3 bench/evaluate.py --entry any
 ```
 
 With `--entry any` the script also exports each ordinary CHC problem with `-horn_entry any`, which asks that every root be safe on every input, and runs the same solvers on it with the same limits. It writes [`results/entry_any.csv`](results/entry_any.csv) and [`results/entry_any.md`](results/entry_any.md), and leaves the files of the default run alone. The report counts, per tier, the problems each solver finds sat, unsat and undecided under both entries. When the inferred-entry clauses have a checked solution on the same arithmetic reading, an unsat verdict under `any` shows that some root needs a precondition.
+
+Each `answer_solves*` or `any_answer_solves*` verdict in the CSV has a companion `_time` column in seconds. It measures the whole InvarGenT invocation, including runs that time out or leave an incomplete export. If the exporter retries, the column records the last attempt. A skipped check has a blank time. The near-cap list in `entry_any.md` names each answer-check cell that took at least 95% of the recorded `--answer-timeout`, with its elapsed time and cap. That cutoff covers a completed run as close to its cap as the 174.63 s run at the 180 s limit in #279. Older CSVs can still render without these columns.
 
 The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode. `python3 bench/evaluate.py --entry-any-render` rebuilds `entry_any.md` from `entry_any.csv` without running InvarGenT or any solver, keeping the recorded solver provenance and recomputing predictions from the structured diagnostics (`any_answer_stops_at_json`, `any_answer_stops_at_int_json`) for each arithmetic reading.
 
@@ -83,7 +85,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
 - `definitions`, `existential_signature`: the number of top-level `val` bindings and whether any of those signatures contains an existential type (1 or 0). The cells come from the run's `.gadti` and are blank if it produced none.
 - `predicates`, `existential heads`: from the header of the exported file.
-- `answer solves clauses`: the result of `-horn_check_answer` on the default export. `answer solves clauses (Int)` gives the result on the integer reading (`answer_solves_int` in the CSV).
+- `answer solves clauses`: the result of `-horn_check_answer` on the default export. `answer solves clauses (Int)` gives the result on the integer reading (`answer_solves_int` in the CSV). The CSV's `answer_solves_time` and `answer_solves_int_time` give the elapsed seconds for these runs.
 - `spacer`, `spacer_int`, `eldarica`, `golem`: Spacer on the default export, then Spacer, Eldarica and Golem on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
@@ -146,7 +148,7 @@ python3 -B bench/pre_witness.py --out /path/to/scratch
 
 ## Limits
 
-InvarGenT gets 180 s per program, the limit of the review drivers of #10. The evaluation passes `-check_timeout 60000` (60 s, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`; `--check-timeout MS` overrides it) so the resource limit decides each solver query across machines. Each CHC solver gets 60 s. The machine, the versions, and all three limits are recorded in `results/toolchain.txt`, at the top of `results/results.md`, and in the `# limits:` provenance header of each checker-running CSV.
+The main InvarGenT run gets 180 s per program, the limit of the review drivers of #10. The evaluation passes `-check_timeout 60000` (60 s, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`) to give z3's resource limit time to decide each query across machines. Each Horn answer or model check gets the inference limit plus 12 times the checker limit in seconds, or 900 s with the defaults. Four reported failures can each run three z3 tactics. When `--check-timeout 0` selects the resource limit alone, the answer and model check budget still uses 60 s for each of the 12 tactics. Each CHC solver gets 60 s. The reports, `results/toolchain.txt`, and the checker-running CSVs record the machine, the versions, and the applicable limits.
 
 ### Portability across machines
 
@@ -159,7 +161,7 @@ The search counts steps and the checker limits Z3 by resources (`-check_rlimit`)
 Outputs therefore split as follows:
 
 - **Either box (`macbook-pro` or `minix-amd-linux`).** Verdict-only runs may use whichever box is free for InvarGenT verdicts, checker verdicts, inferred types, Horn export counts, CHC solver verdicts and model checks, and ablation reached counts and non-timeout strategy verdicts.
-- **The box named in the task.** Timings, timing-threshold counts (such as programs over 10 s or under 1 s), before-and-after timing comparisons (both halves on one box), and cells near a wall-clock cap (180 s per InvarGenT run, 60 s per CHC solver, or multi-obligation checks hitting `-check_timeout 60000` near 180 s) must come from the box named in the task.
+- **The box named in the task.** Timings, timing-threshold counts (such as programs over 10 s or under 1 s), before-and-after timing comparisons (both halves on one box), and cells near a wall-clock cap must come from the box named in the task. The defaults are 180 s for the main InvarGenT run, 900 s for each Horn answer or model check, and 60 s per CHC solver.
 - **`--recheck`.** `bench/evaluate.py --recheck` always runs on the box that wrote `ablation.csv`, because it verifies the recorded `box` and `compiler_sha256`.
 
 ## The ablation
