@@ -549,6 +549,26 @@ let pr_process_status = function
   | Unix.WSIGNALED n -> Printf.sprintf "WSIGNALED %d" n
   | Unix.WSTOPPED n -> Printf.sprintf "WSTOPPED %d" n
 
+let dead_code_hint = "To allow unreachable branches, try -allow_dead_code."
+
+(** Runs the CLI on [source] and asserts a rejection that prints [expect]
+    and no [-allow_dead_code] hint (#389, #440). *)
+let assert_cli_rejects_without_hint ~expect flags source =
+  let status, out = run_invargent_cli_on_source flags source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_bool out (contains out expect);
+  assert_bool out (not (contains out dead_code_hint))
+
+(** Runs the CLI on [source], whose dead arm is a type mismatch: by default
+    it rejects with the [-allow_dead_code] hint, and the flag admits it. *)
+let assert_cli_dead_arm_hint source =
+  let status, out = run_invargent_cli_on_source [] source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_bool out (contains out "Contradiction in type: Type mismatch");
+  assert_bool out (contains out dead_code_hint);
+  let status, out = run_invargent_cli_on_source ["-allow_dead_code"] source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
+
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
     instead of passing as the expected rejection. *)
@@ -4706,12 +4726,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "datatype Tag : type\n" ^
           "datacons A : Tag Bool\n" ^
           "datacons B : Tag String\n" in
-        let hint = "To allow unreachable branches, try -allow_dead_code." in
-        let check_mismatch flags source =
-          let status, out = run_invargent_cli_on_source flags source in
-          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_bool out (contains out "Contradiction in type: Type mismatch");
-          assert_bool out (not (contains out hint)) in
+        let check_mismatch =
+          assert_cli_rejects_without_hint
+            ~expect:"Contradiction in type: Type mismatch" in
         let mismatch = header ^ "let A = B" in
         check_mismatch [] mismatch;
         check_mismatch ["-allow_dead_code"] mismatch;
@@ -4725,17 +4742,48 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "let f = match Both (A, A) with\n" ^
            "  | Both (A, x) -> as_string x\n" ^
            "  | _ -> False");
-        let dead =
-          pair ^
-          "let f = match Both (A, A) with\n" ^
-          "  | Both (A, B) -> \"dead\"\n" ^
-          "  | _ -> True" in
-        let status, out = run_invargent_cli_on_source [] dead in
-        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_bool out (contains out "Contradiction in type: Type mismatch");
-        assert_bool out (contains out hint);
-        let status, out = run_invargent_cli_on_source ["-allow_dead_code"] dead in
-        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
+        assert_cli_dead_arm_hint
+          (pair ^
+           "let f = match Both (A, A) with\n" ^
+           "  | Both (A, B) -> \"dead\"\n" ^
+           "  | _ -> True"));
+      "#440: existential disjunct checks do not suggest -allow_dead_code" >:: (fun () ->
+        let header =
+          input_file (example_path "filter" ^ ".gadt") ^
+          "datatype Tag : type\n" ^
+          "datacons A : Tag Bool\n" ^
+          "datacons B : Tag String\n" ^
+          "datatype Pair\n" ^
+          "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" in
+        let mismatch = "Contradiction in type: Type mismatch" in
+        (* A live mismatch in the body of an existential [let]. Testing the
+           [let]'s candidate disjuncts refutes the wrong ones on branch
+           contradictions, which used to set the flag. *)
+        let body_mismatch =
+          header ^
+          "let bad xs = let ys = filter (fun _ -> True) xs in as_string A" in
+        assert_cli_rejects_without_hint ~expect:mismatch [] body_mismatch;
+        assert_cli_rejects_without_hint ~expect:mismatch ["-allow_dead_code"]
+          body_mismatch;
+        (* [assert false] beside the [let] makes [simplify_brs] skip the
+           conjunction, so the mismatch first surfaces when [solve_dsj]
+           unifies the guard of the [let]. *)
+        let guard_mismatch =
+          header ^
+          "let bad xs = (as_string A, assert false,\n" ^
+          "  let ys = filter (fun _ -> True) xs in True)" in
+        assert_cli_rejects_without_hint ~expect:mismatch [] guard_mismatch;
+        assert_cli_rejects_without_hint
+          ~expect:"No valid disjunct, check existential type use"
+          ["-allow_dead_code"] guard_mismatch;
+        (* A dead arm beside an existential [let] keeps the hint, and the
+           flag admits it. *)
+        assert_cli_dead_arm_hint
+          (header ^
+           "let f xs = match Both (A, A) with\n" ^
+           "  | Both (A, B) -> \"dead\"\n" ^
+           "  | _ -> let ys = filter (fun _ -> True) xs in True"));
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
