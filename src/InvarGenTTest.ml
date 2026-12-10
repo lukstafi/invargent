@@ -1345,6 +1345,24 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
         (signature_tokens expected = signature_tokens actual);
       check_and_run annot);
+  "#432: a local scheme keeps an enclosing index free" >:: (fun () ->
+      assert_hole_report {hole|let f : ∀n. Integer n → Integer n = fun x ->
+  let rec g : ∀k. Integer k → Integer n = fun y -> x in ?
+let h = fun z -> let rec r = fun y -> r y in ?
+|hole} {hole|File "<src>", line 2, characters 60-61:
+Hole in f : ∀n. Integer n → Integer n
+  goal: Integer n
+  x : Integer n
+  g : ∀i. Integer i → Integer n
+File "<src>", line 3, characters 45-46:
+Hole in h : ∀a, b. a → b
+  goal: any type
+  z : a
+  r : ∀t, a1. a1 → t
+  in scope:
+    f : ∀n. Integer n → Integer n
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

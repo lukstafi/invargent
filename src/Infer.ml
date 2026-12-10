@@ -2076,11 +2076,14 @@ let norm_num_atom = function
   | atom -> atom
 
 let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
-  let inst_pred = function
+  (* [generalized] collects the copies of a predicate solution's own
+     variables, which a local scheme quantifies. *)
+  let inst_pred ?(generalized = ref VarSet.empty) = function
     | PredVarU (i, t, _) ->
       (match List.assoc_opt i chi_sb with
        | Some (vs, phi) ->
-         let _, renaming = freshening vs in
+         let fresh, renaming = freshening vs in
+         generalized := add_vars fresh !generalized;
          sb_phi_unary t (hvsubst_formula renaming phi)
        | None -> [])
     | PredVarB (i, t1, t2, _) ->
@@ -2093,7 +2096,7 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
        | None -> [])
     | (Eqty _ | Terms.A _ | CFalse _) as atom -> [atom]
     | NotEx _ | RetType _ -> [] in
-  let resolve phi = concat_map inst_pred (subst_formula sb phi) in
+  let resolve ?generalized phi = concat_map (inst_pred ?generalized) (subst_formula sb phi) in
   let observed = function
     | Evaluated cn -> shallow_atoms [] cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -2165,18 +2168,24 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
       let kept = snd (connected (VarSet.elements visible) ([], phi)) in
       List.filter (fun a -> List.memq a kept || VarSet.is_empty (fvs_atom a)) phi in
     let binding local (name, (vs, phi0, ty0)) =
-      let phi = resolve phi0 in
+      let generalized = ref VarSet.empty in
+      let phi = resolve ~generalized phi0 in
       let sep = unify ~use_quants:false empty_q phi in
       let ty = subst_typ sep.cnj_typ (solve_typ ty0) in
       let phi = simplify_over (fvs_typ ty) (sep_formula sep @ others phi) in
-      (* The quantified variables are the images of the scheme's own, and
-         those the solution of its predicate brought in. *)
+      (* A local scheme quantifies the images of its written variables and
+         the variables its predicate's solution generalizes. The anchor its
+         predicate holds of is not one of them: its image is the whole type,
+         which may name variables of the enclosing definition. *)
+      let anchors = List.fold_left (fun acc -> function
+          | PredVarU (_, t, _) -> VarSet.union acc (fvs_typ t)
+          | _ -> acc) VarSet.empty phi0 in
       let image v = fvs_typ (subst_typ sep.cnj_typ (solve_typ (TVar v))) in
-      let images vs = List.fold_left (fun acc v -> VarSet.union acc (image v)) VarSet.empty vs in
+      let written_vs = List.filter (fun v -> not (VarSet.mem v anchors)) vs in
+      let images = List.fold_left (fun acc v -> VarSet.union acc (image v))
+          VarSet.empty written_vs in
       let shown = VarSet.union (fvs_typ ty) (fvs_formula phi) in
-      let from_scheme = images (VarSet.elements (VarSet.union (fvs_typ ty0) (fvs_formula phi0))) in
-      let vs = VarSet.inter shown
-          (VarSet.union (images vs) (VarSet.diff shown from_scheme)) in
+      let vs = VarSet.inter shown (VarSet.union images !generalized) in
       {Holes.name; scheme = VarSet.elements vs, phi, ty; local} in
     let seen = Hashtbl.create 16 in
     let fresh_name (name, _) =
