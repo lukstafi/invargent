@@ -90,7 +90,6 @@ BASE_COMPILER_TIMEOUT_S = 60
 CHECKER_HEADROOM_MULTIPLIER = 5
 RLIMIT_ONLY_HEADROOM_S = 300
 
-_active = False
 _replay = None
 _sorted_indices_cache = {}
 
@@ -190,7 +189,7 @@ def same_revision(expected, actual):
 
 
 def guard(name, file, *, revision, compiler, options=()):
-    if name != "__main__" or _active:
+    if name != "__main__" or _replay is not None:
         return
     actual = os.environ.get(REVISION_VARIABLE)
     save = os.environ.get(SAVE_VARIABLE)
@@ -497,8 +496,7 @@ class _Replay:
         return run_path
 
     def run(self, main):
-        global _active, _replay
-        _active = True
+        global _replay
         _replay = self
         subprocess.run = self.subprocess_run(subprocess.run)
         runpy.run_path = self.run_path(runpy.run_path)

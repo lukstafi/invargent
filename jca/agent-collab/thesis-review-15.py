@@ -33,9 +33,6 @@ def main():
                             error="numerical abduction failed")
         two = written.split("test (")[0] + CLIENTS
         clients = check("two_clients", two)
-        erased = two.replace("n≤max(j,-k+m+20)", "n≤max(j,m+16)")
-        assert erased != two
-        check("erased_rate", erased, error="numerical abduction failed")
         # Feed the value from one mode to the other one's actual primitive.
         # The checked calls above each use their own child value.
         if clients is not None:
@@ -47,6 +44,9 @@ let () =
           with Assert_failure _ -> true)
 """
             subprocess.run(["ocaml", "-stdin"], input=ml, text=True, check=True, timeout=30)
+        erased = two.replace("n≤max(j,-k+m+20)", "n≤max(j,m+16)")
+        assert erased != two
+        check("erased_rate", erased, error="numerical abduction failed")
 
         pick = ("let pick : ∀i,j. Num i → Num j → ∃n[3 n≤max(3 i,3 j)].Num n = "
                 "fun x -> efunction y -> x\n")

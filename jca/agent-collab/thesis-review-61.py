@@ -279,6 +279,8 @@ def native(exe,p,source,*,ok=True,ml=False,extra=()):
         # The interface may remain, but a failed run leaves no export to execute.
         p.with_suffix(".ml").unlink(missing_ok=True)
     assert (result.returncode==0)==ok, (result.stdout,result.stderr)
+    if ml and result.returncode==0:
+        assert p.with_suffix(".ml").exists(), ("no OCaml export", result.stdout)
     if not ok:
         assert "No answer" in result.stdout+result.stderr or "Contradiction" in result.stdout+result.stderr
         return ""

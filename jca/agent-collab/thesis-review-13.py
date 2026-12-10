@@ -29,15 +29,17 @@ def compile_and_run(directory, exe, name, source, *, error=None, runtime_error=F
         return
     if result.returncode:
         raise RuntimeError(f"{name}\n{report}")
-    result = subprocess.run(["ocaml", str(path.with_suffix(".ml"))],
-                            text=True, capture_output=True, timeout=30)
-    if runtime_error:
-        if not result.returncode or "Assert_failure" not in result.stderr:
-            raise RuntimeError(f"{name} expected a failing OCaml assertion\n{result.stderr}")
-    elif result.returncode:
-        raise RuntimeError(f"{name}\n{result.stderr}")
-    print(f"{name} {'reached its failing assertion' if runtime_error else 'executed'}", flush=True)
-    return path.with_suffix(".gadti").read_text()
+    else:
+        # Report mode can absorb the raise above, after a timeout say; only a compile that succeeded runs here.
+        result = subprocess.run(["ocaml", str(path.with_suffix(".ml"))],
+                                text=True, capture_output=True, timeout=30)
+        if runtime_error:
+            if not result.returncode or "Assert_failure" not in result.stderr:
+                raise RuntimeError(f"{name} expected a failing OCaml assertion\n{result.stderr}")
+        elif result.returncode:
+            raise RuntimeError(f"{name}\n{result.stderr}")
+        print(f"{name} {'reached its failing assertion' if runtime_error else 'executed'}", flush=True)
+        return path.with_suffix(".gadti").read_text()
 
 
 def main():
