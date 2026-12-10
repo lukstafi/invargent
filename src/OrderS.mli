@@ -115,7 +115,15 @@ val negation_elim :
 
 (** Joint abduction for order constraints across branches. Raises
     [Terms.Contradiction] on dead code or [Terms.Suspect] if no answer is
-    found. *)
+    found.
+
+    Entry clears [abd_timeout_flag] and [abd_fail_flag], so flags left by an
+    earlier call never reach the caller, even when no branch has a goal.
+    The current call can then set them. [abd_timeout_flag] marks a branch
+    whose candidate search ran past [abd_timeout_count] steps.
+    [abd_fail_flag] marks a search that stopped after
+    [abd_fail_timeout_count] failed branches without showing a branch
+    unsolvable. Both stay set when the call returns or raises. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->

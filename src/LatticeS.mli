@@ -131,7 +131,11 @@ val negation_elim :
   LatticeDefs.formula
 
 (** Joint abduction over the finite lattice answer space with semantic
-    visited-state and discard deduplication and no pass/step budget. *)
+    visited-state and discard deduplication and no pass/step budget.
+
+    Entry clears [abd_fail_flag], so a flag left by an earlier call never
+    reaches the caller, even when no branch has a goal. Only the current
+    call can set it, and it stays set when the call returns or raises. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
