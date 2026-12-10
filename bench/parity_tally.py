@@ -482,7 +482,9 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         status, out, err, _ = ev.run_split(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
         signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None
-    return classify_run(status, out, signature, flags, target_text, err=err)
+    return classify_run(
+        status, out, signature, list(flags) + list(extra_flags), target_text, err=err,
+    )
 
 
 def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,

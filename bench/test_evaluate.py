@@ -5320,6 +5320,19 @@ class ParityTallyTest(unittest.TestCase):
                         self.assertEqual(row[column], "", (row["program"], column))
                 self.assertNotEqual(row["new_outcome"], "")
 
+            # An unchecked run that accepts carries no checker verdict.
+            name = "liquid_bsearch_simpler_exact"
+            with open(os.path.join(evaluate.EXAMPLES, name + ".gadt"), "rb") as f:
+                raw_bytes = f.read()
+            target_text = read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
+            unchecked = parity_tally.run_single(
+                compiler, name, raw_bytes, [], 45000, 30, ["-new_search", "-no_check"],
+                target_text,
+            )
+            self.assertEqual(unchecked["outcome"], "accepts")
+            self.assertEqual(unchecked["checker_verdict"], "")
+            self.assertEqual(unchecked["target_match"], "yes")
+
             # A -no_check rerun that does not accept is recorded, not matched.
             proc, calls, rows, out = tally("new", "no_answer")
             self.assertEqual(proc.returncode, 0, proc.stderr)
