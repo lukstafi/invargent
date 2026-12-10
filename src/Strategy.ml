@@ -60,9 +60,9 @@ let with_selection enabled f =
 
 (* The search modes and retries of NumS. *)
 let affine_retry = define "affine_retry"
-    "replay a failed item with affine fits (NumS.with_affine_retry)"
+    "replay a failed item with affine fits (layer 3 of Infer.solve_item_layers)"
 let joint_retry = define "joint_retry"
-    "replay a failed item with joint fits, outside call proposals (NumS.with_joint_retry)"
+    "replay a failed item with joint fits, outside call proposals (layer 5 of Infer.solve_item_layers)"
 let combined_guards = define "combined_guards"
     "replay a guarded binding with combined guard choices for a broader guard"
 

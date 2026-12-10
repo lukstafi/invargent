@@ -141,14 +141,13 @@ val map_written_schemes :
     variable holding the invariant for each [let rec] expression, and
     whether its scheme was written; variables standing for the argument
     and return type of each [function] expression. *)
-type iexpr = (int list * provenance, (Defs.var_name * Defs.var_name) list) expr
+type iexpr = (int * provenance, (Defs.var_name * Defs.var_name)) expr
 
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
     scheme, and whether the scheme was written. On [Lam] annotations,
     provides the argument and the return type separately. *)
 type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
-val fuse_exprs : iexpr list -> iexpr
 val tdelta : typ
 val tdelta' : typ
 
@@ -394,8 +393,6 @@ val sb_phi_unary : typ -> formula -> formula
 val sb_phi_binary : typ -> typ -> formula -> formula
 
 val enc_funtype : typ -> typ list -> typ
-val typ_scheme_of_item :
-  ?env:(string * typ_scheme) list -> struct_item -> typ_scheme
 
 (** Turn [a -> b -> c -> d] into [[a; b; c; d]] etc. and a
     non-function type into a singleton list. *)

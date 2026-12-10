@@ -1094,7 +1094,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       if annotate_lam_clauses cls
       then preserve := a1::a2:: !preserve;
       Ex (vars_of_list [a1; a2], cn),
-      Lam ([a1, a2], cls, loc)
+      Lam ((a1, a2), cls, loc)
     | AssertFalse loc as e -> A [CFalse loc], e
     | RuntimeFailure (e, loc) ->
       let cn, e = aux gamma ty_string e in
@@ -1152,7 +1152,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Inferred), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Inferred), x, e1, e2, loc)
     | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
       (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
@@ -1186,7 +1186,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                  Impl ([chi_b], cn_and (A (signature_shape @ sig_cn))
                          (impl precondition cn1)))) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Written), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Written), x, e1, e2, loc)
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1278,9 +1278,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let alttr () = elim_extype := (p, None) :: !elim_extype in
       let disjs =
         (VarSet.empty, altcn, [plain], alttr)::disjs in
-      (* FIXME: explain in the doc. Change [iexpr] from [int expr]
-         to [int list expr]. Exactly one [chi_id] in the list will be
-         present in the solution. *)
       (*[* Format.printf
         "constr_gen-Letin: [%d] t=%a@\ndisjs=@ %a@\n%!%!"
         count pr_ty t (pr_sep_list " ∨" (pr_disj_cnstrnt b0)) disjs;
@@ -1766,12 +1763,12 @@ type witness_scope = {
 let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
-  let typ_sch ren_names nice_sb ns =
+  let typ_sch ren_names nice_sb chi_id =
     (* A local [let rec] whose branches were all dead or pruned never entered
        the solver's predicate map; its unconstrained answer is vacuous. *)
     let ans =
-      match List.find_opt (fun (k,_) -> List.mem k ns) chi_sb with
-      | Some (_, ans) -> ans
+      match List.assoc_opt chi_id chi_sb with
+      | Some ans -> ans
       | None -> [], [] in
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
@@ -1812,34 +1809,25 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       and evs2, e2 = aux ws e2 in
       VarSet.union evs1 evs2,
       App (e1, e2, lc)
-    | Lam (ann, cls, lc) ->
+    | Lam ((a1, a2), cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       let evs = List.fold_left VarSet.union VarSet.empty evs in
       let ann =
         if annotate_lam_clauses cls
         then
-          let pair = match ann with
-            | [pair] -> Some pair
-            | _ ->
-              match List.find_opt
-                      (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann with
-              | Some _ as hit -> hit
-              | None ->
-                List.find_opt
-                  (fun (a, b) -> VarMap.mem a res_sb || VarMap.mem b res_sb) ann in
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
           let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
-          Option.map (fun (a1, a2) -> ann_type a1, ann_type a2) pair
+          Some (ann_type a1, ann_type a2)
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
-    | Letrec (docu, (ns, prov), x, e1, e2, lc) ->
+    | Letrec (docu, (chi_id, prov), x, e1, e2, lc) ->
       let vs_nice, local_sb, vs, nice_sb, tysch =
-        typ_sch ws.ren_names ws.nice_sb ns in
+        typ_sch ws.ren_names ws.nice_sb chi_id in
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
          already in scope enter [st.ren] for both [e1] and [e2], while the
          generalized variables [vs] enter [st.ren] only for [e1]. *)
@@ -2640,7 +2628,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
   !found
 
-(* Collects concrete integer argument tuples from direct, unconditionally
+(* Collects concrete integer indices from direct, unconditionally
    evaluated calls to [name] in [tests]. Discards continuations after
    [AssertFalse] and [RuntimeFailure] initializers to match constraint
    generation. *)
@@ -2661,6 +2649,8 @@ let concrete_test_calls name written tests =
         else Some (concat_map (function Some xs -> xs | None -> []) parts)
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
+    (* [Integer] is the argument type. [const_int] reads its literal or
+       constant arithmetic from the expression, where [Num] denotes a literal. *)
     | TCons (n, [t]), e when n = integertype && is_numeric_sort (typ_sort t) ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
@@ -2804,8 +2794,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
     let calls = lazy (concrete_test_calls name written tests) in
     let witnesses_arm constructors (csts,args) =
       List.length csts = List.length inputs && List.for_all (matches_arm args) constructors in
-    match inferred with
-    | None ->
+    let concrete_refutation () =
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
           |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
@@ -2844,7 +2833,9 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
               not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
         with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
-      then Refuted else Unavailable
+      then Refuted else Unavailable in
+    match inferred with
+    | None -> concrete_refutation ()
     | Some (bands,(inferred_bound,actual,_)) ->
       let actual = numeric_admission actual in
       let written_cells = domain bound written_terms decl in

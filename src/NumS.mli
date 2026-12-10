@@ -269,8 +269,11 @@ val satisfiable_sorted : ?max_rows:int -> ?max_points:int -> NumDefs.formula -> 
     unbounded coordinates and point-budget exhaustion still answer [true]. *)
 val satisfiable_sorted_charged :
   charge:(int -> unit) -> ?on_limit:bool -> ?max_points:int -> NumDefs.formula -> bool
-(* States computed by [satisfiable] should be used, to match the variable
-   ordering. *)
+
+(** Use a state computed by {!satisfiable} to match the variable ordering.
+    With [round_int = true], elimination may round bounds on integer rows
+    to prove implications over integer indices. The default is rational
+    elimination. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
 val implies_cnj_charged :
   charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool

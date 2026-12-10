@@ -58,6 +58,7 @@ type solution =
 type solver = ?written:(int * Terms.typ * Terms.formula) ->
   uses_pos_assertions:bool -> new_ex_types:(int * Defs.loc) list ->
   preserve:Defs.VarSet.t -> cnstrnt -> solution
+(** Like item inference, assumes the written precondition in the definition body. *)
 val infer_prog_mockup :
   program -> (int * Defs.loc) list * Defs.VarSet.t * cnstrnt
 

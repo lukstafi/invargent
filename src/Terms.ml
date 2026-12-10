@@ -257,64 +257,6 @@ let rec arg_types = function
   | Fun (a, r) -> a::arg_types r
   | t -> []
 
-let fuse_exprs =
-  let rec aux e1 e2 =
-    match e1, e2 with
-    | Cons (n1, es, lc1), Cons (n2, fs, lc2) ->
-      assert (n1==n2 && lc1==lc2);
-      Cons (n1, combine es fs, lc1)
-    | NumAdd (e1, e2, lc1), NumAdd (f1, f2, lc2) ->
-      assert (lc1==lc2);
-      NumAdd (aux e1 f1, aux e2 f2, lc1)
-    | NumCoef (x, a, lc1), NumCoef (y, b, lc2) ->
-      assert (x==y && lc1==lc2);
-      NumCoef (x, aux a b, lc1)
-    | App (e1, e2, lc1), App (f1, f2, lc2) ->
-      assert (lc1==lc2);
-      App (aux e1 f1, aux e2 f2, lc1)
-    | Lam (ms, cls1, lc1), Lam (ns, cls2, lc2) ->
-      assert (lc1==lc2);
-      Lam (ms@ns, combine_cls cls1 cls2, lc1)
-    | ExLam (k1, cls1, lc1), ExLam (k2, cls2, lc2) ->
-      assert (k1==k2 && lc1==lc2);
-      ExLam (k1, combine_cls cls1 cls2, lc1)
-    | Letrec (docu1, (ms, prov1), x, e1, e2, lc1),
-      Letrec (docu2, (ns, prov2), y, f1, f2, lc2) ->
-      assert (x==y && lc1==lc2 && docu1==docu2 && prov1==prov2);
-      Letrec (docu1, (ms@ns, prov1), x, aux e1 f1, aux e2 f2, lc1)
-    | Letin (docu1, p1, e1, e2, lc1), Letin (docu2, p2, f1, f2, lc2) ->
-      assert (p1==p2 && lc1==lc2 && docu1==docu2);
-      Letin (docu1, p1, aux e1 f1, aux e2 f2, lc1)
-    | AssertLeq (e1, e2, e3, lc1), AssertLeq (f1, f2, f3, lc2) ->
-      assert (lc1==lc2);
-      AssertLeq (aux e1 f1, aux e2 f2, aux e3 f3, lc1)
-    | AssertEqty (e1, e2, e3, lc1), AssertEqty (f1, f2, f3, lc2) ->
-      assert (lc1==lc2);
-      AssertEqty (aux e1 f1, aux e2 f2, aux e3 f3, lc1)
-    | (Var _ as e), f
-    | (Num _ as e), f
-    | (String _ as e), f
-    | (AssertFalse _ as e), f ->
-      assert (e==f); e
-    | RuntimeFailure (s, lc1), RuntimeFailure (t, lc2) ->
-      assert (lc1==lc2); RuntimeFailure (aux s t, lc1)
-    | _ -> assert false
-
-  and combine es fs = List.map2 aux es fs
-  and aux_cl (p1, guards1, e1) (p2, guards2, e2) =
-    assert (p1 = p2);
-    let guards =
-      List.map2
-        (fun (e1, e2) (f1, f2) -> aux e1 f1, aux e2 f2)
-        guards1 guards2 in
-    p1, guards, aux e1 e2
-  and combine_cls es fs =
-    List.map2 aux_cl es fs in
-  function
-  | [] -> assert false
-  | [e] -> e
-  | e::es -> List.fold_left aux e es
-
 (** {3 Mapping and folding} *)
 
 type typ_map = {
@@ -936,7 +878,7 @@ type provenance =
   | Written
   | Inferred
 
-type iexpr = (int list * provenance, (var_name * var_name) list) expr
+type iexpr = (int * provenance, (var_name * var_name)) expr
 
 type uexpr = (typ_scheme option, unit) expr
 
@@ -1100,18 +1042,6 @@ let nonidentity_bound_schemes p sch schs =
 let rec enc_funtype res = function
   | [] -> res
   | arg::args -> Fun (arg, enc_funtype res args)
-
-let typ_scheme_of_item ?(env=[]) = function
-| OrderDecl _ -> raise Not_found
-| LatticeDecl _ -> raise Not_found
-| TypConstr _ -> raise Not_found
-| PrimTyp _ -> raise Not_found
-| ValConstr (_, _, vs, phi, args, c_n, c_args, _) ->
-  vs, phi, enc_funtype (TCons (c_n, List.map (fun v->TVar v) c_args)) args
-| PrimVal (_, _, t, _, _) -> t
-| LetRecVal (_, name, _, _, _, _)
-| LetVal (_, PVar (name, _), _, _, _) -> List.assoc name env
-| LetVal _ -> raise Not_found
 
 exception NoAnswer of sort * string * (typ * typ) option * loc
 exception Suspect of formula * loc

@@ -85,6 +85,10 @@ Two checks guard the export:
 
 Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
 
+## Checking generated CSV diffs
+
+Run `git -c core.whitespace=cr-at-eol diff --check -- 'bench/results/*.csv'` to check generated CSV diffs. The setting recognizes CRLF record endings and leaves the recorded file digests intact.
+
 ## Comparing benchmark runs
 
 ```bash
