@@ -254,10 +254,10 @@ let cli_options () =
     "<rows> Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
   ] @ List.map with_integer_ref [
     "-num_abduction_fail", Arg.Set_int NumS.abd_fail_timeout_count,
-    "<steps> Limit on backtracking steps in numerical joint abduction (default 10)";
+    "<steps> Limit on backtracking steps in numerical joint abduction (default 20)";
     "-affine_penalty", Arg.Set_int NumS.affine_penalty,
     "<penalty> How much to penalize an abduction candidate inequality for \
-     containing a constant term (default 4)";
+     containing a constant term (default 3)";
     "-reward_constrn", Arg.Set_int NumS.reward_constrn,
     "<reward> How much to reward introducing a constraint on so-far \
      unconstrained varialbe, or penalize if negative (default 2)";
@@ -292,10 +292,10 @@ let cli_options () =
     "<N> In postconditions, check coefficients from 1/N to N (default 3)";
     "-postcond_opti_limit", Arg.Set_int NumS.max_opti_postcond,
     "<count> Limit the number of atoms x = min(a, b), x = max(a, b) \
-     in (intermediate and final) postconditions (default 4)";
+     in (intermediate and final) postconditions (default 5)";
     "-postcond_subopti_limit", Arg.Set_int NumS.max_subopti_postcond,
     "<count> Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
-     in (intermediate and final) postconditions (default 4)";
+     in (intermediate and final) postconditions (default 5)";
     "-iterations_timeout", Arg.Set_int Invariants.timeout_count,
     (Printf.sprintf
        "<iteration> Last main algorithm iteration, counting from zero; retries count toward it (default %d)"
