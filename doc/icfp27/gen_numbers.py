@@ -132,7 +132,7 @@ def main():
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
                  % ", ".join(missing))
-    if rows and "rejection_kind" not in fieldnames:
+    if "rejection_kind" not in fieldnames:
         sys.exit("gen_numbers.py: results.csv has no 'rejection_kind' column: "
                  "rerun bench/evaluate.py to regenerate it")
     try:

@@ -1304,13 +1304,14 @@ class EvaluateSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-vr-", dir=temp_parent()
         ) as tmp:
-            for label, fieldnames in (
-                ("missing_rejection_kind_with_detail", cols_without_kind),
-                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail),
+            for label, fieldnames, test_rows in (
+                ("missing_rejection_kind_with_detail", cols_without_kind, base_rows),
+                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail, base_rows),
+                ("header_only_missing_rejection_kind", cols_without_kind, []),
             ):
                 with self.subTest(label=label):
                     proc, _ = _gen_numbers_on_rows(
-                        tmp, header, fieldnames, base_rows
+                        tmp, header, fieldnames, test_rows
                     )
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn("no 'rejection_kind' column", proc.stderr, label)
