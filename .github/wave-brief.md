@@ -95,7 +95,7 @@ verified by running and what you verified by reading.
   signal and was killed five seconds later, which a profiled run (`INVARGENT_PROFILE`) can do
   while it writes its report. Either way, record "did not finish in 600 s" as the result, naming
   the bound you passed, and go on. Use a longer bound only when the task part names one.
-  `bench/evaluate.py` caps each compiler run itself (`--infer-timeout`).
+  `bench/evaluate.py` caps its compiler runs with `--infer-timeout` and `--answer-timeout`.
 - Both Macs and `minix-amd-linux` have z3 5.4.1, Eldarica 2.3 (`eld`) and Golem 0.9.0 (`golem`).
   On `minix-amd-linux`, z3, Eldarica, Golem and `ghcup` are in `~/.local/bin`; on the Macs, Golem
   is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
@@ -103,10 +103,10 @@ verified by running and what you verified by reading.
   Under the 60 s `-check_timeout` evaluation limit (#279), verdicts, inferred types, Horn export
   counts and ablation reached counts transfer between `macbook-pro` and `minix-amd-linux`, so a
   verdict-only regeneration may run on whichever box is free. Times (including timing-threshold
-  counts), before-and-after timings and cells near a wall-clock cap (180 s per InvarGenT run,
-  60 s per CHC solver, or multi-obligation checks hitting `-check_timeout 60000` near 180 s) must
-  come from the box named in the task part, and `bench/evaluate.py --recheck` always runs on the
-  box that wrote `ablation.csv`.
+  counts), before-and-after timings and cells near a wall-clock cap must come from the box named
+  in the task part. By default `bench/evaluate.py` gives the main run 180 s, each Horn answer or
+  model check 900 s, and each CHC solver 60 s. Its `--recheck` mode always runs on the box that
+  wrote `ablation.csv`.
   Run `which z3 golem eld` to check `PATH` before regenerating a solver table, then use
   `bench/evaluate.py --solvers` to select the columns the task calls for. The script skips
   solvers it cannot find. See `bench/README.md` for the pinned versions and setup.
