@@ -1,5 +1,6 @@
 ; `dune build @paper` regenerates the paper's numbers and tables from the
-; benchmark results and builds the PDF (needs Python 3, latexmk and acmart).
+; benchmark results and builds the PDF (needs Python 3 and the TeX Live packages
+; that README.md lists). build-paper.sh names the missing ones when it fails.
 ; It copies the outputs to the source tree only after the build succeeds.
 ; `@paper-check` runs the same build and keeps the outputs in the sandbox.
 ; These rules declare no targets, so `dune build @all` skips them.

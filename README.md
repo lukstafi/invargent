@@ -48,11 +48,30 @@ dune build @install     # build only the executable (without ounit2)
 dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
-dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3, latexmk, acmart)
+dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3 and the TeX packages below)
 dune build @paper-check # check the same build in a sandbox without updating the draft files
 dune build @doc-private # build the API documentation into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
+
+The paper's two aliases run pdfLaTeX through `latexmk`. On top of TeX Live's `scheme-basic`, they need these packages:
+
+```
+tlmgr install latexmk acmart booktabs caption cmap comment environ everyshi \
+  fancyvrb float fontaxes fontname hyperxmp ifmtarg inconsolata kastrup \
+  libertine mathpartir microtype mmap mweights ncctools newtx newunicodechar \
+  pgf tcolorbox totpages trimspaces upquote xcolor xkeyval xstring
+```
+
+On Debian or Ubuntu, these packages hold the same set:
+
+```
+sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
+  texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
+  texlive-plain-generic texlive-publishers
+```
+
+pdfLaTeX stops at the first file it cannot find. When the build fails, `doc/icfp27/build-paper.sh` names every listed package whose file `kpsewhich` cannot find, so one install covers them all. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning. The script fails the build on that warning too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The script checks for none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the script's list.
 
 For a compiler-only build of a pre-Dune revision, start in a separate checkout
 or source export. On `3804807~1`, use the OCaml 5 source edits from `ae3b6fd`
