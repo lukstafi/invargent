@@ -103,6 +103,11 @@ def sorted_indices(compiler):
     return _sorted_indices_cache[key]
 
 
+def float_options(compiler):
+    """Select the float representation on compilers with a global numeric mode."""
+    return () if sorted_indices(compiler) else ("-num_is", "float")
+
+
 def index_names(compiler):
     """Return (public_names, family_var, integer_type) matching compiler's index-sort syntax."""
     if sorted_indices(compiler):

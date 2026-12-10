@@ -132,15 +132,19 @@ let checked = check answer
         check("overflow_in_guard", direct)
         check("overflow_in_called_guard", direct.replace("let answer", "let inc n = n+1\nlet answer")
               .replace("when n+1 <= n", "when inc n <= n"))
-        # These integer literals fit the 64-bit OCaml compiler used for the comparison.
-        float_case = '''datatype Seed
+        float_options = replay_support.float_options(current)
+        if float_options:
+            # These integer literals fit the 64-bit OCaml compiler used for the comparison.
+            float_case = '''datatype Seed
 datacons Pick : ∀i[i≤9007199254740995]. Num i ⟶ Seed
 let seed = Pick 9007199254740995
 let answer = (match seed with Pick n when 9007199254740996 <= n -> True | _ -> False)
 external let check : Bool → Bool = "fun x -> assert x; x"
 let checked = check answer
 '''
-        check("rounded_float", float_case, options=("-num_is", "float"))
+            check("rounded_float", float_case, options=float_options)
+        else:
+            print("Skipped rounded_float (requires legacy float mode).")
         if args.before:
             old = args.before.resolve(strict=True)
             check("original_direct", dead, 10000, "Quantifier violation", exe=old)
