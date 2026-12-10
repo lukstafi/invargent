@@ -146,6 +146,8 @@ let tests = "Terms" >::: [
     (* Zero as the parser builds it: a cancelled coefficient, a product. *)
     check "k=max (k, n)" "n ≤ k";
     check "min|max ((0 + 0)*i, n)" "n ≤ 0";
+    check "1=max (1, n)" "n ≤ 1";
+    check "min|max (k + -k, n)" "n ≤ 0";
     (* A constant sum that overflows when folded stays whole. *)
     let overflow = Printf.sprintf "%d + 1" max_int in
     check ("min|max (0, " ^ overflow ^ ")") (overflow ^ " ≤ 0");

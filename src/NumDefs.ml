@@ -542,14 +542,18 @@ let taut_atom_or_undir_opti = function
   | Subopti (t1, t2, _)
   | Opti (t1, t2, _) -> direct_opti t1 t2 = None
 
-(* Structural zero, as [pr_term] prints it; folds no constants, so it
-   cannot overflow. *)
+(* A term that is zero as [pr_term] prints it, or once its constants and
+   variables cancel. The polynomial is exact, so it cannot overflow. *)
 let rec is_zero_term t =
   match strip_zero_addends t with
   | Cst (0, _) | Lin (0, _, _) -> true
-  | Add ts -> List.for_all is_zero_term ts
-  | Mul ts -> List.exists is_zero_term ts
-  | _ -> false
+  | Add ts when List.for_all is_zero_term ts -> true
+  | Mul ts when List.exists is_zero_term ts -> true
+  | t ->
+    (try
+       let mons, cst = poly_of_term t in
+       MonMap.is_empty mons && Num.sign_num cst = 0
+     with Report_toplevel _ -> false)
 
 (* [t ≤ 0] with the variables of negative coefficient moved to the right,
    so that [k + -n ≤ 0] prints as [k ≤ n]. *)
