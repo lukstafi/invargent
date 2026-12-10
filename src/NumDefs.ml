@@ -145,6 +145,10 @@ let poly_limit_msg = "Polynomial expansion exceeded term limit"
 
 let poly_limit_exn () = Report_toplevel (poly_limit_msg, None)
 
+let locate_poly_limit name loc f =
+  try f () with Report_toplevel (msg, None) when msg = poly_limit_msg ->
+    raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc))
+
 let add_poly (left, left_cst) (right, right_cst) =
   let mons =
     MonMap.union (fun _ a b ->
@@ -254,8 +258,7 @@ let poly_content (mons, cst) =
       let r = Ratio.normalize_ratio (Num.ratio_of_num c) in
       let n = Big_int.abs_big_int (Ratio.numerator_ratio r)
       and d = Ratio.denominator_ratio r in
-      Big_int.gcd_big_int num n,
-      Big_int.div_big_int (Big_int.mult_big_int den d) (Big_int.gcd_big_int den d) in
+      Big_int.gcd_big_int num n, lcm_big_int den d in
   let num, den =
     MonMap.fold (fun _ c acc -> add_coeff acc c) mons
       (add_coeff (Big_int.zero_big_int, Big_int.unit_big_int) cst) in

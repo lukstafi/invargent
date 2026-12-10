@@ -3075,7 +3075,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           check_and_run annot;
           (* Type abduction classifies the 4,225-monomial product from its
              factors. The numeric solver still expands it and reaches its limit,
-             which is reported at the definition. *)
+             which is reported at the definition. The refusal records that cap,
+             not a typing verdict: with a cap of 8,192 the identity is inferred
+             as above. *)
           match infer_source (source 65) with
           | exception Defs.Report_toplevel (msg, Some loc)
             when msg = NumS.solver_size_limit_msg ^ " in the definition of large" ->

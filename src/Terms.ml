@@ -1882,12 +1882,27 @@ let constructor_parameters lookup fresh name params loc =
       (VarSet.empty, ([], [])) sorts params in
   List.rev args, List.rev eqs
 
+let item_name_of_pat p =
+  let rec collect acc = function
+    | PVar (x, _) -> x :: acc
+    | PAnd (p1, p2, _) -> collect (collect acc p2) p1
+    | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
+    | Zero | One _ -> acc in
+  match collect [] p with [] -> "_" | xs -> String.concat "," xs
+
 let check_source_sorts items =
   let lookup = index_sorts (List.filter_map (function
       | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
         Some (name, sorts)
       | _ -> None) items) in
-  List.map (function
+  List.map (fun item ->
+      let name, loc = match item with
+        | ValConstr (_, name, _, _, _, _, _, loc) -> cns_str name, loc
+        | PrimVal (_, x, _, _, loc) | LetRecVal (_, x, _, _, _, loc) -> x, loc
+        | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+        | _ -> "", dummy_loc in
+      NumDefs.locate_poly_limit name loc @@ fun () ->
+      match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));

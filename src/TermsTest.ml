@@ -10,16 +10,22 @@ open Defs
 open NumDefs
 open Terms
 
+(* A product of two sums of 65 rational variables, plus one. Its exact sort
+   needs the 4,225-monomial expansion, which exceeds the limit (#439), so
+   paths that promise to skip exact classification can be told apart. *)
 let large_rational_product () =
   let xs = List.init 65 (Printf.sprintf "x%d")
   and ys = List.init 65 (Printf.sprintf "y%d") in
   let sum = String.concat " + " in
-  let source = Printf.sprintf "(%s) * (%s)" (sum xs) (sum ys) in
+  let source = Printf.sprintf "(%s) * (%s) + 1" (sum xs) (sum ys) in
   let variable name = Lin (1, 1, VNam (Num_sort, name)) in
   let factor = function
     | name :: rest -> List.fold_left (fun t v -> add t (variable v)) (variable name) rest
     | [] -> assert false in
-  xs @ ys, source, Mul [factor xs; factor ys]
+  let term = add (Mul [factor xs; factor ys]) (Cst (1, 1)) in
+  assert_raises (Report_toplevel (poly_limit_msg, None))
+    (fun () -> ignore (term_sort term));
+  xs @ ys, source, term
 
 let tests = "Terms" >::: [
   "quantified bindings respect the prefix after composition" >::
@@ -476,10 +482,13 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         normal_typs;
       let xs = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "x%d" i))) in
       let ys = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" i))) in
-      let big_poly = Mul [Add xs; Add ys] in
-      let big_typ = Alien (Num_term big_poly) in
       (* #439: the product is classified from its factors. *)
-      assert_equal Num_sort (typ_sort big_typ);
+      assert_equal Num_sort (typ_sort (Alien (Num_term (Mul [Add xs; Add ys]))));
+      (* Adding one makes exact classification expand the product. *)
+      let big_poly = add (Mul [Add xs; Add ys]) (Cst (1, 1)) in
+      let big_typ = Alien (Num_term big_poly) in
+      assert_raises (Report_toplevel (poly_limit_msg, None))
+        (fun () -> ignore (typ_sort big_typ));
       assert_equal (Some big_poly) (num_term_of big_typ);
       assert_equal
         (Some (Guard_num (Eq (Lin (1, 1, x), big_poly, loc))))
@@ -627,6 +636,31 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* Monomials of different summands can cancel, so the sum is expanded. *)
       let t = Add [Mul [sum "x"; sum "y"]; Mul [sum "u"; sum "v"]] in
       assert_raises (Report_toplevel (poly_limit_msg, None)) (fun () -> ignore (term_sort t)));
+
+  "#439: source sort checks report the expansion limit at the item" >::
+    (fun () ->
+      let vars, product, _ = large_rational_product () in
+      let vars = String.concat ", " vars in
+      let pre = "external let pre : Integer 0 = \"0\"\n" in
+      let parse source =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            Parser.program Lexer.token (Lexing.from_string source)) in
+      List.iter (fun (name, line, source) ->
+          match parse source with
+          | exception Report_toplevel (msg, Some loc)
+            when msg = poly_limit_msg ^ " in the definition of " ^ name ->
+            assert_equal ~msg:name ~printer:string_of_int line loc.beg_pos.Lexing.pos_lnum
+          | _ -> assert_failure ("expected the located expansion limit for " ^ name))
+        [
+          (* An integer index needs the exact sort of its rational operand. *)
+          "zero", 2, Printf.sprintf
+            "%slet rec zero : ∀%s. Num (%s) → Integer (%s + -1 * (%s)) = fun v -> assert false"
+            pre vars product product product;
+          (* A constructor's result parameter takes the exact sort of its index. *)
+          "Mk", 3, Printf.sprintf "%sdatatype Box : num\ndatacons Mk : ∀%s. Box (%s)"
+            pre vars product;
+        ]);
 
 ]
 

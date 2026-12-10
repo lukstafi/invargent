@@ -3031,14 +3031,6 @@ let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc
     reusable_schemes = if reusable then [scheme] else [];
   }
 
-let item_name_of_pat p =
-  let rec collect acc = function
-    | PVar (x, _) -> x :: acc
-    | PAnd (p1, p2, _) -> collect (collect acc p2) p1
-    | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
-    | Zero | One _ -> acc in
-  match collect [] p with [] -> "_" | xs -> String.concat "," xs
-
 let update_new_ex_types q new_ex_types _sb _sb_chi =
   let more_items = ref [] in
   List.iter

@@ -41,6 +41,10 @@ val max_poly_monomials : int
 (** Message of the [Report_toplevel] raised past {!max_poly_monomials}. *)
 val poly_limit_msg : string
 
+(** Run [f], reporting an expansion past {!max_poly_monomials} at the
+    definition [name] located at [loc]. *)
+val locate_poly_limit : string -> Defs.loc -> (unit -> 'a) -> 'a
+
 val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
 val scale_poly : Num.num -> poly -> poly
