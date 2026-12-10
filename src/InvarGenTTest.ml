@@ -963,6 +963,258 @@ let cli_help_defaults =
               check_from (start + 1) in
           check_from 0) defaults)
 
+
+(** {2 Typed holes (#432)} *)
+
+let replace_all ~sub ~by s =
+  let n = String.length sub in
+  let buf = Buffer.create (String.length s) in
+  let rec go i =
+    if i > String.length s - n then Buffer.add_string buf (String.sub s i (String.length s - i))
+    else if String.sub s i n = sub then (Buffer.add_string buf by; go (i + n))
+    else (Buffer.add_char buf s.[i]; go (i + 1)) in
+  if n = 0 then s else (go 0; Buffer.contents buf)
+
+(** Runs the CLI on [source] in a temporary file, with standard output and
+    standard error apart. Returns the status, both streams with the file's
+    path shown as [<src>], and the outputs that exist beside it afterwards. *)
+let run_hole_cli ?(args = []) source =
+  let args = match selected_search () with
+    | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
+    | _ -> args in
+  let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+  assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+  let src_file = Filename.temp_file "invargent_hole_" ".gadt" in
+  let base = Filename.chop_suffix src_file ".gadt" in
+  let out_file = Filename.temp_file "invargent_hole_out_" ".txt"
+  and err_file = Filename.temp_file "invargent_hole_err_" ".txt" in
+  let outputs = [".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
+  Fun.protect ~finally:(fun () ->
+      List.iter remove_if_exists
+        (src_file :: out_file :: err_file :: List.map (( ^ ) base) outputs)) (fun () ->
+      write_text_file src_file source;
+      let open_out_fd path = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+      let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
+      let pid =
+        Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
+            Unix.create_process exe (Array.of_list (exe :: args @ [src_file]))
+              Unix.stdin fd_out fd_err) in
+      let rec wait () =
+        try Unix.waitpid [] pid
+        with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
+      let _, status = wait () in
+      let produced = List.filter (fun ext -> Sys.file_exists (base ^ ext)) outputs in
+      let clean s = replace_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
+      status, clean (input_file out_file), clean (input_file err_file), produced)
+
+let incomplete_note n =
+  Printf.sprintf "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
+                  checked and no file was written.\n" n (if n = 1 then "" else "s")
+
+(** The report is the whole output: no file is written, and the run exits
+    with status 1. *)
+let assert_hole_report ?(args = []) source expected =
+  let status, out, err, produced = run_hole_cli ~args source in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  assert_equal ~printer:Fun.id "" err;
+  assert_equal ~printer:Fun.id expected out
+
+let hole_bad = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> ?
+|hole}
+let hole_guarded = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if b <= a then ? else ?
+|hole}
+
+let avl_source () = input_file (example_path "avl_tree" ^ ".gadt")
+let avl_before name =
+  let s = avl_source () in
+  let rec find i =
+    if String.sub s i (String.length name) = name then i else find (i + 1) in
+  String.sub s 0 (find 0)
+
+(* Replaces the first occurrence of [sub], which must occur. *)
+let replace_once ~sub ~by s =
+  let n = String.length sub in
+  let rec find i =
+    if i > String.length s - n then
+      assert_failure ("the fixture no longer holds: " ^ sub)
+    else if String.sub s i n = sub then i else find (i + 1) in
+  let i = find 0 in
+  String.sub s 0 i ^ by ^ String.sub s (i + n) (String.length s - i - n)
+
+let hole_avl_create () =
+  avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  eif height l <= height r then Node (l, x, r, ?)
+  else Node (l, x, r, height l + 1)
+|hole}
+
+let hole_avl_rotr () =
+  replace_once ~sub:"          create l' lrx r'" ~by:"          ?" (avl_before "let rotl")
+
+let hole_avl_skipped () =
+  replace_once ~sub:"    | Empty -> assert false" ~by:"    | Empty -> let y = assert false in ?"
+    (avl_before "let rotl")
+
+let hole_report_tests = [
+  "#432: a hole in the body of a written scheme" >:: (fun () ->
+      assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k)
+  a : Integer i
+  b : Integer k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a hole nothing constrains has any type" >:: (fun () ->
+      assert_hole_report {hole|let bad = fun a b -> ?
+|hole} {hole|File "<src>", line 1, characters 21-22:
+Hole in bad : ∀a, b, c. a → b → c
+  goal: any type
+  a : a
+  b : b
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: each arm of a numeric if sees its own comparison" >:: (fun () ->
+      assert_hole_report hole_guarded {hole|File "<src>", line 2, characters 28-29:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k) ∧ k ≤ i
+  a : Integer i
+  b : Integer k
+File "<src>", line 2, characters 35-36:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k) ∧ i + 1 ≤ k
+  a : Integer i
+  b : Integer k
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a constructor argument requires the constructor's relation" >:: (fun () ->
+      assert_hole_report (hole_avl_create ()) {hole|File "<src>", line 26, characters 47-48:
+Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
+  goal: Integer i
+  given: k ≤ n + 2 ∧ n ≤ k + 2 ∧ n ≤ k ∧ 0 ≤ k ∧ 0 ≤ n
+  requires: i=max (n + 1, k + 1)
+  l : Avl (a, n)
+  x : a
+  r : Avl (a, k)
+  in scope: height, compare
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: an existential goal and the indices of pattern variables" >:: (fun () ->
+      assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
+Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
+  goal: ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
+  given: k1=max (n1 + 1, n + 1) ∧ i1=max (i + 1, m + 1) ∧ j=max (m + 1, n1 + 1) ∧ k=max (i + 1, j + 1) ∧ n ≤ n1 + 2 ∧ n1 ≤ n + 2 ∧ m ≤ i + 2 ∧ i ≤ m + 2 ∧ m ≤ n1 + 2 ∧ n1 ≤ m + 2 ∧ i + 1 ≤ j ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ n ∧ 0 ≤ n1 ∧ 0 ≤ m ∧ 0 ≤ j ∧ 0 ≤ i
+  l : Avl (a, k)
+  x : a
+  r : Avl (a, n)
+  lr : Avl (a, j)
+  lx : a
+  ll : Avl (a, i)
+  lrr : Avl (a, n1)
+  lrx : a
+  lrl : Avl (a, m)
+  l' : Avl (a, i1)
+  r' : Avl (a, k1)
+  in scope: singleton, create, height, compare
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
+      assert_hole_report {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = let y = produce x in ?
+|hole} {hole|File "<src>", line 5, characters 31-32:
+Hole in f : ∀a. Integer 0 → a
+  goal: any type
+  given: 1 ≤ n
+  x : Integer 0
+  y : T n
+  in scope: produce
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: one report per source hole, nearest bindings, a hole as a value" >:: (fun () ->
+      assert_hole_report {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
+  fun a b -> if ? <= a then b else b
+let shadow = fun a -> (fun a -> ?) True
+let rec rf = ?
+|hole} {hole|File "<src>", line 2, characters 16-17:
+Hole in operand : ∀k, n. Integer k → Integer n → Integer n
+  goal: Integer i
+  a : Integer k
+  b : Integer n
+File "<src>", line 3, characters 32-33:
+Hole in shadow : ∀a, b. a → b
+  goal: any type
+  a : Bool
+  in scope: operand
+File "<src>", line 4, characters 13-14:
+Hole in rf : ∀a. a
+  goal: any type
+  in scope: rf, shadow, operand
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a hole typing skipped is reported as unreached" >:: (fun () ->
+      assert_hole_report (hole_avl_skipped ()) {hole|File "<src>", line 30, characters 39-40:
+Hole in rotr
+  goal: unreached: typing skipped this code
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
+      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id (incomplete_note 1) err;
+      assert_equal ~printer:Fun.id {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n", "status": "goal", "goal": "Integer n", "any_type": false, "given": ["n=max (i, k)"], "requires": [], "variables": [{"name": "a", "type": "Integer i", "local": true}, {"name": "b", "type": "Integer k", "local": true}]}]}
+|hole} out);
+  "#432: a program with a hole writes no file, whatever the options" >:: (fun () ->
+      List.iter (fun args ->
+          let status, out, _, produced = run_hole_cli ~args hole_bad in
+          let label = String.concat " " args in
+          assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+          assert_bool (label ^ ": a located report")
+            (contains out "File \"<src>\", line 2, characters 13-14:\n" &&
+             contains out "  goal: Integer n\n"))
+        [[]; ["-no_check"]; ["-overwrite_ml"]];
+      let sentinel = Filename.temp_file "invargent_hole_sentinel_" ".ml" in
+      Fun.protect ~finally:(fun () -> remove_if_exists sentinel) (fun () ->
+          write_text_file sentinel "let sentinel = ()\n";
+          let status, out, _, _ =
+            run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel] hole_bad in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_bool "a located report" (contains out "  goal: Integer n\n");
+          assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel)));
+  "#432: the OCaml printer refuses a program with a hole" >:: (fun () ->
+      let _, annot = infer_source ~check:false hole_bad in
+      match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
+      | _ -> assert_failure "the OCaml printer accepted a program with a hole"
+      | exception Defs.Report_toplevel (msg, Some loc) ->
+        assert_bool msg (contains msg "typed hole");
+        assert_equal ~printer:string_of_int 13
+          (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  "#432: the guarded bad without holes keeps its written type and runs" >:: (fun () ->
+      let filled = replace_once ~sub:"then ? else ?" ~by:"then a else b" hole_guarded in
+      let sigs, annot = infer_source filled in
+      let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "bad" sigs) in
+      let expected = "∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n" in
+      assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
+        (signature_tokens expected = signature_tokens actual);
+      check_and_run annot);
+  "#432: named holes are refused at the token" >:: (fun () ->
+      let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "line 1, characters 19-21:" &&
+                       contains out "Named holes (?x) are not supported yet"));
+]
+
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
@@ -996,7 +1248,7 @@ let tests =
       assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
         (equal_signature_tokens expected actual);
       ignore (compile_exported_ml annot)) in
-  "InvarGenT" >::: [
+  "InvarGenT" >::: hole_report_tests @ [
       cli_help_defaults;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in

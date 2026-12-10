@@ -43,10 +43,10 @@ let solver = default_check_excluded []
     candidate inside the driver when [check] is true. *)
 let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit ?(extra_layers = []) prog =
+    ?accept ?on_commit ?on_holes ?(extra_layers = []) prog =
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
-  Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit
+  Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
     ~extra_layers solver prog
 
 (** Parses a program, reporting a parse error at the token where the
@@ -145,9 +145,47 @@ let write_file_atomically path printer x =
        | Unix.Unix_error (err, _, _) -> fail err
        | exn -> raise exn)
 
+(** A program with holes was reported and nothing was written (#432). The
+    argument counts the holes. *)
+exception Incomplete_program of int
+
+(** Infers a program that holds holes, with the checker off, and prints a
+    report for each hole: as text, or with [json] as one JSON document
+    alone on standard output. Writes no file. A hole that typing skipped
+    gets an entry that says so. *)
+let report_holes ~search ~json fname parsed =
+  let item_holes = List.concat_map (fun item ->
+      let name = match item with
+        | LetRecVal (_, x, _, _, _, _) | LetVal (_, PVar (x, _), _, _, _) -> x
+        | _ -> "let" in
+      List.map (fun loc -> name, loc) (struct_item_holes item)) parsed in
+  let check_excluded check_only = solve_checked ~search check_only in
+  let reports = ref [] in
+  ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
+            ~on_holes:(fun rs -> reports := rs @ !reports)
+            (Infer.normalize_program parsed));
+  let reached = List.map (fun r -> r.Holes.loc) !reports in
+  let unreached = List.filter_map (fun (item, loc) ->
+      if List.mem loc reached then None
+      else Some {Holes.loc; item; item_scheme = None; status = Holes.Unreached;
+                 goal = None; any_type = false; given = []; requires = [];
+                 bindings = []}) item_holes in
+  let reports = !reports @ unreached in
+  let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
+  let note = Printf.sprintf
+      "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
+       checked and no file was written." count (if count = 1 then "" else "s") in
+  if json then (
+    print_string (Holes.to_json ~file:fname reports);
+    print_newline ();
+    prerr_endline note)
+  else (
+    Format.printf "%a%s@\n%!" Holes.pr_text reports note);
+  raise (Incomplete_program count)
+
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) ?check fname =
+    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false) ?check fname =
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
@@ -162,6 +200,9 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     Infer.annotating_letin := infer_annot_letin in
   Infer.annotating_fun := infer_annot_fun || full_annot;
   Infer.annotating_letin := infer_annot_letin || full_annot;
+  if List.exists (fun item -> struct_item_holes item <> []) parsed then (
+    restore_annotations ();
+    report_holes ~search ~json:holes_json fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
@@ -260,6 +301,7 @@ let cli_options () =
   and do_sig = ref true
   and verif_ml = ref true
   and full_annot = ref false
+  and holes_json = ref false
   and search = ref Old_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
@@ -285,6 +327,9 @@ let cli_options () =
     "<file> Generate the exported OCaml file under the provided name";
     "-no_verif", Arg.Clear verif_ml,
     " Do not call `ocamlc -c` on the generated `.ml` file";
+    "-holes_json", Arg.Set holes_json,
+    " Report the holes (?) of an incomplete program as one JSON document on \
+     standard output";
     "-full_annot", Arg.Set full_annot,
     " Annotate the `function` and `let..in` nodes in generated OCaml code";
     "-keep_assert_false", Arg.Clear OCaml.drop_assert_false,
@@ -451,7 +496,7 @@ let cli_options () =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     process_file ~search:!search fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot in
+      ~full_annot:!full_annot ~holes_json:!holes_json in
   cli, run
 
 let main () =
@@ -469,6 +514,7 @@ let main () =
       exit (if status > 0 && status < 256 then status else 2)
     | _ -> ()
   with
+  | Incomplete_program _ -> exit 1
   | Checker.Rejected {msg; loc; _} ->
     Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
     Format.printf "To skip this check, use -no_check.@\n%!";

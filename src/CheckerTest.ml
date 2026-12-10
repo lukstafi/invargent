@@ -70,6 +70,7 @@ let rec texpr : uexpr -> texpr = function
   | Letrec (_, None, _, _, _, _) -> invalid_arg "CheckerTest.texpr: a local let rec without its type"
   | Letin (d, p, a, b, l) -> Letin (d, p, texpr a, texpr b, l)
   | AssertFalse l -> AssertFalse l
+  | Hole l -> Hole l
   | RuntimeFailure (e, l) -> RuntimeFailure (texpr e, l)
   | AssertLeq (a, b, c, l) -> AssertLeq (texpr a, texpr b, texpr c, l)
   | AssertEqty (a, b, c, l) -> AssertEqty (texpr a, texpr b, texpr c, l)
@@ -387,7 +388,51 @@ let refuted_by_witness what items =
     assert_bool msg refuted;
     assert_bool msg (contains msg "witness")
 
+(* The checker refuses a hole as incomplete, at the hole (#432). The
+   [filled] twin of each program is accepted, so only the hole is refused. *)
+let refuses_hole ~filled source () =
+  Checker.check_program (annotated filled);
+  let index = String.index source '?' in
+  let line = 1 + List.length (List.filter (( = ) '\n')
+                                (List.init index (String.get source))) in
+  let col = index - (try String.rindex_from source index '\n' + 1 with Not_found -> 0) in
+  match Checker.check_program (annotated source) with
+  | () -> assert_failure "the checker accepted a program with a hole"
+  | exception Checker.Rejected {msg; loc; refuted} ->
+    assert_bool ("the refusal names the hole:\n" ^ msg) (contains msg Checker.hole_msg);
+    assert_bool "a hole is a definite refusal" refuted;
+    assert_equal ~printer:(fun (l, c) -> Printf.sprintf "%d:%d" l c) (line, col)
+      (loc.beg_pos.pos_lnum, loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol)
+
+let hole_reached = {|
+let rec f : ∀n. Integer n → Integer n = fun x -> ?
+|}
+
+(* [gen] skips the continuation of a [let] over [assert false]; the arm of
+   [B] is unreachable, so nothing else is refused. *)
+let hole_skipped = {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 = function
+  | A -> 0
+  | B _ -> let y = assert false in ?
+|}
+
 let tests = "Checker" >::: [
+    "#432: Checker.gen refuses a hole it reaches" >::
+    refuses_hole ~filled:{|
+let rec f : ∀n. Integer n → Integer n = fun x -> x
+|} hole_reached;
+    "#432: a hole in a skipped continuation is refused" >::
+    refuses_hole ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 = function
+  | A -> 0
+  | B _ -> let y = assert false in 0
+|} hole_skipped;
     "a native index outside a guard still ranges over integers" >:: (fun () ->
         let source name = Printf.sprintf {|
 datatype Box : num
@@ -914,7 +959,7 @@ let rec f : ∀n. (Bool, Integer n) → Bool = fun (x, _) -> need x
             | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
               collect (collect (collect acc a) b) c
             | Letrec (_, _, _, e1, e2, _) -> collect (collect acc e1) e2
-            | Var _ | Num _ | String _ | AssertFalse _ -> acc in
+            | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> acc in
           List.map (function
               | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) ->
                 let opened = List.fold_left collect (collect [] e) tests in
@@ -2515,7 +2560,7 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
     "#317: local let rec call witnesses and Checker.gen / solved_index_witnesses parity" >:: (fun () ->
         let rec find_var_locs target acc = function
           | Var (x, loc) -> if x = target then loc :: acc else acc
-          | Num _ | String _ | AssertFalse _ -> acc
+          | Num _ | String _ | AssertFalse _ | Hole _ -> acc
           | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _)
           | Letrec (_, _, _, a, b, _) ->
             find_var_locs target (find_var_locs target acc a) b

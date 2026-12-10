@@ -141,13 +141,17 @@ val build_alias_candidate :
 (** Integer comparisons may show a guarded [assert false] unreachable.
     Arms with other bodies must type-check. [check_excluded locs] may defer
     negative goals at those locations until its final check. Both solvers
-    must establish all negative clauses. *)
+    must establish all negative clauses. With [on_holes], each definition
+    that holds a hole passes the reports of its selected candidate, before
+    the commit (#432). The caller decides whether to check such a program:
+    the checker refuses a hole. *)
 val infer_prog :
   ?check_excluded:(Defs.loc list -> solver) ->
   ?enabled:(Strategy.t -> bool) ->
   ?check:bool ->
   ?accept:(Terms.annot_item list -> Proposer.verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
+  ?on_holes:(Holes.report list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
   program ->

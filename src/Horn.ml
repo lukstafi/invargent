@@ -188,7 +188,7 @@ let rec expr_schemes prov acc =
   | Letrec (_, ((_, _, ty), _, p), _, e1, e2, _) ->
     let acc = if p = prov then ty :: acc else acc in
     expr_schemes (expr_schemes acc e1) e2
-  | Var _ | Num _ | String _ | AssertFalse _ -> acc
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> acc
   | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
     expr_schemes (expr_schemes acc a) b
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_schemes acc a
@@ -266,7 +266,7 @@ let rec free_scheme_vars = function
     let own = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) bound in
     let in_e1 = VarSet.diff (free_scheme_vars e1) bound in
     VarSet.union own (VarSet.union in_e1 (free_scheme_vars e2))
-  | Var _ | Num _ | String _ | AssertFalse _ -> VarSet.empty
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> VarSet.empty
   | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
     VarSet.union (free_scheme_vars a) (free_scheme_vars b)
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> free_scheme_vars a
@@ -347,7 +347,7 @@ let rec abstract_expr ?(outer=[]) scope e =
     let inner = outer @ List.filter (fun v -> not (List.mem v outer))
         (scheme_indices sch) in
     Letrec (docu, (sch, b, prov), x, abstract_expr ~outer:inner name e1, go e2, loc)
-  | Var _ | Num _ | String _ | AssertFalse _ -> e
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> e
   | NumAdd (a, b, loc) -> NumAdd (go a, go b, loc)
   | NumCoef (k, a, loc) -> NumCoef (k, go a, loc)
   | Cons (k, args, loc) -> Cons (k, List.map go args, loc)
@@ -374,7 +374,7 @@ let rec refs acc e =
   let without bound fvs = List.filter (fun x -> not (List.mem x bound)) fvs in
   match e with
   | Var (x, _) -> x :: acc
-  | Num _ | String _ | AssertFalse _ -> acc
+  | Num _ | String _ | AssertFalse _ | Hole _ -> acc
   | NumAdd (a, b, _) | App (a, b, _) -> refs (refs acc a) b
   | Letrec (_, _, x, a, b, _) -> without [x] (refs (refs [] a) b) @ acc
   | Letin (_, p, a, b, _) -> refs acc a @ without (pat_vars [] p) (refs [] b)
@@ -460,7 +460,7 @@ let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
       let abs_e1 = bind own_id avs_set abs_e2 in
       walk orig_e1 abs_e1 oe1 ae1;
       walk orig_e2 abs_e2 oe2 ae2
-    | (Var _ | Num _ | String _ | AssertFalse _), _ -> ()
+    | (Var _ | Num _ | String _ | AssertFalse _ | Hole _), _ -> ()
     | NumAdd (a, b, _), NumAdd (a', b', _)
     | App (a, b, _), App (a', b', _) ->
       walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b'
@@ -714,7 +714,7 @@ let reject_nonlinear_rational annot =
   let rec check_expr = function
     | Letrec (_, (sch, _, _), _, e1, e2, loc) ->
       check_scheme loc sch; check_expr e1; check_expr e2
-    | Var _ | Num _ | String _ | AssertFalse _ -> ()
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
     | NumAdd (a, b, _) | App (a, b, _) -> check_expr a; check_expr b
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
     | Cons (_, args, _) -> List.iter check_expr args

@@ -158,8 +158,11 @@ val solve :
     an answer. *)
 val commit : driver -> checked_candidate -> unit
 
-(** Solve and immediately commit one item. *)
+(** Solve and immediately commit one item. [selected] sees the winning
+    candidate after selection, in its restored state, before the commit;
+    a hole's report is resolved there (#432). *)
 val item :
+  ?selected:(finished_candidate -> unit) ->
   driver ->
   finish:('a -> finished_candidate) ->
   leaf:('p -> 'a) ->

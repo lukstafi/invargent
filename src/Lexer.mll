@@ -139,6 +139,11 @@ rule token = parse
   | "external"  { EXTERNAL }
   | "-->"       { LONGARROW }
   | "⟶"        { LONGARROW }
+  | '?' (lowercase | uppercase | digit | '_') ident_body*
+      { let loc = make_loc (lexeme_start_p lexbuf) (lexeme_end_p lexbuf) in
+        raise (Report_toplevel ("Named holes (?x) are not supported yet",
+                                Some loc)) }
+  | '?'         { QUESTION }
   | '_'		{ UNDERSCORE }
   | '|'		{ BAR }
   | '!'		{ EXCLAMATION }

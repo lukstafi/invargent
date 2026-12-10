@@ -71,6 +71,7 @@ type ('a, 'b) expr =
 | Letrec of string option * 'a * string * ('a, 'b) expr * ('a, 'b) expr * loc
 | Letin of string option * pat * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertFalse of loc
+| Hole of loc
 | RuntimeFailure of ('a, 'b) expr * loc
 | AssertLeq of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
@@ -111,6 +112,7 @@ let rec equal_expr x y = match x, y with
   | Letin (_, x, a, b, _), Letin (_, y, c, d, _) ->
     equal_pat x y && equal_expr a c && equal_expr b d
   | AssertFalse _, AssertFalse _ -> true
+  | Hole l1, Hole l2 -> l1 = l2
   | RuntimeFailure (s, _), RuntimeFailure (t, _) -> equal_expr s t
   | AssertLeq (a, b, c, _), AssertLeq (d, e, f, _) ->
     equal_expr a d && equal_expr b e && equal_expr c f
@@ -137,6 +139,7 @@ let expr_loc = function
   | Letrec (_, _, _, _, _, loc)
   | Letin (_, _, _, _, loc)
   | AssertFalse loc
+  | Hole loc
   | RuntimeFailure (_, loc)
   | AssertLeq (_, _, _, loc)
   | AssertEqty (_, _, _, loc)
@@ -151,9 +154,10 @@ let clause_loc (pat, _, exp) =
    scrutinee. Evaluating one calls no function, so it allocates no state
    that two instances of its type could share. Arithmetic counts because
    the parser puts a sum in the guard it writes for the else arm of a
-   numeric [if]. *)
+   numeric [if]. A hole counts as a value: the program that holds it is
+   never accepted, and its fill is judged when it is written (#432). *)
 let rec is_value = function
-  | Var _ | Num _ | String _ | Lam _ | ExLam _ -> true
+  | Var _ | Num _ | String _ | Lam _ | ExLam _ | Hole _ -> true
   | NumAdd (a, b, _) -> is_value a && is_value b
   | NumCoef (_, a, _) -> is_value a
   | Cons (_, args, _) -> List.for_all is_value args
@@ -173,7 +177,7 @@ let rec is_value = function
 and is_rec_value x e = rec_value (Some x) e
 
 and rec_value self = function
-  | Lam _ | ExLam _ -> true
+  | Lam _ | ExLam _ | Hole _ -> true
   | Var (y, _) -> self <> Some y
   | Cons (_, args, _) -> List.for_all is_value args
   | Letin (_, p, e1, e2, _) ->
@@ -186,7 +190,7 @@ and rec_value self = function
   | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
 
 let rec non_value_letrec = function
-  | Var _ | Num _ | String _ | AssertFalse _ -> None
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> non_value_letrec a
   | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) ->
     first_non_value_letrec [a; b]
@@ -212,7 +216,7 @@ let non_value_generalized_msg x vs =
 
 let rec expr_uses_var name = function
   | Var (x, _) -> x = name
-  | Num _ | String _ | AssertFalse _ -> false
+  | Num _ | String _ | AssertFalse _ | Hole _ -> false
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_var name a
   | App (a, b, _) | NumAdd (a, b, _) -> expr_uses_var name a || expr_uses_var name b
   | Cons (_, args, _) -> List.exists (expr_uses_var name) args
@@ -228,6 +232,25 @@ let rec expr_uses_var name = function
         not (List.mem name (pat_vars [] p)) &&
         (List.exists (fun (a, b) -> expr_uses_var name a || expr_uses_var name b) guards
          || expr_uses_var name body)) cls
+
+(* The holes of an expression, in source order, including those in clause
+   guards and in code that typing skips, such as the continuation of a
+   [let] over [assert false] (#432). *)
+let expr_holes e =
+  let rec aux acc = function
+    | Hole loc -> loc :: acc
+    | Var _ | Num _ | String _ | AssertFalse _ -> acc
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
+    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
+    | Letrec (_, _, _, a, b, _) -> aux (aux acc a) b
+    | Cons (_, args, _) -> List.fold_left aux acc args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+      aux (aux (aux acc a) b) c
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.fold_left (fun acc (_, guards, body) ->
+          aux (List.fold_left (fun acc (a, b) -> aux (aux acc a) b) acc guards)
+            body) acc cls in
+  List.rev (aux [] e)
 
 let cns_str = function
   | CNam c -> c
@@ -907,7 +930,7 @@ let rec map_written_schemes f bound (e : uexpr) : uexpr =
   let aux_cl (p, guards, body) =
     p, List.map (fun (a, b) -> aux a, aux b) guards, aux body in
   match e with
-  | Var _ | Num _ | String _ | AssertFalse _ -> e
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> e
   | NumAdd (a, b, lc) -> NumAdd (aux a, aux b, lc)
   | NumCoef (k, a, lc) -> NumCoef (k, aux a, lc)
   | Cons (k, args, lc) -> Cons (k, List.map aux args, lc)
@@ -948,6 +971,12 @@ type struct_item =
     string option * string * uexpr * typ_scheme option * uexpr list * loc
 | LetVal of
     string option * pat * uexpr * typ_scheme option * loc
+
+let struct_item_holes = function
+  | LetRecVal (_, _, e, _, tests, _) -> List.concat_map expr_holes (e :: tests)
+  | LetVal (_, _, e, _, _) -> expr_holes e
+  | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _
+  | PrimVal _ -> []
 
 (** {2 Witnesses}
 
@@ -1057,6 +1086,13 @@ type annot_item =
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
       choices * provenance * loc
+
+let annot_item_holes = function
+  | ILetRecVal (_, _, e, _, tests, _, _, _) ->
+    List.concat_map expr_holes (e :: tests)
+  | ILetVal (_, _, e, _, _, _, _, _) -> expr_holes e
+  | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _
+  | IPrimVal _ -> []
 
 let nonidentity_bound_schemes p sch schs =
   match p with
@@ -1331,6 +1367,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_pat pat aux exp
         aux range
     | AssertFalse _ -> fprintf ppf "assert false"
+    | Hole _ -> fprintf ppf "?"
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
        | None -> fprintf ppf "@[<2>(runtime_failure@ %a)@]" aux s
