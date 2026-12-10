@@ -5327,7 +5327,10 @@ let normalize_with_arms q cn =
          e_cnj separately, before calling [solve_dsj]. *)
       try (unify guard_cnj).cnj_typ
       with Contradiction _ as e ->
-        if !nodeadcode then (deadcode_flag := true; raise e)
+        (* Every branch of every disjunct includes [guard_cnj], so under
+           -allow_dead_code [check_dsj] refutes them all. The flag cannot
+           help, and this handler leaves [deadcode_flag] alone (#440). *)
+        if !nodeadcode then raise e
         else VarMap.empty in
     (*[* Format.printf "dsj-checking: init #dsjs=%d@ sb=%a@\n%!"
       (List.length dsjs) pr_subst sb; *]*)
@@ -5369,7 +5372,11 @@ let normalize_with_arms q cn =
                  (*[* Format.printf
                    "test rejected a disjunct! branch above@\nexn=%a@\n%!"
                    pr_exception e; *]*)
-                 if !nodeadcode then (deadcode_flag := true; raise e)
+                 (* The contradiction refutes this disjunct under either
+                    setting of -allow_dead_code: the raise below lands in
+                    [check_dsj]'s own handler. Refuting a wrong disjunct is
+                    ordinary search, so it sets no [deadcode_flag] (#440). *)
+                 if !nodeadcode then raise e
                  else false)
           ) c_impls
       with Contradiction _ as e ->
