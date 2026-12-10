@@ -8,15 +8,24 @@ if ! command -v latexmk >/dev/null 2>&1; then
 fi
 
 python3 gen_numbers.py --root "$1" --out .
-if latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex; then
+# -outdir and -auxdir override any .latexmkrc, so paper.log and paper.pdf
+# land here, where the font check and the @paper copy look for them.
+if latexmk -pdf -interaction=nonstopmode -halt-on-error -outdir=. -auxdir=. \
+  paper.tex; then
   # Without libertine, zi4 (inconsolata) or newtxmath, acmart falls back to
   # Computer Modern and only warns. Its warning names what pdflatex missed.
-  if grep "Class acmart Warning: You do not have" paper.log >&2; then
-    echo "build-paper.sh: acmart fell back to Computer Modern fonts." >&2
-    echo "Install the packages named above (README.md lists them all)." >&2
-    exit 1
-  fi
-  exit 0
+  status=0
+  grep "Class acmart Warning: You do not have" paper.log >&2 || status=$?
+  case $status in
+    0)
+      echo "build-paper.sh: acmart fell back to Computer Modern fonts." >&2
+      echo "Install the packages named above (README.md lists them all)." >&2
+      exit 1 ;;
+    1) exit 0 ;;
+    *)
+      echo "build-paper.sh: cannot read paper.log to check acmart's fonts." >&2
+      exit 1 ;;
+  esac
 fi
 
 # The build failed, and pdflatex stops at the first missing file. Name every
