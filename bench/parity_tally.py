@@ -17,7 +17,9 @@ the selected search's own outcome, with `error` reported as `tool_error`.
 When the checker refutes a fixture listed in `expected_rejections`, the tally
 runs that search once more with `-no_check` and records in `target_match`
 whether the unchecked signature matches the target. A refuted fixture that is
-not listed, or an undecided one, gets no second run.
+not listed, or an undecided one, gets no second run. A tool error in the second
+run keeps the checked verdict, adds the error to `detail`, and makes the row a
+`tool_error`.
 
 Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `Checker: [undecided]`, legacy `Checker:` verdict headlines, and
@@ -487,16 +489,18 @@ def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infe
                            search_flags, target_text):
     """Compare a refuted fixture's unchecked signature with its target.
 
-    Returns `target_match` of a `-no_check` run, or `no answer: <outcome>`
-    when that run does not accept.
+    Returns the `target_match` of a `-no_check` run, or `no answer: <outcome>`
+    when that run does not accept, and the run's error detail, or None when
+    it raised no tool error.
     """
     res = run_single(
         compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
         list(search_flags) + ["-no_check"], target_text,
     )
+    error = (res["detail"] or "tool error") if res["outcome"] == "error" else None
     if res["outcome"] != "accepts":
-        return "no answer: " + res["outcome"]
-    return res["target_match"]
+        return "no answer: " + res["outcome"], error
+    return res["target_match"], error
 
 
 def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=ev.EXAMPLES,
@@ -514,18 +518,25 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
     eff_check_timeout = 0 if fixture["must_decide"] == "1" else check_timeout
 
     results = {}
+    rerun_error = False
     for search in searches:
         res = run_single(
             compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
             list(SEARCH_FLAGS[search]), target_text,
         )
         if fixture["expected_rejection"] and res["outcome"] == "checker_refuted":
-            res["target_match"] = unchecked_target_match(
+            res["target_match"], error = unchecked_target_match(
                 compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
                 SEARCH_FLAGS[search], target_text,
             )
+            if error is not None:
+                # The checked verdict stands; the rerun's tool error fails the tally.
+                res["detail"] = f"{res['detail']}; -no_check rerun: {error}"[:320]
+                rerun_error = True
         results[search] = res
-    if len(results) == 2:
+    if rerun_error:
+        outcome = "tool_error"
+    elif len(results) == 2:
         outcome = classify_pair(results["old"], results["new"])
     else:
         (only,) = results.values()

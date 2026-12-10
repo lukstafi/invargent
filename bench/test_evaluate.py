@@ -5023,7 +5023,8 @@ class ParityTallyTest(unittest.TestCase):
 
         It logs each argv to `calls.jsonl`. It refutes
         `liquid_bsearch_simpler_exact` unless `-no_check` is given, and then
-        writes the target signature, or in mode `no_answer` rejects.
+        writes the target signature, or in mode `no_answer` rejects, or in mode
+        `rerun_missing_gadti` exits 0 without writing it.
         """
         calls_log = os.path.join(scratch, "calls.jsonl")
         mode_file = os.path.join(scratch, "mode.txt")
@@ -5057,6 +5058,8 @@ class ParityTallyTest(unittest.TestCase):
                     if name == "liquid_bsearch_simpler_exact" and "-no_check" not in argv:
                         print("Checker: [refuted] 1 obligation fails:")
                         sys.exit(2)
+                    if name == "liquid_bsearch_simpler_exact" and mode == "rerun_missing_gadti":
+                        sys.exit(0)
                     if name == "liquid_bsearch_simpler_exact" and mode == "no_answer":
                         print("No answer in num: numerical abduction failed")
                         sys.exit(2)
@@ -5290,7 +5293,7 @@ class ParityTallyTest(unittest.TestCase):
                 )
                 calls = [json.loads(line) for line in read_text(calls_log).splitlines()]
                 rows = ({row["program"]: row for row in read_csv_rows(out)}
-                        if proc.returncode == 0 else {})
+                        if os.path.exists(out) else {})
                 return proc, calls, rows, out
 
             proc, calls, rows, out = tally("new", "before")
@@ -5322,6 +5325,18 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(rows["liquid_bsearch_simpler_exact"]["new_target_match"],
                              "no answer: rejects")
+
+            # A -no_check rerun that raises a tool error fails the tally, and the
+            # checked verdict stands beside the rerun's diagnosis.
+            proc, calls, rows, out = tally("new", "rerun_missing_gadti")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("tool error on fixture(s): liquid_bsearch_simpler_exact", proc.stderr)
+            self.assertNotIn("broader_guard", proc.stderr)
+            refuted = rows["liquid_bsearch_simpler_exact"]
+            self.assertEqual(refuted["outcome"], "tool_error")
+            self.assertEqual(refuted["new_outcome"], "checker_refuted")
+            self.assertEqual(refuted["new_target_match"], "no answer: error")
+            self.assertIn("-no_check rerun: exit 0 without .gadti output", refuted["new_detail"])
 
             proc, calls, rows, out = tally("old", "before")
             self.assertEqual(proc.returncode, 0, proc.stderr)
