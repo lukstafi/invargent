@@ -595,7 +595,7 @@ let assert_cli_rejects_without_hint ~expect flags source =
   let status, out = run_invargent_cli_on_source flags source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   assert_bool out (contains out expect);
-  assert_bool out (not (contains out dead_code_hint))
+  assert_bool ("unexpected hint:\n" ^ out) (not (contains out dead_code_hint))
 
 (** Runs the CLI on [source], whose dead arm is a type mismatch: by default
     it rejects with the [-allow_dead_code] hint, and the flag admits it. *)
@@ -603,7 +603,7 @@ let assert_cli_dead_arm_hint source =
   let status, out = run_invargent_cli_on_source [] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   assert_bool out (contains out "Contradiction in type: Type mismatch");
-  assert_bool out (contains out dead_code_hint);
+  assert_bool ("missing hint:\n" ^ out) (contains out dead_code_hint);
   let status, out = run_invargent_cli_on_source ["-allow_dead_code"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
@@ -962,6 +962,22 @@ let cli_help_defaults =
                 | _ -> malformed ());
               check_from (start + 1) in
           check_from 0) defaults)
+
+(** {2 The -allow_dead_code hint (#389)}
+
+    The CLI suggests -allow_dead_code only when an arm is dead. *)
+
+let tag_decls =
+  "datatype Tag : type\n" ^
+  "datacons A : Tag Bool\n" ^
+  "datacons B : Tag String\n"
+
+let tag_pair_decls =
+  tag_decls ^
+  "datatype Pair\n" ^
+  "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n"
+
+let type_mismatch = "Contradiction in type: Type mismatch"
 
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
@@ -5045,29 +5061,21 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:string_of_int 0 (count_reports box_prog);
         let _, box_annot = infer_source box_prog in
         check_and_run box_annot);
-      "#389: the CLI suggests -allow_dead_code only for a dead arm" >:: (fun () ->
-        let header =
-          "datatype Tag : type\n" ^
-          "datacons A : Tag Bool\n" ^
-          "datacons B : Tag String\n" in
-        let check_mismatch =
-          assert_cli_rejects_without_hint
-            ~expect:"Contradiction in type: Type mismatch" in
-        let mismatch = header ^ "let A = B" in
-        check_mismatch [] mismatch;
-        check_mismatch ["-allow_dead_code"] mismatch;
-        let pair =
-          header ^
-          "datatype Pair\n" ^
-          "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" in
-        check_mismatch []
-          (pair ^
+      "#389: an unconditional type mismatch gets no -allow_dead_code hint" >:: (fun () ->
+        let mismatch = tag_decls ^ "let A = B" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] mismatch);
+      "#389: a mismatch in a reachable arm gets no -allow_dead_code hint" >:: (fun () ->
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          (tag_pair_decls ^
            "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
            "let f = match Both (A, A) with\n" ^
            "  | Both (A, x) -> as_string x\n" ^
-           "  | _ -> False");
+           "  | _ -> False"));
+      "#389: a dead arm gets the -allow_dead_code hint" >:: (fun () ->
         assert_cli_dead_arm_hint
-          (pair ^
+          (tag_pair_decls ^
            "let f = match Both (A, A) with\n" ^
            "  | Both (A, B) -> \"dead\"\n" ^
            "  | _ -> True"));
