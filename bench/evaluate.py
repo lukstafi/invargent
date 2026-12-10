@@ -25,10 +25,20 @@ solver versions where applicable, and run limits or ablation flags) and
 per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
 bytes).
 
-The CSV records a checker verdict on success with checking enabled or
-from a line beginning "Checker: [refuted] " or "Checker: [undecided] ".
-Other diagnostics supply no verdict. For non-checker rejections
-(`invargent == "rejects"`), `detail` keeps the last non-empty diagnostic
+The CSV records a checker verdict on success with checking enabled. On a
+nonzero exit from the initial compiler run, the checker verdict reader scans
+only unindented "Checker:" lines in stdout and stderr. It looks first for
+"Checker: [refuted]" and "Checker: [undecided]" headlines. Otherwise it uses
+the last "Checker:" line, skipping the exact `-time` summary, so that a
+failure after verbose progress supplies the diagnostic. It accepts only the
+legacy headlines in `legacy_checker_verdict` and the grouped headline
+"Checker: N obligations fail:" (a rejection with a blank verdict).
+Any other selected headline is a tool error. The CLI prints those errors
+and exits before writing tables. Hint lines and obligation bodies supply
+no checker verdict.
+
+For non-checker rejections (`invargent == "rejects"`), `detail` keeps the
+last non-empty diagnostic
 line before any trailing hint line (`Perhaps`, `To allow`, `To skip`,
 skipping `Strategies reached:` lines), capped at 160 characters;
 `budget_hints` records the emitted budget-limit parameters (see below);
@@ -242,9 +252,10 @@ def run_split(cmd, timeout, cwd=None, stdin=None):
 
 
 def run(cmd, timeout, cwd=None, stdin=None):
-    """Run a command; return (status, stdout+stderr, seconds). The status
-    is the exit code, or None on a timeout."""
+    """Return (status, joined output, seconds), preserving stream line boundaries."""
     status, out, err, secs = run_split(cmd, timeout, cwd=cwd, stdin=stdin)
+    if out and err and not out.endswith("\n"):
+        out += "\n"
     return status, out + err, secs
 
 
@@ -491,6 +502,8 @@ def verdict(out, status):
 
 
 CHECKER_REJECTION = re.compile(r"^Checker: \[(refuted|undecided)\] [^\n]+$", re.M)
+LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
+CHECKER_TIMING = re.compile(r"Checker: [0-9]+ obligations, [0-9]+ solver queries, [0-9]+\.[0-9]{3}s")
 
 UNKNOWN_HEADLINES = (
     "Checker: the solver could not decide whether these conclusions hold "
@@ -513,6 +526,27 @@ def legacy_checker_verdict(headline):
     if headline == REFUTED_HEADLINES[0] or headline.startswith(REFUTED_HEADLINES[1]):
         return "refuted"
     return None
+
+
+def checker_failure(out):
+    """Return the checker headline and verdict for a failing compiler run.
+
+    No checker diagnostic yields (None, None). A legacy grouped rejection has
+    an empty verdict. A headline with verdict None signals a tool error.
+    """
+    rejection = CHECKER_REJECTION.search(out)
+    if rejection:
+        return rejection.group(), rejection.group(1)
+    headline = next(
+        (line for line in reversed(out.splitlines())
+         if line.startswith("Checker:") and not CHECKER_TIMING.fullmatch(line)),
+        None,
+    )
+    if headline is None:
+        return None, None
+    if LEGACY_GROUPED_CHECKER.fullmatch(headline):
+        return headline, ""
+    return headline, legacy_checker_verdict(headline)
 
 
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
@@ -1189,24 +1223,21 @@ def evaluate(row, args, solvers):
         if status is None:
             res["invargent"] = "timeout"
         elif status != 0:
-            rejection = CHECKER_REJECTION.search(out)
-            checker = [l for l in out.splitlines() if l.startswith("Checker:")]
-            res["invargent"] = "checker rejects" if checker else "rejects"
-            if checker:
-                res["detail"] = checker[0][:160]
+            headline, checker_verdict = checker_failure(out)
+            if headline is not None:
+                res["detail"] = headline[:160]
+                if checker_verdict is None:
+                    res["invargent"] = "error"
+                else:
+                    res["invargent"] = "checker rejects"
+                    res["checker_verdict"] = checker_verdict
             else:
+                res["invargent"] = "rejects"
                 res["detail"] = rejection_detail(out)
                 res["rejection_kind"] = classify_rejection(out)
                 res["budget_hints"] = format_budget_hints(
                     extract_budget_hints(out, strict=args.compiler is None)
                 )
-            if rejection:
-                res["checker_verdict"] = rejection.group(1)
-                res["detail"] = rejection.group()[:160]
-            elif args.export_only and checker:
-                legacy = legacy_checker_verdict(checker[0])
-                if legacy is not None:
-                    res["checker_verdict"] = legacy
         else:
             res["invargent"] = "accepts"
             if "-no_check" not in flags:
@@ -2798,6 +2829,11 @@ def main():
                   file=sys.stderr)
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
+    errors = [r for r in results if r["invargent"] == "error"]
+    if errors:
+        for r in errors:
+            print(f"error: {r['program']}: {r['detail']}", file=sys.stderr)
+        return 1
     os.makedirs(args.out, exist_ok=True)
     if args.export_only:
         write_export_only(results, tc, args)
@@ -2831,4 +2867,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
