@@ -113,6 +113,11 @@ let tests = "Trace" >::: [
           is_source_row lines);
 
     "witness preference is quiet when the source inequality already leads" >:: (fun () ->
+        (* This input reaches the witness-sharing arm of [NumS.abd_simple]
+           with the source candidate already first. Widen the witness-order
+           guard to fire on a source head too, and this test fails. The
+           emitted source and displaced rows are then the same inequality,
+           [1*x7+ -1*x11 + -1/2 ≤ 0]. *)
         let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "1 ≤ x" in
         let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
         assert_has_line ~msg:"expected numeric abduction to run"
