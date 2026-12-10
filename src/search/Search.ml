@@ -929,7 +929,7 @@ module Make
          inherit budget or dead-code flags left behind by earlier passes
          (mirrors [Invariants.ml] #363). *)
       let settle_flags = ref Defs.empty_solver_flags in
-      try
+      match
         let residual_state = MS.satisfiable q MS.empty_state ans_res in
         let replacement =
           Legacy.check_hidden_extrema q ~written ~brs:branches ~rol ~sol
@@ -1025,7 +1025,6 @@ module Make
             let ety_n = Extype ex_i in
             ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
             new_ex_types in
-        settings.on_solve_end "converged" final_round;
         let final_q_ops = {
           q.op with
           b_renaming = (fun b ->
@@ -1040,11 +1039,16 @@ module Make
           last_round = final_round;
         }
       with
-      | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+      | result ->
+        (* Reported outside the handlers below, so an observer that raises is
+           not reported again as a failure. *)
+        settings.on_solve_end "converged" final_round;
+        result
+      | exception ((NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn) ->
         settings.on_solve_end "failed-after-convergence" !last_round;
         let flags = !settle_flags in
         Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, !last_round)
-      | exn ->
+      | exception exn ->
         let bt = Printexc.get_raw_backtrace () in
         settings.on_solve_end "failed-after-convergence" !last_round;
         Printexc.raise_with_backtrace exn bt

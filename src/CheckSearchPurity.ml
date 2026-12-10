@@ -142,11 +142,13 @@ let check_ast ast =
         (match pat.ppat_desc with
          | Ppat_construct (lid, _) | Ppat_type lid -> qualified lid
          | Ppat_record (fields, _) -> List.iter (fun (lid, _) -> qualified lid) fields
+         | Ppat_open (lid, _) -> module_path lid
          | _ -> ());
         dflt.pat self pat);
     typ = (fun self typ ->
         (match typ.ptyp_desc with
          | Ptyp_constr (lid, _) | Ptyp_class (lid, _) -> qualified lid
+         | Ptyp_open (lid, _) -> module_path lid
          | _ -> ());
         dflt.typ self typ);
     type_extension = (fun self ext ->
@@ -279,6 +281,8 @@ let run_self_tests () =
   must_reject "open Trace" "open Trace\nlet f () = solve_begin ()";
   must_reject "let open Trace" "let f () = let open Trace in solve_begin ()";
   must_reject "Trace local open" "let f () = Trace.(solve_begin ())";
+  must_reject "Trace pattern local open" "let f = function Trace.(Pre) -> 0 | _ -> 1";
+  must_reject "Trace type local open" "let f (k : Trace.(answer_kind)) = k";
   must_reject "Trace module alias" "module T = Trace";
   must_reject "Trace module type" "module type S = module type of Trace";
   must_accept "Settings observer call"
