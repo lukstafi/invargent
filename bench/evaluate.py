@@ -184,6 +184,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from decimal import Decimal, InvalidOperation
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
@@ -2425,12 +2426,20 @@ def near_cap_answer_checks(rs, header):
     if not cap_match:
         return []
     cap = cap_match.group(1)
-    threshold = 0.95 * float(cap)
+    threshold = Decimal("0.95") * Decimal(cap)
     cells = []
     for r in rs:
         for field in ANSWER_CHECK_FIELDS:
             elapsed = r.get(field + "_time", "")
-            if elapsed and float(elapsed) >= threshold:
+            if not elapsed:
+                continue
+            try:
+                seconds = Decimal(elapsed)
+            except InvalidOperation:
+                raise ValueError(f"{r['program']}: invalid {field}_time {elapsed!r}") from None
+            if not seconds.is_finite() or seconds < 0:
+                raise ValueError(f"{r['program']}: invalid {field}_time {elapsed!r}")
+            if seconds >= threshold:
                 cells.append(f"- `{r['program']}` · `{field}` · {elapsed} s (cap {cap} s)")
     return cells
 

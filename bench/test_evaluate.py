@@ -1748,6 +1748,16 @@ class EntryAnyControlsTest(unittest.TestCase):
                 evaluate.render_entry_any(out)
                 self.assertEqual(read_text(md_path), before)
 
+    def test_near_cap_threshold_with_fractional_answer_timeout(self):
+        row = {"program": "p", "answer_solves_time": "15.76",
+               "answer_solves_int_time": "15.77"}
+        args = types.SimpleNamespace(infer_timeout=4, check_timeout=1050, chc_timeout=60)
+        header = [evaluate.limits_line(args)]
+        self.assertEqual(
+            evaluate.near_cap_answer_checks([row], header),
+            ["- `p` · `answer_solves_int` · 15.77 s (cap 16.6 s)"],
+        )
+
     def test_entry_any_rejects_missing_solver(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-nosolver-", dir=temp_parent()
