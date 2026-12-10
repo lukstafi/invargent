@@ -698,7 +698,7 @@ let tests = "Invariants" >::: [
         match run_single_row "n1=5" with
         | Some _ -> ()
         | None -> assert_failure "single-row fixed n1 = 5 should satisfy outer a = Integer k");
-      "unrefined bindings through refined premises and transitive aliases stay coupled" >:: (fun () ->
+      "an unrefined constructor argument stays coupled through a refined premise" >:: (fun () ->
         (* Refined constructor premise exposing unrefined [c]: [s = List (Integer k1)]
            with conclusion [s = List c] must couple [c = Integer k1] against sibling
            [c = Integer k2]. *)
@@ -714,9 +714,10 @@ let tests = "Invariants" >::: [
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "s = List (Integer k1) with s = List c must couple c = Integer k1 to k2"
           (fun () -> run_via_refined_ctor "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
-        (match run_via_refined_ctor "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
-         | Some _ -> ()
-         | None -> assert_failure "compatible s = List c coupling should pass");
+        match run_via_refined_ctor "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible s = List c coupling should pass");
+      "an alias to a refined variable stays coupled" >:: (fun () ->
         (* Alias to refined variable: premise [s = Integer k1] with conclusion
            [a = s] must expose [a = Integer k1] to sibling [a = Integer k2]. *)
         let run_via_refined_alias arm2_concl =
@@ -731,9 +732,10 @@ let tests = "Invariants" >::: [
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "a = s under premise s = Integer k1 must couple a to k2"
           (fun () -> run_via_refined_alias "min(j2, k2 + -n2)<=0 ∧ 1<=j2");
-        (match run_via_refined_alias "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
-         | Some _ -> ()
-         | None -> assert_failure "compatible a = s coupling should pass");
+        match run_via_refined_alias "min(j2, n2 + -k2)<=0 ∧ 1<=j2" with
+        | Some _ -> ()
+        | None -> assert_failure "compatible a = s coupling should pass");
+      "a transitive branch-local alias stays coupled" >:: (fun () ->
         (* Transitive branch-local alias chain [a = r ∧ r = Integer k1] with [r]
            quantified after public [n1, n2] must still couple [a] to [k2]. *)
         let q_trans = order_q [a, 0; k1, 0; k2, 0; n1, 1; n2, 1; r, 2; j1, 2; j2, 2] [n1; n2] in

@@ -1,0 +1,12 @@
+datatype T : int * int
+datacons Mk : ∀i, j. (Integer i, Integer j) ⟶ T (i, j)
+
+datatype Guard
+datacons G1 : ∀i, j[i + -4611686018427387904 = j ∧ 0 ≤ i].
+  (Integer i, Integer j) ⟶ Guard
+datacons G2 : ∀i, j[i + -4611686018427387904 = j ∧ i ≤ 0].
+  (Integer i, Integer j) ⟶ Guard
+
+let f = efunction
+  | G1 (x, y) -> Mk (x, y)
+  | G2 (x, y) -> Mk (x, y)

@@ -29,16 +29,9 @@ let signature_tokens text =
 let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
-let example_path name =
-  let path = "./examples/" ^ name in
-  if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
-
-let floor_dir () =
-  if Sys.file_exists "./bench/floor" then "./bench/floor"
-  else "../bench/floor"
-
-let floor_path name =
-  Filename.concat (floor_dir ()) name
+let example_path = TestFixtures.example_path
+let floor_path = TestFixtures.fixture_path "bench/floor"
+let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
 
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
@@ -116,6 +109,7 @@ let must_decide = [
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
   "liquid_gauss_harder_annotated_inplace";
+  "separate_subst_min_int";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -129,6 +123,19 @@ let solver_version () =
         Printf.sprintf "%s %s" solver.Smt.name (Smt.read_line solver))
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
+
+let explain_required_verdict name rlimit msg =
+  Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
+    msg name (solver_version ()) rlimit
+
+let run_required_verdict name run =
+  let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
+  Checker.timeout_ms := 0;
+  match Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) run with
+  | res -> res
+  | exception Checker.Rejected { msg; loc; refuted } ->
+    let msg = explain_required_verdict name rlimit msg in
+    raise (Checker.Rejected { msg; loc; refuted })
 
 let selected_search () =
   match Sys.getenv_opt "INVARGENT_SEARCH" with
@@ -147,19 +154,8 @@ let run_fixture ~do_ml ~full_annot file out =
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
   let rlimit = !Checker.rlimit in
-  let explain msg =
-    if decide then
-      Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
-        msg name (solver_version ()) rlimit
-    else msg in
   let run_checked () =
-    if decide then (
-      let timeout = !Checker.timeout_ms in
-      Checker.timeout_ms := 0;
-      Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
-        (fun () ->
-           InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt")))
-    else if List.mem name quantifier_free then (
+    if List.mem name quantifier_free then (
       let before = Checker.stats.Checker.quantified in
       let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
@@ -176,19 +172,21 @@ let run_fixture ~do_ml ~full_annot file out =
     Infer.reset_state ();
     (match InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
      | _ ->
-       assert_failure (explain (Printf.sprintf
-                                  "the checker now accepts %s: remove it from the \
-                                   expected rejections (%s)" name issue))
+       let msg = Printf.sprintf
+           "the checker now accepts %s: remove it from the expected rejections (%s)"
+           name issue in
+       assert_failure (if decide then explain_required_verdict name rlimit msg else msg)
      | exception Checker.Rejected { refuted = true; _ } -> ()
      | exception Checker.Rejected { refuted = false; msg; _ } ->
        Format.printf "@\nUndecided, passing (#39): %s, listed as refuted (%s)@\n%s@\n%!"
          name issue msg);
     verif_res
+  | None when decide ->
+    run_required_verdict name (fun () ->
+        InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt"))
   | None ->
     match run_checked () with
     | res -> res
-    | exception Checker.Rejected { msg; loc; refuted } when decide ->
-      raise (Checker.Rejected { msg = explain msg; loc; refuted })
     | exception Checker.Rejected { refuted = false; msg; _ } ->
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
@@ -347,33 +345,46 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Invariants.timeout_count := old_iterations_timeout
 
-let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode name () =
+let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name () =
   test_case ?test_annot ?cmp_sig ?full_annot ?nodeadcode
     ~after:(fun out ->
+      let command = "ocaml -noinit " ^ Filename.quote (out ^ ".ml") in
+      let command = match expect_exn with
+        | None -> command
+        | Some name ->
+          (* The toplevel can wrap an uncaught exception report across lines. *)
+          command ^ " 2>&1 | tr '\\n' ' ' | grep -q " ^
+          Filename.quote ("Exception: *" ^ name) in
       assert_equal ~printer:string_of_int 0
-        (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
+        (Sys.command command))
     name ()
 
-let infer_source ?check source =
+let infer_source ?check ?extra_layers source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = InvarGenT.parse (Lexing.from_string source) in
-  InvarGenT.infer ?check (Infer.normalize_program program)
+  InvarGenT.infer ?check ?extra_layers (Infer.normalize_program program)
 
-let check_and_run annot =
+let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
   let ml, ch = Filename.open_temp_file "invargent_inline_" ".ml" in
   Fun.protect ~finally:(fun () -> close_out_noerr ch; Sys.remove ml) (fun () ->
       Format.fprintf (Format.formatter_of_out_channel ch) "%a@.%!"
         (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
       close_out ch;
-      assert_equal ~printer:string_of_int 0
-        (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
+      let cmd = "ocaml -noinit " ^ Filename.quote ml in
+      match expect_output with
+      | None -> assert_equal ~printer:string_of_int 0 (Sys.command cmd)
+      | Some expected ->
+        let ic = Unix.open_process_in cmd in
+        let output =
+          match In_channel.input_all ic with
+          | output -> output
+          | exception exn -> ignore (Unix.close_process_in ic); raise exn in
+        assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
+        assert_equal ~printer:Fun.id expected output)
 
-let contains text part =
-  let n = String.length text and k = String.length part in
-  let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
-  at 0
+let contains = Aux.contains
 
 let assert_fixture_refuted name expected =
   Terms.reset_state ();
@@ -591,6 +602,7 @@ let assert_rejected msg expected run =
         with _ -> Printexc.to_string exn in
       let shown = String.trim shown in
       match actual with
+      | Some (Source _) -> failure ("a source error\n" ^ shown)
       | Some actual -> failure (pr_rejection actual ^ "\n" ^ shown)
       | None -> failure shown
 
@@ -830,8 +842,9 @@ let tests =
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
         let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-            (* The quicksort file holds the untranslated OCaml input. *)
-            if file = "liquid_quicksort.gadt" || not (Filename.check_suffix file ".gadt") then None
+            if not (Filename.check_suffix file ".gadt") ||
+               ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
+            then None
             else (
               Terms.reset_state ();
               let path = Filename.concat dir file in
@@ -850,6 +863,18 @@ let tests =
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
           jca_copies_that_differ (jca_copy_differences ()));
+      "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
+        let msg = "Quantifier violation" in
+        let loc = Defs.dummy_loc in
+        let print = function
+          | None -> "None"
+          | Some rejection -> pr_rejection rejection in
+        List.iter (fun sort ->
+            assert_equal ~printer:print (Some (Quantifier_violation sort))
+              (rejection_of (Terms.NoAnswer (sort, msg, None, loc)));
+            assert_equal ~printer:print None
+              (rejection_of (Terms.Contradiction (sort, msg, None, loc))))
+          [Defs.Num_sort; Defs.Type_sort]);
       "a failed fully annotated solve restores the annotation settings" >:: (fun () ->
         let file, channel = Filename.open_temp_file "invargent_annotations" ".gadt" in
         output_string channel "let bad : Bool = 1";
@@ -860,7 +885,7 @@ let tests =
             assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
                 ignore (InvarGenT.process_file ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
-      "#9: a definition whose result type is unconstrained" >:: (fun () ->
+      "#9: a definition whose result type is unconstrained (unconstrained_result)" >:: (fun () ->
         (* [let rec y = any True] binds a call (#261). The fixture used to
            get [v : ∀a. a], [k : ∀a. a → a] and [h : ∀a. Bool → a]. *)
         let source = input_file (example_path "unconstrained_result" ^ ".gadt") in
@@ -871,39 +896,34 @@ let tests =
         assert_rejects "the type of a call is not generalized"
           (Source "definition of v is not a value")
           "external let any : ∀a. Bool → a = \"fun _ -> Obj.magic 0\"\nlet v = any True\n");
-      "#9: a call that never returns has any result type" >:: (fun () ->
+      "#9: a call that never returns has any result type (diverging_result)" >:: (fun () ->
         (* [let diverge = loop True] used to get [∀a. a] (#261). *)
         assert_rejects "the type of a call is not generalized"
           (Source "definition of diverge is not a value")
           (input_file (example_path "diverging_result" ^ ".gadt")));
-      "#9: a function whose only arm is unreachable keeps its result type" >::
-        (* Running the program applies [only] to [Pick 0], which its only
-           arm's guard rejects. The toplevel may break its report of the
-           uncaught exception across lines. *)
-        test_case ~test_annot:true ~nodeadcode:false ~after:(fun out ->
-            assert_equal ~printer:string_of_int 0
-              (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
-                            " 2>&1 | tr '\\n' ' ' | grep -q 'Exception: *Match_failure'")))
+      "#9: a function whose only arm is unreachable keeps its result type (only_guarded_arm)" >::
+        (* [Pick 0] fails the guard on [only]'s sole arm. *)
+        run_example ~test_annot:true ~nodeadcode:false ~expect_exn:"Match_failure"
           "only_guarded_arm";
-      "arithmetic abduction combines independent premise rows" >::
+      "arithmetic abduction combines independent premise rows (joint_affine_abduction)" >::
         run_example "joint_affine_abduction";
-      "a verified broader guard preserves both caller alternatives" >::
+      "a verified broader guard preserves both caller alternatives (broader_guard)" >::
         run_example "broader_guard";
-      "an identity view exposes a constructor invariant to append" >::
+      "an identity view exposes a constructor invariant to append (constructor_value_view)" >::
         run_example "constructor_value_view";
-      "finite constructor observations broaden ordinary value bindings" >::
+      "finite constructor observations broaden ordinary value bindings (constructor_value_bounds)" >::
         run_example ~full_annot:true "constructor_value_bounds";
-      "affine constructor cycles recover their limiting guards" >::
+      "affine constructor cycles recover their limiting guards (affine_cyclic_values)" >::
         run_example ~full_annot:true "affine_cyclic_values";
-      "spectral bounds admit the sharp caller of a cyclic value" >::
+      "spectral bounds admit the sharp caller of a cyclic value (spectral_cyclic_value)" >::
         run_example ~full_annot:true "spectral_cyclic_value";
-      "the written octagon covers every field of a fixed-root cycle" >::
+      "the written octagon covers every field of a fixed-root cycle (fixed_orbit)" >::
         run_example ~full_annot:true "fixed_orbit";
       "the next unfolding excludes a smaller scale" >:: (fun () ->
         let code = input_file (example_path "spectral_cyclic_value" ^ ".gadt") in
         assert_rejects "the first tile requires at least eight thirds" Num_abduction
           (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring"));
-      "later caller families can select a deeper common cyclic scheme" >::
+      "later caller families can select a deeper common cyclic scheme (caller_cyclic_value)" >::
         run_example ~full_annot:true "caller_cyclic_value";
       "#386: inapplicable guards stay unreached when the caller guard proposes" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
@@ -918,18 +938,18 @@ let tests =
         assert_equal ~printer:(String.concat ", ") []
           (List.filter_map (fun s ->
                if List.memq s reached then Some s.Strategy.name else None) earlier));
-      "private folds can open afresh at the rotating child" >::
+      "private folds can open afresh at the rotating child (folded_cyclic_value)" >::
         run_example ~full_annot:true "folded_cyclic_value";
       "a plain alias preserves the deep inferred cyclic scheme" >:: (fun () ->
         let source = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀x,y,z[x≤1+z]. Probe (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) ⟶ Probe (x,y,z)\n" ^
           "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀w[1/4096≤w]. Probe (1,0,w) = alias" in
         ignore (infer_source source));
-      "folded witnesses cover a point, a box and an unbounded ray through an alias" >::
+      "folded witnesses cover a point, a box and an unbounded ray through an alias (inferred_folded_cycle)" >::
         run_example ~full_annot:true "inferred_folded_cycle";
-      "recursive guards can require a weighted prefix and a zero-slack face" >::
+      "recursive guards can require a weighted prefix and a zero-slack face (weighted_prefix_cycle)" >::
         run_example ~full_annot:true "weighted_prefix_cycle";
-      "recursive values admit the finite word domain and the limiting shear face" >::
+      "recursive values admit the finite word domain and the limiting shear face (word_guard_cycle)" >::
         run_example ~full_annot:true "word_guard_cycle";
       "a caller can violate only the last layer of a recursive guard" >:: (fun () ->
         let source = input_file (example_path "word_guard_cycle" ^ ".gadt") in
@@ -937,7 +957,7 @@ let tests =
           (source ^ "\nlet wrong : Node (-11,-5,-5,1) = node");
         assert_rejects "the shear fails after three steps" Num_abduction
           (source ^ "\nlet wrong : Shear (-7,6,1) = shear"));
-      "ten private folds admit a thousand-step quadratic caller" >::
+      "ten private folds admit a thousand-step quadratic caller (folded_quadratic_cycle)" >::
         run_example ~full_annot:true "folded_quadratic_cycle";
       "the quadratic guard can first fail at step 1024" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
@@ -1072,17 +1092,7 @@ let rec run : ∀i,y,x[2 y=i ∧ 0≤i ∧ y≤2 ∧ 0≤x ∧ x≤1]. Integer i
 test (let p = run 3 (S (S Z)) in observe p)
 |} in
         let _, annot = infer_source (source_with "hit r") in
-        InvarGenT.check_annotated annot;
-        let path, chan = Filename.open_temp_file "invargent_affine_2y" ".ml" in
-        Fun.protect ~finally:(fun () -> close_out_noerr chan; Sys.remove path) (fun () ->
-            Format.fprintf (Format.formatter_of_out_channel chan)
-              "%a@." (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
-            close_out chan;
-            let ic = Unix.open_process_in ("ocaml -noinit " ^ Filename.quote path) in
-            let output = In_channel.input_all ic in
-            let status = Unix.close_process_in ic in
-            assert_equal (Unix.WEXITED 0) status;
-            assert_equal ~printer:Fun.id "1\n0\n" output);
+        check_and_run ~expect_output:"1\n0\n" annot;
         assert_rejects "odd input reaches guarded assert false"
           Unavailable_key (source_with "assert false"));
       "export_defs refuses fractional witnesses for integer variables" >:: (fun () ->
@@ -1185,17 +1195,13 @@ test (let p = run 3 (S (S Z)) in observe p)
           "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
            let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0");
       "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "dead efunction under -allow_dead_code"
               (Source "No valid disjunct")
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
                let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0"));
       "lookup audit: Infer.normalize keeps dead-branch packages out of live let bindings" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             (* Disable [name_consumed_matches] so a retry cannot hide [v_exty] poisoning
                on the first normalization pass. *)
             Strategy.without ["name_consumed_matches"] (fun () ->
@@ -1240,12 +1246,7 @@ test (let p = run 3 (S (S Z)) in observe p)
            | Low _, y -> let _ = Pos y in 0\n\
            | High x, _ -> let _ = Pos (x + -1) in 0\n\
            let main = f (Low 1, 0) + f (High 2, 1)" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
+        with_nodeadcode true (fun () ->
             Defs.deadcode_flag := false;
             assert_rejects "1<=n kills Low arm even when n is premise-only"
               Num_deadcode dead_prog;
@@ -1436,9 +1437,7 @@ test (let p = run 3 (S (S Z)) in observe p)
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
            -allow_dead_code and erased on export. It binds no value (#261). *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "assert false is not a value"
               (Source "right-hand side of let rec g is not a value")
               "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
@@ -1526,9 +1525,7 @@ let bad = function arr ->
           "let id = function x -> x\nlet three = id 3";
         (* A numeric [if] of values is a value: the parser's guard for its
            else arm adds one to an operand. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_scheme "∀a. a → a" "pick"
               "let pick = if 1 <= 2 then (function x -> x) else (function y -> y)"));
       "#261: the checker refuses a non-value on its own" >:: (fun () ->
@@ -1673,9 +1670,7 @@ let rec f x = x
 test (let rec g : Integer = 1 in g)
 |});
       "#188: type-impossible GADT arms drop regardless of order and preserve live arms" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let prefix =
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
                datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
@@ -1753,6 +1748,16 @@ test (let rec g : Integer = 1 in g)
             ~run_suffix:"let () = assert (f Refl A)" annot_nested in
         assert_bool ("outer-Refl-refined dead arm B should be dropped:\n" ^ rendered_nested)
           (not (contains rendered_nested "B ->")));
+      "#188: unanchored uninhabited GADT match annotates the refutation pattern" >:: (fun () ->
+        let _, annot = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : ∀a. Eq (Int, Bool) → a = fun x ->\n\
+               match (fun y -> y) x with Refl -> assert false" in
+        Checker.check_program annot;
+        let rendered =
+          compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
+        assert_bool ("expected a typed wildcard refutation:\n" ^ rendered)
+          (contains rendered "(_ : (int, bool) eq) -> ."));
       "#188: export boundaries preserve inhabited matches, type aliases, and equal_assert" >:: (fun () ->
         let _, annot_pair = infer_source
             "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
@@ -1773,7 +1778,7 @@ test (let rec g : Integer = 1 in g)
         assert_bool ("Int/Integer alias must not emit unrefutable -> .:\n" ^ rendered_alias)
           (not (contains rendered_alias "-> ."));
         assert_bool ("Int/Integer alias should retain Refl:\n" ^ rendered_alias)
-          (contains rendered_alias "Refl");
+          (contains rendered_alias "fun Refl ->");
         let _, annot_phantom = infer_source
             "external type Phantom : type = \"unit\"\n\
              datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
@@ -1783,10 +1788,8 @@ test (let rec g : Integer = 1 in g)
         assert_bool ("non-injective external alias must not emit -> .:\n" ^ rendered_phantom)
           (not (contains rendered_phantom "-> ."));
         assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
-          (contains rendered_phantom "Refl");
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+          (contains rendered_phantom "fun Refl ->");
+        with_nodeadcode false (fun () ->
             let _, annot_phantom_cycle = infer_source
                 "external type Phantom : type = \"unit\"\n\
                  datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
@@ -1821,9 +1824,9 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
-      "#260: single-clause assert-false lambda bound by local let compiles and runs" >::
+      "#260: single-clause assert-false lambda bound by local let compiles and runs (local_let_assert_false)" >::
         run_example "local_let_assert_false";
-      "#260: single-clause assert-false lambda bound by local let compiles and runs (full_annot)" >::
+      "#260: single-clause assert-false lambda bound by local let compiles and runs (full_annot) (local_let_assert_false)" >::
         run_example ~full_annot:true "local_let_assert_false";
       "#260: neighbouring local-let assert-false export shapes compile" >:: (fun () ->
         let eq_header =
@@ -1901,9 +1904,9 @@ test (let rec g : Integer = 1 in g)
             assert_bool ("unprintable unanchored refutation must fall back:\n" ^ rendered)
               (not (contains rendered "-> .")))
           [false, false; true, true]);
-      "#332: occurs-check equality export compiles and runs" >::
+      "#332: occurs-check equality export compiles and runs (occurs_check_refutation)" >::
         run_example "occurs_check_refutation";
-      "#332: occurs-check equality export compiles and runs (full_annot)" >::
+      "#332: occurs-check equality export compiles and runs (full_annot) (occurs_check_refutation)" >::
         run_example ~full_annot:true "occurs_check_refutation";
       "#332: occurs-check falls back to assert false while head clash keeps refutation" >:: (fun () ->
         let eq_list_header =
@@ -2172,12 +2175,12 @@ test (let rec g : Integer = 1 in g)
         ignore (infer_source (late ^ "let ok = closes_cycle observed"));
         assert_rejects "every constructor of Cargo must justify the weakened guard" Num_abduction
           (late ^ "let bad = unpack Owed"));
-      "GADT match result indices refine inside the branches" >::
+      "GADT match result indices refine inside the branches (compare_term_indices)" >::
         run_example ~full_annot:true "compare_term_indices";
-      "repeating a supplier preserves the other upper bound" >::
+      "repeating a supplier preserves the other upper bound (choice_arms)" >::
         test_case "choice_arms";
-      "one witness for three equal result indices" >:: test_case "equal_triple";
-      "separate existential indices after the first unequal pair" >::
+      "one witness for three equal result indices (equal_triple)" >:: test_case "equal_triple";
+      "separate existential indices after the first unequal pair (separating_pair)" >::
         test_case "separating_pair";
       "an equality client needs a shared result index" >:: (fun () ->
         let program step =
@@ -2245,6 +2248,15 @@ test (let rec g : Integer = 1 in g)
         assert_bool mismatch
           (contains mismatch "expected a failed numeric abduction, got an exhausted numeric abduction");
         assert_bool mismatch (contains mismatch message));
+      "a source rejection mismatch prints the diagnostic once" >:: (fun () ->
+        let diagnostic = "Undefined variable missing\nCheck the name of the binding." in
+        match assert_rejected "control" Type_mismatch (fun () ->
+            raise (Defs.Report_toplevel (diagnostic, None))) with
+        | () -> assert_failure "the control must fail on a source error"
+        | exception OUnitTest.OUnit_failure msg ->
+          assert_equal ~printer:Fun.id
+            ("control: expected a type mismatch, got a source error\n" ^ diagnostic)
+            msg);
       "hidden constructor indices have a joint witness at the call" >:: (fun () ->
         let code = "datatype Gate : num * num\n" ^
           "datacons Bad : ∀x,y[min|max(x,y)]. Gate (x,y)\n" in
@@ -2274,7 +2286,7 @@ test (let rec g : Integer = 1 in g)
           (contains printed "∀i, n[i = n].Integer i * Integer i ⟶ Pair (i, n)");
         assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
           Num_contradiction (code "i + 1 ≤ j"));
-      "a satisfiable split premise keeps its branch" >::
+      "a satisfiable split premise keeps its branch (extremum_split_live)" >::
         run_example "extremum_split_live";
       "#89: repeated affine result indices print an equality" >:: (fun () ->
         let _, annot = infer_source {|
@@ -2282,7 +2294,9 @@ datatype Pair : num * num
 datacons P : ∀x,y,z[2 y = 3 x ∧ y = max (y,z) ∧ y = min (y,z)]. Pair (y,z)
 |} in
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
-        assert_bool printed (contains printed "Pair ((3/2) x," && contains printed "(3/2) x ="));
+        assert_bool printed (contains printed "Pair ((3/2) x," && contains printed "(3/2) x =");
+        Terms.reset_state ();
+        ignore (InvarGenT.parse (Lexing.from_string printed)));
       "#89: order packages print order variable names" >:: (fun () ->
         let _, annot = infer_source {|
 datatype Order : order
@@ -2296,7 +2310,7 @@ let pick = efunction
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed (contains printed "Choice → ∃o.Order o"));
-      "#126: keep_discarded_retry recovers mutually discarded split extremum cases" >::
+      "#126: keep_discarded_retry recovers mutually discarded split extremum cases (kept_discarded_retry)" >::
         run_example "kept_discarded_retry";
       "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
         let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
@@ -2363,17 +2377,17 @@ let pick = efunction
         ignore (infer_source (code ^ "2"));
         assert_rejects "zero does not inhabit the annotated package" Num_abduction
           (code ^ "0"));
-      "partial annotation for both symbolic floor shifts" >::
+      "partial annotation for both symbolic floor shifts (symbolic_floor_hint)" >::
         test_case "symbolic_floor_hint";
-      "#93: a min requirement projects onto the parameter" >::
+      "#93: a min requirement projects onto the parameter (exported_min_precondition)" >::
         run_example "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
         assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "external let id : ∀i,j[i = j]. Integer i → Integer j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)\nlet good = f 0"));
-      "#77: the written precondition admits the min requirement" >::
+      "#77: the written precondition admits the min requirement (written_precondition)" >::
         run_example "written_precondition";
-      "#77: the linear control keeps the same precondition" >::
+      "#77: the linear control keeps the same precondition (written_precondition_linear)" >::
         run_example "written_precondition_linear";
       "#77: a caller must prove the written precondition" >:: (fun () ->
         let source = input_file (example_path "written_precondition" ^ ".gadt") in
@@ -2384,7 +2398,7 @@ let pick = efunction
             assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
-      "#192/#181: recursive written precondition fixture passes" >::
+      "#192/#181: recursive written precondition fixture passes (separate_precondition)" >::
         run_example ~nodeadcode:false "separate_precondition";
       "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
         let check_single_solve ?(nodeadcode=true) source =
@@ -2722,14 +2736,29 @@ let pick = efunction
           let on_failure_src =
             weird ^
             "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
+          let observe_bounds run =
+            let observed = ref None in
+            let observer = Proposer.make_layer
+                ~on_enter:(fun p -> observed := Some p; p) [] in
+            let result = run observer in
+            (match !observed with
+             | None -> assert_failure "the observer must see the inference problem"
+             | Some p ->
+               assert_bool "disabled value_patterns must leave constructor bounds lazy"
+                 (not (Infer.problem_value_bounds_computed p)));
+            result in
           Strategy.without ["value_patterns"] (fun () ->
-              let schemes, annot = infer_source on_answer_src in
+              let schemes, annot =
+                observe_bounds (fun observer ->
+                    infer_source ~extra_layers:[observer] on_answer_src) in
               InvarGenT.check_annotated annot;
               assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
-              assert_rejected "disabled value_patterns skips constructor bounds on failure"
-                Num_contradiction
-                (fun () -> ignore (infer_source ~check:false on_failure_src))));
+              observe_bounds (fun observer ->
+                  assert_rejected "disabled value_patterns skips constructor bounds on failure"
+                    Num_contradiction
+                    (fun () ->
+                       ignore (infer_source ~check:false ~extra_layers:[observer] on_failure_src)))));
       ];
       "#258: constructor_value_bounds handles concrete-type equalities in constructor guards" >::: [
         "concrete-type equality in constructor guard does not crash enabled value_patterns" >:: (fun () ->
@@ -3006,7 +3035,7 @@ let pick = efunction
           (List.length (List.filter (starts_with "TRACE num_limit") lines));
         assert_rejected "outside caller (2,0,1,1) must be rejected" Num_abduction
           (fun () -> ignore (infer_source (header ^ "let start : Node (2,0,1,1) = node\n"))));
-      "#93: a max requirement projects onto the parameter" >::
+      "#93: a max requirement projects onto the parameter (exported_max_precondition)" >::
         run_example "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)\ntest (f 5)" in
@@ -3466,7 +3495,7 @@ let pick = efunction
              "let f = if 0 <= 0 then assert false else 1"
          with e -> restore (); raise e);
         restore ());
-      "the restarted pair inference gets a fresh widening window" >::
+      "the restarted pair inference gets a fresh widening window (capped_pair)" >::
         test_case ~iterations_timeout:24 "capped_pair";
       "a guarded assertion constrains the matched argument" >:: (fun () ->
         let guard = "let rec f = function x when x <= 0 -> assert false | x -> x\n" in
@@ -3486,7 +3515,7 @@ let pick = efunction
         let status = Sys.command ("ocaml -noinit " ^ Filename.quote file) in
         Sys.remove file;
         assert_equal ~printer:string_of_int 0 status);
-      "simple eval" >::
+      "simple eval (simple_eval)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "simple_eval" ());
@@ -3494,7 +3523,7 @@ let pick = efunction
         (fun () ->
            skip_if !debug "debug";
            test_case "eval" ());
-      "simple when" >::
+      "simple when (simple_when)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "simple_when" ());
@@ -3510,27 +3539,27 @@ let pick = efunction
         (fun () ->
            skip_if !debug "debug";
            test_case "equal_assert" ());
-      "capped climb" >:: test_case "capped_climb";
-      "two admissible cap increments at the floor boundary" >::
+      "capped climb (capped_climb)" >:: test_case "capped_climb";
+      "two admissible cap increments at the floor boundary (moving_cap_interval)" >::
         test_case "moving_cap_interval";
-      "moving floor with an inferred cap increment" >:: test_case "unit_floor_shift";
-      "two recursive calls require a nonconvex floor guard" >::
+      "moving floor with an inferred cap increment (unit_floor_shift)" >:: test_case "unit_floor_shift";
+      "two recursive calls require a nonconvex floor guard (moving_floor_calls)" >::
         test_case "moving_floor_calls";
       (* The rising test call alone yields the whole rising region, which
          admits the later stationary call (issue #11). *)
-      "a rising test call keeps the later stationary call" >::
+      "a rising test call keeps the later stationary call (moving_floor_rising_test)" >::
         test_case "moving_floor_rising_test";
-      "reversing the sign of the floor increment" >::
+      "reversing the sign of the floor increment (reflected_floor)" >::
         test_case "reflected_floor";
-      "shared floor indices survive endpoint projection" >::
+      "shared floor indices survive endpoint projection (skew_floor)" >::
         test_case "skew_floor";
-      "recover a recursive payload from its affine tag" >:: test_case "tagged_floor";
-      "keep the payload index across signed tag updates" >:: test_case "signed_tag";
-      "a redundant constructor arm preserves recursive inference" >::
+      "recover a recursive payload from its affine tag (tagged_floor)" >:: test_case "tagged_floor";
+      "keep the payload index across signed tag updates (signed_tag)" >:: test_case "signed_tag";
+      "a redundant constructor arm preserves recursive inference (redundant_supplier)" >::
         test_case "redundant_supplier";
-      "a supplier cap lowers with the rising floor" >::
+      "a supplier cap lowers with the rising floor (tighter_supplier)" >::
         test_case "tighter_supplier";
-      "recursive callers can use either supplier cap" >::
+      "recursive callers can use either supplier cap (crossing_caps)" >::
         test_case "crossing_caps";
       "restore caller checks after inferring a recursive package" >:: (fun () ->
         let body =
@@ -3548,19 +3577,17 @@ let pick = efunction
         assert_rejects "one conjunctive scheme cannot serve both marked calls"
           (Quantifier_violation Defs.Type_sort)
           (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box"));
-      "an impossible maximum excludes a failing branch" >:: test_case "impossible_maximum";
-      "preserve guard evaluation and erase impossible payload clients" >::
+      "an impossible maximum excludes a failing branch (impossible_maximum)" >:: test_case "impossible_maximum";
+      "preserve guard evaluation and erase impossible payload clients (unreachable_payload)" >::
         run_example "unreachable_payload";
-      "an opaque guard admits a type valid on either outcome" >::
+      "an opaque guard admits a type valid on either outcome (opaque_guard)" >::
         run_example ~nodeadcode:false "opaque_guard";
-      "a guard inside an opened package excludes both marked calls" >:: run_example "guard_contract";
-      "a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)" >::
+      "a guard inside an opened package excludes both marked calls (guard_contract)" >:: run_example "guard_contract";
+      "a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323) (guard_kills_sibling_arm)" >::
         run_example ~nodeadcode:false "guard_kills_sibling_arm";
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let ok_source =
               source ^
               "\nexternal let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"" ^
@@ -3572,42 +3599,42 @@ let pick = efunction
             check_and_run annot;
             assert_rejects "positive argument violates f's inferred precondition" Num_abduction
               (source ^ "\nlet bad = f 1 A")));
-      "arithmetic can wrap before a constructor match" >::
+      "arithmetic can wrap before a constructor match (guard_overflow)" >::
         run_example ~nodeadcode:false "guard_overflow";
-      "a local guard helper can keep its inferred index" >::
+      "a local guard helper can keep its inferred index (local_guard_helper)" >::
         run_example ~nodeadcode:false "local_guard_helper";
-      "a local recursive definition supplies a necessary guard contract" >:: run_example "local_guard_pair";
-      "one package relation excludes two arms and preserves the live arm" >::
+      "a local recursive definition supplies a necessary guard contract (local_guard_pair)" >:: run_example "local_guard_pair";
+      "one package relation excludes two arms and preserves the live arm (local_packed_guards)" >::
         run_example "local_packed_guards";
-      "an existential can hide a closure with a free argument type" >::
+      "an existential can hide a closure with a free argument type (packed_closure)" >::
         test_case ~test_annot:true "packed_closure";
-      "incompatible type demands reopen a provisional package" >:: run_example "observed_tag";
-      "a failed abduction can fit a scalar index from two branches" >:: run_example "scaled_coordinate";
-      "a scalar package keeps the common affine equation after an offset" >:: run_example "translated_coordinate";
-      "two excluded guards need the same interior package parameter" >::
+      "incompatible type demands reopen a provisional package (observed_tag)" >:: run_example "observed_tag";
+      "a failed abduction can fit a scalar index from two branches (scaled_coordinate)" >:: run_example "scaled_coordinate";
+      "a scalar package keeps the common affine equation after an offset (translated_coordinate)" >:: run_example "translated_coordinate";
+      "two excluded guards need the same interior package parameter (interior_interval)" >::
         run_example "interior_interval";
-      "two interior forbidden bands constrain one recursive call" >::
+      "two interior forbidden bands constrain one recursive call (guarded_interval_bands)" >::
         run_example "guarded_interval_bands";
-      "a recursive package chooses its key from the input state" >::
+      "a recursive package chooses its key from the input state (state_dependent_interval)" >::
         run_example "state_dependent_interval";
-      "private witnesses preserve the public interval bound" >::
+      "private witnesses preserve the public interval bound (public_interval_bound)" >::
         run_example "public_interval_bound";
       "a public package cannot promise a negative result at state zero" >:: (fun () ->
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
         let client = "\nexternal let negative : ∀i[i≤0]. Integer i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
         assert_rejects "the base result is one" Num_abduction (source ^ client));
-      "four states choose a recursive interval across two forbidden bands" >::
+      "four states choose a recursive interval across two forbidden bands (four_state_interval)" >::
         run_example "four_state_interval";
-      "#69: a two-input child key reaches repeated projection row limits" >::
+      "#69: a two-input child key reaches repeated projection row limits (two_input_interval)" >::
         (fun () ->
           assert_rejects "the guarded search exhausts required projections"
             Guard_projection_budget (input_file (example_path "two_input_interval" ^ ".gadt")));
-      "a child interval chooses opposite endpoints at unbounded widths" >::
+      "a child interval chooses opposite endpoints at unbounded widths (variable_width_interval)" >::
         run_example "variable_width_interval";
-      "a guard can move with an observed input" >::
+      "required verdict for moving_interval_guard: a guard can move with an observed input" >::
         run_example "moving_interval_guard";
-      "one recursive opening cannot take a different key for each guard" >:: (fun () ->
+      "one recursive opening cannot take a different key for each guard (erased_interval)" >:: (fun () ->
         assert_rejects
           "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
           (input_file (example_path "erased_interval" ^ ".gadt")));
@@ -3632,13 +3659,13 @@ let pick = efunction
         let _, annot = infer_source
             (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
         check_and_run annot);
-      "one fractional key excludes both possible positive results" >::
+      "one fractional key excludes both possible positive results (punctured_two_keys)" >::
         run_example "punctured_two_keys";
-      "a recursive result cannot supply its own refuting key" >:: (fun () ->
+      "a recursive result cannot supply its own refuting key (result_dependent_key)" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "result_dependent_key" ^ ".gadt")));
-      "a test of Z cannot witness the guarded S arm" >:: (fun () ->
+      "a test of Z cannot witness the guarded S arm (result_dependent_key)" >:: (fun () ->
         let source = input_file (example_path "result_dependent_key" ^ ".gadt")
           |> replace_all ~sub:"datatype Nat"
                ~by:"datatype Mark : int\ndatacons Present : Mark 1\n\ndatatype Nat"
@@ -3647,49 +3674,51 @@ let pick = efunction
           |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
         assert_rejects "only S would reach the guard, and Mark 0 is empty"
           Reachable_assert source);
-      "a refuting key cannot depend on the result" >:: (fun () ->
+      "a refuting key cannot depend on the result (reflected_result_key)" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
           (input_file (example_path "reflected_result_key" ^ ".gadt")));
-      "a reachable result cannot use the missing key to exclude itself" >:: (fun () ->
+      "a reachable result cannot use the missing key to exclude itself (missing_result_key)" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
         assert_rejects "at size three every key admits a guarded result" Unavailable_key
           source);
-      "numeric conditionals preserve an unrelated guarded key refusal" >:: (fun () ->
+      "numeric conditionals preserve an unrelated guarded key refusal (missing_result_key)" >:: (fun () ->
         let source = input_file (example_path "missing_result_key" ^ ".gadt") in
         List.iter (fun keyword ->
             assert_rejects (keyword ^ " leaves the guarded opening reachable") Unavailable_key
               (source ^ "\nlet unrelated = " ^ keyword ^ " 0 <= 0 then True else False"))
           ["if"; "eif"]);
-      "one result typing cannot license the next" >:: (fun () ->
+      "one result typing cannot license the next (staged_result_keys)" >:: (fun () ->
         assert_rejects
           "at size nine no single key keeps every result out of the guard" Unavailable_key
           (input_file (example_path "staged_result_keys" ^ ".gadt")));
-      "no single key avoids both guards of the recursive result" >:: (fun () ->
+      "no single key avoids both guards of the recursive result (unused_result_key)" >:: (fun () ->
         assert_rejects
           "at size four every key admits a guarded result" Unavailable_key
           (input_file (example_path "unused_result_key" ^ ".gadt")));
-      "a refuting key cannot leave its own admitted interval" >::
+      "a refuting key cannot leave its own admitted interval (separated_result_keys)" >::
         (fun () ->
           assert_rejects
             "at size two every key admits a guarded result" Unavailable_key
             (input_file (example_path "separated_result_keys" ^ ".gadt")));
-      "a written interval can contain a key removed by inference" >:: (fun () ->
+      "a written interval can contain a key removed by inference (narrowed_result_band)" >:: (fun () ->
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
         assert_rejects "minus two reaches the second guard" Unavailable_key
           source);
-      "a recursive key can be admitted under the consumer guard" >::
+      "a recursive key can be admitted under the consumer guard (switched_result_band)" >::
         run_example "switched_result_band";
-      "a fresh admission witness can follow the recursive key" >::
+      "a fresh admission witness can follow the recursive key (private_result_key)" >::
         run_example "private_result_key";
-      "visible package indices may have to move together" >::
+      "visible package indices may have to move together (tied_result_keys)" >::
         run_example "tied_result_keys";
-      "only a fractional payload could reach the native guard" >::
+      "only a fractional payload could reach the native guard (fractional_guard_result)" >::
         run_example "fractional_guard_result";
-      "recursive suppliers share an allowance across three result indices" >::
+      "recursive suppliers share an allowance across three result indices (shared_result_allowance)" >::
         run_example "shared_result_allowance";
-      "#334: shared allowance of two needs affine_retry's three-coordinate projection" >::
+      "#334: shared allowance of two needs affine_retry's three-coordinate projection (shared_result_allowance_2)" >::
         run_example "shared_result_allowance_2";
+      (* The golden test above pins the three-coordinate face from
+         [NumS.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
         let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
         let (sigs, _), (reached, trace) =
@@ -3729,9 +3758,46 @@ let pick = efunction
             run_example "affine_quarters" ();
             assert_bool "the checked result needs the affine fit"
               (List.memq Strategy.affine_retry (Strategy.reached ()))));
-      "a native argument keeps a separating key available after doubling" >::
+      "required verdict for moving_native_menu: a native argument keeps a separating key available after doubling" >::
         test_case ~num_abd_timeout:40 "moving_native_menu";
-      "the argument and recursive result are jointly integral" >::
+      "an abstract integer index keeps a separating key available" >:: (fun () ->
+        let fixture = input_file (example_path "moving_native_menu" ^ ".gadt") in
+        let source declarations ty index off on =
+          let argument = ty ^ " " ^ index in
+          fixture
+          |> replace_all ~sub:"external let seed" ~by:(declarations ^ "\nexternal let seed")
+          |> replace_all ~sub:"]. Integer i →" ~by:("]. " ^ argument ^ " →")
+          |> replace_all ~sub:"Integer i → Nat" ~by:(argument ^ " → Nat")
+          |> replace_all ~sub:"run 0 (S Z)" ~by:("run " ^ off ^ " (S Z)")
+          |> replace_all ~sub:"run 1 (S Z)" ~by:("run " ^ on ^ " (S Z)")
+          |> replace_all ~sub:"∀i[" ~by:("∀" ^ index ^ "[")
+          |> replace_all ~sub:"∀i,x[" ~by:("∀" ^ index ^ ",x[")
+          |> replace_all ~sub:"0≤i ∧ i≤2" ~by:("0≤" ^ index ^ " ∧ " ^ index ^ "≤2")
+          |> replace_all ~sub:"2 i" ~by:("2 " ^ index) in
+        let flag sort index =
+          source ("datatype Flag : " ^ sort ^
+                  "\ndatacons Off : Flag 0\ndatacons On : Flag 1\n") "Flag" index "Off" "On" in
+        let integer = flag "int" "i" and rational = flag "num" "y" in
+        let builtin_rational =
+          source {|external let off : Num 0 = "0.0"
+external let on : Num 1 = "1.0"
+|} "Num" "y" "off" "on" in
+        let limit = !NumS.abd_timeout_count and timeout = !Checker.timeout_ms in
+        NumS.abd_timeout_count := 40;
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () ->
+            NumS.abd_timeout_count := limit;
+            Checker.timeout_ms := timeout) @@ fun () ->
+        let _, annot = infer_source integer in
+        check_and_run annot;
+        assert_rejects "an abstract rational index leaves no separating key"
+          Num_abduction rational;
+        assert_rejects "a Num argument leaves no separating key"
+          Num_abduction builtin_rational;
+        Strategy.without ["exclude_bands"] (fun () ->
+            assert_rejects "the integer coordinate needs a call key that excludes the band"
+              Num_abduction integer));
+      "the argument and recursive result are jointly integral (joint_native_guard)" >::
         run_example "joint_native_guard";
       "independent integer floor results agree at every input" >:: (fun () ->
         let source = {|
@@ -3841,11 +3907,12 @@ let rec agree2 : ∀n. Integer n → Bool =
           Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved) (fun () ->
               assert_rejects "no candidate or projection work is allowed"
                 Guard_budget source));
-      "one affine guard separates both live constructors" >::
+      "one affine guard separates both live constructors (oblique_guard)" >::
         run_example "oblique_guard";
-      "negative guards share their choices across the live branches" >::
+      "negative guards share their choices across the live branches (coherent_negative_guards)" >::
         run_example "coherent_negative_guards";
-      "an integer package excludes a fractional intersection of two bands" >::
+      (* The residual coverage cases for this guard are tracked in #193. *)
+      "an integer package excludes a fractional intersection of two bands (lattice_guard)" >::
         run_example "lattice_guard";
       "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
         let make_source hi_i test_i lower = Printf.sprintf {|
@@ -3883,7 +3950,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
         assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
           Reachable_assert (make_source 1 0 4));
-      "the input admits a triangle of indices and one isolated key" >::
+      "the input admits a triangle of indices and one isolated key (limit_result_keys)" >::
         test_case ~num_abd_timeout:40 "limit_result_keys";
       "concrete tests choose an admitted key when zero is excluded" >:: (fun () ->
         let source = input_file (example_path "limit_result_keys" ^ ".gadt") in
@@ -3905,31 +3972,31 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "an odd width requires a fractional phantom index" >::
+      "an odd width requires a fractional phantom index (scaled_result_key)" >::
         run_example "scaled_result_key";
-      "all typings keep the actual recursive argument fixed" >:: (fun () ->
+      "all typings keep the actual recursive argument fixed (fixed_result_input)" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
         assert_rejects "flag one fixes the result at one, inside the guard"
           Unavailable_key source);
-      "opposite keys cover the same guard in different states" >::
+      "opposite keys cover the same guard in different states (opposite_result_bands)" >::
         run_example "opposite_result_bands";
-      "a forced client key exposes the interior guard certificate" >::
+      "a forced client key exposes the interior guard certificate (interior_result_key)" >::
         run_example "interior_result_key";
-      "the second client fixes its key under the first opening" >::
+      "the second client fixes its key under the first opening (guarded_client_key)" >::
         run_example "guarded_client_key";
-      "conditional admission must respect the exported key domain" >:: (fun () ->
+      "conditional admission must respect the exported key domain (narrowed_guard_key)" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
         assert_rejects "the base returns one and the upper key is unavailable" Num_budget
           source);
-      "two result keys cannot license each other in a cycle" >:: (fun () ->
+      "two result keys cannot license each other in a cycle (circular_result_keys)" >:: (fun () ->
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
         assert_rejects "the base returns three and reaches the guarded arm" Unavailable_key
           source);
-      "a second typing must admit the same recursive arguments" >:: (fun () ->
+      "a second typing must admit the same recursive arguments (unavailable_interval_key)" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt") in
         assert_rejects "the negative state reaches its guarded arm" Unavailable_key
           source);
-      "a tuple field can inhabit the guarded constructor arm" >:: (fun () ->
+      "a tuple field can inhabit the guarded constructor arm (unavailable_interval_key)" >:: (fun () ->
         let source = input_file (example_path "unavailable_interval_key" ^ ".gadt")
           |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : (Nat, ()) * Nat ⟶ Nat"
           |> replace_all ~sub:"| S d ->" ~by:"| S (_, d) ->"
@@ -3939,9 +4006,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let source = "external let sample : Integer 0 → ∃j[0≤j ∧ j≤6]. Integer j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
         assert_rejects "three reaches the guard" Reachable_assert source);
-      "a local match contract carries the observed index into the package" >::
+      "a local match contract carries the observed index into the package (observed_coordinate)" >::
         run_example "observed_coordinate";
-      "the state index reaches the package through a tail match" >:: run_example "state_coordinate";
+      "the state index reaches the package through a tail match (state_coordinate)" >:: run_example "state_coordinate";
       "the original programs of fixtures that excluded real code" >:::
         List.map (fun (name, _, expected) ->
             name >:: (fun () ->
@@ -3977,9 +4044,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let run_source = source ^ "\nexternal let check : Bool → Bool = \"fun b -> assert (not b); b\"\nlet ok = check (g (Pick 0))" in
             let sigs, annot = infer_source run_source in
             let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "g" sigs) in
@@ -4030,9 +4095,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let f x = let y = produce x in match y with n when 1 <= n -> True | _ -> False" in
         assert_rejects "opened package i <= 0 kills 1 <= n" Unreachable_arm opened_pkg;
         (* Reachable assert false stays rejected even under -allow_dead_code. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "reachable assert false under -allow_dead_code" Reachable_assert
               (pick_seed ^ "let bad = function Pick n when n <= 0 -> assert false | _ -> True")));
       "#205: two distinct dead arms with equivalent premises report two locations" >:: (fun () ->
@@ -4076,9 +4139,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "#205: assert-false tail behind nonrecursive let stays exempt; redundant nested eif else is rejected" >:: (fun () ->
         assert_scheme ~check:true "Seed → Bool" "g"
           (pick_seed ^ "let g = function Pick n when 1 <= n -> let x = 0 in assert false | _ -> False");
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "reachable assert false behind let under -allow_dead_code" Reachable_assert
               (pick_seed ^ "let bad = function Pick n when n <= 0 -> let x = 0 in assert false | _ -> True"));
         assert_rejects "else n after j = min(i, n) is unreachable" Unreachable_arm
@@ -4121,9 +4182,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let run_source = dead ^ "\nlet ok = True" in
             let sigs, annot = infer_source run_source in
             let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
@@ -4243,9 +4302,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let status_ok, out_ok = run_invargent_cli_on_source ["-allow_dead_code"] dead in
         assert_equal ~msg:out_ok (Unix.WEXITED 0) status_ok;
         (* Under -allow_dead_code, the binding is inferred, checked, usable downstream, and compiles. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let sigs, annot = infer_source (dead ^ "\nlet m = n + 1") in
             let n_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "n" sigs) in
             let m_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "m" sigs) in
@@ -4269,9 +4326,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
           "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
         let check_lifted source =
-          let saved_nodeadcode = !Defs.nodeadcode in
-          Defs.nodeadcode := false;
-          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+          with_nodeadcode false (fun () ->
               let sigs, annot = infer_source source in
               InvarGenT.check_annotated annot;
               ignore (compile_exported_ml annot);
@@ -4330,9 +4385,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let A = B" in
         assert_rejects "type-index mismatch in toplevel let stays Type_mismatch by default"
           Type_mismatch type_idx_dead;
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "type-index mismatch in toplevel let stays Type_mismatch under -allow_dead_code"
               Type_mismatch type_idx_dead);
         let mixed_idx_dead =
@@ -4386,6 +4439,41 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:string_of_int 0 (count_reports box_prog);
         let _, box_annot = infer_source box_prog in
         check_and_run box_annot);
+      "#389: the CLI suggests -allow_dead_code only for a dead arm" >:: (fun () ->
+        let header =
+          "datatype Tag : type\n" ^
+          "datacons A : Tag Bool\n" ^
+          "datacons B : Tag String\n" in
+        let hint = "To allow unreachable branches, try -allow_dead_code." in
+        let check_mismatch flags source =
+          let status, out = run_invargent_cli_on_source flags source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool out (contains out "Contradiction in type: Type mismatch");
+          assert_bool out (not (contains out hint)) in
+        let mismatch = header ^ "let A = B" in
+        check_mismatch [] mismatch;
+        check_mismatch ["-allow_dead_code"] mismatch;
+        let pair =
+          header ^
+          "datatype Pair\n" ^
+          "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" in
+        check_mismatch []
+          (pair ^
+           "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+           "let f = match Both (A, A) with\n" ^
+           "  | Both (A, x) -> as_string x\n" ^
+           "  | _ -> False");
+        let dead =
+          pair ^
+          "let f = match Both (A, A) with\n" ^
+          "  | Both (A, B) -> \"dead\"\n" ^
+          "  | _ -> True" in
+        let status, out = run_invargent_cli_on_source [] dead in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out "Contradiction in type: Type mismatch");
+        assert_bool out (contains out hint);
+        let status, out = run_invargent_cli_on_source ["-allow_dead_code"] dead in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
@@ -5286,14 +5374,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
                | High (x, _), _ -> let _ = Pos (x + -1) in f (Low 0, 0)\n" in
           let with_caller =
             producers_only ^ "test (let p = f (Low 0, 0) in need_int p)\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                assert_rejected "producers alone fail with numeric dead code" Num_deadcode
                  (fun () -> ignore (infer_source ~check:false producers_only));
                let prod_flags = Defs.save_solver_flags () in
@@ -5344,14 +5427,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
                      | High x -> let _ = Pos (x + -1) in 0) in\n\
                    let (x,y) = f (Third Box) (S Z) in same x Box\n\
                | _ -> True)\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
+          let saved_timeout = !NumS.abd_timeout_count
+          and saved_term_timeout = !Abduction.timeout_count
           and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          with_nodeadcode true (fun () ->
+             Fun.protect
+               ~finally:(fun () ->
+                   NumS.abd_timeout_count := saved_timeout;
+                   Abduction.timeout_count := saved_term_timeout;
+                   Defs.restore_solver_flags saved_flags) @@ fun () ->
+               (* The four constructors are enough to make the original call
+                  fail on types before the guardless retry runs out of budget. *)
+               NumS.abd_timeout_count := 100;
+               Abduction.timeout_count := 150;
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without ["branch_packages"; "value_patterns"] (fun () ->
@@ -5375,14 +5463,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
             "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s ->\n\
                let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n\
              let at_boundary = f -1\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without [] (fun () ->
@@ -5496,12 +5579,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
              external let need_ge0 : ∀n [0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
              external let need_le_neg1 : ∀n [n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n\
              let f = fun t n -> match t with Z -> need_ge0 n | O -> need_le_neg1 n\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect ~finally:(fun () ->
-              Defs.nodeadcode := saved_nodeadcode;
-              Defs.restore_solver_flags saved_flags) (fun () ->
-              Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+              Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
               (* 1. Tuple-wrapped refutable let: rejects as Unreachable_arm with no budget hint. *)
               assert_rejects "tuple-wrapped refutable let rejects as Unreachable_arm"
                 Unreachable_arm refutable_tuple_bad;
@@ -5652,33 +5732,33 @@ let check_half : ∀x. Num x → Bool = fun x ->
           "let bad = let rec relay n = efunction Z -> n | S d -> relay n d in " ^
           "let r = relay 1 (S Z) in (match r with k when 1 <= k -> expects_nat k | _ -> True)" in
         assert_rejects "the guarded value is a number" Type_mismatch source);
-      "a constructor index witnesses a guarded call" >:: test_case "guarded_payload";
-      "a call reached after opening an earlier return" >:: test_case "ordered_calls";
-      "a partial application through two local aliases" >:: test_case "function_alias";
-      "recover the marked input through a callback" >:: test_case "callback_input";
-      "a callback can receive a function with a written existential return" >::
+      "a constructor index witnesses a guarded call (guarded_payload)" >:: test_case "guarded_payload";
+      "a call reached after opening an earlier return (ordered_calls)" >:: test_case "ordered_calls";
+      "a partial application through two local aliases (function_alias)" >:: test_case "function_alias";
+      "recover the marked input through a callback (callback_input)" >:: test_case "callback_input";
+      "a callback can receive a function with a written existential return (written_callback)" >::
         test_case "written_callback";
-      "instantiate each required call separately" >:: test_case "marked_calls";
-      "empty existential binders and OCaml type names" >:: test_case "packed_payload";
-      "an affine tag survives a reflected recursive input" >:: test_case "affine_tag";
-      "written caller cap at crossing rates" >::
+      "instantiate each required call separately (marked_calls)" >:: test_case "marked_calls";
+      "empty existential binders and OCaml type names (packed_payload)" >:: test_case "packed_payload";
+      "an affine tag survives a reflected recursive input (affine_tag)" >:: test_case "affine_tag";
+      "written caller cap at crossing rates (crossing_caps_annotated)" >::
         test_case "crossing_caps_annotated";
-      "a supplier cap depending on twice the rate" >::
+      "a supplier cap depending on twice the rate (double_rate_supplier)" >::
         test_case "double_rate_supplier";
-      "moving floor and cap" >:: test_case "moving_floor";
-      "cap across two result constructors" >:: test_case "split_shifted_climb";
-      "shifted cap with a symbolic argument" >:: test_case "shifted_capped_climb";
-      "max-capped climb" >:: test_case "max_capped_climb";
+      "moving floor and cap (moving_floor)" >:: test_case "moving_floor";
+      "cap across two result constructors (split_shifted_climb)" >:: test_case "split_shifted_climb";
+      "shifted cap with a symbolic argument (shifted_capped_climb)" >:: test_case "shifted_capped_climb";
+      "max-capped climb (max_capped_climb)" >:: test_case "max_capped_climb";
       "binary_plus" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "binary_plus" ());
-      "binary_plus-harder" >::
+      "binary_plus-harder (binary_plus_harder)" >::
         (fun () ->
            todo "#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "binary_plus_harder" ());
-      "binary_plus-harder-annotated" >::
+      "binary_plus-harder-annotated (binary_plus_harder_annotated)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "binary_plus_harder_annotated" ());
@@ -5727,7 +5807,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "mutual_recursion_eval" ());
-      "#40: a toplevel pattern packs the types it hides" >::
+      "#40: a toplevel pattern packs the types it hides (toplevel_pattern_hidden)" >::
         run_example "toplevel_pattern_hidden";
       "#40: a packed hidden type is neither a number nor a function" >:: (fun () ->
         let code = input_file (example_path "toplevel_pattern_hidden" ^ ".gadt") in
@@ -5741,7 +5821,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_bool ("the mismatch is not with the packed type of y in " ^ use)
                 (packed t1 || packed t2))
           ["y + 1"; "y 3"]);
-      "simple eval-annot" >::
+      "simple eval-annot (simple_eval)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "simple_eval" ());
@@ -5753,7 +5833,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "equational_reas" ());
-      "mutual_recursion_eval-annot" >::
+      "mutual_recursion_eval-annot (mutual_recursion_eval_docs)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "mutual_recursion_eval_docs" ());
@@ -5761,91 +5841,91 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "concat_strings" ());
-      "list-head" >::
+      "list-head (list_head)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "list_head" ());
-      "pointwise-head" >::
+      "pointwise-head (pointwise_head)" >::
         (fun () ->
            todo "beyond current negation handling for term constraints";
            skip_if !debug "debug";
            test_case "pointwise_head" ());
-      "pointwise-refine" >::
+      "pointwise-refine (pointwise_refine)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_refine" ());
-      "pointwise-rbtree_rotate" >::
+      "pointwise-rbtree_rotate (pointwise_rbtree_rotate)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_rbtree_rotate" ());
-      "pointwise-zip2-simpler1" >::
+      "pointwise-zip2-simpler1 (pointwise_zip2_simpler1)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2_simpler1" ());
-      "pointwise-zip2-simpler2" >::
+      "pointwise-zip2-simpler2 (pointwise_zip2_simpler2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2_simpler2" ());
-      "pointwise-zip2-simpler3" >::
+      "pointwise-zip2-simpler3 (pointwise_zip2_simpler3)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2_simpler3" ());
-      "pointwise-zip2-simpler4" >::
+      "pointwise-zip2-simpler4 (pointwise_zip2_simpler4)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2_simpler4" ());
-      "pointwise-zip2" >::
+      "pointwise-zip2 (pointwise_zip2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_zip2" ());
-      "pointwise-zip2-harder" >:: (fun () ->
+      "pointwise-zip2-harder (pointwise_zip2_harder)" >:: (fun () ->
         (* [let rec z2 = zipS f z2 n in z2] binds a call that takes [z2]
            itself as an argument: no value under call by value (#261). It
            used to get [zip2 : ∀a, b. Zip2 (a, b) → a → b]. *)
         assert_rejects "a recursive call is not a value"
           (Source "right-hand side of let rec z2 is not a value")
           (input_file (example_path "pointwise_zip2_harder" ^ ".gadt")));
-      "pointwise-avl_rotl" >::
+      "pointwise-avl_rotl (pointwise_avl_rotl)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_avl_rotl" ());
-      "pointwise-avl_ins" >::
+      "pointwise-avl_ins (pointwise_avl_ins)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_avl_ins" ());
-      "pointwise-extract0" >::
+      "pointwise-extract0 (pointwise_extract0)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_extract0" ());
-      "pointwise-extract1" >::
+      "pointwise-extract1 (pointwise_extract1)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_extract1" ());
-      "pointwise-extract2" >::
+      "pointwise-extract2 (pointwise_extract2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_extract2" ());
-      "pointwise-extract" >::
+      "pointwise-extract (pointwise_extract)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_extract" ());
-      "pointwise-run_state" >::
+      "pointwise-run_state (pointwise_run_state)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "pointwise_run_state" ());
-      "non_outsidein-rx" >::
+      "non_outsidein-rx (non_outsidein_rx)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_outsidein_rx" ());
-      "non_pointwise-split" >::
+      "non_pointwise-split (non_pointwise_split)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_split" ());
-      "non_pointwise-avl_small_rec" >::
+      "non_pointwise-avl_small_rec (non_pointwise_avl_small_rec)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl_small_rec" ());
-      "non_pointwise-avl_small" >::
+      "non_pointwise-avl_small (non_pointwise_avl_small)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl_small" ());
@@ -5853,68 +5933,68 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            (* TODO: should not pass unless in a non-default setting *)
            test_case_fail "non_pointwise_vary" ()); *)
-      "non_pointwise-avl_rotr" >::
+      "non_pointwise-avl_rotr (non_pointwise_avl)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl" ());
-      "avl_delmin-simpler" >::
+      "avl_delmin-simpler (avl_delmin_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "avl_delmin_simpler" ());
-      "non_pointwise-avl_delmin-modified" >::
+      "non_pointwise-avl_delmin-modified (non_pointwise_avl_delmin_modified)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl_delmin_modified" ());
-      "non_pointwise-avl_delmin" >::
+      "non_pointwise-avl_delmin (non_pointwise_avl_delmin)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl_delmin" ());
-      "non_pointwise-avl_delmin2" >::
+      "non_pointwise-avl_delmin2 (non_pointwise_avl_delmin2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_avl_delmin2" ());
-      "non_pointwise-fd_comp" >::
+      "non_pointwise-fd_comp (non_pointwise_fd_comp)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_fd_comp" ());
-      "non_pointwise-fd_comp2" >::
+      "non_pointwise-fd_comp2 (non_pointwise_fd_comp2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_fd_comp2" ());
-      "non_pointwise-fd_comp-harder" >::
+      "non_pointwise-fd_comp-harder (non_pointwise_fd_comp_harder)" >::
         (fun () ->
            todo "#207 (search): unannotated specializes c = b without expanding fd2; non_pointwise_fd_comp_harder_annotated checks with the written type";
            skip_if !debug "debug";
            test_case "non_pointwise_fd_comp_harder" ());
-      "non_pointwise-fd_comp-harder-annotated" >::
+      "non_pointwise-fd_comp-harder-annotated (non_pointwise_fd_comp_harder_annotated)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_fd_comp_harder_annotated" ());
-      "non_pointwise-zip1-simpler" >::
+      "non_pointwise-zip1-simpler (non_pointwise_zip1_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~prefer_guess:true "non_pointwise_zip1_simpler" ());
-      "non_pointwise-zip1-simpler2" >::
+      "non_pointwise-zip1-simpler2 (non_pointwise_zip1_simpler2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~prefer_guess:true "non_pointwise_zip1_simpler2" ());
-      "non_pointwise-zip1-modified" >::
+      "non_pointwise-zip1-modified (non_pointwise_zip1_modified)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~prefer_guess:true "non_pointwise_zip1_modified" ());
-      "non_pointwise-zip1" >::
+      "non_pointwise-zip1 (non_pointwise_zip1)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_zip1" ());
-      "non_pointwise-leq" >::
+      "non_pointwise-leq (non_pointwise_leq)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~prefer_guess:true "non_pointwise_leq" ());
-      "non_pointwise-run_state" >::
+      "non_pointwise-run_state (non_pointwise_run_state)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_run_state" ());
-      "non_pointwise-run_state2" >::
+      "non_pointwise-run_state2 (non_pointwise_run_state2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "non_pointwise_run_state2" ());
@@ -5933,7 +6013,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
         let file = example_path "binomial_heap" in
         let source = input_file (file ^ ".gadt") in
-        let insert output =
+        let insert_declaration output =
           match String.split_on_char '\n' output
                 |> List.drop_while (fun line -> not (starts_with "val insert :" line)) with
           | [] -> assert_failure "missing val insert"
@@ -5953,8 +6033,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
             Format.pp_set_formatter_out_functions ppf
               (Format.pp_get_formatter_out_functions capture ());
             ignore (infer_source ~check:false source));
-        assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
-          (insert (input_file (file ^ ".gadti.target"))) (insert (Buffer.contents buf)));
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+          (insert_declaration (input_file (file ^ ".gadti.target")))
+          (insert_declaration (Buffer.contents buf)));
       (* [merge] has a written type here; every other type is inferred. *)
       "binomial_heap_merge" >::
         (fun () ->
@@ -5966,7 +6047,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
            todo "#29: no answer for merge";
            skip_if !debug "debug";
            test_case "binomial_heap_merge_unannotated" ());
-      "liquid_dotprod-simpler" >::
+      "liquid_dotprod-simpler (liquid_dotprod_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_dotprod_simpler" ());
@@ -5974,7 +6055,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_dotprod" ());
-      "liquid_bcopy-simpler" >::
+      "liquid_bcopy-simpler (liquid_bcopy_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bcopy_simpler" ());
@@ -5982,11 +6063,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bcopy" ());
-      "liquid_bsearch-simpler" >::
+      "liquid_bsearch-simpler (liquid_bsearch_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_simpler" ());
-      "liquid_bsearch-simpler-exact" >::
+      "liquid_bsearch_simpler_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_simpler_exact" ());
@@ -5994,27 +6075,27 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch" ());
-      "liquid_bsearch-exact" >::
+      "liquid_bsearch_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_exact" ());
-      "liquid_bsearch-harder" >::
+      "liquid_bsearch-harder (liquid_bsearch_harder)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_harder" ());
-      "liquid_bsearch-harder-exact" >::
+      "liquid_bsearch_harder_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_harder_exact" ());
-      "liquid_bsearch2-simpler" >::
+      "liquid_bsearch2-simpler (liquid_bsearch2_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler" ());
-      "liquid_bsearch2-simpler-exact" >::
+      "liquid_bsearch2_simpler_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler_exact" ());
-      "liquid_bsearch2-simpler2" >::
+      "liquid_bsearch2-simpler2 (liquid_bsearch2_simpler2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler2" ());
@@ -6022,53 +6103,53 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2" ());
-      "liquid_bsearch2-exact" >::
+      "liquid_bsearch2_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_exact" ());
-      "liquid_bsearch2-harder1" >::
+      "liquid_bsearch2-harder1 (liquid_bsearch2_harder1)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder1" ());
-      "liquid_bsearch2-harder1-exact" >::
+      "liquid_bsearch2_harder1_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder1_exact" ());
-      "liquid_bsearch2-harder2" >::
+      "liquid_bsearch2-harder2 (liquid_bsearch2_harder2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder2" ());
-      "liquid_bsearch2-harder2-exact" >::
+      "liquid_bsearch2_harder2_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder2_exact" ());
-      "liquid_bsearch2-harder3" >::
+      "liquid_bsearch2-harder3 (liquid_bsearch2_harder3)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_bsearch2_harder3" ());
-      "liquid_bsearch2-harder3-exact" >::
+      "liquid_bsearch2_harder3_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
-      "liquid_bsearch2-harder4" >::
+      "liquid_bsearch2-harder4 (liquid_bsearch2_harder4)" >::
         (fun () ->
            todo "#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
-      "liquid_bsearch2-harder4-exact" >::
+      "liquid_bsearch2_harder4_exact" >::
         (fun () ->
            todo "#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4_exact" ());
-      "liquid_bsearch2-harder4-annotated" >::
+      "liquid_bsearch2-harder4-annotated (liquid_bsearch2_harder4_annotated)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4_annotated" ());
-      "liquid_bsearch2-harder4-annotated-inplace" >::
+      "liquid_bsearch2-harder4-annotated-inplace (liquid_bsearch2_harder4_annotated_inplace)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4_annotated_inplace" ());
-      "liquid_queen-simpler" >::
+      "liquid_queen-simpler (liquid_queen_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_queen_simpler" ());
@@ -6076,11 +6157,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_queen" ());
-      "liquid_isort-simpler1" >::
+      "liquid_isort-simpler1 (liquid_isort_simpler1)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_simpler1" ());
-      "liquid_isort-simpler2" >::
+      "liquid_isort-simpler2 (liquid_isort_simpler2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_simpler2" ());
@@ -6098,11 +6179,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
           String.sub source (at + n) (String.length source - at - n) in
         assert_rejects "a call is not a value"
           (Source "right-hand side of let rec len is not a value") original);
-      "liquid_isort-simpler3" >::
+      "liquid_isort-simpler3 (liquid_isort_simpler3)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_simpler3" ());
-      "liquid_isort-simpler" >::
+      "liquid_isort-simpler (liquid_isort_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_simpler" ());
@@ -6110,7 +6191,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort" ());
-      "liquid_isort-harder" >::
+      "liquid_isort-harder (liquid_isort_harder)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_harder" ());
@@ -6122,7 +6203,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_vecswap" ());
-      "liquid_isort-full" >::
+      "liquid_isort-full (liquid_isort_full)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_isort_full" ());
@@ -6150,27 +6231,27 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_matmult" ());
-      "liquid_heapsort-heapify-simpler" >::
+      "liquid_heapsort-heapify-simpler (liquid_heapsort_heapify_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapify_simpler" ());
-      "liquid_heapsort-heapify-simpler2" >::
+      "liquid_heapsort-heapify-simpler2 (liquid_heapsort_heapify_simpler2)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapify_simpler2" ());
-      "liquid_heapsort-heapify-simpler3" >::
+      "liquid_heapsort-heapify-simpler3 (liquid_heapsort_heapify_simpler3)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapify_simpler3" ());
-      "liquid_heapsort-heapify" >::
+      "liquid_heapsort-heapify (liquid_heapsort_heapify)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapify" ());
-      "liquid_heapsort-heapsort-simpler" >::
+      "liquid_heapsort-heapsort-simpler (liquid_heapsort_heapsort_simpler)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapsort_simpler" ());
-      "liquid_heapsort-heapsort" >::
+      "liquid_heapsort-heapsort (liquid_heapsort_heapsort)" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_heapsort" ());
@@ -6178,7 +6259,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort" ());
-      "liquid_heapsort-exact" >::
+      "liquid_heapsort_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_exact" ());
@@ -6300,7 +6381,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_simplex" ());
-      "liquid_simplex-harder" >::
+      "liquid_simplex-harder (liquid_simplex_harder)" >::
         (fun () ->
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 53s";
@@ -6516,6 +6597,11 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
         (fun () ->
            skip_if !debug "debug";
            run_example "transitive_cl_tighter" ());
+      "separate_subst_min_int" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if (Sys.int_size <> 63) "63-bit int fixture";
+           run_example "separate_subst_min_int" ());
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in
@@ -6590,7 +6676,7 @@ let mat2x3 = MCons (row1, MCons (row2, MNil))" in
               and full checked inference must reject at the [let bad] line. *)
            assert_bad_line ~check:false;
            assert_bad_line ~check:true);
-      "#28: Relay non-lattice exact satisfiability example" >::
+      "#28: Relay non-lattice exact satisfiability example (order_relay)" >::
         run_example "order_relay";
       "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->
         let shared_base = {|
@@ -6618,11 +6704,11 @@ let x = Relay LShared
         Checker.enabled := false;
         Fun.protect ~finally:(fun () -> Checker.enabled := saved_check) (fun () ->
             assert_rejects "Shared twin rejected with -no_check" Reachable_assert shared));
-      "#28: security levels singleton over incomparable elements" >::
+      "#28: security levels singleton over incomparable elements (order_security)" >::
         run_example "order_security";
-      "#28: existential generalization and recursive convergence over incomparable elements" >::
+      "#28: existential generalization and recursive convergence over incomparable elements (order_existential)" >::
         run_example "order_existential";
-      "#28: mixed order and integer indices with negative controls" >:: (fun () ->
+      "#28: mixed order and integer indices with negative controls (order_mixed)" >:: (fun () ->
         run_example "order_mixed" ();
         let src = input_file (example_path "order_mixed" ^ ".gadt") in
         assert_rejects "order violation rejected" Order_abduction
@@ -6720,18 +6806,18 @@ let out_of_boundary_arg = use_between (let y = LLow in y)
         assert_bool sig_oob
           (contains sig_oob "val out_of_boundary_let : Bool" &&
            contains sig_oob "val out_of_boundary_arg : Bool"));
-      "#26: lattice effects join postcondition and recursive traversal" >::
+      "#26: lattice effects join postcondition and recursive traversal (lattice_effects)" >::
         run_example "lattice_effects";
-      "#26: lattice security meet lower bound and negative join exclusion" >::
+      "#26: lattice security meet lower bound and negative join exclusion (lattice_security)" >::
         run_example "lattice_security";
-      "#26: mixed lattice and integer indices with independent negative controls" >:: (fun () ->
+      "#26: mixed lattice and integer indices with independent negative controls (lattice_mixed)" >:: (fun () ->
         run_example "lattice_mixed" ();
         let src = input_file (example_path "lattice_mixed" ^ ".gadt") in
         assert_rejects "lattice violation rejected" Lattice_abduction
           (src ^ "\nlet bad_lat = submit CRead 2");
         assert_rejects "numeric violation rejected" Num_abduction
           (src ^ "\nlet bad_num = submit (CBoth (CRead, CWrite)) 0"));
-      "#26: lattice Relay rejected checked and with -no_check, with positive neighbour" >:: (fun () ->
+      "#26: lattice Relay rejected checked and with -no_check, with positive neighbour (lattice_relay)" >:: (fun () ->
         let relay_src = input_file (example_path "lattice_relay" ^ ".gadt") in
         assert_rejects "lattice_relay rejected with default checking" Reachable_assert relay_src;
         let saved_check = !Checker.enabled in

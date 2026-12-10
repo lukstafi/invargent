@@ -58,6 +58,7 @@ type solution =
 type solver = ?written:(int * Terms.typ * Terms.formula) ->
   uses_pos_assertions:bool -> new_ex_types:(int * Defs.loc) list ->
   preserve:Defs.VarSet.t -> cnstrnt -> solution
+(** Like item inference, assumes the written precondition in the definition body. *)
 val infer_prog_mockup :
   program -> (int * Defs.loc) list * Defs.VarSet.t * cnstrnt
 
@@ -103,6 +104,9 @@ val problem_enabled : problem -> Strategy.t -> bool
 
 (** Query the driver's selection for [s] without marking [s] reached. *)
 val problem_peek_enabled : problem -> Strategy.t -> bool
+
+(** Whether constructor bounds have already been computed for this program. *)
+val problem_value_bounds_computed : problem -> bool
 
 val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> problem
 

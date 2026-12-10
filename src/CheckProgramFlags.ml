@@ -14,9 +14,10 @@
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
-   Signature comparators, callbacks, and OCaml output selection belong to
-   the suite. Inline programs, calls in other bindings, and the table's
-   notes and tiers are outside the comparison.
+   Signature comparators, callbacks, OCaml output selection, and the
+   expected runtime exception ([expect_exn]) belong to the suite. Inline
+   programs, calls in other bindings, and the table's notes and tiers are
+   outside the comparison.
    With [--list <source> <table>], runs the same check, also reads literal
    [expected_rejections] and [must_decide] bindings from [<source>], and
    prints a tab-separated listing of every fixture in [<source>] or [<table>]
@@ -90,6 +91,7 @@ let fixture loc args =
   let annotated = annotation "full_annot" (annotation "test_annot" false) in
   let flags = List.concat_map (function
       | Labelled ("full_annot" | "test_annot" | "cmp_sig" | "do_ml" | "after"), _
+      | Labelled "expect_exn", _
       | Nolabel, _ -> []
       | Labelled "drop_assert_false", e -> switch "-keep_assert_false" false e
       | Labelled "richer_answers", e -> switch "-richer_answers" true e
@@ -234,22 +236,6 @@ let show_flags flags =
   |> List.concat_map (function flag, None -> [flag] | flag, Some value -> [flag; value])
   |> String.concat " "
 
-let known_tags = ["cyclic"]
-
-let validate_tags report name raw =
-  if raw <> "" then
-    let seen = Hashtbl.create 4 in
-    List.iter (fun tag ->
-        if tag = "" || tag <> String.trim tag then
-          report (Printf.sprintf "%s: malformed tag list \"%s\"" name raw)
-        else if not (List.mem tag known_tags) then
-          report (Printf.sprintf "%s: unknown tag \"%s\"" name tag)
-        else if Hashtbl.mem seen tag then
-          report (Printf.sprintf "%s: duplicate tag \"%s\"" name tag)
-        else
-          Hashtbl.replace seen tag ())
-      (String.split_on_char ',' raw)
-
 let check_no_tsv_control field value =
   if String.contains value '\t' || String.contains value '\n' || String.contains value '\r' then
     failwith (Printf.sprintf "forbidden control character in %s: %S" field value)
@@ -276,25 +262,20 @@ let () =
           Some (kind, String.sub name 0 (String.length name - String.length suffix))
         else None)
       ["_exact", "exact"; "_existential_floor", "existential-floor"] in
-  In_channel.with_open_text table (fun input ->
-      In_channel.input_lines input |> List.iteri (fun i line ->
-          if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
-            match String.split_on_char '\t' line with
-            | [name; _; flags; tags; _] when name <> "" ->
-              (match control name with
-               | Some (kind, _) ->
-                 report "%s: %s control must stay outside the manifest" name kind
-               | None -> ());
-              if Hashtbl.mem rows name then report "duplicate row for %s" name;
-              validate_tags (report "%s") name tags;
-              let expected = expected_flags name (Hashtbl.find_all fixtures name) in
-              let actual = String.split_on_char ' ' (String.trim flags)
-                           |> List.filter ((<>) "") in
-              Hashtbl.replace rows name actual;
-              if not (flags_match expected actual) then
-                report "%s: expected \"%s\", found \"%s\"" name
-                  (show_flags expected) (String.concat " " actual)
-            | _ -> report "line %d must have five tab-separated columns" (i + 1)));
+  ProgramManifest.iter_rows ~report:(report "%s") table (fun name flags tags ->
+      (match control name with
+       | Some (kind, _) ->
+         report "%s: %s control must stay outside the manifest" name kind
+       | None -> ());
+      if Hashtbl.mem rows name then report "duplicate row for %s" name;
+      ignore (ProgramManifest.validate_tags (report "%s") name tags);
+      let expected = expected_flags name (Hashtbl.find_all fixtures name) in
+      let actual = String.split_on_char ' ' (String.trim flags)
+                   |> List.filter ((<>) "") in
+      Hashtbl.replace rows name actual;
+      if not (flags_match expected actual) then
+        report "%s: expected \"%s\", found \"%s\"" name
+          (show_flags expected) (String.concat " " actual));
   Hashtbl.to_seq_keys fixtures |> List.of_seq |> List.sort_uniq String.compare
   |> List.iter (fun name ->
       if not (Hashtbl.mem rows name) then

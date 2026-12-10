@@ -257,64 +257,6 @@ let rec arg_types = function
   | Fun (a, r) -> a::arg_types r
   | t -> []
 
-let fuse_exprs =
-  let rec aux e1 e2 =
-    match e1, e2 with
-    | Cons (n1, es, lc1), Cons (n2, fs, lc2) ->
-      assert (n1==n2 && lc1==lc2);
-      Cons (n1, combine es fs, lc1)
-    | NumAdd (e1, e2, lc1), NumAdd (f1, f2, lc2) ->
-      assert (lc1==lc2);
-      NumAdd (aux e1 f1, aux e2 f2, lc1)
-    | NumCoef (x, a, lc1), NumCoef (y, b, lc2) ->
-      assert (x==y && lc1==lc2);
-      NumCoef (x, aux a b, lc1)
-    | App (e1, e2, lc1), App (f1, f2, lc2) ->
-      assert (lc1==lc2);
-      App (aux e1 f1, aux e2 f2, lc1)
-    | Lam (ms, cls1, lc1), Lam (ns, cls2, lc2) ->
-      assert (lc1==lc2);
-      Lam (ms@ns, combine_cls cls1 cls2, lc1)
-    | ExLam (k1, cls1, lc1), ExLam (k2, cls2, lc2) ->
-      assert (k1==k2 && lc1==lc2);
-      ExLam (k1, combine_cls cls1 cls2, lc1)
-    | Letrec (docu1, (ms, prov1), x, e1, e2, lc1),
-      Letrec (docu2, (ns, prov2), y, f1, f2, lc2) ->
-      assert (x==y && lc1==lc2 && docu1==docu2 && prov1==prov2);
-      Letrec (docu1, (ms@ns, prov1), x, aux e1 f1, aux e2 f2, lc1)
-    | Letin (docu1, p1, e1, e2, lc1), Letin (docu2, p2, f1, f2, lc2) ->
-      assert (p1==p2 && lc1==lc2 && docu1==docu2);
-      Letin (docu1, p1, aux e1 f1, aux e2 f2, lc1)
-    | AssertLeq (e1, e2, e3, lc1), AssertLeq (f1, f2, f3, lc2) ->
-      assert (lc1==lc2);
-      AssertLeq (aux e1 f1, aux e2 f2, aux e3 f3, lc1)
-    | AssertEqty (e1, e2, e3, lc1), AssertEqty (f1, f2, f3, lc2) ->
-      assert (lc1==lc2);
-      AssertEqty (aux e1 f1, aux e2 f2, aux e3 f3, lc1)
-    | (Var _ as e), f
-    | (Num _ as e), f
-    | (String _ as e), f
-    | (AssertFalse _ as e), f ->
-      assert (e==f); e
-    | RuntimeFailure (s, lc1), RuntimeFailure (t, lc2) ->
-      assert (lc1==lc2); RuntimeFailure (aux s t, lc1)
-    | _ -> assert false
-
-  and combine es fs = List.map2 aux es fs
-  and aux_cl (p1, guards1, e1) (p2, guards2, e2) =
-    assert (p1 = p2);
-    let guards =
-      List.map2
-        (fun (e1, e2) (f1, f2) -> aux e1 f1, aux e2 f2)
-        guards1 guards2 in
-    p1, guards, aux e1 e2
-  and combine_cls es fs =
-    List.map2 aux_cl es fs in
-  function
-  | [] -> assert false
-  | [e] -> e
-  | e::es -> List.fold_left aux e es
-
 (** {3 Mapping and folding} *)
 
 type typ_map = {
@@ -460,7 +402,9 @@ exception Contradiction of sort * string * (typ * typ) option * loc
 
 (* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
    [TVar v] has sort [var_sort v], so matching here decides numeric sort
-   without invoking [NumDefs.term_sort] and its polynomial expansion limit. *)
+   without invoking [NumDefs.term_sort] and its polynomial expansion limit.
+   Wherever [typ_sort t] terminates, [num_term_of t <> None] agrees with
+   [is_numeric_sort (typ_sort t)]. *)
 let num_term_of = function
   | Alien (Num_term t) -> Some t
   | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
@@ -845,22 +789,40 @@ let typ_sort = function
   | Alien (Order_term _) -> Order_sort
   | Alien (Lattice_term _) -> Lattice_sort
 
+let typ_sort_class = function
+  | TCons _ | Fun _ -> Type_sort
+  | TVar v -> (match var_sort v with Int_sort -> Num_sort | s -> s)
+  | Alien (Num_term _) -> Num_sort
+  | Alien (Order_term _) -> Order_sort
+  | Alien (Lattice_term _) -> Lattice_sort
+
+let typ_is_type t = typ_sort_class t = Type_sort
+let typ_is_numeric t = typ_sort_class t = Num_sort
+let typ_is_order t = typ_sort_class t = Order_sort
+let typ_is_lattice t = typ_sort_class t = Lattice_sort
+
+let typ_fits_sort t = function
+  | Int_sort -> typ_sort t = Int_sort
+  | expected -> typ_sort_class t = expected
+
 let sep_formulas cnj =
   let cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so = List.fold_left
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
-      | (Eqty (TVar v, t, lc) | Eqty (t, TVar v, lc))
+      | Eqty (TVar v, t, lc) when var_sort v = Type_sort ->
+        VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
+      | Eqty (((Fun _ | TCons _ | Alien _) as t), TVar v, lc)
         when var_sort v = Type_sort ->
         VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
+      | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
+      | Eqty (t1, t2, lc) when typ_is_order t1 ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
         ::cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+      | Eqty (t1, t2, lc) when typ_is_lattice t1 ->
         cnj_typ, cnj_num, cnj_ord,
         LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
         ::cnj_lat, cnj_so
@@ -878,17 +840,17 @@ let sep_unsolved cnj =
   let at_typ, at_num, at_ord, at_lat, at_so = List.fold_left
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
-      | Eqty (t1, t2, loc) when typ_sort t1 = Type_sort ->
+      | Eqty (t1, t2, loc) when typ_is_type t1 ->
         (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
+      | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
+      | Eqty (t1, t2, lc) when typ_is_order t1 ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
         ::cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+      | Eqty (t1, t2, lc) when typ_is_lattice t1 ->
         cnj_typ, cnj_num, cnj_ord,
         LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
         ::cnj_lat, cnj_so
@@ -936,7 +898,7 @@ type provenance =
   | Written
   | Inferred
 
-type iexpr = (int list * provenance, (var_name * var_name) list) expr
+type iexpr = (int * provenance, (var_name * var_name)) expr
 
 type uexpr = (typ_scheme option, unit) expr
 
@@ -1035,12 +997,16 @@ type choices = {
 
 let no_choices = { opened = []; packages = []; uses = [] }
 
+let var_of_typ = function
+  | TVar v
+  | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v))
+  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
+  | _ -> None
+
 let rec var_at_path t path =
   match t, path with
-  | (TVar v
-     | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-     | Alien (Order_term (OrderDefs.OVar v))
-     | Alien (Lattice_term (LatticeDefs.LVar v))), [] -> Some v
+  | _, [] -> var_of_typ t
   | TCons (_, args), i :: rest when i >= 0 && i < List.length args ->
     var_at_path (List.nth args i) rest
   | Fun (a, _), 0 :: rest -> var_at_path a rest
@@ -1101,18 +1067,6 @@ let rec enc_funtype res = function
   | [] -> res
   | arg::args -> Fun (arg, enc_funtype res args)
 
-let typ_scheme_of_item ?(env=[]) = function
-| OrderDecl _ -> raise Not_found
-| LatticeDecl _ -> raise Not_found
-| TypConstr _ -> raise Not_found
-| PrimTyp _ -> raise Not_found
-| ValConstr (_, _, vs, phi, args, c_n, c_args, _) ->
-  vs, phi, enc_funtype (TCons (c_n, List.map (fun v->TVar v) c_args)) args
-| PrimVal (_, _, t, _, _) -> t
-| LetRecVal (_, name, _, _, _, _)
-| LetVal (_, PVar (name, _), _, _, _) -> List.assoc name env
-| LetVal _ -> raise Not_found
-
 exception NoAnswer of sort * string * (typ * typ) option * loc
 exception Suspect of formula * loc
 
@@ -1130,9 +1084,8 @@ let alien_atom_sort = function
 
 let atom_sort = function
   | Eqty (t1, t2, lc) ->
-    let s1 = typ_sort t1 and s2 = typ_sort t2 in
-    if is_numeric_sort s1 && is_numeric_sort s2 then Num_sort
-    else if s1 = s2 then s1
+    let s1 = typ_sort_class t1 and s2 = typ_sort_class t2 in
+    if s1 = s2 then s1
     else raise
         (Contradiction (s1, "Sort mismatch", Some (t1, t2), lc))
   | RetType _ -> Type_sort
@@ -1642,11 +1595,11 @@ let rec check_type_sorts lookup loc = function
        if List.length sorts <> List.length args then
          raise (Report_toplevel ("Type arity mismatch for " ^ cns_str name, Some loc));
        List.iter2 (fun expected t ->
-           let actual = typ_sort t in
-           if not (subsort actual expected) then
+           if not (typ_fits_sort t expected) then
              raise (Report_toplevel
                       (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
-                         (cns_str name) (sort_str expected) (sort_str actual), Some loc)))
+                         (cns_str name) (sort_str expected)
+                         (sort_str (typ_sort_class t)), Some loc)))
          sorts args);
     List.iter (check_type_sorts lookup loc) args
 
@@ -1655,8 +1608,8 @@ let check_scheme_sorts lookup loc (_, phi, t) =
   List.iter (function
       | Eqty (a, b, lc) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b;
-        let sa = typ_sort a and sb = typ_sort b in
-        if not (sa = sb || (is_numeric_sort sa && is_numeric_sort sb)) then
+        let sa = typ_sort_class a and sb = typ_sort_class b in
+        if sa <> sb then
           raise (Report_toplevel
                    (Printf.sprintf "Sort mismatch in equality: %s vs %s"
                       (sort_str sa) (sort_str sb), Some lc))
@@ -1828,12 +1781,12 @@ let resolve_index_atom ?(lookup = fun _ -> None) ?future_lattice ~order ~lattice
     let a = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc a
     and b = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc b in
     let a, b =
-      if typ_sort a = Lattice_sort then a, coerce_bare_extremum_to_lattice b
-      else if typ_sort b = Lattice_sort then coerce_bare_extremum_to_lattice a, b
+      if typ_is_lattice a then a, coerce_bare_extremum_to_lattice b
+      else if typ_is_lattice b then coerce_bare_extremum_to_lattice a, b
       else a, b in
-    if typ_sort a = Order_sort && typ_sort b = Order_sort then
+    if typ_is_order a && typ_is_order b then
       A (Order_atom (OrderDefs.Eq (order_unbox ~t2:b lc a, order_unbox ~t2:a lc b, lc)))
-    else if typ_sort a = Lattice_sort && typ_sort b = Lattice_sort then
+    else if typ_is_lattice a && typ_is_lattice b then
       A (Lattice_atom (LatticeDefs.Eq (lattice_unbox ~t2:b lc a, lattice_unbox ~t2:a lc b, lc)))
     else Eqty (a, b, lc)
   | PredVarB (i, a, b, lc) ->
@@ -2090,7 +2043,7 @@ let constructor_presentation = function
         (VarSet.union (fvs_formula phi') (fvs_typs (args @ c_args))) in
     let ((_, _, rev_vs, rev_eqs), c_args) = fold_map
         (fun (used, seen, vs, eqs) t ->
-           if not (is_numeric_sort (typ_sort t)) then (used, seen, vs, eqs), t else
+           if not (typ_is_numeric t) then (used, seen, vs, eqs), t else
            let index = num_unbox ~t2:t lc t in
            if List.mem index seen then
              let w = next_var used (typ_sort t) in
@@ -2202,7 +2155,7 @@ let connected ?(validate=fun _ -> ()) target (vs, phi) =
         | Eqty (TVar _, TVar _, _) as c ->
           let cvs = fvs_atom c in c, cvs, cvs
         | (Eqty (TVar v, t, _) | Eqty (t, TVar v, _)) as c
-          when typ_sort t = Type_sort ->
+          when typ_is_type t ->
           c, VarSet.singleton v, fvs_typ t
         | c -> let cvs = fvs_atom c in c, cvs, cvs)
       phi in
@@ -2232,9 +2185,6 @@ let connected ?(validate=fun _ -> ()) target (vs, phi) =
     pr_formula ans; *]*)
   VarSet.elements (VarSet.inter (fvs_formula ans) (vars_of_list vs)),
   ans
-
-let var_not_left_of q v t =
-  VarSet.for_all (fun w -> q.cmp_v v w <> Left_of) (fvs_typ t)
 
 (* If [v] is not a [bvs] parameter, the LHS variable has to be
    existential and not upstream (i.e. left of) of any RHS universal
@@ -2327,7 +2277,11 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         raise
           (Contradiction (Type_sort, "Type sort mismatch",
                           Some (t1, t2), loc))
-      | (TVar v as t1, t2 | t2, (TVar v as t1))
+      | (TVar v as t1), t2 when var_sort v <> Type_sort ->
+        raise
+          (Contradiction (Type_sort, "Type sort mismatch",
+                          Some (t1, t2), loc))
+      | ((Fun _ | TCons _) as t2), (TVar v as t1)
         when var_sort v <> Type_sort ->
         raise
           (Contradiction (Type_sort, "Type sort mismatch",
@@ -2337,7 +2291,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         when is_old_notex v ->
         raise (Contradiction (Type_sort, "Should not be existential",
                               Some (tv, t), loc))        
-      | (TVar v as tv, t | t, (TVar v as tv))
+      | (TVar v as tv), t when VarSet.mem v (fvs_typ t) ->
+        raise (Contradiction (Type_sort, "Occurs check fail",
+                              Some (tv, t), loc))
+      | ((Fun _ | TCons _) as t), (TVar v as tv)
         when VarSet.mem v (fvs_typ t) ->
         raise (Contradiction (Type_sort, "Occurs check fail",
                               Some (tv, t), loc))
@@ -2433,13 +2390,13 @@ let subst_of_cnj ?(elim_uni=false) q cnj =
       (function
         | Eqty (TVar v, t, lc)
           when (elim_uni || not (q.uni_v v))
-            && subsort (typ_sort t) (var_sort v)
+            && typ_fits_sort t (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))
         | Eqty (t, TVar v, lc)
           when (elim_uni || not (q.uni_v v))
-            && subsort (typ_sort t) (var_sort v)
+            && typ_fits_sort t (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))

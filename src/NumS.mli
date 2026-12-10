@@ -80,7 +80,8 @@ val more_general : bool ref
     a jump at the given threshold with the given height
     i.e. [a*k + a*1_{b<=k}]. Default [`LinThres (2, 2.0)]. *)
 val complexity_scale : [`LinThres of float * float | `Pow of float] ref
-(** Twice as many angles of rotation are tried out for *)
+(** Upper bound on the integer weights used to combine each pair of faces
+    at a ridge in disjunction elimination. Default [3]. *)
 val disjelim_rotations : int ref
 (** How many opti atoms: [x = min(a, b)], [x = max(a, b)] in a
     postcondition. *)
@@ -115,15 +116,17 @@ val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 val abd_candidates_flag : bool ref
-type abd_flags = {
-  timeout : bool;
-  candidates : bool;
-  fail : bool;
-}
-val save_abd_flags : unit -> abd_flags
-val restore_abd_flags : abd_flags -> unit
+
+(** Save all solver flags. *)
+val save_abd_flags : unit -> Defs.solver_flags
+
+(** Restore or clear only the numeric flags. *)
+val restore_abd_flags : Defs.solver_flags -> unit
 val clear_abd_flags : unit -> unit
-val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
+
+(** Merge the earlier numeric flags into the later snapshot. *)
+val merge_abd_flags : Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flags
+
 (** Bound a retry of numeric abduction by the shared retry candidate pool,
     defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
     [None] (and emits a trace limit line when [check] is given) when the
@@ -273,8 +276,11 @@ val satisfiable_sorted : ?max_rows:int -> ?max_points:int -> NumDefs.formula -> 
     unbounded coordinates and point-budget exhaustion still answer [true]. *)
 val satisfiable_sorted_charged :
   charge:(int -> unit) -> ?on_limit:bool -> ?max_points:int -> NumDefs.formula -> bool
-(* States computed by [satisfiable] should be used, to match the variable
-   ordering. *)
+
+(** Use a state computed by {!satisfiable} to match the variable ordering.
+    With [round_int = true], elimination may round bounds on integer rows
+    to prove implications over integer indices. The default is rational
+    elimination. *)
 val implies_cnj : ?max_rows:int -> ?round_int:bool -> state -> NumDefs.formula -> bool
 val implies_cnj_charged :
   charge:(int -> unit) -> ?round_int:bool -> state -> NumDefs.formula -> bool
@@ -306,10 +312,17 @@ val bounded_integer_points :
   max_rows:int -> max_points:int -> NumDefs.term -> NumDefs.formula list -> Defs.loc ->
   NumDefs.term list
 (** Return a linear cell if it is equivalent under [admission] to the
-    nonempty projection. No variable in [vars] may occur in the admission. *)
+    nonempty projection. No variable in [vars] may occur in the admission.
+    Generated rows, case visits, and candidate implication checks draw
+    from the same [max_rows] budget. *)
 val project_single_cell :
   ?max_rows:int -> vars:Defs.VarSet.t -> admission:NumDefs.formula ->
   NumDefs.formula -> NumDefs.formula option
+
+(** Keep equations and inequalities in their original order. Their terms
+    may contain products. *)
+val linear_atoms : NumDefs.formula -> NumDefs.formula
+
 (** Check a numeric value alias after identifying the requested public tuple. *)
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
 (** A definition of a hidden index: a linear term, or the absolute value

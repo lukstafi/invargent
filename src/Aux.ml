@@ -12,10 +12,12 @@ let (%) f g x = f (g x)
 let (%>) f g x = g (f x)
 let (|>) x f = f x
 
-let rec gcd a b =
-  if b > a then gcd b a
-  else if b = 0 then a
-  else gcd b (a mod b)
+let gcd a b =
+  (* Reduce signed remainders so the loop never needs to negate [min_int].
+     If the final magnitude exceeds [max_int], [abs] returns [min_int]. *)
+  let rec loop a b =
+    if b = 0 then abs a else loop b (a mod b) in
+  loop a b
 
 let lcm a b = (a * b) / gcd a b
 
@@ -537,6 +539,11 @@ let pr_some pr_a ppf = function
 
 let pr_ints ppf ints =
   pr_sep_list "," (fun ppf -> fprintf ppf "%d") ppf (Ints.elements ints)
+
+let contains text part =
+  let n = String.length text and m = String.length part in
+  let rec at i = i + m <= n && (String.sub text i m = part || at (i + 1)) in
+  at 0
 
 (** Equality of texts up to runs of whitespace. [Format] breaks
     lines differently across OCaml releases, so tests comparing printed

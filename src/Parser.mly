@@ -40,8 +40,7 @@ let negate_coefficient j =
 
 let fraction j k =
   if k=0 then raise (Report_toplevel ("Zero denominator in a numeric index", Some (get_loc ())));
-  (* Numeric code assumes a positive denominator: [NumDefs.denom] does not
-     return on a negative one. *)
+  (* Numeric routines assume positive denominators. *)
   if k>0 then j,k else
     (* Reduce first: [min_int/-2] fits once reduced. *)
     let r = Ratio.normalize_ratio (Ratio.create_ratio (Big_int.big_int_of_int j) (Big_int.big_int_of_int k)) in
@@ -112,7 +111,7 @@ let extract_datatyp allvs loc = function
       | TVar v as t ->
         if not (VarSet.mem v used) then (VarSet.add v used, phi), v
         else
-          let v' = next_var (VarSet.union used allvs) (typ_sort t) in
+          let v' = next_var (VarSet.union used allvs) (var_sort v) in
           (VarSet.add v' used, Eqty (t, TVar v', loc)::phi), v'
       | Alien (Num_term (NumDefs.Lin (1,1,v) as t)) ->
         if not (VarSet.mem v used) then (VarSet.add v used, phi), v
@@ -201,14 +200,14 @@ let to_num_term loc = function
     raise (Report_toplevel ("Syntax error: numeric operand expected", Some loc))
 
 let make_eq loc t1 t2 =
-  if typ_sort t1 = Lattice_sort || typ_sort t2 = Lattice_sort then
+  if typ_is_lattice t1 || typ_is_lattice t2 then
     let coerce = function
       | Alien (Order_term OrderDefs.Bot) -> Alien (Lattice_term LatticeDefs.Bot)
       | Alien (Order_term OrderDefs.Top) -> Alien (Lattice_term LatticeDefs.Top)
       | TCons (CNam name, []) -> Alien (Lattice_term (LatticeDefs.Const name))
       | t -> t in
     let t1 = coerce t1 and t2 = coerce t2 in
-    if typ_sort t1 = Lattice_sort && typ_sort t2 = Lattice_sort then
+    if typ_is_lattice t1 && typ_is_lattice t2 then
       A (Lattice_atom (LatticeDefs.Eq (to_lattice_term loc t1, to_lattice_term loc t2, loc)))
     else Eqty (t1, t2, loc)
   else Eqty (t1, t2, loc)
@@ -217,7 +216,7 @@ let make_leq loc t1 t2 =
   match t1, t2 with
   | Alien (Num_term n1), Alien (Num_term n2) ->
     A (Num_atom (NumDefs.Leq (n1, n2, loc)))
-  | _ when typ_sort t1 = Lattice_sort || typ_sort t2 = Lattice_sort ->
+  | _ when typ_is_lattice t1 || typ_is_lattice t2 ->
     A (Lattice_atom (LatticeDefs.Leq (to_lattice_term loc t1, to_lattice_term loc t2, loc)))
   | _ ->
     (match to_order_term_opt t1, to_order_term_opt t2 with

@@ -49,9 +49,35 @@ dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3, latexmk, acmart)
+dune build @paper-check # check the same build in a sandbox without updating the draft files
 dune build @doc-private # build the API documentation into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
+
+For a compiler-only build of a pre-Dune revision, start in a separate checkout
+or source export. On `3804807~1`, use the OCaml 5 source edits from `ae3b6fd`
+as a guide. Rename the identifier `nonrec` to `nonrecursive_branch`, replace
+`Pervasives` with `Stdlib` and `Array.create` with `Array.make`, and use
+`String.capitalize_ascii` and `String.uncapitalize_ascii` in place of the old
+functions. Apply the library name changes to the embedded OCaml in any examples
+you plan to run. Use `(lang dune 3.0)` for `dune-project` and add this
+`src/dune`:
+
+```lisp
+(ocamllex Lexer)
+(ocamlyacc Parser)
+(executable
+ (name InvarGenT)
+ (modules (:standard \ Tests TermsTest InferTest OrderSTest NumSTest
+            AbductionTest DisjElimTest InvariantsTest InvarGenTTest))
+ (libraries num)
+ (flags (-g)))
+```
+
+`dune build src/InvarGenT.exe` produces `_build/default/src/InvarGenT.exe`.
+The recipe stops at the compiler executable. To run the old test suite,
+port its OUnit dependencies and see `ae3b6fd` for the changes to comparisons
+of printed output.
 
 The tests give each checker query 10 s of wall-clock time, a limit measured on an Apple M4 Pro. On a machine that is slower per core, a case can come back undecided. `INVARGENT_CHECK_TIMEOUT_MS=60000 dune test` runs the tests with the limit CI uses.
 
@@ -63,9 +89,14 @@ A definition may carry a written type scheme, as in `let rec f : ∀n[0 ≤ n]. 
 
 `let rec` binds a value: a function, a constructor applied to values, or another variable. The constructor's arguments may mention the bound name, as in `let rec ones = C (1, ones)`. A toplevel `let` generalizes its type only when it binds a value, and a toplevel call must have a type without variables. A value here is a variable, a literal, a function, a constructor applied to values, arithmetic on values, or a `let` or a `match` of values. The thesis's calculus writes recursion as `μx.v` for a value `v`. The restriction is also what keeps array bounds sound: a call such as `array_make 1 f` builds an array that can be updated, and generalizing its type would let one cell be written at one index and read at another.
 
-Running `invargent` and the tests also needs the SMT solver [z3](https://github.com/Z3Prover/z3) on `PATH` (`brew install z3`, `apt-get install z3`). Before any file is written, an independent checker regenerates the typing constraint of the annotated program from the plain typing rules and sends each obligation to the solver. Integer indices are SMT `Int` and rational indices are `Real`. When a nonlinear obligation mentions a `num` variable, an `Unsat` answer over `Real` proves validity over the rationals, while a `Sat` answer or a residual `num` existential becomes undecided so irrational solutions cannot pass as rational witnesses or countermodels. One rule goes beyond them: a definition that fails is checked again assuming, for each argument of a datatype type, the bounds on its indices that every value of the datatype satisfies. The checker derives these bounds from the program's constructors itself. An obligation that fails, or that the solver cannot decide, rejects the program and names the branch. Where the search chose a type the program does not record, such as the parameters of a package or the hidden indices of a cyclic value at a use, inference exports its choice and the checker checks the obligation at that choice, without the quantifier. `-no_check` turns the checker off. `-check_solver` picks another solver, such as `cvc5 --incremental`. `-check_rlimit` sets the solver's resource limit per obligation, which gives the same verdict on every machine. `-check_timeout` sets a time limit in milliseconds for each solver query and a shared budget for diagnosis queries (default 10000). Under z3, each tactic of a quantified query's portfolio gets the full limit, so one query can take up to three times `-check_timeout`. An obligation that requires several queries (such as term-witness checks for order or lattice existentials) can take several times that. With `-check_timeout 0`, the solver's resource limit alone bounds each query, including diagnosis. `-check_log` writes the solver session to a file.
+Running `invargent` and the tests also needs the SMT solver [z3](https://github.com/Z3Prover/z3) on `PATH` (`brew install z3`, `apt-get install z3`). Before any file is written, an independent checker regenerates the typing constraint of the annotated program from the plain typing rules and sends each obligation to the solver. Integer indices are SMT `Int` and rational indices are `Real`. When a nonlinear obligation mentions a `num` variable, an `Unsat` answer over `Real` proves validity over the rationals, while a `Sat` answer or a residual `num` existential becomes undecided so irrational solutions cannot pass as rational witnesses or countermodels. One rule goes beyond them: a definition that fails is checked again assuming, for each argument of a datatype type, the bounds on its indices that every value of the datatype satisfies. The checker derives these bounds from the program's constructors itself. An obligation that fails, or that the solver cannot decide, rejects the program and names the branch. Where the search chose a type the program does not record, such as the parameters of a package or the hidden indices of a cyclic value at a use, inference exports its choice and the checker checks the obligation at that choice, without the quantifier. `-no_check` turns the checker off. `-check_solver` picks another solver, such as `cvc5 --incremental`. `-check_rlimit` sets the base resource limit per solver query (default 1000000). Z3 uses ten times this limit for plain queries, `default`, and `qsat`, and a hundred times for `qe`. With the same solver version and a resource limit alone, as with `-check_timeout 0`, queries give the same verdict across machines. `-check_timeout` sets a time limit in milliseconds for each solver query and a shared budget for diagnosis queries (default 10000). Under z3, each tactic of a quantified query's portfolio gets the full limit, so one query can take up to three times `-check_timeout`. An obligation that requires several queries (such as term-witness checks for order or lattice existentials) can take several times that. With `-check_timeout 0`, the solver's resource limit alone bounds each query, including diagnosis. `-check_log` writes a single SMT-LIB transcript with a `(reset)` at the start of each solver session. Run `z3 -smt2 file.smt2` to replay a z3 log through EOF.
 
 By default, `invargent foo.gadt` writes `foo.gadti` and `foo.ml` beside the input and compiles `foo.ml` with `ocamlc -c`. If `foo.ml` already exists, `invargent` leaves it untouched without verifying it unless `-overwrite_ml` is passed. If `ocamlc` rejects a generated `.ml`, `invargent` moves the failing file to `foo.ml.failed` for inspection and exits non-zero, so a rerun without `-overwrite_ml` regenerates and rechecks it. `-no_ml` skips OCaml export, and `-no_verif` skips compilation.
+
+To reproduce an annotated `.ml.target`, use `-full_annot -overwrite_ml` and
+the inference options of that fixture's `test_case`. For example,
+`only_guarded_arm` also needs `-allow_dead_code`. The comparison allows
+differences in layout.
 
 `-horn file.smt2` writes the typing constraint as constrained Horn clauses in SMT-LIB 2, for CHC solvers such as Spacer (`z3 fp.engine=spacer`). The clauses keep the type shapes of the inferred answer. Each inferred numeric constraint becomes an unknown predicate: the precondition of a definition and the constraint of an existential type. A type scheme given in the source, on a toplevel or a local definition, stays as written. The file's header names each predicate and counts the clauses with an existential head, which ordinary CHC solvers do not accept. Integer-only nonlinear programs export with `; Arithmetic: nonlinear.` in the header; nonlinear rational programs are refused before writing a file so irrational models cannot enter the clauses. A CHC solver finds some solution, not the weakest one. So each definition that no later definition uses starts from the precondition InvarGenT inferred for it. `-horn_entry any` starts it from every input instead, and `-horn_entry none` gives it no start. `-horn_model model.smt2` checks a solver's solution, the `define-fun`s of its model, with the checker's solver. `-horn_check_answer` checks that InvarGenT's own answer solves the clauses, so the export asks no more than the problem InvarGenT solved. `-horn_int` writes, and checks solutions of, the integer reading of the clauses for solvers without reliable rational arithmetic, such as Eldarica. `bench/evaluate.py` runs all of this over the examples and tabulates the results (see `bench/README.md`).
 
@@ -79,8 +110,8 @@ CI pins z3 5.4.1 because resource counts depend on the solver version. Before ch
 
 ```sh
 dune exec src/Tests.exe -- \
-  -only-name 'a guard can move with an observed input' \
-  -only-name 'a native argument keeps a separating key available after doubling'
+  -only-name 'required verdict for moving_interval_guard' \
+  -only-name 'required verdict for moving_native_menu'
 ```
 
 `moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture tests](src/InvarGenTTest.ml) for the required verdicts.
@@ -90,6 +121,8 @@ To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` s
 For a recursive definition with a `test` and a guarded `assert false` arm, the numeric solver shares one `-guard_abduction_work` budget across comparison and call-key replays (8,000,000 by default). It counts abduction candidates and the rows derived by abduction and affine separator projections. With `-trace`, it reports the breakdown across separator projections, candidate validations, candidate attempts, candidate preparation, and other rows. The solver also stops after four required abductions exceed `-num_search_rows`. Either limit leaves inference without an answer unless the call-key admission check independently refutes the written contract. After four affine separator checks exceed their 1,000-row cap, the solver skips further separator projections for that definition while leaving the rest of the guarded search running.
 
 `-trace` prints each search pass (its number and elapsed CPU time) and each answering numeric abduction call (`TRACE num_abd`: its site, `main` or `postcond`, attempt `split`, `unsplit`, `unsplit-fallback`, or a constant retry, `round_int`, and `retry_used`/`retry_limit` when a retry pool is active or the answer came from a keep-dead retry) to stderr, flushing each line as it runs so a stopped run still shows where it was. When a retry pool owned by `NumS.with_retry_budget` or an internal abduction retry closes, it prints a paired `TRACE num_retry` line with the retry `kind` (such as `abd.rounded_retry`, `unsplit-fallback`, `keep-dead`, `const-retry-global`, or `const-retry-local`), candidates spent, limit, and whether the pool ran out, so failed retries are visible too. It also prints each negative numeric proposal at `Abduction.neg_num`, showing the atoms sent to search and the atoms kept or dropped in the answer.
+
+`TRACE num_abd witness-order` records the source inequality and the leading derived row it displaces. The search promotes the source inequality when a source extremum shares its private witness.
 
 `-trace_answers` prints each pass's proposed predicate answers to stderr, one line per predicate variable (`TRACE answer pass=N [restart] [retry] [supplier] kind=pre|post Xk = ... t=...s`), along with each `TRACE item` header. Pass-level `restart`, `retry`, and `supplier` tags appear on the answer lines; whole-solve retries (`TRACE solve retry=...`) appear only when `-trace` is also given. Passing `-trace` alone omits `TRACE answer` lines, and passing both flags interleaves them with the pass and abduction lines.
 

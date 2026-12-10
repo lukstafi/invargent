@@ -1094,7 +1094,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       if annotate_lam_clauses cls
       then preserve := a1::a2:: !preserve;
       Ex (vars_of_list [a1; a2], cn),
-      Lam ([a1, a2], cls, loc)
+      Lam ((a1, a2), cls, loc)
     | AssertFalse loc as e -> A [CFalse loc], e
     | RuntimeFailure (e, loc) ->
       let cn, e = aux gamma ty_string e in
@@ -1152,7 +1152,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Inferred), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Inferred), x, e1, e2, loc)
     | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
       (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
@@ -1178,7 +1178,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
       let cn2, e2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
-          | Eqty (t, _, _) -> typ_sort t <> Type_sort
+          | Eqty (t, _, _) -> not (typ_is_type t)
           | _ -> true) sig_cn in
       let def_cn =
         All (anchor_vars,
@@ -1186,7 +1186,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                  Impl ([chi_b], cn_and (A (signature_shape @ sig_cn))
                          (impl precondition cn1)))) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Written), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Written), x, e1, e2, loc)
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1278,9 +1278,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let alttr () = elim_extype := (p, None) :: !elim_extype in
       let disjs =
         (VarSet.empty, altcn, [plain], alttr)::disjs in
-      (* FIXME: explain in the doc. Change [iexpr] from [int expr]
-         to [int list expr]. Exactly one [chi_id] in the list will be
-         present in the solution. *)
       (*[* Format.printf
         "constr_gen-Letin: [%d] t=%a@\ndisjs=@ %a@\n%!%!"
         count pr_ty t (pr_sep_list " ∨" (pr_disj_cnstrnt b0)) disjs;
@@ -1501,7 +1498,7 @@ let interval_call_key arrow body bands =
     let singles = function _::_::_ as bs -> List.map (fun b -> [b]) bs | _ -> [] in
     let on_guard () = match scheme with
       | _,_,[TCons (n,[_])],_,_ when n=integertype &&
-          List.for_all (fun t -> is_numeric_sort (typ_sort t)) actuals ->
+          List.for_all typ_is_numeric actuals ->
         (match unique_sorted (observed_bands arrow body bands) with
          | [] -> [] | bs -> List.map (fun bands -> Exclude_bands bands) (bs :: singles bs))
       | _ -> [] in
@@ -1571,7 +1568,7 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
     let definition = if assume_precondition && (sig_cn <> [] || written_local) then
         (* Type equalities determine the shape exported to OCaml. *)
         let type_eqs, precondition = List.partition (function
-            | Eqty (t, _, _) -> typ_sort t = Type_sort
+            | Eqty (t, _, _) -> typ_is_type t
             | _ -> false) sig_cn in
         let body facts =
           Impl ([chi_b], cn_and (A (signature_shape @ facts)) (impl precondition expr_cn)) in
@@ -1615,7 +1612,7 @@ let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
     let type_bs, _, type_phi, _ = envfrag_gen_pat_split 0 p ta in
     let extra = ref VarSet.empty in
     let type_eqs = List.filter_map (function
-        | Eqty (t1, t2, lc) when typ_sort t1 = Type_sort && typ_sort t2 = Type_sort ->
+        | Eqty (t1, t2, lc) when typ_is_type t1 && typ_is_type t2 ->
           Some (Eqty (erase_index_args extra t1, erase_index_args extra t2, lc))
         | _ -> None) type_phi in
     if type_eqs = [] then And []
@@ -1766,12 +1763,12 @@ type witness_scope = {
 let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
-  let typ_sch ren_names nice_sb ns =
+  let typ_sch ren_names nice_sb chi_id =
     (* A local [let rec] whose branches were all dead or pruned never entered
        the solver's predicate map; its unconstrained answer is vacuous. *)
     let ans =
-      match List.find_opt (fun (k,_) -> List.mem k ns) chi_sb with
-      | Some (_, ans) -> ans
+      match List.assoc_opt chi_id chi_sb with
+      | Some ans -> ans
       | None -> [], [] in
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
@@ -1812,34 +1809,25 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       and evs2, e2 = aux ws e2 in
       VarSet.union evs1 evs2,
       App (e1, e2, lc)
-    | Lam (ann, cls, lc) ->
+    | Lam ((a1, a2), cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       let evs = List.fold_left VarSet.union VarSet.empty evs in
       let ann =
         if annotate_lam_clauses cls
         then
-          let pair = match ann with
-            | [pair] -> Some pair
-            | _ ->
-              match List.find_opt
-                      (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann with
-              | Some _ as hit -> hit
-              | None ->
-                List.find_opt
-                  (fun (a, b) -> VarMap.mem a res_sb || VarMap.mem b res_sb) ann in
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
           let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
-          Option.map (fun (a1, a2) -> ann_type a1, ann_type a2) pair
+          Some (ann_type a1, ann_type a2)
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
-    | Letrec (docu, (ns, prov), x, e1, e2, lc) ->
+    | Letrec (docu, (chi_id, prov), x, e1, e2, lc) ->
       let vs_nice, local_sb, vs, nice_sb, tysch =
-        typ_sch ws.ren_names ws.nice_sb ns in
+        typ_sch ws.ren_names ws.nice_sb chi_id in
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
          already in scope enter [st.ren] for both [e1] and [e2], while the
          generalized variables [vs] enter [st.ren] only for [e1]. *)
@@ -1923,12 +1911,6 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
-  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))
-     | Alien (Order_term (OrderDefs.OVar _))
-     | Alien (Lattice_term (LatticeDefs.LVar _))),
-    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))
-     | Alien (Order_term (OrderDefs.OVar w))
-     | Alien (Lattice_term (LatticeDefs.LVar w))) when w = v -> Some []
   | TCons (c1, o_args), TCons (c2, s_args)
     when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
@@ -1943,7 +1925,9 @@ let rec path_to v opened solved =
     (match path_to v oa sa with
      | Some path -> Some (0 :: path)
      | None -> Option.map (fun path -> 1 :: path) (path_to v or_ sr))
-  | _ -> None
+  | _ ->
+    if var_of_typ solved = Some v && Option.is_some (var_of_typ opened)
+    then Some [] else None
 
 (* The parameters of each package the definition opens, as the search
    solved them: over the enclosing definitions' indices and the indices of
@@ -2096,8 +2080,10 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
 
 let numeric_admission phi = List.map (function
     | Terms.A (Num_atom a) -> a
-    | Eqty (a,b,lc) when is_numeric_sort (typ_sort a) && is_numeric_sort (typ_sort b) ->
-      NumDefs.Eq (NumS.num_of a,NumS.num_of b,lc)
+    | Eqty (a,b,lc) ->
+      (match num_term_of a, num_term_of b with
+       | Some a, Some b -> NumDefs.Eq (a,b,lc)
+       | _ -> raise Not_found)
     | _ -> raise Not_found) phi
 
 (* Pack tight-opening definitions into witness terms and resolved references. *)
@@ -2130,7 +2116,7 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
   preserving_fresh_ids @@ fun () ->
   match ty with
   | TCons (_,ts) when List.length ts=List.length args &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) (ts @ args) ->
+      List.for_all typ_is_numeric (ts @ args) ->
     (try
        let fvs,ren = freshening vs in
        let phi' = hvsubst_formula ren phi and ts' = List.map (hvsubst_typ ren) ts in
@@ -2155,7 +2141,7 @@ let covers_numeric_alias actual written loc =
   let _,premise,expected = freshen_val_scheme written in
   match result,expected with
   | TCons (name,ts),TCons (head,us) when head=name && List.length ts=List.length us &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) (ts @ us) &&
+      List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
        let eqs = List.map2 (fun t u -> NumDefs.Eq (NumS.num_of t,NumS.num_of u,loc)) ts us in
@@ -2220,10 +2206,10 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
     | TCons (c1, args1), TCons (c2, args2)
       when c1 = c2 && List.length args1 = List.length args2 ->
       List.fold_left2 match_typ acc args1 args2
-    | _ when is_numeric_sort (typ_sort a) && is_numeric_sort (typ_sort b) ->
+    | _ when typ_is_numeric a && typ_is_numeric b ->
       (match index_variable a with
        | Some v when VarSet.mem v gvs_set && not (VarMap.mem v num_sb) &&
-                     subsort (typ_sort b) (var_sort v) ->
+                     typ_fits_sort b (var_sort v) ->
          VarMap.add v (NumS.num_of b) num_sb, typ_sb, eqs
        | _ ->
          num_sb, typ_sb, NumDefs.Eq (NumS.num_of a, NumS.num_of b, loc) :: eqs)
@@ -2282,7 +2268,7 @@ let project_call_signature bound signature arrow =
      | Failure msg when msg = "int_of_big_int" -> signature
 
 let rec has_num_sort = function
-  | t when is_numeric_sort (typ_sort t) -> true
+  | t when typ_is_numeric t -> true
   | Fun (a, b) -> has_num_sort a || has_num_sort b
   | TCons (_, ts) -> List.exists has_num_sort ts
   | _ -> false
@@ -2503,7 +2489,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
     | value when observed values value -> []
     | _ -> raise Not_found in
   match return_type arrow with
-  | TCons (Extype i,[t]) when is_numeric_sort (typ_sort t) ->
+  | TCons (Extype i,[t]) when typ_is_numeric t ->
     (try
        let admission = numeric_admission admission and key = NumS.num_of t in
        List.concat_map (fun e ->
@@ -2640,7 +2626,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
   !found
 
-(* Collects concrete integer argument tuples from direct, unconditionally
+(* Collects tuples of concrete integer indices from direct, unconditionally
    evaluated calls to [name] in [tests]. Discards continuations after
    [AssertFalse] and [RuntimeFailure] initializers to match constraint
    generation. *)
@@ -2653,7 +2639,7 @@ let concrete_test_calls name written tests =
       let sb, rest = constructor_subst ~apply:true vs phi in
       if rest <> [] then None else
         let parts = List.map2 (fun t v ->
-            if not (is_numeric_sort (typ_sort t)) then Some [] else
+            if not (typ_is_numeric t) then Some [] else
               match VarMap.find_opt v sb with
               | Some (Alien (Num_term (Cst (n, 1))), _) -> Some [Cst (n, 1)]
               | _ -> None) ts pvs in
@@ -2661,7 +2647,9 @@ let concrete_test_calls name written tests =
         else Some (concat_map (function Some xs -> xs | None -> []) parts)
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
-    | TCons (n, [t]), e when n = integertype && is_numeric_sort (typ_sort t) ->
+    (* [Integer] is the argument type. [const_int] reads a [Num] literal
+       or a literal scaled by [NumCoef]. *)
+    | TCons (n, [t]), e when n = integertype && typ_is_numeric t ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
       when n = tuple && m = tuple && List.length ts = List.length es ->
@@ -2705,7 +2693,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
-    | _ when is_numeric_sort (typ_sort left) && is_numeric_sort (typ_sort right) ->
+    | _ when typ_is_numeric left && typ_is_numeric right ->
       [NumS.num_of left,NumS.num_of right]
     | Fun (a,b),Fun (c,d) -> align a c @ align b d
     | TCons (a,xs),TCons (b,ys) when a=b && List.length xs=List.length ys ->
@@ -2722,7 +2710,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
     let inputs = align (args arrow) (args written) and outputs = align (return_type arrow) package in
     let positions = inputs @ outputs in
     let tag = match package with
-      | TCons ((Extype _ as tag),ts) when List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts -> tag
+      | TCons ((Extype _ as tag),ts) when List.for_all typ_is_numeric ts -> tag
       | _ -> raise Not_found in
     let vars,phi,fields,_,output_slots = freshen_cns_scheme (Hashtbl.find sigma tag) in
     if List.length output_slots <> List.length outputs then raise Not_found;
@@ -2996,6 +2984,7 @@ let problem_gamma p = p.ctx.gamma
 let problem_reusable_cycles p = p.ctx.reusable_cycle_schemes
 let problem_enabled p s = p.ctx.enabled s
 let problem_peek_enabled p s = p.ctx.peek_enabled s
+let problem_value_bounds_computed p = Lazy.is_val p.ctx.value_families
 let problem_with_contract contract p = { p with contract }
 
 let direct_answer fc = Direct fc
@@ -3736,13 +3725,13 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         | Fun (a1, r1), Fun (a2, r2) -> eq loc a1 a2; eq loc r1 r2
         | _ -> keep_eq loc t1 t2
     and keep_eq loc t1 t2 =
-      if typ_sort t1 = Order_sort && typ_sort t2 = Order_sort then
+      if typ_is_order t1 && typ_is_order t2 then
         residual := Terms.A (Order_atom (OrderDefs.Eq (
             order_unbox ~t2 loc t1, order_unbox ~t2:t1 loc t2, loc))) :: !residual
-      else if typ_sort t1 = Lattice_sort && typ_sort t2 = Lattice_sort then
+      else if typ_is_lattice t1 && typ_is_lattice t2 then
         residual := Terms.A (Lattice_atom (LatticeDefs.Eq (
             lattice_unbox ~t2 loc t1, lattice_unbox ~t2:t1 loc t2, loc))) :: !residual
-      else if typ_sort t1 = Type_sort && typ_sort t2 = Type_sort then
+      else if typ_is_type t1 && typ_is_type t2 then
         residual := Eqty (t1, t2, loc) :: !residual
     in
     let rec pass ls =
@@ -3764,12 +3753,12 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let order_atoms phi = map_some (function
       | Terms.A (Order_atom a) -> Some a
-      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
+      | Eqty (t1, t2, lc) when typ_is_order t1 && typ_is_order t2 ->
         Some (OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc))
       | _ -> None) phi in
   let lattice_atoms phi = map_some (function
       | Terms.A (Lattice_atom a) -> Some a
-      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort && typ_sort t2 = Lattice_sort ->
+      | Eqty (t1, t2, lc) when typ_is_lattice t1 && typ_is_lattice t2 ->
         Some (LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc))
       | _ -> None) phi in
 
@@ -3819,10 +3808,10 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
 
   let rec match_forced_eqs loc t1 t2 =
     match t1, t2 with
-    | _ when typ_sort t1 = Order_sort && typ_sort t2 = Order_sort ->
+    | _ when typ_is_order t1 && typ_is_order t2 ->
       [Terms.A (Order_atom (OrderDefs.Eq (
            order_unbox ~t2 loc t1, order_unbox ~t2:t1 loc t2, loc)))]
-    | _ when typ_sort t1 = Lattice_sort && typ_sort t2 = Lattice_sort ->
+    | _ when typ_is_lattice t1 && typ_is_lattice t2 ->
       [Terms.A (Lattice_atom (LatticeDefs.Eq (
            lattice_unbox ~t2 loc t1, lattice_unbox ~t2:t1 loc t2, loc)))]
     | TCons (c1, a1), TCons (c2, a2)
@@ -3835,11 +3824,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   let rec skeleton_of skel_idx = function
     | TCons (c, args) -> TCons (c, List.map (skeleton_of skel_idx) args)
     | Fun (a, b) -> Fun (skeleton_of skel_idx a, skeleton_of skel_idx b)
-    | t when typ_sort t = Order_sort ->
+    | t when typ_is_order t ->
       let v = fresh Order_sort in
       skel_idx := VarSet.add v !skel_idx;
       TVar v
-    | t when typ_sort t = Lattice_sort ->
+    | t when typ_is_lattice t ->
       let v = fresh Lattice_sort in
       skel_idx := VarSet.add v !skel_idx;
       TVar v
@@ -5150,7 +5139,18 @@ let normalize_with_arms q cn =
            let dead, sb =
              try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
              with Contradiction _ as e ->
-               if !nodeadcode then (deadcode_flag := true; raise e)
+               if !nodeadcode then (
+                 let unifies cnj =
+                   match unify cnj with
+                   | _ -> true
+                   | exception Contradiction _ -> false in
+                 if prem <> [] then (
+                   (* [flat_cn] prefixes [guard_cnj] with [concl]. Only the
+                      enclosing constraints and premise determine reachability. *)
+                   let entry_guard = List.drop (List.length concl) guard_cnj in
+                   if unifies entry_guard && not (unifies (entry_guard @ prem))
+                   then deadcode_flag := true);
+                 raise e)
                else true, VarMap.empty in
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =

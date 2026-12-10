@@ -37,6 +37,10 @@ with `runpy.run_path`, from their source with these changes made in memory:
 At the end the driver prints each program with its time and its differences,
 then one line starting `replay:`, and exits 0.
 
+For an assertion whose message is a CompletedProcess, the report shows the
+exit status and the tails of the captured streams. Other assertion messages
+keep their ordinary representation.
+
 Report mode does not hide what cannot be a compiler's doing. A failed
 assertion before the driver's first compiler run, and an exception raised
 while the latest program meets every expectation, propagate as usual. If one
@@ -97,6 +101,11 @@ def sorted_indices(compiler):
         help_text = subprocess.run([compiler, "-help"], text=True, capture_output=True, check=True).stdout
         _sorted_indices_cache[key] = "-num_is" not in help_text
     return _sorted_indices_cache[key]
+
+
+def float_options(compiler):
+    """Select the float representation on compilers with a global numeric mode."""
+    return () if sorted_indices(compiler) else ("-num_is", "float")
 
 
 def index_names(compiler):
@@ -367,8 +376,14 @@ class _Replay:
         where = f"{file}:{line}"
         if not self.programs:
             raise AssertionError(f"{where}: {detail}" if detail is not None else where)
-        self.record(self.own() or self.unattributed,
-                    f"{where}: {detail!r}" if detail is not None else f"{where}: assertion failed")
+        if isinstance(detail, subprocess.CompletedProcess):
+            stdout_tail = detail.stdout[-120:] if detail.stdout is not None else None
+            stderr_tail = detail.stderr[-120:] if detail.stderr is not None else None
+            message = (f"CompletedProcess(returncode={detail.returncode}, "
+                       f"stdout_tail={stdout_tail!r}, stderr_tail={stderr_tail!r})")
+        else:
+            message = repr(detail) if detail is not None else "assertion failed"
+        self.record(self.own() or self.unattributed, f"{where}: {message}")
 
     def mark(self):
         return getattr(self.local, "count", 0)

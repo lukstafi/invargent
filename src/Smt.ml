@@ -273,10 +273,7 @@ let is_pred_atom = function
 (** Second-order atoms other than predicate applications ([PredVarB],
     [NotEx], [RetType]) have no first-order reading and raise
     [Unprintable]. *)
-let num_of_typ = function
-  | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
-  | Alien (Num_term t) -> Some t
-  | _ -> None
+let num_of_typ = Terms.num_term_of
 
 let fields = ref (fun (_ : cns_name) (_ : int) -> None)
 
@@ -328,7 +325,7 @@ let atom = function
     (match num_of_typ a, num_of_typ b with
      | Some a, Some b -> num_atom (NumDefs.Eq (a, b, loc))
      | _ ->
-       if typ_sort a = Lattice_sort && typ_sort b = Lattice_sort then
+       if typ_is_lattice a && typ_is_lattice b then
          match !horn_lattice_scope with
          | Some k -> "(" ^ lat_eq_sym k ^ " " ^ typ a ^ " " ^ typ b ^ ")"
          | None -> "(= " ^ typ a ^ " " ^ typ b ^ ")"

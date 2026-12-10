@@ -110,7 +110,7 @@ let generalize tbl t =
          the scheme (see [rewrite_ex]), or given. *)
       | TCons (Extype e, args) ->
         TCons (Extype e, List.map (fun t ->
-            if is_numeric_sort (typ_sort t) then t else go t) args)
+            if typ_is_numeric t then t else go t) args)
       | TCons (c, args) -> TCons (c, List.map go args) in
   go t
 
@@ -128,7 +128,7 @@ let num_vars_in_order tys =
 
 let numeric_atom = function
   | A (Num_atom _) -> true
-  | Eqty (t, _, _) -> is_numeric_sort (typ_sort t)
+  | Eqty (t, _, _) -> typ_is_numeric t
   | _ -> false
 
 (* Types in the header. An existential type prints as its name and
@@ -173,10 +173,7 @@ let describe name ty args =
    parameters, as terms over the new variables. *)
 let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
-let is_num_typ t = is_numeric_sort (typ_sort t)
-
-let leaf atom =
-  {Checker.atom; ctx = {Checker.item = ""; arm = None}; kind = Checker.Other; what = ""}
+let is_num_typ t = typ_is_numeric t
 
 let rec ex_uses acc = function
   | TVar _ | Alien _ -> acc
@@ -220,7 +217,7 @@ let params_determine_vars nums =
   let vars = fvs_typs nums in
   let _, copies = Checker.renaming (VarSet.elements vars) in
   let equal_params = List.map (fun t ->
-      leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
+      Checker.mk_leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
   let undetermined, _, _ = Checker.one_point vars equal_params in
   VarSet.is_empty undetermined
 
@@ -694,7 +691,7 @@ let reject_nonlinear_rational annot =
         fail loc (pr_to_str NumDefs.pr_atom a)
     | Eqty (t1, t2, lc) ->
       let loc = if lc = dummy_loc then fallback_loc else lc in
-      (match Checker.num_term_of t1, Checker.num_term_of t2 with
+      (match Terms.num_term_of t1, Terms.num_term_of t2 with
        | Some a, Some b ->
          if NumDefs.is_nonlinear_rational_diff a b then
            fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
@@ -864,7 +861,7 @@ let clause ~lattice kind prems goal_text goal ob =
 let rec eliminate_premises f =
   match f with
   | Checker.All (vs, Checker.Imp (prem, body)) ->
-    let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map leaf prem) in
+    let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map Checker.mk_leaf prem) in
     let body, restored_vs, restored_eqs = Checker.subst_f_pruning sb body in
     let flex = VarSet.union flex restored_vs in
     let prem = restored_eqs @ List.map (fun l -> l.Checker.atom) prem in
@@ -875,7 +872,7 @@ let rec eliminate_premises f =
   | Checker.Imp (prem, g) ->
     (* No variable to bind, but equations between constructor terms still
        decompose, and identities drop. *)
-    let _, _, prem = Checker.one_point VarSet.empty (List.map leaf prem) in
+    let _, _, prem = Checker.one_point VarSet.empty (List.map Checker.mk_leaf prem) in
     let prem = List.map (fun l -> l.Checker.atom) prem in
     if List.exists clash prem then Checker.Conj [] else
       Checker.imp prem (eliminate_premises g)
@@ -952,7 +949,7 @@ let rec decompose atom =
      | Fun (a1, r1), Fun (a2, r2) ->
        decompose (Eqty (a1, a2, loc)) @ decompose (Eqty (r1, r2, loc))
      | _ ->
-       match Checker.num_term_of t1, Checker.num_term_of t2 with
+       match Terms.num_term_of t1, Terms.num_term_of t2 with
        | Some x, Some y
          when Checker.Lin.(is_zero (add (of_term x) (scale (Num.num_of_int (-1)) (of_term y)))) ->
          []
@@ -971,7 +968,7 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
       (VarSet.union (fvs_formula ob.prems) (Checker.fvs_f ob.goal)) in
   (* Every variable of an obligation is universal: equations in the
      premise substitute, and decompose between constructor terms. *)
-  let _, sb, prems = Checker.one_point all (List.map leaf ob.prems) in
+  let _, sb, prems = Checker.one_point all (List.map Checker.mk_leaf ob.prems) in
   let goal, _, restored_eqs = Checker.subst_f_pruning sb ob.goal in
   let prems = restored_eqs @ List.map (fun l -> l.Checker.atom) prems in
   if List.exists clash prems then [] else
@@ -1128,7 +1125,9 @@ let read_file fname =
     obligations are the exported clauses; with [~full] they are the
     checker's obligations for the abstracted program and its entries,
     before the export's eliminations, which the solver decides only for
-    small programs. Raises [Checker.Rejected] when an obligation fails. *)
+    small programs. The checker uses parsed facts for the predicates
+    each obligation references, including their helper dependencies.
+    Raises [Checker.Rejected] when an obligation fails. *)
 let check_model ?(full=false) annot =
   with_mode @@ fun () ->
   let defs = definitions_named (read_file !model_file) in
@@ -1152,13 +1151,8 @@ let check_model ?(full=false) annot =
         raise (Report_toplevel
                  ("Horn: the model in " ^ !model_file ^ " does not define "
                   ^ pr.name, None))) !preds;
-  let quantified = List.exists (fun d ->
-      Smt.contains d "(forall" || Smt.contains d "(exists") defs in
   let order = order_of_annot_items annot in
-  let saved = !Checker.quantified_declarations in
-  Checker.quantified_declarations := quantified;
-  Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items);
+  Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items;
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 

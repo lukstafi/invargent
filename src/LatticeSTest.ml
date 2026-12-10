@@ -320,6 +320,16 @@ let tests = "LatticeS" >::: [
     assert_bool "strictly stronger than Bot <= e"
       (not (implies_cnj ~poset:p empty_state res_lower)));
 
+  "abduction clears stale flags when no branch has a goal" >:: (fun () ->
+    let saved_fail = !abd_fail_flag in
+    Fun.protect ~finally:(fun () -> abd_fail_flag := saved_fail) (fun () ->
+        abd_fail_flag := true;
+        let q = make_q () in
+        let ans = abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] in
+        assert_equal ([], []) ans;
+        assert_bool "abduction failure flag is clear" (not !abd_fail_flag)));
+
   "negation_elim, abduction semantic dedup, separate_subst, holds, and converge" >:: (fun () ->
     let p = poset_exn [["IO"]; ["Exn"]; ["Net"]] in
     with_lattice p @@ fun () ->
@@ -517,10 +527,7 @@ let tests = "LatticeS" >::: [
     assert_equal None
       (find_witness ~poset:p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
          [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
-    assert_bool
-      (Printf.sprintf "expected 0 < pool_size <= %d, got %d"
-         !witness_pool_limit !last_witness_pool_size)
-      (!last_witness_pool_size > 0 && !last_witness_pool_size <= !witness_pool_limit));
+    assert_equal ~printer:string_of_int !witness_pool_limit !last_witness_pool_size);
 
   "abduction prefers parameter variables over nonparam_vars and equality-preserving bounds over strict jumps" >:: (fun () ->
     let p = poset_exn [["A"]; ["B"]] in

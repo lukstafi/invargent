@@ -119,7 +119,7 @@ let () =
   let all_cases = collect_cases suite in
   List.iter (fun pat ->
       if pat = "" then fail_cli "Empty pattern for -only-name.";
-      if not (List.exists (fun (_, name) -> CheckerTest.contains name pat) all_cases) then
+      if not (List.exists (fun (_, name) -> Aux.contains name pat) all_cases) then
         fail_cli (Printf.sprintf "No test matches -only-name %S." pat))
     only_name;
   if !slice <> None && only_test <> [] then
@@ -128,7 +128,7 @@ let () =
     if only_name = [] then all_cases
     else
       List.filter (fun (_, name) ->
-          List.exists (fun pat -> CheckerTest.contains name pat) only_name)
+          List.exists (fun pat -> Aux.contains name pat) only_name)
         all_cases in
   (* Slices deal the cases out in rounds of n, reversing the order every
      other round (1..n, n..1, ...), so each slice gets a share of every

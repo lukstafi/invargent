@@ -17,31 +17,6 @@
    flags, and notes are outside this check (those aliases reach [alias_reuse]
    dynamically, and [CheckProgramFlags] validates flags and controls). *)
 
-let known_tags = ["cyclic"]
-let unparseable_fixtures = ["liquid_quicksort"]
-
-let validate_tags report name raw =
-  if raw = "" then Ok []
-  else
-    let seen = Hashtbl.create 4 in
-    let ok = ref true in
-    let tags = ref [] in
-    List.iter (fun tag ->
-        if tag = "" || tag <> String.trim tag then (
-          ok := false;
-          report (Printf.sprintf "%s: malformed tag list \"%s\"" name raw))
-        else if not (List.mem tag known_tags) then (
-          ok := false;
-          report (Printf.sprintf "%s: unknown tag \"%s\"" name tag))
-        else if Hashtbl.mem seen tag then (
-          ok := false;
-          report (Printf.sprintf "%s: duplicate tag \"%s\"" name tag))
-        else (
-          Hashtbl.replace seen tag ();
-          tags := tag :: !tags))
-      (String.split_on_char ',' raw);
-    if !ok then Ok (List.rev !tags) else Error ()
-
 let check_fixture report examples_dir name tags =
   let path = Filename.concat examples_dir (name ^ ".gadt") in
   if not (Sys.file_exists path) then
@@ -66,7 +41,7 @@ let check_fixture report examples_dir name tags =
                 "%s: tagged \"cyclic\" but has no direct constructor cycle" name)
     | _ -> ()
     | exception Defs.Report_toplevel ("Syntax error", _)
-      when List.mem name unparseable_fixtures && not tagged_cyclic -> ()
+      when ProgramManifest.is_untranslated name && not tagged_cyclic -> ()
     | exception Defs.Report_toplevel (msg, _) ->
       report (Printf.sprintf "%s: failed to parse fixture %s: %s" name path msg)
     | exception exn ->
@@ -85,21 +60,14 @@ let () =
   let report message =
     incr failures;
     Printf.eprintf "%s: %s\n" table message in
-  In_channel.with_open_text table (fun input ->
-      In_channel.input_lines input |> List.iteri (fun i line ->
-          if String.trim line <> "" && not (String.starts_with ~prefix:"#" line) then
-            match String.split_on_char '\t' line with
-            | [name; _; _; tags; _] when name <> "" ->
-              if Hashtbl.mem seen name then
-                report (Printf.sprintf "duplicate row for %s" name)
-              else
-                Hashtbl.replace seen name ();
-              (match validate_tags report name tags with
-               | Ok parsed_tags -> check_fixture report examples_dir name parsed_tags
-               | Error () -> ())
-            | _ ->
-              report (Printf.sprintf
-                        "line %d must have five tab-separated columns" (i + 1))));
+  ProgramManifest.iter_rows ~report table (fun name _ tags ->
+      if Hashtbl.mem seen name then
+        report (Printf.sprintf "duplicate row for %s" name)
+      else
+        Hashtbl.replace seen name ();
+      match ProgramManifest.validate_tags report name tags with
+      | Ok parsed_tags -> check_fixture report examples_dir name parsed_tags
+      | Error () -> ());
   if Hashtbl.length seen = 0 then
     report "manifest has no program rows";
   if !failures <> 0 then exit 1

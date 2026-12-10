@@ -69,6 +69,12 @@
    %{target}
    (echo "let path = \"Main.exe\"\n"))))
 
+; Shared by the test drivers without bringing either parser into scope.
+(library
+ (name invargent_test_manifest)
+ (wrapped false)
+ (modules ProgramManifest))
+
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
 ; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite; declaring it
@@ -79,6 +85,7 @@
  (modules
   Tests
   MainExePath
+  TestFixtures
   TermsTest
   InferTest
   OrderSTest
@@ -99,6 +106,7 @@
   invargent_old_search
   invargent_search
   invargent_driver
+  invargent_test_manifest
   num
   ounit2
   unix)
@@ -115,7 +123,7 @@
  (name CheckProgramFlags)
  (modules CheckProgramFlags)
  (package invargent)
- (libraries compiler-libs.common)
+ (libraries compiler-libs.common invargent_test_manifest)
  (deps InvarGenTTest.ml ../bench/programs.tsv)
  (action (run %{test} InvarGenTTest.ml ../bench/programs.tsv)))
 
@@ -123,7 +131,7 @@
  (name CheckCyclicTags)
  (modules CheckCyclicTags)
  (package invargent)
- (libraries invargent_shared invargent_old_search invargent_driver)
+ (libraries invargent_shared invargent_old_search invargent_driver invargent_test_manifest)
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
