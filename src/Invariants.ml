@@ -1959,9 +1959,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
     let ty_sb0, num_cn0, num_state0, protected0 = unify_state seed_atoms in
     let accepted, raw_atoms, ty_sb, guard_num =
       fixpoint uncond guarded seed_atoms ty_sb0 num_cn0 num_state0 protected0 in
-    let guard_linear = List.filter (function
-        | NumDefs.Eq _ | NumDefs.Leq _ -> true
-        | NumDefs.Opti _ | NumDefs.Subopti _ -> false) guard_num in
+    let guard_linear = NumS.linear_atoms guard_num in
     if guard_linear = [] then () else
     let b_ty = subst_typ ty_sb (TVar b) in
     let from_ty, slots_from = instantiate_template b_ty in
@@ -1973,10 +1971,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
         with Contradiction _ -> None
       with
       | None -> raise Exit
-      | Some u ->
-        List.filter (function
-            | NumDefs.Eq _ | NumDefs.Leq _ -> true
-            | NumDefs.Opti _ | NumDefs.Subopti _ -> false) u.cnj_num in
+      | Some u -> NumS.linear_atoms u.cnj_num in
     List.iter (fun (_, concl) ->
         List.iter (function
             | PredVarU (i, TVar b', pred_loc) when i = chi_id && b' <> b ->

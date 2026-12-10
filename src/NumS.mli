@@ -302,10 +302,17 @@ val bounded_integer_points :
   max_rows:int -> max_points:int -> NumDefs.term -> NumDefs.formula list -> Defs.loc ->
   NumDefs.term list
 (** Return a linear cell if it is equivalent under [admission] to the
-    nonempty projection. No variable in [vars] may occur in the admission. *)
+    nonempty projection. No variable in [vars] may occur in the admission.
+    Generated rows, case visits, and candidate implication checks draw
+    from the same [max_rows] budget. *)
 val project_single_cell :
   ?max_rows:int -> vars:Defs.VarSet.t -> admission:NumDefs.formula ->
   NumDefs.formula -> NumDefs.formula option
+
+(** Keep equations and inequalities in their original order. Their terms
+    may contain products. *)
+val linear_atoms : NumDefs.formula -> NumDefs.formula
+
 (** Check a numeric value alias after identifying the requested public tuple. *)
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
 (** A definition of a hidden index: a linear term, or the absolute value
