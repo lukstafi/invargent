@@ -168,14 +168,17 @@ From a checkout containing this table and `classify-suite`, run the command
 below with those two logs. The tally compares OUnit case paths and checks
 that each old-pass/new-failure or old-pass/new-error pair has exactly one
 reviewed annotation. New or missing failures require a fresh examination
-of their evidence. The case paths include the suite's indices at the
+of their evidence. The join verifies case coverage and result kinds.
+Compare the failing assertions and exceptions with the evidence column
+before reusing a classification. An unchanged result kind can come from a
+different assertion. The case paths include the suite's indices at the
 pinned revision.
 
 ```bash
 python3 -B bench/parity_tally.py classify-suite \
   "$scratch/old.ounit.log" "$scratch/new.ounit.log" \
-  bench/parity_suite_18e1ab6.tsv --out "$scratch/parity_suite_18e1ab6.csv"
-cmp "$scratch/parity_suite_18e1ab6.csv" bench/results/parity_suite_18e1ab6.csv
+  bench/parity_suite_18e1ab6.tsv --out "$scratch/parity_suite_18e1ab6.csv" &&
+  cmp "$scratch/parity_suite_18e1ab6.csv" bench/results/parity_suite_18e1ab6.csv
 ```
 
 ## The pre-witness verdict baseline
