@@ -3881,6 +3881,20 @@ let tests = "NumS" >::: [
     assert_bool "unit-coefficient witness keeps relational n <= l + 2 instead of n <= 3"
       (equiv "n ≤ l + 2" ans_unit));
 
+  "numeric flag snapshots preserve the later nonnumeric flags" >:: (fun () ->
+    let saved = Defs.save_solver_flags () in
+    Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
+        let early = {Defs.empty_solver_flags with term_fail = true; num_fail = true} in
+        let late = {Defs.empty_solver_flags with iter_timeout = true; num_timeout = true} in
+        Defs.restore_solver_flags early;
+        let snapshot = save_abd_flags () in
+        assert_equal ~msg:"save all solver flags" early snapshot;
+        let merged = merge_abd_flags snapshot late in
+        assert_equal ~msg:"keep the later nonnumeric flags" {late with num_fail = true} merged;
+        restore_abd_flags merged;
+        assert_equal ~msg:"only restore numeric flags"
+          {early with num_timeout = true} (Defs.save_solver_flags ())));
+
   "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
     let saved_flags = save_abd_flags () in
     Fun.protect ~finally:(fun () -> restore_abd_flags saved_flags) (fun () ->

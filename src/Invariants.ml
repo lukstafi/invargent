@@ -863,8 +863,9 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     let keys_i = VarSet.diff (NumDefs.fvs_formula post_i) witnesses_i in
     let base_keys_i = VarSet.union keys_i (NumDefs.fvs_formula extra_admission) in
     let owner_admission = owner_invariant base_keys_i in
-    (* Keep written bounds from a proposed cell when owner admission has
-       filtered them out or freshened their private variables. *)
+    (* Drop extra atoms already in the owner admission. A proposed cell
+       carries written bounds even when the owner admission filters them
+       out or freshens their private variables. *)
     let extra_admission =
       if dedup_extra then
         List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) owner_admission))

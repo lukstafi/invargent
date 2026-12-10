@@ -70,12 +70,7 @@ let abd_fail_flag = Defs.num_abd_fail_flag
 let abd_timeout_flag = Defs.num_abd_timeout_flag
 let abd_candidates_flag = Defs.num_abd_candidates_flag
 
-let save_abd_flags () = {
-  Defs.empty_solver_flags with
-  num_timeout = !abd_timeout_flag;
-  num_candidates = !abd_candidates_flag;
-  num_fail = !abd_fail_flag;
-}
+let save_abd_flags = Defs.save_solver_flags
 
 let restore_abd_flags (f : Defs.solver_flags) =
   abd_timeout_flag := f.num_timeout;
@@ -85,7 +80,7 @@ let restore_abd_flags (f : Defs.solver_flags) =
 let clear_abd_flags () = restore_abd_flags Defs.empty_solver_flags
 
 let merge_abd_flags (a : Defs.solver_flags) (b : Defs.solver_flags) = {
-  Defs.empty_solver_flags with
+  b with
   num_timeout = a.num_timeout || b.num_timeout;
   num_candidates = a.num_candidates || b.num_candidates;
   num_fail = a.num_fail || b.num_fail;
