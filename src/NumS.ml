@@ -4448,14 +4448,15 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
        premise is guaranteed live, or [Some eqs_sub] with the reduced equations
        to solve. *)
     let prem_check_eqs br_prem_vs br_prem_nonlin =
-      if br_prem_nonlin || Lazy.force eqs_has_nonlin then
+      (* The fallback when [eqs] cannot be reduced: solve against all of
+         [eqs] unless the premise shares no variable with the candidate. *)
+      let full_check () =
         if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
-        then Some eqs else None
+        then Some eqs else None in
+      if br_prem_nonlin || Lazy.force eqs_has_nonlin then full_check ()
       else
         let non_eq_vs, non_eq_hits_key = Lazy.force non_eq_state in
-        if non_eq_hits_key then
-          if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
-          then Some eqs else None
+        if non_eq_hits_key then full_check ()
         else
           let exception Unreduced in
           try
@@ -4501,9 +4502,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 List.fold_left (fun acc (k, w, _) -> MonMap.add k w acc)
                   MonMap.empty rem in
               Some eqs_sub
-          with Unreduced ->
-            if VarSet.exists (fun v -> VarSet.mem v br_prem_vs) (Lazy.force cand_vs)
-            then Some eqs else None in
+          with Unreduced -> full_check () in
     (*[* Format.printf
       "NumS.abd-validate:@ eqs=%a@ ineqs=%a@ optis=%a@ suboptis=%a@ \
        @\n%!"
