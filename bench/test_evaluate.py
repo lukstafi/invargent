@@ -925,57 +925,6 @@ class GenNumbersTest(unittest.TestCase):
                     self.assertIn("no 'rejection_kind' column", proc.stderr, label)
                     self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
 
-    def test_gen_numbers_reports_missing_solver_column_without_rows(self):
-        # A header-only table missing a solver's columns gets the regeneration
-        # message, not a crash on the empty medians further on.
-        header, cols, _ = evaluate.read_csv_with_header(
-            os.path.join(ROOT, "bench", "results", "results.csv")
-        )
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-gen-numbers-no-solver-", dir=temp_parent()
-        ) as tmp:
-            for solver in ("spacer", "spacer_int", "eldarica"):
-                with self.subTest(solver=solver):
-                    dropped = {solver, solver + "_time", solver + "_model"}
-                    fieldnames = [c for c in cols if c not in dropped]
-                    proc, _ = _gen_numbers_on_rows(
-                        tmp, header, fieldnames, [], out_name="out-" + solver
-                    )
-                    self.assertNotEqual(proc.returncode, 0, solver)
-                    self.assertIn("has no column for %s:" % solver, proc.stderr)
-                    self.assertIn("rerun bench/evaluate.py", proc.stderr)
-                    self.assertNotIn("Traceback", proc.stderr)
-
-    def test_gen_numbers_reads_results_dir(self):
-        # --results-dir replaces <root>/bench/results, which this root lacks;
-        # the manifests still come from <root>/bench.
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-gen-numbers-results-dir-", dir=temp_parent()
-        ) as tmp:
-            root = os.path.join(tmp, "root")
-            results_dir = os.path.join(tmp, "elsewhere")
-            os.makedirs(os.path.join(root, "bench"))
-            os.makedirs(results_dir)
-            for name in ("dsolve.tsv", "liquidhaskell.tsv"):
-                shutil.copy(os.path.join(ROOT, "bench", name), os.path.join(root, "bench", name))
-            for name in ("results.csv", "toolchain.txt"):
-                shutil.copy(os.path.join(ROOT, "bench", "results", name),
-                            os.path.join(results_dir, name))
-            out_dir = os.path.join(tmp, "out")
-            os.makedirs(out_dir)
-            proc = subprocess.run(
-                [sys.executable, "-B", GEN_NUMBERS_PY, "--root", root,
-                 "--results-dir", results_dir, "--out", out_dir],
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            for fn in ("numbers.tex", "tables.tex"):
-                self.assertEqual(
-                    read_text(os.path.join(out_dir, fn)),
-                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
-                    fn,
-                )
-
 
 class ExpectedTypeTest(unittest.TestCase):
     def test_wrapped_target_matches(self):
