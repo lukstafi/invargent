@@ -23,13 +23,15 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 `--reached-only` default-run reached counts and
 `compare.py` diffs (including `--ablation` and `--ignore-strategies`),
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
-diffing, `evaluate.py` doctests, and CLI selection validation for
+diffing, target matching under the lexer's aliases (checked against
+src/Lexer.mll), `evaluate.py` doctests, and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 With CI's warning setting, the smoke wrappers read only lines beginning
 with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
+import collections
 import contextlib
 import csv
 import doctest
@@ -927,12 +929,13 @@ class GenNumbersTest(unittest.TestCase):
 
 
 class ExpectedTypeTest(unittest.TestCase):
-    def test_wrapped_target_matches(self):
-        name = "moving_floor"
-        target = evaluate.read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
-        wrap = "].\n   Integer"
-        self.assertIn(wrap, target)
-        printed = target.replace(wrap, "].Integer", 1)
+    @staticmethod
+    def _target(name):
+        return evaluate.read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
+
+    def _verdicts(self, name, printed):
+        """Return the expected-type verdicts of evaluate.py and parity_tally.py."""
+        target = self._target(name)
 
         def fake_run(cmd, timeout, cwd):
             with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
@@ -945,9 +948,75 @@ class ExpectedTypeTest(unittest.TestCase):
             keep=False,
         )
         with mock.patch.object(evaluate, "run", side_effect=fake_run):
-            self.assertEqual(evaluate.evaluate(row, args, [])["expected_type"], "yes")
-        self.assertEqual(parity_tally.classify_run(0, "", printed, [], target)["target_match"],
-                         "yes")
+            evaluated = evaluate.evaluate(row, args, [])["expected_type"]
+        return evaluated, parity_tally.classify_run(0, "", printed, [], target)["target_match"]
+
+    def test_wrapped_target_matches(self):
+        name = "moving_floor"
+        target = self._target(name)
+        wrap = "].\n   Integer"
+        self.assertIn(wrap, target)
+        printed = target.replace(wrap, "].Integer", 1)
+        self.assertEqual(self._verdicts(name, printed), ("yes", "yes"))
+
+    def test_ascii_target_matches_unicode_signature(self):
+        name = "moving_floor"
+        target = self._target(name)
+        ascii_printed = target
+        for unicode, ascii in [("⟶", "-->"), ("→", "->"), ("∀", "all "), ("∃", "ex "),
+                               ("≤", "<="), ("∧", "&&")]:
+            self.assertIn(unicode, target)
+            ascii_printed = ascii_printed.replace(unicode, ascii)
+        self.assertEqual(self._verdicts(name, ascii_printed), ("yes", "yes"))
+        # ARROW and LONGARROW are different tokens in either spelling.
+        changed = ascii_printed.replace("Integer m ->", "Integer m -->", 1)
+        self.assertNotEqual(changed, ascii_printed)
+        self.assertEqual(self._verdicts(name, changed), ("no", "no"))
+
+    def test_lexer_aliases(self):
+        for left, right in [
+            ("∀n. Num n → Num n", "all n. Num n -> Num n"),
+            ("∃k[k ≤ n ∧ 0 ≤ k]", "exists k[k <= n && 0 <= k]"),
+            ("∃k", "\\E k"),
+            ("Eff ⊥ ⊔ ⊤ ⊓ e", "Eff \\bot \\/ top /\\ e"),
+            ("a ⟹ b ⟶ c", "a ==> b --> c"),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.assertEqual(evaluate.signature_tokens(left),
+                                 evaluate.signature_tokens(right))
+        for left, right in [
+            ("A → B", "A ⟶ B"),
+            ("A -> B", "A ==> B"),
+            ("∀n. A n", "ex n. A n"),
+            ("x && y", "x and y"),
+            ("toplevel", "⊤"),
+            # The lexer passes doc comment and string payloads on verbatim.
+            ("(** A -> B *)", "(** A → B *)"),
+            ('"->"', '"→"'),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.assertNotEqual(evaluate.signature_tokens(left),
+                                    evaluate.signature_tokens(right))
+
+    def test_aliases_follow_lexer(self):
+        """LEXER_ALIASES joins exactly the spellings Lexer.token reads as one token."""
+        with open(os.path.join(ROOT, "src", "Lexer.mll"), encoding="utf-8") as f:
+            rules = f.read().split("rule token = parse", 1)[1].split("\nand comment", 1)[0]
+        spellings = collections.defaultdict(set)
+        for literal, token in re.findall(r'^\s*\|\s*"((?:[^"\\]|\\.)*)"\s*\{\s*([A-Z_]+)\s*\}',
+                                         rules, re.M):
+            spellings[token].add(re.sub(r"\\(.)", r"\1", literal))
+        self.assertIn("→", spellings["ARROW"])
+        aliased = set()
+        for token, group in spellings.items():
+            with self.subTest(token=token):
+                for spelling in group:
+                    self.assertEqual(evaluate.SIGNATURE_TOKEN.findall(spelling), [spelling])
+                self.assertEqual(len({evaluate.LEXER_ALIASES.get(t, t) for t in group}), 1)
+            if len(group) > 1:
+                aliased |= group
+        canonical = set(evaluate.LEXER_ALIASES.values())
+        self.assertEqual(set(evaluate.LEXER_ALIASES) | canonical, aliased)
 
     def test_token_boundaries_and_payloads(self):
         for left, right in [

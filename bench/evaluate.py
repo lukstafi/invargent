@@ -15,8 +15,9 @@ malformed row widths):
    "InvarGenT: Generated file <program>.gadti" confirms export completion.
    Target comparison reads the printed tokens in .gadti and .gadti.target.
    It skips spacing between tokens and ordinary comments, keeps doc comments
-   and strings verbatim, and compares spellings without interpreting aliases
-   or type equivalences.
+   and strings verbatim, and reads each spelling that src/Lexer.mll aliases
+   (`->` and `→`, `all` and `∀`) as one token. It does not interpret type
+   equivalences.
 2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
    unsat, unknown or timeout, and the time. Programs whose clauses have an
    existential head or a quantified body are not ordinary CHC and are
@@ -748,6 +749,14 @@ SIGNATURE_TOKEN = re.compile(
     r"[A-Za-z][A-Za-z0-9_']*|-?[0-9]+|-->|->|==>|<=|\+=|&&|\.\.|"
     r"\\(?:bot|top|sqcup|sqcap|A|E|/)|/\\|\*\)|[^ \t\r\n]"
 )
+# Spellings that Lexer.token reads as the same token, mapped to the printer's.
+# Doc comment and string payloads keep their spelling: the lexer passes them on verbatim.
+LEXER_ALIASES = {
+    "->": "→", "-->": "⟶", "==>": "⟹", "<=": "≤", "&&": "∧",
+    "ex": "∃", "exists": "∃", "\\E": "∃", "all": "∀", "\\A": "∀",
+    "\\bot": "⊥", "top": "⊤", "\\top": "⊤",
+    "\\sqcup": "⊔", "\\/": "⊔", "\\sqcap": "⊓", "/\\": "⊓",
+}
 MARKER = re.compile(r"(?<![\w'])(?:efunction|ematch|eif)(?![\w'])")
 ASSERTION = re.compile(r"(?<![\w'])assert\s+(?:num|type)(?![\w'])")
 VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
@@ -777,11 +786,16 @@ def _code_gaps(source):
         yield start, None
 
 
+def _code_tokens(text, start, end):
+    return [LEXER_ALIASES.get(token, token)
+            for token in SIGNATURE_TOKEN.findall(text, start, end)]
+
+
 def signature_tokens(text):
     tokens = []
     offset = 0
     for start, end in _code_gaps(text):
-        tokens.extend(SIGNATURE_TOKEN.findall(text, offset, start))
+        tokens.extend(_code_tokens(text, offset, start))
         if end is None:
             tokens.append(text[start:])
             return tokens
@@ -789,7 +803,7 @@ def signature_tokens(text):
         if text.startswith(('"', "(**", "(*)"), start):
             tokens.append(text[start:end])
         offset = end
-    tokens.extend(SIGNATURE_TOKEN.findall(text, offset))
+    tokens.extend(_code_tokens(text, offset, len(text)))
     return tokens
 
 
