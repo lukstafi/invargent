@@ -28,7 +28,7 @@ let antiunif ~more_existential q ~bvs ts =
           (t2::List.map
                (function Fun (_, tk2) -> tk2 | _ -> assert false) ts) in
       vs1 @ vs2, Fun (s1, s2), usb, gsb
-    | t::_ as ts when typ_sort t <> Type_sort ->
+    | t::_ as ts when not (typ_is_type t) ->
       let sort =
         if typ_sort t = Int_sort && List.exists (fun u -> typ_sort u = Num_sort) ts
         then Num_sort else typ_sort t in
@@ -199,14 +199,14 @@ let disjelim_typ ~more_existential q ~bvs ~target brs =
       let eqv_ans = EqsSet.elements
         (List.fold_left EqsSet.inter (List.hd eqvs) (List.tl eqvs)) in
       let induced = List.map (List.filter_map (fun (v, (t, lc)) ->
-          if typ_sort t = Type_sort then None else Some (Eqty (TVar v, t, lc)))) eqs in
+          if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
 let dissociate cnj_typ =
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
   let rec purge = function
-    | t when typ_sort t <> Type_sort ->
+    | t when not (typ_is_type t) ->
       let n = fresh_var (typ_sort t) in
       (* Alien vars become abduction answer vars. *)
       alien_eqs :=

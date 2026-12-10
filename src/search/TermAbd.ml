@@ -282,7 +282,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           advance ~charge_conflict:false {loc with typ_sub = TVar a}
             ((loc.typ_sub, a) :: repls) (a :: vs) in
         let descend () =
-          if typ_sort loc.typ_sub = Type_sort then
+          if typ_is_type loc.typ_sub then
             Option.iter (fun next ->
                 step deep c_sb x lc next repls is_p bvs vs ans validation rem_cand)
               (typ_up loc) in
@@ -397,7 +397,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let alien_vs = ref [] in
     let alien_eqs = ref VarMap.empty in
     let rec purge = function
-      | t when typ_sort t <> Type_sort ->
+      | t when not (typ_is_type t) ->
         let n = fresh_var (typ_sort t) in
         (* Alien vars become abduction answer vars. *)
         alien_eqs :=
