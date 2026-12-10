@@ -64,9 +64,8 @@ let with_scratch_copy file k =
     its limit on an obligation, the tool rejects the program, but how far
     the solver gets depends on the machine and its load, so here the
     undecided obligation is reported and the fixture passes (#39). This
-    holds for a listed fixture too: on a slow runner the solver can run out
-    of its limit before it finds the counterexample. A listed fixture that
-    the checker accepts still fails. *)
+    holds for a listed fixture outside [must_decide]. A listed fixture
+    that the checker accepts still fails. *)
 let expected_rejections : (string * string) list = [
   (* An exact divisor needs an integral witness at every call. These
      exact-division controls pass arguments that can be odd. *)
@@ -163,7 +162,8 @@ let with_fixture_pass_count search name f =
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
-let run_fixture ~search ~do_ml ~full_annot file out =
+let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_decide)
+    ~search ~do_ml ~full_annot file out =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
@@ -184,20 +184,20 @@ let run_fixture ~search ~do_ml ~full_annot file out =
       InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
     Terms.reset_state ();
     Infer.reset_state ();
-    (match InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
+    let check () =
+      InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") in
+    (match (if decide then run_required_verdict name check else check ()) with
      | _ ->
        let msg = Printf.sprintf
            "the checker now accepts %s: remove it from the expected rejections (%s)"
            name issue in
        assert_failure (if decide then explain_required_verdict name rlimit msg else msg)
      | exception Checker.Rejected { refuted = true; _ } -> ()
-     | exception Checker.Rejected { refuted = false; msg; _ } ->
+     | exception Checker.Rejected { refuted = false; msg; _ } when not decide ->
        Format.printf "@\nUndecided, passing (#39): %s, listed as refuted (%s)@\n%s@\n%!"
          name issue msg);
     verif_res
-  | None when decide ->
-    run_required_verdict name (fun () ->
-        InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt"))
+  | None when decide -> run_required_verdict name run_checked
   | None ->
     match run_checked () with
     | res -> res
@@ -896,6 +896,29 @@ let tests =
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
           jca_copies_that_differ (jca_copy_differences ()));
+      "an expected refutation with a required verdict fails on solver exhaustion" >:: (fun () ->
+        let name = "liquid_bsearch_simpler_exact" in
+        let file = example_path name in
+        let search = selected_search () in
+        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
+        let run must_decide =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          with_scratch_copy file (fun out ->
+              ignore (run_fixture ~expected_rejections:[name, "#147"] ~must_decide
+                        ~search ~do_ml:false ~full_annot:false file out)) in
+        Fun.protect ~finally:(fun () ->
+            Checker.rlimit := rlimit;
+            Checker.timeout_ms := timeout) (fun () ->
+            run [name];
+            Checker.rlimit := 1;
+            run [];
+            match run [name] with
+            | () -> assert_failure "required refutation passed without a definite verdict"
+            | exception Checker.Rejected {refuted = false; msg; _} ->
+              assert_bool msg (contains msg "resource limit");
+              assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0");
+              assert_equal timeout !Checker.timeout_ms));
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
