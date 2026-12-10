@@ -86,6 +86,8 @@ val sort_str : sort -> string
 val is_numeric_sort : sort -> bool
 val subsort : sort -> sort -> bool
 val all_sorts : sort list
+
+(** The parser's alphabet for the sort, in the order used to pick fresh names. *)
 val var_letters : sort -> string
 
 (** Type variables remember the sort selected by their first letter. *)

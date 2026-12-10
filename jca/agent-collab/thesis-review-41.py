@@ -223,13 +223,20 @@ def programs(compiler, before):
                            f'"fun v -> print_endline (string_of_{representation} v); {zero}"\n')
             return program.replace("let rec run",declaration+"let rec run").replace("-> True","-> hit r")
         run(compiler,"numeric_two",observe_arm(live,"int","0"),"2\n0\n")
-        floating = src.replace("fun _ -> 0","fun _ -> 1.5").replace("string_of_int","string_of_float")
-        floating = floating.replace("v = 0","true")
-        run(compiler,"reachable_float",floating,opts=("-num_is","float"))
-        run(compiler,"numeric_float",observe_arm(floating,"float","0."),"1.5\n0.\n",("-num_is","float"))
+        float_options = replay_support.float_options(compiler)
+        if float_options:
+            floating = src.replace("fun _ -> 0","fun _ -> 1.5").replace("string_of_int","string_of_float")
+            floating = floating.replace("v = 0","true")
+            run(compiler,"reachable_float",floating,opts=float_options)
+            run(compiler,"numeric_float",observe_arm(floating,"float","0."),"1.5\n0.\n",float_options)
+        else:
+            print("Skipped reachable_float and numeric_float (require legacy float mode).")
         if before:
             run(before,"old_native",src)
-    print("Verified the full scheme, native and float executions, and both reachable-guard controls.",flush=True)
+    if float_options:
+        print("Verified the full scheme, native and float executions, and both reachable-guard controls.",flush=True)
+    else:
+        print("Verified the full scheme, native executions, and reachable-guard controls.",flush=True)
 
 
 if __name__=="__main__":

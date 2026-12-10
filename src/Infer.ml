@@ -1911,12 +1911,6 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
-  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))
-     | Alien (Order_term (OrderDefs.OVar _))
-     | Alien (Lattice_term (LatticeDefs.LVar _))),
-    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))
-     | Alien (Order_term (OrderDefs.OVar w))
-     | Alien (Lattice_term (LatticeDefs.LVar w))) when w = v -> Some []
   | TCons (c1, o_args), TCons (c2, s_args)
     when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
@@ -1931,7 +1925,9 @@ let rec path_to v opened solved =
     (match path_to v oa sa with
      | Some path -> Some (0 :: path)
      | None -> Option.map (fun path -> 1 :: path) (path_to v or_ sr))
-  | _ -> None
+  | _ ->
+    if var_of_typ solved = Some v && Option.is_some (var_of_typ opened)
+    then Some [] else None
 
 (* The parameters of each package the definition opens, as the search
    solved them: over the enclosing definitions' indices and the indices of
@@ -2988,6 +2984,7 @@ let problem_gamma p = p.ctx.gamma
 let problem_reusable_cycles p = p.ctx.reusable_cycle_schemes
 let problem_enabled p s = p.ctx.enabled s
 let problem_peek_enabled p s = p.ctx.peek_enabled s
+let problem_value_bounds_computed p = Lazy.is_val p.ctx.value_families
 let problem_with_contract contract p = { p with contract }
 
 let direct_answer fc = Direct fc

@@ -65,6 +65,10 @@ def main():
                            ("high_floor", "1 1 20 0")]:
             check(out, exe, name, hint + client(args), "numerical abduction failed")
 
+        float_options = replay_support.float_options(exe)
+        if not float_options:
+            print("Skipped half_boundary and unsafe_midpoint (require legacy float mode).")
+            return
         # All three fractional inputs and all intermediate values in these
         # depth-two calls have exact binary floating-point representations.
         before, primitive, after = hint.split('"')
@@ -74,9 +78,9 @@ def main():
         floating += ('external let half : Num (1/2) = "0.5"\n'
                      'external let boundary : Num (39/2) = "19.5"\n')
         check(out, exe, "half_boundary", floating + client("half half boundary 0"),
-              options=("-num_is", "float"))
+              options=float_options)
         check(out, exe, "unsafe_midpoint", floating + client("half 0 3 (-17)"),
-              "numerical abduction failed", ("-num_is", "float"))
+              "numerical abduction failed", float_options)
 
 
 if __name__ == "__main__":

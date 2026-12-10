@@ -24,6 +24,16 @@ let assert_has_line ~msg pred lines =
     (Printf.sprintf "%s; trace was:\n%s" msg (String.concat "\n" lines))
     (List.exists pred lines)
 
+let parse_guard_work lines =
+  let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
+  assert_equal ~printer:string_of_int 1 (List.length guard_lines);
+  let line = List.hd guard_lines in
+  assert_bool ("expected time suffix: " ^ line) (has_time line);
+  line,
+  Scanf.sscanf line
+    "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+    (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st)
+
 let global_const_source =
   "datatype Nat\n\
    datacons Z : Nat\n\
@@ -347,15 +357,6 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
           Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
               NumS.abd_timeout_count := 40;
               Trace.capture (fun () -> infer_fixture "moving_native_menu")) in
-        let parse_guard_work lines =
-          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
-          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
-          let line = List.hd guard_lines in
-          assert_bool ("expected time suffix: " ^ line) (has_time line);
-          line,
-          Scanf.sscanf line
-            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
         let line, (used, limit, sep, sep_lim, validate, cands, prep, other, stops) =
           parse_guard_work lines in
         assert_equal ~printer:string_of_int 8_000_000 limit;
@@ -384,14 +385,6 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
 
     "guarded search caps repeated separator row limits (#251)" >:: (fun () ->
-        let parse_guard_work lines =
-          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
-          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
-          let line = List.hd guard_lines in
-          assert_bool ("expected time suffix: " ^ line) (has_time line);
-          Scanf.sscanf line
-            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
         (* After #245 skips [negation_elim] on proven-dead guards, [lattice_guard]
            no longer enters [sparse_separating_guard]; [separated_result_keys]
            below still exercises the live-guard separator row-limit cap. *)
@@ -400,7 +393,7 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
             InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators ")
             lat_lines in
         assert_equal ~printer:string_of_int 0 (List.length sep_lim_lines);
-        let used, _, sep, sep_lim, validate, cands, prep, other, stops =
+        let _, (used, _, sep, sep_lim, validate, cands, prep, other, stops) =
           parse_guard_work lat_lines in
         assert_equal ~printer:string_of_int used (sep + validate + cands + prep + other);
         assert_equal ~printer:string_of_int 0 sep;
@@ -415,7 +408,7 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
             InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
             sep_lines in
         assert_equal ~printer:string_of_int 1 (List.length rej_lim_lines);
-        let _, _, _, sep_lim2, _, _, _, _, stops2 = parse_guard_work sep_lines in
+        let _, (_, _, _, sep_lim2, _, _, _, _, stops2) = parse_guard_work sep_lines in
         assert_equal ~printer:string_of_int 4 sep_lim2;
         assert_equal ~printer:string_of_int 0 stops2);
 

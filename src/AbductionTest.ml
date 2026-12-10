@@ -12,6 +12,8 @@ open Abduction
 
 let debug = ref (* true *)false
 
+let contains = InvarGenTTest.contains
+
 let cmp_v v1 v2 = Same_quant
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
@@ -167,11 +169,6 @@ let tests = "Abduction" >::: [
     check owned_i [true, [], [], p_formula "0 ≤ i"; true, [], domain, []]);
 
   "revalidation keeps an owned bound when only a private witness implies it" >:: (fun () ->
-    let contains s sub =
-      let n = String.length s and m = String.length sub in
-      let rec loop i =
-        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
-      loop 0 in
     Terms.reset_state ();
     Infer.reset_state ();
     let i_var = VNam (Int_sort, "i")
@@ -207,11 +204,6 @@ let tests = "Abduction" >::: [
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "unrelated owner scopes do not exhaust revalidation budget" >:: (fun () ->
-    let contains s sub =
-      let n = String.length s and m = String.length sub in
-      let rec loop i =
-        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
-      loop 0 in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -247,11 +239,6 @@ let tests = "Abduction" >::: [
       ["i = 0 ∧ n = -1"; "i = 1 ∧ n = -1"]);
 
   "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
-    let contains s sub =
-      let n = String.length s and m = String.length sub in
-      let rec loop i =
-        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
-      loop 0 in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -449,11 +436,6 @@ let tests = "Abduction" >::: [
     let ans_num = num_of answer in
     assert_bool ("answer must admit i = 2 and j = 2; got " ^ pr_to_str pr_formula answer)
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 2 ∧ j = 2"))));
-    let contains s sub =
-      let n = String.length s and m = String.length sub in
-      let rec loop i =
-        i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
-      loop 0 in
     assert_bool
       ("dead integer-impossible guard must emit kept=[] dropped=[]; trace was:\n" ^
        String.concat "\n" lines)

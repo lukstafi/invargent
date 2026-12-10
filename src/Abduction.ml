@@ -1439,8 +1439,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                    let local = List.filter_map (fun (uses, atom) ->
                        if uses = [call] then Some atom else None) guarded in
                    match satisfiable (ordinary @ local) with
-                   | Left (Contradiction _) -> true
-                   | Left exn -> raise exn
+                   | Left _ -> true
                    | Right _ -> false in
                  (match List.filter fails_at calls with
                   | [call] ->

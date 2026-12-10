@@ -264,6 +264,9 @@ type choices = {
 
 val no_choices : choices
 
+(** A type consisting of a single variable of any sort. *)
+val var_of_typ : typ -> Defs.var_name option
+
 (** The variable at a path in a type: an argument index at each step. *)
 val var_at_path : typ -> int list -> Defs.var_name option
 

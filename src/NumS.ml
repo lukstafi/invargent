@@ -92,6 +92,12 @@ open NumDefs
 open Num
 open Aux
 
+let is_linear_atom = function
+  | Eq _ | Leq _ -> true
+  | Opti _ | Subopti _ -> false
+
+let linear_atoms = List.filter is_linear_atom
+
 let num_of = function
   | Terms.Alien (Terms.Num_term t) -> t
   | Terms.TVar v when is_numeric_sort (var_sort v) -> Lin (1, 1, v)
@@ -4216,11 +4222,10 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
          let d_eqn = if MonMap.is_empty fixed then d_eqn else
              let used = fvs_formula prem in
              unsubst (MonMap.filter (fun m _ -> mon_all_in used m) fixed) @ d_eqn in
-         (* We normalize to reduce the number of opti and subopti
-            disjunctions. Also recovers implicit equalities
-            due to optis. *)
+         (* Normalize the premise to reduce the extremum splits and recover
+            implicit equalities from extrema and matching bounds. *)
          try
-           let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_opti_eqn, _,
+           let (d_eqs,d_ineqs,d_optis,d_suboptis), _, _, d_implicit_eqn, _,
                d_extremum_bounds =
              solve_aux ~charge:(search_row_charge "abd_branches.prepare")
                ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
@@ -4259,10 +4264,10 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     (* Carry weak opti bounds and collapsed subopti bounds from
                        [solve_aux] so guard pruning, abduction and validation
                        all read the same case premise. *)
-                    let eqn = d_opti_eqn @ o_eqn @ d_eqn
+                    let eqn = d_implicit_eqn @ o_eqn @ d_eqn
                     and ineqn = d_extremum_bounds @ o_ineqn @ d_ineqn in
                     Some (chi_pos, d_suboptis,
-                          d_eqs, d_opti_eqn, d_ineqs, (eqn, ineqn), concl)
+                          d_eqs, d_implicit_eqn, d_ineqs, (eqn, ineqn), concl)
                   with Terms.Contradiction _ as e ->
                     if !nodeadcode && !contr_exc=None
                     then contr_exc := Some e;
@@ -4299,7 +4304,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
          let contr_exc = ref None in
          let res = map_some
              (fun ((chi_pos, prem_suboptis,
-                    d_eqs, d_opti_eqn, d_ineqs, (d_eqn, d_ineqn),
+                    d_eqs, d_implicit_eqn, d_ineqs, (d_eqn, d_ineqn),
                     (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
                let br =
                  try
@@ -4344,7 +4349,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                        with Terms.Contradiction _ -> None in
                    Some ((chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                           (c_eqn, c_ineqn, c_optis, c_suboptis)),
-                         (d_eqs, d_opti_eqn), sample)
+                         (d_eqs, d_implicit_eqn), sample)
                  with Terms.Contradiction _ as e ->
                    discarded := (chi_pos, d_eqs, d_ineqs,
                                  (d_eqn, d_ineqn),
@@ -4364,12 +4369,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            let brs_live = ref false in
-           List.map (fun (br, (d_eqs, d_opti_eqn), sample) ->
+           List.map (fun (br, (d_eqs, d_implicit_eqn), sample) ->
                let (_, _, (d_eqn, d_ineqn), concl) = br in
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
-               let br_components = eq_components ~extra_eqns:d_opti_eqn d_eqs in
+               let br_components = eq_components ~extra_eqns:d_implicit_eqn d_eqs in
                let br_vs =
                  close_vs_with_components br_components (fvs_sep_w_formula concl) in
                br, (br_vs, br_components, fvs_br_prem br,
@@ -7290,11 +7295,10 @@ let conditional_satisfiable ?max_rows pre openings =
 let project_single_cell ?max_rows ~vars ~admission phi =
   let charge = row_charge max_rows in
   let cells = project_exists_charged ~charge ~vars phi in
-  let linear = function Eq _ | Leq _ -> true | _ -> false in
   let live = concat_map (fun cell ->
       match satisfiable_charged ~charge (admission @ cell) with
       | Left _ -> []
-      | Right state when List.for_all linear cell -> [cell, state]
+      | Right state when List.for_all is_linear_atom cell -> [cell, state]
       | Right state ->
         (* Elimination can leave an extremum on public coordinates. Its
            arms can supply facets of the linear cell we are looking for. *)
@@ -8847,14 +8851,10 @@ let residual_premise_guards ~protected phi =
    on every step, refuting any nonempty invariant. *)
 let refutes_recursive_step ?max_rows ~params ~guard step =
   Terms.preserving_fresh_ids @@ fun () ->
-  let linear = List.filter (function
-      | (Eq _ | Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
-      | Opti _ | Subopti _ -> false) in
-  let guard = linear guard in
+  let guard = List.filter (fun a ->
+      is_linear_atom a && not (NumDefs.is_nonlinear_atom a)) guard in
   if guard = [] || params = [] then None else
-  let step = List.filter (function
-      | Eq _ | Leq _ -> true
-      | Opti _ | Subopti _ -> false) step in
+  let step = linear_atoms step in
   let base = guard @ step in
   try
     match satisfiable ?max_rows base with

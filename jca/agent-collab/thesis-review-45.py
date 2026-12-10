@@ -310,8 +310,9 @@ def source_checks(compiler, before):
         floating = floating.replace('"fun _ -> 0"', '"fun x -> if x = 1.5 then 1. else 0."')
         floating = floating.replace("let rec run", 'external let half : Num 0 → Num (3/2) = "fun _ -> 1.5"\nlet rec run')
         floating = floating.replace("run 2 (", "run (half 0) (")
-        run(compiler, "float", floating, opts=("-num_is", "float"))
-        run(compiler, "float_numeric", numeric(floating, "float", "0."), "1.\n0.\n", ("-num_is", "float"))
+        float_options = replay_support.float_options(compiler)
+        run(compiler, "float", floating, opts=float_options)
+        run(compiler, "float_numeric", numeric(floating, "float", "0."), "1.\n0.\n", float_options)
     print("Verified both native programs, the exported moving menu and five reachable-guard controls")
 
 

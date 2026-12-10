@@ -62,6 +62,8 @@ import evaluate as ev  # noqa: E402
 FLOOR = os.path.join(ev.ROOT, "bench", "floor")
 
 # The divisor in the primitive's name must match the coefficient in its type.
+# The rewriter only handles column-one, single-line declarations. The guard
+# in test_evaluate.py also catches declarations split across lines.
 EXACT = re.compile(
     r"^external let (div([24])) : ∀n\. Integer \(\2 n\) → Integer n(?= = )", re.M)
 

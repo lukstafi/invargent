@@ -105,6 +105,9 @@ val problem_enabled : problem -> Strategy.t -> bool
 (** Query the driver's selection for [s] without marking [s] reached. *)
 val problem_peek_enabled : problem -> Strategy.t -> bool
 
+(** Whether constructor bounds have already been computed for this program. *)
+val problem_value_bounds_computed : problem -> bool
+
 val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> problem
 
 val direct_answer : Proposer.finished_candidate -> answer

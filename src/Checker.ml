@@ -89,6 +89,9 @@ type leaf_kind =
 
 type leaf = { atom : atom; ctx : ctx; kind : leaf_kind; what : string }
 
+let mk_leaf ?(kind=Other) ?(ctx={item = ""; arm = None}) ?(what="") atom =
+  {atom; ctx; kind; what}
+
 type f =
   | Atoms of leaf list
   | Conj of f list
