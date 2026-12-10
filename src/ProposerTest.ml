@@ -410,10 +410,9 @@ let tests = "Proposer" >::: [
         let run ~check =
           Terms.reset_state ();
           Infer.reset_state ();
-          let prog = Infer.normalize_program
-              (Parser.program Lexer.token (Lexing.from_string source)) in
+          let prog = Parser.program Lexer.token (Lexing.from_string source) in
           let committed = ref 0 in
-          ignore (InvarGenT.infer ~check ~on_commit:(fun items ->
+          ignore (InvarGenTTest.infer_program ~check ~on_commit:(fun items ->
               committed := !committed + List.length items) prog);
           !committed in
         assert_bool "on_commit invoked when check=true" (run ~check:true > 0);

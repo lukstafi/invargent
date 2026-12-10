@@ -22,7 +22,7 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
       Infer.reset_state ();
       let program = Parser.program Lexer.token (Lexing.from_string source) in
       try
-        ignore (InvarGenT.infer (Infer.normalize_program program));
+        ignore (InvarGenTTest.infer_program program);
         None
       with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
@@ -37,7 +37,7 @@ let refused ?(iterations = !Invariants.timeout_count) expected source () =
           Terms.reset_state ();
           Infer.reset_state ();
           let program = Parser.program Lexer.token (Lexing.from_string source) in
-          ignore (InvarGenT.infer (Infer.normalize_program program))))
+          ignore (InvarGenTTest.infer_program program)))
 
 let fixture_source name =
   InvarGenTTest.input_file (InvarGenTTest.example_path name ^ ".gadt")
@@ -370,7 +370,7 @@ let infer_text ?(num_abduction_timeout = !NumS.abd_timeout_count) ~file source =
   Infer.reset_state ();
   Defs.current_file_name := file;
   let program = Parser.program Lexer.token (Lexing.from_string source) in
-  snd (InvarGenT.infer ~check:false (Infer.normalize_program program))
+  snd (InvarGenTTest.infer_program ~check:false program)
 
 let infer_source ?num_abduction_timeout source =
   infer_text ?num_abduction_timeout ~file:"<inline source>" source
@@ -1207,7 +1207,7 @@ let use : Probe (2,0,1) = probe
         Infer.reset_state ();
         let program = Parser.program Lexer.token (Lexing.from_string source) in
         let _, annot =
-          InvarGenT.infer ~check:false (Infer.normalize_program program) in
+          InvarGenTTest.infer_program ~check:false program in
         let old_rlimit = !Checker.rlimit in
         Checker.rlimit := 10_000;
         let res, q =

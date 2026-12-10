@@ -4659,6 +4659,12 @@ class ParityTallyTest(unittest.TestCase):
 
             csv_before = os.path.join(scratch, "before.csv")
             csv_after = os.path.join(scratch, "after.csv")
+            suite_counts = os.path.join(scratch, "suite.tsv")
+            with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write("old\tbroader_guard\t8\n")
+                f.write("old\tbroader_guard\t2\n")
+                f.write("new\tbroader_guard\t11\n")
+                f.write("new\tbench/floor/fft.tested\t3\n")
             selected = [
                 "broader_guard",
                 "moving_interval_guard",
@@ -4673,6 +4679,7 @@ class ParityTallyTest(unittest.TestCase):
                     sys.executable, "-B", PARITY_TALLY_PY,
                     "--no-build", "--compiler", rel_compiler, "--jobs", "1",
                     "--check-timeout", "45000", "--out", csv_before,
+                    "--suite-pass-counts", suite_counts,
                     *selected,
                 ],
                 cwd=ROOT, capture_output=True, text=True, timeout=30,
@@ -4681,6 +4688,15 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("same_type: 1", proc1.stdout)
             self.assertIn("new_rejects: 1", proc1.stdout)
             self.assertIn("both_checker_refuted: 1", proc1.stdout)
+            rows = {row["program"]: row for row in read_csv_rows(csv_before)}
+            self.assertEqual(rows["broader_guard"]["old_suite_max_pass_count"], "8")
+            self.assertEqual(rows["broader_guard"]["new_suite_max_pass_count"], "11")
+            self.assertEqual(rows["moving_interval_guard"]["new_suite_max_pass_count"], "")
+
+            with open(suite_counts, "a", encoding="utf-8") as f:
+                f.write("new\tbroader_guard\t-1\n")
+            with self.assertRaisesRegex(ValueError, "malformed fixture pass count"):
+                parity_tally.load_suite_pass_counts([suite_counts])
 
             # Verify must_decide received -check_timeout 0 while others got 45000.
             recorded = [

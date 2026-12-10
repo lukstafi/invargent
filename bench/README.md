@@ -122,6 +122,12 @@ python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 
 Each fixture is classified as `same_type` (both searches accept with signatures equal after `evaluate.normalize`), `different_type` (both accept with differing signatures), or a failure split by side and cause (`new_*` when old accepts and new fails, `old_*` for the reverse, `both_*` or `both_fail:<old>_vs_<new>` when both fail, separating non-checker rejections, timeouts, signals, checker refutations, and undecided checker runs). For each accepted signature, the tally records whether it matches `examples/<name>.gadti.target` after `evaluate.normalize`. Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`, `fixture_sha256`, and `# limits:` provenance so two runs can be diffed directly with `bench/compare.py`. A completed tally exits 0 even when the searches disagree; build, listing, input, CLI option, solver infrastructure, or missing-`.gadti` errors exit non-zero.
 
+Set `INVARGENT_SEARCH=new` to run the suite's inference tests with the new search. The suite uses the old search by default. To collect pass counts, set `INVARGENT_PASS_COUNTS` to a fresh absolute path in a writable scratch directory. The suite appends a record for each golden example or registered `bench/floor` fixture it infers, even if inference raises. The count is the maximum number of loop entries in one search attempt, including retries charged to the iteration budget.
+
+Pass the count files of both suite runs from the same revision to `parity_tally.py` with one `--suite-pass-counts PATH` per file. The CSV's `old_suite_max_pass_count` and `new_suite_max_pass_count` columns take the maximum over records for each search and example. An empty cell means the supplied files had no record for that search and example. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
+
+Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run. When cases run an example with different budgets, the maximum combines those cases. A headroom comparison needs the count and budget from the same case.
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.

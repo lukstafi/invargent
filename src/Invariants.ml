@@ -2303,7 +2303,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     incr pass_count;
     last_pass := iter_no;
     last_solve_pass := iter_no;
-    Trace.pass ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
+    Trace.pass ~pass_count:!pass_count ~restart:!fallback_postcond ~retry:(retry_proposal <> None)
       ~supplier:(supplier_pass = Some iter_no) iter_no;
     try
     (* A failed postcondition can restart inference from the base cases.

@@ -19,6 +19,7 @@ let trace_search = ref false
 let trace_answers = ref false
 let solve_start = ref 0.0
 let current_pass_tags = ref ""
+let pass_observer : (int -> unit) option ref = ref None
 
 let enabled () = !sink <> None && !trace_search
 let answers_enabled () = !sink <> None && !trace_answers
@@ -89,7 +90,18 @@ let solve_end outcome iter_no =
     else
       emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
 
-let pass ~restart ~retry ~supplier iter_no =
+(** Reports the largest iteration budget counter reached by [f], including
+    passes from attempts that raise. A fixture can start several searches. *)
+let with_max_pass_count report f =
+  let saved_observer = !pass_observer in
+  let highest = ref 0 in
+  pass_observer := Some (fun count -> highest := max !highest count);
+  Fun.protect f ~finally:(fun () ->
+      pass_observer := saved_observer;
+      report !highest)
+
+let pass ~pass_count ~restart ~retry ~supplier iter_no =
+  (match !pass_observer with Some observe -> observe pass_count | None -> ());
   if any_enabled () then (
     let tags =
       (if restart then ["restart"] else []) @

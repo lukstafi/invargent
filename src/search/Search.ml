@@ -219,7 +219,7 @@ module Make
       let round = st.phase.elapsed in
       last_round := round;
       let facts = Phase.facts st.phase in
-      Trace.pass ~restart:facts.is_restart ~retry:(st.retry_proposal <> None)
+      Trace.pass ~pass_count:st.phase.entries ~restart:facts.is_restart ~retry:(st.retry_proposal <> None)
         ~supplier:facts.recover_caps round;
       let flags = st.flags in
       let { sol = sol1; rol = rol1 } = st.solution in

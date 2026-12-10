@@ -145,11 +145,25 @@ let selected_search () =
     failwith (Printf.sprintf
         "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
 
+let with_fixture_pass_count search name f =
+  match Sys.getenv_opt "INVARGENT_PASS_COUNTS" with
+  | None | Some "" -> f ()
+  | Some path ->
+    let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
+    let report count =
+      (* Each shard appends a complete record in one write. Dune may
+         truncate the test's buffered output. *)
+      let record = Printf.sprintf "%s\t%s\t%d\n" search name count in
+      let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+          if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
+            failwith ("Incomplete fixture pass-count record in " ^ path)) in
+    Trace.with_max_pass_count report f
+
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
-let run_fixture ~do_ml ~full_annot file out =
-  let search = selected_search () in
+let run_fixture ~search ~do_ml ~full_annot file out =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
@@ -274,7 +288,9 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
      with_scratch_copy file (fun out ->
        let verif_res =
          (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
-         run_fixture ~do_ml ~full_annot file out in
+         let search = selected_search () in
+         with_fixture_pass_count search (Filename.basename file) (fun () ->
+             run_fixture ~search ~do_ml ~full_annot file out) in
        assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
          (input_file (file^".gadti.target"))
          (input_file (out^".gadti"));
@@ -359,11 +375,24 @@ let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name ()
         (Sys.command command))
     name ()
 
-let infer_source ?check ?extra_layers source =
-  Terms.reset_state ();
-  Infer.reset_state ();
-  let program = InvarGenT.parse (Lexing.from_string source) in
-  InvarGenT.infer ?check ?extra_layers (Infer.normalize_program program)
+let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
+  InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
+
+let infer_program ?search ?check ?solver ?on_commit ?extra_layers program =
+  let check_excluded check_only = selected_solve ?search check_only in
+  let solver = match solver with Some solver -> solver | None -> check_excluded [] in
+  InvarGenT.infer ?check ?on_commit ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
+
+let infer_source ?check ?extra_layers ?fixture source =
+  let search = selected_search () in
+  let infer () =
+    Terms.reset_state ();
+    Infer.reset_state ();
+    let program = InvarGenT.parse (Lexing.from_string source) in
+    infer_program ~search ?check ?extra_layers program in
+  match fixture with
+  | None -> infer ()
+  | Some name -> with_fixture_pass_count search name infer
 
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
@@ -457,6 +486,9 @@ let remove_if_exists path =
   if Sys.file_exists path then Sys.remove path
 
 let run_invargent_cli args =
+  let args = match selected_search () with
+    | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
+    | _ -> args in
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
   let out_file = Filename.temp_file "invargent_cli_" ".txt" in
@@ -822,17 +854,18 @@ let tests =
         if not (List.mem name names) then
           invalid_arg ("unregistered bench/floor variant: " ^ name);
         used := name :: !used;
-        input_file (floor_path name ^ ".gadt") in
+        name, input_file (floor_path name ^ ".gadt") in
       f read;
       assert_equal
         ~msg:(label ^ ": registered bench/floor variant was not read")
         ~printer:(String.concat ", ")
         (List.sort_uniq String.compare names)
         (List.sort_uniq String.compare !used)) in
+  let infer_floor (name, source) =
+    infer_source ~check:true ~fixture:("bench/floor/" ^ name) source in
   let floor_fft_accepts name label expected =
     floor_test [name] label (fun read_floor ->
-      let src = read_floor name in
-      let sigs, annot = infer_source ~check:true src in
+      let sigs, annot = infer_floor (read_floor name) in
       Checker.check_program annot;
       let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "fft" sigs) in
       assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
@@ -883,7 +916,7 @@ let tests =
         let before = !Infer.annotating_fun, !Infer.annotating_letin in
         Fun.protect ~finally:(fun () -> Sys.remove file) (fun () ->
             assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
-                ignore (InvarGenT.process_file ~full_annot:true file)));
+                ignore (InvarGenT.process_file ~search:(selected_search ()) ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
       "#9: a definition whose result type is unconstrained (unconstrained_result)" >:: (fun () ->
         (* [let rec y = any True] binds a call (#261). The fixture used to
@@ -1155,7 +1188,7 @@ test (let p = run 3 (S (S Z)) in observe p)
         let remaining = ref 1 in
         let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
           let q, residual, predicates =
-            InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+            selected_solve [] ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
           (* Omit the answer for the second binding to exercise the lookup. *)
           if !remaining = 0 then q, residual, []
           else (decr remaining; q, residual, predicates) in
@@ -1166,7 +1199,7 @@ test (let p = run 3 (S (S Z)) in observe p)
         Fun.protect ~finally:(fun () ->
             Defs.current_file_name := file;
             Printexc.record_backtrace recording) (fun () ->
-            match InvarGenT.infer ~solver (Infer.normalize_program program) with
+            match infer_program ~solver program with
             | _ -> assert_failure "an incomplete solver answer is accepted"
             | exception exn ->
               let shown = Terms.pr_to_str Terms.pr_exception exn in
@@ -1951,7 +1984,7 @@ test (let rec g : Integer = 1 in g)
             write_text_file source "let x = 1";
             write_text_file (base ^ ".ml") "let x : int = \"stale\"";
             Terms.reset_state (); Infer.reset_state ();
-            let status = InvarGenT.process_file ~do_ml:true ~overwrite_ml:false
+            let status = InvarGenT.process_file ~search:(selected_search ()) ~do_ml:true ~overwrite_ml:false
                 ~check:ignore source in
             assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
               None status;
@@ -2450,13 +2483,13 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           let written_calls = ref 0 in
           let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
             (match written with Some _ -> incr written_calls | None -> ());
-            InvarGenT.solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+            selected_solve [] ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
           with_nodeadcode nodeadcode (fun () ->
               Strategy.without ["export_precondition"] (fun () ->
                   Terms.reset_state ();
                   Infer.reset_state ();
                   let program = InvarGenT.parse (Lexing.from_string source) in
-                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  let _, annot = infer_program ~solver program in
                   check_and_run annot;
                   assert_equal ~msg:"expected one solver call for the written recursive item"
                     ~printer:string_of_int 1 !written_calls);
@@ -2466,7 +2499,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                   Terms.reset_state ();
                   Infer.reset_state ();
                   let program = InvarGenT.parse (Lexing.from_string source) in
-                  let _, annot = InvarGenT.infer ~solver (Infer.normalize_program program) in
+                  let _, annot = infer_program ~solver program in
                   InvarGenT.check_annotated annot;
                   assert_equal ~msg:"expected one solver call under default strategies"
                     ~printer:string_of_int 1 !written_calls;
@@ -3551,7 +3584,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         Terms.reset_state (); Infer.reset_state ();
         let source = "let rec scale x = -2 * (x + -1)\nlet result = 2 * (let y = scale (-3) in y) + -8" in
         let program = Parser.program Lexer.token (Lexing.from_string source) in
-        let _, annot = InvarGenT.infer (Infer.normalize_program program) in
+        let _, annot = infer_program program in
         let script = Format.asprintf "%a@\nlet () = assert (result = 8)@\n"
             (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
         let file, output = Filename.open_temp_file "invargent_arithmetic" ".ml" in
@@ -4123,9 +4156,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         Terms.reset_state ();
         Infer.reset_state ();
         let program = InvarGenT.parse (Lexing.from_string source) in
-        let solver = InvarGenT.solve_checked_with
+        let solver = selected_solve
             ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
-        ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+        ignore (infer_program ~solver program);
         assert_equal ~printer:string_of_int 1 (List.length !seen));
       "#205: arm unreachable only under final precondition and nested opened package" >:: (fun () ->
         let inferred_pre =
@@ -4154,9 +4187,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         Terms.reset_state ();
         Infer.reset_state ();
         let program = InvarGenT.parse (Lexing.from_string source) in
-        let solver = InvarGenT.solve_checked_with
+        let solver = selected_solve
             ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
-        ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+        ignore (infer_program ~solver program);
         let lines = List.sort compare
             (List.map (fun l -> l.Defs.beg_pos.Lexing.pos_lnum) !seen) in
         assert_equal ~printer:(fun xs -> String.concat "," (List.map string_of_int xs))
@@ -4299,9 +4332,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           Terms.reset_state ();
           Infer.reset_state ();
           let program = InvarGenT.parse (Lexing.from_string source) in
-          let solver = InvarGenT.solve_checked_with
+          let solver = selected_solve
               ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
-          ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+          ignore (infer_program ~solver program);
           List.length !seen in
         assert_equal ~printer:string_of_int 1
           (count_reports
@@ -4471,9 +4504,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           Terms.reset_state ();
           Infer.reset_state ();
           let program = InvarGenT.parse (Lexing.from_string source) in
-          let solver = InvarGenT.solve_checked_with
+          let solver = selected_solve
               ~on_unreachable_arm:(fun _ loc -> seen := loc :: !seen) [] in
-          ignore (InvarGenT.infer ~solver (Infer.normalize_program program));
+          ignore (infer_program ~solver program);
           List.length !seen in
         assert_equal ~printer:string_of_int 1 (count_reports (header ^ "let A n = B 1"));
         let box_prog =
@@ -4524,9 +4557,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
          "liquid_bsearch.existential.tested"]
         "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false"
         (fun read_floor ->
-        let tested_annotated_src =
+        let (_, tested_annotated_src as tested_annotated) =
           read_floor "liquid_bsearch.existential.tested_annotated" in
-        let sigs, annot = infer_source ~check:true tested_annotated_src in
+        let sigs, annot = infer_floor tested_annotated in
         Checker.check_program annot;
         let check_sig name expected =
           let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
@@ -4567,9 +4600,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            #247's hidden-witness premise completion it converges to the same
            signatures, checks, and runs; its pre-#254 original reaches #205's
            post-convergence arm check on line 38. *)
-        let tested_src =
+        let (_, tested_src as tested) =
           read_floor "liquid_bsearch.existential.tested" in
-        let sigs_t, annot_t = infer_source ~check:true tested_src in
+        let sigs_t, annot_t = infer_floor tested in
         Checker.check_program annot_t;
         let check_sig_t name expected =
           let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs_t) in
@@ -4605,10 +4638,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       floor_test ["liquid_bsearch.existential.annotated"]
         "#274: annotated existential floor bsearch proves its written precondition without a cut"
         (fun read_floor ->
-        let annotated_src =
+        let annotated =
           read_floor "liquid_bsearch.existential.annotated" in
         let (sigs, annot), lines =
-          Trace.capture (fun () -> infer_source ~check:true annotated_src) in
+          Trace.capture (fun () -> infer_floor annotated) in
         Checker.check_program annot;
         let check_sig name expected =
           let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc name sigs) in
@@ -4722,10 +4755,10 @@ let bad : Integer 0 → Integer 0 = fun z -> let _ = odd_half z in z
            liquid_bsearch_harder: fractional intermediate bounds such as
            [n <= 3/2] must not be rounded inside [prove_integer_goals] to
            drop the tightening goal [n <= 1]. *)
-        let uni_src =
+        let universal =
           read_floor "liquid_bsearch_harder.universal" in
         let (sigs, annot), lines =
-          Trace.capture (fun () -> infer_source ~check:true uni_src) in
+          Trace.capture (fun () -> infer_floor universal) in
         Checker.check_program annot;
         let actual =
           Terms.pr_to_str Terms.pr_typscheme (List.assoc "bsearch" sigs) in
@@ -4807,14 +4840,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
       floor_test ["liquid_bsearch.universal.annotated"]
         "#329: bench/floor universal annotated bsearch stops without converging"
         (fun read_floor ->
-        let src = read_floor "liquid_bsearch.universal.annotated" in
+        let fixture = read_floor "liquid_bsearch.universal.annotated" in
         assert_rejected "liquid_bsearch.universal.annotated" Not_converging
-          (fun () -> ignore (infer_source ~check:true src)));
+          (fun () -> ignore (infer_floor fixture)));
       floor_test ["liquid_heapsort.existential.letbound"]
         "#329: bench/floor existential letbound heapsort checks and runs"
         (fun read_floor ->
-        let src = read_floor "liquid_heapsort.existential.letbound" in
-        let sigs, annot = infer_source ~check:true src in
+        let sigs, annot = infer_floor (read_floor "liquid_heapsort.existential.letbound") in
         Checker.check_program annot;
         let check_sig name expected =
           let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
@@ -4853,10 +4885,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
       floor_test ["liquid_fft.existential.hoisted"]
         "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
         (fun read_floor ->
-        let src = read_floor "liquid_fft.existential.hoisted" in
+        let fixture = read_floor "liquid_fft.existential.hoisted" in
         assert_rejected "liquid_fft.existential.hoisted"
           (Quantifier_violation Defs.Num_sort)
-          (fun () -> ignore (infer_source ~check:true src)));
+          (fun () -> ignore (infer_floor fixture)));
       "#204: reachable assert false reports location and reachability in unguarded and guarded cases" >:: (fun () ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
@@ -6706,7 +6738,7 @@ let mat2x3 = MCons (row1, MCons (row2, MNil))" in
                let end_line = loc.Defs.end_pos.Lexing.pos_lnum in
                assert_equal ~msg:(label ^ " should reach the violating caller line")
                  ~printer:string_of_int bad_line end_line in
-             match InvarGenT.infer ~check (Infer.normalize_program prog) with
+             match infer_program ~check prog with
              | _ -> assert_failure "expected caller violating n*m = 6 (claiming 5) to be rejected"
              | exception Terms.Contradiction (_, _, _, loc) -> check_loc "Contradiction" loc
              | exception Terms.NoAnswer (_, _, _, loc) -> check_loc "NoAnswer" loc
@@ -6716,7 +6748,7 @@ let mat2x3 = MCons (row1, MCons (row2, MNil))" in
            Terms.reset_state ();
            Infer.reset_state ();
            let ok_prog = Parser.program Lexer.token (Lexing.from_string (prefix ^ "\n")) in
-           ignore (InvarGenT.infer ~check:true (Infer.normalize_program ok_prog));
+           ignore (infer_program ~check:true ok_prog);
            (* Both unchecked inference (which sees flatten's published nonlinear constraint)
               and full checked inference must reject at the [let bad] line. *)
            assert_bad_line ~check:false;
