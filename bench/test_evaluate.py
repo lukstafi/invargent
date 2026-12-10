@@ -42,6 +42,7 @@ import textwrap
 import types
 import unittest
 import warnings
+from itertools import product
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -606,6 +607,25 @@ class ToolchainTest(unittest.TestCase):
 
 
 class ExportOnlyTest(unittest.TestCase):
+    def test_compiler_solver_error_fails_without_writing_table(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            compiler = os.path.join(scratch, "supplied compiler")
+            diagnostic = "Checker: the SMT solver `z3 -in` is not installed or not in PATH."
+            with open(compiler, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nimport sys\n"
+                        "sys.stdout.write('Checking broader_guard')\n"
+                        f"sys.exit({diagnostic!r})\n")
+            os.chmod(compiler, 0o755)
+            out = os.path.join(scratch, "results")
+            proc = run_evaluate([
+                "--export-only", "--compiler", compiler, "--solvers", "",
+                "--out", out, "broader_guard",
+            ])
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn(f"error: broader_guard: {diagnostic}", proc.stderr)
+            self.assertNotIn("checker rejects", proc.stderr)
+            self.assertFalse(os.path.exists(out))
+
     def test_compiler_only_records_verdicts_and_complete_headers(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler = os.path.join(scratch, "supplied compiler")
@@ -1402,6 +1422,86 @@ class EvaluateSmokeTest(unittest.TestCase):
 
 
 class RejectionKindTest(unittest.TestCase):
+    def test_evaluate_distinguishes_checker_failures_from_tool_errors(self):
+        row = ["broader_guard", "sprint", "", "", ""]
+        cases = [
+            ("Checker: [refuted] 1 obligation fails:", "checker rejects", "refuted"),
+            ("Checker: [undecided] solver ran out of its limit", "checker rejects", "undecided"),
+            ("Checker: these conclusions cannot hold together with the others sharing "
+             "their choice of types:", "checker rejects", "refuted"),
+            ("Checker: 4 obligations fail:", "checker rejects", ""),
+            ("Checker: f:\n  ∀n. n = n\nChecker: z3 stopped responding", "error", None),
+            ('Checker: z3: (error "line 1 column 1: unexpected end of file")', "error", None),
+            ("Checker: 4 obligations, 2 solver queries, 0.001s\nUndefined variable f",
+             "rejects", None),
+        ]
+        for export_only in (False, True):
+            args = types.SimpleNamespace(
+                export_only=export_only, compiler=None, infer_timeout=10,
+                check_timeout=60000, keep=False,
+            )
+            for diagnostic, outcome, verdict in cases:
+                with self.subTest(export_only=export_only, diagnostic=diagnostic):
+                    out = f'File "p.gadt", line 1, characters 0-1:\n{diagnostic}\n'
+                    with mock.patch.object(evaluate, "run", return_value=(2, out, 0.01)):
+                        res = evaluate.evaluate(row, args, [])
+                    self.assertEqual(res["invargent"], outcome)
+                    self.assertEqual(res.get("checker_verdict"), verdict)
+                    self.assertEqual(res["detail"], diagnostic.splitlines()[-1])
+                    self.assertEqual(
+                        res.get("rejection_kind"), "search_failure" if outcome == "rejects" else None,
+                    )
+
+    def test_horn_checker_tool_errors_stop_table_publication(self):
+        horn_text = (
+            "; pre_f: description\n"
+            "; Clauses: 1 rules, 0 queries.\n"
+            "; Existential heads: 0.\n"
+            "; Quantified bodies: 0.\n"
+            "(check-sat)\n"
+        )
+        diagnostics = (
+            "Checker: z3 stopped responding",
+            'Checker: z3: (error "line 1 column 1: unexpected end of file")',
+        )
+        checks = ("-horn_check_answer", "-horn_model")
+        for check, entry_any, integer, diagnostic in product(
+            checks, (False, True), (False, True), diagnostics,
+        ):
+            with self.subTest(check=check, entry_any=entry_any, integer=integer,
+                              diagnostic=diagnostic):
+                failure_count = 0
+
+                def fake_run(cmd, timeout, cwd=None):
+                    nonlocal failure_count
+                    if (check in cmd and ("-horn_entry" in cmd) == entry_any
+                            and ("-horn_int" in cmd) == integer):
+                        failure_count += 1
+                        return 2, diagnostic + "\n", 0.01
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(horn_text)
+                    return 0, "", 0.01
+
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                    out = os.path.join(scratch, "results")
+                    argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                            "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+                    with mock.patch.object(sys, "argv", argv), \
+                         mock.patch.object(shutil, "which", return_value="z3"), \
+                         mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                         mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                         mock.patch.object(evaluate, "run_split",
+                                           return_value=(0, "sat\n", "", 0.01)), \
+                         contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        result = evaluate.main()
+                    self.assertEqual(result, 1, stderr.getvalue())
+                    self.assertIn("error: broader_guard:", stderr.getvalue())
+                    self.assertIn(diagnostic, stderr.getvalue())
+                    self.assertEqual(failure_count, 1)
+                    self.assertFalse(os.path.exists(out))
+
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
         long_letrec = (
@@ -2162,7 +2262,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w") as f:
                     f.write(horn_any_body)
-                return 1, multi, True
+                return "fails", multi, True
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "unsat"
@@ -2227,7 +2327,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(read_text(any_renum))
-                return 0, "", True
+                return "passes", "", True
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "sat"
@@ -2317,7 +2417,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_bad_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(bad_export)
-                return 0, "", True
+                return "passes", "", True
 
             res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
             with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
@@ -3566,7 +3666,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                     export_cmds.append(list(cmd))
                     with open(path, "w", encoding="utf-8") as f:
                         f.write(horn_text)
-                    return 0, "", True
+                    return "passes", "", True
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
