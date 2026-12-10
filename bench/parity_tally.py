@@ -26,11 +26,11 @@ solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
 `--out` points there.
 
-An optional suite log contributes only lines of the form
-`INVARGENT_PASS_COUNT<TAB>old|new<TAB>fixture<TAB>nonnegative integer`.
-The fixture key is an example basename or a `bench/floor/` key without
-the `.gadt` suffix. A malformed record is an input error. Other suite log
-lines, including OUnit verdicts and the human search trace, are ignored.
+The optional suite pass-count files contain only records of the form
+`old|new<TAB>fixture<TAB>nonnegative integer`.
+The fixture key is an example basename or a `bench/floor/` key. The writer
+omits the `.gadt` suffix. The tally accepts only these records as pass-count
+input and rejects malformed records.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors such as an
@@ -72,7 +72,7 @@ CLI_OPTION_ERROR = re.compile(
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
 SUITE_PASS_RECORD = re.compile(
-    r"INVARGENT_PASS_COUNT\t(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)"
+    r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)\n"
 )
 
 BOTH_SAME_CLASS = {
@@ -114,11 +114,9 @@ def load_suite_pass_counts(paths):
     """Take the maximum over all recorded executions of each search and fixture."""
     counts = {}
     for path in paths:
-        with open(path, encoding="utf-8", errors="replace") as log:
-            for lineno, line in enumerate(log, 1):
-                if not line.startswith("INVARGENT_PASS_COUNT"):
-                    continue
-                record = SUITE_PASS_RECORD.fullmatch(line.rstrip("\n"))
+        with open(path, encoding="utf-8") as records:
+            for lineno, line in enumerate(records, 1):
+                record = SUITE_PASS_RECORD.fullmatch(line)
                 if record is None:
                     raise ValueError(f"{path}:{lineno}: malformed fixture pass count")
                 search, fixture, count = record.groups()
@@ -471,11 +469,11 @@ def main(argv=None):
         help="optional path to write the per-fixture CSV (pairable by compare.py)",
     )
     ap.add_argument(
-        "--suite-log",
+        "--suite-pass-counts",
         action="append",
         default=[],
         metavar="PATH",
-        help="read pass counts from a suite log made with INVARGENT_PASS_COUNTS=1 (repeatable)",
+        help="read pass counts from a file written by the test suite (repeatable)",
     )
     ap.add_argument(
         "--compiler",
@@ -538,7 +536,7 @@ def main(argv=None):
     try:
         all_fixtures = load_fixtures()
         selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
-        pass_counts = load_suite_pass_counts(args.suite_log)
+        pass_counts = load_suite_pass_counts(args.suite_pass_counts)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

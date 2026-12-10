@@ -146,11 +146,19 @@ let selected_search () =
         "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
 
 let with_fixture_pass_count search name f =
-  if Sys.getenv_opt "INVARGENT_PASS_COUNTS" = Some "1" then
+  match Sys.getenv_opt "INVARGENT_PASS_COUNTS" with
+  | None | Some "" -> f ()
+  | Some path ->
     let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
-    Trace.with_max_pass_count
-      (Printf.printf "\nINVARGENT_PASS_COUNT\t%s\t%s\t%d\n%!" search name) f
-  else f ()
+    let report count =
+      (* Each shard appends a complete record in one write. Dune may
+         truncate the test's buffered output. *)
+      let record = Printf.sprintf "%s\t%s\t%d\n" search name count in
+      let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+          if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
+            failwith ("Incomplete fixture pass-count record in " ^ path)) in
+    Trace.with_max_pass_count report f
 
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
