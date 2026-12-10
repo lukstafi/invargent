@@ -1705,12 +1705,11 @@ let infer_prog_mockup (prog : program) =
         constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t [] in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
-      let _avs, sig_vs, sig_cn, t = match defsig with
+      let sig_vs, sig_cn, t = match defsig with
         | None ->
           let a = fresh_typ_var () in
-          let ta = TVar a in
-          VarSet.singleton a, [], [], ta
-        | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+          [], [], TVar a
+        | Some sch -> sch in
       let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
         constr_gen_let ~erase_bodies gamma p e t in
       let preserve = add_vars preserve
@@ -1718,7 +1717,7 @@ let infer_prog_mockup (prog : program) =
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
       let cn = impl sig_cn cn in
       let cn =
-        if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
+        if sig_vs <> [] then Ex (vars_of_list sig_vs, cn) else cn in
       let typ_sch_ex =
         if VarSet.is_empty bs && exphi = []
         then fun (x, res) -> x, ([], [], res)
@@ -4822,12 +4821,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
         let generalizes = is_value e in
-        let avs, sig_vs, sig_cn, t = match defsig with
+        let vs, sig_cn, t = match defsig with
           | None ->
             let a = fresh_typ_var () in
-            let ta = TVar a in
-            VarSet.singleton a, [], [], ta
-          | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+            [a], [], TVar a
+          | Some sch -> sch in
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
@@ -4840,14 +4838,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
             let cn = impl sig_cn cn in
-            let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
-            let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
+            (* Inference can specialize the written indices, just as it can
+               for a named binding. The resulting scheme generalizes them. *)
+            let cn = if vs = [] then cn else Ex (vars_of_list vs, cn) in
             let packages, (q, phi, sb_chi) =
               run_solver ~guard_budget:None ~mode:p.guards
                 ~packages:new_ex_types ~written:None ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
               let sb, phi = separate_subst ~bvs:preserve ~apply:true q phi in
+              (* The body used the written guard as a premise. Its atoms can
+                 therefore be absent from the residual. *)
+              let phi = phi @ formula_diff (subst_formula sb sig_cn) phi in
               let res = subst_typ sb t in
               let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
               let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
@@ -5100,9 +5102,10 @@ let prenexize cn =
           (VarSet.add v upvs) disjs in
       if skip || !at_uni then aux upvs subcn
     | Impl (prem, concl) -> aux upvs concl in
-  let rec loop () =
-    alternate (); aux VarSet.empty cn; if !change then loop () in
-  (* Start the prefix from existential quantifiers. *)
+  let pass () = alternate (); aux VarSet.empty cn in
+  let rec loop () = pass (); if !change then loop () in
+  (* An empty initial existential block can precede an outer universal. *)
+  pass ();
   loop ();
   (*[* Format.printf "prenexize: done@\n%!"; *]*)
   {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},

@@ -454,6 +454,8 @@ let rec id = function Z -> Z | S x -> S (id x)
     run_new_search_fixture "order_security";
   "New_search fixture: lattice sort (lattice_guard)" >::
     run_new_search_fixture "lattice_guard";
+  "#388: new search checks the written pattern precondition" >::
+    run_new_search_fixture "pattern_written_precondition";
 
   "New_search preserves #313 fractional-premise allowlist" >:: (fun () ->
       let frac_loop_src = {|

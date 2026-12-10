@@ -1,0 +1,13 @@
+datatype T : int
+
+datacons A : Integer 0 ⟶ T 0
+
+datacons B : ∀k[1 ≤ k].Integer k ⟶ T k
+
+external val mk_zero_val : ∀k[k = 0]. T k
+
+val n : Integer 0
+
+external val check : Integer 0 → Integer 0
+
+val ok : Integer 0
