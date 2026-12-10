@@ -1348,7 +1348,8 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-      assert_bool out (contains out "line 1, characters 19-21:" &&
+      (* A long temporary path can wrap the location line. *)
+      assert_bool out (contains out "line 1," && contains out "characters 19-21:" &&
                        contains out "Named holes (?x) are not supported yet"));
 ]
 
