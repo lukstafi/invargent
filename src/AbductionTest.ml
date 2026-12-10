@@ -12,7 +12,7 @@ open Abduction
 
 let debug = ref (* true *)false
 
-let contains = InvarGenTTest.contains
+let contains = Aux.contains
 
 let cmp_v v1 v2 = Same_quant
 let uni_v v = v=VNam (Type_sort, "tx")
