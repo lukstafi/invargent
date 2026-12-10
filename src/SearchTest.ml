@@ -104,10 +104,6 @@ let infer_source_with ?(search = InvarGenT.Old_search) ?settings ?(check = true)
   let solver = check_excluded [] in
   InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
 
-let example_path name =
-  let p = "./examples/" ^ name in
-  if Sys.file_exists (p ^ ".gadt") then p else "../examples/" ^ name
-
 let input_file path =
   In_channel.with_open_text path In_channel.input_all
 
@@ -121,7 +117,7 @@ let signature_tokens text =
 let run_new_search_fixture name () =
   Terms.reset_state ();
   Infer.reset_state ();
-  let file = example_path name in
+  let file = TestFixtures.example_path name in
   let copy = Filename.temp_file ("invargent_new_" ^ name ^ "_") ".gadt" in
   let base = Filename.chop_suffix copy ".gadt" in
   let cleanup () =
@@ -892,7 +888,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
 
   "#339: liquid_simplex_step_4 stops at budget across pass 8 retry under New_search" >:: (fun () ->
-      let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
+      let src = input_file (TestFixtures.example_path "liquid_simplex_step_4" ^ ".gadt") in
       let saved_flags = Defs.save_solver_flags () in
       let starts_with prefix s =
         let n = String.length prefix in
