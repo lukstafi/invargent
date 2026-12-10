@@ -1811,10 +1811,12 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      [ovs] are empty. Order and lattice answer variables arrive in [tvs]
      from term abduction. Its choice 2 in [abd_simple] replaces a subterm
      with a fresh variable of the subterm's sort, which can be an order or
-     lattice index. Under [dissociate], [abd_typ] also adds a fresh variable
-     for each alien subterm. [more_in_brs] carries the term answer into
-     [brs_ord] and [brs_lat], so [final_ord] and [final_lat] can constrain
-     these fresh indices. *)
+     lattice index. On a pass without [dissociate], [more_in_brs] carries
+     the term answer into [brs_ord] and [brs_lat], so [final_ord] and
+     [final_lat] can constrain those choice-2 indices. Under [dissociate],
+     [abd_typ] also adds a fresh variable for each alien subterm, but that
+     pass skips order and lattice abduction, so [final_ord] and [final_lat]
+     are empty and the placeholders stay unconstrained here. *)
   cand_bvs, alien_eqs,
   (lvs @ ovs @ nvs @ tvs,
    ans_typ @ NumS.formula_of_sort final_num
