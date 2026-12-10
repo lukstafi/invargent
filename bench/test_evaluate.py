@@ -2299,6 +2299,27 @@ class EntryAnyControlsTest(unittest.TestCase):
             md,
         )
 
+    def test_solver_diagnostic_escapes_backslash_before_pipe(self):
+        # Escaping the pipe alone would render `\|` as `\\|`: an escaped
+        # backslash, then a cell boundary.
+        stop = r"the definition of g \| h"
+        row = {"program": "p", "tier": "sprint", "entries_differ": "no",
+               "any_answer_solves": "fails", "any_answer_stops_at": [stop],
+               "any_spacer": "unsat"}
+        md = evaluate.entry_any_markdown([row], ["spacer"], [])
+        self.assertIn(
+            "| p | spacer | no prediction | unsat | "
+            r"InvarGenT's answer check fails at the definition of g \\\| h |",
+            md,
+        )
+        result = dict(program="p", tier="sprint", invargent="checker rejects",
+                      detail=stop)
+        args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
+        with mock.patch.object(evaluate, "dsolve_table", return_value={}), \
+             mock.patch.object(evaluate, "liquidhaskell_table", return_value={}):
+            md = evaluate.markdown([result], ["spacer"], [], args)
+        self.assertIn(r"|  the definition of g \\\| h |", md)
+
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
