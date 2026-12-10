@@ -142,6 +142,24 @@ let bsearch () =
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
+let assert_quantifier_free_bsearch_model rewrite =
+  with_export (bsearch ()) (fun annot file _ ->
+      with_spacer file (fun answer model ->
+          assert_equal ~printer:Fun.id "sat" answer;
+          let text = rewrite (InvarGenTTest.input_file model) in
+          Out_channel.with_open_text model (fun ch -> output_string ch text);
+          with_temp_file ".smt2" (fun log ->
+              Out_channel.with_open_text log (fun ch ->
+                  let saved = !Smt.log in
+                  Smt.log := Some ch;
+                  Fun.protect ~finally:(fun () -> Smt.log := saved)
+                    (fun () -> check_model annot model));
+              let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
+              assert_bool "model check must use plain check-sat"
+                (List.mem "(check-sat)" lines);
+              assert_bool "model check must avoid the quantified portfolio"
+                (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines)))))
+
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
         let _, text = export (bsearch ()) in
@@ -336,24 +354,13 @@ let tests = "Horn" >::: [
                   assert_failure ("expected undecided, got refuted:\n" ^ msg))));
 
     "#387: a model comment mentioning forall keeps quantifier-free checks" >:: (fun () ->
-        with_export (bsearch ()) (fun annot file _ ->
-            with_spacer file (fun answer model ->
-                assert_equal ~printer:Fun.id "sat" answer;
-                let text = CheckerTest.replace_once (InvarGenTTest.input_file model)
-                    ~sub:"(define-fun pre_look "
-                    ~by:"(define-fun pre_look ; (forall in a comment\n  " in
-                Out_channel.with_open_text model (fun ch -> output_string ch text);
-                with_temp_file ".smt2" (fun log ->
-                    Out_channel.with_open_text log (fun ch ->
-                        let saved = !Smt.log in
-                        Smt.log := Some ch;
-                        Fun.protect ~finally:(fun () -> Smt.log := saved)
-                          (fun () -> check_model annot model));
-                    let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
-                    assert_bool "model check must use plain check-sat"
-                      (List.mem "(check-sat)" lines);
-                    assert_bool "model check must avoid the quantified portfolio"
-                      (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines))))));
+        assert_quantifier_free_bsearch_model (fun text ->
+            CheckerTest.replace_once text ~sub:"(define-fun pre_look "
+              ~by:"(define-fun pre_look ; (forall in a comment\n  "));
+
+    "#387: an unused quantified helper keeps quantifier-free checks" >:: (fun () ->
+        assert_quantifier_free_bsearch_model (fun text ->
+            text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
 
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
