@@ -2291,7 +2291,9 @@ test (let rec g : Integer = 1 in g)
                 let sub = Filename.concat d (String.make 200 'd') in
                 Unix.mkdir sub 0o755; descend sub)
               else d in
-            let deep = descend dir in
+            (* From the resolved directory, so no link (macOS's /var ->
+               /private/var) lengthens the path the kernel walks. *)
+            let deep = descend (Unix.realpath dir) in
             let name_len = target_len - String.length deep - 1 in
             let path = Filename.concat deep (String.make (name_len - 6) 'p' ^ ".gadti") in
             assert_equal ~msg:"the signature's path is one byte under the limit"
