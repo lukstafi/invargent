@@ -446,7 +446,20 @@ val map_in_subst : (typ -> typ) -> subst -> subst
     with another term. [loc] is not used. *)
 val c_subst_typ : (typ * (typ * lc)) list -> typ -> typ
 val n_subst_typ : (cns_name * (typ list -> typ)) list -> typ -> typ
+(** Exact sort. Distinguishing integer from rational polynomials can
+    require expansion. *)
 val typ_sort : typ -> Defs.sort
+
+(** Sort classes depend only on the outer term and any variable's sort. *)
+val typ_is_type : typ -> bool
+val typ_is_numeric : typ -> bool
+val typ_is_order : typ -> bool
+val typ_is_lattice : typ -> bool
+
+(** A term fits its own sort, and integer terms also fit [Num_sort].
+    Only an [Int_sort] requirement can require polynomial expansion. *)
+val typ_fits_sort : typ -> Defs.sort -> bool
+
 val atom_sort : atom -> Defs.sort
 
 (** Register variable as [NotEx]. *)

@@ -40,7 +40,7 @@ let antiunif q ~bvs ts =
           (t2::List.map
                (function Fun (_, tk2) -> tk2 | _ -> assert false) ts) in
       vs1 @ vs2, Fun (s1, s2), usb, gsb
-    | t::_ as ts when typ_sort t <> Type_sort ->
+    | t::_ as ts when not (typ_is_type t) ->
       let sort =
         if typ_sort t = Int_sort && List.exists (fun u -> typ_sort u = Num_sort) ts
         then Num_sort else typ_sort t in
@@ -257,16 +257,16 @@ let disjelim_typ q ~bvs ~target (* ~preserve *) brs =
       (* (f) *)
       let ty_eqs, eqs = List.split
         (List.map (List.partition
-                     (fun (_,(t,_)) -> typ_sort t = Type_sort)) eqs) in
+                     (fun (_,(t,_)) -> typ_is_type t)) eqs) in
       let num_eqs, eqs = List.split
         (List.map (List.partition
-                     (fun (_,(t,_)) -> is_numeric_sort (typ_sort t))) eqs) in
+                     (fun (_,(t,_)) -> typ_is_numeric t)) eqs) in
       let ord_eqs, eqs = List.split
         (List.map (List.partition
-                     (fun (_,(t,_)) -> typ_sort t = Order_sort)) eqs) in
+                     (fun (_,(t,_)) -> typ_is_order t)) eqs) in
       let lat_eqs, eqs = List.split
         (List.map (List.partition
-                     (fun (_,(t,_)) -> typ_sort t = Lattice_sort)) eqs) in
+                     (fun (_,(t,_)) -> typ_is_lattice t)) eqs) in
       assert (List.for_all (fun br -> br=[]) eqs);
       let eqs = {
         at_typ = ty_eqs;
@@ -280,7 +280,7 @@ let dissociate cnj_typ =
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
   let rec purge = function
-    | t when typ_sort t <> Type_sort ->
+    | t when not (typ_is_type t) ->
       let n = fresh_var (typ_sort t) in
       (* Alien vars become abduction answer vars. *)
       alien_eqs :=

@@ -809,6 +809,46 @@ class GenNumbersTest(unittest.TestCase):
                     self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
 
 
+class ExpectedTypeTest(unittest.TestCase):
+    def test_wrapped_target_matches(self):
+        name = "moving_floor"
+        target = evaluate.read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
+        wrap = "].\n   Integer"
+        self.assertIn(wrap, target)
+        printed = target.replace(wrap, "].Integer", 1)
+
+        def fake_run(cmd, timeout, cwd):
+            with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
+                f.write(printed)
+            return 0, "", 0.0
+
+        row = (name, "sprint", "", "", "")
+        args = types.SimpleNamespace(
+            compiler=None, export_only=False, infer_timeout=180, check_timeout=60000,
+            keep=False,
+        )
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            self.assertEqual(evaluate.evaluate(row, args, [])["expected_type"], "yes")
+        self.assertEqual(parity_tally.classify_run(0, "", printed, [], target)["target_match"],
+                         "yes")
+
+    def test_token_boundaries_and_payloads(self):
+        for left, right in [
+            ("Integer n", "Integern"),
+            ("Integer -1", "Integer - 1"),
+            ("A -> B", "A - > B"),
+            ('"external  name"', '"external name"'),
+            ("(** alpha  beta *)", "(** alpha beta *)"),
+            ("(** alpha\r\nbeta *)", "(** alpha\nbeta *)"),
+            ("val f : Int (*) note *)", "val f : Int"),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.assertNotEqual(evaluate.signature_tokens(left),
+                                    evaluate.signature_tokens(right))
+        self.assertEqual(evaluate.signature_tokens("Integer(* nested (* note *) *)n"),
+                         evaluate.signature_tokens("Integer n"))
+
+
 class EvaluateSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

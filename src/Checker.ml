@@ -64,8 +64,8 @@ let log_file = ref ""
    constraint. The Horn export turns this off: over an unknown predicate
    the requirement is an existential head. *)
 let inhabited_obligations = ref true
-(* Treat every goal as quantified: the declarations sent before the
-   obligations (a Horn solver's model) may contain quantifiers. *)
+(* [Horn.check_answer] forces the quantified portfolio for the search's
+   own answer. Solver models use the parsed facts of each obligation. *)
 let quantified_declarations = ref false
 
 (** The checker does not accept the program. [refuted] says that some
@@ -554,7 +554,7 @@ let rec gen st env e t : f =
            check ty
          | WIfLt (a, b, yes, no) ->
            let sort = match Hashtbl.find_opt st.constructors tag with
-             | Some (_, _, _, _, [t]) when is_numeric_sort (typ_sort t) -> typ_sort t
+             | Some (_, _, _, _, [t]) when typ_is_numeric t -> typ_sort t
              | _ -> malformed what loc in
            let rec valid = function
              | NumDefs.Cst (_, d) -> d <> 0
@@ -1290,7 +1290,7 @@ let rec keep_where pred = function
 
 let is_type_eq l =
   match l.atom with
-  | Eqty (a, b, _) -> typ_sort a = Type_sort && typ_sort b = Type_sort
+  | Eqty (a, b, _) -> typ_is_type a && typ_is_type b
   | _ -> false
 
 let typs_of_atom = function

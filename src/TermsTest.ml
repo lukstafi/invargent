@@ -10,6 +10,17 @@ open Defs
 open NumDefs
 open Terms
 
+let large_rational_product () =
+  let xs = List.init 65 (Printf.sprintf "x%d")
+  and ys = List.init 65 (Printf.sprintf "y%d") in
+  let sum = String.concat " + " in
+  let source = Printf.sprintf "(%s) * (%s)" (sum xs) (sum ys) in
+  let variable name = Lin (1, 1, VNam (Num_sort, name)) in
+  let factor = function
+    | name :: rest -> List.fold_left (fun t v -> add t (variable v)) (variable name) rest
+    | [] -> assert false in
+  xs @ ys, source, Mul [factor xs; factor ys]
+
 let tests = "Terms" >::: [
   "quantified bindings respect the prefix after composition" >::
     (fun () ->
@@ -493,6 +504,72 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           NotEx (TVar a, loc);
           RetType (TVar a, TVar a, loc);
         ]);
+
+  "#390: large rational product parses as a Num index" >::
+    (fun () ->
+      let vars, product, expected = large_rational_product () in
+      let source = Printf.sprintf
+          "let rec large : ∀%s. Num (%s) → Num (%s) = fun v -> v"
+          (String.concat ", " vars) product product in
+      reset_state ();
+      let prog = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string source)) in
+      match prog with
+      | [LetRecVal (_, "large", _, Some (_, [], Fun (TCons (a, [left]), TCons (b, [right]))), _, _)]
+        when a = numtype && b = numtype ->
+        assert_equal (Some expected) (num_term_of left);
+        assert_equal (Some expected) (num_term_of right)
+      | _ -> assert_failure "expected a written Num-to-Num scheme");
+
+  "#390: generic equality parses without expanding a large rational operand" >::
+    (fun () ->
+      let _, source, expected = large_rational_product () in
+      (* A type variable takes the generic equality production. *)
+      match Parser.formula Lexer.token (Lexing.from_string ("a = " ^ source)) with
+      | [Eqty (TVar (VNam (Type_sort, "a")), right, _)] ->
+        assert_equal (Some expected) (num_term_of right)
+      | _ -> assert_failure "expected a generic equality");
+
+  "#390: numeric equality separates without expanding a large rational operand" >::
+    (fun () ->
+      let _, _, product = large_rational_product () in
+      let z = VNam (Num_sort, "z") in
+      let atom = Eqty (num product, TVar z, dummy_loc) in
+      let eq = Eq (product, Lin (1, 1, z), dummy_loc) in
+      assert_equal [eq] (sep_formulas [atom]).cnj_num;
+      assert_equal [eq] (unify empty_q [atom]).cnj_num;
+      assert_equal [eq] (Infer.numeric_admission [atom]));
+
+  "#390: sort mismatch in a type argument keeps the source diagnostic" >::
+    (fun () ->
+      let vars, product, _ = large_rational_product () in
+      let source = Printf.sprintf "datatype Cell : type\nexternal large : ∀%s. Cell (%s)"
+          (String.concat ", " vars) product in
+      reset_state ();
+      let parse () = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string source)) in
+      match parse () with
+      | exception Report_toplevel ("Sort mismatch for Cell: expected type, found num", Some _) -> ()
+      | _ -> assert_failure "expected a source diagnostic for the Cell argument");
+
+  "#390: sort mismatch in a written equality keeps the source diagnostic" >::
+    (fun () ->
+      let vars, product, _ = large_rational_product () in
+      let source = Printf.sprintf "external large : ∀%s[a = %s]. a"
+          (String.concat ", " ("a" :: vars)) product in
+      reset_state ();
+      let parse () = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string source)) in
+      match parse () with
+      | exception Report_toplevel ("Sort mismatch in equality: type vs num", Some _) -> ()
+      | _ -> assert_failure "expected a source diagnostic for the written equality");
+
+  "#390: sort mismatch in an equality atom uses the numeric class" >::
+    (fun () ->
+      let _, _, product = large_rational_product () in
+      let left = num product and right = TVar (VNam (Type_sort, "a")) in
+      assert_raises (Contradiction (Num_sort, "Sort mismatch", Some (left, right), dummy_loc))
+        (fun () -> ignore (atom_sort (Eqty (left, right, dummy_loc)))));
 
 ]
 

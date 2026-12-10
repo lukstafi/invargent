@@ -17,9 +17,10 @@ Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `evaluate.classify_rejection`), the generated `<program>.gadti`, and
 `examples/<program>.gadti.target` when present. Any other `Checker:` line on a
 non-zero exit (such as a missing SMT solver or a solver protocol failure) is
-classified as a tool error. Compares accepted signatures after
-`evaluate.normalize` (whitespace collapse, matching `results.csv`'s
-`expected_type`). Deliberately does not compile or run exported OCaml, run CHC
+classified as a tool error. Compares each accepted signature with its target
+using `evaluate.signature_tokens`, as in `results.csv`'s `expected_type`. Compares
+the two searches and hashes their signatures after collapsing whitespace.
+Deliberately does not compile or run exported OCaml, run CHC
 solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
 `--out` points there.
@@ -214,7 +215,8 @@ def classify_run(status, out, signature, flags, target_text):
         if target_text is None:
             base["target_match"] = "no target"
         else:
-            base["target_match"] = "yes" if norm == ev.normalize(target_text) else "no"
+            base["target_match"] = ("yes" if ev.signature_tokens(signature) ==
+                                    ev.signature_tokens(target_text) else "no")
         base["normalized_signature"] = norm
         base["signature_sha256"] = ev.signature_sha256(norm)
         return base
@@ -285,7 +287,7 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         cmd[-1:-1] = extra_flags
         status, out, _ = ev.run(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
-        signature = ev.read_text(gadti_path) if os.path.exists(gadti_path) else None
+        signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None
     return classify_run(status, out, signature, flags, target_text)
 
 
@@ -297,7 +299,7 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
         raw_bytes = f.read()
     fhash = hashlib.sha256(raw_bytes).hexdigest()
     target_path = os.path.join(examples_dir, name + ".gadti.target")
-    target_text = ev.read_text(target_path) if os.path.exists(target_path) else None
+    target_text = ev.read_text(target_path, newline="") if os.path.exists(target_path) else None
     flags_str = fixture["flags"]
     flags = flags_str.split() if flags_str else []
     eff_check_timeout = 0 if fixture["must_decide"] == "1" else check_timeout
