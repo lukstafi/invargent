@@ -1493,6 +1493,38 @@ let tests = "NumS" >::: [
                                    (vars_of_list [k; n])
                | _ -> false) residual))
       [false; true]);
+  "separate_subst retains an equation when its solved RHS exceeds max_int" >:: (fun () ->
+    let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
+    let offset = string_of_int min_int in
+    List.iter (fun (source, keep) ->
+        let input = numeric_formula source in
+        List.iter (fun apply ->
+            let _, sb, residual =
+              separate_subst q ~bvs:(vars_of_list [i; j]) ~keep ~apply input in
+            assert_bool "the equation stays out of the substitution" (VarMap.is_empty sb);
+            assert_equal ~printer:string_of_int 1 (List.length residual);
+            assert_bool "the residual implies the input"
+              (implies_cnj (satisfiable_exn residual) input);
+            assert_bool "the input implies the residual"
+              (implies_cnj (satisfiable_exn input) residual))
+          [false; true])
+      ["i + " ^ offset ^ " = j", VarSet.singleton j;
+       "j*k + " ^ offset ^ " = i", VarSet.empty]);
+  "separate_subst repivots through oversized intermediate coefficients" >:: (fun () ->
+    let c = max_int - max_int mod 3 in
+    let input = numeric_formula
+        (Printf.sprintf "z1 = x + -y + -w + -%d ∧ z2 = y + -2 x ∧ z3 = w + -y" c) in
+    let bvs = vars_of_list (List.map (fun name -> VNam (Num_sort, name))
+                              ["z1"; "z2"; "z3"]) in
+    let _, sb, residual = separate_subst q ~bvs ~apply:true input in
+    assert_equal ~printer:string_of_int 3 (VarMap.cardinal sb);
+    assert_equal ~printer:string_of_int 0 (List.length residual);
+    let output = VarMap.fold (fun v t phi -> Eq (Lin (1,1,v), t, dummy_loc) :: phi)
+        sb residual in
+    assert_bool "the substitution implies the input"
+      (implies_cnj (satisfiable_exn output) input);
+    assert_bool "the input implies the substitution"
+      (implies_cnj (satisfiable_exn input) output));
   "separate_subst preserves integer aliases across mixed 2 y = n equations" >:: (fun () ->
     let assert_well_sorted sb =
       VarMap.iter (fun v t ->
@@ -1503,7 +1535,7 @@ let tests = "NumS" >::: [
           sb residual in
       assert_bool "output implies input" (implies_cnj (satisfiable_exn output) input);
       assert_bool "input implies output" (implies_cnj (satisfiable_exn input) output) in
-    (* 1. Repivoting in expand_subst must not replace an integer variable with 2 y. *)
+    (* 1. Repivoting must leave an integer variable free of a rational RHS. *)
     let y = VNam (Num_sort, "y") and i = VNam (Int_sort, "i")
     and n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
     let input1 = numeric_formula "2 y = n ∧ i = n ∧ m = n ∧ y <= 2" in

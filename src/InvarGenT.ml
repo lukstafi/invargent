@@ -324,8 +324,9 @@ let main () =
     "-check_verbose", Arg.Set Checker.verbose,
     " Print the checker's constraints and obligations";
     "-check_rlimit", Arg.Set_int Checker.rlimit,
-    "<limit> The SMT solver's resource limit for one checker obligation, which gives \
-     the same verdict on every machine (default 1000000)";
+    "<limit> Base SMT resource limit per query (default 1000000). Z3 uses 10× for \
+     plain queries, default, and qsat, and 100× for qe. With -check_timeout 0 \
+     and the same solver version, verdicts are reproducible across machines.";
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
     "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
      and shared across diagnosis queries, in milliseconds (default 10000, \
