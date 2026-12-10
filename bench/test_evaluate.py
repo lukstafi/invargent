@@ -4795,6 +4795,14 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(lookalike["outcome"], "rejects")
         self.assertEqual(lookalike["rejection_kind"], "search_failure")
 
+        # Once the compiler has written to stdout it is past option parsing, so
+        # a lookalike on stderr (a solver shares it) leaves a checker verdict alone.
+        solver_lookalike = parity_tally.classify_run(
+            2, "Checker: [refuted] 1 obligation fails:\n", None, [], target,
+            err="solver: unknown option '-x'.\n",
+        )
+        self.assertEqual(solver_lookalike["outcome"], "checker_refuted")
+
         # Pair classifications across all categories.
         self.assertEqual(parity_tally.classify_pair(acc_exact, acc_exact), "same_type")
         self.assertEqual(parity_tally.classify_pair(acc_exact, acc_diff), "different_type")

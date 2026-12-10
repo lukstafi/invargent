@@ -21,11 +21,14 @@ missing solvers or broken solver protocols. Compares each accepted signature
 with its target using `evaluate.signature_tokens`, as in `results.csv`'s
 `expected_type`. Compares the two searches and hashes their signatures after
 collapsing whitespace.
-A CLI option error is read from stderr alone: every stderr line is matched
-against OCaml `Arg`'s three error forms, so a runtime warning printed before
-the error does not hide it. Stdout carries the compiler's program output and is
-never read for option errors, so a lookalike line there classifies as it
-would without the option-error check.
+A CLI option error is read from stderr alone, and only when stdout is empty:
+OCaml `Arg` reports it before the compiler writes anything to stdout. Every
+stderr line is matched against `Arg`'s three error forms, so a runtime warning
+printed before the error does not hide it. Stdout carries the compiler's
+program output and is never read for option errors, so a lookalike line there
+classifies as it would without the option-error check. Once stdout is
+nonempty the compiler is past option parsing, so a lookalike on stderr (a
+solver the checker runs shares it) cannot override a checker verdict either.
 Deliberately does not compile or run exported OCaml, run CHC
 solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
@@ -330,8 +333,8 @@ def classify_run(status, out, signature, flags, target_text, err=""):
     """Classify one CLI invocation's output and optional `.gadti` signature.
 
     `out` is the compiler's stdout and `err` its stderr. `Arg` reports an
-    option error on stderr before the compiler writes to stdout, so only `err`
-    is searched for one, on every line.
+    option error on stderr before the compiler writes to stdout, so `err` is
+    searched for one, on every line, only when `out` is empty.
     """
     base = {
         "outcome": "",
@@ -367,8 +370,9 @@ def classify_run(status, out, signature, flags, target_text, err=""):
         base["signature_sha256"] = ev.signature_sha256(norm)
         return base
 
-    option_error = next((line.strip() for line in err.splitlines()
-                         if CLI_OPTION_ERROR.fullmatch(line.strip())), None)
+    option_error = None if out.strip() else next(
+        (line.strip() for line in err.splitlines()
+         if CLI_OPTION_ERROR.fullmatch(line.strip())), None)
     if option_error is not None:
         base["outcome"] = "error"
         base["detail"] = option_error[:160]
