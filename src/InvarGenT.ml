@@ -73,17 +73,23 @@ let check_annotated annot =
     renames the sibling onto [path] after it closes. A reader never finds
     partial text at [path]: a write that raises removes the sibling and
     leaves [path] as it was, and a killed process leaves at most a stray
-    [<path>.<random>.tmp]. The sibling sits in [path]'s directory so the
-    rename stays on one file system, and gets [open_out]'s permissions. *)
+    [<path>.<random>.tmp]. The sibling sits in the directory of the file it
+    replaces so the rename stays on one file system. When [path] is a
+    symbolic link, the write replaces the file the link names and keeps the
+    link. A replaced file keeps its permissions; a new one gets [open_out]'s. *)
 let write_file_atomically path printer x =
+  let target = try Unix.realpath path with Unix.Unix_error _ -> path in
+  let old_perms =
+    try Some (Unix.stat target).Unix.st_perm with Unix.Unix_error _ -> None in
   let tmp, channel =
-    Filename.open_temp_file ~perms:0o666 ~temp_dir:(Filename.dirname path)
-      (Filename.basename path ^ ".") ".tmp" in
+    Filename.open_temp_file ~perms:0o666 ~temp_dir:(Filename.dirname target)
+      (Filename.basename target ^ ".") ".tmp" in
   try
+    Option.iter (Unix.chmod tmp) old_perms;
     let output = Format.formatter_of_out_channel channel in
     Format.fprintf output "%a@\n%!" printer x;
     close_out channel;
-    Sys.rename tmp path
+    Sys.rename tmp target
   with exn ->
     close_out_noerr channel;
     (try Sys.remove tmp with Sys_error _ -> ());

@@ -2147,7 +2147,20 @@ test (let rec g : Integer = 1 in g)
               ~printer:pr_listing ["prog.gadti"; "reference"] (listing ());
             assert_equal ~msg:"the published file gets open_out's permissions"
               ~printer:(Printf.sprintf "%o")
-              (Unix.stat reference).Unix.st_perm (Unix.stat path).Unix.st_perm));
+              (Unix.stat reference).Unix.st_perm (Unix.stat path).Unix.st_perm;
+            Unix.chmod path 0o600;
+            InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
+            assert_equal ~msg:"a replaced file keeps its permissions"
+              ~printer:(Printf.sprintf "%o") 0o600 (Unix.stat path).Unix.st_perm;
+            let link = Filename.concat dir "link.gadti" in
+            Unix.symlink "prog.gadti" link;
+            InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
+            assert_equal ~msg:"a write through a link keeps the link"
+              Unix.S_LNK (Unix.lstat link).Unix.st_kind;
+            assert_equal ~msg:"a write through a link replaces the linked file"
+              "val k : Int\n" (input_file path);
+            assert_equal ~msg:"a write through a link leaves no sibling"
+              ~printer:pr_listing ["link.gadti"; "prog.gadti"; "reference"] (listing ())));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in

@@ -50,7 +50,7 @@
  (name invargent_driver)
  (wrapped false)
  (modules SearchAdapters InvarGenT)
- (libraries invargent_shared invargent_old_search invargent_search))
+ (libraries invargent_shared invargent_old_search invargent_search unix))
 
 (executable
  (name Main)
