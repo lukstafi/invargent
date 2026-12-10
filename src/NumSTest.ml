@@ -822,8 +822,9 @@ let tests = "NumS" >::: [
       bounded_integer_points ~max_rows:100 ~max_points x [phi] dummy_loc in
     let at_least_0 = Leq (Cst (0,1),x,dummy_loc) in
     let at_most_5 = Leq (x,Cst (5,1),dummy_loc) in
-    assert_equal ~printer:string_of_int 6
-      (List.length (points ~max_points:6 [at_least_0; at_most_5]));
+    assert_equal ~printer:(fun ts -> String.concat ", " (List.map (Format.asprintf "%a" NumDefs.pr_term) ts))
+      (List.init 6 (fun i -> Cst (i,1)))
+      (List.sort compare (points ~max_points:6 [at_least_0; at_most_5]));
     assert_raises (Projection_limit Enumeration) (fun () ->
         ignore (points ~max_points:5 [at_least_0; at_most_5]));
     assert_raises (Projection_limit Unbounded) (fun () ->
