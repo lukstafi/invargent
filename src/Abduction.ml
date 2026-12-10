@@ -544,7 +544,7 @@ let abd_simple q ?without_quant ~obvs ~bvs ~dissociate
           "abd_simple: [%d] approaching choice 3@ for@ %a@ @@ %s =@ %a@\n%!"
           ddepth pr_ty loc.typ_sub (var_str x) pr_ty
           (typ_out loc); *]*)
-        if typ_sort loc.typ_sub = Type_sort
+        if typ_is_type loc.typ_sub
         then match typ_up loc with
           | None -> ()        
           | Some loc ->
@@ -787,7 +787,7 @@ let abd_typ q ~bvs ?(dissociate=false) ~validation ~neg_validate ~discard
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
   let rec purge = function
-    | t when typ_sort t <> Type_sort ->
+    | t when not (typ_is_type t) ->
       let n = fresh_var (typ_sort t) in
       (* Alien vars become abduction answer vars. *)
       alien_eqs :=

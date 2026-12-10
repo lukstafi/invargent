@@ -845,6 +845,22 @@ let typ_sort = function
   | Alien (Order_term _) -> Order_sort
   | Alien (Lattice_term _) -> Lattice_sort
 
+let typ_sort_class = function
+  | TCons _ | Fun _ -> Type_sort
+  | TVar v -> (match var_sort v with Int_sort -> Num_sort | s -> s)
+  | Alien (Num_term _) -> Num_sort
+  | Alien (Order_term _) -> Order_sort
+  | Alien (Lattice_term _) -> Lattice_sort
+
+let typ_is_type t = typ_sort_class t = Type_sort
+let typ_is_numeric t = typ_sort_class t = Num_sort
+let typ_is_order t = typ_sort_class t = Order_sort
+let typ_is_lattice t = typ_sort_class t = Lattice_sort
+
+let typ_fits_sort t = function
+  | Int_sort -> typ_sort t = Int_sort
+  | expected -> typ_sort_class t = expected
+
 let sep_formulas cnj =
   let cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so = List.fold_left
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
@@ -852,15 +868,15 @@ let sep_formulas cnj =
       | (Eqty (TVar v, t, lc) | Eqty (t, TVar v, lc))
         when var_sort v = Type_sort ->
         VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
+      | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
+      | Eqty (t1, t2, lc) when typ_is_order t1 ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
         ::cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+      | Eqty (t1, t2, lc) when typ_is_lattice t1 ->
         cnj_typ, cnj_num, cnj_ord,
         LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
         ::cnj_lat, cnj_so
@@ -878,17 +894,17 @@ let sep_unsolved cnj =
   let at_typ, at_num, at_ord, at_lat, at_so = List.fold_left
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
-      | Eqty (t1, t2, loc) when typ_sort t1 = Type_sort ->
+      | Eqty (t1, t2, loc) when typ_is_type t1 ->
         (t1, t2, loc)::cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when is_numeric_sort (typ_sort t1) ->
+      | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
         cnj_typ,
         NumDefs.Eq (num_unbox ~t2 lc t1, num_unbox ~t2:t1 lc t2, lc)
         ::cnj_num, cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Order_sort ->
+      | Eqty (t1, t2, lc) when typ_is_order t1 ->
         cnj_typ, cnj_num,
         OrderDefs.Eq (order_unbox ~t2 lc t1, order_unbox ~t2:t1 lc t2, lc)
         ::cnj_ord, cnj_lat, cnj_so
-      | Eqty (t1, t2, lc) when typ_sort t1 = Lattice_sort ->
+      | Eqty (t1, t2, lc) when typ_is_lattice t1 ->
         cnj_typ, cnj_num, cnj_ord,
         LatticeDefs.Eq (lattice_unbox ~t2 lc t1, lattice_unbox ~t2:t1 lc t2, lc)
         ::cnj_lat, cnj_so
@@ -1130,11 +1146,10 @@ let alien_atom_sort = function
 
 let atom_sort = function
   | Eqty (t1, t2, lc) ->
-    let s1 = typ_sort t1 and s2 = typ_sort t2 in
-    if is_numeric_sort s1 && is_numeric_sort s2 then Num_sort
-    else if s1 = s2 then s1
+    let s1 = typ_sort_class t1 and s2 = typ_sort_class t2 in
+    if s1 = s2 then s1
     else raise
-        (Contradiction (s1, "Sort mismatch", Some (t1, t2), lc))
+        (Contradiction (typ_sort t1, "Sort mismatch", Some (t1, t2), lc))
   | RetType _ -> Type_sort
   | CFalse _ -> Type_sort
   | PredVarU _ -> Type_sort
@@ -1642,11 +1657,12 @@ let rec check_type_sorts lookup loc = function
        if List.length sorts <> List.length args then
          raise (Report_toplevel ("Type arity mismatch for " ^ cns_str name, Some loc));
        List.iter2 (fun expected t ->
-           let actual = typ_sort t in
-           if not (subsort actual expected) then
-             raise (Report_toplevel
-                      (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
-                         (cns_str name) (sort_str expected) (sort_str actual), Some loc)))
+           if expected = Int_sort || typ_sort_class t <> expected then (
+             let actual = typ_sort t in
+             if not (subsort actual expected) then
+               raise (Report_toplevel
+                        (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
+                           (cns_str name) (sort_str expected) (sort_str actual), Some loc))))
          sorts args);
     List.iter (check_type_sorts lookup loc) args
 
@@ -1655,11 +1671,10 @@ let check_scheme_sorts lookup loc (_, phi, t) =
   List.iter (function
       | Eqty (a, b, lc) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b;
-        let sa = typ_sort a and sb = typ_sort b in
-        if not (sa = sb || (is_numeric_sort sa && is_numeric_sort sb)) then
+        if typ_sort_class a <> typ_sort_class b then
           raise (Report_toplevel
                    (Printf.sprintf "Sort mismatch in equality: %s vs %s"
-                      (sort_str sa) (sort_str sb), Some lc))
+                      (sort_str (typ_sort a)) (sort_str (typ_sort b)), Some lc))
       | PredVarB (_, a, b, _) | RetType (a, b, _) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b
       | PredVarU (_, t, _) | NotEx (t, _) -> check_type_sorts lookup loc t
@@ -1828,12 +1843,12 @@ let resolve_index_atom ?(lookup = fun _ -> None) ?future_lattice ~order ~lattice
     let a = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc a
     and b = resolve_index_typ ~lookup ?future_lattice ~order ~lattice use_lc b in
     let a, b =
-      if typ_sort a = Lattice_sort then a, coerce_bare_extremum_to_lattice b
-      else if typ_sort b = Lattice_sort then coerce_bare_extremum_to_lattice a, b
+      if typ_is_lattice a then a, coerce_bare_extremum_to_lattice b
+      else if typ_is_lattice b then coerce_bare_extremum_to_lattice a, b
       else a, b in
-    if typ_sort a = Order_sort && typ_sort b = Order_sort then
+    if typ_is_order a && typ_is_order b then
       A (Order_atom (OrderDefs.Eq (order_unbox ~t2:b lc a, order_unbox ~t2:a lc b, lc)))
-    else if typ_sort a = Lattice_sort && typ_sort b = Lattice_sort then
+    else if typ_is_lattice a && typ_is_lattice b then
       A (Lattice_atom (LatticeDefs.Eq (lattice_unbox ~t2:b lc a, lattice_unbox ~t2:a lc b, lc)))
     else Eqty (a, b, lc)
   | PredVarB (i, a, b, lc) ->
@@ -2090,7 +2105,7 @@ let constructor_presentation = function
         (VarSet.union (fvs_formula phi') (fvs_typs (args @ c_args))) in
     let ((_, _, rev_vs, rev_eqs), c_args) = fold_map
         (fun (used, seen, vs, eqs) t ->
-           if not (is_numeric_sort (typ_sort t)) then (used, seen, vs, eqs), t else
+           if not (typ_is_numeric t) then (used, seen, vs, eqs), t else
            let index = num_unbox ~t2:t lc t in
            if List.mem index seen then
              let w = next_var used (typ_sort t) in
@@ -2202,7 +2217,7 @@ let connected ?(validate=fun _ -> ()) target (vs, phi) =
         | Eqty (TVar _, TVar _, _) as c ->
           let cvs = fvs_atom c in c, cvs, cvs
         | (Eqty (TVar v, t, _) | Eqty (t, TVar v, _)) as c
-          when typ_sort t = Type_sort ->
+          when typ_is_type t ->
           c, VarSet.singleton v, fvs_typ t
         | c -> let cvs = fvs_atom c in c, cvs, cvs)
       phi in
@@ -2433,13 +2448,13 @@ let subst_of_cnj ?(elim_uni=false) q cnj =
       (function
         | Eqty (TVar v, t, lc)
           when (elim_uni || not (q.uni_v v))
-            && subsort (typ_sort t) (var_sort v)
+            && typ_fits_sort t (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))
         | Eqty (t, TVar v, lc)
           when (elim_uni || not (q.uni_v v))
-            && subsort (typ_sort t) (var_sort v)
+            && typ_fits_sort t (var_sort v)
             && VarSet.for_all (fun v2 -> q.cmp_v v v2 <> Left_of)
                  (fvs_typ t) ->
           Left (v,(t,lc))
