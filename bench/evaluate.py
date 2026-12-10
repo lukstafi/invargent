@@ -750,7 +750,8 @@ SIGNATURE_TOKEN = re.compile(
     r"\\(?:bot|top|sqcup|sqcap|A|E|/)|/\\|\*\)|[^ \t\r\n]"
 )
 # Spellings that Lexer.token reads as the same token, mapped to the printer's.
-# Doc comment and string payloads keep their spelling: the lexer passes them on verbatim.
+# The benchmark compares doc comment and string payloads verbatim, as printed. That is its
+# own rule: the lexer keeps doc comments as written but decodes escapes such as \n in strings.
 LEXER_ALIASES = {
     "->": "→", "-->": "⟶", "==>": "⟹", "<=": "≤", "&&": "∧",
     "ex": "∃", "exists": "∃", "\\E": "∃", "all": "∀", "\\A": "∀",

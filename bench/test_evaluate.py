@@ -933,9 +933,22 @@ class ExpectedTypeTest(unittest.TestCase):
     def _target(name):
         return evaluate.read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
 
-    def _verdicts(self, name, printed):
-        """Return the expected-type verdicts of evaluate.py and parity_tally.py."""
-        target = self._target(name)
+    def _verdicts(self, name, printed, target=None):
+        """Return the expected-type verdicts of evaluate.py and parity_tally.py.
+
+        A given target replaces the committed one for both consumers.
+        """
+        examples = evaluate.EXAMPLES
+        tmp = None
+        if target is None:
+            target = self._target(name)
+        else:
+            tmp = tempfile.mkdtemp(prefix="invargent-target-", dir=temp_parent())
+            self.addCleanup(shutil.rmtree, tmp)
+            shutil.copy(os.path.join(examples, name + ".gadt"), tmp)
+            with open(os.path.join(tmp, name + ".gadti.target"), "w", encoding="utf-8") as f:
+                f.write(target)
+            examples = tmp
 
         def fake_run(cmd, timeout, cwd):
             with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
@@ -947,7 +960,8 @@ class ExpectedTypeTest(unittest.TestCase):
             compiler=None, export_only=False, infer_timeout=180, check_timeout=60000,
             keep=False,
         )
-        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+        with mock.patch.object(evaluate, "run", side_effect=fake_run), \
+             mock.patch.object(evaluate, "EXAMPLES", examples):
             evaluated = evaluate.evaluate(row, args, [])["expected_type"]
         return evaluated, parity_tally.classify_run(0, "", printed, [], target)["target_match"]
 
@@ -959,19 +973,25 @@ class ExpectedTypeTest(unittest.TestCase):
         printed = target.replace(wrap, "].Integer", 1)
         self.assertEqual(self._verdicts(name, printed), ("yes", "yes"))
 
-    def test_ascii_target_matches_unicode_signature(self):
+    def test_ascii_and_unicode_spellings_match(self):
         name = "moving_floor"
-        target = self._target(name)
-        ascii_printed = target
-        for unicode, ascii in [("⟶", "-->"), ("→", "->"), ("∀", "all "), ("∃", "ex "),
-                               ("≤", "<="), ("∧", "&&")]:
-            self.assertIn(unicode, target)
-            ascii_printed = ascii_printed.replace(unicode, ascii)
-        self.assertEqual(self._verdicts(name, ascii_printed), ("yes", "yes"))
-        # ARROW and LONGARROW are different tokens in either spelling.
-        changed = ascii_printed.replace("Integer m ->", "Integer m -->", 1)
-        self.assertNotEqual(changed, ascii_printed)
-        self.assertEqual(self._verdicts(name, changed), ("no", "no"))
+        unicode = self._target(name)
+        ascii = unicode
+        for spelling, ascii_spelling in [("⟶", "-->"), ("→", "->"), ("∀", "all "), ("∃", "ex "),
+                                         ("≤", "<="), ("∧", "&&")]:
+            self.assertIn(spelling, unicode)
+            ascii = ascii.replace(spelling, ascii_spelling)
+        changed = ascii.replace("Integer m ->", "Integer m -->", 1)
+        self.assertNotEqual(changed, ascii)
+        # Each side may carry the ASCII spelling. ARROW and LONGARROW stay apart in either.
+        for label, printed, target, changed_printed, changed_target in [
+            ("ASCII signature", ascii, None, changed, None),
+            ("ASCII target", unicode, ascii, unicode, changed),
+        ]:
+            with self.subTest(label):
+                self.assertEqual(self._verdicts(name, printed, target), ("yes", "yes"))
+                self.assertEqual(self._verdicts(name, changed_printed, changed_target),
+                                 ("no", "no"))
 
     def test_lexer_aliases(self):
         for left, right in [
@@ -990,7 +1010,7 @@ class ExpectedTypeTest(unittest.TestCase):
             ("∀n. A n", "ex n. A n"),
             ("x && y", "x and y"),
             ("toplevel", "⊤"),
-            # The lexer passes doc comment and string payloads on verbatim.
+            # The benchmark compares doc comment and string payloads verbatim.
             ("(** A -> B *)", "(** A → B *)"),
             ('"->"', '"→"'),
         ]:
@@ -1003,9 +1023,11 @@ class ExpectedTypeTest(unittest.TestCase):
         with open(os.path.join(ROOT, "src", "Lexer.mll"), encoding="utf-8") as f:
             rules = f.read().split("rule token = parse", 1)[1].split("\nand comment", 1)[0]
         spellings = collections.defaultdict(set)
-        for literal, token in re.findall(r'^\s*\|\s*"((?:[^"\\]|\\.)*)"\s*\{\s*([A-Z_]+)\s*\}',
-                                         rules, re.M):
-            spellings[token].add(re.sub(r"\\(.)", r"\1", literal))
+        # A rule's literal is a string ("->") or a character ('*').
+        rule = r"""^\s*\|\s*(?:"((?:[^"\\]|\\.)*)"|'([^'\\]|\\.)')\s*\{\s*([A-Z_]+)\s*\}"""
+        for string, char, token in re.findall(rule, rules, re.M):
+            spellings[token].add(re.sub(r"\\(.)", r"\1", string or char))
+        self.assertIn("*", spellings["STAR"])
         self.assertIn("→", spellings["ARROW"])
         aliased = set()
         token_of = {}
