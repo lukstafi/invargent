@@ -127,6 +127,7 @@ type size_limit =
   | Expansion
   | Rows
   | Enumeration
+  | Unbounded
 
 (* Raised by a check given [max_rows] once its derived rows, polynomial
    expansions, or extremum branch visits exceed their budget. It is not a
@@ -141,6 +142,7 @@ let solver_size_limit_msg = function
       NumDefs.max_poly_monomials
   | Rows -> "numerical solving exceeded its projection row limit"
   | Enumeration -> "numerical solving exceeded its enumeration limit"
+  | Unbounded -> "numerical solving needed finitely many values of an unbounded term"
 
 let (!/) i = num_of_int i
 type mon = NumDefs.Mon.t
@@ -8120,7 +8122,7 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
     if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
     (match coordinate_interval eqs bounds VarMap.empty coordinate with
      | Some lo,Some hi -> add (floor_num hi) (ceiling_num lo)
-     | _ -> raise (Projection_limit Enumeration));
+     | _ -> raise (Projection_limit Unbounded));
     (* Keep visiting the linear cases to cover every interval. *)
     false in
   List.iter (fun phi ->

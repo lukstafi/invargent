@@ -816,6 +816,18 @@ let tests = "NumS" >::: [
     let points max_rows = bounded_integer_points ~max_rows ~max_points:2 zero [formula] dummy_loc in
     assert_equal [zero] (points 100);
     assert_raises (Projection_limit Rows) (fun () -> ignore (points 4)));
+  "a point cover tells an unbounded projection from an exhausted point cap" >:: (fun () ->
+    let x = Lin (1,1,VNam (Int_sort,"x")) in
+    let points ~max_points phi =
+      bounded_integer_points ~max_rows:100 ~max_points x [phi] dummy_loc in
+    let at_least_0 = Leq (Cst (0,1),x,dummy_loc) in
+    let at_most_5 = Leq (x,Cst (5,1),dummy_loc) in
+    assert_equal ~printer:string_of_int 6
+      (List.length (points ~max_points:6 [at_least_0; at_most_5]));
+    assert_raises (Projection_limit Enumeration) (fun () ->
+        ignore (points ~max_points:5 [at_least_0; at_most_5]));
+    assert_raises (Projection_limit Unbounded) (fun () ->
+        ignore (points ~max_points:32 [at_least_0])));
   "opposing affine arms can cover the whole line after substitution" >:: (fun () ->
     let residual phi = List.exists (function Subopti _ -> true | _ -> false)
         (formula_of_state (satisfiable_exn (numeric_formula phi))) in

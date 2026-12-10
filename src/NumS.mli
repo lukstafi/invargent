@@ -134,11 +134,14 @@ val abd_projection_limit_msg : string
 (** The limit a {!Projection_limit} reached: [Expansion] is a polynomial
     product past {!NumDefs.max_poly_monomials}, [Rows] is a check's row budget
     ([max_rows], or the guard separator's), and [Enumeration] is a cap on
-    candidate bounds or integer points. *)
+    candidate bounds or integer points. [Unbounded] is no cap: it marks a
+    projection with infinitely many integer points, which no larger cap
+    would enumerate. *)
 type size_limit =
   | Expansion
   | Rows
   | Enumeration
+  | Unbounded
 
 (** Reported for a {!Projection_limit} that escapes a definition's search. *)
 val solver_size_limit_msg : size_limit -> string
