@@ -540,5 +540,36 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal [eq] (unify empty_q [atom]).cnj_num;
       assert_equal [eq] (Infer.numeric_admission [atom]));
 
+  "#390: sort mismatch in a type argument keeps the source diagnostic" >::
+    (fun () ->
+      let vars, product, _ = large_rational_product () in
+      let source = Printf.sprintf "datatype Cell : type\nexternal large : ∀%s. Cell (%s)"
+          (String.concat ", " vars) product in
+      reset_state ();
+      let parse () = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string source)) in
+      match parse () with
+      | exception Report_toplevel ("Sort mismatch for Cell: expected type, found num", Some _) -> ()
+      | _ -> assert_failure "expected a source diagnostic for the Cell argument");
+
+  "#390: sort mismatch in a written equality keeps the source diagnostic" >::
+    (fun () ->
+      let vars, product, _ = large_rational_product () in
+      let source = Printf.sprintf "external large : ∀%s[a = %s]. a"
+          (String.concat ", " ("a" :: vars)) product in
+      reset_state ();
+      let parse () = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string source)) in
+      match parse () with
+      | exception Report_toplevel ("Sort mismatch in equality: type vs num", Some _) -> ()
+      | _ -> assert_failure "expected a source diagnostic for the written equality");
+
+  "#390: sort mismatch in an equality atom uses the numeric class" >::
+    (fun () ->
+      let _, _, product = large_rational_product () in
+      let left = num product and right = TVar (VNam (Type_sort, "a")) in
+      assert_raises (Contradiction (Num_sort, "Sort mismatch", Some (left, right), dummy_loc))
+        (fun () -> ignore (atom_sort (Eqty (left, right, dummy_loc)))));
+
 ]
 

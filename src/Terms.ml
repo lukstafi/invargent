@@ -1149,7 +1149,7 @@ let atom_sort = function
     let s1 = typ_sort_class t1 and s2 = typ_sort_class t2 in
     if s1 = s2 then s1
     else raise
-        (Contradiction (typ_sort t1, "Sort mismatch", Some (t1, t2), lc))
+        (Contradiction (s1, "Sort mismatch", Some (t1, t2), lc))
   | RetType _ -> Type_sort
   | CFalse _ -> Type_sort
   | PredVarU _ -> Type_sort
@@ -1657,12 +1657,11 @@ let rec check_type_sorts lookup loc = function
        if List.length sorts <> List.length args then
          raise (Report_toplevel ("Type arity mismatch for " ^ cns_str name, Some loc));
        List.iter2 (fun expected t ->
-           if expected = Int_sort || typ_sort_class t <> expected then (
-             let actual = typ_sort t in
-             if not (subsort actual expected) then
-               raise (Report_toplevel
-                        (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
-                           (cns_str name) (sort_str expected) (sort_str actual), Some loc))))
+           if not (typ_fits_sort t expected) then
+             raise (Report_toplevel
+                      (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
+                         (cns_str name) (sort_str expected)
+                         (sort_str (typ_sort_class t)), Some loc)))
          sorts args);
     List.iter (check_type_sorts lookup loc) args
 
@@ -1671,10 +1670,11 @@ let check_scheme_sorts lookup loc (_, phi, t) =
   List.iter (function
       | Eqty (a, b, lc) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b;
-        if typ_sort_class a <> typ_sort_class b then
+        let sa = typ_sort_class a and sb = typ_sort_class b in
+        if sa <> sb then
           raise (Report_toplevel
                    (Printf.sprintf "Sort mismatch in equality: %s vs %s"
-                      (sort_str (typ_sort a)) (sort_str (typ_sort b)), Some lc))
+                      (sort_str sa) (sort_str sb), Some lc))
       | PredVarB (_, a, b, _) | RetType (a, b, _) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b
       | PredVarU (_, t, _) | NotEx (t, _) -> check_type_sorts lookup loc t
