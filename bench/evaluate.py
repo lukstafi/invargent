@@ -812,6 +812,7 @@ def _code_tokens(text, start, end):
 
 
 def signature_tokens(text):
+    """Tokenize as Lexer.token reads: layout, plain comments and alias spellings drop out; strings and doc comments stay verbatim."""
     tokens = []
     offset = 0
     for start, end in _code_gaps(text):
@@ -1220,8 +1221,10 @@ def complete_horn(path):
         HEADER[key].search(text) for key in ("rules", "existential", "quantified"))
 
 
-def export(cmd, path, res, args, work):
-    """Retry a completed run without an export. Return the last attempt's time."""
+def export_and_check_answer(cmd, path, res, args, work):
+    """Export the clauses and check InvarGenT's answer against them in one
+    invocation. Retry a completed run without an export. Return the last
+    attempt's time."""
     label = os.path.basename(path)
     outcome, out, secs = run_horn_check(cmd, label, args, work)
     complete = complete_horn(path)
@@ -1248,7 +1251,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
-    outcome, out, complete, secs = export(
+    outcome, out, complete, secs = export_and_check_answer(
         checked_invargent_cmd(
             EXE,
             ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
@@ -1280,7 +1283,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["any_export_note"] = previous + "; " + note if previous else note
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
-        outcome, out, complete, secs = export(
+        outcome, out, complete, secs = export_and_check_answer(
             checked_invargent_cmd(
                 EXE,
                 ["-no_sig"] + entry
@@ -2366,6 +2369,16 @@ def dsolve_table():
     return table
 
 
+def markdown_cell(text):
+    r"""Escape a Markdown table cell. Backslashes go first, so the
+    backslash that escapes a pipe is not doubled.
+
+    >>> print(markdown_cell(r"a \| b"))
+    a \\\| b
+    """
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
 def markdown(results, solvers, tc, args):
     integer_solvers = [s for s in solvers if SOLVERS[s]["int"]]
     out = ["# InvarGenT and CHC solvers on the benchmark set", ""]
@@ -2455,7 +2468,7 @@ def markdown(results, solvers, tc, args):
         for s in solvers:
             cells += [r.get(s, ""), r.get(s + "_time", ""), r.get(s + "_model", "")]
         cells.append((r.get("note") or "") + ((" " + r["detail"]) if r.get("detail") else ""))
-        out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+        out.append("| " + " | ".join(markdown_cell(c) for c in cells) + " |")
     return "\n".join(out) + "\n"
 
 
@@ -2662,8 +2675,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         out += ["## Uncompared exports", "", "| program | export note |", "|---|---|"]
         for r in uncompared:
             note = " ".join(r.get("any_export_note", "").splitlines())
-            cells = [c.replace("\\", "\\\\").replace("|", "\\|")
-                     for c in (r["program"], note)]
+            cells = [markdown_cell(c) for c in (r["program"], note)]
             out.append("| " + " | ".join(cells) + " |")
         out.append("")
     out += ["## Cross-check against InvarGenT's answer", ""]
@@ -2678,7 +2690,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         head = ["program", "solver", "expected", "verdict", "detail"]
         out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
         for row in found:
-            out.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+            out.append("| " + " | ".join(markdown_cell(c) for c in row) + " |")
     elif any(r.get("any_" + s) in ("sat", "unsat") for r in rs for s in solvers):
         out += ["Every definite verdict agrees with the prediction for its reading."]
     else:
@@ -2712,7 +2724,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         for s in solvers:
             cells += [r.get(s, ""), r.get("any_" + s, ""), r.get("any_" + s + "_time", ""),
                       r.get("any_" + s + "_model", "")]
-        out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+        out.append("| " + " | ".join(markdown_cell(c) for c in cells) + " |")
     return "\n".join(out) + "\n"
 
 

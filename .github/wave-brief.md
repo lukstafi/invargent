@@ -68,7 +68,7 @@ verified by running and what you verified by reading.
 - **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
   This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
   rules for measurements, cross-box runs and batches expected to hold a slot past about
-  20 minutes still apply. The suite has about 580 cases.
+  20 minutes still apply. The suite has about 1,130 cases.
   The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
   time under load. Run it once before you open the PR and once on the final head before you
   merge. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.

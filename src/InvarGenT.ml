@@ -409,8 +409,10 @@ let cli_options () =
     "<reward> How much to reward introducing a constraint on so-far \
      unconstrained varialbe, or penalize if negative (default 2)";
     "-complexity_penalty", Arg.Set_float NumS.complexity_penalty,
-    "<coefficient> How much to penalize for complexity; the coefficient of either \
-     the linear (default) or power scaling (default 2.5)";
+    (Printf.sprintf
+       "<coefficient> How much to penalize for complexity; the coefficient of either \
+        the linear (default) or power scaling (default %g)"
+       !NumS.complexity_penalty);
     "-abd_lin_thres_scaling", Arg.Float set_lin_thres_scaling,
     "<height> Scale the complexity cost of coefficients linearly with a jump of \
      the given height after coefficient 1 (default 2.0)";
@@ -471,8 +473,10 @@ let cli_options () =
     "-no_check", Arg.Clear Checker.enabled,
     " Do not check the inferred types with an external SMT solver";
     "-check_solver", Arg.Set_string Checker.solver_command,
-    "<command> The SMT solver command for the checker, reading SMT-LIB 2 from its \
-     standard input (default `z3 -in`; also `cvc5 --incremental`)";
+    (Printf.sprintf
+       "<command> The SMT solver command for the checker, reading SMT-LIB 2 from its \
+        standard input (default `%s`; also `cvc5 --incremental`)"
+       !Checker.solver_command);
     "-check_log", Arg.Set_string Checker.log_file,
     "<file> Write the commands sent to the checker's SMT solver to this file";
     "-check_verbose", Arg.Set Checker.verbose,

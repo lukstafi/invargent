@@ -713,5 +713,14 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             pre vars product;
         ]);
 
+  "an equality between integer variables has the numeric sort class" >::
+    (fun () ->
+      let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+      let atom = Eqty (TVar n, TVar m, dummy_loc) in
+      (* [atom_sort] reports the sort class, so [Int_sort] falls under [Num_sort]. *)
+      assert_equal ~printer:sort_str Num_sort (atom_sort atom);
+      assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
+        [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
+
 ]
 

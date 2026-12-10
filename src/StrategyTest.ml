@@ -103,7 +103,15 @@ let tests = "Strategy" >::: [
     "each strategy changes its witness when it is off" >:::
     List.map (fun (s, file, expected) ->
         (s.Strategy.name ^ ": " ^ file) >:: (fun () ->
-            let default = infer_fixture file in
+            (* The ablation reruns a program only with the strategies its
+               default run reached, so a witness's own switch must be among
+               them, or the ablation never shows the change asserted below. *)
+            let default, reached =
+              Strategy.without [] (fun () ->
+                  let default = infer_fixture file in
+                  default, List.memq s (Strategy.reached ())) in
+            assert_bool (file ^ " does not reach " ^ s.Strategy.name ^ " by default")
+              reached;
             let off = Strategy.without [s.Strategy.name] (fun () -> infer_fixture file) in
             match default, off, expected with
             | Error exn, _, _ ->
