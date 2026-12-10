@@ -1,6 +1,6 @@
-date: 2026-12-09T22:37:02
-invargent: fbf4b66b3d061322eee5e53b0fc81b7a5918225a
-compiler_sha256: ad71b366dbf4bfaf2bbc9e367b7798037a4a423745cea4fc91ec3dceaed0e94b
+date: 2026-12-10T11:43:54
+invargent: 428cf173850849935017992ce69c7d4fc6e72607
+compiler_sha256: 1c6775fc70e37a8417d8d8942f5d7c8bfb5d61900174ac7fc1cd9d5bba43eccf
 ocaml: 5.5.1
 z3: Z3 version 5.4.1 - 64 bit
 box: Lukaszs-MacBook-Pro
@@ -9,4 +9,4 @@ spacer: Z3 version 5.4.1 - 64 bit
 spacer_int: Z3 version 5.4.1 - 64 bit
 eldarica: Eldarica v2.3
 golem: Golem 0.9.0
-limits: InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), each CHC solver 60 s
+limits: InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), Horn answer and model checks 900 s per run, each CHC solver 60 s
