@@ -404,7 +404,9 @@ exception Contradiction of sort * string * (typ * typ) option * loc
    [TVar v] has sort [var_sort v], so matching here decides numeric sort
    without invoking [NumDefs.term_sort] and its polynomial expansion limit.
    Wherever [typ_sort t] terminates, [num_term_of t <> None] agrees with
-   [is_numeric_sort (typ_sort t)]. *)
+   [is_numeric_sort (typ_sort t)]. It agrees with [typ_is_numeric t]
+   everywhere, since [typ_sort_class] reads the same two cases without
+   expansion. *)
 let num_term_of = function
   | Alien (Num_term t) -> Some t
   | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
