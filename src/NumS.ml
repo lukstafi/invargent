@@ -70,8 +70,6 @@ let abd_fail_flag = Defs.num_abd_fail_flag
 let abd_timeout_flag = Defs.num_abd_timeout_flag
 let abd_candidates_flag = Defs.num_abd_candidates_flag
 
-let save_abd_flags = Defs.save_solver_flags
-
 let restore_abd_flags (f : Defs.solver_flags) =
   abd_timeout_flag := f.num_timeout;
   abd_candidates_flag := f.num_candidates;

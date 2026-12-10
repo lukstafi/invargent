@@ -117,9 +117,6 @@ val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 val abd_candidates_flag : bool ref
 
-(** Save all solver flags. *)
-val save_abd_flags : unit -> Defs.solver_flags
-
 (** Restore or clear only the numeric flags. *)
 val restore_abd_flags : Defs.solver_flags -> unit
 val clear_abd_flags : unit -> unit

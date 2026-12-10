@@ -3933,7 +3933,7 @@ let tests = "NumS" >::: [
         let early = {Defs.empty_solver_flags with term_fail = true; num_fail = true} in
         let late = {Defs.empty_solver_flags with iter_timeout = true; num_timeout = true} in
         Defs.restore_solver_flags early;
-        let snapshot = save_abd_flags () in
+        let snapshot = Defs.save_solver_flags () in
         assert_equal ~msg:"save all solver flags" early snapshot;
         let merged = merge_abd_flags snapshot late in
         assert_equal ~msg:"keep the later nonnumeric flags" {late with num_fail = true} merged;
@@ -3942,7 +3942,7 @@ let tests = "NumS" >::: [
           {early with num_timeout = true} (Defs.save_solver_flags ())));
 
   "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
-    let saved_flags = save_abd_flags () in
+    let saved_flags = Defs.save_solver_flags () in
     Fun.protect ~finally:(fun () -> restore_abd_flags saved_flags) (fun () ->
         with_nodeadcode true (fun () ->
             let vn = VNam (Int_sort, "n") in
