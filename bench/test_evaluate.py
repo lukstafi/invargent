@@ -73,6 +73,19 @@ CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTa
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
+# A complete Horn export of one precondition and the signature it was
+# inferred with, for tests that fake the compiler.
+SYNTHETIC_HORN_EXPORT = (
+    "; pre_f: description\n"
+    "; Clauses: 1 rules, 1 queries.\n"
+    "; Existential heads: 0.\n"
+    "; Quantified bodies: 0.\n"
+    "; Entries (-horn_entry inferred): f\n"
+    "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
+    "(check-sat)\n"
+)
+SYNTHETIC_GADTI = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+
 
 def temp_parent():
     parent = os.environ.get("RUNNER_TEMP")
@@ -3888,17 +3901,6 @@ class SelectionValidationTest(unittest.TestCase):
 
 class CheckerTimeoutTest(unittest.TestCase):
     def test_evaluate_and_entry_any_pass_checker_timeout_to_every_invargent_call(self):
-        horn_text = (
-            "; pre_f: description\n"
-            "; Clauses: 1 rules, 1 queries.\n"
-            "; Existential heads: 0.\n"
-            "; Quantified bodies: 0.\n"
-            "; Entries (-horn_entry inferred): f\n"
-            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
-            "(check-sat)\n"
-        )
-        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
-
         for configured, override, expected, answer_cap in (
             (None, None, "60000", 900),
             (1501, None, "1501", 198.012),
@@ -3916,10 +3918,10 @@ class CheckerTimeoutTest(unittest.TestCase):
                         if "-horn" in cmd:
                             horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                             with open(horn_path, "w", encoding="utf-8") as f:
-                                f.write(horn_text)
+                                f.write(SYNTHETIC_HORN_EXPORT)
                         if "-no_sig" not in cmd:
                             with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
-                                f.write(gadti_text)
+                                f.write(SYNTHETIC_GADTI)
                         return 0, "", "", 0.01
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
 
@@ -3959,17 +3961,6 @@ class CheckerTimeoutTest(unittest.TestCase):
         )
 
     def test_checked_invargent_cmd_preserves_exact_argvs(self):
-        horn_text = (
-            "; pre_f: description\n"
-            "; Clauses: 1 rules, 1 queries.\n"
-            "; Existential heads: 0.\n"
-            "; Quantified bodies: 0.\n"
-            "; Entries (-horn_entry inferred): f\n"
-            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
-            "(check-sat)\n"
-        )
-        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
-
         for configured_compiler, expected_compiler in (
             (None, evaluate.EXE),
             ("/custom/invargent", "/custom/invargent"),
@@ -3983,20 +3974,20 @@ class CheckerTimeoutTest(unittest.TestCase):
                     if "-horn" in cmd:
                         horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                         with open(horn_path, "w", encoding="utf-8") as f:
-                            f.write(horn_text)
+                            f.write(SYNTHETIC_HORN_EXPORT)
                     if "-no_sig" not in cmd:
                         with open(
                             os.path.join(cwd, "broader_guard.gadti"),
                             "w",
                             encoding="utf-8",
                         ) as f:
-                            f.write(gadti_text)
+                            f.write(SYNTHETIC_GADTI)
                     return 0, "", 0.01
 
                 def fake_export(cmd, path, res, args, work):
                     export_cmds.append(list(cmd))
                     with open(path, "w", encoding="utf-8") as f:
-                        f.write(horn_text)
+                        f.write(SYNTHETIC_HORN_EXPORT)
                     return "passes", "", True, 0.01
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
