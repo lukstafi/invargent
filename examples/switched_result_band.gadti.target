@@ -8,6 +8,6 @@ external val observe : ∀i. Integer i → Bool
 
 val run :
    ∀i, k, n[n ≤ 1 ∧ k ≤ i ∧ 2 ≤ i ∧ 0 ≤ k ∧ 0 ≤ n ∧
-   min||max (k, -n + 1)].
+   min (k, -n + 1) ≤ 0].
    Integer n → Integer i → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
-     min||max (-i + k + l, -l + -k + i + 2)].Integer l
+     min (-i + k + l, -l + -k + i + 2) ≤ 0].Integer l

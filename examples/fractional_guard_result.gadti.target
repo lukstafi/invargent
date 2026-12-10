@@ -7,9 +7,9 @@ datacons S : Nat ⟶ Nat
 external val observe : ∀i. Integer i → Bool
 
 external val seed :
-   Integer 0 → ∃l[0 ≤ l ∧ 2 l ≤ 3 ∧ min||max (l, 3 + -2 l)].Integer l
+   Integer 0 → ∃l[0 ≤ l ∧ 2 l ≤ 3 ∧ min (l, 3 + -2 l) ≤ 0].Integer l
 
 val run :
    ∀k, n[k ≤ 2 ∧ 0 ≤ k ∧ n ≤ 1 ∧ 0 ≤ n].
-   Integer k → Nat → ∃l[0 ≤ l ∧ 2 l ≤ 3 ∧ min||max (l, 3 + -2 l) ∧
+   Integer k → Nat → ∃l[0 ≤ l ∧ 2 l ≤ 3 ∧ min (l, 3 + -2 l) ≤ 0 ∧
      l ≤ n + 2].Integer l

@@ -16,4 +16,4 @@ val base : ∀n. State n → Integer (4 n + 1)
 
 val run :
    ∀k, n[0 ≤ n + 1 ∧ n ≤ 5 ∧ k ≤ 1 ∧ 4 k ≤ n + 1 ∧ 0 ≤ k ∧ n ≤ 4 k + 1 ∧
-   min||max (k, -k + 1)]. State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Integer j
+   min (k, -k + 1) ≤ 0]. State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 2].Integer j

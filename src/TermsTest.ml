@@ -100,12 +100,54 @@ let tests = "Terms" >::: [
         (None, CNam "P", [i], phi, [], CNam "Pair", [TVar i; TVar i], Written, loc) in
     let printed = Format.asprintf "%a" pr_signature [item] in
     assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
-      "datacons P : ∀i, n[i = n ∧ min|max (0, -i)]. Pair (i, n)"
+      "datacons P : ∀i, n[i = n ∧ 0 ≤ i]. Pair (i, n)"
       printed;
     let source = "datatype Pair : int * int\n" ^ printed in
     reset_state ();
     Fun.protect ~finally:reset_state (fun () ->
         ignore (InvarGenT.parse (Lexing.from_string source))));
+
+  "#433: each printed extremum parses back to its atom" >:: (fun () ->
+    let parse s = match Parser.formula Lexer.token (Lexing.from_string s) with
+      | [A (Num_atom a)] -> a
+      | _ -> assert_failure ("expected one numeric atom: " ^ s) in
+    let same t1 t2 =
+      let mons, cst = NumDefs.poly_of_term (NumDefs.diff t1 t2) in
+      MonMap.is_empty mons && Num.sign_num cst = 0 in
+    let zero = Cst (0, 1) in
+    (* [max (t1, t2) = 0] with a zero term states that the other term is at
+       most zero, so it may read back as a [Leq]. *)
+    let equivalent original parsed = match original, parsed with
+      | Opti (a1, a2, _), Opti (b1, b2, _)
+      | Subopti (a1, a2, _), Subopti (b1, b2, _) -> same a1 b1 && same a2 b2
+      | Opti (a1, a2, _), Leq (l, r, _) ->
+        let t = NumDefs.diff l r in
+        (same a1 zero && same a2 t) || (same a2 zero && same a1 t)
+      | _ -> false in
+    let check source expected =
+      let original = parse source in
+      let printed = Format.asprintf "%a" NumDefs.pr_atom original in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        ~msg:source expected printed;
+      let parsed = parse printed in
+      assert_bool (source ^ " printed as " ^ printed ^ " reads back otherwise")
+        (equivalent original parsed);
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        ~msg:("reprinted " ^ printed) printed
+        (Format.asprintf "%a" NumDefs.pr_atom parsed) in
+    (* Undirected atoms, written in the spellings the printer used before. *)
+    check "min|max (0, k + -n)" "k ≤ n";
+    check "min|max (k + -n + 1, 0)" "k + 1 ≤ n";
+    check "min|max (0, -i)" "0 ≤ i";
+    check "min|max (-i, i + -1)" "0=max (-i, i + -1)";
+    check "min|max (-1, i)" "0=max (-1, i)";
+    check "min||max (k, -n + 1)" "min (k, -n + 1) ≤ 0";
+    check "min||max (0, i)" "min (0, i) ≤ 0";
+    (* Directed atoms keep their forms. *)
+    check "k=min (i, n)" "k=min (i, n)";
+    check "k=max (i, n)" "k=max (i, n)";
+    check "k≤max (i, n)" "k≤max (i, n)";
+    check "min (i, n)≤k" "min (i, n)≤k");
 
   "signature keeps the first occurrence of a printed conjunct" >:: (fun () ->
     let i = VNam (Num_sort, "i") in

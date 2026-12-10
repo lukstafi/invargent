@@ -542,15 +542,48 @@ let taut_atom_or_undir_opti = function
   | Subopti (t1, t2, _)
   | Opti (t1, t2, _) -> direct_opti t1 t2 = None
 
+let is_zero_term t =
+  match flatten_with_extra t with
+  | [], [], (0, _) -> true
+  | _ -> false
+
+(* [t ≤ 0] with the variables of negative coefficient moved to the right,
+   so that [k + -n ≤ 0] prints as [k ≤ n]. *)
+let leq_zero_sides t =
+  let vars, extra, (j, k) = flatten_with_extra t in
+  let positive (j, k) = (j > 0) = (k > 0) in
+  if j = min_int || List.exists (fun (j, _, _) -> j = min_int) vars
+  then t, Cst (0, 1)
+  else
+    let left, right =
+      List.partition (fun (j, k, _) -> positive (j, k)) (List.rev vars) in
+    let pack ts = match ts with
+      | [] -> Cst (0, 1)
+      | [t] -> t
+      | ts -> Add ts in
+    let cst_left, cst_right =
+      if j = 0 then [], []
+      else if positive (j, k) then [Cst (j, k)], []
+      else [], [Cst (-j, k)] in
+    pack (List.map (fun (j, k, v) -> Lin (j, k, v)) left @ extra @ cst_left),
+    pack (List.map (fun (j, k, v) -> Lin (-j, k, v)) right @ cst_right)
+
 let pr_atom ppf = function
   | Eq (t1, t2, _) ->
     fprintf ppf "@[<2>%a@ =@ %a@]" pr_term t1 pr_term t2
   | Leq (t1, t2, _) ->
     fprintf ppf "@[<2>%a@ ≤@ %a@]" pr_term t1 pr_term t2
   | Opti (t1, t2, _) ->
+    (* [Opti (t1, t2)] states max (t1, t2) = 0. Without a variable to
+       give it a direction, it prints as an inequality when one term is
+       zero, and as [0=max (t1, t2)] otherwise. *)
     (match factor_opti t1 t2 with
+    | None when is_zero_term t1 || is_zero_term t2 ->
+      let left, right =
+        leq_zero_sides (if is_zero_term t1 then t2 else t1) in
+      fprintf ppf "@[<2>%a@ ≤@ %a@]" pr_term left pr_term right
     | None ->
-      fprintf ppf "@[<2>min|max@ (%a,@ %a)@]" pr_term t1 pr_term t2
+      fprintf ppf "@[<2>0=max@ (%a,@ %a)@]" pr_term t1 pr_term t2
     | Some ((j,k,v), true, t1, t2) ->
       fprintf ppf "@[<2>%a=min@ (%a,@ %a)@]" pr_term (Lin (j,k,v))
         pr_term t1 pr_term t2
@@ -558,9 +591,10 @@ let pr_atom ppf = function
       fprintf ppf "@[<2>%a=max@ (%a,@ %a)@]" pr_term (Lin (j,k,v))
         pr_term t1 pr_term t2)
   | Subopti (t1, t2, _) ->
+    (* [Subopti (t1, t2)] states min (t1, t2) ≤ 0. *)
     match factor_opti t1 t2 with
     | None ->
-      fprintf ppf "@[<2>min||max@ (%a,@ %a)@]" pr_term t1 pr_term t2
+      fprintf ppf "@[<2>min@ (%a,@ %a) ≤ 0@]" pr_term t1 pr_term t2
     | Some ((j,k,v), true, t1, t2) ->
       fprintf ppf "@[<2>%a≤max@ (%a,@ %a)@]" pr_term (Lin (j,k,v))
         pr_term t1 pr_term t2
