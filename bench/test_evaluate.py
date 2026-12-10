@@ -1667,6 +1667,24 @@ class RejectionKindTest(unittest.TestCase):
         "(check-sat)\n"
     )
 
+    def run_entry_any_main(self, scratch, fake_run):
+        """Run evaluate.py --entry any on broader_guard with both z3 solvers,
+        `fake_run` standing in for every InvarGenT run. Return main's result,
+        its stderr and the --out directory."""
+        out = os.path.join(scratch, "results")
+        argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(shutil, "which", return_value="z3"), \
+             mock.patch.object(evaluate, "toolchain", return_value=[]), \
+             mock.patch.object(evaluate, "run", side_effect=fake_run), \
+             mock.patch.object(evaluate, "run_split",
+                               return_value=(0, "sat\n", "", 0.01)), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()) as stderr:
+            result = evaluate.main()
+        return result, stderr.getvalue(), out
+
     def run_horn_check_case(self, scratch, check, entry_any, integer, status, output):
         """Run evaluate.py --entry any on broader_guard, with the Horn check
         `check` in the chosen entry mode and sort answering (status, output)
@@ -1687,19 +1705,8 @@ class RejectionKindTest(unittest.TestCase):
                 return status, output, 0.01
             return 0, "", 0.01
 
-        out = os.path.join(scratch, "results")
-        argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
-                "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
-        with mock.patch.object(sys, "argv", argv), \
-             mock.patch.object(shutil, "which", return_value="z3"), \
-             mock.patch.object(evaluate, "toolchain", return_value=[]), \
-             mock.patch.object(evaluate, "run", side_effect=fake_run), \
-             mock.patch.object(evaluate, "run_split",
-                               return_value=(0, "sat\n", "", 0.01)), \
-             contextlib.redirect_stdout(io.StringIO()), \
-             contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = evaluate.main()
-        return result, stderr.getvalue(), out, calls
+        result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+        return result, stderr, out, calls
 
     def test_horn_checker_tool_errors_stop_table_publication(self):
         # (status, output, the message the error names). A negative status is
@@ -1770,20 +1777,10 @@ class RejectionKindTest(unittest.TestCase):
                     return 0, "", 0.01
 
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
-                    out = os.path.join(scratch, "results")
-                    argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
-                            "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
-                    with mock.patch.object(sys, "argv", argv), \
-                         mock.patch.object(shutil, "which", return_value="z3"), \
-                         mock.patch.object(evaluate, "toolchain", return_value=[]), \
-                         mock.patch.object(evaluate, "run", side_effect=fake_run), \
-                         mock.patch.object(evaluate, "run_split",
-                                           return_value=(0, "sat\n", "", 0.01)), \
-                         contextlib.redirect_stderr(io.StringIO()) as stderr:
-                        result = evaluate.main()
-                    self.assertEqual(result, 1, stderr.getvalue())
-                    self.assertIn("error: broader_guard:", stderr.getvalue())
-                    self.assertIn(diagnostic, stderr.getvalue())
+                    result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+                    self.assertEqual(result, 1, stderr)
+                    self.assertIn("error: broader_guard:", stderr)
+                    self.assertIn(diagnostic, stderr)
                     self.assertEqual(len(attempts), 2, attempts)
                     self.assertEqual(attempts[0], attempts[1])
                     self.assertFalse(os.path.exists(out))
