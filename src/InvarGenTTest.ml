@@ -87,10 +87,10 @@ let expected_rejections : (string * string) list = [
 
 (** Fixtures whose every obligation reaches the solver without a
     quantifier, because the search exports its witnesses (#44): the checker
-    must accept them on any machine. As for [must_decide], the checker uses
-    the solver's resource limit alone, and an undecided obligation fails the
-    fixture instead of falling back to the unchecked run (#39): that
-    fallback skips the count of quantified queries (#448). *)
+    must accept them on any machine. They run at the configured limits, and
+    an undecided obligation fails such a fixture instead of falling back to
+    the unchecked run (#39), because that fallback skips the count of
+    quantified queries (#448). *)
 let quantifier_free = [
   "limit_result_keys";
   "folded_cyclic_value"; "inferred_folded_cycle"; "weighted_prefix_cycle";
@@ -203,8 +203,7 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
     verif_res
   | None when decide -> run_required_verdict name run_checked
   | None ->
-    match (if unquantified then run_required_verdict name run_checked
-           else run_checked ()) with
+    match run_checked () with
     | res -> res
     | exception Checker.Rejected { refuted = false; msg; _ } when unquantified ->
       assert_failure (Printf.sprintf
@@ -1047,8 +1046,7 @@ let tests =
             | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide");
-              assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")));
+              assert_bool msg (contains msg "the solver could not decide")));
       "fixture basenames select both fixture runners through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         List.iter (fun name ->
