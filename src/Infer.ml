@@ -4964,15 +4964,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        let item_name_loc () = match snd source with
-          | LetRecVal (_, x, _, _, _, loc)
-          | PrimVal (_, x, _, _, loc) -> x, loc
-          | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
-          | OrderDecl (_, _, loc) -> "order", loc
-          | LatticeDecl (_, _, loc) -> "lattice", loc
-          | TypConstr (_, tag, _, loc)
-          | PrimTyp (_, tag, _, _, loc)
-          | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
+        let item_name_loc () = struct_item_name_loc (snd source) in
         (* A size limit that escapes the item's search names the item. *)
         let size_limit msg =
           let name, loc = item_name_loc () in
