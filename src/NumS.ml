@@ -70,32 +70,20 @@ let abd_fail_flag = Defs.num_abd_fail_flag
 let abd_timeout_flag = Defs.num_abd_timeout_flag
 let abd_candidates_flag = Defs.num_abd_candidates_flag
 
-type abd_flags = {
-  timeout : bool;
-  candidates : bool;
-  fail : bool;
-}
+let save_abd_flags = Defs.save_solver_flags
 
-let save_abd_flags () = {
-  timeout = !abd_timeout_flag;
-  candidates = !abd_candidates_flag;
-  fail = !abd_fail_flag;
-}
+let restore_abd_flags (f : Defs.solver_flags) =
+  abd_timeout_flag := f.num_timeout;
+  abd_candidates_flag := f.num_candidates;
+  abd_fail_flag := f.num_fail
 
-let restore_abd_flags f =
-  abd_timeout_flag := f.timeout;
-  abd_candidates_flag := f.candidates;
-  abd_fail_flag := f.fail
+let clear_abd_flags () = restore_abd_flags Defs.empty_solver_flags
 
-let clear_abd_flags () =
-  abd_timeout_flag := false;
-  abd_candidates_flag := false;
-  abd_fail_flag := false
-
-let merge_abd_flags a b = {
-  timeout = a.timeout || b.timeout;
-  candidates = a.candidates || b.candidates;
-  fail = a.fail || b.fail;
+let merge_abd_flags (a : Defs.solver_flags) (b : Defs.solver_flags) = {
+  b with
+  num_timeout = a.num_timeout || b.num_timeout;
+  num_candidates = a.num_candidates || b.num_candidates;
+  num_fail = a.num_fail || b.num_fail;
 }
 
 open Defs
@@ -166,6 +154,8 @@ let monmap_to_assoc m = MonMap.bindings m
 let monmap_of_assoc l =
   List.fold_left (fun acc (k, v) -> MonMap.add k v acc) MonMap.empty l
 let monmap_merge sb1 sb2 = MonMap.union (fun _ v1 _ -> Some v1) sb1 sb2
+(* Match [Defs.concat_varmap]: reversing each block preserves the order
+   of bounds in the golden signatures. *)
 let concat_monmap f m =
   MonMap.fold (fun k v acc -> List.rev_append (f k v) acc) m []
 
@@ -680,8 +670,9 @@ let displaced ~cmp_m ~check_keys ~is_key m (mons, _, _) =
 let apply_sb_to_eqs ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
   let cmp_m = cmp_mon cmp_v in
-  (* For linear rows, a key of [eqs] can enter [rhs'] only from an RHS of [sb];
-     check [sb] once instead of probing [eqs] per updated entry. *)
+  (* [solve_aux] and [solve_get_eqn] maintain reduced linear equations:
+     no right-hand side in [eqs] mentions a key of [eqs]. Substitution can
+     therefore introduce a key only through a right-hand side of [sb]. *)
   let sb_rhs_hits_eqs =
     MonMap.exists (fun _ (mons, _, _) ->
         List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
@@ -6841,6 +6832,13 @@ let premise_eq_subst hidden parent =
         solve sb rest in
   solve VarMap.empty eqs
 
+let normalize_int_witness ~cmp_v prem_sb v w =
+  let open CycleLinear in
+  if subsort_w v w then Some w
+  else
+    let w' = subst_w ~cmp_v prem_sb w in
+    if subsort_w v w' then Some w' else None
+
 (* A written lift can give straight-line definitions for its private
    indices. Choose a tight absolute value when the caller settles its sign.
    The remaining rows are verified on the full caller after substitution. *)
@@ -6848,11 +6846,7 @@ let cycle_opening parent hidden eq leq loc =
   let open CycleLinear in
   let cmp_v = state_cmp_v and entails = cycle_entails parent loc in
   let prem_sb = premise_eq_subst hidden parent in
-  let normalize v w =
-    if subsort_w v w then Some w
-    else
-      let w' = subst_w ~cmp_v prem_sb w in
-      if subsort_w v w' then Some w' else None in
+  let normalize = normalize_int_witness ~cmp_v prem_sb in
   let known = VarSet.diff (List.fold_left (fun vs w -> VarSet.union vs (fvs_w w))
       VarSet.empty (eq @ leq)) hidden in
   let rec open_rows pending eq leq =
@@ -7073,11 +7067,7 @@ let instance_opening ?lp_count ~premise ~hidden opening loc =
     let eq,leq,opt,subopt = split_flatten ~cmp_v opening in
     if opt<>[] || subopt<>[] then None else
     let prem_sb = premise_eq_subst hidden parent in
-    let normalize v w =
-      if subsort_w v w then Some w
-      else
-        let w' = subst_w ~cmp_v prem_sb w in
-        if subsort_w v w' then Some w' else None in
+    let normalize = normalize_int_witness ~cmp_v prem_sb in
     let vars rows = List.fold_left (fun vs w -> VarSet.union vs (fvs_w w)) VarSet.empty rows in
     let pending = VarSet.inter hidden (vars (eq @ leq)) in
     let known = VarSet.diff (vars (parent @ eq @ leq)) hidden in

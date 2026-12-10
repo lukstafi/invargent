@@ -9,8 +9,6 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-import z3
-
 HERE = Path(__file__).resolve().parent
 
 
@@ -58,12 +56,16 @@ def policy_checks():
 
 
 def prove(formula):
+    import z3
+
     solver = z3.Solver()
     solver.add(z3.Tactic("qe")(z3.Not(formula)).as_expr())
     assert solver.check() == z3.unsat, formula
 
 
 def moving_projection():
+    import z3
+
     i, r, k = z3.Reals("i r k")
     limit = z3.If(2*i >= 3, 2*i-3, 3-2*i)
     menu = z3.And(0 <= k, k <= 1, k <= limit)
@@ -76,6 +78,8 @@ def moving_projection():
 
 
 def descending_admission():
+    import z3
+
     n, j, k, r = z3.Reals("n j k r")
 
     def permits(key, value):
@@ -92,6 +96,8 @@ def descending_admission():
 
 
 def verdict(*facts):
+    import z3
+
     solver = z3.Solver()
     solver.add(*facts)
     answer = solver.check()
@@ -100,6 +106,8 @@ def verdict(*facts):
 
 
 def arithmetic(driver):
+    import z3
+
     i, l = z3.Reals("i l")
     rng = Random(45)
     exact, general = [], []

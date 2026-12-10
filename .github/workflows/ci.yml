@@ -67,6 +67,8 @@ jobs:
 
       - name: Smoke-test bench/evaluate.py
         if: matrix.slice == 1
+        env:
+          PYTHONWARNINGS: "error::ResourceWarning"
         run: opam exec -- python3 -B bench/test_evaluate.py
 
       - name: Check that the tests leave no untracked files

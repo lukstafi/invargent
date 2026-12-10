@@ -1555,10 +1555,13 @@ let pr_place ppf loc =
   let col = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
   Format.fprintf ppf "line %d, column %d" loc.beg_pos.Lexing.pos_lnum col
 
+let where_of (leaf : leaf) =
+  match leaf.ctx.arm with
+  | None -> leaf.ctx.item
+  | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item
+
 let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
-  let where = match leaf.ctx.arm with
-    | None -> leaf.ctx.item
-    | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item in
+  let where = where_of leaf in
   if not blamed then
     match leaf.atom with
     | CFalse _ when leaf.kind = Assert_false ->
@@ -1727,11 +1730,7 @@ let check_term_witness ?(decl_summary = SmtDecls.empty_summary) sort solver ob =
     | (Smt.Sat | Smt.Unknown _) as answer ->
       let ls = if ls <> [] then ls else leaves_of goal in
       let loc, where = match ls with
-        | l :: _ ->
-          let w = match l.ctx.arm with
-            | None -> l.ctx.item
-            | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm l.ctx.item in
-          atom_loc l.atom, Some w
+        | l :: _ -> atom_loc l.atom, Some (where_of l)
         | [] -> dummy_loc, None in
       Some (answer, loc, where)
 
