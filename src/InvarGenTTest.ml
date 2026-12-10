@@ -892,6 +892,19 @@ let tests =
           (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring"));
       "later caller families can select a deeper common cyclic scheme" >::
         run_example ~full_annot:true "caller_cyclic_value";
+      "#386: inapplicable guards stay unreached when the caller guard proposes" >:: (fun () ->
+        let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
+        let reached =
+          Strategy.without [] (fun () ->
+              ignore (infer_source source);
+              Strategy.reached ()) in
+        assert_bool "cycle_caller should be reached" (List.memq Strategy.cycle_caller reached);
+        let earlier =
+          [Strategy.cycle_affine; Strategy.cycle_planar;
+           Strategy.cycle_word; Strategy.cycle_spectral] in
+        assert_equal ~printer:(String.concat ", ") []
+          (List.filter_map (fun s ->
+               if List.memq s reached then Some s.Strategy.name else None) earlier));
       "private folds can open afresh at the rotating child" >::
         run_example ~full_annot:true "folded_cyclic_value";
       "a plain alias preserves the deep inferred cyclic scheme" >:: (fun () ->

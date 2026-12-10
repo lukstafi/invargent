@@ -1244,11 +1244,25 @@ let layers () =
                 let empty () =
                   Refuse (Terms.NoAnswer (Num_sort, empty_cycle_msg, None, lc)) in
                 let on s = Infer.problem_enabled p s in
-                match
-                  if on Strategy.cycle_affine
-                  then affine_cycle_guard ~params ~guard ~fields loc
-                  else Outside_directions
-                with
+                (* Skip disabled guards and count only proposals, including
+                   an empty domain that refutes the cycle. *)
+                let try_domain s propose =
+                  if not (Infer.problem_peek_enabled p s) then Outside_directions
+                  else
+                    match propose ~params ~guard ~fields loc with
+                    | Outside_directions -> Outside_directions
+                    | (Empty_cycle | Cycle_guard _) as proposal ->
+                      ignore (on s);
+                      proposal in
+                let try_optional_domain s propose =
+                  if not (Infer.problem_peek_enabled p s) then None
+                  else
+                    match propose ~params ~guard ~fields loc with
+                    | None -> None
+                    | Some _ as proposal ->
+                      ignore (on s);
+                      proposal in
+                match try_domain Strategy.cycle_affine affine_cycle_guard with
                 | Empty_cycle -> empty ()
                 | Cycle_guard domain ->
                   let contract = NumS.formula_of_sort domain, ty in
@@ -1273,16 +1287,9 @@ let layers () =
                   if tests <> [] then Nothing
                   else
                     let exact =
-                      match
-                        if on Strategy.cycle_planar
-                        then exact_planar_cycle_guard ~params ~guard ~fields loc
-                        else None
-                      with
+                      match try_optional_domain Strategy.cycle_planar exact_planar_cycle_guard with
                       | Some domain -> Cycle_guard domain
-                      | None ->
-                        if on Strategy.cycle_word
-                        then word_cycle_guard ~params ~guard ~fields loc
-                        else Outside_directions in
+                      | None -> try_domain Strategy.cycle_word word_cycle_guard in
                     match exact with
                     | Empty_cycle -> empty ()
                     | Cycle_guard exact ->
@@ -1292,9 +1299,7 @@ let layers () =
                       Answer (Infer.direct_answer fc)
                     | Outside_directions ->
                       let spectral =
-                        if on Strategy.cycle_spectral
-                        then spectral_cycle_guard ~params ~guard ~fields loc
-                        else None in
+                        try_optional_domain Strategy.cycle_spectral spectral_cycle_guard in
                       let demands = cycle_callers x name params (Infer.problem_remaining p) in
                       if spectral = None && demands = [] then Nothing
                       else
