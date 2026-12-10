@@ -6,9 +6,12 @@ default, --ablation, --recheck, --ablation-render, --entry any, and
 --entry-any-render modes using z3 (spacer and spacer_int), one fast DSolve
 program (liquid_bcopy) in floor_division.py, provenance headers and per-row
 fixture hashes, fail-closed --recheck negative controls, and unit controls for
---entry any and --entry-any-render edge cases (missing solver, unpredicted
-unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
-malformed inputs). Also covers the pinned pre-witness diagnostic reader.
+--entry any and --entry-any-render. The entry controls cover uncompared rows,
+deeply nested Horn exports that exceed the comparison's recursion limit,
+interrupted exports, and rendering legacy CSVs without structured diagnostics
+or export notes. They also cover missing solvers, unpredicted unsat,
+semicolon-bearing structured diagnostics, and malformed inputs. The suite
+covers the pinned pre-witness diagnostic reader too.
 Temporary outputs go to $RUNNER_TEMP when set.
 
 Also covers row comparison across CSV schemas, export-only runs with a
@@ -2085,19 +2088,29 @@ class EntryAnyControlsTest(unittest.TestCase):
                 md,
             )
 
-    def test_entry_any_markdown_counts_uncompared_rows(self):
+    def test_entry_any_markdown_lists_uncompared_rows(self):
         rows = [
             {"program": "changed", "tier": "sprint", "entries_differ": "yes"},
-            {"program": "parse_failure", "tier": "sprint", "entries_differ": ""},
+            {"program": "parse_failure", "tier": "sprint", "entries_differ": "",
+             "any_export_note": "clause comparison failed: unexpected \\|\nat end of input"},
             {"program": "incomplete_export", "tier": "sprint"},
-            {"program": "unchanged", "tier": "gadt", "entries_differ": "no"},
+            {"program": "unchanged", "tier": "gadt", "entries_differ": "no",
+             "any_export_note": "unchanged.any.smt2: exported on a second try"},
         ]
         md = evaluate.entry_any_markdown(
             rows, ["spacer"], ["clause_comparison: alpha-normalized"])
         self.assertIn("| gadt | 1 | 0 |", md)
         self.assertIn("| sprint | 3 | 1 (2 not compared) |", md)
         self.assertIn("| all | 4 | 1 (2 not compared) |", md)
-        self.assertIn("The CSV records export and comparison failures in `any_export_note`.", md)
+        self.assertIn(
+            "## Uncompared exports\n\n"
+            "| program | export note |\n"
+            "|---|---|\n"
+            r"| parse_failure | clause comparison failed: unexpected \\\| at end of input |"
+            "\n"
+            "| incomplete_export |  |\n\n",
+            md,
+        )
 
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
@@ -2112,16 +2125,19 @@ class EntryAnyControlsTest(unittest.TestCase):
                 rows.writerow(["constructor_value_bounds", "sprint", "yes", "fails",
                                "fails", "the definition of unpack; the entry of use",
                                "sat", "passes", "unsat"])
+                rows.writerow(["incomplete_export", "sprint", "", "passes", "", "",
+                               "sat", "passes", "error"])
             env = dict(os.environ, PATH=out)
             proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
-            self.assertIn("**Of the 1 problems, 1 received an unsat verdict", md)
+            self.assertIn("**Of the 2 problems, 1 received an unsat verdict", md)
             self.assertIn("| tier | problems | export text differs |", md)
             self.assertIn("differ textually (including binder numbering", md)
             self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
+            self.assertIn("| incomplete_export |  |\n", md)
 
             # With the alpha-normalized provenance marker, --entry-any-render
             # restores the "entry clauses change" label and caption.
@@ -2147,6 +2163,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 md_alpha,
             )
             self.assertNotIn("export text differs", md_alpha)
+            self.assertNotIn("## Uncompared exports", md_alpha)
 
     def test_entry_any_render_fails_closed_on_malformed_csv(self):
         with tempfile.TemporaryDirectory(

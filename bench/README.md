@@ -128,6 +128,21 @@ Set `INVARGENT_SEARCH=new` to run the suite's inference tests with the new searc
 
 Pass the count files of both suite runs from the same revision to `parity_tally.py` with one `--suite-pass-counts PATH` per file. The CSV's `old_suite_max_pass_count` and `new_suite_max_pass_count` columns take the maximum over records for each search and example. An empty cell means the supplied files had no record for that search and example. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
 
+From the repository root with the build tools and z3 on `PATH`, collect both counts for `broader_guard`. The tally runs after both fixture tests pass. Rerun the whole block after a failure to start with fresh count files.
+
+```bash
+scratch=$(mktemp -d) &&
+  env -u INVARGENT_TEST_SLICE OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 \
+    INVARGENT_SEARCH=old INVARGENT_PASS_COUNTS="$scratch/old.tsv" \
+    dune exec src/Tests.exe -- -only-name '(broader_guard)' &&
+  env -u INVARGENT_TEST_SLICE OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 \
+    INVARGENT_SEARCH=new INVARGENT_PASS_COUNTS="$scratch/new.tsv" \
+    dune exec src/Tests.exe -- -only-name '(broader_guard)' &&
+  python3 -B bench/parity_tally.py --scope manifest \
+    --suite-pass-counts "$scratch/old.tsv" --suite-pass-counts "$scratch/new.tsv" \
+    --out "$scratch/parity.csv" broader_guard
+```
+
 Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run. When cases run an example with different budgets, the maximum combines those cases. A headroom comparison needs the count and budget from the same case.
 
 ### Suite failures at `18e1ab6`
@@ -246,6 +261,22 @@ python3 -B bench/evaluate.py --reached-only --out /path/to/scratch/run \
 ```
 
 `--reached-only` runs only the default pass of `--ablation` (`-no_check -no_verif -no_ml -reached`) over the selected programs, honouring positional program names, `--tier`, `--jobs`, and `--infer-timeout`. It prints per-strategy reached counts to stderr and writes `reached.csv` to `--out` with each program's tier, verdict, elapsed time, sorted comma-separated reached strategies (`unknown` if the run timed out or was killed before printing them), normalized signature SHA-256, rejection detail, normalized flags, `fixture_sha256`, and tags. It skips the per-strategy, `-no_cycles`, and `-disable all` runs and leaves `ablation.{csv,md}` alone. `reached.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory when running it in a checkout. To compare verdicts, reached sets, and signature hashes across two revisions, write each run to its own `--out` directory and pass both `reached.csv` files to `bench/compare.py`.
+
+From the repository root, select `cyclic` as a whole tag in the fourth, comma-separated column of each non-comment manifest row. Run `--reached-only` only after the selector succeeds and finds at least one program.
+
+```bash
+cyclic=$(awk -F '\t' '!/^#/ && $4 ~ /(^|,)cyclic(,|$)/ { print $1 }' bench/programs.tsv) &&
+  [[ -n "$cyclic" ]] &&
+  scratch=$(mktemp -d) &&
+  {
+    cyclic_programs=()
+    while IFS= read -r program; do
+      cyclic_programs+=("$program")
+    done <<< "$cyclic"
+    python3 -B bench/evaluate.py --reached-only --out "$scratch" --jobs 2 \
+      "${cyclic_programs[@]}"
+  }
+```
 
 ### Focused 600 s check of `binary_plus_harder`
 

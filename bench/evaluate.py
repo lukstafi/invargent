@@ -181,8 +181,10 @@ or classify runs against the main compiler, checker or solver limits.
 Rendering does not re-verify solver models, consult programs.tsv, or rewrite
 entry_any.csv.
 In either report mode, only `yes` and `no` in `entries_differ` record a
-comparison. Each tier and the total show a separate count when any rows
-lack one.
+comparison. Each tier and the total count rows without a comparison.
+The list of uncompared exports takes program names and optional
+`any_export_note` text from those rows. Notes are displayed without
+interpreting them as comparison results.
 """
 import argparse
 import concurrent.futures
@@ -2577,17 +2579,16 @@ def entry_any_markdown(rs, solvers, tc, args=None):
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    has_uncompared = False
+    uncompared = [r for r in rs if r.get("entries_differ") not in ("yes", "no")]
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         ts = [r for r in rs if tier == "all" or r["tier"] == tier]
         if not ts:
             continue
         changed = sum(r.get("entries_differ") == "yes" for r in ts)
-        uncompared = sum(r.get("entries_differ") not in ("yes", "no") for r in ts)
+        uncompared_count = sum(tier == "all" or r["tier"] == tier for r in uncompared)
         comparison = str(changed)
-        if uncompared:
-            comparison += " (%d not compared)" % uncompared
-            has_uncompared = True
+        if uncompared_count:
+            comparison += " (%d not compared)" % uncompared_count
         cells = [tier, str(len(ts)), comparison,
                  str(sum(r in needs for r in ts)),
                  str(sum(r in unsat_some for r in ts)),
@@ -2607,16 +2608,21 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             "clause files differ textually (including binder numbering, even "
             "when no root has a numeric precondition). "
         )
-    if has_uncompared:
-        diff_caption += (
-            'Rows marked "not compared" have no recorded clause comparison. '
-            "The CSV records export and comparison failures in `any_export_note`. "
-        )
+    if uncompared:
+        diff_caption += 'Rows marked "not compared" have no recorded clause comparison. '
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
             "unknown, a timeout or an error. " + diff_caption
             + "\"Answer stops at an entry\" counts those where InvarGenT's answer "
             "solves the default clauses and no longer solves the `any` clauses, "
             "using the default index sorts.", ""]
+    if uncompared:
+        out += ["## Uncompared exports", "", "| program | export note |", "|---|---|"]
+        for r in uncompared:
+            note = " ".join(r.get("any_export_note", "").splitlines())
+            cells = [c.replace("\\", "\\\\").replace("|", "\\|")
+                     for c in (r["program"], note)]
+            out.append("| " + " | ".join(cells) + " |")
+        out.append("")
     out += ["## Cross-check against InvarGenT's answer", ""]
     found = disagreements(rs, solvers)
     if found:
