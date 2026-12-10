@@ -142,23 +142,26 @@ let bsearch () =
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
+(* The lines of the solver session that [k] runs. *)
+let solver_log_lines k =
+  with_temp_file ".smt2" (fun log ->
+      Out_channel.with_open_text log (fun ch ->
+          let saved = !Smt.log in
+          Smt.log := Some ch;
+          Fun.protect ~finally:(fun () -> Smt.log := saved) k);
+      String.split_on_char '\n' (InvarGenTTest.input_file log))
+
 let assert_bsearch_model_checks_with_plain_check_sat rewrite =
   with_export (bsearch ()) (fun annot file _ ->
       with_spacer file (fun answer model ->
           assert_equal ~printer:Fun.id "sat" answer;
           let text = rewrite (InvarGenTTest.input_file model) in
           Out_channel.with_open_text model (fun ch -> output_string ch text);
-          with_temp_file ".smt2" (fun log ->
-              Out_channel.with_open_text log (fun ch ->
-                  let saved = !Smt.log in
-                  Smt.log := Some ch;
-                  Fun.protect ~finally:(fun () -> Smt.log := saved)
-                    (fun () -> check_model annot model));
-              let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
-              assert_bool "model check must use plain check-sat"
-                (List.mem "(check-sat)" lines);
-              assert_bool "model check must avoid the quantified portfolio"
-                (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines)))))
+          let lines = solver_log_lines (fun () -> check_model annot model) in
+          assert_bool "model check must use plain check-sat"
+            (List.mem "(check-sat)" lines);
+          assert_bool "model check must avoid the quantified portfolio"
+            (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines))))
 
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
@@ -545,6 +548,22 @@ let tests = "Horn" >::: [
         let annot, text = export (CheckerTest.fixture_source "avl_tree") in
         assert_header text "; Existential heads: 0.";
         check_answer annot);
+
+    "#438: the answer check routes quantifier-free answers to plain check-sat" >:: (fun () ->
+        (* The answer's definitions pass through the same parsed facts as a
+           solver's model, so no clause over these answers needs the default
+           tactic that the quantified portfolio starts with. *)
+        let annot, _ = export (bsearch ()) in
+        let lines = solver_log_lines (fun () -> check_answer annot) in
+        assert_bool "the answer is quantifier-free"
+          (not (List.exists (fun l ->
+               String.starts_with ~prefix:"(define-fun" l
+               && (contains l "(exists" || contains l "(forall")) lines));
+        assert_bool "the answer check must use plain check-sat"
+          (List.mem "(check-sat)" lines);
+        assert_bool "the answer check must not start the quantified portfolio"
+          (not (List.exists (fun l ->
+               String.starts_with ~prefix:"(check-sat-using " l && contains l "default") lines)));
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
         with_temp_file ".smt2" (fun file ->
