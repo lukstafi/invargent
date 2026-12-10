@@ -230,7 +230,7 @@ def programs(compiler, before):
             run(compiler,"reachable_float",floating,opts=float_options)
             run(compiler,"numeric_float",observe_arm(floating,"float","0."),"1.5\n0.\n",float_options)
         else:
-            print("Skipped reachable_float and numeric_float (require legacy float mode).")
+            replay_support.skip(("reachable_float", "numeric_float"), "require legacy float mode")
         if before:
             run(before,"old_native",src)
     if float_options:

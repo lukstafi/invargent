@@ -192,11 +192,11 @@ def native_check(exe, folder):
         assert (res.returncode==0)==works, msg
         if not works:
             assert "No answer" in msg or "Contradiction" in msg, msg
-        else:
-            ml = path.with_suffix(".ml")
-            with ml.open("a") as out:
-                out.write("\nlet () = match observed with Observe (Fork (x,y) as z) -> assert (x==z && y==z)\n")
-            subprocess.run(["ocaml","-noinit",ml],check=True,capture_output=True,timeout=10)
+        elif res.returncode==0:
+            ml = path.with_suffix(".ml").read_text()
+            ml += "\nlet () = match observed with Observe (Fork (x,y) as z) -> assert (x==z && y==z)\n"
+            subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,check=True,
+                           capture_output=True,timeout=10)
     tiles = [("2","0"),("22","0")]
     maps = [square_map(tile(*words)) for words in tiles]
     scale,rows = ray_contract(maps,(1,0,0,1,0,1),pair(START,START))

@@ -149,7 +149,7 @@ def main():
                                text=True,capture_output=True,timeout=60)
             assert r.returncode and "Type mismatch" in r.stdout+r.stderr
         else:
-            print("Skipped switch in float mode (requires legacy float mode).")
+            replay_support.skip(("switch in float mode",), "requires legacy float mode")
         if opts.before:
             compile_and_run(out,opts.before.resolve(strict=True),"old",cases["switch"],
                             options=("-iterations_timeout","10000"),error="Type mismatch")

@@ -90,7 +90,7 @@ def main():
             check("unsafe_midpoint", floating + client("half 0 3 (-17)"), error=rejected,
                   options=float_options)
         else:
-            print("Skipped half_boundary and unsafe_midpoint (require legacy float mode).")
+            replay_support.skip(("half_boundary", "unsafe_midpoint"), "require legacy float mode")
         reflected = (HERE / "reflected_floor.gadt").read_text()
         check("reflected", reflected)
         if args.projection:

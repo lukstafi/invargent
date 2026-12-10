@@ -37,6 +37,11 @@ with `runpy.run_path`, from their source with these changes made in memory:
 At the end the driver prints each program with its time and its differences,
 then one line starting `replay:`, and exits 0.
 
+A driver that cannot run some of its programs on this compiler calls `skip`
+with their names and the reason, and `skip` prints one line. In report mode
+the `replay:` line also counts and names the skipped programs, so its program
+count can be compared with that of a run that compiled them.
+
 For an assertion whose message is a CompletedProcess, the report shows the
 exit status and the tails of the captured streams. Other assertion messages
 keep their ordinary representation.
@@ -86,7 +91,16 @@ CHECKER_HEADROOM_MULTIPLIER = 5
 RLIMIT_ONLY_HEADROOM_S = 300
 
 _active = False
+_replay = None
 _sorted_indices_cache = {}
+
+
+def skip(cases, reason):
+    """Leave out the programs named in `cases` for `reason`, and say so."""
+    print(f"Skipped {' and '.join(cases)} ({reason}).", flush=True)
+    if _replay is not None:
+        with _replay.lock:
+            _replay.skipped.append((tuple(cases), reason))
 
 
 def sorted_indices(compiler):
@@ -364,6 +378,7 @@ class _Replay:
         self.local = threading.local()
         self.saver = _Saver(driver, Path(save)) if save else None
         self.launch_failure = None
+        self.skipped = []
 
     def own(self):
         return getattr(self.local, "program", None)
@@ -482,8 +497,9 @@ class _Replay:
         return run_path
 
     def run(self, main):
-        global _active
+        global _active, _replay
         _active = True
+        _replay = self
         subprocess.run = self.subprocess_run(subprocess.run)
         runpy.run_path = self.run_path(runpy.run_path)
         main.__dict__.update(self.hooks())
@@ -524,6 +540,10 @@ class _Replay:
         unfinished = sum(len(p.unfinished) for p in listed)
         if unfinished:
             line += f"; {unfinished} statements left unfinished after a difference"
+        if self.skipped:
+            count = sum(len(cases) for cases, _ in self.skipped)
+            named = ", ".join(f"{' and '.join(cases)} ({reason})" for cases, reason in self.skipped)
+            line += f"; {count} programs skipped: {named}"
         if stopped is not None:
             line += f"; stopped: {_one_line(f'{type(stopped).__name__}: {stopped}', 200)}"
         print(line, flush=True)

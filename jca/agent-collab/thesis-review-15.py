@@ -32,22 +32,21 @@ def main():
             compile_and_run(out, args.before_equations.resolve(strict=True), "old_written", written,
                             error="numerical abduction failed")
         two = written.split("test (")[0] + CLIENTS
-        check("two_clients", two)
+        clients = check("two_clients", two)
         erased = two.replace("n≤max(j,-k+m+20)", "n≤max(j,m+16)")
         assert erased != two
         check("erased_rate", erased, error="numerical abduction failed")
         # Feed the value from one mode to the other one's actual primitive.
         # The checked calls above each use their own child value.
-        ml = out / "two_clients.ml"
-        with ml.open("a") as stream:
-            stream.write("""
+        if clients is not None:
+            ml = (out / "two_clients.ml").read_text() + """
 let () =
   let Ex1 r = climb (-3) 4 0 0 (S (S (S (S Z)))) in
   assert (r = 16);
   assert (try ignore (step (-4) (-4) (-6) r); false
           with Assert_failure _ -> true)
-""")
-        subprocess.run(["ocaml", str(ml)], check=True, timeout=30)
+"""
+            subprocess.run(["ocaml", "-stdin"], input=ml, text=True, check=True, timeout=30)
 
         pick = ("let pick : ∀i,j. Num i → Num j → ∃n[3 n≤max(3 i,3 j)].Num n = "
                 "fun x -> efunction y -> x\n")

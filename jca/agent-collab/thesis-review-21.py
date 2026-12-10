@@ -144,7 +144,7 @@ let checked = check answer
 '''
             check("rounded_float", float_case, options=float_options)
         else:
-            print("Skipped rounded_float (requires legacy float mode).")
+            replay_support.skip(("rounded_float",), "requires legacy float mode")
         if args.before:
             old = args.before.resolve(strict=True)
             check("original_direct", dead, 10000, "Quantifier violation", exe=old)

@@ -3,7 +3,6 @@ import replay_support
 replay_support.guard(__name__, __file__, revision="50b2a4e", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
-import os
 from pathlib import Path
 import re
 import runpy
@@ -310,13 +309,12 @@ def replay_scenario(exe,p,names,oblique,fields):
     sch = signature(text,"node")
     assert sch == signature(text,"alias")
     verify_export(*scheme(sch),oblique,fields)
-    with p.with_suffix(".ml").open("r+") as f:
-        f.seek(0, os.SEEK_END)
+    if text is not None:
         pattern = "Step a" if len(fields)==1 else "Fork (a,b)"
         children = "a==node" if len(fields)==1 else "a==node && b==node"
-        f.write(f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n")
-        f.flush()
-        subprocess.run(["ocaml","-noinit",p.with_suffix(".ml")],check=True,capture_output=True,timeout=15)
+        ml = p.with_suffix(".ml").read_text()
+        ml += f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n"
+        subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,check=True,capture_output=True,timeout=15)
     print(f"Weighted scheme, oblique={oblique}, fields={len(fields)}: Z3 verified every field and caller.",flush=True)
 
 
