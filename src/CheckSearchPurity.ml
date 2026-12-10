@@ -19,8 +19,11 @@
        * any path that names the module [Trace] (#349: the search reports
          trace events through observers in [Settings.t]): value, constructor,
          field, type and class paths qualified by it, module expressions and
-         module types naming it (aliases, [include], functor arguments), and
-         [open Trace], [let open Trace in] and [Trace.( ... )].
+         module types naming it (aliases, [include], functor arguments),
+         [with] constraints on either side, [module M := Trace], package
+         types and their constraints, rebound exception constructors, class
+         expressions and class types, and [open Trace], [let open Trace in]
+         and [Trace.( ... )].
    - Deliberately permits:
        * per-call [Hashtbl.create] and local [ref] allocated inside function
          bodies (such as [Quantifier.create]);
@@ -166,6 +169,29 @@ let check_ast ast =
     open_description = (fun self od ->
         module_path od.popen_expr;
         dflt.open_description self od);
+    with_constraint = (fun self wc ->
+        (match wc with
+         | Pwith_type (lid, _) | Pwith_typesubst (lid, _)
+         | Pwith_modtype (lid, _) | Pwith_modtypesubst (lid, _) -> qualified lid
+         | Pwith_module (l1, l2) | Pwith_modsubst (l1, l2) ->
+           module_path l1; module_path l2);
+        dflt.with_constraint self wc);
+    module_substitution = (fun self ms ->
+        module_path ms.pms_manifest;
+        dflt.module_substitution self ms);
+    package_type = (fun self pt ->
+        qualified pt.ppt_path;
+        List.iter (fun (lid, _) -> qualified lid) pt.ppt_constraints;
+        dflt.package_type self pt);
+    extension_constructor = (fun self ec ->
+        (match ec.pext_kind with Pext_rebind lid -> qualified lid | Pext_decl _ -> ());
+        dflt.extension_constructor self ec);
+    class_expr = (fun self ce ->
+        (match ce.pcl_desc with Pcl_constr (lid, _) -> qualified lid | _ -> ());
+        dflt.class_expr self ce);
+    class_type = (fun self ct ->
+        (match ct.pcty_desc with Pcty_constr (lid, _) -> qualified lid | _ -> ());
+        dflt.class_type self ct);
   } in
   module_iter.structure module_iter ast;
   (* Pass 2: forbid top-level mutable allocations in structure-item expressions
@@ -285,6 +311,19 @@ let run_self_tests () =
   must_reject "Trace type local open" "let f (k : Trace.(answer_kind)) = k";
   must_reject "Trace module alias" "module T = Trace";
   must_reject "Trace module type" "module type S = module type of Trace";
+  must_reject "Trace on the right of with module"
+    "module type S = sig module Log : sig end end with module Log = Trace";
+  must_reject "Trace on the left of with type"
+    "module type T = sig module Trace : sig type t end end\n\
+     module type S = T with type Trace.t = int";
+  must_reject "Trace in a module substitution"
+    "module type S = sig module Log := Trace end";
+  must_reject "Trace package type" "type packed = (module Trace.S)";
+  must_reject "Trace in a package constraint"
+    "module type S = sig type t end\ntype packed = (module S with type Trace.t = int)";
+  must_reject "Trace exception rebind" "exception Stop = Trace.Stop";
+  must_reject "Trace class expression" "class c = Trace.c";
+  must_reject "Trace class type" "class type c = Trace.c";
   must_accept "Settings observer call"
     "let f (s : Settings.t) = s.on_solve_begin (); s.on_pass ~pass_count:0 ~restart:false ~retry:false ~supplier:false 0";
   must_accept "trace as a value name" "let trace = Settings.default.answers_traced ()";
