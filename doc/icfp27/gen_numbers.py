@@ -8,8 +8,9 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
     dune build @paper                        # the same, then the PDF
 
 Inputs: bench/results/results.csv, bench/results/toolchain.txt,
-bench/dsolve.tsv and bench/liquidhaskell.tsv. A count with missing
-measurements stays open until the table is rerun.
+bench/dsolve.tsv and bench/liquidhaskell.tsv. --results-dir reads the
+first two from another directory. A count with missing measurements stays
+open until the table is rerun.
 
 Rejection classification boundary: only rows with ``invargent == "rejects"``
 are subdivided (``detail``, free-text ``note`` cells, ``bench/programs.tsv``,
@@ -100,13 +101,26 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.path.join(os.path.dirname(__file__), "..", ".."))
     ap.add_argument("--out", default=os.path.dirname(__file__) or ".")
+    ap.add_argument(
+        "--results-dir",
+        help="read results.csv and toolchain.txt from this directory instead "
+        "of <root>/bench/results, so another box's output can be checked "
+        "against the committed numbers.tex and tables.tex; the generated "
+        "files still name bench/results/results.csv as their source")
     args = ap.parse_args()
     root = args.root
 
     def path(*parts):
         return os.path.join(root, *parts)
 
-    with open(path("bench", "results", "results.csv"), encoding="utf-8", newline="") as f:
+    if args.results_dir == "":
+        ap.error("--results-dir must not be empty")
+    results_dir = (
+        args.results_dir if args.results_dir is not None
+        else path("bench", "results")
+    )
+
+    with open(os.path.join(results_dir, "results.csv"), encoding="utf-8", newline="") as f:
         lines = iter(f)
         first = next((line for line in lines if not line.startswith("#")), None)
         if first is not None:
@@ -127,7 +141,7 @@ def main():
     by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
-    missing = [s for s in SOLVERS if rows and s not in fieldnames]
+    missing = [s for s in SOLVERS if s not in fieldnames]
     if missing:
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
@@ -143,10 +157,11 @@ def main():
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     toolchain = {}
-    for line in open(path("bench", "results", "toolchain.txt"), encoding="utf-8"):
-        if ":" in line:
-            k, v = line.split(":", 1)
-            toolchain[k.strip()] = v.strip()
+    with open(os.path.join(results_dir, "toolchain.txt"), encoding="utf-8") as f:
+        for line in f:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                toolchain[k.strip()] = v.strip()
 
     macros = []
 
