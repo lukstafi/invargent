@@ -619,9 +619,11 @@ let tests = "Horn" >::: [
         assert_answer_routes scopes);
 
     "#438: a closed existential over lattice constants takes the validity check" >:: (fun () ->
-        (* [∃n. A ⊓ B ≤ ⊥] has no premise and no free variable, and its body
-           is satisfiable. It does not hold: the symbolic coordinates of A
-           and B can both be set, and the obligation ranges over them. *)
+        (* [∃n. 0 ≤ n ∧ (0 ≤ n ⇒ A ⊓ B ≤ ⊥)] has no premise and no free
+           variable, and its body is satisfiable. It does not hold: the
+           symbolic coordinates of A and B can both be set, and the
+           obligation ranges over them. The existential needs a use of [n],
+           or the checker drops it. *)
         let lat = match LatticeDefs.build_poset [["A"]; ["B"]] with
           | Ok p -> p | Error m -> assert_failure m in
         let lc = Defs.dummy_loc in
@@ -629,8 +631,11 @@ let tests = "Horn" >::: [
             LatticeDefs.Leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"),
                              LatticeDefs.Bot, lc))) in
         let n = Defs.VNam (Defs.Int_sort, "n") in
-        let goal = Checker.Ex ([n], Checker.Atoms [
-            Checker.mk_leaf ~ctx:{ item = "closed"; arm = None } ~what:"closed" meet_bot]) in
+        let nonneg = Terms.a_num (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, n), lc)) in
+        let leaf = Checker.mk_leaf ~ctx:{ item = "closed"; arm = None } ~what:"closed" in
+        let goal = Checker.Ex ([n], Checker.Conj [
+            Checker.Atoms [leaf nonneg];
+            Checker.Imp ([nonneg], Checker.Atoms [leaf meet_bot])]) in
         match Checker.check_items_by_lattice ["closed", goal, lat] with
         | () -> assert_failure "a closed existential over lattice constants must be refuted"
         | exception Checker.Rejected { refuted = true; _ } -> ()
