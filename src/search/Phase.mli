@@ -48,6 +48,10 @@ type stage =
 
 (** Complete phase control state carried by the loop. *)
 type t = {
+  before_sort_negatives : int;
+  (** Passes until index sorts receive negative guards. Like the heuristic
+      countdowns, this exposes eligibility at zero. It also ticks during both
+      prologue passes and keeps its value on a retry. *)
   stage : stage;
   heuristics : heuristics;
   supplier : supplier_state;
@@ -69,6 +73,8 @@ type t = {
 
 (** What the current pass does, derived solely from {!t}. *)
 type facts = {
+  sort_negatives : bool;
+  dissociate : bool;
   postconditions : bool;
   num_postconditions : bool;
   initial : bool;

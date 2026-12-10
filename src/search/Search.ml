@@ -52,6 +52,12 @@ module Make
     (Legacy : Sort.LEGACY) = struct
   module MS = Sorts.Make (L)
 
+  let host_failure (exn, flags) =
+    let sort = match exn with
+      | NoAnswer (s, _, _, _) | Contradiction (s, _, _, _) -> s
+      | _ -> Type_sort in
+    { sort; flags; exn; limit = Legacy.is_solver_limit flags exn }
+
   type state = {
     phase : Phase.t;
     discard : Host.discard;
@@ -178,7 +184,7 @@ module Make
               | PredVarB (i, _, _, _) -> is_rec_exchi i
               | _ -> false) prem) in
         { is_nonrec; prem; concl }) brs in
-    let allow_fractional = Host.allow_fractional branches in
+    let allow_fractional = Legacy.allow_fractional branches in
     let init_solution =
       List.fold_left (fun acc i ->
           let p = Quantifier.pred_of_id q i in
@@ -302,7 +308,7 @@ module Make
                     let residuum =
                       if use_solution_in_postcond then st.residual else [] in
                     match
-                      Host.disjelim q_ops ?previous_type ~previous:old_ans
+                      Host.disjelim ~settings q_ops ?previous_type ~previous:old_ans
                         ~bvs ~param_bvs ~up_of_anchor
                         ~do_num:facts.num_postconditions
                         ~guess:facts.guess
@@ -310,7 +316,7 @@ module Make
                         ~residuum cnjs
                     with
                     | Error f ->
-                      disjelim_err := Some f;
+                      disjelim_err := Some (host_failure f);
                       pred, ([], []), []
                     | Ok (dissoc, g_abd, (g_vs, g_ans), g_brs) ->
                       dissoc_acc := !dissoc_acc || dissoc;
@@ -488,13 +494,14 @@ module Make
             st.retry_proposal = None &&
             facts.widen in
           let abd_res =
-            Host.abd q.op ~bvs ~xbvs ~orig_ren
-              ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
-              ~allow_fractional
-              ~round ~trace_site:"main" ~recover_caller
+            Host.abd ~settings ~sort_negatives:facts.sort_negatives q.op
+              { bvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
+                allow_fractional; round; trace_site = "main"; recover_caller;
+                dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; any_negatives = neg_cns1 <> [] }
               ~discard:st.discard abd_brs neg_cns1 in
           match abd_res with
-          | Error f ->
+          | Error err ->
+            let f = host_failure err in
             Step_backtrack { f with flags = replace_abd_flags ~base:flags ~call:f.flags }
           | Ok ((_cand_bvs, alien_eqs, (vs, ans)), abd_flags) ->
             let flags = replace_abd_flags ~base:flags ~call:abd_flags in
@@ -507,7 +514,7 @@ module Make
                 Ok (ans_res, more_discard, ans_sol)
               with
               | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
-                Error { sort; exn; flags; limit = Host.is_solver_limit flags exn } in
+                Error { sort; exn; flags; limit = Legacy.is_solver_limit flags exn } in
             match split_res with
             | Error f -> Step_backtrack f
             | Ok (ans_res, more_discard, ans_sol) ->
@@ -607,11 +614,11 @@ module Make
                             g_brs in
                         if facts.forcing then
                           match
-                            Host.abd q'.op ~bvs:recbvs ~xbvs ~orig_ren
-                              ~b_of_v:q.find_b_of_v ~upward_of ~nonparam_vars
-                              ~allow_fractional
-                              ~round ~trace_site:"postcond"
-                              ~recover_caller:false ~discard:st.discard pbrs []
+                            Host.abd ~settings ~sort_negatives:facts.sort_negatives q'.op
+                              { bvs = recbvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
+                                nonparam_vars; allow_fractional; round; trace_site = "postcond";
+                                recover_caller = false; dissociate = facts.dissociate;
+                                neg_before_abd = settings.neg_before_abd; any_negatives = false } ~discard:st.discard pbrs []
                           with
                           | Ok ((_, p_alien_eqs, (p_vs, dans_ans)), p_flags) ->
                             assert (VarMap.is_empty p_alien_eqs);
@@ -646,7 +653,7 @@ module Make
                 let exn = NoAnswer (sort, "unproved postcondition residual",
                                     None, formula_loc unproved) in
                 Step_backtrack
-                  { sort; exn; flags; limit = Host.is_solver_limit flags exn }
+                  { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
               | [] ->
                 let new_sbs, sol2_list =
                   List.split (List.map (fun (pred, (vs, ans)) ->
@@ -788,11 +795,11 @@ module Make
                       }
       with
       | Sorts.Inconsistent_proposal (sort, exn) ->
-        Step_backtrack { sort; exn; flags; limit = Host.is_solver_limit flags exn }
+        Step_backtrack { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
       | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
         (* Exceptions from [Legacy.check_recursive_guards] or other unguarded
            steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
-        Step_abort { sort; exn; flags; limit = Host.is_solver_limit flags exn } in
+        Step_abort { sort; exn; flags; limit = Legacy.is_solver_limit flags exn } in
 
     (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
        rebased onto #339/#366):
@@ -1036,7 +1043,7 @@ module Make
       | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
         Trace.solve_end "failed-after-convergence" !last_round;
         let flags = !settle_flags in
-        Error ({ sort; exn; flags; limit = Host.is_solver_limit flags exn }, !last_round)
+        Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, !last_round)
       | exn ->
         let bt = Printexc.get_raw_backtrace () in
         Trace.solve_end "failed-after-convergence" !last_round;

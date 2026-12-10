@@ -45,14 +45,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         st.sorts cmps in
     { Sort.typ = sep.cnj_typ; sorts }
 
-  let satisfiable ?charge_label (q : Quantifier.t) (st : Sort.solver_state) cnj =
-    let sep = Terms.solve ~use_quants:false ~sb:st.typ q.op cnj in
+  let extend ?charge_label (st : Sort.solver_state) sep =
     let sorts = List.map (fun (Sort.State ((module S), s_st)) ->
         match S.satisfiable ?charge_label ~state:s_st (S.part sep) with
         | Aux.Right s_st' -> Sort.State ((module S), s_st')
         | Aux.Left exn -> raise exn)
         st.sorts in
     { Sort.typ = sep.cnj_typ; sorts }
+
+  let satisfiable ?charge_label (q : Quantifier.t) (st : Sort.solver_state) cnj =
+    extend ?charge_label st (Terms.solve ~use_quants:false ~sb:st.typ q.op cnj)
 
   let replace_sort ~sort (st : Sort.solver_state) formula =
     let sorts = List.map (fun (Sort.State ((module S), s_st) as entry) ->
