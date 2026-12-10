@@ -2687,6 +2687,9 @@ let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x ->
                 OrderDefs.set_order saved_ord;
                 LatticeDefs.set_lattice saved_lat)
             (fun () ->
+                (* The constructor and datatype registration below mirrors
+                   [record_decls] in [Infer.infer_prog]. The test builds only
+                   the environment needed by these annotated items. *)
                 let typ_sorts = Hashtbl.create 16 in
                 let cns_table = Hashtbl.create 16 in
                 Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);

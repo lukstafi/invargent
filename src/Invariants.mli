@@ -133,3 +133,11 @@ val check_hidden_extrema_live :
 val check_recursive_guards :
   q_view -> (int, unit) Hashtbl.t ->
   (bool * Terms.formula * Terms.formula) list -> int list -> unit
+
+module For_tests : sig
+  (** Register one negative invariant and expose its parameters and the
+      legacy Split pass over a supplied abduction answer. *)
+  val split_invariant :
+    Defs.quant_ops -> owner:Defs.var_name -> params:Terms.hvsubst ->
+    Defs.VarSet.t * (Terms.formula -> unit)
+end

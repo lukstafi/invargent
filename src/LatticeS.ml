@@ -585,6 +585,10 @@ let project_consequences ?(poset = current_lattice ()) ~vars cnj =
 
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
+(* Predicate ownership can split a prenex block. Any lattice variable in
+   Split's [avs] is fresh, so [holds] rejects either tied universal when a
+   mixed consequence returns to the residual. The #349 port must check
+   every tied rightmost universal here and in [OrderS]. *)
 let rightmost_var q vs =
   let elems = VarSet.elements vs in
   maximum ~leq:(fun v1 v2 -> q.cmp_v v1 v2 <> Right_of) elems
