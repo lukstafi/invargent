@@ -78,7 +78,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
-- `signature_sha256`: the SHA-256 of the run's `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when the compiler writes no `.gadti`. The digest can be present on a rejected row if OCaml verification fails after signature export.
+- `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
 - `definitions`, `existential_signature`: the number of top-level `val` bindings and whether any of those signatures contains an existential type (1 or 0). The cells come from the run's `.gadti` and are blank if it produced none.

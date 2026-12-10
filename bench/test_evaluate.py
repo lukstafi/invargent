@@ -569,20 +569,22 @@ class ResultsMarkdownTest(unittest.TestCase):
 
 class ResultsSignatureTest(unittest.TestCase):
     def test_results_csv_records_normalized_inferred_signature(self):
-        signature = " \nval f :\n\tInteger  0\n"
+        signature = b" \nval f :\n\tInteger  0\n"
         digest = evaluate.signature_sha256("val f : Integer 0")
         outcomes = {
             "broader_guard": (0, "", signature),
             "liquid_bcopy": (0, "", None),
-            "fixed_orbit": (2, "Generated OCaml failed verification", signature),
-            "moving_floor": (2, "No answer in num", None),
+            "fixed_orbit": (2, "InvarGenT: Generated file fixed_orbit.gadti\n"
+                            "Generated OCaml failed verification", signature),
+            "moving_floor": (None, "InvarGenT: Generated file moving_floor.gadti.partial\n",
+                             b"val f : \xe2"),
         }
 
         def fake_run(cmd, timeout, cwd):
             name = os.path.splitext(cmd[-1])[0]
             status, output, written = outcomes[name]
             if written is not None:
-                with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
+                with open(os.path.join(cwd, name + ".gadti"), "wb") as f:
                     f.write(written)
             return status, output, 0.01
 
@@ -603,7 +605,7 @@ class ResultsSignatureTest(unittest.TestCase):
         self.assertEqual(rows["liquid_bcopy"]["signature_sha256"], "")
         self.assertEqual(rows["fixed_orbit"]["invargent"], "rejects")
         self.assertEqual(rows["fixed_orbit"]["signature_sha256"], digest)
-        self.assertEqual(rows["moving_floor"]["invargent"], "rejects")
+        self.assertEqual(rows["moving_floor"]["invargent"], "timeout")
         self.assertEqual(rows["moving_floor"]["signature_sha256"], "")
 
 

@@ -7,10 +7,9 @@ and each row must have a unique key.
 Only time, infer_time, baseline_time and the known solver time columns
 are treated as timings. Other shared fields, including signature_sha256,
 are compared as written, with whitespace normalization for flags.
-Run metadata identifies the
-inputs and supplies ablation-wide flags. It cannot recover unrecorded
-effective options or fixture hashes, and the command reads no live
-fixtures, logs or rendered reports.
+Run metadata identifies the inputs and supplies ablation-wide flags.
+It cannot recover unrecorded effective options or fixture hashes, and
+the command reads no live fixtures, logs or rendered reports.
 
 With --ablation (for CSVs carrying a strategy column):
 - reports changes in the `# strategies:` header once (strategies added and
