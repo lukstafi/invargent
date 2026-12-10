@@ -3,12 +3,19 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+type answer_kind = Pre | Post
+
 type t = {
   term_abd_steps : int;
   term_abd_fails : int;
   order_abd_steps : int;
   order_abd_fails : int;
   on_joint_stop : JointAbd.stop -> unit;
+  on_solve_begin : unit -> unit;
+  on_pass : pass_count:int -> restart:bool -> retry:bool -> supplier:bool -> int -> unit;
+  answers_traced : unit -> bool;
+  on_answer : round:int -> kind:answer_kind -> int -> string -> unit;
+  on_solve_end : string -> int -> unit;
   more_general : bool;
   richer_answers : bool;
   prefer_guess : bool;
@@ -35,6 +42,11 @@ let default = {
   order_abd_steps = 1000;
   order_abd_fails = 10;
   on_joint_stop = (fun _ -> ());
+  on_solve_begin = (fun () -> ());
+  on_pass = (fun ~pass_count:_ ~restart:_ ~retry:_ ~supplier:_ _ -> ());
+  answers_traced = (fun () -> false);
+  on_answer = (fun ~round:_ ~kind:_ _ _ -> ());
+  on_solve_end = (fun _ _ -> ());
   more_general = false;
   richer_answers = false;
   prefer_guess = false;

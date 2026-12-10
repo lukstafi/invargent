@@ -6,6 +6,10 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+(** Which half of a predicate's answer {!t.on_answer} reports: the
+    invariant (precondition) or the postcondition. *)
+type answer_kind = Pre | Post
+
 (** Schedule and loop settings. The defaults match the old search's
     [disj_step = [|1; 1; 2; 3; 4; 8|]] and [timeout_count = 11]. *)
 type t = {
@@ -20,6 +24,20 @@ type t = {
   on_joint_stop : JointAbd.stop -> unit;
   (** Called when a joint abduction loop stops without an answer. The driver
       connects it to the trace. *)
+  on_solve_begin : unit -> unit;
+  (** Called once when a solve starts. *)
+  on_pass : pass_count:int -> restart:bool -> retry:bool -> supplier:bool -> int -> unit;
+  (** Called at the start of each round with the phase's entry count, the
+      round's tags, and the round number. *)
+  answers_traced : unit -> bool;
+  (** Whether to report each round's answers through {!on_answer}. The search
+      prints answers only when this holds, since printing them costs time. *)
+  on_answer : round:int -> kind:answer_kind -> int -> string -> unit;
+  (** Called with the round, the answer's half, the predicate's id and the
+      printed answer. *)
+  on_solve_end : string -> int -> unit;
+  (** Called when a solve stops, with the outcome ([converged], [failed],
+      [timeout] or [failed-after-convergence]) and the last round. *)
   more_general : bool;
   (** Try abstracting subterms before preserving them (from [Abduction.more_general]). *)
   richer_answers : bool;
@@ -61,5 +79,5 @@ type t = {
 }
 
 (** Default settings matching the old search's defaults, with [supplier_pass]
-    always enabled. *)
+    always enabled. The observers do nothing and [answers_traced] is false. *)
 val default : t

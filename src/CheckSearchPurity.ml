@@ -15,13 +15,20 @@
    - Rejects anywhere in the file (inside function bodies too):
        * any identifier referencing a global [Defs.*_flag] or
          [Defs.{save_solver_flags,restore_solver_flags,clear_solver_flags,
-         clear_abduction_flags}], qualified or unqualified.
+         clear_abduction_flags}], qualified or unqualified;
+       * any path that names the module [Trace] (#349: the search reports
+         trace events through observers in [Settings.t]): value, constructor,
+         field, type and class paths qualified by it, module expressions and
+         module types naming it (aliases, [include], functor arguments), and
+         [open Trace], [let open Trace in] and [Trace.( ... )].
    - Deliberately permits:
        * per-call [Hashtbl.create] and local [ref] allocated inside function
          bodies (such as [Quantifier.create]);
        * [mutable] fields in record type declarations;
        * does not perform interprocedural effect analysis on arbitrary helper
-         functions. *)
+         functions;
+       * does not resolve names: a module that reaches [Trace] under another
+         name, which only a dune dependency could supply, passes. *)
 open Asttypes
 open Longident
 open Parsetree
@@ -60,6 +67,8 @@ let forbidden_flag_names = [
   "clear_abduction_flags";
 ]
 
+let forbidden_modules = [ "Trace" ]
+
 let rec longident_to_string = function
   | Lident s -> s
   | Ldot (l, s) -> longident_to_string l.txt ^ "." ^ s.txt
@@ -70,6 +79,18 @@ let last_ident = function
   | Lident s -> Some s
   | Ldot (_, s) -> Some s.txt
   | Lapply _ -> None
+
+(* Every component of a module path. *)
+let rec module_path_names = function
+  | Lident s -> [s]
+  | Ldot (l, s) -> module_path_names l.txt @ [s.txt]
+  | Lapply (l1, l2) -> module_path_names l1.txt @ module_path_names l2.txt
+
+(* The modules qualifying a value, constructor, field, type or class path. *)
+let qualifier_names = function
+  | Lident _ -> []
+  | Ldot (l, _) -> module_path_names l.txt
+  | Lapply _ as l -> module_path_names l
 
 let format_loc { Location.loc_start = pos; _ } =
   Printf.sprintf "%s:%d:%d" pos.pos_fname pos.pos_lnum
@@ -95,6 +116,56 @@ let check_ast ast =
         Ast_iterator.default_iterator.expr self expr);
   } in
   flag_iter.structure flag_iter ast;
+  (* Pass 3: forbid any path that names a forbidden module, anywhere in the
+     file. *)
+  let check_names names { txt; loc } =
+    match List.find_opt (fun m -> List.mem m forbidden_modules) names with
+    | Some m ->
+      report loc
+        (Printf.sprintf "forbidden reference %S to module %s"
+           (longident_to_string txt) m)
+    | None -> () in
+  let qualified lid = check_names (qualifier_names lid.txt) lid in
+  let module_path lid = check_names (module_path_names lid.txt) lid in
+  let dflt = Ast_iterator.default_iterator in
+  let module_iter = {
+    dflt with
+    expr = (fun self expr ->
+        (match expr.pexp_desc with
+         | Pexp_ident lid | Pexp_construct (lid, _) | Pexp_field (_, lid)
+         | Pexp_setfield (_, lid, _) | Pexp_new lid ->
+           qualified lid
+         | Pexp_record (fields, _) -> List.iter (fun (lid, _) -> qualified lid) fields
+         | _ -> ());
+        dflt.expr self expr);
+    pat = (fun self pat ->
+        (match pat.ppat_desc with
+         | Ppat_construct (lid, _) | Ppat_type lid -> qualified lid
+         | Ppat_record (fields, _) -> List.iter (fun (lid, _) -> qualified lid) fields
+         | _ -> ());
+        dflt.pat self pat);
+    typ = (fun self typ ->
+        (match typ.ptyp_desc with
+         | Ptyp_constr (lid, _) | Ptyp_class (lid, _) -> qualified lid
+         | _ -> ());
+        dflt.typ self typ);
+    type_extension = (fun self ext ->
+        qualified ext.ptyext_path;
+        dflt.type_extension self ext);
+    module_expr = (fun self me ->
+        (match me.pmod_desc with Pmod_ident lid -> module_path lid | _ -> ());
+        dflt.module_expr self me);
+    module_type = (fun self mt ->
+        (match mt.pmty_desc with
+         | Pmty_ident lid -> qualified lid
+         | Pmty_alias lid -> module_path lid
+         | _ -> ());
+        dflt.module_type self mt);
+    open_description = (fun self od ->
+        module_path od.popen_expr;
+        dflt.open_description self od);
+  } in
+  module_iter.structure module_iter ast;
   (* Pass 2: forbid top-level mutable allocations in structure-item expressions
      (including inside nested modules and functor bodies, stopping at function
      abstractions). *)
@@ -201,6 +272,18 @@ let run_self_tests () =
   must_reject "opened struct ref" "open struct let cache = ref [] end";
   must_reject "global Defs flag read" "let f () = !Defs.deadcode_flag";
   must_reject "global Defs save_solver_flags" "let f () = Defs.save_solver_flags ()";
+  must_reject "Trace call" "let f () = Trace.solve_begin ()";
+  must_reject "Trace constructor" "let k = Trace.Pre";
+  must_reject "Trace type" "let f (k : Trace.answer_kind) = k";
+  must_reject "Trace pattern" "let f = function Trace.Pre -> 0 | _ -> 1";
+  must_reject "open Trace" "open Trace\nlet f () = solve_begin ()";
+  must_reject "let open Trace" "let f () = let open Trace in solve_begin ()";
+  must_reject "Trace local open" "let f () = Trace.(solve_begin ())";
+  must_reject "Trace module alias" "module T = Trace";
+  must_reject "Trace module type" "module type S = module type of Trace";
+  must_accept "Settings observer call"
+    "let f (s : Settings.t) = s.on_solve_begin (); s.on_pass ~pass_count:0 ~restart:false ~retry:false ~supplier:false 0";
+  must_accept "trace as a value name" "let trace = Settings.default.answers_traced ()";
   must_accept "function-local Hashtbl.create"
     "let make () = let h = Hashtbl.create 8 in h";
   must_accept "per-solve mutable record type"

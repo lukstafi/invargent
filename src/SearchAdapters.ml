@@ -372,6 +372,15 @@ let settings_of_globals () : Settings.t = {
   order_abd_steps = !OrderS.abd_timeout_count;
   order_abd_fails = !OrderS.abd_fail_timeout_count;
   on_joint_stop = trace_joint_stop;
+  on_solve_begin = Trace.solve_begin;
+  on_pass = Trace.pass;
+  answers_traced = Trace.answers_enabled;
+  on_answer = (fun ~round ~kind pred_id text ->
+      let kind = match kind with
+        | Settings.Pre -> Trace.Pre
+        | Settings.Post -> Trace.Post in
+      Trace.answer ~iter_no:round ~kind pred_id text);
+  on_solve_end = Trace.solve_end;
   more_general = !Abduction.more_general;
   richer_answers = !Abduction.richer_answers;
   prefer_guess = !Abduction.prefer_guess;
