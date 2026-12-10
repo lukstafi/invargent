@@ -4889,12 +4889,12 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                   (vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn))
                   (vars_of_map fvs_2w (c_optis @ c_suboptis)) in
               if VarSet.exists (fun v -> VarSet.mem v u_vs) br_vs
-              then Some seeded else None)
+              then Some (seeded, seeded_validate) else None)
       with Terms.Contradiction _ | Projection_limit -> None in
   let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
-      (JCA.abd ~probe:probe_joint ~probe_br ?probe_acc ~seeded_validate
+      (JCA.abd ~probe:probe_joint ~probe_br ?probe_acc
          {deadcode_unsat = strict_deadcode_unsat;
           round_int; samples; shared_br_vars; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}

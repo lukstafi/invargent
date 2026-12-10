@@ -39,7 +39,6 @@ let debug_dep = ref 0
 module JointAbduction (P : ABD_PARAMS) = struct
 
   let abd ?(probe = fun f -> f ()) ?(probe_br = fun b -> b) ?probe_acc
-      ?seeded_validate
       args ~discard (init_validation : P.validation)
       ~validate ~neg_validate
       init_acc brs =
@@ -106,9 +105,7 @@ module JointAbduction (P : ABD_PARAMS) = struct
           (match probe_acc with
            | Some acc_for ->
              (match acc_for b' with
-              | Some acc ->
-                unsolvable_from ~validate:(Option.value seeded_validate ~default:validate)
-                  acc b'
+              | Some (acc, validate) -> unsolvable_from ~validate acc b'
               | None -> false)
            | None -> false) in
         let is_unsolvable =

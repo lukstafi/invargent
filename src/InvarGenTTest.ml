@@ -1408,7 +1408,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             assert_num_reject ~abd_fail:false ~flag_label:"opti_bad2" Num_abduction
               "opti_bad2: pattern-bound index in d_eqs refuses during abduction" opti_bad2;
             check_neighbour_main "opti_bad2 neighbour" opti_bad2_ok));
-      "#331: subopti_bad2 pattern-bound d_eqs triggers Subopti_w validation" >:: (fun () ->
+      "#331, #383: subopti_bad2 requires an unreachable B arm" >:: (fun () ->
         let subopti_bad2 = input_file (example_path "subopti_bad2" ^ ".gadt") in
         let subopti_bad2_ok =
           replace_all subopti_bad2 ~sub:"[min(1 + -k, i) ≤ 0]" ~by:"[min(-k, i) ≤ 0]" ^
