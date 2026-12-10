@@ -4,6 +4,16 @@
     higher), NO WARRANTY of correctness etc. *)
 
 type t = {
+  term_abd_steps : int;
+  term_abd_fails : int;
+  more_general : bool;
+  richer_answers : bool;
+  prefer_guess : bool;
+  revert_cst : bool;
+  guess_eqs_nonvar : bool;
+  neg_before_abd : bool;
+  more_existential : bool;
+  sort_negatives_after : int;
   guessing : int;
   before_forcing : int;
   widen_after : int;
@@ -17,6 +27,16 @@ type t = {
 }
 
 let default = {
+  term_abd_steps = 700;
+  term_abd_fails = 10;
+  more_general = false;
+  richer_answers = false;
+  prefer_guess = false;
+  revert_cst = true;
+  guess_eqs_nonvar = true;
+  neg_before_abd = true;
+  more_existential = false;
+  sort_negatives_after = 1;
   guessing = 2;
   before_forcing = 1;
   widen_after = 8;

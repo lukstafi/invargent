@@ -24,6 +24,8 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     Quantifier.t -> avs:Defs.VarSet.t ->
     Sort.solver_state -> Terms.formula -> Sort.solver_state
 
+  val extend : ?charge_label:string -> Sort.solver_state -> Terms.sep_formula -> Sort.solver_state
+
   val satisfiable :
     ?charge_label:string ->
     Quantifier.t -> Sort.solver_state -> Terms.formula -> Sort.solver_state

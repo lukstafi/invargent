@@ -219,7 +219,7 @@ let main () =
     "-term_abduction_timeout", Arg.Set_int Abduction.timeout_count,
     "<steps> Limit on term simple abduction steps (default 700)";
     "-term_abduction_fail", Arg.Set_int Abduction.fail_timeout_count,
-    "<steps> Limit on backtracking steps in term joint abduction (default 4)";
+    "<steps> Limit on backtracking steps in term joint abduction (default 10)";
     "-no_alien_prem", Arg.Set Abduction.no_alien_prem,
     " Do not include alien (e.g. numerical) premise info in term abduction";
     "-convergence_step", Arg.Int set_convergence_step,

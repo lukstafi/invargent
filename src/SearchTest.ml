@@ -28,7 +28,7 @@ let model_initial ~widen_after = {
   supplier_pass = None;
 }
 
-let model_step_facts ~disj_step m =
+let model_step_facts ~disj_step ~sort_negatives_after m =
   let iter_no = m.iter_no in
   let jump_at =
     if m.fallback_postcond && iter_no > m.jump_at then
@@ -40,6 +40,8 @@ let model_step_facts ~disj_step m =
   let check_only = initstep || old_initstep || iter_no < jump_at in
   let widen = not check_only in
   let facts : Phase.facts = {
+    dissociate = iter_no <= 0;
+    sort_negatives = iter_no >= sort_negatives_after;
     postconditions = iter_no >= disj_step.(0);
     num_postconditions = iter_no >= disj_step.(1);
     initial = initstep;
@@ -70,7 +72,7 @@ let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
   let rec go step_idx ph m = function
     | [] -> ()
     | (postcond_restarted, request_supplier) :: rest ->
-      let expected, m' = model_step_facts ~disj_step m in
+      let expected, m' = model_step_facts ~disj_step ~sort_negatives_after:settings.Settings.sort_negatives_after m in
       let actual = Phase.facts ph in
       assert_equal
         ~msg:(Printf.sprintf "%s at round %d" label step_idx)
@@ -203,7 +205,163 @@ let split_tie_tests name split_invariant =
                 Terms.A (Lattice_atom (LatticeDefs.Leq (LVar u, LVar v, lc))))));
   ]
 
+let host_call ~bvs ~has_guards : Sort.abd_call = {
+  bvs; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+  upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
+  allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
+  recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = has_guards;
+}
+
+let host_branch prem concl : Problem.abd_branch =
+  { is_nonrec = true; chi_pos = []; prem; concl }
+
 let tests = "Search" >::: [
+  "term host uses its own candidate budget" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let var = VNam (Type_sort, "ta") in
+      let bvs = VarSet.singleton var in
+      let goal = Eqty (TVar var, ty_unit, dummy_loc) in
+      let old () = Abduction.abd empty_q ~bvs ~xbvs:[] ~upward_of:empty_q.upward_of
+          ~nonparam_vars:VarSet.empty ~iter_no:2 ~discard:Invariants.empty_dl
+          [true, [], [], [goal]] [] in
+      let run steps = SearchAdapters.Host.abd
+          ~settings:{ Settings.default with term_abd_steps = steps } ~sort_negatives:true
+          empty_q (host_call ~bvs ~has_guards:false) ~discard:SearchAdapters.Host.no_discard
+          [host_branch [] [goal]] [] in
+      let outer = save_solver_flags () and budget = !Abduction.timeout_count in
+      Fun.protect ~finally:(fun () -> restore_solver_flags outer; Abduction.timeout_count := budget)
+        (fun () ->
+           Abduction.timeout_count := 0;
+           (match old () with
+            | exception NoAnswer (Type_sort, "term abduction failed", _, _) -> ()
+            | _ -> assert_failure "expected old term budget to fail");
+           let answer = match run 700 with
+             | Ok ((_, _, answer), flags) -> assert_bool "fresh budget" (not flags.term_timeout); answer
+             | Error (exn, _) -> raise exn in
+           Abduction.timeout_count := 700;
+           let _, _, expected = old () in
+           assert_equal expected answer;
+           match run 0 with
+           | Error (NoAnswer (Type_sort, "term abduction failed", _, _), flags) ->
+             assert_bool "new term budget" flags.term_timeout
+           | _ -> assert_failure "expected new term budget to fail"));
+
+  "term host checks premise liveness on the correct side of the conclusion" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let run prem concl = SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+          empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
+          ~discard:SearchAdapters.Host.no_discard [host_branch prem concl] [] in
+      let num = A (Num_atom (NumDefs.Leq (NumDefs.Cst (1,1), NumDefs.Cst (0,1), dummy_loc))) in
+      let ord = A (Order_atom (OrderDefs.Leq (OrderDefs.Top, OrderDefs.Bot, dummy_loc))) in
+      let impossible = Eqty (ty_unit, ty_string, dummy_loc) in
+      (match run [num] [] with
+       | Ok ((_, _, ([], [])), flags) -> assert_bool "silent numeric filter" (not flags.deadcode)
+       | _ -> assert_failure "expected empty answer");
+      (match run [num] [impossible] with
+       | Error (Contradiction (Type_sort, _, _, _), flags) -> assert_bool "conclusion" (not flags.deadcode)
+       | _ -> assert_failure "the host must solve the conclusion before the numeric check");
+      match run [ord] [impossible] with
+      | Error (Contradiction (Order_sort, _, _, _), flags) -> assert_bool "order premise" flags.deadcode
+      | _ -> assert_failure "the order premise should be blamed first");
+
+  "numeric stage failure preserves an earlier successful term stage timeout" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let module Stop = struct
+        include SearchAdapters.Num_sort
+        let abd _ _ ~discard:_ ~negatives:_ _ =
+          Error (NoAnswer (Num_sort, "stop", None, dummy_loc),
+                 {empty_solver_flags with num_candidates = true})
+      end in
+      let module H = TermHost.Make (struct let sorts = [Sort.Sort (module Stop)] end)
+          (struct let phantom_family _ = [] end) in
+      let eq name = Eqty (TVar (VNam (Type_sort, name)), ty_unit, dummy_loc) in
+      let a = eq "ta" and b = eq "tb" in
+      (* One step solves either equation. The joint search sets the pair aside,
+         learns an equation on the second branch, then revisits the pair. *)
+      let run brs = H.abd ~settings:{ Settings.default with term_abd_steps = 1 }
+          ~sort_negatives:true empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
+          ~discard:H.no_discard brs [] in
+      let flags brs = match run brs with
+        | Error (NoAnswer (Num_sort, "stop", _, _), flags) -> flags
+        | _ -> assert_failure "expected to reach numeric abduction" in
+      let both = flags [host_branch [] [a;b]; host_branch [] [a]] in
+      assert_bool "both stage diagnostics" (both.term_timeout && both.num_candidates);
+      assert_bool "clean term stage" (not (flags [host_branch [] [a]]).term_timeout));
+
+  "negative guards are offered to the sorts that can still exclude them" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let n = NumDefs.Lin (1,1,VNam (Int_sort, "n")) and zero = NumDefs.Cst (0,1) in
+      let positive = NumDefs.Leq (NumDefs.Cst (1,1), n, dummy_loc) in
+      let excluded = NumDefs.Leq (n, zero, dummy_loc) in
+      let ord = OrderDefs.Leq (OrderDefs.Bot, OrderDefs.Top, dummy_loc) in
+      let seen_num = ref [] and seen_order = ref [] and mixed_checks = ref 0 in
+      let module N = struct
+        include SearchAdapters.Num_sort
+        let satisfiable ?charge_label ?state f =
+          if f = [positive; excluded] then incr mixed_checks;
+          SearchAdapters.Num_sort.satisfiable ?charge_label ?state f
+        let abd _ _ ~discard:_ ~negatives _ =
+          seen_num := negatives; Ok (([], [positive]), empty_solver_flags)
+      end in
+      let module O = struct
+        include SearchAdapters.Order_sort
+        let abd _ _ ~discard:_ ~negatives _ =
+          seen_order := negatives; Ok (([], []), empty_solver_flags)
+      end in
+      let module H = TermHost.Make (struct let sorts = [Sort.Sort (module N); Sort.Sort (module O)] end)
+          (struct let phantom_family _ = [] end) in
+      let guards = [[], dummy_loc; [A (Num_atom excluded)], dummy_loc; [A (Order_atom ord)], dummy_loc;
+                    [A (Order_atom ord); A (Num_atom excluded)], dummy_loc] in
+      (match H.abd ~settings:Settings.default ~sort_negatives:true empty_q
+               (host_call ~bvs:VarSet.empty ~has_guards:true) ~discard:H.no_discard [] guards with
+       | Ok ((_, _, (_, [A (Num_atom found)])), _) -> assert_equal positive found
+       | _ -> assert_failure "expected the first sort's answer");
+      assert_equal [[], dummy_loc; [excluded], dummy_loc; [excluded], dummy_loc] !seen_num;
+      assert_equal ~msg:"only the mixed guard has a later consumer" 1 !mixed_checks;
+      assert_equal [[ord], dummy_loc] !seen_order);
+
+  "mixed and all-dead disjunctions agree with the old generalization" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let payload n =
+        Eqty (TVar delta, TCons (integertype, [num (NumDefs.Cst (n,1))]), dummy_loc) in
+      let dead = A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Top, LatticeDefs.Bot, dummy_loc))) in
+      let numeric_dead = A (Num_atom (NumDefs.Leq (NumDefs.Cst (1,1), NumDefs.Cst (0,1), dummy_loc))) in
+      let check brs =
+        let old = preserving_fresh_ids (fun () ->
+            DisjElim.disjelim empty_q ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+              ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~initstep:true ~residuum:[] brs) in
+        let actual = preserving_fresh_ids (fun () ->
+            SearchAdapters.Host.disjelim ~settings:Settings.default empty_q ~previous:[]
+              ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~up_of_anchor:(fun _ -> true)
+              ~do_num:true ~guess:true ~initstep:true ~residuum:[] brs) in
+        match actual with Ok answer -> assert_equal old answer | Error (exn, _) -> raise exn in
+      check [[dead], [payload 1]; [], [payload 2]];
+      check [[dead], [payload 1]; [numeric_dead], [payload 2]]);
+
+  "repeated split indices keep branch identity" >:: (fun () ->
+      let join = TermDisjElim.join_regions 3 in
+      let siblings = [0, ["a"]; 2, ["c"]] in
+      assert_equal [["n2"; "c"]; ["n0"; "a"]; ["n2b"; "c"]]
+        (join [[2, ["n2"]; 0, ["n0"]; 1, ["dead"]; 2, ["n2b"]]; siblings]);
+      assert_equal [["a"; "n0"]; ["c"; "n2"]; ["c"; "n2b"]]
+        (join [siblings; [2, ["n2"]; 0, ["n0"]; 2, ["n2b"]]]);
+      assert_equal [["a"]; ["c"]] (join [[]; siblings]));
+
+  "previous numeric equalities retain their representation and order" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") in
+      let num_eq = Eqty (TVar n, TVar k, dummy_loc) in
+      let bound = NumDefs.Leq (NumDefs.Cst (0,1), NumDefs.Lin (1,1,k), dummy_loc) in
+      let previous = [num_eq; Eqty (ty_unit, ty_unit, dummy_loc); A (Num_atom bound)] in
+      assert_equal [bound; NumDefs.Eq (NumDefs.Lin (1,1,n), NumDefs.Lin (1,1,k), dummy_loc)]
+        (SearchAdapters.Num_sort.project (List.rev previous)));
+
   "Phase.facts matches Invariants.disj_step across rounds 0..11 with and without restarts" >:: (fun () ->
       let default_ds = Array.copy Invariants.disj_step in
       let quiet n = List.init n (fun _ -> false, false) in
@@ -235,6 +393,10 @@ let tests = "Search" >::: [
       assert_phase_matches_model ~label:"early-widen-2"
         ~settings:{ Settings.default with widen_after = 2; budget = 15 }
         ~disj_step:ds_early (restart_at 4 14);
+      List.iter (fun delay ->
+          assert_phase_matches_model ~label:"sort guard eligibility"
+            ~settings:{ Settings.default with sort_negatives_after = delay; budget = 20 }
+            ~disj_step:default_ds (restart_at 9 16)) [0; 2; max_int / 2];
       (* 7. Supplier pass triggers once in widening and outlives restart. *)
       let supplier_then_restart =
         List.init 16 (fun i -> i = 10, i = 8 || i = 12) in
@@ -296,11 +458,8 @@ let tests = "Search" >::: [
             incr cut_calls;
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
           let sort_discards _ _ = []
-          let is_solver_limit _ _ = false
-          let allow_fractional _ _ = false
-          let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
-              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_ ~recover_caller:_
-              ~discard:_ _ _ =
+
+          let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
@@ -312,17 +471,14 @@ let tests = "Search" >::: [
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
                   Defs.empty_solver_flags)
             else
-              Error Problem.{
-                  sort = Defs.Num_sort;
-                  exn = Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc);
-                  flags = Defs.empty_solver_flags;
-                  limit = false;
-                }
-          let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
+          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
               ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
             Ok (false, [], ([], []), [])
         end in
         let module Mock_legacy : Sort.LEGACY = struct
+          let is_solver_limit = Invariants.is_solver_limit_with
+          let allow_fractional _ _ = false
           let check_recursive_guards _ _ _ _ = ()
           let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
         end in
@@ -372,20 +528,21 @@ let tests = "Search" >::: [
               concl = [leq (NumDefs.Cst (1, 1)) (lin n)] };
           ] in
           let pred = Problem.Pred.make ~kind:Invariant 1 in
+          let call : Sort.abd_call = {
+            bvs; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+            upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
+            allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
+            recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = false } in
           NumS.abd_candidates_count := 0;
           (* Adapter call: captures num_candidates in failure.flags and restores
              global NumS.abd_candidates_flag back to false. *)
           (match
-             SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
-               ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
-               ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
-               ~allow_fractional:(fun _ -> false)
-               ~round:2 ~trace_site:"test" ~recover_caller:false
+             SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true q call
                ~discard:SearchAdapters.Host.no_discard brs []
            with
-           | Error f ->
+           | Error (_, flags) ->
              assert_bool "adapter failure must record num_candidates flag"
-               f.flags.num_candidates;
+               flags.num_candidates;
              assert_bool "adapter must restore global abd_candidates_flag"
                (not !NumS.abd_candidates_flag)
            | Ok _ ->
@@ -406,20 +563,16 @@ let tests = "Search" >::: [
           Defs.clear_solver_flags ();
           NumS.abd_candidates_count := saved_cand;
           match
-            SearchAdapters.Host.abd q ~bvs ~xbvs:[pred, bvs]
-              ~orig_ren:(Hashtbl.create 1) ~b_of_v:Fun.id
-              ~upward_of:(fun _ _ -> false) ~nonparam_vars:Defs.VarSet.empty
-              ~allow_fractional:(fun _ -> false)
-              ~round:2 ~trace_site:"test" ~recover_caller:false
+            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true q call
               ~discard:SearchAdapters.Host.no_discard brs []
           with
           | Ok (_, flags) ->
             assert_bool "clean call must not set num_candidates" (not flags.num_candidates);
             assert_bool "clean call must not set num_timeout" (not flags.num_timeout);
             assert_bool "clean call must not set num_fail" (not flags.num_fail)
-          | Error f ->
+          | Error (exn, _) ->
             assert_failure ("expected passing Host.abd call, got: " ^
-                            Printexc.to_string f.exn)));
+                            Printexc.to_string exn)));
 
   "pure finite-domain progress bypasses tight budget on lattice fixpoint" >:: (fun () ->
       let src = {|
@@ -578,11 +731,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let is_empty_discard d = d = 0
         let cut _ _ _ = None
         let sort_discards _ _ = []
-        let is_solver_limit _ _ = false
-        let allow_fractional _ _ = false
-        let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
-            ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
-            ~recover_caller:_ ~discard:_ _ _ =
+
+        let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
           if round = 0 then
             (* Pass 0 succeeds after an internal timeout flag was raised. *)
             Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
@@ -593,17 +743,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 Defs.empty_solver_flags)
           else
             (* Pass 2 fails cleanly with empty flags; stale num_timeout must stay clear. *)
-            Error Problem.{
-                sort = Defs.Num_sort;
-                exn = Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc);
-                flags = Defs.empty_solver_flags;
-                limit = false;
-              }
-        let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            Error (Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
       let module Mock_legacy : Sort.LEGACY = struct
+        let is_solver_limit = Invariants.is_solver_limit_with
+        let allow_fractional _ _ = false
         let check_recursive_guards _ _ _ _ = ()
         let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
       end in
@@ -640,11 +787,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
             incr cut_calls;
             Some (sort, d + 1)
           let sort_discards _ _ = []
-          let is_solver_limit flags exn = Invariants.is_solver_limit_with flags exn
-          let allow_fractional _ _ = false
-          let abd _ ~bvs:_ ~xbvs:_ ~orig_ren:_ ~b_of_v:_ ~upward_of:_
-              ~nonparam_vars:_ ~allow_fractional:_ ~round ~trace_site:_
-              ~recover_caller:_ ~discard:_ _ _ =
+
+          let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             if !abd_calls > 25 then
               failwith "unbounded retry loop exceeded safety cap";
@@ -655,17 +799,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [dummy_atom])),
                   Defs.empty_solver_flags)
             else
-              Error Problem.{
-                  sort = Defs.Num_sort;
-                  exn = Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc);
-                  flags = Defs.empty_solver_flags;
-                  limit = false;
-                }
-          let disjelim _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+              Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
+          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
               ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
             Ok (false, [], ([], []), [])
         end in
         let module Mock_legacy : Sort.LEGACY = struct
+          let is_solver_limit = Invariants.is_solver_limit_with
+          let allow_fractional _ _ = false
           let check_recursive_guards _ _ _ _ = ()
           let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
         end in

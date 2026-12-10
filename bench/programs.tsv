@@ -18,6 +18,7 @@
 # So do the existential floor controls (*_existential_floor) of the rows that
 # state floor division universally (#247).
 affine_cyclic_values	sprint	-full_annot	cyclic	
+affine_quarters	sprint			Checked affine recovery at an exact call (#381)
 affine_tag	sprint			
 avl_delmin_simpler	gadt			
 avl_tree	gadt			

@@ -1,0 +1,15 @@
+datatype State : int
+
+datacons A : State 0
+
+datacons B : State 1
+
+datatype Nat
+
+datacons Z : Nat
+
+datacons S : Nat ⟶ Nat
+
+external val quarter : ∀k. Integer (4 k) → Bool
+
+val run : ∀n. State n → Nat → ∃.Integer (4 n)
