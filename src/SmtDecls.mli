@@ -1,6 +1,6 @@
 (** Fail-closed analyzer of opaque SMT-LIB declarations (such as
-    [-horn_model] [define-fun]s) for {!Checker.query}'s rational-vs-real
-    soundness guard.
+    [-horn_model] [define-fun]s) for {!Checker.query}'s solver routing and
+    rational-vs-real soundness guard.
 
     Recognised forms (closed, fail-closed):
     - Model extraction ({!define_funs}, {!define_funs_named}, and
