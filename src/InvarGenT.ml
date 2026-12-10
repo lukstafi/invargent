@@ -69,73 +69,58 @@ let check_annotated annot =
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
         Checker.stats.obligations Checker.stats.queries Checker.stats.time)
 
-(** The file a write to [path] lands in: [path] itself, or the end of the
-    chain of symbolic links that starts at it. A link resolves relative to
-    its own directory, and a chain may end at a file that does not exist
-    yet. Raises [Unix.Unix_error] when the chain cannot be followed (an
-    inaccessible directory, more than 40 links). *)
-let rec export_target ?(hops = 0) path =
-  match (Unix.lstat path).Unix.st_kind with
-  | Unix.S_LNK ->
-    if hops >= 40 then
-      raise (Unix.Unix_error (Unix.ELOOP, "readlink", path));
-    let link = Unix.readlink path in
-    export_target ~hops:(hops + 1)
-      (if Filename.is_relative link
-       then Filename.concat (Filename.dirname path) link else link)
-  | _ -> path
-  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> path
-
-(** Prints [x] with [printer] to [path] so that a reader never finds partial
-    text there. For a regular file, or a path not yet created, the text goes
-    into a temporary sibling in the same directory, which is renamed onto
-    the file after it closes. A write that raises removes the sibling and
-    leaves the file as it was; a killed process leaves at most a stray
-    sibling, named [<name>.<random>.tmp] (or [invargent-export.<random>.tmp]
-    beside a name longer than 240 bytes). The write follows symbolic links
-    and replaces the file at the end of the chain. A replaced file must be
-    writable and keeps its permissions, and its sibling is never readable
-    more widely than the file was; a new file gets [open_out]'s
-    permissions. The directory must be writable. Any other kind of file
-    (a FIFO, a device) is written in place, as [open_out] would. Errors
-    are raised as [Sys_error]. *)
+(** Prints [x] with [printer] to [path] so that a reader of a regular file
+    never finds partial text there. Recognised destinations (closed):
+    - [path] absent, or a regular file that is not a symbolic link: the
+      text goes into a temporary sibling in the same directory, which is
+      renamed onto [path] after it closes. A write that raises removes the
+      sibling and leaves [path] as it was; a killed process leaves at most
+      a stray sibling, [<name>.<random>.tmp] ([invargent-export.<random>.tmp]
+      beside a name longer than 240 bytes). A new file gets [open_out]'s
+      permissions. A replaced file must be writable, and keeps its mode
+      bits; its sibling is created with no mode bits beyond the file's.
+      The replacement is a new file, so it may change owner, group and ACLs,
+      and hard links or open descriptors to the old file keep the old text.
+      The directory must be writable.
+    - anything else (a symbolic link, a FIFO, a device, [/dev/stdout], a
+      descriptor link under [/dev/fd] or [/proc]): written in place through
+      [path], as [open_out] would.
+    Errors are raised as [Sys_error]. *)
 let write_file_atomically path printer x =
   let print channel =
     let output = Format.formatter_of_out_channel channel in
     Format.fprintf output "%a@\n%!" printer x in
-  let fail target err = raise (Sys_error (target ^ ": " ^ Unix.error_message err)) in
-  let target =
-    try export_target path with Unix.Unix_error (err, _, _) -> fail path err in
+  let fail err = raise (Sys_error (path ^ ": " ^ Unix.error_message err)) in
   let existing =
-    try Some (Unix.stat target) with Unix.Unix_error (Unix.ENOENT, _, _) -> None
-                                   | Unix.Unix_error (err, _, _) -> fail target err in
+    try Some (Unix.lstat path) with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+                                  | Unix.Unix_error (err, _, _) -> fail err in
   match existing with
   | Some st when st.Unix.st_kind <> Unix.S_REG ->
-    let channel = open_out target in
+    let channel = open_out path in
     (try print channel with exn -> close_out_noerr channel; raise exn);
     close_out channel
   | _ ->
     Option.iter (fun _ ->
-        try Unix.access target [Unix.W_OK]
-        with Unix.Unix_error (err, _, _) -> fail target err) existing;
+        try Unix.access path [Unix.W_OK]
+        with Unix.Unix_error (err, _, _) -> fail err) existing;
     let old_perms = Option.map (fun st -> st.Unix.st_perm) existing in
-    let name = Filename.basename target in
+    let name = Filename.basename path in
     let tmp, channel =
       Filename.open_temp_file
         ~perms:(match old_perms with Some p -> p land 0o777 | None -> 0o666)
-        ~temp_dir:(Filename.dirname target)
+        ~temp_dir:(Filename.dirname path)
         (if String.length name <= 240 then name ^ "." else "invargent-export.")
         ".tmp" in
     try
       Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) old_perms;
       print channel;
       close_out channel;
-      Sys.rename tmp target
+      Sys.rename tmp path
     with exn ->
       close_out_noerr channel;
       (try Sys.remove tmp with Sys_error _ -> ());
       (match exn with
-       | Unix.Unix_error (err, _, _) -> fail target err
+       | Unix.Unix_error (err, _, _) -> fail err
        | exn -> raise exn)
 
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)

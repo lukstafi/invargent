@@ -2186,39 +2186,41 @@ test (let rec g : Integer = 1 in g)
                 InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
                 assert_equal ~msg:"a 0664 file keeps the bits the umask masks"
                   ~printer:pr_mode 0o664 (mode path))));
-      "#441: an export writes through symbolic links and keeps them" >:: (fun () ->
+      "#441: a symlinked or descriptor destination is written in place" >:: (fun () ->
         with_export_dir (fun dir ->
             let path = Filename.concat dir "prog.gadti" in
             let link = Filename.concat dir "link.gadti" in
-            let is_link file = (Unix.lstat file).Unix.st_kind = Unix.S_LNK in
             write_text_file path "val f : Int\n";
             Unix.symlink "prog.gadti" link;
             InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
-            assert_bool "a link to an existing file stays a link" (is_link link);
-            assert_equal ~msg:"the write replaces the linked file"
+            assert_equal ~msg:"a link stays a link"
+              Unix.S_LNK (Unix.lstat link).Unix.st_kind;
+            assert_equal ~msg:"the linked file receives the text"
               "val k : Int\n" (input_file path);
-            (* A link prepared before the first run names a file in its own
-               directory, not in the process's working directory. *)
-            Unix.mkdir (Filename.concat dir "sub") 0o755;
-            let dangling = Filename.concat dir "dangling.gadti" in
-            Unix.symlink "sub/generated.gadti" dangling;
-            InvarGenT.write_file_atomically dangling Format.pp_print_string "val d : Int";
-            assert_bool "a dangling link stays a link" (is_link dangling);
-            assert_equal ~msg:"the write creates the file the dangling link names"
-              "val d : Int\n" (input_file (Filename.concat dir "sub/generated.gadti"));
-            assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically link (fun _ () -> raise Exit) ());
-            assert_bool "a failed write keeps the link" (is_link link);
-            assert_equal ~msg:"a failed write keeps the linked file"
-              "val k : Int\n" (input_file path);
-            let cycle = Filename.concat dir "cycle.gadti" in
-            Unix.symlink "cycle.gadti" cycle;
-            assert_raises (Sys_error (cycle ^ ": " ^ Unix.error_message Unix.ELOOP))
-              (fun () -> InvarGenT.write_file_atomically cycle Format.pp_print_string "x");
-            assert_bool "a link cycle stays a link" (is_link cycle);
-            assert_equal ~msg:"no sibling is left beside any target" ~printer:pr_listing
-              ["cycle.gadti"; "dangling.gadti"; "link.gadti"; "prog.gadti"; "sub"]
-              (listing dir)));
+            assert_equal ~msg:"a write through a link leaves no sibling"
+              ~printer:pr_listing ["link.gadti"; "prog.gadti"] (listing dir);
+            (* [/dev/fd/<n>] names an open descriptor (a symbolic link into
+               /proc on Linux, a device on macOS). The integer behind a
+               [Unix.file_descr] is its descriptor number on Unix. *)
+            let fd_path fd = "/dev/fd/" ^ string_of_int (Obj.magic fd : int) in
+            let read_all fd =
+              let buf = Bytes.create 64 in
+              Bytes.sub_string buf 0 (Unix.read fd buf 0 64) in
+            let r, w = Unix.pipe () in
+            Fun.protect ~finally:(fun () -> Unix.close r) (fun () ->
+                Fun.protect ~finally:(fun () -> Unix.close w) (fun () ->
+                    InvarGenT.write_file_atomically (fd_path w)
+                      Format.pp_print_string "let x = 1");
+                assert_equal ~msg:"a pipe behind /dev/fd receives the text"
+                  "let x = 1\n" (read_all r));
+            let redirected = Filename.concat dir "redirected.ml" in
+            let fd = Unix.openfile redirected [Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC] 0o644 in
+            Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                InvarGenT.write_file_atomically (fd_path fd)
+                  Format.pp_print_string "let y = 1";
+                ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+                assert_equal ~msg:"the open descriptor of a redirected file sees the text"
+                  "let y = 1\n" (read_all fd))));
       "#441: an export refuses a read-only file and writes a FIFO in place" >:: (fun () ->
         with_export_dir (fun dir ->
             let path = Filename.concat dir "prog.gadti" in
