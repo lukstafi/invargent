@@ -2270,7 +2270,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
          match retry () with
          | Aux.Right _ as res ->
            NumS.restore_abd_flags
-             (NumS.merge_abd_flags saved_flags (NumS.save_abd_flags ()));
+             (NumS.merge_abd_flags saved_flags (Defs.save_solver_flags ()));
            res
          | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
          | Aux.Left _ -> keep_original ()

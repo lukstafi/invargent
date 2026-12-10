@@ -341,7 +341,7 @@ let tests = "Abduction" >::: [
     let bvs = VarSet.singleton n_var in
     Terms.reset_state ();
     Infer.reset_state ();
-    let saved_num_flags = NumS.save_abd_flags () in
+    let saved_num_flags = Defs.save_solver_flags () in
     NumS.clear_abd_flags ();
     Fun.protect
       ~finally:(fun () -> NumS.restore_abd_flags saved_num_flags)

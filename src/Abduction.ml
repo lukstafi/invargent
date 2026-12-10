@@ -1127,7 +1127,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                beforehand, namely equations between locals and goals that
                require atoms from the abduced answer. Package choices with
                extrema or rational keys keep their existing search. *)
-            let rational_flags = NumS.save_abd_flags () in
+            let rational_flags = Defs.save_solver_flags () in
             let rational_budget = hit_num_budget () in
             let failed_deadcode = !deadcode_flag in
             deadcode_flag := saved_deadcode;
@@ -1165,7 +1165,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
              [assert false] at its location. Mark the probe optional so a
              projection cap there does not consume a guarded search's
              required-projection allowance. *)
-          let failed_flags = NumS.save_abd_flags ()
+          let failed_flags = Defs.save_solver_flags ()
           and failed_deadcode = !deadcode_flag in
           NumS.clear_abd_flags ();
           deadcode_flag := saved_deadcode;

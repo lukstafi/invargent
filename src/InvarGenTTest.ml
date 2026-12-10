@@ -5569,7 +5569,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           and saved_deadcode = !Defs.deadcode_flag
           and saved_term_to = !Abduction.abd_timeout_flag
           and saved_term_fail = !Abduction.abd_fail_flag
-          and saved_num_flags = NumS.save_abd_flags () in
+          and saved_num_flags = Defs.save_solver_flags () in
           Defs.current_file_name := "<inline source>";
           Defs.deadcode_flag := false;
           Abduction.abd_timeout_flag := false;
@@ -5647,7 +5647,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (* A numeric abduction budget stop is not converted into a false reachable assert false. *)
         let saved_to = !NumS.abd_timeout_count
         and saved_cands = !NumS.abd_candidates_count
-        and saved_num_flags = NumS.save_abd_flags () in
+        and saved_num_flags = Defs.save_solver_flags () in
         NumS.abd_timeout_count := 1;
         NumS.abd_candidates_count := 1;
         NumS.clear_abd_flags ();
