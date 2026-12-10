@@ -712,6 +712,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           "Mk", 3, Printf.sprintf "%sdatatype Box : num\ndatacons Mk : ∀%s. Box (%s)"
             pre vars product;
         ]);
+
   "an equality between integer variables has the numeric sort class" >::
     (fun () ->
       let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
