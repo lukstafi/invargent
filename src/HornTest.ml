@@ -602,7 +602,10 @@ let tests = "Horn" >::: [
            tactic that the quantified portfolio starts with. *)
         let quantified, scopes = answer_check_routes (bsearch ()) in
         assert_bool "the answer is quantifier-free" (quantified = []);
-        assert_answer_routes scopes);
+        assert_answer_routes scopes;
+        (* bsearch has no existential head and no quantified body. *)
+        List.iter (fun (_, check) ->
+            assert_equal ~printer:Fun.id "(check-sat)" check) scopes);
 
     "#438: a quantified answer still starts the quantified portfolio" >:: (fun () ->
         (* Two of this program's answers are existential. The obligations
@@ -614,6 +617,25 @@ let tests = "Horn" >::: [
         assert_bool "some obligation references a quantified answer"
           (List.exists fst scopes);
         assert_answer_routes scopes);
+
+    "#438: a closed existential over lattice constants takes the validity check" >:: (fun () ->
+        (* [∃n. A ⊓ B ≤ ⊥] has no premise and no free variable, and its body
+           is satisfiable. It does not hold: the symbolic coordinates of A
+           and B can both be set, and the obligation ranges over them. *)
+        let lat = match LatticeDefs.build_poset [["A"]; ["B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lc = Defs.dummy_loc in
+        let meet_bot = Terms.A (Terms.Lattice_atom (
+            LatticeDefs.Leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"),
+                             LatticeDefs.Bot, lc))) in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let goal = Checker.Ex ([n], Checker.Atoms [
+            Checker.mk_leaf ~ctx:{ item = "closed"; arm = None } ~what:"closed" meet_bot]) in
+        match Checker.check_items_by_lattice ["closed", goal, lat] with
+        | () -> assert_failure "a closed existential over lattice constants must be refuted"
+        | exception Checker.Rejected { refuted = true; _ } -> ()
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_failure ("expected refuted, got undecided:\n" ^ msg));
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
         with_temp_file ".smt2" (fun file ->
