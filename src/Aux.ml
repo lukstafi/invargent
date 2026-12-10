@@ -13,8 +13,8 @@ let (%>) f g x = g (f x)
 let (|>) x f = f x
 
 let gcd a b =
-  (* Take the magnitude at the end so [min_int] can go through the same
-     remainder steps as other inputs. *)
+  (* Reduce signed remainders so the loop never needs to negate [min_int].
+     If the final magnitude exceeds [max_int], [abs] returns [min_int]. *)
   let rec loop a b =
     if b = 0 then abs a else loop b (a mod b) in
   loop a b
