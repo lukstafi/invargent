@@ -67,7 +67,7 @@ def main():
 
         float_options = replay_support.float_options(exe)
         if not float_options:
-            print("Skipped half_boundary and unsafe_midpoint (require legacy float mode).")
+            replay_support.skip(("half_boundary", "unsafe_midpoint"), "require legacy float mode")
             return
         # All three fractional inputs and all intermediate values in these
         # depth-two calls have exact binary floating-point representations.

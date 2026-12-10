@@ -66,7 +66,7 @@ def main():
 
         float_options = replay_support.float_options(exe)
         if not float_options:
-            print("Skipped float_crossing and midpoint_rejected (require legacy float mode).")
+            replay_support.skip(("float_crossing", "midpoint_rejected"), "require legacy float mode")
             return
         floating = as_float(crossing)
         signature = check("float_crossing", floating, options=float_options)

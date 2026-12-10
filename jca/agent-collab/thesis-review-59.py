@@ -248,7 +248,7 @@ def invoke(exe,path,ok,flags=()):
     assert (r.returncode==0)==ok,(path.read_text(),r.stdout,r.stderr)
     if not ok:
         assert any(t in r.stdout+r.stderr for t in ("No answer","Contradiction")),r.stderr
-    return r.stdout
+    return r.stdout if r.returncode==0 else None
 
 
 def depth_for(p,t):
@@ -286,12 +286,13 @@ def native_checks(exe):
         p.write_text(fixture)
         out=invoke(exe,p,True,["-overwrite_ml","-full_annot"])
         assert out.count("val probe :")==1
-        ml=p.with_suffix(".ml")
-        with ml.open("a") as f:
-            f.write("\nlet () = match family,starts,later with "
-                    "Spin a,Fork(b,c),Pause(d,e,f) -> assert "
-                    "(a==probe && b==both && c==both && d==paused && e==paused && f==paused)\n")
-        subprocess.run(["ocaml","-noinit",ml],check=True,capture_output=True,timeout=10)
+        if out is not None:
+            ml=p.with_suffix(".ml").read_text()
+            ml+=("\nlet () = match family,starts,later with "
+                 "Spin a,Fork(b,c),Pause(d,e,f) -> assert "
+                 "(a==probe && b==both && c==both && d==paused && e==paused && f==paused)\n")
+            subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,check=True,
+                           capture_output=True,timeout=10)
         count=0
         for x,y,t in product([-2,0,1,2],[-1,0,2],[F(0),F(1,8),F(1,2),2]):
             p.write_text(probe+f"let at : Probe ({x},{y},{t}) = probe\n")
@@ -312,11 +313,10 @@ def native_checks(exe):
             invoke(exe,p,True,["-no_ml","-no_sig"])
         cs,rate,layers=family(2)
         p.write_text(folded_source(cs,rate,1,layers,True,names=names))
-        invoke(exe,p,True,["-full_annot","-overwrite_ml"])
-        ml=p.with_suffix(".ml")
-        with ml.open("a") as f:
-            f.write("\nlet () = match use with Spin child -> assert (child==use)\n")
-        subprocess.run(["ocaml","-noinit",ml],check=True,capture_output=True,timeout=10)
+        if invoke(exe,p,True,["-full_annot","-overwrite_ml"]) is not None:
+            ml=p.with_suffix(".ml").read_text()+"\nlet () = match use with Spin child -> assert (child==use)\n"
+            subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,check=True,
+                           capture_output=True,timeout=10)
         print(f"All {count} ground calls matched the rational oracle. Five symbolic families and five lifted schemes passed; OCaml verified four recursive heaps, including the n=2 fixed caller.")
 
 

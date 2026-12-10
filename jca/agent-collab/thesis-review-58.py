@@ -288,10 +288,10 @@ def native_heap(exe, folder, name, assertion):
     build=subprocess.run([exe,"-inform","-overwrite_ml","-full_annot",path],
                          text=True,capture_output=True,timeout=40)
     assert build.returncode==0, build.stderr+build.stdout
-    ml=path.with_suffix(".ml")
-    with ml.open("a") as out:
-        out.write("\nlet () = match at_start with "+assertion+"\n")
-    subprocess.run(["ocaml","-noinit",ml],capture_output=True,check=True,timeout=10)
+    if build.returncode:
+        return
+    ml=path.with_suffix(".ml").read_text()+"\nlet () = match at_start with "+assertion+"\n"
+    subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,capture_output=True,check=True,timeout=10)
 
 
 def native_schemes(exe, folder):

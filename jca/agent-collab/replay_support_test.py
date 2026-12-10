@@ -135,6 +135,19 @@ assert result.returncode == 0, result
         assert threaded.stdout.splitlines()[-1].startswith(
             "replay: driver.py: 3 programs, 0 with behaviour that differs from revision abcdef0"), threaded.stdout
         assert "; 1 differences under no program" in threaded.stdout, threaded.stdout
+        # Programs a driver skips are named, with the reason, in the summary.
+        skipping = replay(work, "abcdef0", template=DRIVER.replace(
+            'print("driver finished")',
+            'replay_support.skip(("fourth", "fifth"), "require legacy float mode")\n'
+            'replay_support.skip(("sixth",), "requires legacy float mode")\n'
+            'print("driver finished")'))
+        assert skipping.returncode == 0, skipping.stdout + skipping.stderr
+        skipping_lines = skipping.stdout.splitlines()
+        assert "Skipped fourth and fifth (require legacy float mode)." in skipping_lines, skipping.stdout
+        assert "Skipped sixth (requires legacy float mode)." in skipping_lines, skipping.stdout
+        assert skipping_lines[-1].endswith(
+            "; 3 programs skipped: fourth and fifth (require legacy float mode), "
+            "sixth (requires legacy float mode)"), skipping_lines[-1]
         # A subprocess that cannot be launched fails the driver, even after a difference.
         missing = replay(work, "abcdef0", template=DRIVER.replace(
             'print("driver finished")', 'subprocess.run(["no-such-ocaml-here"])'))

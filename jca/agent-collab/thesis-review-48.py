@@ -244,15 +244,18 @@ def programs(compiler, before):
                 assert r.returncode and error in r.stdout+r.stderr, (name, r)
                 return
             assert r.returncode == 0, (name, r)
-            ml = path.with_suffix(".ml")
             if runtime_failure:
-                executed = subprocess.run(["ocaml", ml], capture_output=True, text=True)
-                assert executed.returncode and "Exception: Match_failure" in " ".join(executed.stderr.split())
+                if r.returncode == 0:
+                    executed = subprocess.run(["ocaml", "-stdin"], input=path.with_suffix(".ml").read_text(),
+                                              capture_output=True, text=True)
+                    assert executed.returncode and "Exception: Match_failure" in " ".join(executed.stderr.split())
                 return
-            binding = "half && pair" if "PairGate" in source else "sample"
-            with ml.open("a") as out:
-                out.write(f'\nlet () = print_endline (string_of_bool ({binding}))\n')
-            assert subprocess.run(["ocaml", ml], check=True, text=True, capture_output=True).stdout == "true\n"
+            if r.returncode == 0:
+                binding = "half && pair" if "PairGate" in source else "sample"
+                ml = path.with_suffix(".ml").read_text()
+                ml += f'\nlet () = print_endline (string_of_bool ({binding}))\n'
+                assert subprocess.run(["ocaml", "-stdin"], input=ml, check=True, text=True,
+                                      capture_output=True).stdout == "true\n"
             return " ".join(path.with_suffix(".gadti").read_text().split())
         if before:
             before_pair = pair_for(before)

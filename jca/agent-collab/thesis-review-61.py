@@ -3,7 +3,6 @@ import replay_support
 replay_support.guard(__name__, __file__, revision="50b2a4e", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
-import os
 from pathlib import Path
 import re
 import runpy
@@ -276,7 +275,12 @@ def native(exe,p,source,*,ok=True,ml=False,extra=()):
         p.with_suffix(".ml").unlink(missing_ok=True)
     flags = ["-full_annot","-overwrite_ml"] if ml else ["-no_ml"]
     result = subprocess.run([exe,*flags,*extra,p],text=True,capture_output=True,timeout=native_timeout(extra))
+    if ml and result.returncode:
+        # The interface may remain, but a failed run leaves no export to execute.
+        p.with_suffix(".ml").unlink(missing_ok=True)
     assert (result.returncode==0)==ok, (result.stdout,result.stderr)
+    if ml and result.returncode==0:
+        assert p.with_suffix(".ml").exists(), ("no OCaml export", result.stdout)
     if not ok:
         assert "No answer" in result.stdout+result.stderr or "Contradiction" in result.stdout+result.stderr
         return ""
@@ -310,13 +314,12 @@ def replay_scenario(exe,p,names,oblique,fields):
     sch = signature(text,"node")
     assert sch == signature(text,"alias")
     verify_export(*scheme(sch),oblique,fields)
-    with p.with_suffix(".ml").open("r+") as f:
-        f.seek(0, os.SEEK_END)
+    if p.with_suffix(".ml").exists():
         pattern = "Step a" if len(fields)==1 else "Fork (a,b)"
         children = "a==node" if len(fields)==1 else "a==node && b==node"
-        f.write(f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n")
-        f.flush()
-        subprocess.run(["ocaml","-noinit",p.with_suffix(".ml")],check=True,capture_output=True,timeout=15)
+        ml = p.with_suffix(".ml").read_text()
+        ml += f"\nlet () = match root with {pattern} -> assert ({children} && box==node && ray==node)\n"
+        subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,check=True,capture_output=True,timeout=15)
     print(f"Weighted scheme, oblique={oblique}, fields={len(fields)}: Z3 verified every field and caller.",flush=True)
 
 
