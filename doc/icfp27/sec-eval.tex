@@ -42,12 +42,12 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
-A second-machine run of the same compiler, fixtures, and limits on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every verdict, expected-type check, Horn export count, and CHC solver outcome across the 248 manifest programs, and every outcome and signature across the 61 floor-division rows.
+A second-machine run at commit \texttt{3f4e7cb} (matching \texttt{fbf4b66} in compiler, fixtures, and limits) on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every verdict, expected-type check, Horn export count, and CHC solver outcome across the 248 manifest programs, and every outcome and signature across the 61 floor-division rows.
 Manifest runs taking at least 1\,s take a median 1.05 times as long on Linux (0.89--1.11$\times$).
 Across the ablation (909 rows: 248 default runs and 661 non-default cells) and unconstrained-entry (125 ordinary CHC problems) runs, only two cells differ, both at the 180\,s per-run cap.
 First, \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} with all strategies disabled timed out in parallel on macOS and rejected in 174.63\,s on serial recheck; on Linux, both the parallel pass and serial recheck timed out at 180\,s.
 Second, the integer-reading answer check of \texttt{weighted\_\allowbreak prefix\_\allowbreak cycle} under \texttt{-horn\_entry any} timed out at 180\,s on macOS; on Linux, it finished undecided after two obligations hit the 60\,s checker limit.
-\pending{Regenerate the tables at the submission commit.}
+\pending{Regenerate the tables at the submission commit and rerun the second machine.}
 
 \subsection{Q1: Coverage}
 
