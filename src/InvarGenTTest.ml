@@ -536,6 +536,22 @@ let write_text_file path text =
 let remove_if_exists path =
   if Sys.file_exists path then Sys.remove path
 
+(** Runs [f] on a fresh directory and removes the directory and its
+    entries afterwards, making them writable first. *)
+let with_export_dir f =
+  let dir = Filename.temp_dir "invargent_441" "" in
+  let rec remove path =
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+      Unix.chmod path 0o755;
+      Array.iter (fun f -> remove (Filename.concat path f)) (Sys.readdir path);
+      Unix.rmdir path
+    | _ -> Sys.remove path in
+  Fun.protect ~finally:(fun () -> remove dir) (fun () -> f dir)
+
+let listing dir = List.sort compare (Array.to_list (Sys.readdir dir))
+let pr_listing = String.concat ", "
+
 let run_invargent_cli args =
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
@@ -2230,6 +2246,182 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
+      "#441: an interrupted export leaves no partial file at its path" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
+            (* The printer flushes the first byte of a three-byte character,
+               looks at [path] as a reader would, then fails. *)
+            let seen = ref None in
+            let interrupted ppf () =
+              Format.pp_print_string ppf "val f : \xe2";
+              Format.pp_print_flush ppf ();
+              seen := Some (if Sys.file_exists path then Some (input_file path) else None);
+              raise Exit in
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"mid-write, a first export is absent"
+              (Some None) !seen;
+            assert_equal ~msg:"an interrupted first write publishes nothing"
+              ~printer:pr_listing [] (listing dir);
+            write_text_file path "val f : Int\n";
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"mid-write, a rewritten export holds the previous text"
+              (Some (Some "val f : Int\n")) !seen;
+            assert_equal ~msg:"an interrupted rewrite keeps the previous file"
+              "val f : Int\n" (input_file path);
+            assert_equal ~msg:"an interrupted rewrite leaves no sibling"
+              ~printer:pr_listing ["prog.gadti"] (listing dir);
+            InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool";
+            assert_equal ~msg:"a completed write publishes the whole text"
+              "val g : Bool\n" (input_file path);
+            assert_equal ~msg:"a completed write leaves no sibling"
+              ~printer:pr_listing ["prog.gadti"] (listing dir)));
+      "#441: an export gets open_out's mode and keeps a replaced file's mode" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let old_umask = Unix.umask 0o022 in
+            Fun.protect ~finally:(fun () -> ignore (Unix.umask old_umask)) (fun () ->
+                let path = Filename.concat dir "prog.gadti" in
+                let mode file = (Unix.stat file).Unix.st_perm in
+                let pr_mode = Printf.sprintf "%o" in
+                InvarGenT.write_file_atomically path Format.pp_print_string "val f : Int";
+                assert_equal ~msg:"a new export gets open_out's 0666 under the umask"
+                  ~printer:pr_mode 0o644 (mode path);
+                (* The printer reports the widest mode of any file in [dir]
+                   while the replacement is being written. *)
+                let widest = ref 0 in
+                let probe ppf text =
+                  Array.iter (fun f -> widest := !widest lor mode (Filename.concat dir f))
+                    (Sys.readdir dir);
+                  Format.pp_print_string ppf text in
+                Unix.chmod path 0o600;
+                InvarGenT.write_file_atomically path probe "val g : Int";
+                assert_equal ~msg:"a 0600 file stays 0600" ~printer:pr_mode 0o600 (mode path);
+                assert_equal ~msg:"mid-write, no file is wider than 0600"
+                  ~printer:pr_mode 0o600 !widest;
+                Unix.chmod path 0o664;
+                InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
+                assert_equal ~msg:"a 0664 file keeps the bits the umask masks"
+                  ~printer:pr_mode 0o664 (mode path))));
+      "#441: a symlinked or descriptor destination is written in place" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
+            let link = Filename.concat dir "link.gadti" in
+            write_text_file path "val f : Int\n";
+            Unix.symlink "prog.gadti" link;
+            InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
+            assert_equal ~msg:"a link stays a link"
+              Unix.S_LNK (Unix.lstat link).Unix.st_kind;
+            assert_equal ~msg:"the linked file receives the text"
+              "val k : Int\n" (input_file path);
+            assert_equal ~msg:"a write through a link leaves no sibling"
+              ~printer:pr_listing ["link.gadti"; "prog.gadti"] (listing dir);
+            (* [/dev/fd/<n>] names an open descriptor (a symbolic link into
+               /proc on Linux, a device on macOS). The integer behind a
+               [Unix.file_descr] is its descriptor number on Unix. *)
+            let fd_path fd = "/dev/fd/" ^ string_of_int (Obj.magic fd : int) in
+            let read_all fd =
+              let buf = Bytes.create 64 in
+              Bytes.sub_string buf 0 (Unix.read fd buf 0 64) in
+            let r, w = Unix.pipe () in
+            Fun.protect ~finally:(fun () -> Unix.close r) (fun () ->
+                Fun.protect ~finally:(fun () -> Unix.close w) (fun () ->
+                    InvarGenT.write_file_atomically (fd_path w)
+                      Format.pp_print_string "let x = 1");
+                assert_equal ~msg:"a pipe behind /dev/fd receives the text"
+                  "let x = 1\n" (read_all r));
+            let redirected = Filename.concat dir "redirected.ml" in
+            let fd = Unix.openfile redirected [Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC] 0o644 in
+            Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                InvarGenT.write_file_atomically (fd_path fd)
+                  Format.pp_print_string "let y = 1";
+                ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+                assert_equal ~msg:"the open descriptor of a redirected file sees the text"
+                  "let y = 1\n" (read_all fd))));
+      "#441: an export refuses a read-only file and writes in place where it cannot rename" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
+            write_text_file path "val f : Int\n";
+            Unix.chmod path 0o444;
+            (* Root may write a 0444 file, as open_out would let it. *)
+            if Unix.geteuid () <> 0 then (
+              assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.EACCES))
+                (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "x");
+              assert_equal ~msg:"a read-only file keeps its text"
+                "val f : Int\n" (input_file path);
+              (* A writable file in a directory that refuses new files. *)
+              let locked = Filename.concat dir "locked" in
+              Unix.mkdir locked 0o755;
+              let inside = Filename.concat locked "prog.gadti" in
+              write_text_file inside "val f : Int\n";
+              Unix.chmod locked 0o555;
+              InvarGenT.write_file_atomically inside Format.pp_print_string "val g : Int";
+              assert_equal ~msg:"a read-only directory's file is written in place"
+                "val g : Int\n" (input_file inside));
+            let fifo = Filename.concat dir "out.ml" in
+            Unix.mkfifo fifo 0o644;
+            let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
+            Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+                InvarGenT.write_file_atomically fifo Format.pp_print_string "let x = 1";
+                let buf = Bytes.create 64 in
+                let n = Unix.read reader buf 0 64 in
+                assert_equal ~msg:"the FIFO receives the text"
+                  "let x = 1\n" (Bytes.sub_string buf 0 n));
+            assert_equal ~msg:"the FIFO stays a FIFO"
+              Unix.S_FIFO (Unix.lstat fifo).Unix.st_kind));
+      "#441: an export with a 255-byte name is written" >:: (fun () ->
+        with_export_dir (fun dir ->
+            (* A 249-byte stem gives a 254-byte source and a 255-byte .gadti,
+               the longest name most file systems allow. *)
+            let source = Filename.concat dir (String.make 249 'a' ^ ".gadt") in
+            write_text_file source "let x = 1\n";
+            let status, out = run_invargent_cli ["-no_ml"; source] in
+            assert_equal ~msg:("-no_ml output:\n" ^ out) ~printer:pr_process_status
+              (Unix.WEXITED 0) status;
+            assert_bool ("the long .gadti names x:\n" ^ out)
+              (contains (input_file (Filename.chop_suffix source ".gadt" ^ ".gadti")) "val x");
+            (* The long name still gets a sibling, not the in-place write. *)
+            let path = Filename.concat dir (String.make 249 'b' ^ ".gadti") in
+            let seen = ref true in
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path
+                  (fun ppf () ->
+                     Format.pp_print_string ppf "val f : Int";
+                     Format.pp_print_flush ppf ();
+                     seen := Sys.file_exists path;
+                     raise Exit) ());
+            assert_bool "mid-write, a 255-byte name is absent" (not !seen)));
+      "#441: a sibling that cannot be created leaves the signature untouched" >:: (fun () ->
+        with_export_dir (fun dir ->
+            (* A path of 1501 bytes is too long on macOS (PATH_MAX 1024) and
+               not on Linux (PATH_MAX 4096). *)
+            let probe = "/" ^ String.concat "/" (List.init 15 (fun _ -> String.make 99 'x')) in
+            let path_max =
+              match Unix.lstat probe with
+              | exception Unix.Unix_error (Unix.ENAMETOOLONG, _, _) -> 1024
+              | _ | exception Unix.Unix_error _ -> 4096 in
+            (* Nest directories so that a signature's absolute path is one
+               byte under the limit, and its sibling's path is over it. *)
+            let target_len = path_max - 1 in
+            let rec descend d =
+              if target_len - String.length d - 1 > 230 then (
+                let sub = Filename.concat d (String.make 200 'd') in
+                Unix.mkdir sub 0o755; descend sub)
+              else d in
+            (* From the resolved directory, so no link (macOS's /var ->
+               /private/var) lengthens the path the kernel walks. *)
+            let deep = descend (Unix.realpath dir) in
+            let name_len = target_len - String.length deep - 1 in
+            let path = Filename.concat deep (String.make (name_len - 6) 'p' ^ ".gadti") in
+            assert_equal ~msg:"the signature's path is one byte under the limit"
+              ~printer:string_of_int target_len (String.length path);
+            write_text_file path "val f : Int\n";
+            assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.ENAMETOOLONG))
+              (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool");
+            assert_equal ~msg:"the signature keeps its bytes"
+              "val f : Int\n" (input_file path);
+            assert_equal ~msg:"no sibling is created"
+              ~printer:pr_listing [Filename.basename path] (listing deep)));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
@@ -2250,6 +2442,7 @@ test (let rec g : Integer = 1 in g)
               (Unix.WEXITED 2) status;
             assert_bool "default run keeps .gadti"
               (Sys.file_exists (bad_base ^ ".gadti"));
+            let signature_after_failure = input_file (bad_base ^ ".gadti") in
             assert_bool "default run moves failing .ml aside"
               (not (Sys.file_exists (bad_base ^ ".ml")));
             assert_bool "default run keeps failing export as .ml.failed"
@@ -2298,6 +2491,17 @@ test (let rec g : Integer = 1 in g)
               (Unix.WEXITED 0) status;
             assert_bool "-no_ml writes .gadti"
               (Sys.file_exists (bad_base ^ ".gadti"));
+            (* #441: the failed verification left the completed signature. *)
+            assert_equal ~msg:"a failed verification keeps the whole signature"
+              (input_file (bad_base ^ ".gadti")) signature_after_failure;
+            assert_bool ("signature names x:\n" ^ signature_after_failure)
+              (contains signature_after_failure "val x");
+            let temp_siblings =
+              let prefix = Filename.basename bad_base ^ ".gadti." in
+              Array.to_list (Sys.readdir (Filename.dirname bad_base))
+              |> List.filter (fun f -> String.starts_with ~prefix f) in
+            assert_equal ~msg:"no temporary signature sibling is left"
+              ~printer:(String.concat ", ") [] temp_siblings;
             assert_bool "-no_ml writes no .ml"
               (not (Sys.file_exists (bad_base ^ ".ml")));
             (* -no_verif writes .ml without running ocamlc and exits 0. *)
