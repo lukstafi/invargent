@@ -1,5 +1,5 @@
-(** Adapters plugging the existing sort solvers, [Abduction], [DisjElim], and
-    legacy numeric checks into {!Invargent_search} (#349).
+(** Adapters plugging the existing index sort solvers and legacy numeric
+    checks into {!Invargent_search} (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -41,9 +41,31 @@ let to_int_abd_branches brs =
       List.map (fun (p, ren) -> Problem.Pred.id p, ren) chi_pos,
       prem, concl) brs
 
+let captured_disjelim f =
+  Result.map fst (with_captured_flags f)
+
+let finite_abd ~name ~sort ~subformula ~satisfiable ~negation_elim ~abduct
+    q (call : Sort.abd_call) ~negatives brs =
+  with_captured_flags (fun () ->
+      if call.dissociate then [], [] else
+      let verif_cns = List.filter_map (fun (_, _, prem, _) ->
+          let concl = Aux.concat_map (fun (_, _, p, c) ->
+              if subformula p prem then c else []) brs in
+          match satisfiable (prem @ concl) with
+          | Aux.Right st -> Some st
+          | Aux.Left (Contradiction _) -> None
+          | Aux.Left exn -> raise exn) brs in
+      let neg = if negatives = [] then [] else
+          negation_elim q ~bvs:call.bvs ~upward_of:call.upward_of ~verif_cns negatives in
+      let positive = List.filter (fun (_, _, _, c) -> c <> []) brs in
+      if positive = [] && neg = [] then [], [] else
+      try abduct ~verif_cns ((true, [], [], neg) :: positive)
+      with Suspect (_, lc) -> raise (NoAnswer (sort, name ^ " abduction failed", None, lc)))
+
 module Num_sort : Sort.S
   with type atom = NumDefs.atom
    and type state = NumS.state = struct
+  let check_premise = false
   let sort = Num_sort
   let handles_sort = is_numeric_sort
 
@@ -55,6 +77,7 @@ module Num_sort : Sort.S
   let part sep = sep.cnj_num
   let sort_formula =
     Aux.map_some (function A (Num_atom a) -> Some a | _ -> None)
+  let project f = NumS.sort_formula (List.filter (fun a -> handles_sort (atom_sort a)) f)
   let formula_of_sort = NumS.formula_of_sort
   let hvsubst_formula sb = List.map (NumDefs.hvsubst_atom sb)
 
@@ -83,6 +106,17 @@ module Num_sort : Sort.S
       if apply then List.map (NumDefs.nsubst_atom nsb) rem else rem in
     sb, rem
 
+  let solved_form q ~keep ~bvs f =
+    let sb, nsb, rem = NumS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false
+        (NumS.transitive_cl q f) in
+    let rest_vs = NumDefs.fvs_formula rem in
+    let keep_binding v vs =
+      not !DisjElim.drop_csts || not (VarSet.is_empty vs) || not (VarSet.mem v rest_vs) in
+    let sb = VarMap.filter (fun v (t, _) -> keep_binding v (fvs_typ t)) sb in
+    let nsb = VarMap.filter (fun v t -> keep_binding v (NumDefs.fvs_term t)) nsb in
+    let rem = List.map (NumDefs.nsubst_atom nsb) rem in
+    sb, List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a)) rem
+
   let simplify = NumS.simplify
 
   let prune_redundant q ?localvs ?guard ~initstep f =
@@ -91,15 +125,20 @@ module Num_sort : Sort.S
   let negation_elim q ~bvs ~upward_of:_ ~verif_cns negs =
     NumS.negation_elim q ~bvs ~verif_cns negs
 
-  let abd q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard ~verif_cns:_ brs =
+  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
     with_captured_flags (fun () ->
-        NumS.abd q ~bvs ~xbvs:(to_int_xbvs xbvs) ~upward_of ~nonparam_vars
-          ~discard (to_int_abd_branches brs))
+        Abduction.abd_num q ~bvs:call.bvs ~xbvs:(to_int_xbvs call.xbvs)
+          ~orig_ren:call.orig_ren ~b_of_v:call.b_of_v ~upward_of:call.upward_of
+          ~nonparam_vars:call.nonparam_vars ~iter_no:call.round ~trace_site:call.trace_site
+          ~recover_caller:call.recover_caller ~allow_fractional:call.allow_fractional
+          ~dissociate:call.dissociate ~neg_before_abd:call.neg_before_abd ~any_negatives:call.any_negatives
+          ~discard ~negatives (to_int_abd_branches brs))
 
   let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
       brs =
-    NumS.disjelim_indexed q ?previous ~target_vs ~preserve ~bvs ~param_bvs
-      ~guess ~initstep brs
+    captured_disjelim (fun () ->
+      NumS.disjelim_indexed q ?previous ~target_vs ~preserve ~bvs ~param_bvs
+        ~guess ~initstep brs)
 
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
     NumS.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2
@@ -108,6 +147,7 @@ end
 module Order_sort : Sort.S
   with type atom = OrderDefs.atom
    and type state = OrderS.state = struct
+  let check_premise = true
   let sort = Order_sort
   let handles_sort s = s = Order_sort
 
@@ -119,6 +159,7 @@ module Order_sort : Sort.S
   let part sep = sep.cnj_ord
   let sort_formula =
     Aux.map_some (function A (Order_atom a) -> Some a | _ -> None)
+  let project f = OrderS.sort_formula (List.filter (fun a -> handles_sort (atom_sort a)) f)
   let formula_of_sort = OrderS.formula_of_sort
   let hvsubst_formula sb = List.map (OrderDefs.hvsubst_atom sb)
 
@@ -136,23 +177,34 @@ module Order_sort : Sort.S
       OrderS.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f in
     sb, rem
 
+  let solved_form q ~keep ~bvs f =
+    let sb, subst, rem = OrderS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false f in
+    let subst = VarMap.map (fun t -> t, dummy_loc) subst in
+    let rem = List.map (OrderDefs.osubst_atom subst) rem in
+    sb, List.filter (fun a -> not (OrderDefs.taut_atom a)) rem
+
   let simplify = OrderS.simplify
   let prune_redundant = OrderS.prune_redundant
 
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
     OrderS.negation_elim q ~bvs ~upward_of ~verif_cns negs
 
-  let abd q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard ~verif_cns brs =
-    with_captured_flags (fun () ->
-        OrderS.abd q ~bvs ~xbvs:(to_int_xbvs xbvs) ~upward_of ~nonparam_vars
-          ~discard ~verif_cns (to_int_abd_branches brs))
+  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
+    finite_abd ~name:"order" ~sort ~subformula:OrderDefs.subformula
+      ~satisfiable:(fun f -> OrderS.satisfiable f) ~negation_elim
+      ~abduct:(fun ~verif_cns brs ->
+          OrderS.abd q ~bvs:call.bvs ~xbvs:(to_int_xbvs call.xbvs)
+            ~upward_of:call.upward_of ~nonparam_vars:call.nonparam_vars ~discard ~verif_cns
+            (to_int_abd_branches brs))
+      q call ~negatives brs
 
   let disjelim q ?previous:_ ~target_vs ~preserve ~bvs:_ ~param_bvs:_ ~guess:_
       ~initstep brs =
-    let avs, abd_f, ans, opts =
-      OrderS.disjelim q ~target_vs ~preserve ~initstep brs in
-    avs, abd_f, ans,
-    Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts
+    captured_disjelim (fun () ->
+      let avs, abd_f, ans, opts =
+        OrderS.disjelim q ~target_vs ~preserve ~initstep brs in
+      avs, abd_f, ans,
+      Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts)
 
   let converge q ?recover_caps:_ ?localvs ?guard ?suppliers:_ ~initstep c1 c2 =
     OrderS.converge q ?localvs ?guard ~initstep c1 c2
@@ -161,6 +213,7 @@ end
 module Lattice_sort : Sort.S
   with type atom = LatticeDefs.atom
    and type state = LatticeS.state = struct
+  let check_premise = true
   let sort = Lattice_sort
   let handles_sort s = s = Lattice_sort
 
@@ -172,6 +225,7 @@ module Lattice_sort : Sort.S
   let part sep = sep.cnj_lat
   let sort_formula =
     Aux.map_some (function A (Lattice_atom a) -> Some a | _ -> None)
+  let project f = LatticeS.sort_formula (List.filter (fun a -> handles_sort (atom_sort a)) f)
   let formula_of_sort = LatticeS.formula_of_sort
   let hvsubst_formula sb = List.map (LatticeDefs.hvsubst_atom sb)
 
@@ -189,23 +243,34 @@ module Lattice_sort : Sort.S
       LatticeS.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f in
     sb, rem
 
+  let solved_form q ~keep ~bvs f =
+    let sb, subst, rem = LatticeS.separate_subst q ~no_csts:true ~keep ~bvs ~apply:false f in
+    let subst = VarMap.map (fun t -> t, dummy_loc) subst in
+    let rem = List.map (LatticeDefs.lsubst_atom subst) rem in
+    sb, List.filter (fun a -> not (LatticeDefs.taut_atom a)) rem
+
   let simplify = LatticeS.simplify
   let prune_redundant = LatticeS.prune_redundant
 
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
     LatticeS.negation_elim q ~bvs ~upward_of ~verif_cns negs
 
-  let abd q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard ~verif_cns brs =
-    with_captured_flags (fun () ->
-        LatticeS.abd q ~bvs ~xbvs:(to_int_xbvs xbvs) ~upward_of ~nonparam_vars
-          ~discard ~verif_cns (to_int_abd_branches brs))
+  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
+    finite_abd ~name:"lattice" ~sort ~subformula:LatticeDefs.subformula
+      ~satisfiable:(fun f -> LatticeS.satisfiable f) ~negation_elim
+      ~abduct:(fun ~verif_cns brs ->
+          LatticeS.abd q ~bvs:call.bvs ~xbvs:(to_int_xbvs call.xbvs)
+            ~upward_of:call.upward_of ~nonparam_vars:call.nonparam_vars ~discard ~verif_cns
+            (to_int_abd_branches brs))
+      q call ~negatives brs
 
   let disjelim q ?previous:_ ~target_vs ~preserve ~bvs:_ ~param_bvs:_ ~guess:_
       ~initstep brs =
-    let avs, abd_f, ans, opts =
-      LatticeS.disjelim q ~target_vs ~preserve ~initstep brs in
-    avs, abd_f, ans,
-    Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts
+    captured_disjelim (fun () ->
+      let avs, abd_f, ans, opts =
+        LatticeS.disjelim q ~target_vs ~preserve ~initstep brs in
+      avs, abd_f, ans,
+      Aux.mapi_some (fun idx opt -> Option.map (fun f -> idx, f) opt) opts)
 
   let converge q ?recover_caps:_ ?localvs ?guard ?suppliers:_ ~initstep c1 c2 =
     LatticeS.converge q ?localvs ?guard ~initstep c1 c2
@@ -222,26 +287,12 @@ module Sort_list = struct
   ]
 end
 
-module Host : Sort.HOST with type discard = Abduction.discarded = struct
-  type discard = Abduction.discarded
+module Host = TermHost.Make (Sort_list) (struct
+  let phantom_family name =
+    Option.value ~default:[] (Hashtbl.find_opt Infer.phantom_enumeration name)
+end)
 
-  let no_discard = Invariants.empty_dl
-  let is_empty_discard d = d = Invariants.empty_dl
-
-  let cut orig_sort more_discard discard =
-    let sort, s_discard =
-      Invariants.discard_of_sep ~empty_disc:Invariants.empty_disc
-        orig_sort (sep_formulas more_discard) in
-    if s_discard = Invariants.empty_disc then None
-    else Some (sort, Invariants.add_discard sort s_discard discard)
-
-  let sort_discards sort (discard : discard) =
-    match sort with
-    | Int_sort | Num_sort -> List.map NumS.formula_of_sort discard.at_num
-    | Order_sort -> List.map OrderS.formula_of_sort discard.at_ord
-    | Lattice_sort -> List.map LatticeS.formula_of_sort discard.at_lat
-    | Type_sort -> []
-
+module Legacy : Sort.LEGACY = struct
   let is_solver_limit = Invariants.is_solver_limit_with
 
   let allow_fractional (brs : Problem.raw_branch list) =
@@ -256,45 +307,6 @@ module Host : Sort.HOST with type discard = Abduction.discarded = struct
     if written_frac = [] then fun _ -> false
     else fun a -> List.exists (NumDefs.eq_atom a) written_frac
 
-  let abd q ~bvs ~xbvs ~orig_ren ~b_of_v ~upward_of ~nonparam_vars
-      ~allow_fractional ~round
-      ~trace_site ~recover_caller ~discard brs neg_cns =
-    let raw_brs = List.map (fun (br : Problem.abd_branch) ->
-        br.is_nonrec,
-        List.map (fun (p, ren) -> Problem.Pred.id p, ren) br.chi_pos,
-        br.prem, br.concl) brs in
-    match
-      with_captured_flags (fun () ->
-          Abduction.abd q ~bvs ~xbvs:(to_int_xbvs xbvs) ~orig_ren
-            ~b_of_v ~upward_of ~nonparam_vars ~allow_fractional ~iter_no:round
-            ~trace_site ~recover_caller ~discard raw_brs neg_cns)
-    with
-    | Ok (res, flags) -> Ok (res, flags)
-    | Error (exn, flags) ->
-      let sort = match exn with
-        | NoAnswer (s, _, _, _) | Contradiction (s, _, _, _) -> s
-        | _ -> Type_sort in
-      Error Problem.{ sort; exn; flags; limit = is_solver_limit flags exn }
-
-  let disjelim q ?previous_type ~previous ~bvs ~param_bvs ~up_of_anchor ~do_num
-      ~guess ~initstep ~residuum cnjs =
-    let previous =
-      NumS.sort_formula
-        (List.rev (List.filter (fun a -> atom_sort a = Num_sort) previous)) in
-    match
-      with_captured_flags (fun () ->
-          DisjElim.disjelim q ?previous_type ~previous ~bvs ~param_bvs
-            ~up_of_anchor ~do_num ~guess ~initstep ~residuum cnjs)
-    with
-    | Ok (res, _flags) -> Ok res
-    | Error (exn, flags) ->
-      let sort = match exn with
-        | NoAnswer (s, _, _, _) | Contradiction (s, _, _, _) -> s
-        | _ -> Type_sort in
-      Error Problem.{ sort; exn; flags; limit = is_solver_limit flags exn }
-end
-
-module Legacy : Sort.LEGACY = struct
   let live_view (q : Quantifier.t) =
     Invariants.make_q_view
       ~op:q.op
@@ -343,6 +355,18 @@ end
 module Search_impl = Search.Make (Sort_list) (NumS) (Host) (Legacy)
 
 let settings_of_globals () : Settings.t = {
+  term_abd_steps = !Abduction.timeout_count;
+  term_abd_fails = !Abduction.fail_timeout_count;
+  more_general = !Abduction.more_general;
+  richer_answers = !Abduction.richer_answers;
+  prefer_guess = !Abduction.prefer_guess;
+  revert_cst = !Abduction.revert_cst;
+  guess_eqs_nonvar = !Abduction.guess_eqs_nonvar;
+  neg_before_abd = !Abduction.neg_before_abd;
+  more_existential = !DisjElim.more_existential;
+  sort_negatives_after =
+    (let n = !Abduction.num_neg_since in
+     if !OCaml.drop_assert_false || n = max_int then n else n + 1);
   guessing = Invariants.disj_step.(4) - Invariants.disj_step.(2);
   before_forcing = Invariants.disj_step.(3) - Invariants.disj_step.(2);
   widen_after = Invariants.disj_step.(5);

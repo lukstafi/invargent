@@ -48,6 +48,7 @@ type stage =
 
 (** Complete phase control state carried by the loop. *)
 type t = {
+  before_sort_negatives : int;
   stage : stage;
   heuristics : heuristics;
   supplier : supplier_state;
@@ -69,6 +70,8 @@ type t = {
 
 (** What the current pass does, derived solely from {!t}. *)
 type facts = {
+  sort_negatives : bool;
+  dissociate : bool;
   postconditions : bool;
   num_postconditions : bool;
   initial : bool;

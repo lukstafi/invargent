@@ -871,7 +871,7 @@ let is_integral_num_atom = function
 
 let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     ~iter_no ?trace_site ~recover_caller ~allow_fractional ~dissociate
-    ~any_negatives ~discard ~negatives verif_brs_num =
+    ~neg_before_abd ~any_negatives ~discard ~negatives verif_brs_num =
   let brs_num = List.filter (fun (_, _, _, concl) -> concl <> []) verif_brs_num in
   let all_input a =
     let vs = NumDefs.fvs_atom a in
@@ -1080,7 +1080,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
           verif_brs_num proved_verif [] in
       proved_verif, pruned_brs in
   let live_proposal, live_origs, live_count, dead_count =
-    if !neg_before_abd then neg_num ~stage:"search" []
+    if neg_before_abd then neg_num ~stage:"search" []
     else [], [], 0, 0 in
   (*[* Format.printf "abd: solve for numbers@\n%!"; *]*)
   let nvs, ans_num, used_search_neg =
@@ -1263,7 +1263,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
      budget so cleanup stays fast and falls back to the last validated answer
      on limit exhaustion. *)
   let nvs, ans_num =
-    if not (!neg_before_abd && run_num_abd) || used_search_neg = [] || discard <> []
+    if not (neg_before_abd && run_num_abd) || used_search_neg = [] || discard <> []
     then nvs, ans_num
     else
       let max_rows = !NumS.search_max_rows in
@@ -1505,7 +1505,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
         trace_answer ans_num;
         nvs, ans_num in
   let final_num =
-    if not !neg_before_abd then
+    if not neg_before_abd then
       let live_post, _, _, _ = neg_num ~stage:"post" ans_num in
       live_post @ ans_num
     else if run_num_abd then ans_num
@@ -1745,7 +1745,8 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
   let nvs, final_num =
     abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
       ~iter_no ?trace_site ~recover_caller ~allow_fractional ~dissociate
-      ~any_negatives:(neg_brs <> []) ~discard:discard.at_num ~negatives verif_brs_num in
+      ~neg_before_abd:!neg_before_abd ~any_negatives:(neg_brs <> [])
+      ~discard:discard.at_num ~negatives verif_brs_num in
   let ans_typ = to_formula ans_typ in
   let verif_cns_ord =
     let from_calls = List.map (fun (_, (_, _, st_ord, _)) -> st_ord) call_val_states in

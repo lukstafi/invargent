@@ -1,5 +1,5 @@
-(** Adapters plugging the existing sort solvers, [Abduction], [DisjElim], and
-    legacy numeric checks into {!Invargent_search} (#349).
+(** Adapters plugging the existing index sort solvers and legacy numeric
+    checks into {!Invargent_search} (#349).
 
     Lives outside [invargent_search] (in [invargent_driver]) so the new search
     library stays independent of [invargent_old_search] and its global flags.
@@ -20,7 +20,6 @@ module Lattice_sort : Invargent_search.Sort.S
    and type state = LatticeS.state
 
 module Host : Invargent_search.Sort.HOST
-  with type discard = Abduction.discarded
 
 module Legacy : Invargent_search.Sort.LEGACY
 

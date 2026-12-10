@@ -9,6 +9,16 @@
 (** Schedule and loop settings. The defaults match the old search's
     [disj_step = [|1; 1; 2; 3; 4; 8|]] and [timeout_count = 11]. *)
 type t = {
+  term_abd_steps : int;
+  term_abd_fails : int;
+  more_general : bool;
+  richer_answers : bool;
+  prefer_guess : bool;
+  revert_cst : bool;
+  guess_eqs_nonvar : bool;
+  neg_before_abd : bool;
+  more_existential : bool;
+  sort_negatives_after : int;
   guessing : int;
   (** Strengthening rounds during which disjunction elimination guesses. *)
   before_forcing : int;

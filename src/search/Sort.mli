@@ -9,6 +9,24 @@
     and unexpected runtime failures). *)
 exception Charge_limit
 
+(** Context shared by sort stages in one host call. [any_negatives] includes
+    original guards that another sort can already exclude. *)
+type abd_call = {
+  bvs : Defs.VarSet.t;
+  xbvs : (Problem.Pred.t * Defs.VarSet.t) list;
+  orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
+  b_of_v : Defs.var_name -> Defs.var_name;
+  upward_of : Defs.var_name -> Defs.var_name -> bool;
+  nonparam_vars : Defs.VarSet.t;
+  allow_fractional : NumDefs.atom -> bool;
+  round : int;
+  trace_site : string;
+  recover_caller : bool;
+  dissociate : bool;
+  any_negatives : bool;
+  neg_before_abd : bool;
+}
+
 (** Uniform interface for a non-term constraint sort ([OrderS], [LatticeS],
     [NumS]).
 
@@ -19,9 +37,8 @@ exception Charge_limit
     list of sorts.
 
     Notes:
-    - [negation_elim], [abd], and [disjelim] are checked against the three
-      sort adapters now and have no caller in the loop until the term host
-      is ported.
+    - [abd] includes negative obligations. The standalone [negation_elim]
+      operation is available to sorts that compute their separator separately.
     - [?recover_caps] and [?suppliers] on [converge] are computed per pass and
       per postcondition inside the loop rather than static settings; order and
       lattice ignore them.
@@ -29,6 +46,8 @@ exception Charge_limit
       traced row-cap budget through the fold; order and lattice ignore it. *)
 module type S = sig
   val sort : Defs.sort
+  (** Check premises before solving the conclusion and report dead source branches. *)
+  val check_premise : bool
   val handles_sort : Defs.sort -> bool
 
   type atom
@@ -38,6 +57,10 @@ module type S = sig
   val empty_state : state
   val part : Terms.sep_formula -> formula
   val sort_formula : Terms.formula -> formula
+  (** Project a mixed formula, converting both boxed atoms and same-sort equalities. *)
+  val project : Terms.formula -> formula
+  val solved_form : Defs.quant_ops -> keep:Defs.VarSet.t -> bvs:Defs.VarSet.t ->
+    formula -> Terms.subst * formula
   val formula_of_sort : formula -> Terms.formula
   val hvsubst_formula : Terms.hvsubst -> formula -> formula
 
@@ -100,13 +123,8 @@ module type S = sig
     formula
 
   val abd :
-    Defs.quant_ops ->
-    bvs:Defs.VarSet.t ->
-    xbvs:(Problem.Pred.t * Defs.VarSet.t) list ->
-    upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
-    nonparam_vars:Defs.VarSet.t ->
-    discard:formula list ->
-    verif_cns:state list ->
+    Defs.quant_ops -> abd_call -> discard:formula list ->
+    negatives:(formula * Defs.loc) list ->
     (bool * (Problem.Pred.t * Terms.hvsubst) list * formula * formula) list ->
     ((Defs.var_name list * formula) * Defs.solver_flags,
      exn * Defs.solver_flags) result
@@ -121,7 +139,8 @@ module type S = sig
     guess:bool ->
     initstep:bool ->
     (formula * formula) list ->
-    Defs.var_name list * formula * formula * (int * formula) list
+    (Defs.var_name list * formula * formula * (int * formula) list,
+     exn * Defs.solver_flags) result
 
   val converge :
     Defs.quant_ops ->
@@ -183,37 +202,17 @@ module type HOST = sig
       finite-domain progress checks. *)
   val sort_discards : Defs.sort -> discard -> Terms.formula list
 
-  (** Whether [exn] with diagnostic [flags] is an explicit solver budget stop. *)
-  val is_solver_limit : Defs.solver_flags -> exn -> bool
-
-  (** Build the allowlist of written fractional numeric atoms from the original
-      branches (#313) so inferred fractional bounds are not rounded by the
-      integer pre-check. *)
-  val allow_fractional : Problem.raw_branch list -> (NumDefs.atom -> bool)
-
-  (** Multi-sort abduction. [round] is passed solely for the legacy [Abduction]
-      adapter; both [Ok] and [Error] return explicit {!Defs.solver_flags}. *)
   val abd :
-    Defs.quant_ops ->
-    bvs:Defs.VarSet.t ->
-    xbvs:(Problem.Pred.t * Defs.VarSet.t) list ->
-    orig_ren:(Defs.var_name, Defs.var_name) Hashtbl.t ->
-    b_of_v:(Defs.var_name -> Defs.var_name) ->
-    upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
-    nonparam_vars:Defs.VarSet.t ->
-    allow_fractional:(NumDefs.atom -> bool) ->
-    round:int ->
-    trace_site:string ->
-    recover_caller:bool ->
+    settings:Settings.t -> sort_negatives:bool -> Defs.quant_ops -> abd_call ->
     discard:discard ->
     Problem.abd_branch list ->
     (Terms.formula * Defs.loc) list ->
     ((Defs.VarSet.t * Terms.subst * Terms.answer) * Defs.solver_flags,
-     Problem.failure) result
+     exn * Defs.solver_flags) result
 
   (** Multi-sort disjunction elimination for one postcondition predicate. *)
   val disjelim :
-    Defs.quant_ops ->
+    settings:Settings.t -> Defs.quant_ops ->
     ?previous_type:Terms.typ ->
     previous:Terms.formula ->
     bvs:Defs.VarSet.t ->
@@ -225,13 +224,16 @@ module type HOST = sig
     residuum:Terms.formula ->
     (Terms.formula * Terms.formula) list ->
     (bool * Terms.formula * Terms.answer * Terms.formula list,
-     Problem.failure) result
+     exn * Defs.solver_flags) result
 end
 
 (** Legacy numeric checks kept outside {!HOST} so {!HOST} outlives them once
-    the numeric sort is rewritten. Both receive the live {!Quantifier.t} so
+    the numeric sort is rewritten. The two clause checks receive the live {!Quantifier.t} so
     updates to [b_vs] and [b_renaming] stay visible to post-convergence checks. *)
 module type LEGACY = sig
+  val is_solver_limit : Defs.solver_flags -> exn -> bool
+  val allow_fractional : Problem.raw_branch list -> NumDefs.atom -> bool
+
   val check_recursive_guards :
     Quantifier.t -> (int, unit) Hashtbl.t ->
     Problem.raw_branch list -> Problem.Pred.t list -> unit

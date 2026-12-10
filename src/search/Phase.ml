@@ -29,6 +29,7 @@ type stage =
     }
 
 type t = {
+  before_sort_negatives : int;
   stage : stage;
   heuristics : heuristics;
   supplier : supplier_state;
@@ -38,6 +39,8 @@ type t = {
 }
 
 type facts = {
+  sort_negatives : bool;
+  dissociate : bool;
   postconditions : bool;
   num_postconditions : bool;
   initial : bool;
@@ -63,6 +66,7 @@ type events = {
 
 let initial (settings : Settings.t) = {
   stage = No_postconditions;
+  before_sort_negatives = max 0 settings.sort_negatives_after;
   heuristics = {
     guessing_left = settings.guessing;
     before_forcing = settings.before_forcing;
@@ -78,6 +82,8 @@ let facts st =
   let h = st.heuristics in
   match st.stage with
   | No_postconditions -> {
+      sort_negatives = st.before_sort_negatives = 0;
+      dissociate = true;
       postconditions = false;
       num_postconditions = false;
       initial = true;
@@ -94,6 +100,8 @@ let facts st =
       is_restart = false;
     }
   | Nonrecursive_branches -> {
+      sort_negatives = st.before_sort_negatives = 0;
+      dissociate = false;
       postconditions = true;
       num_postconditions = true;
       initial = true;
@@ -110,6 +118,8 @@ let facts st =
       is_restart = false;
     }
   | Strengthening { slack; after_initial } -> {
+      sort_negatives = st.before_sort_negatives = 0;
+      dissociate = false;
       postconditions = true;
       num_postconditions = true;
       initial = false;
@@ -126,6 +136,8 @@ let facts st =
       is_restart = false;
     }
   | Restart_base _ -> {
+      sort_negatives = st.before_sort_negatives = 0;
+      dissociate = false;
       postconditions = true;
       num_postconditions = true;
       initial = true;
@@ -142,6 +154,8 @@ let facts st =
       is_restart = true;
     }
   | Widening _ -> {
+      sort_negatives = st.before_sort_negatives = 0;
+      dissociate = false;
       postconditions = true;
       num_postconditions = true;
       initial = false;
@@ -226,7 +240,8 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    Some { stage; heuristics; supplier; rounds_left; elapsed; entries }
+    let before_sort_negatives = max 0 (st.before_sort_negatives - 1) in
+    Some { before_sort_negatives; stage; heuristics; supplier; rounds_left; elapsed; entries }
 
 let retry ~allow_finite_retry st ~after_failure =
   if after_failure.rounds_left <= 0 && not allow_finite_retry then None

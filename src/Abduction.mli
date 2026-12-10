@@ -85,7 +85,7 @@ val abd_num :
   ?b_of_v:(Defs.var_name -> Defs.var_name) ->
   upward_of:(Defs.var_name -> Defs.var_name -> bool) -> nonparam_vars:Defs.VarSet.t ->
   iter_no:int -> ?trace_site:string -> recover_caller:bool ->
-  allow_fractional:(NumDefs.atom -> bool) -> dissociate:bool -> any_negatives:bool ->
+  allow_fractional:(NumDefs.atom -> bool) -> dissociate:bool -> neg_before_abd:bool -> any_negatives:bool ->
   discard:NumDefs.formula list -> negatives:(NumDefs.formula * Defs.loc) list ->
   (bool * (int * Terms.hvsubst) list * NumDefs.formula * NumDefs.formula) list ->
   Defs.var_name list * NumDefs.formula
