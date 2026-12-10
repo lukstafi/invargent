@@ -10,7 +10,10 @@ malformed row widths):
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
    signature is the expected one (the .gadti.target), and how many type
-   annotations the source has.
+   annotations the source has. Signature comparison reads the printed tokens
+   in .gadti and .gadti.target. It skips spacing between tokens and ordinary
+   comments, keeps doc comments and strings verbatim, and compares spellings
+   without interpreting aliases or type equivalences.
 2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
    unsat, unknown or timeout, and the time. Programs whose clauses have an
    existential head or a quantified body are not ordinary CHC and are
@@ -266,9 +269,9 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def read_text(path):
+def read_text(path, *, newline=None):
     """Read a UTF-8 text file and close its handle."""
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline=newline) as f:
         return f.read()
 
 
@@ -661,9 +664,54 @@ CODE_GAP = re.compile(r"\(\*\*?|" + STRING)
 COMMENT_TOKEN = re.compile(
     r"\(\*|\*\)|" + STRING + r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
 )
+# Multi-character lexemes from Lexer.mll must stay together.
+SIGNATURE_TOKEN = re.compile(
+    r"[A-Za-z][A-Za-z0-9_']*|-?[0-9]+|-->|->|==>|<=|\+=|&&|\.\.|"
+    r"\\(?:bot|top|sqcup|sqcap|A|E|/)|/\\|\*\)|[^ \t\r\n]"
+)
 MARKER = re.compile(r"(?<![\w'])(?:efunction|ematch|eif)(?![\w'])")
 ASSERTION = re.compile(r"(?<![\w'])assert\s+(?:num|type)(?![\w'])")
 VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
+
+
+def _code_gaps(source):
+    """Yield the spans of strings and nested comments, with no end for an unclosed comment."""
+    depth = offset = 0
+    while True:
+        tokens = COMMENT_TOKEN if depth else CODE_GAP
+        match = tokens.search(source, offset)
+        if match is None:
+            break
+        offset = match.end()
+        token = match.group()
+        if depth == 0:
+            start = match.start()
+        if token.startswith('"') and depth == 0:
+            yield start, offset
+        elif token.startswith("(*"):
+            depth += 1
+        elif token == "*)" and depth:
+            depth -= 1
+            if depth == 0:
+                yield start, offset
+    if depth:
+        yield start, None
+
+
+def signature_tokens(text):
+    tokens = []
+    offset = 0
+    for start, end in _code_gaps(text):
+        tokens.extend(SIGNATURE_TOKEN.findall(text, offset, start))
+        if end is None:
+            tokens.append(text[start:])
+            return tokens
+        # The lexer rejects (*) at top level. Keep it visible like an unclosed comment.
+        if text.startswith(('"', "(**", "(*)"), start):
+            tokens.append(text[start:end])
+        offset = end
+    tokens.extend(SIGNATURE_TOKEN.findall(text, offset))
+    return tokens
 
 
 def without_comments_and_strings(source):
@@ -682,29 +730,15 @@ def without_comments_and_strings(source):
     [True, False]
     """
     parts = []
-    depth = end = offset = 0
-    while True:
-        tokens = COMMENT_TOKEN if depth else CODE_GAP
-        match = tokens.search(source, offset)
-        if match is None:
-            break
-        offset = match.end()
-        token = match.group()
-        if depth == 0:
-            parts.append(source[end:match.start()])
-            start = match.start()
-        if token.startswith('"') and depth == 0:
-            parts.append('"' + "\n" * token.count("\n"))
-            end = match.end()
-        elif token.startswith("(*"):
-            depth += 1
-        elif token == "*)" and depth:
-            depth -= 1
-            if depth == 0:
-                end = match.end()
-                parts.append(" " + "\n" * source.count("\n", start, end))
-    if depth == 0:
-        parts.append(source[end:])
+    offset = 0
+    for start, end in _code_gaps(source):
+        parts.append(source[offset:start])
+        if end is None:
+            return "".join(parts)
+        parts.append(('"' if source[start] == '"' else " ")
+                     + "\n" * source.count("\n", start, end))
+        offset = end
+    parts.append(source[offset:])
     return "".join(parts)
 
 
@@ -1224,7 +1258,7 @@ def evaluate(row, args, solvers):
         if status == 0:
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
-            signature = read_text(got) if os.path.exists(got) else None
+            signature = read_text(got, newline="") if os.path.exists(got) else None
             if signature is not None:
                 vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
                 res["definitions"] = len(vals)
@@ -1235,8 +1269,8 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = "no target"
             else:
                 res["expected_type"] = ("yes" if signature is not None and
-                                        normalize(signature) ==
-                                        normalize(read_text(target)) else "no")
+                                        signature_tokens(signature) ==
+                                        signature_tokens(read_text(target, newline="")) else "no")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
             return res
         st = horn_stats(horn)
