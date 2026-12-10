@@ -3447,10 +3447,10 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
            ddepth (List.length cands > 1)
            pr_ineqn (List.map (fun (_, _, row) -> row) cands) pr_w_atom a
            pr_w_subst eqs_acc0 pr_w_subst rev_sb; *]*)
-         let hidden v = uni_v v && not (VarSet.mem v bvs) in
+         let universal_nonparam v = uni_v v && not (VarSet.mem v bvs) in
          let w_fvs = fvs_w w in
          (match cands with
-          | [_,_,left; _,_,right] when VarSet.exists hidden w_fvs
+          | [_,_,left; _,_,right] when VarSet.exists universal_nonparam w_fvs
               && not (equal_w ~cmp_v left right) && use_fit guard_choice ->
             (* Both rows independently discharge this goal. Replay their
                disjunction against the same scope and branch obligations. *)
@@ -3510,16 +3510,18 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
                (* There is at most one source candidate. It moves only
                   when the ranked list starts with a derived row. *)
                match cands, source with
-               | (false, _, _) :: _, [_, _, row] ->
-                 Trace.emit ("TRACE num_abd witness-order source=[" ^
-                             Trace.one_line (Format.asprintf "%a" pr_ineq row) ^ "]")
+               | (false, _, displaced) :: _, [_, _, row] ->
+                 let show row = Trace.one_line (Format.asprintf "%a" pr_ineq row) in
+                 Trace.emit ("TRACE num_abd witness-order source=[" ^ show row ^
+                             "] displaced=[" ^ show displaced ^ "]")
                | _ -> ());
              source @ derived
            | _ -> cands in
          List.iter (fun (_, acc, row) -> try_trans_ineq (acc, row)) cands;
-         if VarSet.exists hidden w_fvs
+         if VarSet.exists universal_nonparam w_fvs
             && use_fit joint_search then
-           let upper = projected_goal_bounds ~cmp_v ~hidden ~eqn:d_eqn' ~ineqn:d_ineqn' w in
+           let upper = projected_goal_bounds ~cmp_v ~hidden:universal_nonparam
+               ~eqn:d_eqn' ~ineqn:d_ineqn' w in
            (* Either upper bound suffices. Keeping both alternatives can
               admit callers which no single affine inequality can cover. *)
            (match upper with
@@ -4202,8 +4204,6 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
            (*[* Format.printf
              "NumS.abd: premise has %d optis, %d suboptis@\n%!"
              (List.length d_optis) (List.length d_suboptis); *]*)
-           (* FIXME: [choices] now adds these inequalities, remove *)
-           (* let d_ineqn = flat2 d_optis @ d_ineqn in *)
            (* Under this guard an index may already be an affine expression
               in the caller's arguments. Use that expression in the equations
               before choosing which bindings to abduce. Keep the unsplit
@@ -5469,8 +5469,6 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
              "NumS.disjelim: try polytope eqs=@ %a@\n\
               ineqs=@\n%a@\n%!"
              pr_w_subst eqs pr_ineqs ineqs; *]*)
-           (* FIXME: [choices] now adds these inequalities, remove *)
-           (* let opti_ineqs = flat2 optis in *)
            (* Splitting an already established arm can bring irrelevant
               indices into the result and change later caller abduction. *)
            let suboptis = List.filter (fun (a, b) ->
@@ -7326,7 +7324,7 @@ let integer_observation_possible ~slack ~result vars facts =
   List.exists (fun cell -> fits (None,None) (flatten_formula ~cmp_v:compare cell))
     (project_exists ~vars:hidden facts)
 
-(* After projecting to native coordinates, an integer solution of the
+(* After projecting to integer coordinates, an integer solution of the
    solved equalities exists iff the target lies in the integer span of
    their coefficient columns. Euclidean column operations preserve that
    span. At each row one pivot remains and its coefficient is forced. *)
@@ -7671,6 +7669,17 @@ let decode_cell d phi =
       aux (atom :: closed) strict rest in
   aux [] [] phi
 
+(* Standalone cell checks charge before creating the gap variable.
+   Incremental checks charge each extension of an existing state here. *)
+let extend_with_gap ~charge d ?state ?(require_linear=false) facts =
+  if Option.is_some state then charge 1;
+  match satisfiable_charged ~charge ?state facts with
+  | Left _ -> None
+  | Right next ->
+    if require_linear && state_has_nonlinear next then raise Nonlinear_elimination;
+    let nonpositive = [Leq (Lin (1, 1, d), Cst (0, 1), dummy_loc)] in
+    if implies_cnj_charged ~charge next nonpositive then None else Some next
+
 let cell_satisfiable_charged ~charge cell =
   charge 1;
   if cell.strict = [] then
@@ -7680,12 +7689,7 @@ let cell_satisfiable_charged ~charge cell =
       if state_has_nonlinear st then raise Nonlinear_elimination else true
   else
     let d = Terms.fresh_num_var () in
-    let zero = Cst (0, 1) in
-    match satisfiable_charged ~charge (encode_cell d cell) with
-    | Left _ -> false
-    | Right st ->
-      if state_has_nonlinear st then raise Nonlinear_elimination
-      else not (implies_cnj_charged ~charge st [Leq (Lin (1, 1, d), zero, dummy_loc)])
+    Option.is_some (extend_with_gap ~charge d ~require_linear:true (encode_cell d cell))
 
 let cell_violations { closed; strict } =
   let closed_viols = concat_map (fun atom ->
@@ -7716,17 +7720,11 @@ let region_project_exists_charged ~charge ~vars region =
   unique_sorted (concat_map project_cell region)
 
 let complement_region_charged ~charge ~context region =
-  let zero = Cst (0, 1) in
   let from_ctx ctx =
     charge 1;
     let d = Terms.fresh_num_var () in
     let gap = Lin (1, 1, d) in
-    let nonpositive = [Leq (gap, zero, dummy_loc)] in
-    let extend state facts =
-      charge 1;
-      match satisfiable_charged ~charge ~state facts with
-      | Right next when not (implies_cnj_charged ~charge next nonpositive) -> Some next
-      | _ -> None in
+    let extend state facts = extend_with_gap ~charge d ~state facts in
     match extend empty_state (encode_cell d ctx) with
     | None -> []
     | Some st0 ->
@@ -7775,10 +7773,7 @@ let dedup_strict strict =
 
 let region_intersect_charged ~charge ?(context=[]) r1 r2 =
   if r1 = [] || r2 = [] then [] else
-  let zero = Cst (0, 1) in
   let d = Terms.fresh_num_var () in
-  let gap = Lin (1, 1, d) in
-  let nonpositive = [Leq (gap, zero, dummy_loc)] in
   let base_st =
     if context = [] then Some empty_state
     else match satisfiable_charged ~charge context with
@@ -7786,11 +7781,7 @@ let region_intersect_charged ~charge ?(context=[]) r1 r2 =
   match base_st with
   | None -> []
   | Some base_st ->
-    let extend state facts =
-      charge 1;
-      match satisfiable_charged ~charge ~state facts with
-      | Right next when not (implies_cnj_charged ~charge next nonpositive) -> Some next
-      | _ -> None in
+    let extend state facts = extend_with_gap ~charge d ~state facts in
     concat_map (fun c1 ->
         charge 1;
         match extend base_st (encode_cell d c1) with

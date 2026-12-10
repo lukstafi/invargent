@@ -955,7 +955,7 @@ let rec f : ∀n. (Bool, Integer n) → Bool = fun (x, _) -> need x
               assert_bool msg (refuted && contains msg "assert false is reachable"))
           ["joint_native_guard", "5 + -2 i + -2 l", "4 + -2 i + -2 l";
            "lattice_guard", "11 + -5 i", "10 + -5 i"]);
-    "#82: diagnosis stops once its program budget is spent" >:: (fun () ->
+    "#82: an already-spent diagnosis budget skips follow-up queries" >:: (fun () ->
         let source = {|
 external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
 let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
@@ -1001,10 +1001,28 @@ let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
 let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 |} in
-        let old_timeout = !Checker.timeout_ms in
+        let old_timeout = !Checker.timeout_ms and old_log = !Smt.log in
+        let log_path, ch = Filename.open_temp_file "invargent_smt_" ".smt2" in
         Checker.timeout_ms := 0;
-        Fun.protect ~finally:(fun () -> Checker.timeout_ms := old_timeout)
-          (refutes_annotated source "does not follow (requirement of need)"));
+        Smt.log := Some ch;
+        Fun.protect ~finally:(fun () ->
+            Checker.timeout_ms := old_timeout;
+            Smt.log := old_log;
+            close_out_noerr ch;
+            Sys.remove log_path) @@ fun () ->
+        refutes_annotated source "does not follow (requirement of need)" ();
+        flush ch;
+        let logged = InvarGenTTest.input_file log_path in
+        (* Only the solver's timeout commands matter here. Ignore assertions
+           and resource-limit settings. *)
+        let timeouts = String.split_on_char '\n' logged
+            |> List.filter (String.starts_with ~prefix:"(set-option :timeout ") in
+        assert_bool "the transcript must record a timeout setting" (timeouts <> []);
+        List.iter (assert_equal ~printer:Fun.id "(set-option :timeout 0)") timeouts;
+        assert_bool "a tactic must have no wall-clock cap"
+          (not (List.exists (fun line ->
+               String.starts_with ~prefix:"(check-sat-using " line && contains line "(try-for ")
+               (String.split_on_char '\n' logged))));
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in

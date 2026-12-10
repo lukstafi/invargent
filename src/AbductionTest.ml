@@ -47,6 +47,19 @@ let prepare_brs (brs : Infer.branch list) = List.map
       (function PredVarU _ -> false | _ -> true) concl,
     prem, concl) brs
     
+let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi
+let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
+
+let owner_scope i m n =
+  let q_nested =
+    {q with
+     cmp_v = (fun a b ->
+         if a = i && (b = m || b = n) then Left_of
+         else if (a = m || a = n) && b = i then Right_of
+         else Same_quant);
+     upward_of = (fun _ _ -> true)} in
+  q_nested, VarSet.of_list [i; m; n], VarSet.singleton i
+
 let tests = "Abduction" >::: [
 
   "discard the same index shape in both term representations" >:: (fun () ->
@@ -80,14 +93,13 @@ let tests = "Abduction" >::: [
     let old_no_num_abduction = !no_num_abduction in
     no_num_abduction := true;
     Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let keys = p_formula
         ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
          "m = max(-1, 24 i + -19)") in
     let guard = p_formula "0 ≤ m ∧ m ≤ 4" in
     let _, _, (_, answer) =
-      abd q ~bvs:(VarSet.singleton (VNam (Num_sort, "i"))) ~xbvs:[]
-        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+      abd q ~bvs:(VarSet.singleton (VNam (Int_sort, "i"))) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
         [true, [], [], keys] [keys @ guard, dummy_loc] in
     assert_equal ~printer:(pr_to_str pr_formula) [] answer);
 
@@ -95,14 +107,12 @@ let tests = "Abduction" >::: [
     (* With [no_num_abduction = true], this test isolates the partition and
        per-atom pruning stage in [neg_num]; full search and post-search
        revalidation are covered by the tests below. *)
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let check bvs_names =
       Terms.reset_state ();
       Infer.reset_state ();
       let old_no_num_abduction = !no_num_abduction in
       no_num_abduction := true;
       Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
-      let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
       let keys = p_formula
           ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
            "m = max(-1, 24 i + -19) ∧ 0 ≤ n ∧ n ≤ 3") in
@@ -111,7 +121,7 @@ let tests = "Abduction" >::: [
       let bvs = List.fold_left (fun s name -> VarSet.add (VNam (Int_sort, name)) s)
           VarSet.empty bvs_names in
       let _, _, (_, answer) =
-        abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+        abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
           [true, [], [], keys] [keys @ impossible, dummy_loc; keys @ live, dummy_loc] in
       let ans_num = num_of answer in
       let m_var = VNam (Int_sort, "m") in
@@ -127,20 +137,18 @@ let tests = "Abduction" >::: [
     check ["i"; "n"]);
 
   "an unneeded parameter bound from an impossible guard is trimmed after search" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
     (* 1/3 <= i <= 2/3 contradicts i in {0, 1}, but survives linear simplify.
        Negation elimination proposes a bound on parameter i; post-search
        revalidation must restore both admitted states. *)
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let i_var = VNam (Int_sort, "i") in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let check xbvs brs =
       Terms.reset_state ();
       Infer.reset_state ();
       let _, _, (_, answer) =
         abd q ~bvs:(VarSet.singleton i_var) ~xbvs
-          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
           brs [domain @ impossible, dummy_loc] in
       let ans_num = num_of answer in
       let ans_state = NumS.satisfiable_exn ans_num in
@@ -159,7 +167,6 @@ let tests = "Abduction" >::: [
     check owned_i [true, [], [], p_formula "0 ≤ i"; true, [], domain, []]);
 
   "revalidation keeps an owned bound when only a private witness implies it" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let contains s sub =
       let n = String.length s and m = String.length sub in
       let rec loop i =
@@ -167,12 +174,10 @@ let tests = "Abduction" >::: [
       loop 0 in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let i_var = VNam (Int_sort, "i")
     and m_var = VNam (Int_sort, "m")
     and n_var = VNam (Int_sort, "n") in
-    let scope_i = VarSet.singleton i_var in
-    let bvs = VarSet.of_list [i_var; m_var; n_var] in
+    let q_nested, bvs, scope_i = owner_scope i_var m_var n_var in
     (* Negating [1 <= i] has larger formula size than negating [0 <= n], so
        [negation_elim] proposes [i <= 0] for the live guard [1 <= i ∧ 0 <= n],
        swallowing [i <= 1] inside [{i}] even though [n <= -1] from the positive
@@ -180,17 +185,10 @@ let tests = "Abduction" >::: [
        [{i}] would leave [{i}] empty even though [i <= m ∧ m <= 1] implies
        [i <= 1] globally. Revalidation must run and keep [i <= 1] inside [{i}]. *)
     let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
-    let q_nested =
-      {q with
-       cmp_v = (fun a b ->
-           if a = i_var && (b = m_var || b = n_var) then Left_of
-           else if (a = m_var || a = n_var) && b = i_var then Right_of
-           else Same_quant);
-       upward_of = (fun _ _ -> true)} in
     let (_, _, (_, answer)), lines =
       Trace.capture (fun () ->
           abd q_nested ~bvs ~xbvs:[1, scope_i]
-            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
             [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
              true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
             [live_guard, dummy_loc]) in
@@ -209,13 +207,11 @@ let tests = "Abduction" >::: [
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "unrelated owner scopes do not exhaust revalidation budget" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let contains s sub =
       let n = String.length s and m = String.length sub in
       let rec loop i =
         i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
       loop 0 in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -233,7 +229,7 @@ let tests = "Abduction" >::: [
     let (_, _, (_, answer)), lines =
       Trace.capture (fun () ->
           abd q ~bvs ~xbvs:((1, scope_i) :: extra_scopes)
-            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
             [true, [], [], p_formula "0 ≤ i ∧ -1 ≤ i ∧ -2 ≤ i ∧ -3 ≤ i ∧ n ≤ -1"]
             [live_guard, dummy_loc]) in
     assert_bool ("answer-stage revalidation must run; trace was:\n" ^ String.concat "\n" lines)
@@ -251,13 +247,11 @@ let tests = "Abduction" >::: [
       ["i = 0 ∧ n = -1"; "i = 1 ∧ n = -1"]);
 
   "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let contains s sub =
       let n = String.length s and m = String.length sub in
       let rec loop i =
         i + m <= n && (String.sub s i m = sub || loop (i + 1)) in
       loop 0 in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
@@ -266,21 +260,13 @@ let tests = "Abduction" >::: [
     let i_var = VNam (Int_sort, "i")
     and m_var = VNam (Int_sort, "m")
     and n_var = VNam (Int_sort, "n") in
-    let scope_i = VarSet.singleton i_var in
-    let bvs = VarSet.of_list [i_var; m_var; n_var] in
+    let q_nested, bvs, scope_i = owner_scope i_var m_var n_var in
     let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
-    let q_nested =
-      {q with
-       cmp_v = (fun a b ->
-           if a = i_var && (b = m_var || b = n_var) then Left_of
-           else if (a = m_var || a = n_var) && b = i_var then Right_of
-           else Same_quant);
-       upward_of = (fun _ _ -> true)} in
     let (_, _, (_, answer)), lines =
       Trace.capture (fun () ->
           abd q_nested ~bvs
             ~xbvs:((1, scope_i) :: extra_scopes)
-            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
             [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
              true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
             [live_guard, dummy_loc]) in
@@ -300,16 +286,14 @@ let tests = "Abduction" >::: [
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let bvs = VarSet.add (VNam (Int_sort, "n")) (VarSet.singleton (VNam (Int_sort, "i"))) in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ 0 ≤ n" in
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let live = p_formula "1 ≤ n" in
     let _, _, (_, answer) =
-      abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+      abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
         [true, [], domain, p_formula "0 ≤ i ∧ 0 ≤ n"]
         [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
     let ans_num = num_of answer in
@@ -321,10 +305,8 @@ let tests = "Abduction" >::: [
       ["i = 0 ∧ n = 0"; "i = 1 ∧ n = 0"]);
 
   "a live negative atom made redundant by a positive obligation is trimmed" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let n_var = VNam (Int_sort, "n") in
     let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6 ∧ l = 0" in
     (* Negating m + l <= 4 has a larger formula size than negating n <= 0, so
@@ -333,7 +315,7 @@ let tests = "Abduction" >::: [
     let guard = p_formula "n ≤ 0 ∧ m + l ≤ 4" in
     let _, _, (_, answer) =
       abd q ~bvs:(VarSet.singleton n_var) ~xbvs:[]
-        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
         [true, [], [], pos] [guard, dummy_loc] in
     let ans_num = num_of answer in
     assert_bool "answer must exclude the guard"
@@ -342,10 +324,8 @@ let tests = "Abduction" >::: [
       (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0 ∧ l = 0")))));
 
   "a conflicting dead-guard hint does not block a solvable live guard" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let i_var = VNam (Int_sort, "i") in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
     (* The impossible guard can propose 1 <= i while the live guard requires
@@ -359,7 +339,7 @@ let tests = "Abduction" >::: [
         Infer.reset_state ();
         let _, _, (_, answer) =
           abd q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
-            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
             [true, [], domain, p_formula "0 ≤ i"]
             [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
         let ans_num = num_of answer in
@@ -370,10 +350,8 @@ let tests = "Abduction" >::: [
       [live_high, "i = 0"; live_low, "i = 1"]);
 
   "a conflicting live negative proposal falls back to positive obligations unless discarded" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let n_var = VNam (Int_sort, "n") in
     let bvs = VarSet.singleton n_var in
-    let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     Terms.reset_state ();
     Infer.reset_state ();
     let saved_num_flags = NumS.save_abd_flags () in
@@ -454,10 +432,8 @@ let tests = "Abduction" >::: [
                 retry_blocked)));
 
   "integer-impossible dead guard skips negation_elim without conflicting hints (#245)" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     Terms.reset_state ();
     Infer.reset_state ();
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let i_var = VNam (Int_sort, "i") and j_var = VNam (Int_sort, "j") in
     let bvs = VarSet.add j_var (VarSet.singleton i_var) in
     let domain = p_formula
@@ -467,7 +443,7 @@ let tests = "Abduction" >::: [
     let guard = p_formula "1 ≤ l ∧ l ≤ j" in
     let (_, _, (_, answer)), lines =
       Trace.capture (fun () ->
-          abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard
+          abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
             [true, [], domain, p_formula "0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ j"]
             [domain @ guard, dummy_loc]) in
     let ans_num = num_of answer in
@@ -488,10 +464,8 @@ let tests = "Abduction" >::: [
            contains l "dropped=[] ") lines));
 
   "neg_num prefers a premise-killing guard over a conclusion-refuting negation (#323)" >:: (fun () ->
-    let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi in
     let n_var = VNam (Int_sort, "n") and m_var = VNam (Int_sort, "m") in
     let bvs = VarSet.add m_var (VarSet.singleton n_var) in
-    let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let saved_nodeadcode = !Defs.nodeadcode in
     Defs.nodeadcode := false;
     Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
@@ -618,7 +592,6 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       upward_of = (fun _ _ -> true);
       b_renaming = (fun _ -> VarMap.empty);
     } in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let br_concl = [
       A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o1, OrderDefs.OVar p1, lc)));
       Eqty (TVar o1, TVar o, lc);
@@ -626,7 +599,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     ] in
     let _, _, (_, ans) =
       abd q_ord ~bvs:(VarSet.of_list [o; p]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
         [(true, [], [], br_concl)] [] in
     let sep = sep_formulas ans in
     assert_bool "abduced o <= p"
@@ -635,7 +608,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     (* Negative guard exclusion on incomparable Secret and Audit. *)
     let _, _, (_, neg_ans) =
       abd q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
         [(true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Public")), lc)], []);
          (true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Internal")), lc)], [])]
         [([Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Secret")), lc)], lc);
@@ -672,7 +645,6 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       upward_of = (fun _ _ -> true);
       b_renaming = (fun _ -> VarMap.empty);
     } in
-    let discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()} in
     let br_concl = [
       A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e1, LatticeDefs.LVar f1, lc)));
       Eqty (TVar e1, TVar e, lc);
@@ -680,7 +652,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     ] in
     let _, _, (_, ans) =
       abd q_lat ~bvs:(VarSet.of_list [e; f]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
         [(true, [], [], br_concl)] [] in
     let sep = sep_formulas ans in
     assert_bool "abduced e <= f"
@@ -690,7 +662,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     (* Negative guard exclusion on Net yields e <= IO join Exn. *)
     let _, _, (_, neg_ans) =
       abd q_lat ~bvs:(VarSet.singleton e) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard ~iter_no:2
+        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
         [(true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "IO")), lc)], []);
          (true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Exn")), lc)], [])]
         [([Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Net")), lc)], lc)] in
