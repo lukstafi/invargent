@@ -12,22 +12,12 @@ bench/dsolve.tsv and bench/liquidhaskell.tsv. A count with missing
 measurements stays open until the table is rerun.
 
 Rejection classification boundary: only rows with ``invargent == "rejects"``
-are subdivided (free-text ``note`` cells, ``bench/programs.tsv``, and
-non-``rejects`` outcomes are deliberately not scanned):
-- When ``results.csv`` includes the ``rejection_kind`` column, ``gen_numbers.py``
-  reads that closed allowlist (``value_restriction``, ``parse_error``,
-  ``search_failure``) directly without inspecting ``detail``, and fails closed
-  on missing, unknown, or non-blank non-``rejects`` values or duplicate CSV
-  columns.
-- Only when ``results.csv`` lacks the ``rejection_kind`` column (legacy
-  committed tables until regenerated) does it fall back to matching ``detail``
-  against the closed compiler-template allowlist: ``src/Terms.ml``
-  (``non_value_letrec_msg`` and ``non_value_generalized_msg``, up to
-  ``bench/evaluate.py``'s 160-character truncation), ``"Syntax error"``,
-  ``"Syntax error: "``, and ``"Lexer error: "`` (``src/InvarGenT.ml``,
-  ``src/Parser.mly``, ``src/Lexer.mll``), with remaining ``"rejects"`` rows
-  counted as ``search_fails``. Missing both ``rejection_kind`` and ``detail``
-  fails closed.
+are subdivided (``detail``, free-text ``note`` cells, ``bench/programs.tsv``,
+and non-``rejects`` outcomes are deliberately not scanned). ``gen_numbers.py``
+reads the required ``rejection_kind`` column directly against the closed
+allowlist (``value_restriction``, ``parse_error``, ``search_failure``) and
+fails closed when ``rejection_kind`` is absent, duplicated, missing a cell,
+blank or unknown on a ``rejects`` row, or non-blank on a non-``rejects`` row.
 """
 import argparse
 import csv
@@ -48,77 +38,39 @@ MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_fft", "liquid_simplex", "liquid_gauss"]
 TBD = r"\tbd{}"
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
-_DETAIL_MAX_LEN = 160
-_NON_VALUE_LETREC_PREFIX = re.compile(
-    r"^The right-hand side of let rec (\S+) is not a value: "
-)
-_NON_VALUE_LETREC_SUFFIX = (
-    " is not a value: a function, a constructor applied to values, or another variable"
-)
-_NON_VALUE_GENERALIZED = re.compile(
-    r"^The definition of \S+ is not a value, "
-    r"so its type cannot be generalized over .+$"
-)
 
 
 def rejection_kind(row):
     """Return the rejection kind for a `rejects` row, or None for other outcomes.
 
-    Reads the structured `rejection_kind` column when present (failing closed
-    on missing, unknown, or misplaced values). Falls back to matching `detail`
-    only on legacy CSVs lacking the `rejection_kind` column.
+    Reads the required `rejection_kind` column directly, failing closed when the
+    column or cell is missing, unknown, or non-blank on a non-`rejects` row.
     """
     outcome = row["invargent"]
-    if "rejection_kind" in row:
-        kind = row["rejection_kind"]
-        if outcome != "rejects":
-            if kind != "":
-                raise ValueError(
-                    "%s: unexpected rejection_kind %r for invargent=%r"
-                    % (row.get("program", "?"), kind, outcome)
-                )
-            return None
-        if kind not in REJECTION_KINDS:
-            raise ValueError(
-                "%s: invalid rejection_kind %r for rejected row (expected one of %s)"
-                % (row.get("program", "?"), kind, ", ".join(sorted(REJECTION_KINDS)))
-            )
-        return kind
-    if outcome != "rejects":
-        return None
-    detail = row["detail"]
-    if detail is None:
+    if "rejection_kind" not in row:
         raise ValueError(
-            "%s: malformed CSV row (missing 'detail' cell)"
+            "%s: missing 'rejection_kind' column"
             % row.get("program", "?")
         )
-    if detail:
-        m = _NON_VALUE_LETREC_PREFIX.match(detail)
-        if m is not None:
-            expected = (
-                "The right-hand side of let rec " + m.group(1) + _NON_VALUE_LETREC_SUFFIX
-            )[:_DETAIL_MAX_LEN]
-            if detail == expected:
-                return "value_restriction"
-        if _NON_VALUE_GENERALIZED.fullmatch(detail) is not None:
-            return "value_restriction"
-        if (
-            detail == "Syntax error"
-            or detail.startswith("Syntax error: ")
-            or detail.startswith("Lexer error: ")
-        ):
-            return "parse_error"
-    return "search_failure"
-
-
-def is_value_restriction(row):
-    """True when a rejected row failed the value restriction (src/Terms.ml)."""
-    return rejection_kind(row) == "value_restriction"
-
-
-def is_parse_error(row):
-    """True when a rejected row failed to lex or parse before search."""
-    return rejection_kind(row) == "parse_error"
+    kind = row["rejection_kind"]
+    if kind is None:
+        raise ValueError(
+            "%s: malformed CSV row (missing 'rejection_kind' cell)"
+            % row.get("program", "?")
+        )
+    if outcome != "rejects":
+        if kind != "":
+            raise ValueError(
+                "%s: unexpected rejection_kind %r for invargent=%r"
+                % (row.get("program", "?"), kind, outcome)
+            )
+        return None
+    if kind not in REJECTION_KINDS:
+        raise ValueError(
+            "%s: invalid rejection_kind %r for rejected row (expected one of %s)"
+            % (row.get("program", "?"), kind, ", ".join(sorted(REJECTION_KINDS)))
+        )
+    return kind
 
 
 def tex(s):
@@ -180,10 +132,9 @@ def main():
         sys.exit("gen_numbers.py: results.csv has no column for %s: rerun "
                  "bench/evaluate.py with every solver installed (bench/setup.sh)"
                  % ", ".join(missing))
-    if rows and "rejection_kind" not in fieldnames and "detail" not in fieldnames:
-        sys.exit("gen_numbers.py: results.csv has no 'rejection_kind' column and "
-                 "no 'detail' column: cannot separate value-restriction refusals "
-                 "from search failures")
+    if rows and "rejection_kind" not in fieldnames:
+        sys.exit("gen_numbers.py: results.csv has no 'rejection_kind' column: "
+                 "rerun bench/evaluate.py to regenerate it")
     try:
         for r in rows:
             rejection_kind(r)
@@ -286,10 +237,10 @@ def main():
     exheads = sorted(r["program"] for r in accepted(rows) if existential_heads(r))
     define("ExheadList", ", ".join(r"\texttt{%s}" % brk(p) for p in exheads))
     define("ExheadSprint", sum(by_name[p]["tier"] == "sprint" for p in exheads))
-    vr_programs = sorted(r["program"] for r in rows if is_value_restriction(r))
+    vr_programs = sorted(r["program"] for r in rows if rejection_kind(r) == "value_restriction")
     define("ValueRestrictionList",
            ", ".join(r"\texttt{%s}" % brk(p) for p in vr_programs))
-    parse_err_programs = sorted(r["program"] for r in rows if is_parse_error(r))
+    parse_err_programs = sorted(r["program"] for r in rows if rejection_kind(r) == "parse_error")
     define("ParseErrorList",
            ", ".join(r"\texttt{%s}" % brk(p) for p in parse_err_programs))
     define("ResultsCommit", toolchain.get("invargent", "?")[:7])

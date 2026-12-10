@@ -1306,70 +1306,27 @@ class EvaluateSmokeTest(unittest.TestCase):
         qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
         self.assertIn(" & parse error & ", qsort_line)
 
-        # Synthetic delta and boundary controls: note text and non-rejects rows
-        # must not classify as value restriction or parse error; a truncated
-        # 160-char let-rec diagnostic and a prefixed syntax/lexer error must;
-        # a missing detail column must fail closed.
+        # A results.csv without rejection_kind must fail closed (both when
+        # detail is still present and when neither classification column is).
         header, cols, base_rows = evaluate.read_csv_with_header(
             os.path.join(ROOT, "bench", "results", "results.csv")
         )
-        base_vr = int(macros["AllValueRestriction"])
-        base_pe = int(macros["AllParseErrors"])
-        base_sf = int(macros["AllSearchFails"])
-        # Legacy schema (without rejection_kind): strip rejection_kind explicitly
-        # so these fallback controls keep testing the detail-matching path after
-        # bench/results/results.csv is regenerated with rejection_kind (#351).
-        legacy_cols = [c for c in cols if c != "rejection_kind"]
+        cols_without_kind = [c for c in cols if c != "rejection_kind"]
+        cols_without_kind_or_detail = [c for c in cols_without_kind if c != "detail"]
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-vr-", dir=temp_parent()
         ) as tmp:
-            # 1. Free-text note mentioning #261 and non-rejects rows with VR/syntax
-            #    details leave all three counts unchanged.
-            mutated = [dict(r) for r in base_rows]
-            for r in mutated:
-                if r["program"] == "non_pointwise_vary":
-                    r["note"] = "not a value (#261)"
-                elif r["program"] == "liquid_bcopy":
-                    r["detail"] = "The definition of bcopy is not a value, so its type cannot be generalized over a"
-                elif r["program"] == "liquid_dotprod":
-                    r["detail"] = "Syntax error"
-            proc, out_dir = _gen_numbers_on(
-                tmp, header=header, fieldnames=legacy_cols, rows=mutated
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
-            self.assertEqual(int(got["AllValueRestriction"]), base_vr)
-            self.assertEqual(int(got["AllParseErrors"]), base_pe)
-            self.assertEqual(int(got["AllSearchFails"]), base_sf)
-
-            # 2. A 160-char truncated let-rec diagnostic moves one search failure to
-            #    value restriction; a prefixed syntax error moves one to parse errors.
-            long_name = "x" * 60
-            trunc_detail = (
-                f"The right-hand side of let rec {long_name} is not a value: "
-                "a function, a constructor applied to values, or another variable"
-            )[:160]
-            for r in mutated:
-                if r["program"] == "non_pointwise_vary":
-                    r["detail"] = trunc_detail
-                elif r["program"] == "pointwise_head":
-                    r["detail"] = "Syntax error: expected datatype"
-            proc, out_dir = _gen_numbers_on(
-                tmp, header=header, fieldnames=legacy_cols, rows=mutated
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
-            self.assertEqual(int(got["AllValueRestriction"]), base_vr + 1)
-            self.assertEqual(int(got["AllParseErrors"]), base_pe + 1)
-            self.assertEqual(int(got["AllSearchFails"]), base_sf - 2)
-
-            # 3. Missing both rejection_kind and detail fails closed.
-            cols_no_detail = [c for c in legacy_cols if c != "detail"]
-            proc, _ = _gen_numbers_on(
-                tmp, header=header, fieldnames=cols_no_detail, rows=base_rows
-            )
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("no 'detail' column", proc.stderr)
+            for label, fieldnames in (
+                ("missing_rejection_kind_with_detail", cols_without_kind),
+                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail),
+            ):
+                with self.subTest(label=label):
+                    proc, _ = _gen_numbers_on(
+                        tmp, header=header, fieldnames=fieldnames, rows=base_rows
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn("no 'rejection_kind' column", proc.stderr, label)
+                    self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
 
     def test_results_csv_records_rejection_kind_live(self):
         programs = [
@@ -1575,20 +1532,9 @@ class RejectionKindTest(unittest.TestCase):
         base_pe = int(base_macros["AllParseErrors"])
         base_sf = int(base_macros["AllSearchFails"])
 
-        # Populate structured rejection_kind on a copy of the committed rows
-        # without duplicating the column once results.csv already carries it.
+        self.assertIn("rejection_kind", base_cols)
         cols_with_kind = list(base_cols)
-        if "rejection_kind" not in cols_with_kind:
-            cols_with_kind.insert(cols_with_kind.index("checker_verdict") + 1, "rejection_kind")
-        typed_rows = []
-        for r in base_rows:
-            row = dict(r)
-            if "rejection_kind" not in base_cols:
-                row["rejection_kind"] = (
-                    evaluate.classify_rejection(row["detail"])
-                    if row["invargent"] == "rejects" else ""
-                )
-            typed_rows.append(row)
+        typed_rows = [dict(r) for r in base_rows]
 
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-rk-", dir=temp_parent()
@@ -1678,6 +1624,14 @@ class RejectionKindTest(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("duplicate CSV columns", proc.stderr)
+
+            # Truncated CSV row missing its rejection_kind cell fails closed.
+            truncated_csv = ",".join(cols_with_kind) + "\nnon_pointwise_vary,sprint,rejects\n"
+            proc, _ = _gen_numbers_on(
+                tmp, raw_csv=truncated_csv, out_name="out-trunc"
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("missing 'rejection_kind' cell", proc.stderr)
 
             # 5. compare.py treats rejection_kind as a verdict field.
             left = os.path.join(tmp, "left.csv")
