@@ -35,10 +35,14 @@ text, backtraces, timings and other Dune test output. It rejects incomplete
 summaries, unsupported result kinds and missing or stale classifications.
 
 The optional suite pass-count files contain only records of the form
-`old|new<TAB>fixture<TAB>nonnegative integer`.
+`old|new<TAB>fixture<TAB>case<TAB>budget<TAB>count`, with a nonnegative
+integer budget and count.
 The fixture key is an example basename or a `bench/floor/` key. The writer
-omits the `.gadt` suffix. The tally accepts only these records as pass-count
-input and rejects malformed records.
+omits the `.gadt` suffix. The case is the suite case's label, nonempty and free of
+tabs and line breaks. The budget is the iteration budget the case set for its searches.
+The tally accepts only these records as pass-count input. It rejects malformed
+records, including the three-field records written before the case and budget
+were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors such as an
@@ -80,6 +84,9 @@ CLI_OPTION_ERROR = re.compile(
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
 SUITE_PASS_RECORD = re.compile(
+    r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
+)
+LEGACY_SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)\n"
 )
 OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
@@ -118,6 +125,9 @@ CSV_COLUMNS = (
     "old_signature_sha256",
     "old_detail",
     "old_suite_max_pass_count",
+    "old_suite_max_pass_case",
+    "old_suite_max_pass_budget",
+    "old_suite_pass_headroom",
     "new_outcome",
     "new_checker_verdict",
     "new_rejection_kind",
@@ -125,24 +135,52 @@ CSV_COLUMNS = (
     "new_signature_sha256",
     "new_detail",
     "new_suite_max_pass_count",
+    "new_suite_max_pass_case",
+    "new_suite_max_pass_budget",
+    "new_suite_pass_headroom",
     "flags",
     "fixture_sha256",
 )
 
 
 def load_suite_pass_counts(paths):
-    """Take the maximum over all recorded executions of each search and fixture."""
+    """Keep, for each search and fixture, the record with the largest count.
+
+    The kept record supplies its case and budget. Among records with equal
+    counts, the smaller budget wins, then the case label that sorts first.
+    """
     counts = {}
     for path in paths:
         with open(path, encoding="utf-8") as records:
             for lineno, line in enumerate(records, 1):
                 record = SUITE_PASS_RECORD.fullmatch(line)
                 if record is None:
+                    if LEGACY_SUITE_PASS_RECORD.fullmatch(line):
+                        raise ValueError(
+                            f"{path}:{lineno}: fixture pass count lacks its case and budget"
+                        )
                     raise ValueError(f"{path}:{lineno}: malformed fixture pass count")
-                search, fixture, count = record.groups()
+                search, fixture, case, budget, count = record.groups()
+                entry = SimpleNamespace(count=int(count), case=case, budget=int(budget))
                 key = (search, fixture)
-                counts[key] = max(counts.get(key, 0), int(count))
+                kept = counts.get(key)
+                rank = (-entry.count, entry.budget, entry.case)
+                if kept is None or rank < (-kept.count, kept.budget, kept.case):
+                    counts[key] = entry
     return counts
+
+
+def suite_pass_cells(entry):
+    """CSV cells for one search's kept record, or empty cells without one."""
+    if entry is None:
+        return {"max_pass_count": "", "max_pass_case": "", "max_pass_budget": "",
+                "pass_headroom": ""}
+    return {
+        "max_pass_count": entry.count,
+        "max_pass_case": entry.case,
+        "max_pass_budget": entry.budget,
+        "pass_headroom": entry.budget - entry.count,
+    }
 
 
 def read_ounit_summary(path):
@@ -695,7 +733,9 @@ def main(argv=None):
     ordered = [results[f["program"]] for f in selected]
     for row in ordered:
         for search in ("old", "new"):
-            row[f"{search}_suite_max_pass_count"] = pass_counts.get((search, row["program"]), "")
+            cells = suite_pass_cells(pass_counts.get((search, row["program"])))
+            for column, value in cells.items():
+                row[f"{search}_suite_{column}"] = value
     if args.out:
         try:
             write_csv(args.out, ordered, header_lines)

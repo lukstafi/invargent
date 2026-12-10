@@ -4965,10 +4965,16 @@ class ParityTallyTest(unittest.TestCase):
             csv_after = os.path.join(scratch, "after.csv")
             suite_counts = os.path.join(scratch, "suite.tsv")
             with open(suite_counts, "w", encoding="utf-8") as f:
-                f.write("old\tbroader_guard\t8\n")
-                f.write("old\tbroader_guard\t2\n")
-                f.write("new\tbroader_guard\t11\n")
-                f.write("new\tbench/floor/fft.tested\t3\n")
+                # The old search reaches 8 twice, under budgets 24 and 11:
+                # the smaller budget is kept. The new search's maximum comes
+                # from its budget-24 case, past the budget-11 case's count.
+                f.write("old\tbroader_guard\tbroader_guard: wide\t24\t8\n")
+                f.write("old\tbroader_guard\tbroader_guard\t11\t8\n")
+                f.write("old\tbroader_guard\tbroader_guard: narrow\t11\t2\n")
+                f.write("new\tbroader_guard\tbroader_guard\t11\t9\n")
+                f.write("new\tbroader_guard\tbroader_guard: wide\t24\t22\n")
+                f.write("old\tliquid_bsearch_simpler_exact\tliquid_bsearch_simpler_exact\t11\t12\n")
+                f.write("new\tbench/floor/fft.tested\t#329: floor fft\t11\t3\n")
             selected = [
                 "broader_guard",
                 "moving_interval_guard",
@@ -4993,12 +4999,33 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("new_rejects: 1", proc1.stdout)
             self.assertIn("both_checker_refuted: 1", proc1.stdout)
             rows = {row["program"]: row for row in read_csv_rows(csv_before)}
-            self.assertEqual(rows["broader_guard"]["old_suite_max_pass_count"], "8")
-            self.assertEqual(rows["broader_guard"]["new_suite_max_pass_count"], "11")
-            self.assertEqual(rows["moving_interval_guard"]["new_suite_max_pass_count"], "")
+            guard = rows["broader_guard"]
+            self.assertEqual(guard["old_suite_max_pass_count"], "8")
+            self.assertEqual(guard["old_suite_max_pass_case"], "broader_guard")
+            self.assertEqual(guard["old_suite_max_pass_budget"], "11")
+            self.assertEqual(guard["old_suite_pass_headroom"], "3")
+            self.assertEqual(guard["new_suite_max_pass_count"], "22")
+            self.assertEqual(guard["new_suite_max_pass_case"], "broader_guard: wide")
+            self.assertEqual(guard["new_suite_max_pass_budget"], "24")
+            self.assertEqual(guard["new_suite_pass_headroom"], "2")
+            self.assertEqual(
+                rows["liquid_bsearch_simpler_exact"]["old_suite_pass_headroom"], "-1")
+            for column in ("max_pass_count", "max_pass_case", "max_pass_budget",
+                           "pass_headroom"):
+                self.assertEqual(rows["moving_interval_guard"][f"new_suite_{column}"], "")
 
+            # A record written before the case and budget were recorded.
+            legacy = os.path.join(scratch, "legacy.tsv")
+            with open(legacy, "w", encoding="utf-8") as f:
+                f.write("new\tbroader_guard\t11\n")
+            with self.assertRaisesRegex(ValueError, "lacks its case and budget"):
+                parity_tally.load_suite_pass_counts([legacy])
             with open(suite_counts, "a", encoding="utf-8") as f:
-                f.write("new\tbroader_guard\t-1\n")
+                f.write("new\tbroader_guard\tbroader_guard\t11\t-1\n")
+            with self.assertRaisesRegex(ValueError, "malformed fixture pass count"):
+                parity_tally.load_suite_pass_counts([suite_counts])
+            with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write("new\tbroader_guard\t\t11\t3\n")
             with self.assertRaisesRegex(ValueError, "malformed fixture pass count"):
                 parity_tally.load_suite_pass_counts([suite_counts])
 
