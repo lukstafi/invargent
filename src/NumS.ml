@@ -8649,6 +8649,7 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
   let expand_residual row =
     match expand_atom_opt true row with
     | Some eq -> eq
+    (* The inference driver reports this failure as a source coefficient range error. *)
     | None -> failwith "int_of_big_int" in
   let expand_binding m lc w =
     if row_fits_int w then
@@ -8666,6 +8667,8 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
         let row = norm_w ~cmp_v (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
         if zero_p row then None
         else
+          (* Preserve the integral form of rewritten compound equations when
+             it fits. Normalizing by the GCD can leave fractional coefficients. *)
           let integral = norm_by_lcd row in
           if row_fits_sides integral then
             let lhs, rhs = expand_sides integral in
