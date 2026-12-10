@@ -20,7 +20,7 @@ semantics of #26 and #28, decided 30 Nov) are recorded on their issues and are n
 
 | Date | Issue | The call | Who decided | Decision | Status |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-09 | lukstafi/invargent#349 | first PR: the non-refilling round budget alone bounds the loop; the decided pair is documented as the post-parity measure | coordinator of wave-20261209-invargent (Claude Opus 5.5) | [comment](https://github.com/lukstafi/invargent/issues/349#issuecomment-7554961187) | unreviewed |
+| 2026-12-09 | lukstafi/invargent#349 | first PR: the non-refilling round budget alone bounds the loop; the decided pair is documented as the post-parity measure | coordinator of wave-20261209-invargent (Claude Opus 5.5) | [comment](https://github.com/lukstafi/invargent/issues/349#issuecomment-7554961187) | ok |
 | 2026-12-09 | lukstafi/invargent#338 | classify numeric equations by sort and share the rule with Checker.numeric | coordinator of wave-20261209-invargent (Claude Opus 5.5) | [comment](https://github.com/lukstafi/invargent/issues/338#issuecomment-7552661836) | unreviewed |
 | 2026-12-09 | lukstafi/invargent#335 | move a failed export aside so a rerun regenerates it | coordinator of wave-20261209-invargent (Claude Opus 5.5) | [comment](https://github.com/lukstafi/invargent/issues/335#issuecomment-7552660191) | unreviewed |
 | 2026-12-09 | lukstafi/invargent#333 | a refutable top-level let follows Letin: an error that -allow_dead_code lifts | coordinator of wave-20261209-invargent (Claude Opus 5.5) | [comment](https://github.com/lukstafi/invargent/issues/333#issuecomment-7552658344) | unreviewed |
