@@ -245,12 +245,12 @@ def native(exe,rows):
             cmd = [exe,"-inform","-overwrite_ml","-full_annot",p]
             r = subprocess.run(cmd,text=True,capture_output=True,timeout=45)
             assert (r.returncode==0)==ok,(r.stdout,r.stderr)
-            if ok:
-                ml=p.with_suffix(".ml")
-                with ml.open("a") as f:
-                    f.write("\nlet () = match start with Step(a,b) -> assert (a==node && b==node)\n")
-                subprocess.run(["ocaml","-noinit",ml],check=True,capture_output=True,timeout=10)
-            else:
+            if ok and r.returncode==0:
+                ml = p.with_suffix(".ml").read_text()
+                ml += "\nlet () = match start with Step(a,b) -> assert (a==node && b==node)\n"
+                subprocess.run(["ocaml","-noinit","-stdin"],input=ml,text=True,
+                               check=True,capture_output=True,timeout=10)
+            elif not ok:
                 assert "Contradiction" in r.stdout+r.stderr or "No answer" in r.stdout+r.stderr
         # One guarded predecessor of the one-sided box covers a whole negative-axis ray.
         base = source({},False,"1,0,0,1",coords=coords)

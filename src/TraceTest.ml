@@ -24,6 +24,16 @@ let assert_has_line ~msg pred lines =
     (Printf.sprintf "%s; trace was:\n%s" msg (String.concat "\n" lines))
     (List.exists pred lines)
 
+let parse_guard_work lines =
+  let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
+  assert_equal ~printer:string_of_int 1 (List.length guard_lines);
+  let line = List.hd guard_lines in
+  assert_bool ("expected time suffix: " ^ line) (has_time line);
+  line,
+  Scanf.sscanf line
+    "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+    (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st)
+
 let global_const_source =
   "datatype Nat\n\
    datacons Z : Nat\n\
@@ -93,11 +103,22 @@ let tests = "Trace" >::: [
         let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" in
         let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
         let is_source_row line =
-          try Scanf.sscanf line "TRACE num_abd witness-order source=[-1*x%u+ 1*x%u + 0 ≤ 0]%!"
-                (fun witness key -> witness <> key)
+          (* Match the complete event. Solver output and other trace lines
+             do not identify a candidate displacement. *)
+          try Scanf.sscanf line
+                "TRACE num_abd witness-order source=[-1*x%u+ 1*x%u + 0 ≤ 0] displaced=[-1*x%u + 1/4 ≤ 0]%!"
+                (fun witness key displaced -> witness <> key && displaced = witness)
           with Scanf.Scan_failure _ | End_of_file -> false in
         assert_has_line ~msg:"expected the source inequality to move ahead of a derived bound"
           is_source_row lines);
+
+    "witness preference is quiet when the source inequality already leads" >:: (fun () ->
+        let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "1 ≤ x" in
+        let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
+        assert_has_line ~msg:"expected numeric abduction to run"
+          (starts_with "TRACE num_abd ") lines;
+        assert_bool ("no row should be displaced; trace was:\n" ^ String.concat "\n" lines)
+          (not (List.exists (starts_with "TRACE num_abd witness-order ") lines)));
 
     "unsplit-fallback and postcondition restart are recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "moving_floor_rising_test") in
@@ -144,8 +165,7 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
 
     "keep-dead retry preserves retry usage on TRACE num_abd and TRACE num_retry" >:: (fun () ->
-        let numeric_formula s =
-          NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)) in
+        let numeric_formula = NumSTest.numeric_formula in
         let split_branch =
           true, [], numeric_formula "0=min(i, 1 + -i) ∧ 0<=j", numeric_formula "i<=j" in
         let branches =
@@ -154,11 +174,8 @@ let tests = "Trace" >::: [
            true, [], numeric_formula "0<=i ∧ i<=2", numeric_formula "j<=0"] in
         let public = Defs.vars_of_list
             (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"]) in
-        let q = {Defs.cmp_v = (fun _ _ -> Defs.Same_params);
-                 uni_v = (fun _ -> false);
-                 same_as = (fun _ _ -> ());
-                 upward_of = (fun _ _ -> false);
-                 b_renaming = (fun _ -> Defs.VarMap.empty)} in
+        let q = {NumSTest.q with cmp_v = (fun _ _ -> Defs.Same_params);
+                                uni_v = (fun _ -> false)} in
         let _, lines =
           Trace.capture (fun () ->
               NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
@@ -340,15 +357,6 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
           Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
               NumS.abd_timeout_count := 40;
               Trace.capture (fun () -> infer_fixture "moving_native_menu")) in
-        let parse_guard_work lines =
-          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
-          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
-          let line = List.hd guard_lines in
-          assert_bool ("expected time suffix: " ^ line) (has_time line);
-          line,
-          Scanf.sscanf line
-            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
         let line, (used, limit, sep, sep_lim, validate, cands, prep, other, stops) =
           parse_guard_work lines in
         assert_equal ~printer:string_of_int 8_000_000 limit;
@@ -377,14 +385,6 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_equal ~printer:string_of_int 0 (sep0 + val0 + cand0 + prep0 + other0));
 
     "guarded search caps repeated separator row limits (#251)" >:: (fun () ->
-        let parse_guard_work lines =
-          let guard_lines = List.filter (starts_with "TRACE guard_work ") lines in
-          assert_equal ~printer:string_of_int 1 (List.length guard_lines);
-          let line = List.hd guard_lines in
-          assert_bool ("expected time suffix: " ^ line) (has_time line);
-          Scanf.sscanf line
-            "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
-            (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st) in
         (* After #245 skips [negation_elim] on proven-dead guards, [lattice_guard]
            no longer enters [sparse_separating_guard]; [separated_result_keys]
            below still exercises the live-guard separator row-limit cap. *)
@@ -393,7 +393,7 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
             InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators ")
             lat_lines in
         assert_equal ~printer:string_of_int 0 (List.length sep_lim_lines);
-        let used, _, sep, sep_lim, validate, cands, prep, other, stops =
+        let _, (used, _, sep, sep_lim, validate, cands, prep, other, stops) =
           parse_guard_work lat_lines in
         assert_equal ~printer:string_of_int used (sep + validate + cands + prep + other);
         assert_equal ~printer:string_of_int 0 sep;
@@ -408,7 +408,7 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
             InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
             sep_lines in
         assert_equal ~printer:string_of_int 1 (List.length rej_lim_lines);
-        let _, _, _, sep_lim2, _, _, _, _, stops2 = parse_guard_work sep_lines in
+        let _, (_, _, _, sep_lim2, _, _, _, _, stops2) = parse_guard_work sep_lines in
         assert_equal ~printer:string_of_int 4 sep_lim2;
         assert_equal ~printer:string_of_int 0 stops2);
 

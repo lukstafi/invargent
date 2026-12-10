@@ -102,8 +102,3 @@ val abd :
   (Terms.formula * Defs.loc) list ->
   Defs.VarSet.t * Terms.subst *
   (Defs.var_name list * Terms.formula)
-val abd_mockup_num :
-  Defs.quant_ops ->
-  bvs:Defs.VarSet.t ->
-  (Terms.formula * Terms.formula) list ->
-  (NumDefs.formula * NumDefs.formula) list option

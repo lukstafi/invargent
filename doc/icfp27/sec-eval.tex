@@ -78,8 +78,8 @@ There are \NAllUnexpected{} such cases.
 
 \subsection{Q2: The checker}
 
-In the current manifest, the checker rejects no program (\NAllChecker{} rejections: \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks at the 60\,s solver time limit).
-Every answer the search returns on the \NAllPrograms{} manifest programs is therefore certified.
+The checker certifies \NAllAccepted{} answers on the \NAllPrograms{} manifest programs.
+At the 60\,s solver time limit, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
 
 The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 14 controls whose search returns an answer.
 An unchecked tool would have printed those types without being able to justify them.
@@ -208,7 +208,8 @@ Exact halving has the type $\forall n.\,\Integer(2n)\to\Integer(n)$ and is defin
 \S\ref{sec:eval-liquid} lists the experiment with floor bounds.
 
 \paragraph{Limits and machines}
-The checker's verdict can depend on the solver's limits, though none of the manifest's checks are undecided at the 60\,s evaluation limit (\NCheckerUndecided{} of \NAllPrograms{}).
+The checker's verdict can depend on the solver's limits.
+At the 60\,s evaluation limit, \NCheckerUndecided{} of \NAllPrograms{} manifest programs have an undecided check.
 The solvers' limit of 60\,s is shorter than the 180\,s we give our own search.
 The longest accepted compiler run takes \NAllMaxTime\,s, including the checker.
 The solvers run in their default configurations, and a tuned configuration could solve more.

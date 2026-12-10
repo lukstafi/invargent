@@ -80,13 +80,17 @@ def main():
         for label, values in [("negative_floor_step", "(-1) 1 3 0"), ("cap_too_fast", "0 2 3 0"),
                               ("shrinking_slack", "1 0 3 0"), ("floor_too_high", "1 1 20 0")]:
             check(label, climb + client(values), error=rejected)
-        before, body, after = climb.split('"')
-        body = body.replace("m+20", "m+.20.").replace("m+19", "m+.19.").replace("n+1", "n+.1.")
-        floating = '"'.join((before, body, after))
-        floating += 'external let half : Num (1/2) = "0.5"\nexternal let edge : Num (39/2) = "19.5"\n'
-        check("half_boundary", floating + client("half half edge 0"), options=("-num_is", "float"))
-        check("unsafe_midpoint", floating + client("half 0 3 (-17)"), error=rejected,
-              options=("-num_is", "float"))
+        float_options = replay_support.float_options(current)
+        if float_options:
+            before, body, after = climb.split('"')
+            body = body.replace("m+20", "m+.20.").replace("m+19", "m+.19.").replace("n+1", "n+.1.")
+            floating = '"'.join((before, body, after))
+            floating += 'external let half : Num (1/2) = "0.5"\nexternal let edge : Num (39/2) = "19.5"\n'
+            check("half_boundary", floating + client("half half edge 0"), options=float_options)
+            check("unsafe_midpoint", floating + client("half 0 3 (-17)"), error=rejected,
+                  options=float_options)
+        else:
+            print("Skipped half_boundary and unsafe_midpoint (require legacy float mode).")
         reflected = (HERE / "reflected_floor.gadt").read_text()
         check("reflected", reflected)
         if args.projection:

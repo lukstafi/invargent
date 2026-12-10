@@ -8,7 +8,7 @@
 *)
 open OUnit
 
-let contains = CheckerTest.contains
+let contains = Aux.contains
 
 let infer source =
   Terms.reset_state ();
@@ -43,8 +43,8 @@ let assert_header_commented text =
       check true rest in
   check false lines
 
-let with_temp_file suffix k =
-  let file = Filename.temp_file "invargent" suffix in
+let with_temp_file ?(prefix="invargent") suffix k =
+  let file = Filename.temp_file prefix suffix in
   Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
     (fun () -> k file)
 
@@ -141,6 +141,24 @@ let bsearch () =
      without an exact-halving call in the ordinary Horn tests. *)
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
+
+let assert_quantifier_free_bsearch_model rewrite =
+  with_export (bsearch ()) (fun annot file _ ->
+      with_spacer file (fun answer model ->
+          assert_equal ~printer:Fun.id "sat" answer;
+          let text = rewrite (InvarGenTTest.input_file model) in
+          Out_channel.with_open_text model (fun ch -> output_string ch text);
+          with_temp_file ".smt2" (fun log ->
+              Out_channel.with_open_text log (fun ch ->
+                  let saved = !Smt.log in
+                  Smt.log := Some ch;
+                  Fun.protect ~finally:(fun () -> Smt.log := saved)
+                    (fun () -> check_model annot model));
+              let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
+              assert_bool "model check must use plain check-sat"
+                (List.mem "(check-sat)" lines);
+              assert_bool "model check must avoid the quantified portfolio"
+                (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines)))))
 
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
@@ -334,6 +352,15 @@ let tests = "Horn" >::: [
                     (contains msg "nonlinear rational quantifier in declarations")
                 | exception Checker.Rejected { refuted = true; msg; _ } ->
                   assert_failure ("expected undecided, got refuted:\n" ^ msg))));
+
+    "#387: a model comment mentioning forall keeps quantifier-free checks" >:: (fun () ->
+        assert_quantifier_free_bsearch_model (fun text ->
+            CheckerTest.replace_once text ~sub:"(define-fun pre_look "
+              ~by:"(define-fun pre_look ; (forall in a comment\n  "));
+
+    "#387: an unused quantified helper keeps quantifier-free checks" >:: (fun () ->
+        assert_quantifier_free_bsearch_model (fun text ->
+            text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
 
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
@@ -1038,12 +1065,8 @@ let id : ∀x[x * x = 2]. R x → R x = fun r -> r
         Infer.reset_state ();
         let program = Parser.program Lexer.token (Lexing.from_string src) in
         let _, annot = InvarGenT.infer ~check:false (Infer.normalize_program program) in
-        let sentinel = Filename.temp_file "invargent_sentinel_" ".smt2" in
-        let model = Filename.temp_file "invargent_empty_" ".model" in
-        Fun.protect ~finally:(fun () ->
-            if Sys.file_exists sentinel then Sys.remove sentinel;
-            if Sys.file_exists model then Sys.remove model)
-          (fun () ->
+        with_temp_file ~prefix:"invargent_sentinel_" ".smt2" (fun sentinel ->
+            with_temp_file ~prefix:"invargent_empty_" ".model" (fun model ->
               List.iter (fun int ->
                   let mode = if int then "-horn_int" else "default" in
                   Out_channel.with_open_text sentinel (fun ch -> output_string ch "UNTOUCHED");
@@ -1066,7 +1089,7 @@ let id : ∀x[x * x = 2]. R x → R x = fun r -> r
                      assert_bool msg (contains msg "nonlinear rational")
                    | exception Defs.Report_toplevel (msg, None) ->
                      assert_failure ("expected located error, got: " ^ msg)))
-                [false; true]));
+                [false; true])));
 
     "#257: -horn_model rejects planted nonlinear Real define-fun and accepts linear models" >:: (fun () ->
         (* Integer-only nonlinear program (; Arithmetic: nonlinear.) that also
@@ -1086,14 +1109,10 @@ let pair = keep PairLive
         assert_header text "; Arithmetic: nonlinear.";
         assert_header text "; Existential heads: 1.";
         check_answer annot;
-        let write_model content =
-          let file = Filename.temp_file "invargent_m257_" ".model" in
-          Out_channel.with_open_text file (fun ch -> output_string ch content);
-          file in
         let with_model content k =
-          let file = write_model content in
-          Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
-            (fun () -> k file) in
+          with_temp_file ~prefix:"invargent_m257_" ".model" (fun file ->
+              Out_channel.with_open_text file (fun ch -> output_string ch content);
+              k file) in
         (* 1. Valid linear Real + integer model (with a nullary Real constant helper
            and an unused nonlinear helper) is accepted. *)
         with_model
@@ -1142,22 +1161,20 @@ let make : ∀n, m[0 ≤ n * m]. Box (n * m) → Box (n * m) = fun b -> id b
         let int_annot, int_text = export int_only_src in
         assert_header int_text "; Arithmetic: nonlinear.";
         assert_header int_text "; Existential heads: 0.";
-        let file = Filename.temp_file "invargent_m257q_" ".model" in
-        Fun.protect ~finally:(fun () -> if Sys.file_exists file then Sys.remove file)
-          (fun () ->
-              Out_channel.with_open_text file (fun ch ->
-                  output_string ch
-                    "sat\n(\n\
-                    \  (define-fun pre_id ((x!0 Int)) Bool \
-                         (and (<= 0 x!0) (exists ((y Real)) (= (* y y) 2.0))))\n\
-                    )\n");
-              match check_model int_annot file with
-              | () -> assert_failure "planted quantified nonlinear Real model must not be accepted"
-              | exception Checker.Rejected { refuted = false; msg; _ } ->
-                assert_bool ("expected nonlinear rational quantifier reason, got:\n" ^ msg)
-                  (contains msg "nonlinear rational quantifier in declarations")
-              | exception Checker.Rejected { refuted = true; msg; _ } ->
-                assert_failure ("expected undecided, got refuted:\n" ^ msg)));
+        with_temp_file ~prefix:"invargent_m257q_" ".model" (fun file ->
+          Out_channel.with_open_text file (fun ch ->
+              output_string ch
+                "sat\n(\n\
+                \  (define-fun pre_id ((x!0 Int)) Bool \
+                     (and (<= 0 x!0) (exists ((y Real)) (= (* y y) 2.0))))\n\
+                )\n");
+          match check_model int_annot file with
+          | () -> assert_failure "planted quantified nonlinear Real model must not be accepted"
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_bool ("expected nonlinear rational quantifier reason, got:\n" ^ msg)
+              (contains msg "nonlinear rational quantifier in declarations")
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_failure ("expected undecided, got refuted:\n" ^ msg)));
     "order sort ground elements and Bot/Top user names export and validate" >:: (fun () ->
         let loc = Defs.dummy_loc in
         let ground = Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "Secret", loc))) in
@@ -1210,12 +1227,8 @@ let ok = submit (CBoth (CRead, CWrite)) 2
           (not (contains text "(declare-const |LC_cex_"));
         check_answer annot;
         (* Verify Z3 Spacer solves the exported Horn file and the model passes Checker. *)
-        let smt_file = Filename.temp_file "invargent_lat_horn_" ".smt2" in
-        let model_file = Filename.temp_file "invargent_lat_horn_" ".model" in
-        Fun.protect ~finally:(fun () ->
-            if Sys.file_exists smt_file then Sys.remove smt_file;
-            if Sys.file_exists model_file then Sys.remove model_file)
-          (fun () ->
+        with_temp_file ~prefix:"invargent_lat_horn_" ".smt2" (fun smt_file ->
+            with_temp_file ~prefix:"invargent_lat_horn_" ".model" (fun model_file ->
               with_settings ~output:smt_file (fun () -> Horn.export ~source:"lat_test" annot);
               let cmd = Printf.sprintf "z3 %s -model > %s"
                   (Filename.quote smt_file) (Filename.quote model_file) in
@@ -1223,7 +1236,7 @@ let ok = submit (CBoth (CRead, CWrite)) 2
               let out = InvarGenTTest.input_file model_file in
               assert_bool ("expected sat from z3 Spacer, got:\n" ^ out)
                 (String.starts_with ~prefix:"sat" (String.trim out));
-              check_model annot model_file);
+              check_model annot model_file));
         (* Verify Z3 Spacer rejects a bogus [A meet B <= Bot] Horn query under universal LC_cex. *)
         let lat = match LatticeDefs.build_poset [["A"]; ["B"]] with
           | Ok p -> p | Error m -> assert_failure m in
@@ -1234,21 +1247,14 @@ let ok = submit (CBoth (CRead, CWrite)) 2
         let bogus_ob = {
           Checker.univ = [];
           prems = [];
-          goal = Checker.Atoms [{
-            Checker.atom = bogus_atom;
-            ctx = { Checker.item = "bogus"; arm = None };
-            kind = Checker.Other;
-            what = "bogus";
-          }];
+          goal = Checker.Atoms [
+              Checker.mk_leaf ~ctx:{ item = "bogus"; arm = None } ~what:"bogus" bogus_atom
+            ];
         } in
         let bogus_cls = Smt.with_horn_lattice (fun () ->
             Horn.clauses_of_obligation ~lattice:lat bogus_ob) in
-        let bogus_smt = Filename.temp_file "invargent_lat_bogus_" ".smt2" in
-        let bogus_out = Filename.temp_file "invargent_lat_bogus_" ".out" in
-        Fun.protect ~finally:(fun () ->
-            if Sys.file_exists bogus_smt then Sys.remove bogus_smt;
-            if Sys.file_exists bogus_out then Sys.remove bogus_out)
-          (fun () ->
+        with_temp_file ~prefix:"invargent_lat_bogus_" ".smt2" (fun bogus_smt ->
+            with_temp_file ~prefix:"invargent_lat_bogus_" ".out" (fun bogus_out ->
               Out_channel.with_open_text bogus_smt (fun ch ->
                   Printf.fprintf ch "(set-logic HORN)\n%s\n"
                     (Smt.declare_types ~lattice:lat ~horn:true [Terms.tuple, []]);
@@ -1258,7 +1264,7 @@ let ok = submit (CBoth (CRead, CWrite)) 2
                   (Filename.quote bogus_smt) (Filename.quote bogus_out) in
               assert_equal 0 (Sys.command cmd);
               let verdict = String.trim (InvarGenTTest.input_file bogus_out) in
-              assert_equal ~printer:Fun.id "unsat" verdict);
+              assert_equal ~printer:Fun.id "unsat" verdict));
         (* Verify declaration scope is preserved in Horn export and model replay when a
            later [lattice Sub <= A, Sub <= B] makes an earlier [A meet B = Bot] impossible. *)
         let scoped_src = {|
@@ -1277,17 +1283,14 @@ let later_ok = need_pos 2
         (* A bogus model [pre_check_early(n) = true] must be rejected by BOTH Z3 Spacer
            (on the exported Horn file) and [Horn.check_model] (even though A meet B = Bot
            is impossible in the final lattice with Sub). *)
-        let bogus_model = Filename.temp_file "invargent_lat_scoped_" ".model" in
-        Fun.protect ~finally:(fun () ->
-            if Sys.file_exists bogus_model then Sys.remove bogus_model)
-          (fun () ->
-              Out_channel.with_open_text bogus_model (fun ch ->
-                  Printf.fprintf ch "(define-fun |pre_check_early| ((x!0 Int)) Bool true)\n");
-              (match check_model sc_annot bogus_model with
-               | () -> assert_failure "Horn.check_model must reject bogus model on earlier A meet B = Bot branch"
-               | exception Checker.Rejected { refuted = true; _ } -> ()
-               | exception Checker.Rejected { refuted = false; msg; _ } ->
-                 assert_failure ("expected refuted, got undecided:\n" ^ msg))));
+        with_temp_file ~prefix:"invargent_lat_scoped_" ".model" (fun bogus_model ->
+          Out_channel.with_open_text bogus_model (fun ch ->
+              Printf.fprintf ch "(define-fun |pre_check_early| ((x!0 Int)) Bool true)\n");
+          (match check_model sc_annot bogus_model with
+           | () -> assert_failure "Horn.check_model must reject bogus model on earlier A meet B = Bot branch"
+           | exception Checker.Rejected { refuted = true; _ } -> ()
+           | exception Checker.Rejected { refuted = false; msg; _ } ->
+             assert_failure ("expected refuted, got undecided:\n" ^ msg))));
     "Horn.clauses_of_obligation filters inhabitation by leaf.kind, not leaf.what" >:: (fun () ->
         let saved_preds = Hashtbl.fold (fun k v acc -> (k, v) :: acc) Smt.predicates [] in
         Fun.protect
@@ -1301,7 +1304,7 @@ let later_ok = need_pos 2
               let atom = Smt.pred_atom 0 [Terms.TVar n] Defs.dummy_loc in
               let ctx = { Checker.item = "test"; arm = None } in
               let mk_ob ~sat kind what =
-                let leaf = { Checker.atom; ctx; kind; what } in
+                let leaf = Checker.mk_leaf ~ctx ~kind ~what atom in
                 let goal = if sat then Checker.SatEx ([n], Checker.Atoms [leaf])
                   else Checker.Ex ([n], Checker.Atoms [leaf]) in
                 { Checker.univ = []; prems = []; goal } in

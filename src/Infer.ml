@@ -1094,7 +1094,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       if annotate_lam_clauses cls
       then preserve := a1::a2:: !preserve;
       Ex (vars_of_list [a1; a2], cn),
-      Lam ([a1, a2], cls, loc)
+      Lam ((a1, a2), cls, loc)
     | AssertFalse loc as e -> A [CFalse loc], e
     | RuntimeFailure (e, loc) ->
       let cn, e = aux gamma ty_string e in
@@ -1152,7 +1152,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Inferred), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Inferred), x, e1, e2, loc)
     | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
       (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
@@ -1186,7 +1186,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                  Impl ([chi_b], cn_and (A (signature_shape @ sig_cn))
                          (impl precondition cn1)))) in
       cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
-      Letrec (docu, ([chi_id], Written), x, e1, e2, loc)
+      Letrec (docu, (chi_id, Written), x, e1, e2, loc)
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1278,9 +1278,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let alttr () = elim_extype := (p, None) :: !elim_extype in
       let disjs =
         (VarSet.empty, altcn, [plain], alttr)::disjs in
-      (* FIXME: explain in the doc. Change [iexpr] from [int expr]
-         to [int list expr]. Exactly one [chi_id] in the list will be
-         present in the solution. *)
       (*[* Format.printf
         "constr_gen-Letin: [%d] t=%a@\ndisjs=@ %a@\n%!%!"
         count pr_ty t (pr_sep_list " ∨" (pr_disj_cnstrnt b0)) disjs;
@@ -1705,12 +1702,11 @@ let infer_prog_mockup (prog : program) =
         constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t [] in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
-      let _avs, sig_vs, sig_cn, t = match defsig with
+      let sig_vs, sig_cn, t = match defsig with
         | None ->
           let a = fresh_typ_var () in
-          let ta = TVar a in
-          VarSet.singleton a, [], [], ta
-        | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+          [], [], TVar a
+        | Some sch -> sch in
       let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
         constr_gen_let ~erase_bodies gamma p e t in
       let preserve = add_vars preserve
@@ -1718,7 +1714,7 @@ let infer_prog_mockup (prog : program) =
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
       let cn = impl sig_cn cn in
       let cn =
-        if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
+        if sig_vs <> [] then Ex (vars_of_list sig_vs, cn) else cn in
       let typ_sch_ex =
         if VarSet.is_empty bs && exphi = []
         then fun (x, res) -> x, ([], [], res)
@@ -1766,12 +1762,12 @@ type witness_scope = {
 let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
-  let typ_sch ren_names nice_sb ns =
+  let typ_sch ren_names nice_sb chi_id =
     (* A local [let rec] whose branches were all dead or pruned never entered
        the solver's predicate map; its unconstrained answer is vacuous. *)
     let ans =
-      match List.find_opt (fun (k,_) -> List.mem k ns) chi_sb with
-      | Some (_, ans) -> ans
+      match List.assoc_opt chi_id chi_sb with
+      | Some ans -> ans
       | None -> [], [] in
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
@@ -1812,34 +1808,25 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       and evs2, e2 = aux ws e2 in
       VarSet.union evs1 evs2,
       App (e1, e2, lc)
-    | Lam (ann, cls, lc) ->
+    | Lam ((a1, a2), cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       let evs = List.fold_left VarSet.union VarSet.empty evs in
       let ann =
         if annotate_lam_clauses cls
         then
-          let pair = match ann with
-            | [pair] -> Some pair
-            | _ ->
-              match List.find_opt
-                      (fun (a, b) -> VarMap.mem a res_sb && VarMap.mem b res_sb) ann with
-              | Some _ as hit -> hit
-              | None ->
-                List.find_opt
-                  (fun (a, b) -> VarMap.mem a res_sb || VarMap.mem b res_sb) ann in
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
           let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
-          Option.map (fun (a1, a2) -> ann_type a1, ann_type a2) pair
+          Some (ann_type a1, ann_type a2)
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
-    | Letrec (docu, (ns, prov), x, e1, e2, lc) ->
+    | Letrec (docu, (chi_id, prov), x, e1, e2, lc) ->
       let vs_nice, local_sb, vs, nice_sb, tysch =
-        typ_sch ws.ren_names ws.nice_sb ns in
+        typ_sch ws.ren_names ws.nice_sb chi_id in
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
          already in scope enter [st.ren] for both [e1] and [e2], while the
          generalized variables [vs] enter [st.ren] only for [e1]. *)
@@ -1923,12 +1910,6 @@ let annotate_expr q res_sb chi_sb nice_sb e : texpr =
    can take through the opened pattern's type [opened]. *)
 let rec path_to v opened solved =
   match opened, solved with
-  | (TVar _ | Alien (Num_term (NumDefs.Lin (1, 1, _)))
-     | Alien (Order_term (OrderDefs.OVar _))
-     | Alien (Lattice_term (LatticeDefs.LVar _))),
-    (TVar w | Alien (Num_term (NumDefs.Lin (1, 1, w)))
-     | Alien (Order_term (OrderDefs.OVar w))
-     | Alien (Lattice_term (LatticeDefs.LVar w))) when w = v -> Some []
   | TCons (c1, o_args), TCons (c2, s_args)
     when c1 = c2 && List.compare_lengths o_args s_args = 0 ->
     let rec find i = function
@@ -1943,7 +1924,9 @@ let rec path_to v opened solved =
     (match path_to v oa sa with
      | Some path -> Some (0 :: path)
      | None -> Option.map (fun path -> 1 :: path) (path_to v or_ sr))
-  | _ -> None
+  | _ ->
+    if var_of_typ solved = Some v && Option.is_some (var_of_typ opened)
+    then Some [] else None
 
 (* The parameters of each package the definition opens, as the search
    solved them: over the enclosing definitions' indices and the indices of
@@ -1998,12 +1981,19 @@ let package_witnesses package_openings q res_sb scopes elim =
          with Not_found -> None)
       | _ -> None) selected
     
-let prepare_scheme phi res =
+let prepare_scheme ?(indirect=false) phi res =
   let rvs = fvs_typ res in
+  (* A written field guard can reach a bound through a second index,
+     as in [n ≤ k ∧ k ≤ 0] for a field of type [Integer n]. *)
+  let relevant =
+    if indirect then
+      let _, guard = connected (VarSet.elements rvs) ([], phi) in
+      VarSet.union rvs (fvs_formula guard)
+    else rvs in
   let phi = List.filter
       (fun a ->
          let avs = fvs_atom a in
-         not (VarSet.is_empty (VarSet.inter rvs avs))
+         not (VarSet.is_empty (VarSet.inter relevant avs))
          || (match a with
              | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
              | _ -> false))
@@ -2642,7 +2632,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
   !found
 
-(* Collects concrete integer argument tuples from direct, unconditionally
+(* Collects tuples of concrete integer indices from direct, unconditionally
    evaluated calls to [name] in [tests]. Discards continuations after
    [AssertFalse] and [RuntimeFailure] initializers to match constraint
    generation. *)
@@ -2663,6 +2653,8 @@ let concrete_test_calls name written tests =
         else Some (concat_map (function Some xs -> xs | None -> []) parts)
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
+    (* [Integer] is the argument type. [const_int] reads a [Num] literal
+       or a literal scaled by [NumCoef]. *)
     | TCons (n, [t]), e when n = integertype && typ_is_numeric t ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
@@ -2998,6 +2990,7 @@ let problem_gamma p = p.ctx.gamma
 let problem_reusable_cycles p = p.ctx.reusable_cycle_schemes
 let problem_enabled p s = p.ctx.enabled s
 let problem_peek_enabled p s = p.ctx.peek_enabled s
+let problem_value_bounds_computed p = Lazy.is_val p.ctx.value_families
 let problem_with_contract contract p = { p with contract }
 
 let direct_answer fc = Direct fc
@@ -4822,12 +4815,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
         let generalizes = is_value e in
-        let avs, sig_vs, sig_cn, t = match defsig with
+        let vs, sig_cn, t = match defsig with
           | None ->
             let a = fresh_typ_var () in
-            let ta = TVar a in
-            VarSet.singleton a, [], [], ta
-          | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+            [a], [], TVar a
+          | Some sch -> sch in
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
@@ -4840,14 +4832,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
             let cn = impl sig_cn cn in
-            let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
-            let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
+            (* Inference can specialize the written indices, just as it can
+               for a named binding. The resulting scheme generalizes them. *)
+            let cn = if vs = [] then cn else Ex (vars_of_list vs, cn) in
             let packages, (q, phi, sb_chi) =
               run_solver ~guard_budget:None ~mode:p.guards
                 ~packages:new_ex_types ~written:None ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
-              let sb, phi = separate_subst ~bvs:preserve ~apply:true q phi in
+              (* The body used the written guard as a premise. Its atoms can
+                 fix an index even when the residual leaves it free. *)
+              let sb, phi = separate_subst ~bvs:preserve ~apply:true q
+                  (phi @ formula_diff sig_cn phi) in
               let res = subst_typ sb t in
               let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
               let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
@@ -4874,14 +4870,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
                 || snd (prepare_scheme exphi res) <> [] in
               let packed_vars = List.map fst (List.filter hides env) in
+              let field_scheme = prepare_scheme ~indirect:(sig_cn <> []) phi in
               let plain (x, res) =
                 let res' = subst_typ exsb res in
-                let gvs, phi = prepare_scheme phi res' in
+                let gvs, phi = field_scheme res' in
                 x, (VarSet.elements gvs, phi, res') in
               let pack (x, res) =
                 let res = subst_typ exsb res in
-                let item_phi = phi in
-                let gvs, phi = prepare_scheme phi res in
+                let gvs, phi = field_scheme res in
                 let exvs, exphi = prepare_scheme exphi res in
                 let more_sb, exphi =
                   separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
@@ -4913,7 +4909,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Hashtbl.add sigma ety_n ex_sch;
                 all_ex_types := (ety_id, loc) :: !all_ex_types;
                 let ety = TCons (ety_n, List.map (fun v -> TVar v) pvs) in
-                let pgvs, pphi = prepare_scheme item_phi ety in
+                let pgvs, pphi = field_scheme ety in
                 let gvs = VarSet.elements (add_vars gvs pgvs) in
                 let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
                 x, (gvs, phi, ety) in
@@ -5100,9 +5096,10 @@ let prenexize cn =
           (VarSet.add v upvs) disjs in
       if skip || !at_uni then aux upvs subcn
     | Impl (prem, concl) -> aux upvs concl in
-  let rec loop () =
-    alternate (); aux VarSet.empty cn; if !change then loop () in
-  (* Start the prefix from existential quantifiers. *)
+  let pass () = alternate (); aux VarSet.empty cn in
+  let rec loop () = pass (); if !change then loop () in
+  (* An empty initial existential block can precede an outer universal. *)
+  pass ();
   loop ();
   (*[* Format.printf "prenexize: done@\n%!"; *]*)
   {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},
@@ -5151,7 +5148,18 @@ let normalize_with_arms q cn =
            let dead, sb =
              try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
              with Contradiction _ as e ->
-               if !nodeadcode then (deadcode_flag := true; raise e)
+               if !nodeadcode then (
+                 let unifies cnj =
+                   match unify cnj with
+                   | _ -> true
+                   | exception Contradiction _ -> false in
+                 if prem <> [] then (
+                   (* [flat_cn] prefixes [guard_cnj] with [concl]. Only the
+                      enclosing constraints and premise determine reachability. *)
+                   let entry_guard = List.drop (List.length concl) guard_cnj in
+                   if unifies entry_guard && not (unifies (entry_guard @ prem))
+                   then deadcode_flag := true);
+                 raise e)
                else true, VarMap.empty in
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =

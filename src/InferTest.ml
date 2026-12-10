@@ -11,6 +11,15 @@ open Aux
 
 let tests = "Infer" >::: [
 
+  "#388: prenexize records an outer universal and its nested existential" >:: (fun () ->
+    let open Defs in
+    let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") in
+    let q, _ = prenexize (All (VarSet.singleton k, Ex (VarSet.singleton n, And []))) in
+    assert_bool "k is universal" (q.uni_v k);
+    assert_bool "n is existential" (not (q.uni_v n));
+    assert_equal Left_of (q.cmp_v k n);
+    assert_bool "k encloses n" (q.upward_of k n));
+
   "#149: recursive_answer publishes held nonlinear residual equations on the interface" >::
     (fun () ->
       Terms.reset_state ();

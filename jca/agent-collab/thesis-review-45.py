@@ -9,8 +9,6 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-import z3
-
 HERE = Path(__file__).resolve().parent
 
 
@@ -58,12 +56,16 @@ def policy_checks():
 
 
 def prove(formula):
+    import z3
+
     solver = z3.Solver()
     solver.add(z3.Tactic("qe")(z3.Not(formula)).as_expr())
     assert solver.check() == z3.unsat, formula
 
 
 def moving_projection():
+    import z3
+
     i, r, k = z3.Reals("i r k")
     limit = z3.If(2*i >= 3, 2*i-3, 3-2*i)
     menu = z3.And(0 <= k, k <= 1, k <= limit)
@@ -76,6 +78,8 @@ def moving_projection():
 
 
 def descending_admission():
+    import z3
+
     n, j, k, r = z3.Reals("n j k r")
 
     def permits(key, value):
@@ -92,6 +96,8 @@ def descending_admission():
 
 
 def verdict(*facts):
+    import z3
+
     solver = z3.Solver()
     solver.add(*facts)
     answer = solver.check()
@@ -100,6 +106,8 @@ def verdict(*facts):
 
 
 def arithmetic(driver):
+    import z3
+
     i, l = z3.Reals("i l")
     rng = Random(45)
     exact, general = [], []
@@ -302,8 +310,9 @@ def source_checks(compiler, before):
         floating = floating.replace('"fun _ -> 0"', '"fun x -> if x = 1.5 then 1. else 0."')
         floating = floating.replace("let rec run", 'external let half : Num 0 → Num (3/2) = "fun _ -> 1.5"\nlet rec run')
         floating = floating.replace("run 2 (", "run (half 0) (")
-        run(compiler, "float", floating, opts=("-num_is", "float"))
-        run(compiler, "float_numeric", numeric(floating, "float", "0."), "1.\n0.\n", ("-num_is", "float"))
+        float_options = replay_support.float_options(compiler)
+        run(compiler, "float", floating, opts=float_options)
+        run(compiler, "float_numeric", numeric(floating, "float", "0."), "1.\n0.\n", float_options)
     print("Verified both native programs, the exported moving menu and five reachable-guard controls")
 
 

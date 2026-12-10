@@ -207,6 +207,7 @@ opposite_result_bands	sprint			assert false form (#74)
 ordered_calls	sprint			
 packed_closure	sprint	-full_annot		
 packed_payload	sprint			
+pattern_written_precondition	sprint			
 pointwise_avl_ins	gadt			
 pointwise_avl_rotl	gadt			
 pointwise_extract	gadt			

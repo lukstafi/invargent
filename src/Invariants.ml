@@ -149,9 +149,7 @@ let renaming_assoc sb = varmap_of_assoc
    unless [readonly], adding them as locals of [b] in [q].
    [self_owned] means [vs] will be reused as new [b] parameters. *)
 let matchup_vars ?(readonly=false) ~self_owned q b vs =
-  let orvs =
-    if readonly then Hashtbl.find q.b_renaming b
-    else try Hashtbl.find q.b_renaming b with Not_found -> assert false in
+  let orvs = try Hashtbl.find q.b_renaming b with Not_found -> assert false in
   let nvs = List.filter (fun v->not (VarMap.mem v orvs)) vs in
   let nrvs =
     if self_owned
@@ -750,6 +748,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     match numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
     | None -> None
     | Some facts ->
+      (* Premise solving drops type contradictions. Numeric contradictions
+         stay until the fallback to numerically live rows below. *)
       let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
           match prem_solved_of rows raw_prem prem with
           | None -> None
@@ -805,17 +805,18 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
         (* A numerically unreachable arm can disagree on an unrefined type
            variable without invalidating live arms; retry on live arms only. *)
         build_with (List.filter (fun (_, _, prem_num, _, _) -> is_num_live prem_num) live_rows)) in
+  let scope_var anchors v =
+    match VarMap.find_opt v anchors with Some a -> a | None -> v in
   (* Build quantifier blocks from outermost to innermost by grouping witnesses
      by the set of public keys each precedes under [q.cmp_v]. If those sets
      do not form a nested chain (e.g. a non-preorder test [cmp_v]), fall back
      soundly to the promoted split. [anchors] maps synthetic witness variables
      back to the type variable whose quantifier scope they inherit. *)
   let build_quant_prefix ~anchors ~all_keys ~all_witnesses =
-    let scope_var v = match VarMap.find_opt v anchors with Some a -> a | None -> v in
     let univ_keys = VarSet.filter is_public all_keys in
     let non_pub_keys = VarSet.diff all_keys univ_keys in
     let inner, outer = VarSet.partition
-        (fun w -> not (VarSet.exists (fun u -> q.cmp_v (scope_var w) u = Left_of) univ_keys))
+        (fun w -> not (VarSet.exists (fun u -> q.cmp_v (scope_var anchors w) u = Left_of) univ_keys))
         all_witnesses in
     let promoted =
       (if VarSet.is_empty outer then [] else [NumS.Exists outer]) @
@@ -826,7 +827,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     else
       let by_after =
         VarSet.fold (fun w acc ->
-            let sw = scope_var w in
+            let sw = scope_var anchors w in
             let after = VarSet.filter (fun u -> q.cmp_v sw u = Left_of) univ_keys in
             let rec insert = function
               | [] -> [after, VarSet.singleton w]
@@ -861,19 +862,29 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     let foralls = List.fold_left (fun n -> function
         | NumS.Forall _ -> n + 1 | NumS.Exists _ -> n) 0 prefix in
     foralls >= 2 in
-  let with_owner_admission (witnesses_i, extra_admission, post_i) =
+  let with_owner_admission ?(dedup_extra=false) (witnesses_i, extra_admission, post_i) =
     let keys_i = VarSet.diff (NumDefs.fvs_formula post_i) witnesses_i in
     let base_keys_i = VarSet.union keys_i (NumDefs.fvs_formula extra_admission) in
-    let admission_i = owner_invariant base_keys_i @ extra_admission in
-    witnesses_i, admission_i, post_i in
+    let owner_admission = owner_invariant base_keys_i in
+    (* Drop extra atoms already in the owner admission. A proposed cell
+       carries written bounds even when the owner admission filters them
+       out or freshens their private variables. *)
+    let extra_admission =
+      if dedup_extra then
+        List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) owner_admission))
+          extra_admission
+      else extra_admission in
+    witnesses_i, owner_admission @ extra_admission, post_i in
+  let witness_vars clauses =
+    List.fold_left (fun acc (ws, _, _) -> VarSet.union acc ws) VarSet.empty clauses in
+  let admission_mentions_witness witnesses clauses =
+    List.exists (fun (_, adm, _) ->
+        not (VarSet.disjoint witnesses (NumDefs.fvs_formula adm))) clauses in
   (* [Some true] when witnesses exist at every admitted key, [None] when
      the group is past the budget. *)
   let check_quantified_clauses ?(anchors=VarMap.empty) clauses_list =
-    let all_witnesses = List.fold_left (fun acc (w, _, _) ->
-        VarSet.union acc w) VarSet.empty clauses_list in
-    let all_admitted = List.fold_left (fun acc (_, adm, _) ->
-        VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_list in
-    if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
+    let all_witnesses = witness_vars clauses_list in
+    if admission_mentions_witness all_witnesses clauses_list then Some false
     (* Projection splits every extremum into its two arms. *)
     else if List.exists (fun (_, _, post_i) ->
         List.length (List.filter extremum post_i) > hidden_extremum_budget) clauses_list
@@ -922,7 +933,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           else run_qe exact pairs in
   let witnessed ?(anchors=VarMap.empty) ?(extra_admission=[]) witnesses post =
     check_quantified_clauses ~anchors
-      [with_owner_admission (witnesses, extra_admission, post)] in
+      [with_owner_admission ~dedup_extra:true (witnesses, extra_admission, post)] in
   (* Eliminate defining equalities from strictly outer branches so guard
      operands and [let] arithmetic resolve to universal indices without
      importing abduced residual equations or current-branch conclusions. *)
@@ -966,8 +977,6 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       | None -> Some false
       | Some (extra_required, anchors, link_nums) ->
         let required = VarSet.union required extra_required in
-        let scope_var v =
-          match VarMap.find_opt v anchors with Some a -> a | None -> v in
         let relevant_with_links = List.combine relevant_live link_nums in
         let raw_clauses = List.map (fun ((raw_prem, prem, prem_num, _, _), _) ->
             let active_concl = concat_map (fun (p, _, _, c) ->
@@ -985,7 +994,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                  outer witness is never erased into a later universal key. *)
               let nsb =
                 VarMap.filter (fun v t ->
-                    not (VarSet.exists (fun u -> q.cmp_v (scope_var v) u = Left_of)
+                    not (VarSet.exists (fun u -> q.cmp_v (scope_var anchors v) u = Left_of)
                            (NumDefs.fvs_term t)))
                   (outer_eq_subst rows raw_prem prem) in
               raw_prem, prem_num, required_b, post_b, nsb)
@@ -1010,11 +1019,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
             raw_prem, with_owner_admission (required_b, prem_num, post_b))
           raw_clauses in
         let clauses_prepared = List.map snd prepared in
-        let all_witnesses = List.fold_left (fun acc (w, _, _) ->
-            VarSet.union acc w) VarSet.empty clauses_prepared in
-        let all_admitted = List.fold_left (fun acc (_, adm, _) ->
-            VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_prepared in
-        if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
+        let all_witnesses = witness_vars clauses_prepared in
+        if admission_mentions_witness all_witnesses clauses_prepared then Some false
         else
           let is_chain = List.for_all (fun (p1, _) ->
               List.for_all (fun (p2, _) -> subformula p1 p2 || subformula p2 p1)
@@ -1031,7 +1037,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                                            (NumDefs.fvs_formula post)))
                      VarSet.empty clauses_prepared) in
               VarSet.exists (fun w ->
-                  VarSet.exists (fun u -> q.cmp_v (scope_var w) u = Left_of) all_public)
+                  VarSet.exists (fun u -> q.cmp_v (scope_var anchors w) u = Left_of) all_public)
                 all_witnesses in
           if is_chain && not has_outer_witness then
             let combine acc verdict = match acc, verdict with
@@ -1419,6 +1425,16 @@ let split do_postcond ~avs ans negchi_locs ~bvs ~cand_bvs q =
   let ans_res, discard, sol =
     loop ~avs:(vars_of_list avs) ~bvs ans [] solT in
   ans_res, discard, sol
+
+module For_tests = struct
+  let split_invariant op ~owner ~params =
+    let q, _ = new_q op in
+    q.add_bchi owner 0 ~posi:false ~chiK:false;
+    q.add_b_vs_of owner params;
+    let bvs = q.get_recbvs () in
+    bvs, fun ans ->
+      ignore (split false ~avs:[] ans (Hashtbl.create 0) ~bvs ~cand_bvs:bvs q)
+end
 
 (** Eliminate provided variables if they do not contribute to
     constraints and generally simplify the formula. *)
@@ -1959,9 +1975,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
     let ty_sb0, num_cn0, num_state0, protected0 = unify_state seed_atoms in
     let accepted, raw_atoms, ty_sb, guard_num =
       fixpoint uncond guarded seed_atoms ty_sb0 num_cn0 num_state0 protected0 in
-    let guard_linear = List.filter (function
-        | NumDefs.Eq _ | NumDefs.Leq _ -> true
-        | NumDefs.Opti _ | NumDefs.Subopti _ -> false) guard_num in
+    let guard_linear = NumS.linear_atoms guard_num in
     if guard_linear = [] then () else
     let b_ty = subst_typ ty_sb (TVar b) in
     let from_ty, slots_from = instantiate_template b_ty in
@@ -1973,10 +1987,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
         with Contradiction _ -> None
       with
       | None -> raise Exit
-      | Some u ->
-        List.filter (function
-            | NumDefs.Eq _ | NumDefs.Leq _ -> true
-            | NumDefs.Opti _ | NumDefs.Subopti _ -> false) u.cnj_num in
+      | Some u -> NumS.linear_atoms u.cnj_num in
     List.iter (fun (_, concl) ->
         List.iter (function
             | PredVarU (i, TVar b', pred_loc) when i = chi_id && b' <> b ->
@@ -2258,13 +2269,8 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       (try
          match retry () with
          | Aux.Right _ as res ->
-           let saved_num = NumS.{
-             timeout = saved_flags.num_timeout;
-             candidates = saved_flags.num_candidates;
-             fail = saved_flags.num_fail;
-           } in
            NumS.restore_abd_flags
-             (NumS.merge_abd_flags saved_num (NumS.save_abd_flags ()));
+             (NumS.merge_abd_flags saved_flags (NumS.save_abd_flags ()));
            res
          | Aux.Left (_, retry_e) as limit when is_solver_limit retry_e -> limit
          | Aux.Left _ -> keep_original ()

@@ -835,70 +835,6 @@ let abd_typ q ~bvs ?(dissociate=false) ~validation ~neg_validate ~discard
     brs in
   cand_bvs, !alien_eqs, vs, ans, more_in_brs
 
-let abd_mockup_num q ~bvs brs =
-  (* Do not change the order and no. of branches afterwards. *)
-  let brs_typ, brs_num = List.split
-      (map_some (fun (prem, concl) ->
-           let prems_opt =
-             try Some (unify ~use_quants:false q prem)
-             with Contradiction _ -> None in
-           match prems_opt with
-           | Some prem ->
-             if List.exists
-                 (function CFalse _ -> true | _ -> false) prem.cnj_so
-             then None
-             else                          (* can raise Contradiction *)
-               let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
-                    cnj_lat=concl_lat; cnj_so=concl_so} =
-                 solve ~use_quants:false q concl in
-               List.iter (function
-                   | CFalse loc ->
-                     raise (Contradiction (Type_sort,
-                                           "assert false is possible", None, loc))
-                   | _ -> ()) concl_so;
-               if not (is_right (NumS.satisfiable concl_num))
-                  || not (is_right (OrderS.satisfiable concl_ord))
-                  || not (is_right (LatticeS.satisfiable concl_lat)) then None
-               else Some ((prem, concl_typ),
-                          (prem.cnj_num, concl_num))
-           | None -> None)
-          brs) in
-  let verif_brs = List.map2
-      (fun (prem, concl_ty) (_, concl_num) ->
-         VarSet.union (fvs_sb prem.cnj_typ)
-           (VarSet.union (NumDefs.fvs_formula prem.cnj_num)
-              (VarSet.union (fvs_sb concl_ty)
-                 (NumDefs.fvs_formula concl_num))),
-         prem, concl_ty, concl_num)
-      brs_typ brs_num in
-  let validation =
-    map_some
-      (fun (br_vs, prem, concl_ty, concl_num) ->
-         (* Do not use quantifiers, because premise is in the conjunction. *)
-         (* TODO: after cleanup optimized in abd_simple, pass clean_ans
-            and remove cleanup here *)
-         try
-           let {cnj_typ=sb_ty; cnj_num=ans_num; cnj_ord=ans_ord; cnj_lat=ans_lat; cnj_so=_} =
-             combine_sbs q [prem.cnj_typ; concl_ty] in
-           let cnj_num = ans_num @ prem.cnj_num @ concl_num in
-           let cnj_ord = ans_ord @ prem.cnj_ord in
-           let cnj_lat = ans_lat @ prem.cnj_lat in
-           Some (br_vs, (sb_ty, NumS.satisfiable_exn cnj_num,
-                         OrderS.satisfiable_exn cnj_ord,
-                         LatticeS.satisfiable_exn cnj_lat))
-         with Contradiction _ -> None)
-      verif_brs in
-  let neg_validate _ = 0 in
-  try
-    let cand_bvs, alien_eqs, tvs, ans_typ, more_in_brs =
-      abd_typ q ~bvs ~validation ~neg_validate ~discard:[] brs_typ in
-    Some (List.map2
-            (fun (prem_num,concl_num) (more_p, more_c) ->
-               prem_num @ more_p.cnj_num,
-               concl_num @ more_c.cnj_num)
-            brs_num more_in_brs)
-  with Suspect _ -> None
-
 type discarded =
   (TermAbd.answer list, NumDefs.formula list,
    OrderDefs.formula list, LatticeDefs.formula list, unit) sep_sorts
@@ -1503,8 +1439,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                    let local = List.filter_map (fun (uses, atom) ->
                        if uses = [call] then Some atom else None) guarded in
                    match satisfiable (ordinary @ local) with
-                   | Left (Contradiction _) -> true
-                   | Left exn -> raise exn
+                   | Left _ -> true
                    | Right _ -> false in
                  (match List.filter fails_at calls with
                   | [call] ->

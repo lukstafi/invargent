@@ -62,6 +62,8 @@ import evaluate as ev  # noqa: E402
 FLOOR = os.path.join(ev.ROOT, "bench", "floor")
 
 # The divisor in the primitive's name must match the coefficient in its type.
+# The rewriter only handles column-one, single-line declarations. The guard
+# in test_evaluate.py also catches declarations split across lines.
 EXACT = re.compile(
     r"^external let (div([24])) : ∀n\. Integer \(\2 n\) → Integer n(?= = )", re.M)
 
@@ -424,7 +426,8 @@ def main():
                 text = variant(source, form)
                 if args.emit:
                     os.makedirs(args.emit, exist_ok=True)
-                    with open(os.path.join(args.emit, "%s.%s.gadt" % (name, form)), "w") as f:
+                    path = os.path.join(args.emit, "%s.%s.gadt" % (name, form))
+                    with open(path, "w", encoding="utf-8") as f:
                         f.write(text)
                 submit(name, (form,), flags, text)
                 for edit, file, text in edits(name, form):
@@ -440,7 +443,7 @@ def main():
                 name, key[-1], res["outcome"], res["time"]), file=sys.stderr)
     os.makedirs(args.out, exist_ok=True)
     limit_line = ev.limits_line(args, include_chc=False)
-    with open(os.path.join(args.out, "floor_division.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "floor_division.csv"), "w", encoding="utf-8", newline="") as f:
         for l in tc + [limit_line]:
             f.write("# " + l + "\n")
         w = csv.writer(f)
@@ -458,7 +461,7 @@ def main():
                             x["outcome"], x["time"], x["annotations"],
                             original_types(x, r["original"]),
                             " ".join(x.get("signature", [])), x.get("message", "")])
-    with open(os.path.join(args.out, "floor_division.md"), "w") as f:
+    with open(os.path.join(args.out, "floor_division.md"), "w", encoding="utf-8") as f:
         f.write(markdown(results, whole, tc, args))
     print("Wrote %s/floor_division.{csv,md}" % args.out, file=sys.stderr)
 

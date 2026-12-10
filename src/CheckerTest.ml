@@ -7,10 +7,7 @@ open OUnit
 open Defs
 open Terms
 
-let contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
-  at 0
+let contains = Aux.contains
 
 let with_iterations n k =
   let old = !Invariants.timeout_count in
@@ -29,18 +26,6 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
         None
       with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
-
-(* Inference accepts [source]; the checker refutes it, and its message
-   names each of [branches]. *)
-let rejects ?iterations source branches () =
-  match verdict ?iterations source with
-  | None -> assert_failure "the checker accepted the program"
-  | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
-  | Some (true, msg) ->
-    List.iter (fun branch ->
-        assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
-          (contains msg branch))
-      branches
 
 (* Inference itself refuses [source], for the [expected] reason. *)
 let refused ?(iterations = !Invariants.timeout_count) expected source () =
@@ -127,10 +112,6 @@ let refutes ?normalize source branches () =
         assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
           (contains msg branch))
       branches
-
-let check_annotated source =
-  try Checker.check_program (annotated source); None
-  with Checker.Rejected {msg; _} -> Some msg
 
 (* A value bound before a match cannot take a type index the match
    introduces later: the index of [x] would depend on [n]. *)
@@ -395,8 +376,7 @@ let infer_source ?num_abduction_timeout source =
   infer_text ?num_abduction_timeout ~file:"<inline source>" source
 
 let infer_example ?num_abduction_timeout name =
-  let path = "./examples/" ^ name ^ ".gadt" in
-  let path = if Sys.file_exists path then path else "../examples/" ^ name ^ ".gadt" in
+  let path = TestFixtures.example_path name ^ ".gadt" in
   let source = In_channel.with_open_bin path In_channel.input_all in
   infer_text ?num_abduction_timeout ~file:path source
 
@@ -530,13 +510,11 @@ let pick = efunction
         | None -> ()
         | Some (_, msg) -> assert_failure msg);
     "a type index chosen before a later universal is rejected" >:: (fun () ->
-        match check_annotated quantifier_order with
+        match annotated_verdict quantifier_order with
         | None -> assert_failure "the checker accepted the early choice"
-        | Some msg -> assert_bool msg (contains msg "line 7"));
-    "the same index chosen after the universal is accepted" >:: (fun () ->
-        match check_annotated quantifier_order_ok with
-        | None -> ()
-        | Some msg -> assert_failure msg);
+        | Some (_, msg) -> assert_bool msg (contains msg "line 7"));
+    "the same index chosen after the universal is accepted" >::
+      accepts_annotated quantifier_order_ok;
     "#37: append relies on the invariant of List" >::
       accepts_annotated invariant_append;
     "#37: unpack relies on the invariant Cargo takes from Packet" >::
@@ -955,7 +933,7 @@ let rec f : ∀n. (Bool, Integer n) → Bool = fun (x, _) -> need x
               assert_bool msg (refuted && contains msg "assert false is reachable"))
           ["joint_native_guard", "5 + -2 i + -2 l", "4 + -2 i + -2 l";
            "lattice_guard", "11 + -5 i", "10 + -5 i"]);
-    "#82: diagnosis stops once its program budget is spent" >:: (fun () ->
+    "#82: an already-spent diagnosis budget skips follow-up queries" >:: (fun () ->
         let source = {|
 external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
 let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
@@ -1001,10 +979,45 @@ let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
 let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 |} in
-        let old_timeout = !Checker.timeout_ms in
+        let old_timeout = !Checker.timeout_ms and old_log = !Smt.log in
+        let log_path, ch = Filename.open_temp_file "invargent_smt_" ".smt2" in
         Checker.timeout_ms := 0;
-        Fun.protect ~finally:(fun () -> Checker.timeout_ms := old_timeout)
-          (refutes_annotated source "does not follow (requirement of need)"));
+        Smt.log := Some ch;
+        Fun.protect ~finally:(fun () ->
+            Checker.timeout_ms := old_timeout;
+            Smt.log := old_log;
+            close_out_noerr ch;
+            Sys.remove log_path) @@ fun () ->
+        refutes_annotated source "does not follow (requirement of need)" ();
+        flush ch;
+        let logged = InvarGenTTest.input_file log_path in
+        (* Only the solver's timeout commands matter here. Ignore assertions
+           and resource-limit settings. *)
+        let timeouts = String.split_on_char '\n' logged
+            |> List.filter (String.starts_with ~prefix:"(set-option :timeout ") in
+        assert_bool "the transcript must record a timeout setting" (timeouts <> []);
+        List.iter (assert_equal ~printer:Fun.id "(set-option :timeout 0)") timeouts;
+        assert_bool "a tactic must have no wall-clock cap"
+          (not (List.exists (fun line ->
+               String.starts_with ~prefix:"(check-sat-using " line && contains line "(try-for ")
+               (String.split_on_char '\n' logged))));
+    "required verdict diagnostics include the solver version and limits" >:: (fun () ->
+        let items = annotated {|
+external let need : ∀n, m[n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
+let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) → Bool =
+  fun (x, _, y) -> need x y
+|} in
+        Checker.check_program items;
+        let saved = !Checker.rlimit in
+        Checker.rlimit := 1;
+        Fun.protect ~finally:(fun () -> Checker.rlimit := saved) @@ fun () ->
+        match InvarGenTTest.run_required_verdict "<inline>" (fun () -> Checker.check_program items) with
+        | () -> assert_failure "expected resource exhaustion at a limit of 1"
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_bool msg (contains msg "<inline> ran with z3 (:version \"");
+          assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")
+        | exception Checker.Rejected { refuted = true; msg; _ } ->
+          assert_failure ("expected an undecided verdict, got:\n" ^ msg));
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
@@ -1105,7 +1118,7 @@ let rec loop : ∀x[0 ≤ x ∧ 1099511627777/1099511627776 x ≤ 1]. D x = Step
         let vi = VNam (Int_sort, "i") and xi = VNam (Int_sort, "j") in
         let big = 1099511627777 and den = 1099511627776 in
         let ctx = {Checker.item = "test"; arm = None} in
-        let leaf atom = {Checker.atom; ctx; kind = Checker.Other; what = "test"} in
+        let leaf = Checker.mk_leaf ~ctx ~what:"test" in
         let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (2, 1, v),
                                           NumDefs.Lin (big, den, x), dummy_loc))) in
         let bound = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, v),
@@ -1147,7 +1160,7 @@ let rec loop : ∀x[0 ≤ x ∧ 1099511627777/1099511627776 x ≤ 1]. D x = Step
         let k = num_v "x" and m = num_v "y" in
         let big = 1099511627777 and den = 1099511627776 in
         let ctx = {Checker.item = "test"; arm = None} in
-        let leaf atom = {Checker.atom; ctx; kind = Checker.Other; what = "test"} in
+        let leaf = Checker.mk_leaf ~ctx ~what:"test" in
         let eq = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
                                           NumDefs.Lin (big, den, m), dummy_loc))) in
         let goal = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
@@ -1258,7 +1271,7 @@ datacons S : ∀n. Nat n ⟶ Nat (n + 1)
         and k = VNam (Int_sort, "k") in
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
         let xx = Mul [Lin (1, 1, x); Lin (1, 1, x)] in
-        let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; kind = Checker.Other; what = "t" } in
+        let mk_leaf = Checker.mk_leaf ~ctx:{ item = "t"; arm = None } ~what:"t" in
         (* Lin.solve isolates a degree-1 variable from k = n * m, not n from n * m = k. *)
         let form = Checker.Lin.of_term (Add [Lin (1, 1, k); Mul [Lin (-1, 1, n); Lin (1, 1, m)]]) in
         assert_bool "k is solvable from k - n*m = 0"
@@ -1430,7 +1443,7 @@ let rec flatten : ∀n, m, a. Mat (a, n, m) → Vec (a, n * m + 1) =
               Hashtbl.replace Smt.predicates 0 ("p_real", [Num_sort]);
               Hashtbl.replace Smt.predicates 1 ("p_int", [Int_sort]);
               let x = VNam (Num_sort, "x") and n = VNam (Int_sort, "n") in
-              let mk_leaf a = { Checker.atom = a; ctx = { item = "t"; arm = None }; kind = Checker.Other; what = "t" } in
+              let mk_leaf = Checker.mk_leaf ~ctx:{ item = "t"; arm = None } ~what:"t" in
               let p_real_x = Smt.pred_atom 0 [TVar x] dummy_loc in
               let p_int_n = Smt.pred_atom 1 [TVar n] dummy_loc in
               let expect_undecided label substr decls items =
@@ -1749,12 +1762,10 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           (Checker.failure_reason (Smt.Unknown (Smt.Single ""))));
     "#189: undecided checker diagnostics preserve raw reasons across solver replies" >:: (fun () ->
         let n = VNam (Int_sort, "n") in
-        let mk_leaf c = {
-          Checker.atom = A (Num_atom (NumDefs.Leq (NumDefs.Cst (c, 1), NumDefs.Lin (1, 1, n), dummy_loc)));
-          ctx = { item = "the definition of f"; arm = None };
-          kind = Checker.Other;
-          what = "requirement of need";
-        } in
+        let mk_leaf c =
+          Checker.mk_leaf ~ctx:{ item = "the definition of f"; arm = None }
+            ~what:"requirement of need"
+            (A (Num_atom (NumDefs.Leq (NumDefs.Cst (c, 1), NumDefs.Lin (1, 1, n), dummy_loc)))) in
         let single_item = ["f", Checker.All ([n], Checker.Atoms [mk_leaf 0])] in
         let multi_item = ["f", Checker.All ([n], Checker.Atoms [mk_leaf 0; mk_leaf 1])] in
         let run_with_reply reply items =
@@ -1824,12 +1835,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let iv name = VNam (Int_sort, name) in
         let lin c v = NumDefs.Lin (c, 1, v) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
-        let leaf what atom = {
-          Checker.atom;
-          ctx = { item = "the definition of probe"; arm = None };
-          kind = Checker.Other;
-          what;
-        } in
+        let leaf what = Checker.mk_leaf ~ctx:{ item = "the definition of probe"; arm = None } ~what in
         let run_z3 ~rlimit ~timeout_ms items =
           let old_rlimit = !Checker.rlimit and old_timeout = !Checker.timeout_ms in
           Checker.rlimit := rlimit;
@@ -1984,33 +1990,32 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
             assert_equal ~printer:Fun.id expected_msg (Checker.failure_reason (Smt.Unknown reason)))
           portfolio_cases;
         (* 3. Planted mock z3 solver exercising Smt.check and Checker.check_items across portfolio steps. *)
-        let with_mock_z3 ?(default = ("unknown", "(:reason-unknown \"incomplete\")")) ~qsat ~qe f =
-          let dir = Filename.temp_dir "invargent_mock_z3_" "" in
-          let script = Filename.concat dir "z3" in
-          let oc = open_out script in
-          let d_st, d_rs = default and qs_st, qs_rs = qsat and qe_st, qe_rs = qe in
-          Printf.fprintf oc
-            "#!/bin/sh\n\
-             last=\"\"\n\
-             while IFS= read -r line; do\n\
-               case \"$line\" in\n\
-                 '(echo \"ready\")') printf 'ready\\n' ;;\n\
-                 '(check-sat-using '*default*)\n\
-                   last=%s; printf '%%s\\n' %s ;;\n\
-                 '(check-sat-using '*qsat*)\n\
-                   last=%s; printf '%%s\\n' %s ;;\n\
-                 '(check-sat-using '*qe*)\n\
-                   last=%s; printf '%%s\\n' %s ;;\n\
-                 '(check-sat'*)\n\
-                   printf '(error \"unexpected check command: %%s\")\\n' \"$line\" ;;\n\
-                 '(get-info :reason-unknown)') printf '%%s\\n' \"$last\" ;;\n\
-                 '(exit)') exit 0 ;;\n\
-               esac\n\
-             done\n"
-            (Filename.quote d_rs) (Filename.quote d_st)
-            (Filename.quote qs_rs) (Filename.quote qs_st)
-            (Filename.quote qe_rs) (Filename.quote qe_st);
-          close_out oc;
+        let with_mock_z3 ?(name="z3") ?plain
+            ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
+          let dir = Filename.temp_dir "invargent_mock_smt_" "" in
+          let script = Filename.concat dir name in
+          Out_channel.with_open_text script (fun oc ->
+              output_string oc
+                "#!/bin/sh\n\
+                 last=\"\"\n\
+                 while IFS= read -r line; do\n\
+                   case \"$line\" in\n\
+                     '(echo \"ready\")') printf 'ready\\n' ;;\n";
+              let emit pattern (status, reason) =
+                Printf.fprintf oc "%s) last=%s; printf '%%s\\n' %s ;;\n"
+                  pattern (Filename.quote reason) (Filename.quote status) in
+              if Option.is_some qsat || Option.is_some qe then
+                emit "'(check-sat-using '*default*" default;
+              Option.iter (emit "'(check-sat-using '*qsat*") qsat;
+              Option.iter (emit "'(check-sat-using '*qe*") qe;
+              Option.iter (emit "'(check-sat)'") plain;
+              output_string oc
+                "    '(check-sat'*)\n\
+                       printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
+                     '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
+                     '(exit)') exit 0 ;;\n\
+                   esac\n\
+                 done\n");
           Unix.chmod script 0o755;
           Fun.protect
             ~finally:(fun () ->
@@ -2020,12 +2025,9 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
         let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
         let lin v = NumDefs.Lin (1, 1, v) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
-        let mk_leaf atom = {
-          Checker.atom;
-          ctx = { item = "the definition of p"; arm = None };
-          kind = Checker.Other;
-          what = "requirement of need";
-        } in
+        let mk_leaf =
+          Checker.mk_leaf ~ctx:{ item = "the definition of p"; arm = None }
+            ~what:"requirement of need" in
         (* Linear quantified obligation triggers 2-step portfolio: qsat, qe. *)
         let lin_q_item =
           ["p", Checker.All ([n], Checker.Ex ([m], Checker.Atoms [mk_leaf (leq (lin n) (lin m))]))] in
@@ -2227,27 +2229,8 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           Smt.Timeout
           " [the solver timed out: qsat: timeout; qe: not run (deadline expired); see -check_timeout]";
         (* 3j. Non-z3 solver with quantified=true uses the single-step path and returns Single. *)
-        let dir_other = Filename.temp_dir "invargent_mock_other_" "" in
-        let script_other = Filename.concat dir_other "other_smt" in
-        let oc_other = open_out script_other in
-        output_string oc_other
-          "#!/bin/sh\n\
-           while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-               '(echo \"ready\")') printf 'ready\\n' ;;\n\
-               '(check-sat)') printf 'unknown\\n' ;;\n\
-               '(check-sat'*) printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
-               '(get-info :reason-unknown)') printf '(:reason-unknown resourceout)\\n' ;;\n\
-               '(exit)') exit 0 ;;\n\
-             esac\n\
-           done\n";
-        close_out oc_other;
-        Unix.chmod script_other 0o755;
-        Fun.protect
-          ~finally:(fun () ->
-              if Sys.file_exists script_other then Sys.remove script_other;
-              if Sys.file_exists dir_other then Unix.rmdir dir_other)
-          (fun () ->
+        with_mock_z3 ~name:"other_smt" ~plain:("unknown", "(:reason-unknown resourceout)")
+          (fun script_other ->
               let solver = Smt.start script_other ~rlimit:1000 ~timeout_ms:10_000 in
               Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
                   Smt.push solver;
@@ -2490,18 +2473,10 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
            assert_failure ("expected refuted for Boolean-complement trap, got undecided:\n" ^ msg)));
     "describe dispatches on leaf.kind rather than leaf.what prose" >:: (fun () ->
         let ctx = { Checker.item = "the definition of f"; arm = None } in
-        let af_leaf = {
-          Checker.atom = CFalse dummy_loc;
-          ctx;
-          kind = Checker.Assert_false;
-          what = "custom prose";
-        } in
-        let other_leaf = {
-          Checker.atom = CFalse dummy_loc;
-          ctx;
-          kind = Checker.Other;
-          what = "assert false";
-        } in
+        let af_leaf =
+          Checker.mk_leaf ~ctx ~kind:Checker.Assert_false ~what:"custom prose" (CFalse dummy_loc) in
+        let other_leaf =
+          Checker.mk_leaf ~ctx ~what:"assert false" (CFalse dummy_loc) in
         assert_equal ~printer:Fun.id
           "the branch ending in assert false, in the definition of f"
           (Checker.describe ~blamed:false af_leaf);
@@ -2525,20 +2500,14 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
         (* Backing out an overflowing binding preserves the originating leaf's kind. *)
         let k = num_v "x" and m = num_v "y" in
         let big = 1099511627777 and den = 1099511627776 in
-        let eq_leaf = {
-          Checker.atom = A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
-                                                  NumDefs.Lin (big, den, m), dummy_loc)));
-          ctx;
-          kind = Checker.Bound_scheme;
-          what = "requirement";
-        } in
-        let bound_leaf = {
-          Checker.atom = A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
-                                                   NumDefs.Cst (1, 1), dummy_loc)));
-          ctx;
-          kind = Checker.Other;
-          what = "bound";
-        } in
+        let eq_leaf =
+          Checker.mk_leaf ~ctx ~kind:Checker.Bound_scheme ~what:"requirement"
+            (A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, k),
+                                      NumDefs.Lin (big, den, m), dummy_loc)))) in
+        let bound_leaf =
+          Checker.mk_leaf ~ctx ~what:"bound"
+            (A (Num_atom (NumDefs.Leq (NumDefs.Lin (big, den, k),
+                                       NumDefs.Cst (1, 1), dummy_loc)))) in
         let _, _, restored = Checker.one_point (vars_of_list [k]) [eq_leaf; bound_leaf] in
         assert_bool "backed-out defining equation keeps Bound_scheme kind"
           (List.exists (fun l -> l.Checker.kind = Checker.Bound_scheme) restored));
@@ -2652,6 +2621,9 @@ let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x ->
                 OrderDefs.set_order saved_ord;
                 LatticeDefs.set_lattice saved_lat)
             (fun () ->
+                (* The constructor and datatype registration below mirrors
+                   [record_decls] in [Infer.infer_prog]. The test builds only
+                   the environment needed by these annotated items. *)
                 let typ_sorts = Hashtbl.create 16 in
                 let cns_table = Hashtbl.create 16 in
                 Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);

@@ -39,7 +39,7 @@ The 25 runs include the generated floor variants and the hand-edited sources. Of
 
 The base revision `aa1f6983efea` ran the same 25 source variants with the same compiler and checker limits. Its driver received the checker timeout through a wrapper. One verdict differed. The base reported a numeric quantifier violation for the hoisted existential `fft` variant. The run with rounding reached the compiler time limit on that variant.
 
-Bounding the rounded integer retry to the shared retry pool (PR #215, starting at `a4ca6e68`) removes that timeout. On the same 25-variant command (Apple M4 Pro, OCaml 5.5.1, Z3 5.4.1), the hoisted existential `fft` variant reports the numeric quantifier violation again instead of hitting the 75 s limit. The other 24 verdicts are unchanged: 12 checked, 10 stopped in search, 3 were refuted by the checker, and none timed out.
+Bounding the rounded integer retry to the shared retry pool (PR #215, starting at `a4ca6e68` and merged at `7d675245ac3b`) removes that timeout. On the same 25-variant command (Apple M4 Pro, OCaml 5.5.1, Z3 5.4.1), the hoisted existential `fft` variant reports the numeric quantifier violation again instead of hitting the 75 s limit. The other 24 verdicts are unchanged: 12 checked, 10 stopped in search, 3 were refuted by the checker, and none timed out.
 
 ## December 8: the universal contract under the integer checker
 

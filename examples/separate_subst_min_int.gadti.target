@@ -1,0 +1,13 @@
+datatype T : int * int
+
+datacons Mk : ∀i, j.(Integer i, Integer j) ⟶ T (i, j)
+
+datatype Guard
+
+datacons G1 : ∀i, j[i + -j + -4611686018427387904 = 0 ∧
+   0 ≤ i].(Integer i, Integer j) ⟶ Guard
+
+datacons G2 : ∀i, j[i + -j + -4611686018427387904 = 0 ∧
+   i ≤ 0].(Integer i, Integer j) ⟶ Guard
+
+val f : Guard → ∃n, k[n + -k + -4611686018427387904 = 0].T (n, k)

@@ -1,0 +1,7 @@
+datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let mk_zero_val : ∀k[k = 0]. T k = "A 0"
+let A n : ∀k[k = 0]. T k = mk_zero_val
+external let check : Integer 0 → Integer 0 = "fun n -> assert (n = 0); n"
+let ok = check n
