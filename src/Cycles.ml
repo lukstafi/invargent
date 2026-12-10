@@ -1317,9 +1317,10 @@ let layers () =
                             | None -> false
                             | Some sch -> covers_cycle_callers name params demands sch loc in
                           let caller =
-                            if covered || not (on Strategy.cycle_caller) then None
+                            if covered then None
                             else
-                              match caller_cycle_guard ~params ~guard ~fields ~demands loc with
+                              match try_optional_domain Strategy.cycle_caller
+                                      (caller_cycle_guard ~demands) with
                               | None -> None
                               | Some extra -> Some ([], extra) in
                           let current, changed = improve (current, changed) caller in
@@ -1327,8 +1328,9 @@ let layers () =
                             | Some _, Some sch -> covers_cycle_callers name params demands sch loc
                             | _ -> false in
                           let folded =
-                            if covered || not (on Strategy.cycle_folded) then None
-                            else folded_caller_guard ~params ~guard ~fields ~demands loc in
+                            if covered then None
+                            else try_optional_domain Strategy.cycle_folded
+                                (folded_caller_guard ~demands) in
                           let result, reusable = match folded with
                             | None -> (current, changed), false
                             | Some domain ->

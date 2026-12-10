@@ -735,6 +735,20 @@ let tests = "NumS" >::: [
         assert_equal ~printer:string_of_int 4 (List.length defs);
         assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
           (!chain_lps <= 6));
+  "the quadratic cycle's guard 0≤j seeds no caller cone (#435)" >:: (fun () ->
+    (* Every cone seed needs a guard row bounding one coordinate by another.
+       The lone row -j≤0 bounds j by no coordinate, so [cycle_caller] must
+       return [None] here and leave [folded_quadratic_cycle] to [cycle_folded]. *)
+    let v n = VNam (Int_sort, n) in
+    let params = [v "i"; v "j"] in
+    let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
+        | [Eq (_, term, _)] -> term | _ -> assert false) terms in
+    let fields = [field ["i + -1"; "j + -2 i + 1"]] in
+    let guard = numeric_formula "0≤j" in
+    let demands = List.map numeric_formula
+        ["i=1024 ∧ j=1048576"; "i=1024 ∧ 1048576≤j"; "i≤4 ∧ 16≤j"] in
+    assert_bool "the caller cone has no seed"
+      (Cycles.caller_cycle_guard ~params ~guard ~fields ~demands dummy_loc = None));
   "fold recognition stays in rationals when an isolated bound exceeds max_int" >:: (fun () ->
     let v n = VNam (Int_sort, n) and c = string_of_int max_int in
     let domain = numeric_formula
