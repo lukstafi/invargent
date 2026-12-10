@@ -233,6 +233,9 @@ let implies_cnj ?poset st cnj =
 
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
+(* A prenex block can contain both predicate parameters and foreign
+   universals. The port in #349 must check every tied rightmost universal
+   here and in [LatticeS]. *)
 let rightmost_var q vs =
   let elems = VarSet.elements vs in
   maximum ~leq:(fun v1 v2 -> q.cmp_v v1 v2 <> Right_of) elems

@@ -141,6 +141,42 @@ let run_new_search_fixture name () =
         ~cmp:(fun a b -> signature_tokens a = signature_tokens b)
         ~printer:Fun.id expected actual)
 
+let check_universal_ownership_tie sort leq =
+  let open Defs in
+  let module MS = Sorts.Make (struct
+    let sorts = [Sort.Sort (module SearchAdapters.Order_sort);
+                 Sort.Sort (module SearchAdapters.Lattice_sort)]
+  end) in
+  let check_names owned foreign =
+    let root = VNam (Type_sort, "root") and owner = VNam (Type_sort, "a") in
+    let bridge = VNam (sort, "bridge") in
+    let op, _ = Infer.prenexize
+        (Infer.Ex (VarSet.singleton root,
+                   All (VarSet.singleton foreign,
+                        All (VarSet.singleton owner,
+                             Ex (VarSet.singleton bridge, A []))))) in
+    let q, _ = Quantifier.create op in
+    q.add_bchi owner 0 ~posi:false ~chiK:false;
+    q.add_b_vs_of owner (VarMap.singleton owned owned);
+    let bvs = Quantifier.bparams ~include_postconds:false q in
+    assert_equal Same_quant (q.cmp_v owned foreign);
+    assert_bool "only the predicate parameter belongs to bvs"
+      (q.uni_v owned && q.uni_v foreign
+       && VarSet.mem owned bvs && not (VarSet.mem foreign bvs));
+    let lower = leq foreign bridge and upper = leq bridge owned in
+    ignore (MS.split false ~avs:[] [upper] ~bvs q);
+    let error =
+      Terms.NoAnswer
+        (sort, String.capitalize_ascii (sort_str sort) ^ " quantifier violation",
+         None, dummy_loc) in
+    (* The lower bound enters the residual. The upper bound can then
+       constrain the two universals together through [bridge]. *)
+    assert_raises error
+      (fun () -> ignore (MS.split false ~avs:[] [lower; upper] ~bvs q)) in
+  let first = VNam (sort, "first") and second = VNam (sort, "second") in
+  check_names first second;
+  check_names second first
+
 let tests = "Search" >::: [
   "Phase.facts matches Invariants.disj_step across rounds 0..11 with and without restarts" >:: (fun () ->
       let default_ds = Array.copy Invariants.disj_step in
@@ -660,6 +696,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_equal ~printer:string_of_int 0 q1_after_retry.rounds_left;
       assert_bool "over-budget retried Nonrecursive_branches (entries=4) must stop"
         (Option.is_none (Phase.next s3 q1_after_retry prolog_ev)));
+
+  "#385: Order Split rejects a derived bound across a universal ownership tie" >:: (fun () ->
+      OrderDefs.with_order OrderDefs.empty_poset (fun () ->
+          check_universal_ownership_tie Defs.Order_sort (fun u v ->
+              Terms.A (Order_atom (OrderDefs.Leq (OVar u, OVar v, Defs.dummy_loc))))));
+
+  "#385: Lattice Split rejects a derived bound across a universal ownership tie" >:: (fun () ->
+      LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
+          check_universal_ownership_tie Defs.Lattice_sort (fun u v ->
+              Terms.A (Lattice_atom (LatticeDefs.Leq (LVar u, LVar v, Defs.dummy_loc))))));
 
   "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
       let module MS = Sorts.Make (struct
