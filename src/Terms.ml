@@ -460,7 +460,9 @@ exception Contradiction of sort * string * (typ * typ) option * loc
 
 (* Every [Alien (Num_term _)] has numeric sort ([Int_sort] or [Num_sort]) and
    [TVar v] has sort [var_sort v], so matching here decides numeric sort
-   without invoking [NumDefs.term_sort] and its polynomial expansion limit. *)
+   without invoking [NumDefs.term_sort] and its polynomial expansion limit.
+   Wherever [typ_sort t] terminates, [num_term_of t <> None] agrees with
+   [is_numeric_sort (typ_sort t)]. *)
 let num_term_of = function
   | Alien (Num_term t) -> Some t
   | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
@@ -2232,9 +2234,6 @@ let connected ?(validate=fun _ -> ()) target (vs, phi) =
     pr_formula ans; *]*)
   VarSet.elements (VarSet.inter (fvs_formula ans) (vars_of_list vs)),
   ans
-
-let var_not_left_of q v t =
-  VarSet.for_all (fun w -> q.cmp_v v w <> Left_of) (fvs_typ t)
 
 (* If [v] is not a [bvs] parameter, the LHS variable has to be
    existential and not upstream (i.e. left of) of any RHS universal

@@ -273,10 +273,7 @@ let is_pred_atom = function
 (** Second-order atoms other than predicate applications ([PredVarB],
     [NotEx], [RetType]) have no first-order reading and raise
     [Unprintable]. *)
-let num_of_typ = function
-  | TVar v when is_numeric_sort (var_sort v) -> Some (NumDefs.Lin (1, 1, v))
-  | Alien (Num_term t) -> Some t
-  | _ -> None
+let num_of_typ = Terms.num_term_of
 
 let fields = ref (fun (_ : cns_name) (_ : int) -> None)
 
