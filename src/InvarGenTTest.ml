@@ -1378,6 +1378,16 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       | exception Defs.Report_toplevel (msg, Some loc) ->
         assert_bool msg (contains msg "typed hole");
         assert_equal ~printer:string_of_int 30 loc.Defs.beg_pos.pos_lnum);
+  "#432: a variable of an enclosing local written scheme is not any type" >:: (fun () ->
+      assert_hole_report {hole|let outer = fun y -> let rec g : ∀a. Integer 0 → a = fun x -> ? in g
+|hole} {hole|File "<src>", line 1, characters 66-67:
+Hole in outer : ∀a, b. a → Integer 0 → b
+  goal: c
+  y : a
+  g : ∀s. Integer 0 → s
+  x : Integer 0
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

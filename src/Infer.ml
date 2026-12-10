@@ -720,6 +720,9 @@ let necessary_contract gamma anchor body =
 type guard_observation =
   | Evaluated of cnstrnt
   | Entered_let of cnstrnt * typ * atom * (cns_name * formula) list
+  | Rigid of VarSet.t
+  (** The variables of an enclosing local written scheme, which a hole in
+      its definition cannot choose (#432); built only for hole reports. *)
 
 (* What constraint generation saw at a hole (#432): its expected type, the
    observations of the enclosing patterns, guards and lets, the atoms of the
@@ -759,7 +762,8 @@ let guard_context contracts observations =
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
       let facts, openings = collect acc cn in
-      facts, (rhs, plain, packages, A []) :: openings in
+      facts, (rhs, plain, packages, A []) :: openings
+    | Rigid _ -> acc in
   let rec close (facts, openings) =
     let solved = unify ~use_quants:false empty_q facts in
     let open_one ((added, waiting) as acc) ((rhs, plain, packages, sub) as opening) =
@@ -1243,7 +1247,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A hole in the definition may assume its written precondition. Guard
          collection keeps its own observations. *)
       let def_scope = if holes <> None
-        then lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope else scope in
+        then lazy (Rigid (vars_of_list vs))
+             :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
+        else scope in
       let cn1, e1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
       let cn2, e2 = aux_in scope ?call gamma t e2 in
@@ -1482,7 +1488,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           | Evaluated cn -> shallow_atoms [] cn
           | Entered_let (cn, rhs, plain, packages) ->
             Eqty (rhs, rhs, dummy_loc) :: plain
-            :: shallow_atoms (List.concat_map snd packages) cn) h.hole_scope in
+            :: shallow_atoms (List.concat_map snd packages) cn
+          | Rigid vs ->
+            VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs [])
+          h.hole_scope in
       let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
           (VarSet.union (fvs_typ h.hole_goal)
              (fvs_formula (observed @ !(h.hole_requires)))) h.hole_gamma in
@@ -2106,7 +2115,8 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
         | TCons ((Extype _ as tag), _) when List.mem_assoc tag packages ->
           List.assoc tag packages
         | _ -> [plain] in
-      shallow_atoms entered cn in
+      shallow_atoms entered cn
+    | Rigid _ -> [] in
   let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
   let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
@@ -2206,6 +2216,15 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
         else {Holes.name; scheme = sch; local = false})
         (List.filter fresh_name (before_builtins h.hole_outer)) in
     let goal = solve_typ h.hole_goal in
+    (* A variable of an enclosing local written scheme is rigid: the hole
+       cannot choose it. *)
+    let rigid = List.fold_left (fun acc o -> match Lazy.force o with
+        | Rigid vs -> VarSet.fold (fun v acc -> VarSet.union acc
+                                      (fvs_typ (solve_typ (TVar v)))) vs acc
+        | Evaluated _ | Entered_let _ -> acc) VarSet.empty h.hole_scope in
+    let goal_rigid = match goal with
+      | TVar v -> VarSet.mem v rigid
+      | _ -> false in
     let visible = List.fold_left (fun vs b ->
         let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
         (VarSet.union nice_names (fvs_typ goal)) locals in
@@ -2280,7 +2299,8 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
     let any_type = match goal with
       | TVar v when var_sort v = Type_sort ->
         let _, _, sch_ty = scheme in
-        not (written && VarSet.mem v (fvs_typ sch_ty))
+        not goal_rigid
+        && not (written && VarSet.mem v (fvs_typ sch_ty))
         && not (VarSet.mem v (fvs_formula (given @ requires)))
         && not (List.exists (fun b -> let _, _, ty = b.Holes.scheme in
                               VarSet.mem v (fvs_typ ty)) locals)
