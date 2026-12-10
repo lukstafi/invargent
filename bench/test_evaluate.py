@@ -88,26 +88,30 @@ def run_compare(baseline, rerun, *extra_args):
     )
 
 
-def run_evaluate(cli_args, env=None):
-    return subprocess.run(
-        [sys.executable, "-B", EVALUATE_PY] + cli_args,
+def run_bench(script, cli_args, env):
+    proc = subprocess.run(
+        [sys.executable, "-B", script] + cli_args,
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
         timeout=180,
     )
+    # CPython reports these exceptions on stderr when a file finalizer
+    # raises, and the child can still exit successfully. Read only the
+    # unclosed-file diagnostic from these two drivers' captured stderr.
+    if any(line.startswith("ResourceWarning: unclosed file ")
+           for line in proc.stderr.splitlines()):
+        raise AssertionError(proc.stderr)
+    return proc
+
+
+def run_evaluate(cli_args, env=None):
+    return run_bench(EVALUATE_PY, cli_args, env)
 
 
 def run_floor(cli_args, env=None):
-    return subprocess.run(
-        [sys.executable, "-B", FLOOR_PY] + cli_args,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+    return run_bench(FLOOR_PY, cli_args, env)
 
 
 def _parse_tex_macros(tex_text):
