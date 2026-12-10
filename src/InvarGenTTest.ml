@@ -2262,7 +2262,18 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:("-no_ml output:\n" ^ out) ~printer:pr_process_status
               (Unix.WEXITED 0) status;
             assert_bool ("the long .gadti names x:\n" ^ out)
-              (contains (input_file (Filename.chop_suffix source ".gadt" ^ ".gadti")) "val x")));
+              (contains (input_file (Filename.chop_suffix source ".gadt" ^ ".gadti")) "val x");
+            (* The long name still gets a sibling, not the in-place write. *)
+            let path = Filename.concat dir (String.make 249 'b' ^ ".gadti") in
+            let seen = ref true in
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path
+                  (fun ppf () ->
+                     Format.pp_print_string ppf "val f : Int";
+                     Format.pp_print_flush ppf ();
+                     seen := Sys.file_exists path;
+                     raise Exit) ());
+            assert_bool "mid-write, a 255-byte name is absent" (not !seen)));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
