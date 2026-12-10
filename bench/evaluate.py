@@ -139,19 +139,14 @@ verdicts are set beside those of the default export and beside InvarGenT's
 own answer, and go to entry_any.csv and entry_any.md; the files of the
 default run are left alone. The comparison reads the InvarGenT Horn
 export's header and SMT-LIB S-expressions, top-level `val` signatures for
-display, and checker diagnostics for the answer cross-check. To compare
-default and `any` exports, `clauses_of` parses SMT-LIB 2 S-expressions
-(ignoring `;` comments and whitespace), alpha-normalizes `forall`,
-`exists`, and `let` binders (requiring symbol binder names, ordering
-quantifier binders by first free occurrence in the body and unused
-binders by sort). If the comparison encounters malformed syntax, a
-malformed binder list, or nesting beyond Python's recursion limit,
-`entry_any` records the failure in `any_export_note` and leaves
-`entries_differ` blank. Solver checks still run on the export.
-`clauses_of` does not rewrite `define-fun` parameters, sort expressions,
-term attributes (`!`), `match` binders, or operator operand order. It
-displays root
-preconditions only for names with a single signature. A passing `any`
+display, and checker diagnostics for the answer cross-check. The default
+and `any` exports are compared clause by clause through `clauses_of`,
+whose docstring states what it normalizes and what it leaves alone. If the
+comparison encounters malformed syntax, a malformed binder list, or
+nesting beyond Python's recursion limit, `entry_any` records the failure
+in `any_export_note` and leaves `entries_differ` blank. Solver checks
+still run on the export. The comparison displays root preconditions only
+for names with a single signature. A passing `any`
 check predicts sat. Only a passing default check and reported failures
 at entry obligations predict unsat. An export is usable once its clause
 counts and final check-sat are present. A completed run without a usable
@@ -1062,57 +1057,75 @@ def _smt_binding_pairs(expr):
     return head, pairs, expr[2]
 
 
-def _smt_collect_free_syms(expr, bound):
-    if isinstance(expr, str):
-        return set() if expr in bound else {expr}
-    if not expr:
-        return set()
-    head = expr[0]
-    if head in ("forall", "exists"):
-        _, pairs, body = _smt_binding_pairs(expr)
-        res = set()
-        inner = set(bound)
-        for name, sort_expr in pairs:
-            inner.add(name)
-            res |= _smt_collect_free_syms(sort_expr, set())
-        res |= _smt_collect_free_syms(body, inner)
-        return res
-    if head == "let":
-        _, pairs, body = _smt_binding_pairs(expr)
-        res = set()
-        inner = set(bound)
-        for name, rhs in pairs:
-            res |= _smt_collect_free_syms(rhs, bound)
-            inner.add(name)
-        res |= _smt_collect_free_syms(body, inner)
-        return res
-    res = set()
-    for sub in expr:
-        res |= _smt_collect_free_syms(sub, bound)
-    return res
+class _SmtBinder:
+    """One binder of a `forall`, `exists` or `let`. `first` is the position
+    of the first symbol that resolves to it; `fresh` is its canonical name."""
+
+    __slots__ = ("first", "fresh")
+
+    def __init__(self):
+        self.first = None
+        self.fresh = None
 
 
-def _smt_collect_first_occurrences(expr, targets, shadowed, order):
-    if isinstance(expr, str):
-        if expr in targets and expr not in shadowed and expr not in order:
-            order.append(expr)
-        return
-    if not expr:
-        return
-    head = expr[0]
-    if head in ("forall", "exists"):
-        _, pairs, body = _smt_binding_pairs(expr)
-        inner = shadowed | {name for name, _ in pairs}
-        _smt_collect_first_occurrences(body, targets, inner, order)
-    elif head == "let":
-        _, pairs, body = _smt_binding_pairs(expr)
-        for _, rhs in pairs:
-            _smt_collect_first_occurrences(rhs, targets, shadowed, order)
-        inner = shadowed | {name for name, _ in pairs}
-        _smt_collect_first_occurrences(body, targets, inner, order)
-    else:
-        for sub in expr:
-            _smt_collect_first_occurrences(sub, targets, shadowed, order)
+def _smt_resolve_binders(expr):
+    """The one scoping pass over `forall`, `exists` and `let`.
+
+    Returns `(tree, free)`. In `tree`, each symbol bound by one of these
+    forms becomes its `_SmtBinder`, a quantifier or `let` becomes a tuple
+    `(head, [(binder, sort or resolved rhs), ...], resolved body)`, and other
+    lists stay lists. `free` holds every unbound symbol and every symbol of
+    a quantifier's sort. A `let` resolves its right-hand sides in the outer
+    scope. Symbols are visited in pre-order, so a binder's `first` orders it
+    by its first occurrence in its body.
+    """
+    free = set()
+    clock = [0]
+
+    def scoped(env, names, binders, body):
+        # One environment for the whole walk: install the binders, resolve
+        # the body, then restore what they shadowed. Binder names are
+        # distinct, and no binding maps to None.
+        shadowed = [(name, env.get(name)) for name in names]
+        env.update(zip(names, binders))
+        resolved = walk(body, env)
+        for name, old in shadowed:
+            if old is None:
+                del env[name]
+            else:
+                env[name] = old
+        return resolved
+
+    def walk(node, env):
+        if isinstance(node, str):
+            binder = env.get(node)
+            if binder is None:
+                free.add(node)
+                return node
+            if binder.first is None:
+                binder.first = clock[0]
+            clock[0] += 1
+            return binder
+        if not node:
+            return []
+        head = node[0]
+        if head in ("forall", "exists"):
+            _, pairs, body = _smt_binding_pairs(node)
+            for _, sort_expr in pairs:
+                walk(sort_expr, {})
+            binders = [(_SmtBinder(), sort_expr) for _, sort_expr in pairs]
+            return (head, binders, scoped(env, [name for name, _ in pairs],
+                                          [b for b, _ in binders], body))
+        if head == "let":
+            _, pairs, body = _smt_binding_pairs(node)
+            # Every right-hand side sees the outer scope, before any of
+            # this let's binders is installed.
+            bindings = [(_SmtBinder(), walk(rhs, env)) for _, rhs in pairs]
+            return (head, bindings, scoped(env, [name for name, _ in pairs],
+                                           [b for b, _ in bindings], body))
+        return [walk(sub, env) for sub in node]
+
+    return walk(expr, {}), free
 
 
 def _smt_format_sexp(expr):
@@ -1126,7 +1139,7 @@ def _smt_alpha_normalize(expr):
     S-expression. Quantifier binders are ordered by first free occurrence in
     the body (then unused binders by sort) so counter shifts across digit
     boundaries do not alter the canonical form."""
-    free = _smt_collect_free_syms(expr, set())
+    tree, free = _smt_resolve_binders(expr)
     counter = [0]
 
     def fresh():
@@ -1137,42 +1150,32 @@ def _smt_alpha_normalize(expr):
             if cand not in free and ("_v%d" % idx) not in free:
                 return cand
 
-    def go(node, env):
+    def go(node):
         if isinstance(node, str):
-            return env.get(node, node)
-        if not node:
-            return []
-        head = node[0]
-        if head in ("forall", "exists"):
-            _, pairs, body = _smt_binding_pairs(node)
-            sorts = dict(pairs)
-            order = []
-            _smt_collect_first_occurrences(body, set(sorts), set(), order)
-            unused = sorted(
-                (name for name in sorts if name not in order),
-                key=lambda name: _smt_format_sexp(sorts[name]),
-            )
-            ordered = order + unused
-            env2 = dict(env)
-            new_binders = []
-            for name in ordered:
-                nv = fresh()
-                env2[name] = nv
-                new_binders.append([nv, sorts[name]])
-            return [head, new_binders, go(body, env2)]
+            return node
+        if isinstance(node, _SmtBinder):
+            return node.fresh
+        if isinstance(node, list):
+            return [go(sub) for sub in node]
+        head, binders, body = node
         if head == "let":
-            _, pairs, body = _smt_binding_pairs(node)
             new_bindings = []
-            env2 = dict(env)
-            for name, rhs in pairs:
-                norm_rhs = go(rhs, env)
-                nv = fresh()
-                env2[name] = nv
-                new_bindings.append([nv, norm_rhs])
-            return [head, new_bindings, go(body, env2)]
-        return [go(sub, env) for sub in node]
+            for binder, rhs in binders:
+                norm_rhs = go(rhs)
+                binder.fresh = fresh()
+                new_bindings.append([binder.fresh, norm_rhs])
+            return [head, new_bindings, go(body)]
+        used = sorted((b for b in binders if b[0].first is not None),
+                      key=lambda b: b[0].first)
+        unused = sorted((b for b in binders if b[0].first is None),
+                        key=lambda b: _smt_format_sexp(b[1]))
+        new_binders = []
+        for binder, sort_expr in used + unused:
+            binder.fresh = fresh()
+            new_binders.append([binder.fresh, sort_expr])
+        return [head, new_binders, go(body)]
 
-    return _smt_format_sexp(go(expr, {}))
+    return _smt_format_sexp(go(tree))
 
 
 def clauses_of(path):
@@ -1180,9 +1183,10 @@ def clauses_of(path):
 
     Reads SMT-LIB 2 commands from `path`, ignoring `;` comments and
     whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
-    Does not rewrite `define-fun` parameters, sort expressions, term
-    attributes (`!`), `match` binders, or commutative/associative operand
-    order. Raises `ValueError` on malformed S-expressions or binder lists
+    Binder names must be symbols. Quantifier binders are ordered by their
+    first free occurrence in the body, and unused ones by sort. Does not
+    rewrite `define-fun` parameters, sort expressions, term attributes
+    (`!`), `match` binders, or commutative/associative operand order. Raises `ValueError` on malformed S-expressions or binder lists
     and `RecursionError` on nesting beyond Python's recursion limit.
     """
     return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]

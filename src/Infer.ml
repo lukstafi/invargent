@@ -4658,8 +4658,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let base_layers = solve_item_layers ~propose_call ~refutation ~admitted in
         let has_value_pattern_layers =
           new_ex_types = [] && signature_target defsig = None && lambda_depth e > 0 in
-        (* Layer 7: value_patterns on failure. *)
-        let layer7 =
+        (* Layer 6: value_patterns on failure. *)
+        let layer6 =
           if not has_value_pattern_layers then []
           else [
             make_layer [
@@ -4690,9 +4690,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
-        (* Layer 8: combined_guards and value_patterns on answer in one layer
-           over layers 1..7, so value_patterns never re-enters improvement. *)
-        let layer8 =
+        (* Layer 7: combined_guards and value_patterns on answer in one layer
+           over layers 1..6, so value_patterns never re-enters improvement. *)
+        let layer7 =
           if not has_value_pattern_layers then []
           else [
             make_layer
@@ -4806,7 +4806,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             ]
           | _ -> [] in
         let layers =
-          base_layers @ layer7 @ layer8 @ [guard_limit_boundary] @
+          base_layers @ layer6 @ layer7 @ [guard_limit_boundary] @
           alias_layer @ extra_layers in
         Fun.protect
           ~finally:(fun () ->
@@ -4860,7 +4860,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 with Contradiction (sort, _, _, _) when is_arm && sort <> Type_sort ->
                   (* An unreachable refutable pattern allowed through by
                      [-allow_dead_code] or [on_unreachable_arm] still needs
-                     structural bindings for its pattern variables. *)
+                     structural bindings for its pattern variables. The fallback
+                     solves only [exeqs], the constructor-result equations
+                     that bind them. [constr_gen_let]'s [type_cn] separately
+                     checks that the scrutinee's type fits the pattern, with
+                     indices erased, over fresh variables. Constraints the
+                     constructors put on existential fields are dropped. *)
                   separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q
                     (subst_formula sb exeqs) in
               let exsb = update_sb ~more_sb:exsb sb in
