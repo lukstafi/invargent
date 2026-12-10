@@ -3608,18 +3608,6 @@ let pick = efunction
         run_example "variable_width_interval";
       "required verdict for moving_interval_guard: a guard can move with an observed input" >::
         run_example "moving_interval_guard";
-      "required verdict diagnostics include the solver version and limits" >:: (fun () ->
-        let source = "let id : ∀i. Integer i → Integer i = fun x -> x" in
-        let saved = !Checker.rlimit in
-        Checker.rlimit := 1;
-        Fun.protect ~finally:(fun () -> Checker.rlimit := saved) @@ fun () ->
-        match run_required_verdict "<inline>" (fun () -> infer_source source) with
-        | _ -> assert_failure "expected resource exhaustion at a limit of 1"
-        | exception Checker.Rejected { refuted = false; msg; _ } ->
-          assert_bool msg (contains msg "<inline> ran with z3 (:version \"");
-          assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")
-        | exception Checker.Rejected { refuted = true; msg; _ } ->
-          assert_failure ("expected an undecided verdict, got:\n" ^ msg));
       "one recursive opening cannot take a different key for each guard" >:: (fun () ->
         assert_rejects
           "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
@@ -3740,15 +3728,13 @@ let pick = efunction
       "an abstract integer index keeps a separating key available" >:: (fun () ->
         let fixture = input_file (example_path "moving_native_menu" ^ ".gadt") in
         let source sort index =
-          let integer_arg = "Integer i →" in
-          let argument = "Flag " ^ index ^ " →" in
-          let observe = "external let observe : ∀i. " in
+          let argument = "Flag " ^ index in
           fixture
-          |> replace_all ~sub:integer_arg ~by:argument
-          |> replace_all ~sub:(observe ^ argument) ~by:(observe ^ integer_arg)
-          |> replace_all ~sub:observe
+          |> replace_all ~sub:"external let seed"
             ~by:("datatype Flag : " ^ sort ^ "\n" ^
-                 "datacons Off : Flag 0\ndatacons On : Flag 1\n\n" ^ observe)
+                 "datacons Off : Flag 0\ndatacons On : Flag 1\n\nexternal let seed")
+          |> replace_all ~sub:"]. Integer i →" ~by:("]. " ^ argument ^ " →")
+          |> replace_all ~sub:"Integer i → Nat" ~by:(argument ^ " → Nat")
           |> replace_all ~sub:"run 0 (S Z)" ~by:"run Off (S Z)"
           |> replace_all ~sub:"run 1 (S Z)" ~by:"run On (S Z)"
           |> replace_all ~sub:"∀i[" ~by:("∀" ^ index ^ "[")

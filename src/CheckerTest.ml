@@ -1023,6 +1023,23 @@ let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
           (not (List.exists (fun line ->
                String.starts_with ~prefix:"(check-sat-using " line && contains line "(try-for ")
                (String.split_on_char '\n' logged))));
+    "required verdict diagnostics include the solver version and limits" >:: (fun () ->
+        let items = annotated {|
+external let need : ∀n, m[n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
+let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) → Bool =
+  fun (x, _, y) -> need x y
+|} in
+        Checker.check_program items;
+        let saved = !Checker.rlimit in
+        Checker.rlimit := 1;
+        Fun.protect ~finally:(fun () -> Checker.rlimit := saved) @@ fun () ->
+        match InvarGenTTest.run_required_verdict "<inline>" (fun () -> Checker.check_program items) with
+        | () -> assert_failure "expected resource exhaustion at a limit of 1"
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_bool msg (contains msg "<inline> ran with z3 (:version \"");
+          assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")
+        | exception Checker.Rejected { refuted = true; msg; _ } ->
+          assert_failure ("expected an undecided verdict, got:\n" ^ msg));
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
