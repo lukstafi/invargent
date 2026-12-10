@@ -542,15 +542,20 @@ let taut_atom_or_undir_opti = function
   | Subopti (t1, t2, _)
   | Opti (t1, t2, _) -> direct_opti t1 t2 = None
 
-let is_zero_term t =
-  match flatten_with_extra t with
-  | [], [], (0, _) -> true
+(* Structural zero, as [pr_term] prints it; folds no constants, so it
+   cannot overflow. *)
+let rec is_zero_term t =
+  match strip_zero_addends t with
+  | Cst (0, _) | Lin (0, _, _) -> true
+  | Add ts -> List.for_all is_zero_term ts
+  | Mul ts -> List.exists is_zero_term ts
   | _ -> false
 
 (* [t ≤ 0] with the variables of negative coefficient moved to the right,
    so that [k + -n ≤ 0] prints as [k ≤ n]. *)
 let leq_zero_sides t =
-  let vars, extra, (j, k) = flatten_with_extra t in
+  let vars, extra, (j, k) = flatten_with_extra (strip_zero_addends t) in
+  let vars = List.filter (fun (j, _, _) -> j <> 0) vars in
   let positive (j, k) = (j > 0) = (k > 0) in
   if j = min_int || List.exists (fun (j, _, _) -> j = min_int) vars
   then t, Cst (0, 1)
@@ -569,14 +574,15 @@ let leq_zero_sides t =
     pack (List.map (fun (j, k, v) -> Lin (-j, k, v)) right @ cst_right)
 
 (* The two sides of the inequality that [Opti (t1, t2)] states when one of
-   its terms is zero. [None] when neither is, or when a constant sum
-   overflows, as in [factor_opti]. *)
+   its terms is zero, [None] when neither is. When splitting the other
+   term overflows a constant sum, as in [factor_opti], it stays whole. *)
 let opti_leq_sides t1 t2 =
-  try
-    if is_zero_term t1 then Some (leq_zero_sides t2)
-    else if is_zero_term t2 then Some (leq_zero_sides t1)
-    else None
-  with Failure msg when msg="int_of_big_int" -> None
+  let sides t =
+    try leq_zero_sides t
+    with Failure msg when msg="int_of_big_int" -> t, Cst (0, 1) in
+  if is_zero_term t1 then Some (sides t2)
+  else if is_zero_term t2 then Some (sides t1)
+  else None
 
 let pr_atom ppf = function
   | Eq (t1, t2, _) ->
