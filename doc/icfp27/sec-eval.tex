@@ -73,7 +73,7 @@ There are \NAllUnexpected{} such cases.
 
 \subsection{Q2: The checker}
 
-In the current manifest, the checker rejects \NAllChecker{} programs, recording \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks.
+In the current manifest, the checker rejects no program (\NAllChecker{} rejections: \NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks at the 60\,s solver time limit).
 Every answer the search returns on the \NAllPrograms{} manifest programs is therefore certified.
 
 The checker's role still shows up in the exact-division controls of \S\ref{sec:eval-liquid}, where it refutes all 14 controls whose search returns an answer.
@@ -120,7 +120,7 @@ Under the existential contract, the eight programs without a division primitive 
 Inline calls in \texttt{heapsort} and \texttt{fft} fail to type until their existential results are opened with \texttt{let}.
 Once those calls are \texttt{let}-bound, both \texttt{heapsort} and \texttt{fft} check without type annotations.
 Under the universal contract, \texttt{heapsort} and all five \texttt{fft} fixtures check without \texttt{let}-binding or annotations, while \texttt{bsearch} fails to converge.
-Across the 15 division-calling tier programs, 8 generated universal variants check, including two \texttt{bsearch} variants that narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 7/2$ and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$).
+Across the 15 division-calling tier programs, 9 generated universal variants check, including three \texttt{bsearch} variants that narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 7/2$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft} (whose four inline-calling tier rows therefore export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body).
 Whenever inference returned an answer, the checker verified it under the stated types of the external primitives.
@@ -203,7 +203,7 @@ Exact halving has the type $\forall n.\,\Integer(2n)\to\Integer(n)$ and is defin
 \S\ref{sec:eval-liquid} lists the experiment with floor bounds.
 
 \paragraph{Limits and machines}
-The checker's verdict can depend on the solver's limits, and \NCheckerUndecided{} rejections are of this kind.
+The checker's verdict can depend on the solver's limits, though none of the manifest's checks are undecided at the 60\,s evaluation limit (\NCheckerUndecided{} of \NAllPrograms{}).
 The solvers' limit of 60\,s is shorter than the 180\,s we give our own search.
 The longest accepted compiler run takes \NAllMaxTime\,s, including the checker.
 The solvers run in their default configurations, and a tuned configuration could solve more.
