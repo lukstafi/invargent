@@ -87,9 +87,10 @@ let expected_rejections : (string * string) list = [
 
 (** Fixtures whose every obligation reaches the solver without a
     quantifier, because the search exports its witnesses (#44): the checker
-    must accept them on any machine. An undecided obligation fails such a
-    fixture instead of falling back to the unchecked run (#39), because
-    that fallback skips the count of quantified queries (#448). *)
+    must accept them on any machine. As for [must_decide], the checker uses
+    the solver's resource limit alone, and an undecided obligation fails the
+    fixture instead of falling back to the unchecked run (#39): that
+    fallback skips the count of quantified queries (#448). *)
 let quantifier_free = [
   "limit_result_keys";
   "folded_cyclic_value"; "inferred_folded_cycle"; "weighted_prefix_cycle";
@@ -202,7 +203,8 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
     verif_res
   | None when decide -> run_required_verdict name run_checked
   | None ->
-    match run_checked () with
+    match (if unquantified then run_required_verdict name run_checked
+           else run_checked ()) with
     | res -> res
     | exception Checker.Rejected { refuted = false; msg; _ } when unquantified ->
       assert_failure (Printf.sprintf
@@ -1017,27 +1019,36 @@ let tests =
         (* At a resource limit of 1 the checker decides nothing. Unlisted, the
            fixture passes through the unchecked fallback (#39); listed as
            quantifier-free, it must fail, since that fallback would skip the
-           count of quantified queries (#448). *)
+           count of quantified queries (#448). Both halves run without a wall
+           clock, so the resource limit alone leaves the check undecided, and
+           with the fixture's own abduction budget (bench/programs.tsv). *)
         let name = "limit_result_keys" in
         assert_bool (name ^ " is quantifier-free") (List.mem name quantifier_free);
         let file = example_path name in
         let search = selected_search () in
-        let rlimit = !Checker.rlimit in
+        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms
+        and abd = !NumS.abd_timeout_count in
         let run quantifier_free =
           Terms.reset_state ();
           Infer.reset_state ();
           with_scratch_copy file (fun out ->
               ignore (run_fixture ~quantifier_free
                         ~search ~do_ml:false ~full_annot:false file out)) in
-        Fun.protect ~finally:(fun () -> Checker.rlimit := rlimit) (fun () ->
+        Fun.protect ~finally:(fun () ->
+            Checker.rlimit := rlimit;
+            Checker.timeout_ms := timeout;
+            NumS.abd_timeout_count := abd) (fun () ->
+            NumS.abd_timeout_count := 40;
             run [name];
             Checker.rlimit := 1;
+            Checker.timeout_ms := 0;
             run [];
             match run [name] with
             | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide")));
+              assert_bool msg (contains msg "the solver could not decide");
+              assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")));
       "fixture basenames select both fixture runners through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         List.iter (fun name ->
