@@ -1,5 +1,6 @@
 (* Regression fixture for #331: pattern-bound index in [d_eqs] links branch B's
-   inequality conclusion [n_pat <= 0] to branch A's [Subopti_w] candidate on k. *)
+   inequality conclusion [n_pat <= 0] to branch A's [Subopti_w] candidate on k.
+   A's min bound and B's inequality make B unreachable (#383). *)
 datatype Branch : int * int
 datacons A0 : ∀i, k. Branch (i, k)
 datacons B : ∀i, k [1 ≤ i]. Integer k ⟶ Branch (i, k)
