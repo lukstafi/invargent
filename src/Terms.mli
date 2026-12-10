@@ -593,6 +593,10 @@ val check_scheme_sorts :
 val constructor_parameters :
   (cns_name -> Defs.sort list option) -> (Defs.sort -> Defs.var_name) ->
   cns_name -> typ list -> lc -> Defs.var_name list * formula
+(** The variables a [let] pattern binds, comma-separated, or ["_"]. *)
+val item_name_of_pat : pat -> string
+(** The name and location of a source item, as diagnostics report it. *)
+val struct_item_name_loc : struct_item -> string * Defs.loc
 val check_source_sorts : struct_item list -> struct_item list
 val order_of_struct_items : struct_item list -> OrderDefs.poset
 val order_of_annot_items : annot_item list -> OrderDefs.poset

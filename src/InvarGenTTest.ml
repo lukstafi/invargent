@@ -3177,6 +3177,29 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           InvarGenT.check_annotated annot;
           assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
+        "#439: an identity on a product index of two sums" >:: (fun () ->
+          let source n =
+            let xs = List.init n (Printf.sprintf "x%d")
+            and ys = List.init n (Printf.sprintf "y%d") in
+            let product = Printf.sprintf "(%s) * (%s)"
+                (String.concat " + " xs) (String.concat " + " ys) in
+            Printf.sprintf "let rec large : ∀%s. Num (%s) → Num (%s) = fun v -> v"
+              (String.concat ", " (xs @ ys)) product product in
+          (* 3,600 monomials fit the numeric solver's expansion limit. *)
+          let schemes, annot = infer_source (source 60) in
+          assert_equal ~printer:(fun s -> s) "∀x. Num x → Num x"
+            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "large" schemes));
+          check_and_run annot;
+          (* Type abduction classifies the 4,225-monomial product from its
+             factors. The numeric solver still expands it and reaches its limit,
+             which is reported at the definition. The refusal records that cap,
+             not a typing verdict: with a cap of 8,192 the identity is inferred
+             as above. *)
+          match infer_source (source 65) with
+          | exception Defs.Report_toplevel (msg, Some loc)
+            when msg = NumS.solver_size_limit_msg ^ " in the definition of large" ->
+            assert_equal ~printer:string_of_int 1 loc.Defs.beg_pos.Lexing.pos_lnum
+          | _ -> assert_failure "expected the solver's size limit at the definition");
       ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->

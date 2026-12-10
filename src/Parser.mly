@@ -360,6 +360,7 @@ let finalize_program raw_items =
                    List.map (resolve_local_schemes VarSet.empty) tests, loc)
       | Ready item -> item
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
+        NumDefs.locate_poly_limit (cns_str n) loc @@ fun () ->
         let lattice = !cur_lattice in
         let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
         let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in

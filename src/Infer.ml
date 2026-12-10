@@ -3031,14 +3031,6 @@ let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc
     reusable_schemes = if reusable then [scheme] else [];
   }
 
-let item_name_of_pat p =
-  let rec collect acc = function
-    | PVar (x, _) -> x :: acc
-    | PAnd (p1, p2, _) -> collect (collect acc p2) p1
-    | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
-    | Zero | One _ -> acc in
-  match collect [] p with [] -> "_" | xs -> String.concat "," xs
-
 let update_new_ex_types q new_ex_types _sb _sb_chi =
   let more_items = ref [] in
   List.iter
@@ -4977,18 +4969,20 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        (try infer_one source rest with Not_found ->
+        let item_name_loc () = struct_item_name_loc (snd source) in
+        (* A size limit that escapes the item's search names the item. *)
+        let size_limit msg =
+          let name, loc = item_name_loc () in
+          raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc)) in
+        (try infer_one source rest with
+         | Not_found ->
            let backtrace = Printexc.get_raw_backtrace () in
-           let name, loc = match snd source with
-             | LetRecVal (_, x, _, _, _, loc)
-             | PrimVal (_, x, _, _, loc) -> x, loc
-             | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
-             | OrderDecl (_, _, loc) -> "order", loc
-             | LatticeDecl (_, _, loc) -> "lattice", loc
-             | TypConstr (_, tag, _, loc)
-             | PrimTyp (_, tag, _, _, loc)
-             | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
-           raise (Internal_inference_error (name, loc, backtrace)));
+           let name, loc = item_name_loc () in
+           raise (Internal_inference_error (name, loc, backtrace))
+         | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
+           size_limit msg
+         | NumS.Projection_limit ->
+           size_limit NumS.solver_size_limit_msg);
         infer_items rest in
     infer_items prog;
     if !time_toplevel then

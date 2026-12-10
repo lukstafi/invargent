@@ -141,8 +141,13 @@ let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
 let max_poly_monomials = 4096
 
-let poly_limit_exn () =
-  Report_toplevel ("Polynomial expansion exceeded term limit", None)
+let poly_limit_msg = "Polynomial expansion exceeded term limit"
+
+let poly_limit_exn () = Report_toplevel (poly_limit_msg, None)
+
+let locate_poly_limit name loc f =
+  try f () with Report_toplevel (msg, None) when msg = poly_limit_msg ->
+    raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc))
 
 let add_poly (left, left_cst) (right, right_cst) =
   let mons =
@@ -229,11 +234,56 @@ let rec integer_summands = function
   | Add terms | Mul terms -> List.for_all integer_summands terms
   | _ -> false
 
+let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
+
+(* The factors of a product, each expanded on its own. [None] stands for
+   the zero polynomial. A sum expands its summands in full, because their
+   monomials can cancel. *)
+let rec poly_factors fs = function
+  | Mul terms ->
+    List.fold_left (fun acc t ->
+        match acc with
+        | None -> None
+        | Some fs -> poly_factors fs t) (Some fs) terms
+  | Add [t] -> poly_factors fs t
+  | t ->
+    let p = poly_of_term t in
+    if is_zero_poly p then None else Some (p :: fs)
+
+(* The greatest rational that divides a nonzero polynomial to integer
+   coefficients: the gcd of the numerators over the lcm of the denominators. *)
+let poly_content (mons, cst) =
+  let add_coeff (num, den) c =
+    if Num.sign_num c = 0 then num, den else
+      let r = Ratio.normalize_ratio (Num.ratio_of_num c) in
+      let n = Big_int.abs_big_int (Ratio.numerator_ratio r)
+      and d = Ratio.denominator_ratio r in
+      Big_int.gcd_big_int num n, lcm_big_int den d in
+  let num, den =
+    MonMap.fold (fun _ c acc -> add_coeff acc c) mons
+      (add_coeff (Big_int.zero_big_int, Big_int.unit_big_int) cst) in
+  Num.div_num (Num.num_of_big_int num) (Num.num_of_big_int den)
+
+(* Over the rationals a product of nonzero polynomials mentions a variable
+   exactly when one of its factors does. By Gauss's lemma its content is the
+   product of the factors' contents. A product is therefore an integer
+   polynomial exactly when no factor mentions a rational variable and the
+   contents multiply to an integer, and the product itself is never
+   expanded. *)
+let integer_product t =
+  match poly_factors [] t with
+  | None -> true
+  | Some fs ->
+    List.for_all (fun (mons, _) -> MonMap.for_all (fun m _ -> Mon.is_int m) mons) fs &&
+    Num.is_integer_num
+      (List.fold_left (fun acc p -> Num.mult_num acc (poly_content p))
+         (Num.num_of_int 1) fs)
+
 let term_sort = function
   | Cst (j, k) when j mod k = 0 -> Int_sort
   | Lin (0, _, _) -> Int_sort
   | Lin (j, k, v) when var_sort v = Int_sort && j mod k = 0 -> Int_sort
-  | (Add _ | Mul _ as t) when integer_summands t || integer_poly (poly_of_term t) -> Int_sort
+  | (Add _ | Mul _ as t) when integer_summands t || integer_product t -> Int_sort
   | _ -> Num_sort
 
 let add_fraction j k m n =
