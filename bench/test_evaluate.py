@@ -4391,6 +4391,55 @@ class BudgetHintsTest(unittest.TestCase):
 
 
 class ParityTallyTest(unittest.TestCase):
+    def test_classify_suite_refuses_incomplete_evidence(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            old, new, annotations, out = (
+                os.path.join(scratch, name) for name in ("old", "new", "notes", "out")
+            )
+            case = "InvarGenT:0:Fixture:0:#93: caller"
+            worker = "2026-12-10T13:00:00+00:00 test#"
+
+            def write(path, value):
+                with open(path, "w", encoding="utf-8") as stream:
+                    stream.write(value)
+
+            def summary(status, failures):
+                return (
+                    f"{worker}01 E: Test {case} exited with an error.\n"
+                    f"{worker}00 I: Summary:\n"
+                    f"{worker}00 {status}\n"
+                    + "".join(f"{worker}00 I: {name}: {count}.\n" for name, count in (
+                        ("Cases", 1), ("Tried", 1), ("Failures", failures),
+                        ("Errors", 0), ("Skip", 0), ("Todo", 0), ("Timeout", 0),
+                    ))
+                )
+
+            passed = summary(f"I: Test {case} is successful.", 0)
+            failed = summary(f"E: Test {case} has failed.", 1)
+            header = "case\tclassification\tevidence\n"
+            write(old, passed)
+            write(new, failed)
+            write(annotations, header + f"{case}\tmissing piece\tExample evidence.\n")
+            command = [sys.executable, PARITY_TALLY_PY, "classify-suite",
+                       old, new, annotations, "--out", out]
+
+            def run():
+                return subprocess.run(command, capture_output=True, text=True)
+
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = read_text(out)
+            self.assertIn(f"{case},pass,failure,missing piece,Example evidence.", expected)
+            write(annotations, header)
+            result = run()
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"missing: {case}", result.stderr)
+            write(new, failed.rsplit("\n", 2)[0])
+            result = run()
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("incomplete or unsupported OUnit summary", result.stderr)
+            self.assertEqual(read_text(out), expected)
+
     def test_check_program_flags_list_mode_and_negative_controls(self):
         if not os.path.exists(CHECK_FLAGS_EXE):
             raise AssertionError(

@@ -26,6 +26,14 @@ solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
 `--out` points there.
 
+The separate `classify-suite` command joins reviewed classifications to cases
+that passed under the old search and failed under the new search. It reads
+only the OUnit 2 coordinator's final InvarGenT summary (pass, failure, error
+and todo-as-skip records and their counters) and the exact TSV schema
+`case<TAB>classification<TAB>evidence`. It ignores worker events, assertion
+text, backtraces, timings and other Dune test output. It rejects incomplete
+summaries, unsupported result kinds and missing or stale classifications.
+
 The optional suite pass-count files contain only records of the form
 `old|new<TAB>fixture<TAB>nonnegative integer`.
 The fixture key is an example basename or a `bench/floor/` key. The writer
@@ -74,6 +82,18 @@ CLI_OPTION_ERROR = re.compile(
 SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)\n"
 )
+OUNIT_COORDINATOR = re.compile(r"\d{4}-\d{2}-\d{2}T\S+ \S+#00 ([IEW]): (.*)")
+OUNIT_RESULTS = (
+    ("pass", "I", re.compile(r"Test (InvarGenT:.+) is successful\.")),
+    ("failure", "E", re.compile(r"Test (InvarGenT:.+) has failed\.")),
+    ("error", "E", re.compile(r"Test (InvarGenT:.+) exited with an error\.")),
+    ("skip", "W", re.compile(r"Skip test (InvarGenT:.+?): todo: .+\.")),
+)
+OUNIT_COUNTER = re.compile(r"(Cases|Tried|Errors|Failures|Skip|Todo|Timeout): ([0-9]+)\.")
+SUITE_CLASS_COLUMNS = ("case", "classification", "evidence")
+SUITE_CLASSES = frozenset({
+    "missing piece", "recorded requirement", "new search bug", "old answer wrong",
+})
 
 BOTH_SAME_CLASS = {
     "rejects": "both_reject",
@@ -123,6 +143,96 @@ def load_suite_pass_counts(paths):
                 key = (search, fixture)
                 counts[key] = max(counts.get(key, 0), int(count))
     return counts
+
+
+def read_ounit_summary(path):
+    results = {}
+    counts = {}
+    in_summary = False
+    with open(path, encoding="utf-8") as log:
+        for line in log:
+            event = OUNIT_COORDINATOR.fullmatch(line.rstrip("\n"))
+            if event is None:
+                continue
+            level, message = event.groups()
+            if level == "I" and message == "Summary:":
+                if in_summary:
+                    raise ValueError(f"{path}: multiple OUnit summaries")
+                in_summary = True
+            if not in_summary:
+                continue
+            counter = OUNIT_COUNTER.fullmatch(message) if level == "I" else None
+            if counter is not None:
+                name, count = counter.groups()
+                if name in counts:
+                    raise ValueError(f"{path}: duplicate OUnit counter {name}")
+                counts[name] = int(count)
+            for status, event_level, pattern in OUNIT_RESULTS:
+                result = pattern.fullmatch(message) if level == event_level else None
+                if result is not None:
+                    case = result[1]
+                    if case in results:
+                        raise ValueError(f"{path}: duplicate OUnit result for {case}")
+                    results[case] = status
+                    break
+    totals = collections.Counter(results.values())
+    expected = {
+        "Cases": len(results), "Tried": len(results),
+        "Errors": totals["error"], "Failures": totals["failure"],
+        "Skip": totals["skip"], "Todo": 0, "Timeout": 0,
+    }
+    if not results or counts != expected:
+        raise ValueError(f"{path}: incomplete or unsupported OUnit summary")
+    return results
+
+
+def read_suite_classifications(path):
+    with open(path, encoding="utf-8", newline="") as source:
+        rows = csv.DictReader(source, delimiter="\t", quoting=csv.QUOTE_NONE)
+        if rows.fieldnames != list(SUITE_CLASS_COLUMNS):
+            raise ValueError(f"{path}: expected TSV columns {', '.join(SUITE_CLASS_COLUMNS)}")
+        classifications = {}
+        for row in rows:
+            case = row["case"]
+            if (None in row or not case or case in classifications
+                    or row["classification"] not in SUITE_CLASSES
+                    or not (row["evidence"] or "").strip()):
+                raise ValueError(f"{path}:{rows.line_num}: invalid or duplicate classification")
+            classifications[case] = row
+    return classifications
+
+
+def classify_suite(argv):
+    parser = argparse.ArgumentParser(prog="parity_tally.py classify-suite", description=(
+        "Join new-only failures in two complete OUnit summaries to reviewed classifications."
+    ))
+    parser.add_argument("old_log")
+    parser.add_argument("new_log")
+    parser.add_argument("classifications")
+    parser.add_argument("--out", required=True, help="path for the per-case CSV")
+    args = parser.parse_args(argv)
+    try:
+        old = read_ounit_summary(args.old_log)
+        new = read_ounit_summary(args.new_log)
+        if old.keys() != new.keys():
+            raise ValueError("OUnit summaries contain different case paths")
+        failures = {case for case in old if old[case] == "pass" and new[case] in ("error", "failure")}
+        classifications = read_suite_classifications(args.classifications)
+        if classifications.keys() != failures:
+            missing = ", ".join(sorted(failures - classifications.keys()))
+            stale = ", ".join(sorted(classifications.keys() - failures))
+            raise ValueError(f"classification coverage differs\nmissing: {missing}\nstale: {stale}")
+        columns = ("case", "old_result", "new_result", "classification", "evidence")
+        with open(args.out, "w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n")
+            writer.writeheader()
+            for case in sorted(failures):
+                writer.writerow(dict(classifications[case], old_result=old[case], new_result=new[case]))
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Wrote {len(failures)} classifications to {args.out}", file=sys.stderr)
+    return 0
 
 
 def parse_fixture_listing(text):
@@ -450,6 +560,9 @@ def limits_header(infer_timeout, check_timeout):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["classify-suite"]:
+        return classify_suite(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "programs",
