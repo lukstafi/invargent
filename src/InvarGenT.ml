@@ -149,6 +149,10 @@ let write_file_atomically path printer x =
     argument counts the holes. *)
 exception Incomplete_program of int
 
+(** As [Incomplete_program], when inference of a later definition failed
+    and its error went to standard error after a JSON report. *)
+exception Incomplete_program_failed of int
+
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
@@ -161,15 +165,28 @@ let report_holes ~search ~json fname parsed =
       List.map (fun loc -> name, loc) (struct_item_holes item)) parsed in
   let check_excluded check_only = solve_checked ~search check_only in
   let reports = ref [] in
-  ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
-            ~on_holes:(fun rs -> reports := rs @ !reports)
-            (Infer.normalize_program parsed));
+  (* Progress lines would break the JSON document on standard output. *)
+  let inform = !Infer.inform_toplevel and time = !Infer.time_toplevel in
+  if json then (Infer.inform_toplevel := false; Infer.time_toplevel := false);
+  let failure =
+    Fun.protect ~finally:(fun () ->
+        Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
+        try
+          ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
+                    ~on_holes:(fun rs -> reports := rs @ !reports)
+                    (Infer.normalize_program parsed));
+          None
+        with (Report_toplevel _ | Contradiction _ | NoAnswer _
+             | Internal_inference_error _) as exn -> Some exn) in
+  (* A hole whose definition failed, or that typing skipped, is reported as
+     unreached; one source range is one hole. *)
   let reached = List.map (fun r -> r.Holes.loc) !reports in
   let unreached = List.filter_map (fun (item, loc) ->
       if List.mem loc reached then None
       else Some {Holes.loc; item; item_scheme = None; status = Holes.Unreached;
                  goal = None; any_type = false; given = []; requires = [];
-                 bindings = []}) item_holes in
+                 bindings = []})
+      (List.sort_uniq (fun (_, l1) (_, l2) -> compare l1 l2) item_holes) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf
@@ -181,7 +198,13 @@ let report_holes ~search ~json fname parsed =
     prerr_endline note)
   else (
     Format.printf "%a%s@\n%!" Holes.pr_text reports note);
-  raise (Incomplete_program count)
+  match failure with
+  | None -> raise (Incomplete_program count)
+  | Some exn when json ->
+    (* The error goes to standard error, after the reports. *)
+    Format.eprintf "%a@\n%!" pr_exception exn;
+    raise (Incomplete_program_failed count)
+  | Some exn -> raise exn
 
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
@@ -515,6 +538,7 @@ let main () =
     | _ -> ()
   with
   | Incomplete_program _ -> exit 1
+  | Incomplete_program_failed _ -> exit 2
   | Checker.Rejected {msg; loc; _} ->
     Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
     Format.printf "To skip this check, use -no_check.@\n%!";

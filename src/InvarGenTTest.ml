@@ -1208,6 +1208,47 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
         (signature_tokens expected = signature_tokens actual);
       check_and_run annot);
+  "#432: a hole in a local let rec assumes its written precondition" >:: (fun () ->
+      assert_hole_report {hole|let g = fun y ->
+  let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> ? in f y
+|hole} {hole|File "<src>", line 2, characters 64-65:
+Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
+  goal: Integer k
+  given: 0 ≤ k
+  y : Integer n
+  f : ∀[0 ≤ k]. Integer k → Integer k
+  x : Integer k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a later failure keeps the reports already made" >:: (fun () ->
+      let status, out, err, produced = run_hole_cli {hole|let f = ?
+let g = missing
+|hole} in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id "" err;
+      (* The error follows the report; its location line may wrap. *)
+      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+Hole in f : ∀a. a
+  goal: any type
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole} out &&
+                       contains out "Undefined variable missing");
+      let status, out, err, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = ?
+let g = missing
+|hole} in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "\"status\": \"goal\"" &&
+                       not (contains out "Undefined"));
+      assert_bool err (contains err "Undefined variable missing"));
+  "#432: an earlier definition of the same name keeps its own scheme" >:: (fun () ->
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = 0
+let h = fun x -> ?
+let f = fun x -> ?
+|hole} in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool out (contains out "{\"name\": \"f\", \"type\": \"Integer 0\", \"local\": false}" &&
+                       not (contains out "{\"name\": \"f\", \"type\": \"∀")));
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

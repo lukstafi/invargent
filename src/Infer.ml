@@ -1240,7 +1240,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let gamma =
         (x, (VarSet.elements anchor_vars @ vs, chi_b :: signature_shape @ sig_cn, tb))
         :: gamma in
-      let cn1, e1 = aux gamma anchor e1 in
+      (* A hole in the definition may assume its written precondition. Guard
+         collection keeps its own observations. *)
+      let def_scope = if holes <> None
+        then lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope else scope in
+      let cn1, e1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
       let cn2, e2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
@@ -2074,8 +2078,16 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
          let _, renaming = freshening vs in
          sb_phi_unary t (hvsubst_formula renaming phi)
        | None -> [])
+    | PredVarB (i, t1, t2, _) ->
+      (* The postcondition of a package the definition itself infers. *)
+      (match List.assoc_opt i chi_sb with
+       | Some (vs, phi) ->
+         let _, renaming = freshening vs in
+         (try sb_phi_binary t1 t2 (hvsubst_formula renaming phi)
+          with Assert_failure _ -> [])
+       | None -> [])
     | (Eqty _ | Terms.A _) as atom -> [atom]
-    | PredVarB _ | NotEx _ | RetType _ | CFalse _ -> [] in
+    | NotEx _ | RetType _ | CFalse _ -> [] in
   let resolve phi = concat_map inst_pred (subst_formula sb phi) in
   let observed = function
     | Evaluated cn -> shallow_atoms [] cn
@@ -2102,28 +2114,7 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
     let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
     let solve_typ t = subst_typ typ_sb (subst_typ sb t) in
-    let binding local (name, (vs, phi, ty)) =
-      let phi = resolve phi in
-      let sep = unify ~use_quants:false empty_q phi in
-      let ty = subst_typ sep.cnj_typ (solve_typ ty) in
-      let phi = subst_formula typ_sb (sep_formula sep @ others phi) in
-      let vs = VarSet.inter (VarSet.union (fvs_typ ty) (fvs_formula phi))
-          (vars_of_list vs) in
-      {Holes.name; scheme = VarSet.elements vs, phi, ty; local} in
-    let seen = Hashtbl.create 16 in
-    let fresh_name (name, _) =
-      not (Hashtbl.mem seen name) && (Hashtbl.add seen name (); true) in
-    let locals = List.map (binding true) (List.filter fresh_name h.hole_gamma) in
-    let outer = List.map (fun ((name, _) as b) ->
-        if name = item then {Holes.name; scheme; local = false}
-        else binding false b) (List.filter fresh_name h.hole_outer) in
-    let goal = solve_typ h.hole_goal in
-    let visible = List.fold_left (fun vs b ->
-        let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
-        (VarSet.union nice_names (fvs_typ goal)) locals in
-    (* Eliminate the local variables that equal something visible, such as
-       the index a guard operand shares with the value it measures. *)
-    let simplify phi =
+    let simplify_over visible phi =
       let num = List.map (fun a -> Terms.A (Num_atom a))
           (numeric (subst_formula typ_sb phi)) in
       let rec eliminate num =
@@ -2157,6 +2148,32 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
           if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
           then acc else a :: acc) [] phi in
       snd (connected (VarSet.elements visible) ([], List.rev phi)) in
+    let binding local (name, (vs, phi, ty)) =
+      let phi = resolve phi in
+      let sep = unify ~use_quants:false empty_q phi in
+      let ty = subst_typ sep.cnj_typ (solve_typ ty) in
+      let phi = simplify_over (fvs_typ ty) (sep_formula sep @ others phi) in
+      let vs = VarSet.inter (VarSet.union (fvs_typ ty) (fvs_formula phi))
+          (vars_of_list vs) in
+      {Holes.name; scheme = VarSet.elements vs, phi, ty; local} in
+    let seen = Hashtbl.create 16 in
+    let fresh_name (name, _) =
+      not (Hashtbl.mem seen name) && (Hashtbl.add seen name (); true) in
+    let locals = List.map (binding true) (List.filter fresh_name h.hole_gamma) in
+    (* Only the recursive binding of the definition itself, which still
+       holds its predicate variable, takes the selected scheme. *)
+    let self_binding (_, (_, phi, _)) =
+      List.exists (function PredVarU _ -> true | _ -> false) phi in
+    let outer = List.map (fun ((name, _) as b) ->
+        if name = item && self_binding b then {Holes.name; scheme; local = false}
+        else binding false b) (List.filter fresh_name h.hole_outer) in
+    let goal = solve_typ h.hole_goal in
+    let visible = List.fold_left (fun vs b ->
+        let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
+        (VarSet.union nice_names (fvs_typ goal)) locals in
+    (* Eliminate the local variables that equal something visible, such as
+       the index a guard operand shares with the value it measures. *)
+    let simplify = simplify_over visible in
     let given = simplify (sep_formula given_sep @ others given) in
     let requires = simplify (sep_formula requires_sep @ others requires) in
     (* A requirement that the given facts already imply says nothing. *)
