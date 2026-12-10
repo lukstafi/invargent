@@ -812,6 +812,7 @@ def _code_tokens(text, start, end):
 
 
 def signature_tokens(text):
+    """Tokenize as Lexer.token reads: layout, plain comments and alias spellings drop out; strings and doc comments stay verbatim."""
     tokens = []
     offset = 0
     for start, end in _code_gaps(text):
