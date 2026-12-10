@@ -101,7 +101,7 @@ module Make
         | _ -> assert false)
     |> varmap_of_assoc
 
-  let run_sorts q (call : Sort.abd_call) ~discard ~flags branches guards =
+  let run_sorts ~settings q (call : Sort.abd_call) ~discard ~flags branches guards =
     let empty sep = List.for_all (fun (Sort.Sort (module S)) -> S.part sep = []) L.sorts in
     let rec loop first vs answers guards = function
       | [] -> vs, List.concat (List.rev answers)
@@ -113,7 +113,7 @@ module Make
             br.input.is_nonrec, br.input.chi_pos,
             S.part p @ S.part br.premise, S.part c @ S.part br.conclusion) branches in
         let cuts = List.map S.sort_formula (sort_discards S.sort discard) in
-        match S.abd q call ~discard:cuts ~negatives brs with
+        match S.abd ~settings q call ~discard:cuts ~negatives brs with
         | Error (exn, more) -> flags := Problem.merge_flags !flags more; raise exn
         | Ok ((new_vs, answer), more) ->
           flags := Problem.merge_flags !flags more;
@@ -145,7 +145,7 @@ module Make
       let guards = if sort_negatives then
           negatives (fun f -> combine_sbs ~use_quants:false q ~more_phi:f [ans]) guards
         else [] in
-      let vs, atoms = run_sorts q call ~discard ~flags
+      let vs, atoms = run_sorts ~settings q call ~discard ~flags
           (List.combine branches (List.tl residuals)) guards in
       Ok ((cand, aliens, (vs @ tvs, to_formula ans @ atoms)), !flags)
     with (Contradiction _ | NoAnswer _ | Suspect _) as exn -> Error (exn, !flags)

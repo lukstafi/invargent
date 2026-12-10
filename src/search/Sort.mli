@@ -39,6 +39,9 @@ type abd_call = {
     Notes:
     - [abd] includes negative obligations. The standalone [negation_elim]
       operation is available to sorts that compute their separator separately.
+    - [abd] takes the search settings because a sort's own abduction budgets
+      (such as [Settings.t.order_abd_steps]) are settings, not facts about
+      one call.
     - [?recover_caps] and [?suppliers] on [converge] are computed per pass and
       per postcondition inside the loop rather than static settings; order and
       lattice ignore them.
@@ -123,6 +126,7 @@ module type S = sig
     formula
 
   val abd :
+    settings:Settings.t ->
     Defs.quant_ops -> abd_call -> discard:formula list ->
     negatives:(formula * Defs.loc) list ->
     (bool * (Problem.Pred.t * Terms.hvsubst) list * formula * formula) list ->

@@ -11,6 +11,8 @@ module Num_sort : Invargent_search.Sort.S
   with type atom = NumDefs.atom
    and type state = NumS.state
 
+(** The old order sort behind {!Invargent_search.Sort.S}. Not installed:
+    the tests compare the new library's order sort with it. *)
 module Order_sort : Invargent_search.Sort.S
   with type atom = OrderDefs.atom
    and type state = OrderS.state
@@ -18,6 +20,10 @@ module Order_sort : Invargent_search.Sort.S
 module Lattice_sort : Invargent_search.Sort.S
   with type atom = LatticeDefs.atom
    and type state = LatticeS.state
+
+(** The sorts the new search runs, in the order [Num; Order; Lattice]. The
+    order entry is {!Invargent_search.OrderSort} over the declared poset. *)
+val sorts : Invargent_search.Sort.packed list
 
 module Host : Invargent_search.Sort.HOST
 

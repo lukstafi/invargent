@@ -95,6 +95,7 @@
   DisjElimTest
   InvariantsTest
   SearchTest
+  OrderSortTest
   InvarGenTTest
   CheckerTest
   HornTest

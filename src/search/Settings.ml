@@ -6,6 +6,9 @@
 type t = {
   term_abd_steps : int;
   term_abd_fails : int;
+  order_abd_steps : int;
+  order_abd_fails : int;
+  on_joint_stop : JointAbd.stop -> unit;
   more_general : bool;
   richer_answers : bool;
   prefer_guess : bool;
@@ -29,6 +32,9 @@ type t = {
 let default = {
   term_abd_steps = 700;
   term_abd_fails = 10;
+  order_abd_steps = 1000;
+  order_abd_fails = 10;
+  on_joint_stop = (fun _ -> ());
   more_general = false;
   richer_answers = false;
   prefer_guess = false;

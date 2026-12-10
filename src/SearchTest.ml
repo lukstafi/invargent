@@ -139,18 +139,26 @@ let run_new_search_fixture name () =
         ~cmp:(fun a b -> signature_tokens a = signature_tokens b)
         ~printer:Fun.id expected actual)
 
-let split_rewritten_invariant op ~owner ~params =
-  let module MS = Sorts.Make (struct
-    let sorts = [Sort.Sort (module SearchAdapters.Order_sort);
-                 Sort.Sort (module SearchAdapters.Lattice_sort)]
-  end) in
+let split_with sorts op ~owner ~params =
+  let module MS = Sorts.Make (struct let sorts = sorts end) in
   let q, _ = Quantifier.create op in
   q.add_bchi owner 0 ~posi:false ~chiK:false;
   q.add_b_vs_of owner params;
   let bvs = Quantifier.bparams ~include_postconds:false q in
   bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
 
-let check_universal_ownership_tie split_invariant sort leq =
+let split_rewritten_invariant =
+  split_with [Sort.Sort (module SearchAdapters.Order_sort);
+              Sort.Sort (module SearchAdapters.Lattice_sort)]
+
+(* The sorts [-new_search] installs, whose order entry is the native sort. *)
+let split_installed_invariant = split_with SearchAdapters.sorts
+
+(* [expected] gives the refusal's location with the owned variable named
+   first, then with the foreign one first, as functions of the two edges'
+   locations. *)
+let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union lower upper, lower)
+    split_invariant sort leq =
   let open Defs in
   let span first last =
     let pos n = { Lexing.dummy_pos with pos_cnum = n } in
@@ -186,14 +194,16 @@ let check_universal_ownership_tie split_invariant sort leq =
   (* With the owned variable first, the derived bound returns to the residual.
      With the foreign variable first, Split moves the upper bound into the
      predicate and the lower bound now constrains a universal parameter. *)
-  check_names first second (loc_union lower_loc upper_loc);
-  check_names second first lower_loc
+  let owned_first, foreign_first = expected lower_loc upper_loc in
+  check_names first second owned_first;
+  check_names second first foreign_first
 
-let split_tie_tests name split_invariant =
+let split_tie_tests ?order_expected name split_invariant =
   ("#385: " ^ name) >::: [
     "order rejects a mixed universal tie" >:: (fun () ->
         OrderDefs.with_order OrderDefs.empty_poset (fun () ->
-            check_universal_ownership_tie split_invariant Defs.Order_sort (fun u v lc ->
+            check_universal_ownership_tie ?expected:order_expected
+              split_invariant Defs.Order_sort (fun u v lc ->
                 Terms.A (Order_atom (OrderDefs.Leq (OVar u, OVar v, lc))))));
     "lattice rejects a mixed universal tie" >:: (fun () ->
         LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
@@ -267,7 +277,7 @@ let tests = "Search" >::: [
       let open Terms in
       let module Stop = struct
         include SearchAdapters.Num_sort
-        let abd _ _ ~discard:_ ~negatives:_ _ =
+        let abd ~settings:_ _ _ ~discard:_ ~negatives:_ _ =
           Error (NoAnswer (Num_sort, "stop", None, dummy_loc),
                  {empty_solver_flags with num_candidates = true})
       end in
@@ -300,12 +310,12 @@ let tests = "Search" >::: [
         let satisfiable ?charge_label ?state f =
           if f = [positive; excluded] then incr mixed_checks;
           SearchAdapters.Num_sort.satisfiable ?charge_label ?state f
-        let abd _ _ ~discard:_ ~negatives _ =
+        let abd ~settings:_ _ _ ~discard:_ ~negatives _ =
           seen_num := negatives; Ok (([], [positive]), empty_solver_flags)
       end in
       let module O = struct
         include SearchAdapters.Order_sort
-        let abd _ _ ~discard:_ ~negatives _ =
+        let abd ~settings:_ _ _ ~discard:_ ~negatives _ =
           seen_order := negatives; Ok (([], []), empty_solver_flags)
       end in
       let module H = TermHost.Make (struct let sorts = [Sort.Sort (module N); Sort.Sort (module O)] end)
@@ -864,6 +874,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
 
   split_tie_tests "default Split" Invariants.For_tests.split_invariant;
   split_tie_tests "rewritten Split" split_rewritten_invariant;
+  (* The native order sort checks both tied universals, so the refusal no
+     longer depends on which name comes first. *)
+  split_tie_tests "installed Split" split_installed_invariant
+    ~order_expected:(fun lower _ -> lower, lower);
 
   "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
       let module MS = Sorts.Make (struct
