@@ -839,6 +839,43 @@ let with_nodeadcode flag k =
       Defs.nodeadcode := saved_nodeadcode;
       Defs.deadcode_flag := saved_deadcode) k
 
+(* Read only `(default N)` and `(default N, ...)` in the CLI option table,
+   where N is a decimal integer and the option sets an integer ref.
+   A `(default ` marker on such an option must have one of these forms.
+   Other spellings, option targets, and documentation are outside this test. *)
+let cli_help_defaults =
+  (* The test runner can override the checker's timeout after module loading. *)
+  let options, _ = InvarGenT.cli_options () in
+  let defaults = List.filter_map (fun ((name, _, help), target) ->
+      Option.map (fun target -> name, help, !target) target) options in
+  "CLI help matches initial integer defaults" >:: (fun () ->
+      let marker = "(default " in
+      let marker_length = String.length marker in
+      List.iter (fun (name, help, initial) ->
+          let rec check_from pos =
+            match String.index_from_opt help pos '(' with
+            | None -> ()
+            | Some start ->
+              let first = start + marker_length in
+              if first <= String.length help &&
+                 String.sub help start marker_length = marker then (
+                let malformed () =
+                  assert_failure (name ^ ": expected a decimal integer default in " ^ help) in
+                let close = match String.index_from_opt help first ')' with
+                  | Some close -> close
+                  | None -> malformed () in
+                let last = match String.index_from_opt help first ',' with
+                  | Some comma when comma < close -> comma
+                  | _ -> close in
+                let token = String.sub help first (last - first) in
+                match int_of_string_opt token with
+                | Some documented when string_of_int documented = token ->
+                  assert_equal ~msg:(name ^ ": help default differs from the initial value")
+                    ~printer:string_of_int initial documented
+                | _ -> malformed ());
+              check_from (start + 1) in
+          check_from 0) defaults)
+
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
@@ -872,6 +909,7 @@ let tests =
         (equal_signature_tokens expected actual);
       ignore (compile_exported_ml annot)) in
   "InvarGenT" >::: [
+      cli_help_defaults;
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
         let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->

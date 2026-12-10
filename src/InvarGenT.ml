@@ -182,7 +182,7 @@ let set_pow_scaling v =
 let set_lin_thres_scaling v =
   NumS.complexity_scale := `LinThres (2.0, v)
 
-let main () =
+let cli_options () =
   let do_ml = ref true
   and overwrite_ml = ref false
   and ml_fname = ref ""
@@ -192,7 +192,14 @@ let main () =
   and search = ref Old_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
-  let cli = [
+  let with_integer_ref ((_, spec, _) as option) =
+    option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
+  let nonnegative_int name target error help =
+    let set n =
+      if n < 0 then raise (Arg.Bad error);
+      target := n in
+    (name, Arg.Int set, help), Some target in
+  let cli = List.map with_integer_ref [
     "-inform", Arg.Set Infer.inform_toplevel,
     " Print type schemes of toplevel definitions as they are inferred";
     "-time", Arg.Set Infer.time_toplevel,
@@ -235,18 +242,17 @@ let main () =
     "<N> Keep less than N elements in abduction sums (default 6)";
     "-num_abduction_timeout", Arg.Set_int NumS.abd_timeout_count,
     "<steps> Limit on numerical simple abduction steps (default 1000)";
-    "-num_abduction_candidates", Arg.Int (fun n ->
-        if n < 0 then raise (Arg.Bad "Expected a nonnegative candidate limit");
-        NumS.abd_candidates_count := n),
+  ] @ [
+    nonnegative_int "-num_abduction_candidates" NumS.abd_candidates_count
+    "Expected a nonnegative candidate limit"
     "<count> Limit on candidate work in a first numerical simple abduction search (default 100000)";
-    "-guard_abduction_work", Arg.Int (fun n ->
-        if n < 0 then raise (Arg.Bad "Expected a nonnegative work limit");
-        NumS.guard_abduction_work := n),
+    nonnegative_int "-guard_abduction_work" NumS.guard_abduction_work
+    "Expected a nonnegative work limit"
     "<count> Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
-    "-num_search_rows", Arg.Int (fun n ->
-        if n < 0 then raise (Arg.Bad "Expected a nonnegative row limit");
-        NumS.search_max_rows := n),
+    nonnegative_int "-num_search_rows" NumS.search_max_rows
+    "Expected a nonnegative row limit"
     "<rows> Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
+  ] @ List.map with_integer_ref [
     "-num_abduction_fail", Arg.Set_int NumS.abd_fail_timeout_count,
     "<steps> Limit on backtracking steps in numerical joint abduction (default 10)";
     "-affine_penalty", Arg.Set_int NumS.affine_penalty,
@@ -370,16 +376,22 @@ let main () =
     "-new_search", Arg.Unit (fun () -> search := New_search),
     " Use the rewritten phase-driven search loop (#349)";
   ] in
+  let run fname =
+    let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
+    process_file ~search:!search fname ~do_sig:!do_sig ~do_ml:!do_ml
+      ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
+      ~full_annot:!full_annot in
+  cli, run
+
+let main () =
+  let cli, run = cli_options () in
   let fname = ref "" in
   let anon_fun f = fname := f in
   let msg = "InvarGenT version "^version^
               ". Usage: "^Sys.argv.(0)^"[OPTIONS] source.gadt" in
-  Arg.parse (Arg.align cli) anon_fun msg;
-  let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
+  Arg.parse (Arg.align (List.map fst cli)) anon_fun msg;
   try
-    match process_file ~search:!search !fname ~do_sig:!do_sig ~do_ml:!do_ml
-         ~overwrite_ml:!overwrite_ml ?ml_fname
-         ~verif_ml:!verif_ml ~full_annot:!full_annot with
+    match run !fname with
     | Some status when status <> 0 ->
       Format.printf
         "To skip OCaml export, use -no_ml; to skip compilation, use -no_verif.@\n%!";
