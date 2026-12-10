@@ -123,7 +123,10 @@ val negation_elim :
     whose candidate search ran past [abd_timeout_count] steps.
     [abd_fail_flag] marks a search that stopped after
     [abd_fail_timeout_count] failed branches without showing a branch
-    unsolvable. Both stay set when the call returns or raises. *)
+    unsolvable. Both stay set when the call returns or raises, with one
+    exception: when a failure probe shows a branch unsolvable without
+    reaching a budget, [Joint] restores [abd_timeout_flag] to its entry
+    value, which is clear, even if an earlier branch ran past its budget. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
