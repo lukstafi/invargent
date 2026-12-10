@@ -144,20 +144,32 @@ let selected_search () =
     failwith (Printf.sprintf
         "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
 
-let with_fixture_pass_count search name f =
+(* Appends one record [search, fixture, case, budget, count] to [path]. The
+   case is the suite case's label and the budget is the iteration budget both
+   searches read when they start. Only tests write that budget, so it holds
+   for the whole run; the record refuses a run that changes it. *)
+let record_fixture_pass_count ~path ~search ~case name f =
+  if String.contains case '\t' || String.contains case '\n' then
+    invalid_arg ("fixture pass-count case label has a tab or newline: " ^ case);
+  let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
+  let budget = !Invariants.timeout_count in
+  let report count =
+    if !Invariants.timeout_count <> budget then
+      failwith (Printf.sprintf "%s: iteration budget changed from %d to %d during the fixture run"
+                  case budget !Invariants.timeout_count);
+    (* Each shard appends a complete record in one write. Dune may
+       truncate the test's buffered output. *)
+    let record = Printf.sprintf "%s\t%s\t%s\t%d\t%d\n" search name case budget count in
+    let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
+          failwith ("Incomplete fixture pass-count record in " ^ path)) in
+  Trace.with_max_pass_count report f
+
+let with_fixture_pass_count search ~case name f =
   match Sys.getenv_opt "INVARGENT_PASS_COUNTS" with
   | None | Some "" -> f ()
-  | Some path ->
-    let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
-    let report count =
-      (* Each shard appends a complete record in one write. Dune may
-         truncate the test's buffered output. *)
-      let record = Printf.sprintf "%s\t%s\t%d\n" search name count in
-      let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
-      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-          if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
-            failwith ("Incomplete fixture pass-count record in " ^ path)) in
-    Trace.with_max_pass_count report f
+  | Some path -> record_fixture_pass_count ~path ~search ~case name f
 
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
@@ -217,7 +229,7 @@ let fixture_case ?description ?(around=(fun run -> run ())) ?todo_reason file ru
     | Some description -> label ^ ": " ^ description in
   label >:: (fun () ->
       Option.iter todo todo_reason;
-      around run)
+      around (fun () -> run label))
 
 let skip_debug_fixture run =
   skip_if !debug "debug";
@@ -243,7 +255,7 @@ let test_case ?description ?around ?todo_reason
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file =
-  fixture_case ?description ?around ?todo_reason file @@ fun () ->
+  fixture_case ?description ?around ?todo_reason file @@ fun case ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
   Infer.reset_state ();
@@ -317,7 +329,7 @@ let test_case ?description ?around ?todo_reason
        let verif_res =
          (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
          let search = selected_search () in
-         with_fixture_pass_count search (Filename.basename file) (fun () ->
+         with_fixture_pass_count search ~case (Filename.basename file) (fun () ->
              run_fixture ~search ~do_ml ~full_annot file out) in
        assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
          (input_file (file^".gadti.target"))
@@ -412,6 +424,8 @@ let infer_program ?search ?check ?solver ?on_commit ?extra_layers program =
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
   InvarGenT.infer ?check ?on_commit ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
+(* [~fixture:(case, key)] records the pass count of [key] under the suite case
+   labelled [case]. *)
 let infer_source ?check ?extra_layers ?fixture source =
   let search = selected_search () in
   let infer () =
@@ -421,7 +435,7 @@ let infer_source ?check ?extra_layers ?fixture source =
     infer_program ~search ?check ?extra_layers program in
   match fixture with
   | None -> infer ()
-  | Some name -> with_fixture_pass_count search name infer
+  | Some (case, name) -> with_fixture_pass_count search ~case name infer
 
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
@@ -920,15 +934,16 @@ let tests =
         if not (List.mem name names) then
           invalid_arg ("unregistered bench/floor variant: " ^ name);
         used := name :: !used;
-        name, input_file (floor_path name ^ ".gadt") in
+        (label, name), input_file (floor_path name ^ ".gadt") in
       f read;
       assert_equal
         ~msg:(label ^ ": registered bench/floor variant was not read")
         ~printer:(String.concat ", ")
         (List.sort_uniq String.compare names)
         (List.sort_uniq String.compare !used)) in
-  let infer_floor (name, source) =
-    infer_source ~check:true ~fixture:("bench/floor/" ^ name) source in
+  (* [read_floor] pairs each fixture with the label of the case reading it. *)
+  let infer_floor ((case, name), source) =
+    infer_source ~check:true ~fixture:(case, "bench/floor/" ^ name) source in
   let floor_fft_accepts name label expected =
     floor_test [name] label (fun read_floor ->
       let sigs, annot = infer_floor (read_floor name) in
@@ -939,6 +954,36 @@ let tests =
       ignore (compile_exported_ml annot)) in
   "InvarGenT" >::: [
       cli_help_defaults;
+      "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
+        let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
+        Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+            let search = selected_search () in
+            let case = "inline: a budget of 7" in
+            with_iterations 7 (fun () ->
+                record_fixture_pass_count ~path ~search ~case "inline_pair" (fun () ->
+                    ignore (infer_source "let f = (1, 2)")));
+            let fields = match String.split_on_char '\n' (input_file path) with
+              | [record; ""] -> String.split_on_char '\t' record
+              | _ -> assert_failure ("expected one record in " ^ path) in
+            (match fields with
+             | [search_field; "inline_pair"; recorded_case; "7"; count] ->
+               assert_equal ~printer:(fun x -> x)
+                 (if search = InvarGenT.Old_search then "old" else "new") search_field;
+               assert_equal ~printer:(fun x -> x) case recorded_case;
+               (match int_of_string_opt count with
+                | Some n -> assert_bool ("pass count within the budget: " ^ count) (1 <= n && n <= 7)
+                | None -> assert_failure ("malformed pass count: " ^ count))
+             | _ -> assert_failure ("unexpected record: " ^ String.concat " | " fields));
+            assert_raises (Invalid_argument
+                             "fixture pass-count case label has a tab or newline: a\tb")
+              (fun () -> record_fixture_pass_count ~path ~search ~case:"a\tb" "x" ignore);
+            (match with_iterations 7 (fun () ->
+                 record_fixture_pass_count ~path ~search ~case "x" (fun () ->
+                     Invariants.timeout_count := 8)) with
+             | () -> assert_failure "a budget change during the run was recorded"
+             | exception Fun.Finally_raised (Failure msg) ->
+               assert_equal ~printer:(fun x -> x)
+                 (case ^ ": iteration budget changed from 7 to 8 during the fixture run") msg)));
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
         let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
