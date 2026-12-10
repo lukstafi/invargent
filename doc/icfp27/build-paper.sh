@@ -1,13 +1,31 @@
 #!/bin/sh
 set -eu
 
-# Check the TeX installation before building. Each pair names a TeX Live
-# package and one file it installs. Without one of these files the build
-# stops; without libertine, zi4 (inconsolata) or newtxmath, acmart would
-# instead fall back to Computer Modern with only a warning. README.md lists
-# the same packages, with the tlmgr and apt-get commands that install them.
+if ! command -v latexmk >/dev/null 2>&1; then
+  echo "build-paper.sh: latexmk is missing. Install it with: tlmgr install latexmk" >&2
+  echo "README.md lists the other TeX packages the paper needs." >&2
+  exit 1
+fi
+
+python3 gen_numbers.py --root "$1" --out .
+if latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex; then
+  # Without libertine, zi4 (inconsolata) or newtxmath, acmart falls back to
+  # Computer Modern and only warns. Its warning names what pdflatex missed.
+  if grep "Class acmart Warning: You do not have" paper.log >&2; then
+    echo "build-paper.sh: acmart fell back to Computer Modern fonts." >&2
+    echo "Install the packages named above (README.md lists them all)." >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+# The build failed, and pdflatex stops at the first missing file. Name every
+# required package whose file kpsewhich cannot find, so that one install
+# covers them all. Each pair names a TeX Live package and one file it
+# installs. README.md lists the same packages, with the tlmgr and apt-get
+# commands that install them. A path that only .latexmkrc adds is invisible
+# here, so this list is advice and the build's own error is the verdict.
 missing=
-command -v latexmk >/dev/null 2>&1 || missing=" latexmk"
 for pair in acmart:acmart.cls acmart:ACM-Reference-Format.bst \
   booktabs:booktabs.sty caption:caption.sty cmap:cmap.sty \
   comment:comment.sty environ:environ.sty everyshi:everyshi.sty \
@@ -25,11 +43,8 @@ for pair in acmart:acmart.cls acmart:ACM-Reference-Format.bst \
   kpsewhich --progname=$prog "${pair#*:}" >/dev/null 2>&1 || missing="$missing $pkg"
 done
 if [ -n "$missing" ]; then
-  echo "build-paper.sh: missing TeX packages:$missing" >&2
+  echo "build-paper.sh: kpsewhich cannot find these TeX packages:$missing" >&2
   echo "Install them with: tlmgr install$missing" >&2
   echo "README.md gives the Debian and Ubuntu packages." >&2
-  exit 1
 fi
-
-python3 gen_numbers.py --root "$1" --out .
-latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex
+exit 1
