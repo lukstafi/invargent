@@ -353,23 +353,8 @@ let constructor st k loc =
    (#432). *)
 let hole_msg = "typed hole: the program is incomplete"
 
-(* The holes in code that [gen] skips, the continuation of a [let] over
-   [assert false] or [runtime_failure]; [gen] refuses every other hole. *)
-let skipped_holes e =
-  let rec aux acc = function
-    | Letin (_, _, (AssertFalse _ | RuntimeFailure _ as e1), e2, _) ->
-      aux (List.rev_append (expr_holes e2) acc) e1
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> acc
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
-    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
-    | Letrec (_, _, _, a, b, _) -> aux (aux acc a) b
-    | Cons (_, args, _) -> List.fold_left aux acc args
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> aux (aux (aux acc a) b) c
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.fold_left (fun acc (_, guards, body) ->
-          aux (List.fold_left (fun acc (a, b) -> aux (aux acc a) b) acc guards) body)
-        acc cls in
-  List.rev (aux [] e)
+let skipped_hole e =
+  match expr_holes e with loc :: _ -> reject hole_msg loc | [] -> ()
 
 let check_arity k expected found loc =
   if expected <> found then
@@ -505,9 +490,14 @@ let rec gen st env e t : f =
   | AssertFalse loc -> leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
   | Hole loc -> reject hole_msg loc
   | RuntimeFailure (e, _) -> gen st env e ty_string
-  | Letin (_, _, AssertFalse _, _, loc) ->
+  (* The continuation is skipped, but a hole in it still makes the program
+     incomplete. *)
+  | Letin (_, _, AssertFalse _, e2, loc) ->
+    skipped_hole e2;
     leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
-  | Letin (_, _, (RuntimeFailure _ as e1), _, _) -> gen st env e1 t
+  | Letin (_, _, (RuntimeFailure _ as e1), e2, _) ->
+    skipped_hole e2;
+    gen st env e1 t
   | AssertLeq (e1, e2, e3, loc) ->
     let a1 = fresh Int_sort and a2 = fresh Int_sort in
     ex [a1; a2]
@@ -688,15 +678,6 @@ let ungeneralized_unless_value ~values e schs loc =
         | vs -> reject (non_value_generalized_msg x vs) loc) schs
 
 let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
-  (* A hole where [gen] does not look still makes the program incomplete. *)
-  (match item with
-   | ILetRecVal (_, _, e, _, tests, _, _, _) ->
-     (match List.concat_map skipped_holes (e :: tests) with
-      | loc :: _ -> reject hole_msg loc
-      | [] -> ())
-   | ILetVal (_, _, e, _, _, _, _, _) ->
-     (match skipped_holes e with loc :: _ -> reject hole_msg loc | [] -> ())
-   | _ -> ());
   let st ctx choices =
     {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in

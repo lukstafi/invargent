@@ -966,7 +966,10 @@ let cli_help_defaults =
 
 (** {2 Typed holes (#432)} *)
 
-let replace_all ~sub ~by s =
+(* Replaces every occurrence of [sub], which may be absent; for normalizing
+   output. The [replace_all] above, which a fixture edit must use, fails on
+   an absent fragment. *)
+let substitute_all ~sub ~by s =
   let n = String.length sub in
   let buf = Buffer.create (String.length s) in
   let rec go i =
@@ -1004,7 +1007,7 @@ let run_hole_cli ?(args = []) source =
         with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
       let _, status = wait () in
       let produced = List.filter (fun ext -> Sys.file_exists (base ^ ext)) outputs in
-      let clean s = replace_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
+      let clean s = substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
       status, clean (input_file out_file), clean (input_file err_file), produced)
 
 let incomplete_note n =
@@ -1098,19 +1101,21 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       assert_hole_report (hole_avl_create ()) {hole|File "<src>", line 26, characters 47-48:
 Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
   goal: Integer i
-  given: k ≤ n + 2 ∧ n ≤ k + 2 ∧ n ≤ k ∧ 0 ≤ k ∧ 0 ≤ n
+  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
   requires: i=max (n + 1, k + 1)
   l : Avl (a, n)
   x : a
   r : Avl (a, k)
-  in scope: height, compare
+  in scope:
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: an existential goal and the indices of pattern variables" >:: (fun () ->
       assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
   goal: ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
-  given: k1=max (n1 + 1, n + 1) ∧ i1=max (i + 1, m + 1) ∧ j=max (m + 1, n1 + 1) ∧ k=max (i + 1, j + 1) ∧ n ≤ n1 + 2 ∧ n1 ≤ n + 2 ∧ m ≤ i + 2 ∧ i ≤ m + 2 ∧ m ≤ n1 + 2 ∧ n1 ≤ m + 2 ∧ i + 1 ≤ j ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ n ∧ 0 ≤ n1 ∧ 0 ≤ m ∧ 0 ≤ j ∧ 0 ≤ i
+  given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ j=max (m + 1, n1 + 1) ∧ 0 ≤ m ∧ 0 ≤ n1 ∧ n1 ≤ m + 2 ∧ m ≤ n1 + 2 ∧ i1=max (i + 1, m + 1) ∧ i ≤ m + 2 ∧ m ≤ i + 2 ∧ k1=max (n1 + 1, n + 1) ∧ n1 ≤ n + 2 ∧ n ≤ n1 + 2 ∧ 0 ≤ n
   l : Avl (a, k)
   x : a
   r : Avl (a, n)
@@ -1122,7 +1127,11 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   lrl : Avl (a, m)
   l' : Avl (a, i1)
   r' : Avl (a, k1)
-  in scope: singleton, create, height, compare
+  in scope:
+    singleton : ∀a. a → Avl (a, 1)
+    create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a hole after an opened package sees its postcondition" >:: (fun () ->
@@ -1137,7 +1146,8 @@ Hole in f : ∀a. Integer 0 → a
   given: 1 ≤ n
   x : Integer 0
   y : T n
-  in scope: produce
+  in scope:
+    produce : Integer 0 → ∃k[1 ≤ k].T k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: one report per source hole, nearest bindings, a hole as a value" >:: (fun () ->
@@ -1154,11 +1164,15 @@ File "<src>", line 3, characters 32-33:
 Hole in shadow : ∀a, b. a → b
   goal: any type
   a : Bool
-  in scope: operand
+  in scope:
+    operand : ∀k, n. Integer k → Integer n → Integer n
 File "<src>", line 4, characters 13-14:
 Hole in rf : ∀a. a
   goal: any type
-  in scope: rf, shadow, operand
+  in scope:
+    rf : ∀a. a
+    shadow : ∀a, b. a → b
+    operand : ∀k, n. Integer k → Integer n → Integer n
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a hole typing skipped is reported as unreached" >:: (fun () ->
@@ -1216,7 +1230,7 @@ Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   goal: Integer k
   given: 0 ≤ k
   y : Integer n
-  f : ∀[0 ≤ k]. Integer k → Integer k
+  f : ∀i[0 ≤ i]. Integer i → Integer i
   x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
@@ -1249,6 +1263,88 @@ let f = fun x -> ?
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool out (contains out "{\"name\": \"f\", \"type\": \"Integer 0\", \"local\": false}" &&
                        not (contains out "{\"name\": \"f\", \"type\": \"∀")));
+  "#432: a guard operand sees the comparisons that passed before it" >:: (fun () ->
+      assert_hole_report {hole|let f = function x when 0 <= x && ? <= x -> True | _ -> False
+|hole} {hole|File "<src>", line 1, characters 34-35:
+Hole in f : ∀n. Integer n → Bool
+  goal: Integer k
+  given: 0 ≤ n
+  x : Integer n
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: holes of an unfinished definition are unsolved, not unreached" >:: (fun () ->
+      let status, out, err, produced = run_hole_cli {hole|let f = ?
+let g = (?, missing)
+let h = ?
+let rotr = fun x -> let y = assert false in ?
+|hole} in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id "" err;
+      (* The error follows the report; its location line may wrap. *)
+      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+Hole in f : ∀a. a
+  goal: any type
+File "<src>", line 2, characters 9-10:
+Hole in g
+  goal: unsolved: inference did not finish this definition
+File "<src>", line 3, characters 8-9:
+Hole in h
+  goal: unsolved: inference did not finish this definition
+File "<src>", line 4, characters 44-45:
+Hole in rotr
+  goal: unsolved: inference did not finish this definition
+InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole} out &&
+                       contains out "Undefined variable missing"));
+  "#432: earlier definitions keep their declared schemes, contradictions included" >:: (fun () ->
+      assert_hole_report {hole|let builtin_progseq = 0
+external let even : ∀n,k[k = 1/2 n]. Integer n → Bool = "fun _ -> true"
+external never : ∀a[false]. a → Bool = "fun _ -> true"
+let h = ?
+|hole} {hole|File "<src>", line 4, characters 8-9:
+Hole in h : ∀a. a
+  goal: any type
+  in scope:
+    never : ∀a[FALSE]. a → Bool
+    even : ∀n, k[k = (1/2) n]. Integer n → Bool
+    builtin_progseq : Integer 0
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: a ground lattice premise is kept (#26)" >:: (fun () ->
+      assert_hole_report {hole|lattice A
+external let need_top : ∀a[⊤ ≤ A]. a → Bool = "fun _ -> true"
+let rec keep_ground : ∀a[⊤ ≤ A]. a → Bool = fun x -> ?
+let rec arg_ground : ∀a[⊤ ≤ A]. a → Bool = fun x -> need_top ?
+|hole} {hole|File "<src>", line 3, characters 61-62:
+Hole in keep_ground : ∀a[⊤ ≤ A]. a → Bool
+  goal: Bool
+  given: ⊤ ≤ A
+  x : a
+  in scope:
+    keep_ground : ∀a[⊤ ≤ A]. a → Bool
+    need_top : ∀a[⊤ ≤ A]. a → Bool
+File "<src>", line 4, characters 69-70:
+Hole in arg_ground : ∀a[⊤ ≤ A]. a → Bool
+  goal: any type
+  given: ⊤ ≤ A
+  x : a
+  in scope:
+    arg_ground : ∀a[⊤ ≤ A]. a → Bool
+    keep_ground : ∀a[⊤ ≤ A]. a → Bool
+    need_top : ∀a[⊤ ≤ A]. a → Bool
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432: create of avl_tree with its field restored keeps its written type" >:: (fun () ->
+      let filled = replace_once ~sub:"Node (l, x, r, ?)" ~by:"Node (l, x, r, height r + 1)"
+          (hole_avl_create ()) in
+      let sigs, annot = infer_source filled in
+      let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "create" sigs) in
+      let expected = "∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → \
+                      Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)" in
+      assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
+        (signature_tokens expected = signature_tokens actual);
+      check_and_run annot);
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

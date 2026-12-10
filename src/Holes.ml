@@ -16,6 +16,9 @@ type status =
   | Unreached
     (** Typing skipped the code that holds the hole, such as the
         continuation of a [let] over [assert false]. *)
+  | Unsolved
+    (** Inference did not finish the definition that holds the hole: it
+        failed there, or stopped at an earlier definition. *)
   | Unavailable of string
     (** Reaching the hole succeeded, but resolving its report failed. *)
 
@@ -69,6 +72,7 @@ let atoms_str phi = List.map (one_line pr_atom) phi
 
 let goal_str r = match r.status, r.goal with
   | Unreached, _ -> "unreached: typing skipped this code"
+  | Unsolved, _ -> "unsolved: inference did not finish this definition"
   | Unavailable msg, _ -> "unavailable: " ^ msg
   | Goal, _ when r.any_type -> "any type"
   | Goal, Some ty -> one_line pr_ty ty
@@ -91,7 +95,9 @@ let pr_report ppf r =
   match List.filter (fun b -> not b.local) r.bindings with
   | [] -> ()
   | outer ->
-    fprintf ppf "  in scope: %s@\n" (String.concat ", " (List.map (fun b -> b.name) outer))
+    fprintf ppf "  in scope:@\n";
+    List.iter (fun b ->
+        fprintf ppf "    %s : %s@\n" b.name (one_line pr_typscheme b.scheme)) outer
 
 let pr_text ppf reports =
   List.iter (pr_report ppf) (List.stable_sort compare_reports reports)
@@ -130,6 +136,7 @@ let json_pos (p : Lexing.position) =
 let json_status = function
   | Goal -> "goal"
   | Unreached -> "unreached"
+  | Unsolved -> "unsolved"
   | Unavailable _ -> "unavailable"
 
 let json_report r =

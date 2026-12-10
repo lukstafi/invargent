@@ -1414,8 +1414,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let (g_as, g_concl, g_cond), checked_guards = fold_map
         (fun (g_as, g_concl, g_cond) (e1,e2) ->
            let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
-           let cn1,e1 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a1])) e1
-           and cn2,e2 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+           (* A hole in an operand is evaluated after the comparisons before
+              it passed. Guard collection keeps its own observations. *)
+           let operand_scope =
+             if holes = None || g_cond = [] then pattern_scope
+             else lazy (Evaluated (And [g_concl; A g_cond])) :: pattern_scope in
+           let cn1,e1 = aux_in operand_scope gamma' (TCons (integertype, [TVar a1])) e1
+           and cn2,e2 = aux_in operand_scope gamma' (TCons (integertype, [TVar a2])) e2 in
            (add_vars [a1; a2] g_as,
             cn_and (cn_and cn1 cn2) g_concl,
             Terms.A (Num_atom (NumDefs.Leq
@@ -2086,8 +2091,8 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
          (try sb_phi_binary t1 t2 (hvsubst_formula renaming phi)
           with Assert_failure _ -> [])
        | None -> [])
-    | (Eqty _ | Terms.A _) as atom -> [atom]
-    | NotEx _ | RetType _ | CFalse _ -> [] in
+    | (Eqty _ | Terms.A _ | CFalse _) as atom -> [atom]
+    | NotEx _ | RetType _ -> [] in
   let resolve phi = concat_map inst_pred (subst_formula sb phi) in
   let observed = function
     | Evaluated cn -> shallow_atoms [] cn
@@ -2130,9 +2135,16 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
                    else
                      let rest = List.remove_assoc v vars in
                      let scale x = Num.div_num (Num.minus_num x) c in
-                     try Some (v, term_of_linear
-                                 (List.map (fun (w, d) -> w, scale d) rest, scale cst))
-                     with Not_found -> None) vars)
+                     let rest = List.map (fun (w, d) -> w, scale d) rest and cst = scale cst in
+                     (* An integer variable is replaced only by an integral
+                        term, or its integrality would be lost. *)
+                     if var_sort v <> Num_sort &&
+                        not (Num.is_integer_num cst &&
+                             List.for_all (fun (w, d) -> var_sort w <> Num_sort &&
+                                                         Num.is_integer_num d) rest)
+                     then None
+                     else try Some (v, term_of_linear (rest, cst))
+                       with Not_found -> None) vars)
           | _ -> None in
         match List.find_map (fun a -> Option.map (fun d -> a, d) (defines a)) num with
         | None -> num
@@ -2147,14 +2159,24 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
       let phi = List.fold_left (fun acc a ->
           if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
           then acc else a :: acc) [] phi in
-      snd (connected (VarSet.elements visible) ([], List.rev phi)) in
-    let binding local (name, (vs, phi, ty)) =
-      let phi = resolve phi in
+      let phi = List.rev phi in
+      (* A ground atom, such as a written lattice premise, is kept: no
+         variable connects it, yet it may be what decides the hole. *)
+      let kept = snd (connected (VarSet.elements visible) ([], phi)) in
+      List.filter (fun a -> List.memq a kept || VarSet.is_empty (fvs_atom a)) phi in
+    let binding local (name, (vs, phi0, ty0)) =
+      let phi = resolve phi0 in
       let sep = unify ~use_quants:false empty_q phi in
-      let ty = subst_typ sep.cnj_typ (solve_typ ty) in
+      let ty = subst_typ sep.cnj_typ (solve_typ ty0) in
       let phi = simplify_over (fvs_typ ty) (sep_formula sep @ others phi) in
-      let vs = VarSet.inter (VarSet.union (fvs_typ ty) (fvs_formula phi))
-          (vars_of_list vs) in
+      (* The quantified variables are the images of the scheme's own, and
+         those the solution of its predicate brought in. *)
+      let image v = fvs_typ (subst_typ sep.cnj_typ (solve_typ (TVar v))) in
+      let images vs = List.fold_left (fun acc v -> VarSet.union acc (image v)) VarSet.empty vs in
+      let shown = VarSet.union (fvs_typ ty) (fvs_formula phi) in
+      let from_scheme = images (VarSet.elements (VarSet.union (fvs_typ ty0) (fvs_formula phi0))) in
+      let vs = VarSet.inter shown
+          (VarSet.union (images vs) (VarSet.diff shown from_scheme)) in
       {Holes.name; scheme = VarSet.elements vs, phi, ty; local} in
     let seen = Hashtbl.create 16 in
     let fresh_name (name, _) =
@@ -2164,9 +2186,16 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
        holds its predicate variable, takes the selected scheme. *)
     let self_binding (_, (_, phi, _)) =
       List.exists (function PredVarU _ -> true | _ -> false) phi in
-    let outer = List.map (fun ((name, _) as b) ->
+    (* An earlier definition keeps the scheme it was declared or committed
+       with. The builtins the environment starts from are not the program's. *)
+    let rec before_builtins = function
+      | g when g == builtin_gamma -> []
+      | b :: rest -> b :: before_builtins rest
+      | [] -> [] in
+    let outer = List.map (fun ((name, sch) as b) ->
         if name = item && self_binding b then {Holes.name; scheme; local = false}
-        else binding false b) (List.filter fresh_name h.hole_outer) in
+        else {Holes.name; scheme = sch; local = false})
+        (List.filter fresh_name (before_builtins h.hole_outer)) in
     let goal = solve_typ h.hole_goal in
     let visible = List.fold_left (fun vs b ->
         let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
@@ -2182,7 +2211,9 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
         let state = NumS.satisfiable_exn (numeric given) in
         List.filter (function
             | Terms.A (Num_atom a) -> not (NumS.implies_cnj state [a])
-            | atom -> not (List.mem atom given)) requires
+            | atom ->
+              let plain = replace_loc_atom dummy_loc in
+              not (List.exists (fun g -> plain g = plain atom) given)) requires
       with Contradiction _ | NoAnswer _ | NumS.Projection_limit -> requires in
     let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
     let goal = nice_typ goal in
@@ -2196,7 +2227,9 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
        pattern variables, away from the names already shown. *)
     let shown_typs = goal :: List.map (fun b -> let _, _, ty = b.Holes.scheme in ty) locals in
     let shown = List.fold_left (fun vs t -> VarSet.union vs (fvs_typ t))
-        (fvs_formula (given @ requires)) shown_typs in
+        (fvs_formula (given @ requires @
+                      List.concat_map (fun b -> let _, phi, _ = b.Holes.scheme in phi) locals))
+        shown_typs in
     let unnamed = VarSet.elements (VarSet.filter (function VNam _ -> false | _ -> true) shown) in
     let named = VarSet.filter (function VNam _ -> true | _ -> false) shown in
     let _, sch_phi, sch_ty = scheme in
@@ -2211,9 +2244,30 @@ let hole_reports ~item ~scheme ~written sb chi_sb nice_sb observations =
     let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
     let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
     let goal = rn_typ goal and given = rn given and requires = rn requires in
+    let rn_var v = match hvsubst_typ rename (TVar v) with TVar w -> w | _ -> v in
     let locals = List.rev_map (fun b ->
         let vs, phi, ty = b.Holes.scheme in
-        {b with Holes.scheme = vs, rn phi, rn_typ ty}) locals in
+        {b with Holes.scheme = List.map rn_var vs, rn phi, rn_typ ty}) locals in
+    (* The binders of a local polymorphic scheme get names of their own:
+       a recursive call can instantiate them apart from the indices in
+       scope. *)
+    let avoid = ref (List.fold_left (fun acc b ->
+        let _, phi, ty = b.Holes.scheme in
+        VarSet.union acc (VarSet.union (fvs_typ ty) (fvs_formula phi)))
+        (add_vars program_names
+           (VarSet.union (fvs_typ goal)
+              (VarSet.union (fvs_formula (given @ requires))
+                 (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))) locals) in
+    let locals = List.map (fun b ->
+        match b.Holes.scheme with
+        | [], _, _ -> b
+        | vs, phi, ty ->
+          let ren = List.fold_left (fun ren v ->
+              let w = next_var !avoid (var_sort v) in
+              avoid := VarSet.add w !avoid;
+              VarMap.add v w ren) VarMap.empty vs in
+          {b with Holes.scheme = List.map (fun v -> VarMap.find v ren) vs,
+                                 hvsubst_formula ren phi, hvsubst_typ ren ty}) locals in
     let any_type = match goal with
       | TVar v when var_sort v = Type_sort ->
         let _, _, sch_ty = scheme in
@@ -4821,11 +4875,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             fc in
           let selected fc =
             match List.assq_opt fc !produced with
-            | Some holes ->
-              let source b = b.Holes.local || not (List.mem_assoc b.Holes.name builtin_gamma) in
-              report (List.map (fun r ->
-                  {r with Holes.bindings = List.filter source r.Holes.bindings})
-                  (Lazy.force holes))
+            | Some holes -> report (Lazy.force holes)
             | None -> () in
           Proposer.item ~selected driver ~finish ~leaf ~layers p
         | _ -> Proposer.item driver ~finish:finish_answer ~leaf ~layers p in

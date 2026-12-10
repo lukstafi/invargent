@@ -158,11 +158,18 @@ exception Incomplete_program_failed of int
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
 let report_holes ~search ~json fname parsed =
-  let item_holes = List.concat_map (fun item ->
+  (* The definitions that hold holes, in the order inference meets them;
+     each one whose answer is committed reports once, perhaps nothing. *)
+  let holed = List.filter_map (fun item ->
       let name = match item with
         | LetRecVal (_, x, _, _, _, _) | LetVal (_, PVar (x, _), _, _, _) -> x
         | _ -> "let" in
-      List.map (fun loc -> name, loc) (struct_item_holes item)) parsed in
+      match List.sort_uniq compare (struct_item_holes item) with
+      | [] -> None
+      | locs -> Some (name, locs)) parsed in
+  let item_holes = List.concat_map (fun (name, locs) ->
+      List.map (fun loc -> name, loc) locs) holed in
+  let committed = ref 0 in
   let check_excluded check_only = solve_checked ~search check_only in
   let reports = ref [] in
   (* Progress lines would break the JSON document on standard output. *)
@@ -173,20 +180,21 @@ let report_holes ~search ~json fname parsed =
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
           ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
-                    ~on_holes:(fun rs -> reports := rs @ !reports)
+                    ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
                     (Infer.normalize_program parsed));
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in
-  (* A hole whose definition failed, or that typing skipped, is reported as
-     unreached; one source range is one hole. *)
+  (* A hole of a committed definition that has no report is one typing
+     skipped. A hole of a definition inference did not finish is unsolved. *)
   let reached = List.map (fun r -> r.Holes.loc) !reports in
-  let unreached = List.filter_map (fun (item, loc) ->
-      if List.mem loc reached then None
-      else Some {Holes.loc; item; item_scheme = None; status = Holes.Unreached;
-                 goal = None; any_type = false; given = []; requires = [];
-                 bindings = []})
-      (List.sort_uniq (fun (_, l1) (_, l2) -> compare l1 l2) item_holes) in
+  let unreached = List.concat (List.mapi (fun i (item, locs) ->
+      let status = if i < !committed then Holes.Unreached else Holes.Unsolved in
+      List.filter_map (fun loc ->
+          if List.mem loc reached then None
+          else Some {Holes.loc; item; item_scheme = None; status;
+                     goal = None; any_type = false; given = []; requires = [];
+                     bindings = []}) locs) holed) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf
