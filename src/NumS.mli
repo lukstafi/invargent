@@ -131,8 +131,17 @@ val merge_abd_flags : Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flag
     replenishing it. *)
 val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
+(** The limit a {!Projection_limit} reached: [Expansion] is a polynomial
+    product past {!NumDefs.max_poly_monomials}, [Rows] is a check's row budget
+    ([max_rows], or the guard separator's), and [Enumeration] is a cap on
+    candidate bounds or integer points. *)
+type size_limit =
+  | Expansion
+  | Rows
+  | Enumeration
+
 (** Reported for a {!Projection_limit} that escapes a definition's search. *)
-val solver_size_limit_msg : string
+val solver_size_limit_msg : size_limit -> string
 val case_split_limit_msg : string
 (** One budget for candidates, projected rows, repeated separator row-cap
     hits and required projection failures across guarded replays. Exhausting
@@ -249,8 +258,9 @@ val pr_state : Format.formatter -> state -> unit
     opposite bounds combined), nontrivial polynomial products, and visited
     extremum branches exceed that budget. It is not a verdict: the formula
     may be satisfiable or not. A check without [max_rows] raises it only when
-    a polynomial product exceeds {!NumDefs.max_poly_monomials}. *)
-exception Projection_limit
+    a polynomial product exceeds {!NumDefs.max_poly_monomials}. The payload
+    names the limit reached. *)
+exception Projection_limit of size_limit
 (** Raised when an exact, complementing, or enumerating path cannot eliminate
     a variable that still occurs inside a degree >= 2 monomial after linear
     substitution, or when a surviving nonlinear state cannot certify a concrete

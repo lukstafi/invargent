@@ -387,12 +387,12 @@ let replay_cycle ~params ~guard ~fields domain loc =
     if VarSet.is_empty hidden then validate [domain] else
     replay_quadratic_fold ~guard maps hidden domain loc ||
     (try folded_cycle ~params ~guard maps domain loc with Not_found -> false) ||
-    (try validate [domain] with Projection_limit -> false) ||
+    (try validate [domain] with Projection_limit _ -> false) ||
     (* A projected face can have larger coefficients than every source atom.
        Keep it in rational arithmetic when it is used only for this proof. *)
     (try linear_check [project_cycle_domain ~preserve_int:true hidden domain loc]
      with Not_found -> validate (project_exists ~vars:hidden domain))
-  with Terms.Contradiction _ | Projection_limit | Nonlinear_elimination -> false
+  with Terms.Contradiction _ | Projection_limit _ | Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
 module RateMap = Map.Make (struct type t = num let compare = compare_num end)

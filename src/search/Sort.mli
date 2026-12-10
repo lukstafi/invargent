@@ -175,7 +175,8 @@ type solver_state = {
 module type NUM = sig
   type state
   val empty_state : state
-  exception Projection_limit
+  type size_limit
+  exception Projection_limit of size_limit
   exception Nonlinear_elimination
 
   val satisfiable :

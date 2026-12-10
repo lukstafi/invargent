@@ -1063,7 +1063,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                           concl in
                       (nonrecursive_branch, chi_pos, prem, kept), proved
             with
-            | NumS.Projection_limit | NumS.Nonlinear_elimination -> br, []
+            | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> br, []
             | Failure msg when msg = "int_of_big_int" -> br, [] in
       let proved_verif, proved_lists =
         List.split (List.map prove_integer_goals verif_brs_num) in
@@ -1220,7 +1220,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                   | _ -> lc)
                | _ -> lc)
             | _ -> lc
-          with NumS.Projection_limit -> lc in
+          with NumS.Projection_limit _ -> lc in
         raise (NoAnswer (Num_sort, "numerical abduction failed",
                          None, lc)) in
   (* Different orders of the numeric premise cases can introduce a caller
@@ -1410,7 +1410,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                   | _ -> acc in
                 collect acc (a::prev) rest in
             try collect [] [] ans_num
-            with NumS.Projection_limit | Reval_budget -> [] in
+            with NumS.Projection_limit _ | Reval_budget -> [] in
           let relaxations = function
             | NumDefs.Eq (t1, t2, lc) as a ->
               [([], [a]);
@@ -1439,7 +1439,7 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                         pass pred (List.rev_append repl kept) rest
                       else try_relax more in
                   try_relax (relaxations a)
-                with NumS.Projection_limit | Reval_budget -> cur in
+                with NumS.Projection_limit _ | Reval_budget -> cur in
           let trimmed =
             let step1 = pass (fun a -> not (all_input a)) [] ans_num in
             pass all_input [] step1 in
@@ -1495,13 +1495,13 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
                             nvs_wo, ans_wo
                           | _ -> nvs_cur, ans_cur
                         with Contradiction _ | Suspect _ | NoAnswer _
-                           | NumS.Projection_limit | Reval_budget -> nvs_cur, ans_cur)
-              with NumS.Projection_limit | Reval_budget -> nvs_cur, ans_cur in
+                           | NumS.Projection_limit _ | Reval_budget -> nvs_cur, ans_cur)
+              with NumS.Projection_limit _ | Reval_budget -> nvs_cur, ans_cur in
           let live_input, live_local = List.partition all_input live_proposal in
           let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
           trace_answer trimmed;
           nvs, trimmed
-      with NumS.Projection_limit | Reval_budget ->
+      with NumS.Projection_limit _ | Reval_budget ->
         trace_answer ans_num;
         nvs, ans_num in
   let final_num =

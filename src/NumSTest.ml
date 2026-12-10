@@ -815,7 +815,7 @@ let tests = "NumS" >::: [
     let formula = List.init 6 (fun i -> Subopti (var "x" i,var "y" i,dummy_loc)) in
     let points max_rows = bounded_integer_points ~max_rows ~max_points:2 zero [formula] dummy_loc in
     assert_equal [zero] (points 100);
-    assert_raises Projection_limit (fun () -> ignore (points 4)));
+    assert_raises (Projection_limit Rows) (fun () -> ignore (points 4)));
   "opposing affine arms can cover the whole line after substitution" >:: (fun () ->
     let residual phi = List.exists (function Subopti _ -> true | _ -> false)
         (formula_of_state (satisfiable_exn (numeric_formula phi))) in
@@ -1330,12 +1330,12 @@ let tests = "NumS" >::: [
       (not (quantified_clauses_valid ~prefix:late_prefix
               [nf "0≤m ∧ m≤6", nf "k=0"; nf "4≤m ∧ m≤10", nf "k=10"]));
     (* Budget and precondition checks. *)
-    assert_raises Projection_limit (fun () ->
+    assert_raises (Projection_limit Rows) (fun () ->
         ignore (quantified_clauses_valid ~max_rows:3 ~prefix:prefix1
                   [nf "0≤n ∧ n≤2", post1]));
     let many_arms =
       "n1=n2 ∧ min(k1, n1)≤0 ∧ min(k2, n2)≤0 ∧ min(k3, n1)≤0 ∧ min(k4, n2)≤0" in
-    assert_raises Projection_limit (fun () ->
+    assert_raises (Projection_limit Rows) (fun () ->
         ignore (quantified_clauses_valid ~max_rows:6
                   ~prefix:[Forall (vs ["n1"; "n2"]); Exists (vs ["k1"; "k2"; "k3"; "k4"])]
                   [nf "", nf many_arms]));
@@ -1383,7 +1383,7 @@ let tests = "NumS" >::: [
     let vars = VarSet.singleton (VNam (Int_sort, "j")) in
     let post = numeric_formula "i ≤ j ∧ j ≤ 5" in
     ignore (project_exists ~max_rows:2 ~vars post);
-    assert_raises Projection_limit (fun () ->
+    assert_raises (Projection_limit Rows) (fun () ->
         ignore (project_single_cell ~max_rows:2 ~vars ~admission:[] post)));
   "integer elimination projects equal floor quotients" >:: (fun () ->
     let vars = VarSet.singleton (VNam (Int_sort, "n")) in
@@ -2865,7 +2865,7 @@ let tests = "NumS" >::: [
        "5 n190 + n191 + n194 ≤ n192 ∧ n190 + n191 + n194 ≤ n192 ∧ 1 ≤ n191 ∧ " ^
        "1 ≤ n188")) in
     let side = numeric_formula "1 ≤ n194" in
-    assert_raises Projection_limit
+    assert_raises (Projection_limit Rows)
       (fun () -> satisfiable ~max_rows:1000 ~state side);
     (* The state bounds n194 by -n191 ≤ -1. *)
     assert_bool "the uncapped check refutes the side"
@@ -3039,7 +3039,7 @@ let tests = "NumS" >::: [
           (Aux.Right empty_state) batches with
       | Aux.Left _ -> `Unsat
       | Aux.Right st -> `Sat (Format.asprintf "%a" pr_formula (formula_of_state st))
-      | exception Projection_limit -> `Gave_up in
+      | exception Projection_limit _ -> `Gave_up in
     let gave_up = ref 0 and completed = ref 0 in
     for _ = 1 to 300 do
       let batches = List.init 2 (fun _ ->
@@ -3301,11 +3301,12 @@ let tests = "NumS" >::: [
       mk_binomials (idx - 1) (NumDefs.Add [NumDefs.Lin (1, 1, v); NumDefs.Cst (1, 1)] :: acc) in
     let blowup = NumDefs.Mul (mk_binomials 30 []) in
     (match satisfiable ~max_rows:1 [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected Projection_limit on 30-binomial expansion with max_rows=1"
-     | exception Projection_limit -> ());
+     | _ -> assert_failure "expected the row limit on 30-binomial expansion with max_rows=1"
+     | exception Projection_limit Rows -> ());
+    (* Without a row budget, the monomial cap is the limit reached. *)
     (match satisfiable [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected Projection_limit on uncapped 30-binomial expansion"
-     | exception Projection_limit -> ());
+     | _ -> assert_failure "expected the expansion limit on uncapped 30-binomial expansion"
+     | exception Projection_limit Expansion -> ());
     (match NumDefs.poly_of_term blowup with
      | _ -> assert_failure "expected Report_toplevel on 30-binomial poly_of_term"
      | exception Defs.Report_toplevel _ -> ()));
@@ -3473,29 +3474,29 @@ let tests = "NumS" >::: [
         (* 2^(k+1) - 2 = 14 arm visits for k = 3. *)
         let cells3 = project_exists ~max_rows:14 ~vars:(ys 3) (optis 3) in
         assert_equal ~printer:string_of_int 8 (List.length cells3);
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (project_exists ~max_rows:13 ~vars:(ys 3) (optis 3)));
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (project_exists ~max_rows:20 ~vars:(ys 12) (optis 12))));
 
       "satisfiable and satisfiable_exn charge extremum branch visits against max_rows" >:: (fun () ->
         (* A feasible path visits k arms with zero opposite-bound combinations. *)
         assert_bool "12 feasible extrema fit in max_rows=12"
           (Aux.is_right (satisfiable ~max_rows:12 (optis 12)));
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (satisfiable ~max_rows:11 (optis 12)));
         ignore (satisfiable_exn ~max_rows:12 (optis 12));
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (satisfiable_exn ~max_rows:11 (optis 12))));
 
       "implies_cnj charges extremum branch visits against max_rows" >:: (fun () ->
         let st3 = satisfiable_exn (optis 3) in
         assert_bool "implication over 3 extrema fits in max_rows=14"
           (implies_cnj ~max_rows:14 st3 [neg_sub0]);
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (implies_cnj ~max_rows:13 st3 [neg_sub0]));
         let st12 = satisfiable_exn (optis 12) in
-        assert_raises Projection_limit (fun () ->
+        assert_raises (Projection_limit Rows) (fun () ->
             ignore (implies_cnj ~max_rows:20 st12 [neg_sub0])));
 
       "conditional_satisfiable charges extremum branch visits against max_rows" >::: (
@@ -3512,12 +3513,12 @@ let tests = "NumS" >::: [
             (* For 5 sparse Subopti atoms checked against all 5 atoms, derived rows
                plus the possible step stay under 400 without branch charging, while
                charging extremum arm visits adds 5 + 5 * 62 = 315 and exceeds 400. *)
-            assert_raises Projection_limit (fun () ->
+            assert_raises (Projection_limit Rows) (fun () ->
                 ignore (conditional_satisfiable ~max_rows:400 (suboptis 5) [suboptis 5, impossible])));
           "sparse Opti zero-row cover" >:: (fun () ->
             (* For 12 sparse Opti atoms covering neg_sub0, leaf proofs derive 0 rows
                across all 4096 leaves (only 1 possible step without branch charging). *)
-            assert_raises Projection_limit (fun () ->
+            assert_raises (Projection_limit Rows) (fun () ->
                 ignore (conditional_satisfiable ~max_rows:20 (optis 12) [[neg_sub0], impossible])));
         ]);
     ]);

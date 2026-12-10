@@ -615,7 +615,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                          (invariant_of [b] @ pre) with
                  | Left _ -> []
                  | Right _ -> pre)
-            with Contradiction _ | Not_found | NumS.Projection_limit -> []
+            with Contradiction _ | Not_found | NumS.Projection_limit _ -> []
                (* align_written calls NumS.separate_subst, which overflows int on oversized coefficients. *)
                | Failure msg when msg = "int_of_big_int" -> [] in
         Hashtbl.add table b pre;
@@ -908,7 +908,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           try Some (NumS.quantified_clauses_valid
                       ~max_rows:(hidden_extremum_row_budget ())
                       ~prefix pairs)
-          with NumS.Projection_limit | NumS.Nonlinear_elimination -> None
+          with NumS.Projection_limit _ | NumS.Nonlinear_elimination -> None
              (* Quantified elimination exports projected cells to int-based formulas; fail closed on overflow. *)
              | Failure msg when msg = "int_of_big_int" -> None
              | Not_found -> Some false in
@@ -1102,7 +1102,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
            then Some (Export {owner=b; guard; instantiated=cell; refusal})
            else None
          | _ -> None
-       with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination | Contradiction _ -> None
+       with Not_found | NumS.Projection_limit _ | NumS.Nonlinear_elimination | Contradiction _ -> None
           (* align_written and project_single_cell export source-level guards that must fit in int. *)
           | Failure msg when msg = "int_of_big_int" -> None)
     | _ -> None in
@@ -1962,7 +1962,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
             else
               let residual = NumS.residual_premise_guards ~protected u.cnj_num in
               residual = [] || NumS.implies_cnj ~max_rows num_state residual
-          with Contradiction _ | NumS.Projection_limit -> false) pending in
+          with Contradiction _ | NumS.Projection_limit _ -> false) pending in
       if newly_accepted = [] then accepted, raw_atoms, ty_sb, num_cn else
       let more_atoms = concat_map (fun (extra_prem, concl) ->
           extra_prem @ non_pred_atoms concl) newly_accepted in
@@ -2037,7 +2037,7 @@ let check_recursive_guards q chi_rec branches chi_ids =
             | _ -> ()) concl) accepted in
   List.iter (fun chi_id ->
       try check_chi chi_id
-      with Exit | NumS.Projection_limit -> ()) chi_ids
+      with Exit | NumS.Projection_limit _ -> ()) chi_ids
 
 let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_types exty_res_chi brs =
   (* DEBUG *)
@@ -3303,7 +3303,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
       None
     with
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
-    | NumS.Projection_limit -> None in
+    | NumS.Projection_limit _ -> None in
   try
     let rec settle ((pass, ans_res, rol, sol) as answer) =
       (* The fixpoint loop converged; post-convergence refusals (reachable
