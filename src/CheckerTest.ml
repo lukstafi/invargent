@@ -27,18 +27,6 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
       with Checker.Rejected {msg; loc; refuted; _} ->
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
-(* Inference accepts [source]; the checker refutes it, and its message
-   names each of [branches]. *)
-let rejects ?iterations source branches () =
-  match verdict ?iterations source with
-  | None -> assert_failure "the checker accepted the program"
-  | Some (false, msg) -> assert_failure ("the checker could not decide:\n" ^ msg)
-  | Some (true, msg) ->
-    List.iter (fun branch ->
-        assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
-          (contains msg branch))
-      branches
-
 (* Inference itself refuses [source], for the [expected] reason. *)
 let refused ?(iterations = !Invariants.timeout_count) expected source () =
   with_iterations iterations (fun () ->
@@ -124,10 +112,6 @@ let refutes ?normalize source branches () =
         assert_bool (Printf.sprintf "the message names %s:\n%s" branch msg)
           (contains msg branch))
       branches
-
-let check_annotated source =
-  try Checker.check_program (annotated source); None
-  with Checker.Rejected {msg; _} -> Some msg
 
 (* A value bound before a match cannot take a type index the match
    introduces later: the index of [x] would depend on [n]. *)
@@ -392,8 +376,7 @@ let infer_source ?num_abduction_timeout source =
   infer_text ?num_abduction_timeout ~file:"<inline source>" source
 
 let infer_example ?num_abduction_timeout name =
-  let path = "./examples/" ^ name ^ ".gadt" in
-  let path = if Sys.file_exists path then path else "../examples/" ^ name ^ ".gadt" in
+  let path = TestFixtures.example_path name ^ ".gadt" in
   let source = In_channel.with_open_bin path In_channel.input_all in
   infer_text ?num_abduction_timeout ~file:path source
 
@@ -527,13 +510,11 @@ let pick = efunction
         | None -> ()
         | Some (_, msg) -> assert_failure msg);
     "a type index chosen before a later universal is rejected" >:: (fun () ->
-        match check_annotated quantifier_order with
+        match annotated_verdict quantifier_order with
         | None -> assert_failure "the checker accepted the early choice"
-        | Some msg -> assert_bool msg (contains msg "line 7"));
-    "the same index chosen after the universal is accepted" >:: (fun () ->
-        match check_annotated quantifier_order_ok with
-        | None -> ()
-        | Some msg -> assert_failure msg);
+        | Some (_, msg) -> assert_bool msg (contains msg "line 7"));
+    "the same index chosen after the universal is accepted" >::
+      accepts_annotated quantifier_order_ok;
     "#37: append relies on the invariant of List" >::
       accepts_annotated invariant_append;
     "#37: unpack relies on the invariant Cargo takes from Packet" >::
