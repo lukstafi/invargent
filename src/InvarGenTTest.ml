@@ -2274,6 +2274,35 @@ test (let rec g : Integer = 1 in g)
                      seen := Sys.file_exists path;
                      raise Exit) ());
             assert_bool "mid-write, a 255-byte name is absent" (not !seen)));
+      "#441: a sibling that cannot be created leaves the signature untouched" >:: (fun () ->
+        with_export_dir (fun dir ->
+            (* A path of 1501 bytes is too long on macOS (PATH_MAX 1024) and
+               not on Linux (PATH_MAX 4096). *)
+            let probe = "/" ^ String.concat "/" (List.init 15 (fun _ -> String.make 99 'x')) in
+            let path_max =
+              match Unix.lstat probe with
+              | exception Unix.Unix_error (Unix.ENAMETOOLONG, _, _) -> 1024
+              | _ | exception Unix.Unix_error _ -> 4096 in
+            (* Nest directories so that a signature's absolute path is one
+               byte under the limit, and its sibling's path is over it. *)
+            let target_len = path_max - 1 in
+            let rec descend d =
+              if target_len - String.length d - 1 > 230 then (
+                let sub = Filename.concat d (String.make 200 'd') in
+                Unix.mkdir sub 0o755; descend sub)
+              else d in
+            let deep = descend dir in
+            let name_len = target_len - String.length deep - 1 in
+            let path = Filename.concat deep (String.make (name_len - 6) 'p' ^ ".gadti") in
+            assert_equal ~msg:"the signature's path is one byte under the limit"
+              ~printer:string_of_int target_len (String.length path);
+            write_text_file path "val f : Int\n";
+            assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.ENAMETOOLONG))
+              (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool");
+            assert_equal ~msg:"the signature keeps its bytes"
+              "val f : Int\n" (input_file path);
+            assert_equal ~msg:"no sibling is created"
+              ~printer:pr_listing [Filename.basename path] (listing deep)));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
