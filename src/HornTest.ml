@@ -335,6 +335,26 @@ let tests = "Horn" >::: [
                 | exception Checker.Rejected { refuted = true; msg; _ } ->
                   assert_failure ("expected undecided, got refuted:\n" ^ msg))));
 
+    "#387: a model comment mentioning forall keeps quantifier-free checks" >:: (fun () ->
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                let text = CheckerTest.replace_once (InvarGenTTest.input_file model)
+                    ~sub:"(define-fun pre_look "
+                    ~by:"(define-fun pre_look ; (forall in a comment\n  " in
+                Out_channel.with_open_text model (fun ch -> output_string ch text);
+                with_temp_file ".smt2" (fun log ->
+                    Out_channel.with_open_text log (fun ch ->
+                        let saved = !Smt.log in
+                        Smt.log := Some ch;
+                        Fun.protect ~finally:(fun () -> Smt.log := saved)
+                          (fun () -> check_model annot model));
+                    let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
+                    assert_bool "model check must use plain check-sat"
+                      (List.mem "(check-sat)" lines);
+                    assert_bool "model check must avoid the quantified portfolio"
+                      (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines))))));
+
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in
