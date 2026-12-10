@@ -2376,6 +2376,47 @@ let pick = efunction
         run_example "written_precondition";
       "#77: the linear control keeps the same precondition (written_precondition_linear)" >::
         run_example "written_precondition_linear";
+      "#388: a written pattern precondition discharges the RHS requirement" >::
+        run_example "pattern_written_precondition";
+      "#388: a pattern binding may specialize its written index" >:: (fun () ->
+        let sigs, annot = infer_source
+            "let (a, b) : ∀n. (Integer n, Integer n) = (7, 7)" in
+        List.iter (fun x ->
+            let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc x sigs) in
+            assert_bool (x ^ " : " ^ actual)
+              (signature_tokens "Integer 7" = signature_tokens actual))
+          ["a"; "b"];
+        check_and_run annot;
+        let source = input_file (example_path "pattern_written_precondition" ^ ".gadt") in
+        assert_scheme ~check:true "Integer 0" "n"
+          (replace_all source ~sub:"let A n : ∀k[k = 0]" ~by:"let A n : ∀k[k ≤ 0]"));
+      "#388: a written guard follows the fields of a tuple" >:: (fun () ->
+        assert_scheme ~check:true "∀n[0 ≤ n]. Integer n" "a" {|
+external let mk_nat : ∀n[0 ≤ n]. Integer n = "3"
+let (a, b) : ∀n[0 ≤ n]. (Integer n, Integer n) = (mk_nat, mk_nat)
+|});
+      "#388: a pattern binding needs an inhabited domain" >:: (fun () ->
+        let source = input_file (example_path "pattern_written_precondition" ^ ".gadt") in
+        assert_rejects "the pair requires index zero at index one" Num_abduction
+          (source ^ "\nlet (a, b) : ∀k[k = 1]. (T k, T k) = (mk_zero_val, mk_zero_val)");
+        assert_rejects "A is unreachable at a positive index" Unreachable_arm
+          (source ^ {|
+external let mk_pos_val : ∀k[1 ≤ k]. T k = "B 1"
+let A p : ∀k[1 ≤ k]. T k = mk_pos_val
+|}));
+      "#388: a field keeps a bound through another written index" >:: (fun () ->
+        let source = {|
+let (f, b) : ∀n,k[n ≤ k ∧ k ≤ 0]. ((Integer n → Bool), Bool) = ((fun x -> True), True)
+|} in
+        let _, annot = infer_source (source ^ "let ok = f 0") in
+        check_and_run annot;
+        assert_rejects "one exceeds the bound through k" Num_abduction
+          (source ^ "let outside = f 1"));
+      "#388: a written equality fixes the fields of a non-value" >:: (fun () ->
+        assert_scheme ~check:true "Integer 0" "a" {|
+external let make : Bool → (Integer 0, Integer 0) = "fun _ -> (0, 0)"
+let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
+|});
       "#77: a caller must prove the written precondition" >:: (fun () ->
         let source = input_file (example_path "written_precondition" ^ ".gadt") in
         assert_rejects "one is outside the declared domain" Num_abduction

@@ -1702,12 +1702,11 @@ let infer_prog_mockup (prog : program) =
         constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t [] in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
-      let _avs, sig_vs, sig_cn, t = match defsig with
+      let sig_vs, sig_cn, t = match defsig with
         | None ->
           let a = fresh_typ_var () in
-          let ta = TVar a in
-          VarSet.singleton a, [], [], ta
-        | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+          [], [], TVar a
+        | Some sch -> sch in
       let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
         constr_gen_let ~erase_bodies gamma p e t in
       let preserve = add_vars preserve
@@ -1715,7 +1714,7 @@ let infer_prog_mockup (prog : program) =
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
       let cn = impl sig_cn cn in
       let cn =
-        if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
+        if sig_vs <> [] then Ex (vars_of_list sig_vs, cn) else cn in
       let typ_sch_ex =
         if VarSet.is_empty bs && exphi = []
         then fun (x, res) -> x, ([], [], res)
@@ -1982,12 +1981,19 @@ let package_witnesses package_openings q res_sb scopes elim =
          with Not_found -> None)
       | _ -> None) selected
     
-let prepare_scheme phi res =
+let prepare_scheme ?(indirect=false) phi res =
   let rvs = fvs_typ res in
+  (* A written field guard can reach a bound through a second index,
+     as in [n ≤ k ∧ k ≤ 0] for a field of type [Integer n]. *)
+  let relevant =
+    if indirect then
+      let _, guard = connected (VarSet.elements rvs) ([], phi) in
+      VarSet.union rvs (fvs_formula guard)
+    else rvs in
   let phi = List.filter
       (fun a ->
          let avs = fvs_atom a in
-         not (VarSet.is_empty (VarSet.inter rvs avs))
+         not (VarSet.is_empty (VarSet.inter relevant avs))
          || (match a with
              | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
              | _ -> false))
@@ -4809,12 +4815,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
         let generalizes = is_value e in
-        let avs, sig_vs, sig_cn, t = match defsig with
+        let vs, sig_cn, t = match defsig with
           | None ->
             let a = fresh_typ_var () in
-            let ta = TVar a in
-            VarSet.singleton a, [], [], ta
-          | Some (vs, phi, t) -> VarSet.empty, vs, phi, t in
+            [a], [], TVar a
+          | Some sch -> sch in
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
@@ -4827,14 +4832,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
             let cn = impl sig_cn cn in
-            let cn = if sig_vs <> [] then All (vars_of_list sig_vs, cn) else cn in
-            let cn = if VarSet.is_empty avs then cn else Ex (avs, cn) in
+            (* Inference can specialize the written indices, just as it can
+               for a named binding. The resulting scheme generalizes them. *)
+            let cn = if vs = [] then cn else Ex (vars_of_list vs, cn) in
             let packages, (q, phi, sb_chi) =
               run_solver ~guard_budget:None ~mode:p.guards
                 ~packages:new_ex_types ~written:None ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
-              let sb, phi = separate_subst ~bvs:preserve ~apply:true q phi in
+              (* The body used the written guard as a premise. Its atoms can
+                 fix an index even when the residual leaves it free. *)
+              let sb, phi = separate_subst ~bvs:preserve ~apply:true q
+                  (phi @ formula_diff sig_cn phi) in
               let res = subst_typ sb t in
               let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
               let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
@@ -4861,14 +4870,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
                 || snd (prepare_scheme exphi res) <> [] in
               let packed_vars = List.map fst (List.filter hides env) in
+              let field_scheme = prepare_scheme ~indirect:(sig_cn <> []) phi in
               let plain (x, res) =
                 let res' = subst_typ exsb res in
-                let gvs, phi = prepare_scheme phi res' in
+                let gvs, phi = field_scheme res' in
                 x, (VarSet.elements gvs, phi, res') in
               let pack (x, res) =
                 let res = subst_typ exsb res in
-                let item_phi = phi in
-                let gvs, phi = prepare_scheme phi res in
+                let gvs, phi = field_scheme res in
                 let exvs, exphi = prepare_scheme exphi res in
                 let more_sb, exphi =
                   separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
@@ -4900,7 +4909,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Hashtbl.add sigma ety_n ex_sch;
                 all_ex_types := (ety_id, loc) :: !all_ex_types;
                 let ety = TCons (ety_n, List.map (fun v -> TVar v) pvs) in
-                let pgvs, pphi = prepare_scheme item_phi ety in
+                let pgvs, pphi = field_scheme ety in
                 let gvs = VarSet.elements (add_vars gvs pgvs) in
                 let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
                 x, (gvs, phi, ety) in
@@ -5087,9 +5096,10 @@ let prenexize cn =
           (VarSet.add v upvs) disjs in
       if skip || !at_uni then aux upvs subcn
     | Impl (prem, concl) -> aux upvs concl in
-  let rec loop () =
-    alternate (); aux VarSet.empty cn; if !change then loop () in
-  (* Start the prefix from existential quantifiers. *)
+  let pass () = alternate (); aux VarSet.empty cn in
+  let rec loop () = pass (); if !change then loop () in
+  (* An empty initial existential block can precede an outer universal. *)
+  pass ();
   loop ();
   (*[* Format.printf "prenexize: done@\n%!"; *]*)
   {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},
