@@ -1420,6 +1420,16 @@ let split do_postcond ~avs ans negchi_locs ~bvs ~cand_bvs q =
     loop ~avs:(vars_of_list avs) ~bvs ans [] solT in
   ans_res, discard, sol
 
+module For_tests = struct
+  let split_invariant op ~owner ~params =
+    let q, _ = new_q op in
+    q.add_bchi owner 0 ~posi:false ~chiK:false;
+    q.add_b_vs_of owner params;
+    let bvs = q.get_recbvs () in
+    bvs, fun ans ->
+      ignore (split false ~avs:[] ans (Hashtbl.create 0) ~bvs ~cand_bvs:bvs q)
+end
+
 (** Eliminate provided variables if they do not contribute to
     constraints and generally simplify the formula. *)
 (* FIXME: cleanup, also see FIXME at converge *)
