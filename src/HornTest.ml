@@ -151,6 +151,19 @@ let solver_log_lines k =
           Fun.protect ~finally:(fun () -> Smt.log := saved) k);
       String.split_on_char '\n' (InvarGenTTest.input_file log))
 
+(* Check InvarGenT's answer for [source]. Report whether some answer is
+   quantified, whether a clause used plain check-sat, and whether one started
+   the quantified portfolio with the default tactic. *)
+let answer_check_routes source =
+  let annot, _ = export source in
+  let lines = solver_log_lines (fun () -> check_answer annot) in
+  List.exists (fun l ->
+      String.starts_with ~prefix:"(define-fun" l
+      && (contains l "(exists" || contains l "(forall")) lines,
+  List.mem "(check-sat)" lines,
+  List.exists (fun l ->
+      String.starts_with ~prefix:"(check-sat-using " l && contains l "default") lines
+
 let assert_bsearch_model_checks_with_plain_check_sat rewrite =
   with_export (bsearch ()) (fun annot file _ ->
       with_spacer file (fun answer model ->
@@ -553,17 +566,19 @@ let tests = "Horn" >::: [
         (* The answer's definitions pass through the same parsed facts as a
            solver's model, so no clause over these answers needs the default
            tactic that the quantified portfolio starts with. *)
-        let annot, _ = export (bsearch ()) in
-        let lines = solver_log_lines (fun () -> check_answer annot) in
-        assert_bool "the answer is quantifier-free"
-          (not (List.exists (fun l ->
-               String.starts_with ~prefix:"(define-fun" l
-               && (contains l "(exists" || contains l "(forall")) lines));
-        assert_bool "the answer check must use plain check-sat"
-          (List.mem "(check-sat)" lines);
-        assert_bool "the answer check must not start the quantified portfolio"
-          (not (List.exists (fun l ->
-               String.starts_with ~prefix:"(check-sat-using " l && contains l "default") lines)));
+        let quantified, plain, default = answer_check_routes (bsearch ()) in
+        assert_bool "the answer is quantifier-free" (not quantified);
+        assert_bool "the answer check must use plain check-sat" plain;
+        assert_bool "the answer check must not start the quantified portfolio" (not default));
+
+    "#438: a quantified answer still starts the quantified portfolio" >:: (fun () ->
+        (* Two of this program's answers are existential. The clauses that
+           reference them take the portfolio; the rest take plain check-sat. *)
+        let quantified, plain, default =
+          answer_check_routes (CheckerTest.fixture_source "toplevel_pattern_hidden") in
+        assert_bool "the answer is quantified" quantified;
+        assert_bool "clauses over quantifier-free answers must use plain check-sat" plain;
+        assert_bool "clauses over a quantified answer must start the quantified portfolio" default);
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
         with_temp_file ".smt2" (fun file ->
