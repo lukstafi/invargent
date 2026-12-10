@@ -298,9 +298,12 @@ let tests = "Search" >::: [
       let positive = NumDefs.Leq (NumDefs.Cst (1,1), n, dummy_loc) in
       let excluded = NumDefs.Leq (n, zero, dummy_loc) in
       let ord = OrderDefs.Leq (OrderDefs.Bot, OrderDefs.Top, dummy_loc) in
-      let seen_num = ref [] and seen_order = ref [] in
+      let seen_num = ref [] and seen_order = ref [] and mixed_checks = ref 0 in
       let module N = struct
         include SearchAdapters.Num_sort
+        let satisfiable ?charge_label ?state f =
+          if f = [positive; excluded] then incr mixed_checks;
+          SearchAdapters.Num_sort.satisfiable ?charge_label ?state f
         let abd _ _ ~discard:_ ~negatives _ =
           seen_num := negatives; Ok (([], [positive]), empty_solver_flags)
       end in
@@ -311,13 +314,14 @@ let tests = "Search" >::: [
       end in
       let module H = TermHost.Make (struct let sorts = [Sort.Sort (module N); Sort.Sort (module O)] end)
           (struct let phantom_family _ = [] end) in
-      let guards = [[], dummy_loc; [A (Order_atom ord)], dummy_loc;
+      let guards = [[], dummy_loc; [A (Num_atom excluded)], dummy_loc; [A (Order_atom ord)], dummy_loc;
                     [A (Order_atom ord); A (Num_atom excluded)], dummy_loc] in
       (match H.abd ~settings:Settings.default ~sort_negatives:true empty_q
                (host_call ~bvs:VarSet.empty ~has_guards:true) ~discard:H.no_discard [] guards with
        | Ok ((_, _, (_, [A (Num_atom found)])), _) -> assert_equal positive found
        | _ -> assert_failure "expected the first sort's answer");
-      assert_equal [[], dummy_loc; [excluded], dummy_loc] !seen_num;
+      assert_equal [[], dummy_loc; [excluded], dummy_loc; [excluded], dummy_loc] !seen_num;
+      assert_equal ~msg:"only the mixed guard has a later consumer" 1 !mixed_checks;
       assert_equal [[ord], dummy_loc] !seen_order);
 
   "mixed and all-dead disjunctions agree with the old generalization" >:: (fun () ->
@@ -344,6 +348,8 @@ let tests = "Search" >::: [
       let siblings = [0, ["a"]; 2, ["c"]] in
       assert_equal [["n2"; "c"]; ["n0"; "a"]; ["n2b"; "c"]]
         (join [[2, ["n2"]; 0, ["n0"]; 1, ["dead"]; 2, ["n2b"]]; siblings]);
+      assert_equal [["a"; "n0"]; ["c"; "n2"]; ["c"; "n2b"]]
+        (join [siblings; [2, ["n2"]; 0, ["n0"]; 2, ["n2b"]]]);
       assert_equal [["a"]; ["c"]] (join [[]; siblings]));
 
   "previous numeric equalities retain their representation and order" >:: (fun () ->

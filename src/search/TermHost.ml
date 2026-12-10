@@ -118,8 +118,10 @@ module Make
         | Ok ((new_vs, answer), more) ->
           flags := Problem.merge_flags !flags more;
           let guards = if tail = [] then [] else List.filter (fun (sep, _) ->
-              let part = S.part sep in
-              part = [] || is_right (S.satisfiable (answer @ part))) guards in
+              let needed = List.exists (fun (Sort.Sort (module Next)) ->
+                  Next.part sep <> []) tail in
+              needed && (let part = S.part sep in
+                         part = [] || is_right (S.satisfiable (answer @ part)))) guards in
           loop false (new_vs @ vs) (S.formula_of_sort answer :: answers) guards tail in
     loop true [] [] guards L.sorts
 

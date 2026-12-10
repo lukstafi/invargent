@@ -244,10 +244,10 @@ let join_regions count = function
     let regions =
       if first <> [] then first else List.init count (fun i -> i, []) in
     List.fold_left (fun regions indexed ->
-        let by_branch = Array.make count None in
-        List.iter (fun (i, f) -> by_branch.(i) <- Some f) indexed;
-        List.filter_map (fun (i, f) ->
-            Option.map (fun next -> i, f @ next) by_branch.(i)) regions)
+        let by_branch = Array.make count [] in
+        List.iter (fun (i, f) -> by_branch.(i) <- f :: by_branch.(i)) (List.rev indexed);
+        List.concat_map (fun (i, f) ->
+            List.map (fun next -> i, f @ next) by_branch.(i)) regions)
       regions others |> List.map snd
 
 module Make (L : sig val sorts : Sort.packed list end) = struct
