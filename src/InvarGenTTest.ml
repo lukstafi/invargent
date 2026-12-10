@@ -3727,21 +3727,26 @@ let pick = efunction
         test_case ~num_abd_timeout:40 "moving_native_menu";
       "an abstract integer index keeps a separating key available" >:: (fun () ->
         let fixture = input_file (example_path "moving_native_menu" ^ ".gadt") in
-        let source sort index =
-          let argument = "Flag " ^ index in
+        let source declarations ty index off on =
+          let argument = ty ^ " " ^ index in
           fixture
-          |> replace_all ~sub:"external let seed"
-            ~by:("datatype Flag : " ^ sort ^ "\n" ^
-                 "datacons Off : Flag 0\ndatacons On : Flag 1\n\nexternal let seed")
+          |> replace_all ~sub:"external let seed" ~by:(declarations ^ "\nexternal let seed")
           |> replace_all ~sub:"]. Integer i →" ~by:("]. " ^ argument ^ " →")
           |> replace_all ~sub:"Integer i → Nat" ~by:(argument ^ " → Nat")
-          |> replace_all ~sub:"run 0 (S Z)" ~by:"run Off (S Z)"
-          |> replace_all ~sub:"run 1 (S Z)" ~by:"run On (S Z)"
+          |> replace_all ~sub:"run 0 (S Z)" ~by:("run " ^ off ^ " (S Z)")
+          |> replace_all ~sub:"run 1 (S Z)" ~by:("run " ^ on ^ " (S Z)")
           |> replace_all ~sub:"∀i[" ~by:("∀" ^ index ^ "[")
           |> replace_all ~sub:"∀i,x[" ~by:("∀" ^ index ^ ",x[")
           |> replace_all ~sub:"0≤i ∧ i≤2" ~by:("0≤" ^ index ^ " ∧ " ^ index ^ "≤2")
           |> replace_all ~sub:"2 i" ~by:("2 " ^ index) in
-        let integer = source "int" "i" and rational = source "num" "y" in
+        let flag sort index =
+          source ("datatype Flag : " ^ sort ^
+                  "\ndatacons Off : Flag 0\ndatacons On : Flag 1\n") "Flag" index "Off" "On" in
+        let integer = flag "int" "i" and rational = flag "num" "y" in
+        let builtin_rational =
+          source {|external let off : Num 0 = "0.0"
+external let on : Num 1 = "1.0"
+|} "Num" "y" "off" "on" in
         let limit = !NumS.abd_timeout_count and timeout = !Checker.timeout_ms in
         NumS.abd_timeout_count := 40;
         Checker.timeout_ms := 0;
@@ -3750,8 +3755,10 @@ let pick = efunction
             Checker.timeout_ms := timeout) @@ fun () ->
         let _, annot = infer_source integer in
         check_and_run annot;
-        assert_rejects "a rational coordinate leaves no separating key"
+        assert_rejects "an abstract rational index leaves no separating key"
           Num_abduction rational;
+        assert_rejects "a Num argument leaves no separating key"
+          Num_abduction builtin_rational;
         Strategy.without ["exclude_bands"] (fun () ->
             assert_rejects "the integer coordinate needs a call key that excludes the band"
               Num_abduction integer));

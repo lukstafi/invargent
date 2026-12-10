@@ -2650,7 +2650,7 @@ let concrete_test_calls name written tests =
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
     (* [Integer] is the argument type. [const_int] reads its literal or
-       constant arithmetic from the expression, where [Num] denotes a literal. *)
+       constant arithmetic from the expression, where [Num] denotes an integer literal. *)
     | TCons (n, [t]), e when n = integertype && is_numeric_sort (typ_sort t) ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
