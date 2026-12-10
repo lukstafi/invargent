@@ -1126,23 +1126,26 @@ let tests =
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
               assert_bool msg (contains msg "the solver could not decide")));
-      "fixture basenames select both fixture runners through -only-name" >:: (fun () ->
+      "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
-        List.iter (fun name ->
-            let selector = "InvarGenT:" ^ name in
-            let input = Unix.open_process_args_in exe
-                [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
-            let paths =
-              match In_channel.input_lines input with
-              | paths -> paths
-              | exception exn -> ignore (Unix.close_process_in input); raise exn in
-            assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
-            assert_equal ~msg:selector ~printer:(String.concat "\n")
-              [name] (List.map (fun path ->
-                  match String.split_on_char ':' path with
-                  | "InvarGenT" :: _ :: "InvarGenT" :: _ :: label :: _ -> label
-                  | _ -> path) paths))
-          ["pointwise_rbtree_rotate"; "only_guarded_arm"; "matrix_flatten"]);
+        let selects selector name =
+          let input = Unix.open_process_args_in exe
+              [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
+          let paths =
+            match In_channel.input_lines input with
+            | paths -> paths
+            | exception exn -> ignore (Unix.close_process_in input); raise exn in
+          assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
+          assert_equal ~msg:selector ~printer:(String.concat "\n")
+            [name] (List.map (fun path ->
+                match String.split_on_char ':' path with
+                | "InvarGenT" :: _ :: "InvarGenT" :: _ :: label :: _ -> label
+                | _ -> path) paths) in
+        List.iter (fun name -> selects ("InvarGenT:" ^ name) name)
+          ["pointwise_rbtree_rotate"; "only_guarded_arm"; "matrix_flatten"];
+        (* README.md gives these selectors for checking a new z3 pin. *)
+        List.iter (fun name -> selects ("required verdict for " ^ name) name)
+          ["moving_interval_guard"; "moving_native_menu"]);
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
