@@ -904,8 +904,8 @@ let subsort_w v w =
 
 (* Prefer a single variable on a positive side, e.g. [height = child+1].
    A change of pivot is a row operation on the whole solved system.
-   Only degree-1 variable pivots are published into the returned substitution. *)
-let expand_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
+   Only degree-1 variable pivots enter the substitution. *)
+let repivot_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
   let change_pivot pivot (vars, cst, loc) current =
     (* Equal names already have the representative selected by the solver.
        Flipping an alias can rename a repeated result index on every pass. *)
@@ -930,12 +930,14 @@ let expand_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
       let others = VarMap.map (subst_one ~cmp_v ([v], rhs))
           (VarMap.remove pivot current) in
       VarMap.add v rhs others in
-    match expand_sides (norm_by_lcd equation) with
-    | Lin (1, 1, v), _ when free v -> repivot v
-    | _, Lin (1, 1, v) when free v -> repivot v
+    let vars, cst, _ = norm_by_lcd equation in
+    let left, right = List.partition (fun (_, c) -> c >/ !/0) vars in
+    (* Look for a bare variable while the other side still has exact coefficients. *)
+    match left, right with
+    | [[v], c], _ when c =/ !/1 && cst <=/ !/0 && free v -> repivot v
+    | _, [[v], c] when c =/ !/(-1) && cst >=/ !/0 && free v -> repivot v
     | _ -> current in
-  let rows = VarMap.fold change_pivot eqs eqs in
-  VarMap.map (fun (_, _, lc as w) -> expand_w w, lc) rows, rows
+  VarMap.fold change_pivot eqs eqs
 
 let expand_formula = List.map
     (function
@@ -8642,7 +8644,7 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
   let eqs, retained = List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
   let can_subst v =
     not (VarSet.mem v avoid) && (keep_uni || not (q.uni_v v)) in
-  let _, eqs = expand_subst ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
+  let eqs = repivot_subst ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
   (* An integer variable cannot take a rational or fractional binding, and a
      variable excluded by [avoid] or [uni_v] keeps its defining equation
      rather than being dropped by the caller's substitution filter.
@@ -8675,21 +8677,43 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
               MonMap.add m rhs_m (MonMap.map (subst_one ~cmp_v (m, rhs_m)) pivot_sb) in
           (v, w) :: kept_rows, rec_sb, pivot_sb)
       ([], VarMap.empty, MonMap.empty) held_sorted in
-  let eqs = varmap_merge eqs_ok recovered in
+  (* Later pivots can shrink oversized coefficients, so check the range
+     only when publishing the finished bindings. *)
+  let eqs, oversized = VarMap.partition (fun _ -> row_fits_int)
+      (varmap_merge eqs_ok recovered) in
   let sb = VarMap.map (fun (_, _, lc as w) -> expand_w w, lc) eqs in
-  let retained = retained @ varmap_to_assoc excluded_ok @ List.rev retained_held in
+  let retained =
+    retained @ varmap_to_assoc excluded_ok @ List.rev retained_held
+    @ varmap_to_assoc oversized in
   let eqs_mon = VarMap.fold (fun v w acc -> MonMap.add [v] w acc) eqs MonMap.empty in
+  let expand_residual row =
+    match expand_atom_opt true row with
+    | Some eq -> eq
+    (* The inference driver reports this failure as a source coefficient range error. *)
+    | None -> failwith "int_of_big_int" in
+  let expand_binding m lc w =
+    if row_fits_int w then
+      Eq (expand_mon_term !/1 m, expand_w w, lc)
+    else
+      (* A solved RHS can require -min_int even though the equation can
+         use min_int after changing its sign. *)
+      expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
-      Eq (Lin (1, 1, v), expand_w w, lc)) retained in
+      expand_binding [v] lc w) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
-        Some (Eq (expand_w ([m, !/1], !/0, lc), expand_w (subst_w ~cmp_v eqs_mon w), lc))
+        Some (expand_binding m lc (subst_w ~cmp_v eqs_mon w))
       else
         let row = norm_w ~cmp_v (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
         if zero_p row then None
         else
-          let lhs, rhs = expand_sides (norm_by_lcd row) in
-          Some (Eq (lhs, rhs, lc))) comp_eqs in
+          (* Preserve the integral form of rewritten compound equations when
+             it fits. Normalizing by the GCD can leave fractional coefficients. *)
+          let integral = norm_by_lcd row in
+          if row_fits_sides integral then
+            let lhs, rhs = expand_sides integral in
+            Some (Eq (lhs, rhs, lc))
+          else Some (expand_residual row)) comp_eqs in
   let more = more_single @ more_comp in
   (*[* Format.printf
     "NumS.separate_subst: no_csts=%b@ eq-keys=%a@ sb=%a@\n%!"
