@@ -10,6 +10,6 @@ external val next :
    ∀i, j[0 ≤ i ∧ i ≤ 1]. Integer i → Integer j → Integer (2 j + -i)
 
 val run :
-   ∀n, x[n ≤ 1 ∧ x ≤ 1 ∧ 0 ≤ x ∧ 0 ≤ n ∧ min||max (x + n + -1, -x + -n + 2)].
+   ∀n, x[n ≤ 1 ∧ x ≤ 1 ∧ 0 ≤ x ∧ 0 ≤ n ∧ min (x + n + -1, -x + -n + 2) ≤ 0].
    Integer n → Integer (n + 1) → Nat → ∃l[l ≤ 1 ∧
-     min||max (-1 + x + l, 1 + -x)].Integer l
+     min (-1 + x + l, 1 + -x) ≤ 0].Integer l

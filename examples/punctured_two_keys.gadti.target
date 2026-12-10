@@ -9,4 +9,4 @@ external val observe : ∀i[0 ≤ i]. Integer i → Bool
 val run :
    ∀n, x[x ≤ n ∧ 1 ≤ x ∧ n ≤ 2].
    Integer n → Nat → ∃l[0 ≤ l ∧ l ≤ n ∧
-     min||max (-x + l + 1, -l + x + 1)].Integer l
+     min (-x + l + 1, -l + x + 1) ≤ 0].Integer l

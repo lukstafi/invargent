@@ -12,7 +12,7 @@ datacons Right : ∀a. Tag a
 
 datatype Min01 : int * int
 
-datacons M : ∀i, j[0 ≤ j ∧ min|max (-i, i + -1)]. Min01 (i, j)
+datacons M : ∀i, j[0 ≤ j ∧ 0=max (-i, i + -1)]. Min01 (i, j)
 
 external val tie : ∀i, j. Min01 (i, j) → Integer i → Integer j → Min01 (i, j)
 
