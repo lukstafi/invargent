@@ -149,8 +149,8 @@ let selected_search () =
    searches read when they start. Only tests write that budget, so it holds
    for the whole run; the record refuses a run that changes it. *)
 let record_fixture_pass_count ~path ~search ~case name f =
-  if String.contains case '\t' || String.contains case '\n' then
-    invalid_arg ("fixture pass-count case label has a tab or newline: " ^ case);
+  if case = "" || String.exists (fun c -> c = '\t' || c = '\n' || c = '\r') case then
+    invalid_arg (Printf.sprintf "fixture pass-count case label is empty or has a tab or line break: %S" case);
   let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
   let budget = !Invariants.timeout_count in
   let report count =
@@ -974,9 +974,11 @@ let tests =
                 | Some n -> assert_bool ("pass count within the budget: " ^ count) (1 <= n && n <= 7)
                 | None -> assert_failure ("malformed pass count: " ^ count))
              | _ -> assert_failure ("unexpected record: " ^ String.concat " | " fields));
-            assert_raises (Invalid_argument
-                             "fixture pass-count case label has a tab or newline: a\tb")
-              (fun () -> record_fixture_pass_count ~path ~search ~case:"a\tb" "x" ignore);
+            List.iter (fun bad ->
+                assert_raises (Invalid_argument (Printf.sprintf
+                    "fixture pass-count case label is empty or has a tab or line break: %S" bad))
+                  (fun () -> record_fixture_pass_count ~path ~search ~case:bad "x" ignore))
+              [""; "a\tb"; "a\rb"; "a\nb"];
             (match with_iterations 7 (fun () ->
                  record_fixture_pass_count ~path ~search ~case "x" (fun () ->
                      Invariants.timeout_count := 8)) with

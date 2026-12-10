@@ -38,8 +38,8 @@ The optional suite pass-count files contain only records of the form
 `old|new<TAB>fixture<TAB>case<TAB>budget<TAB>count`, with a nonnegative
 integer budget and count.
 The fixture key is an example basename or a `bench/floor/` key. The writer
-omits the `.gadt` suffix. The case is the suite case's label, free of tabs and
-newlines. The budget is the iteration budget the case set for its searches.
+omits the `.gadt` suffix. The case is the suite case's label, nonempty and free of
+tabs and line breaks. The budget is the iteration budget the case set for its searches.
 The tally accepts only these records as pass-count input. It rejects malformed
 records, including the three-field records written before the case and budget
 were recorded.
@@ -84,7 +84,7 @@ CLI_OPTION_ERROR = re.compile(
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
 SUITE_PASS_RECORD = re.compile(
-    r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\n]+)\t([0-9]+)\t([0-9]+)\n"
+    r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
 )
 LEGACY_SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)\n"
