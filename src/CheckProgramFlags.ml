@@ -11,9 +11,10 @@
    control must pair with an existing [<base>] row in bench/programs.tsv and
    use the same compiler flags as that row (an unpaired control or a flag
    mismatch fails closed).
-   Fixture names and compiler options must be literals. Pass a fixture's
-   compiler options as arguments because the check cannot see settings
-   changed around a call. This includes calls under [todo].
+   Fixture names, compiler options, and [~todo_reason] must be literals in
+   both modes. Pass a fixture's compiler options as arguments because the
+   check cannot see settings changed around a call. This includes calls
+   under [todo].
    Label descriptions, signature comparators, callbacks (including
    [around]), OCaml output selection, and [expect_exn] belong to the
    suite. Inline programs, calls in other bindings, and the table's
@@ -22,7 +23,7 @@
    [expected_rejections] and [must_decide] bindings from [<source>], and
    prints a tab-separated listing of every fixture in [<source>] or [<table>]
    (program, in_suite, in_manifest, flags, expected_rejection, must_decide).
-   In [--list] mode, a case with a literal [~todo_reason] is marked todo.
+   In [--list] mode, a case with [~todo_reason] is marked todo.
    A [todo] call marks the rest of a sequence ([todo ...; ...]) or the body
    of a [let] binding inside [tests]. Bare [todo] values are refused.
    Conditional and indirect [todo] calls are outside the scan. Plain check
