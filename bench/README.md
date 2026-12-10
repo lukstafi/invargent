@@ -130,6 +130,61 @@ Pass the count files of both suite runs from the same revision to `parity_tally.
 
 Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run. When cases run an example with different budgets, the maximum combines those cases. A headroom comparison needs the count and budget from the same case.
 
+### Suite failures at `18e1ab6`
+
+[The suite classification](results/parity_suite_18e1ab6.csv) covers the 38
+new-only failures reported in [PR #430](https://github.com/lukstafi/invargent/pull/430).
+The old run passed 1,110 cases. The new run passed 1,072, with 21 assertion
+failures and 17 errors. Both skipped 11. The evidence includes ten golden
+examples and 28 other OUnit cases. The tested source is
+`18e1ab666b53b5a8e4cf4911624dc480ab67c3a3`, whose tree is identical to
+PR #430's tested head `7180e89dfc75bf7dd2d211c83a1fe320a7c2626d`.
+
+The missing proposer replays account for all 38 cases. Twenty-one need
+`export_precondition`, ten need `call_inputs`, two need `guardless_callers`,
+and five need both caller strategies. The #244 cross-sort case needs the
+`call_inputs` replay to reach candidate-limit recovery. The new search
+reaches pass 1 and gives the expected term-abduction refusal before the test
+can check the flags. [Proposer decision](https://github.com/lukstafi/invargent/issues/349#issuecomment-7551761824)
+
+Each row identifies its evidence. A strategy-disable probe exercises the
+named example or the failing input of a compound case. Rows marked
+`Source and suite log` use the OUnit failure and the code that produced it.
+
+To regenerate the table, run both searches from that source revision on the
+same toolchain (OCaml 5.5.1 and Z3 5.4.1 for the recorded run on minix-amd-linux).
+Set `scratch` to an existing absolute directory outside the checkout. Use the
+full, unsliced suite and save the OUnit coordinator log immediately after
+each run. Dune overwrites the log on the next run. Expect exit 0 for the old
+run and exit 1 for the new run. Rerun either command if it stops before
+OUnit writes its summary.
+
+```bash
+env -u INVARGENT_SEARCH -u INVARGENT_TEST_SLICE \
+  OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force
+cp _build/default/src/oUnit-InvarGenT-*#00.log "$scratch/old.ounit.log"
+env -u INVARGENT_TEST_SLICE INVARGENT_SEARCH=new \
+  OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force
+cp _build/default/src/oUnit-InvarGenT-*#00.log "$scratch/new.ounit.log"
+```
+
+From a checkout containing this table and `classify-suite`, run the command
+below with those two logs. The tally compares OUnit case paths and checks
+that each old-pass/new-failure or old-pass/new-error pair has exactly one
+reviewed annotation. New or missing failures require a fresh examination
+of their evidence. The join verifies case coverage and result kinds.
+Compare the failing assertions and exceptions with the evidence column
+before reusing a classification. An unchanged result kind can come from a
+different assertion. The case paths include the suite's indices at the
+pinned revision.
+
+```bash
+python3 -B bench/parity_tally.py classify-suite \
+  "$scratch/old.ounit.log" "$scratch/new.ounit.log" \
+  bench/parity_suite_18e1ab6.tsv --out "$scratch/parity_suite_18e1ab6.csv" &&
+  cmp "$scratch/parity_suite_18e1ab6.csv" bench/results/parity_suite_18e1ab6.csv
+```
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
