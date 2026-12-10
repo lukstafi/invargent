@@ -5017,16 +5017,20 @@ class ParityTallyTest(unittest.TestCase):
         )
         self.assertEqual(parity_tally.classify_pair(acc_exact, missing_sig), "tool_error")
 
-    def test_cli_with_fake_compiler_and_compare_diff(self):
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-parity-cli-", dir=temp_parent()
-        ) as scratch:
-            calls_log = os.path.join(scratch, "calls.jsonl")
-            mode_file = os.path.join(scratch, "mode.txt")
-            compiler = os.path.join(scratch, "fake_invargent")
-            with open(compiler, "w", encoding="utf-8") as f:
-                f.write(f"#!{sys.executable}\n")
-                f.write(textwrap.dedent(f"""\
+    @staticmethod
+    def write_fake_compiler(scratch):
+        """Write a fake `invargent` whose behaviour `mode.txt` selects.
+
+        It logs each argv to `calls.jsonl`. It refutes
+        `liquid_bsearch_simpler_exact` unless `-no_check` is given, and then
+        writes the target signature, or in mode `no_answer` rejects.
+        """
+        calls_log = os.path.join(scratch, "calls.jsonl")
+        mode_file = os.path.join(scratch, "mode.txt")
+        compiler = os.path.join(scratch, "fake_invargent")
+        with open(compiler, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\n")
+            f.write(textwrap.dedent(f"""\
                     import json, os, sys
                     argv = sys.argv[1:]
                     with open({calls_log!r}, "a", encoding="utf-8") as log:
@@ -5050,8 +5054,11 @@ class ParityTallyTest(unittest.TestCase):
                     if mode == "missing_solver":
                         print("Checker: the SMT solver `z3 -in` is not installed or not in PATH.")
                         sys.exit(2)
-                    if name == "liquid_bsearch_simpler_exact":
+                    if name == "liquid_bsearch_simpler_exact" and "-no_check" not in argv:
                         print("Checker: [refuted] 1 obligation fails:")
+                        sys.exit(2)
+                    if name == "liquid_bsearch_simpler_exact" and mode == "no_answer":
+                        print("No answer in num: numerical abduction failed")
                         sys.exit(2)
                     if name == "broader_guard" and is_new and mode == "before":
                         print("No answer in num: numerical abduction failed")
@@ -5063,7 +5070,14 @@ class ParityTallyTest(unittest.TestCase):
                         out.write(sig)
                     sys.exit(0)
                 """))
-            os.chmod(compiler, 0o755)
+        os.chmod(compiler, 0o755)
+        return compiler, calls_log, mode_file
+
+    def test_cli_with_fake_compiler_and_compare_diff(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-cli-", dir=temp_parent()
+        ) as scratch:
+            compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
 
             csv_before = os.path.join(scratch, "before.csv")
             csv_after = os.path.join(scratch, "after.csv")
@@ -5139,14 +5153,32 @@ class ParityTallyTest(unittest.TestCase):
                 for line in read_text(calls_log).splitlines()
                 if line.strip()
             ]
-            self.assertEqual(len(recorded), 6)
-            for run_number, argv in enumerate(recorded):
+            # The refuted expected rejection reruns each search with -no_check.
+            variants = []
+            for argv in recorded:
                 prog = argv[-1][:-5]
                 idx = argv.index("-check_timeout")
                 expected_ct = "0" if prog == "moving_interval_guard" else "45000"
                 self.assertEqual(argv[idx + 1], expected_ct, argv)
-                expected_variant = ["-new_search"] if run_number % 2 else []
-                self.assertEqual(argv[idx + 2:-1], expected_variant, argv)
+                variants.append((prog, argv[idx + 2:-1]))
+            self.assertEqual(variants, [
+                ("broader_guard", []),
+                ("broader_guard", ["-new_search"]),
+                ("moving_interval_guard", []),
+                ("moving_interval_guard", ["-new_search"]),
+                ("liquid_bsearch_simpler_exact", []),
+                ("liquid_bsearch_simpler_exact", ["-no_check"]),
+                ("liquid_bsearch_simpler_exact", ["-new_search"]),
+                ("liquid_bsearch_simpler_exact", ["-new_search", "-no_check"]),
+            ])
+            refuted = rows["liquid_bsearch_simpler_exact"]
+            self.assertEqual(refuted["outcome"], "both_checker_refuted")
+            self.assertEqual(refuted["old_target_match"], "yes")
+            self.assertEqual(refuted["new_target_match"], "yes")
+            self.assertEqual(refuted["new_signature_sha256"], "")
+            self.assertIn("Unchecked target matches (among refuted expected rejections):\n"
+                          "  old: yes=1 (1 refuted)\n  new: yes=1 (1 refuted)", proc1.stdout)
+            self.assertIn("# search: both", read_text(csv_before))
 
             with open(mode_file, "w", encoding="utf-8") as f:
                 f.write("after")
@@ -5229,6 +5261,84 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertNotEqual(bad_solver.returncode, 0)
             self.assertIn("tool error on fixture(s): broader_guard", bad_solver.stderr)
+
+    def test_cli_one_search_runs_only_that_search(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-one-", dir=temp_parent()
+        ) as scratch:
+            compiler, calls_log, mode_file = self.write_fake_compiler(scratch)
+            suite_counts = os.path.join(scratch, "suite.tsv")
+            with open(suite_counts, "w", encoding="utf-8") as f:
+                f.write("old\tbroader_guard\tbroader_guard\t11\t8\n")
+                f.write("new\tbroader_guard\tbroader_guard\t11\t9\n")
+            selected = ["broader_guard", "moving_interval_guard", "liquid_bsearch_simpler_exact"]
+
+            def tally(search, mode):
+                with open(mode_file, "w", encoding="utf-8") as f:
+                    f.write(mode)
+                if os.path.exists(calls_log):
+                    os.remove(calls_log)
+                out = os.path.join(scratch, f"{search}-{mode}.csv")
+                proc = subprocess.run(
+                    [
+                        sys.executable, "-B", PARITY_TALLY_PY,
+                        "--no-build", "--compiler", compiler, "--jobs", "1",
+                        "--search", search, "--out", out,
+                        "--suite-pass-counts", suite_counts, *selected,
+                    ],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30,
+                )
+                calls = [json.loads(line) for line in read_text(calls_log).splitlines()]
+                rows = ({row["program"]: row for row in read_csv_rows(out)}
+                        if proc.returncode == 0 else {})
+                return proc, calls, rows, out
+
+            proc, calls, rows, out = tally("new", "before")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            # Every invocation is the new search's; the default search never runs.
+            self.assertEqual(len(calls), 4)
+            for argv in calls:
+                self.assertIn("-new_search", argv)
+            self.assertEqual(calls[-1][-3:-1], ["-new_search", "-no_check"])
+            self.assertIn("# search: new", read_text(out))
+            self.assertIn("Tally of the new search alone (3 fixtures; ", proc.stdout)
+            self.assertEqual(
+                {name: row["outcome"] for name, row in rows.items()},
+                {"broader_guard": "rejects", "moving_interval_guard": "accepts",
+                 "liquid_bsearch_simpler_exact": "checker_refuted"},
+            )
+            self.assertIn("  new: 1 yes, 0 no, 0 no target (1 accepted)", proc.stdout)
+            self.assertIn("  new: yes=1 (1 refuted)", proc.stdout)
+            self.assertEqual(rows["liquid_bsearch_simpler_exact"]["new_target_match"], "yes")
+            self.assertEqual(rows["broader_guard"]["new_suite_max_pass_count"], "9")
+            for row in rows.values():
+                for column in parity_tally.CSV_COLUMNS:
+                    if column.startswith("old_"):
+                        self.assertEqual(row[column], "", (row["program"], column))
+                self.assertNotEqual(row["new_outcome"], "")
+
+            # A -no_check rerun that does not accept is recorded, not matched.
+            proc, calls, rows, out = tally("new", "no_answer")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(rows["liquid_bsearch_simpler_exact"]["new_target_match"],
+                             "no answer: rejects")
+
+            proc, calls, rows, out = tally("old", "before")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(calls), 4)
+            for argv in calls:
+                self.assertNotIn("-new_search", argv)
+            self.assertEqual(rows["broader_guard"]["outcome"], "accepts")
+            self.assertEqual(rows["broader_guard"]["old_suite_max_pass_count"], "8")
+            for row in rows.values():
+                for column in parity_tally.CSV_COLUMNS:
+                    if column.startswith("new_"):
+                        self.assertEqual(row[column], "", (row["program"], column))
+
+            # A one-search tool error still fails the tally.
+            proc, calls, rows, out = tally("new", "unknown_option")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("tool error on fixture(s): broader_guard", proc.stderr)
 
 
 class DoctestTest(unittest.TestCase):
