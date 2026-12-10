@@ -496,13 +496,19 @@ let tests = "OrderSort" >::: [
         "probe raises", 1,
         [script 1 [1; 2; 3; 4] []; script ~raise_on_probe:true 2 [] []];
         "retry succeeds after a timeout", 10,
-        [script ~timeout_on_nonempty:true 1 [1] [];
-         script 2 [2] [3]];
+        [script ~timeout_on_empty:true 1 [] [1]; script 2 [2] []];
         "solved directly", 10, [script 1 [1] [1]; script 2 [2] [2]];
       ] in
       List.iter (fun (name, limit, brs) ->
           agree ~msg:name ~printer:pr_joint (fst (new_joint ~limit brs)) (old_joint ~limit brs))
         cases;
+      (* Branch 1 runs out of budget on the empty accumulator; branch 2 seeds
+         the accumulator, and the revisit then solves branch 1. The answer
+         keeps the timeout evidence, and the loop reports no stop. *)
+      let retried, stops = new_joint ~limit:10
+          [script ~timeout_on_empty:true 1 [] [1]; script 2 [2] []] in
+      assert_equal ~msg:"retry after a timeout" ~printer:pr_joint (Ok [1; 2], false, true) retried;
+      assert_equal ~msg:"no stop after a successful retry" 0 (List.length stops);
       (* Seeded scripts cover the paths the named cases miss. *)
       let rng = Random.State.make [| 25; 349 |] in
       for i = 1 to 300 do

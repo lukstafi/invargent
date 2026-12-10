@@ -253,6 +253,36 @@ let tests = "Search" >::: [
              assert_bool "new term budget" flags.term_timeout
            | _ -> assert_failure "expected new term budget to fail"));
 
+  "term host clears its timeout when the failure probe resolves" >:: (fun () ->
+      (* With no step budget and no failed attempt to spare, [timed_out]
+         runs out of budget and is set aside, and the loop stops at the next
+         failing branch. [refused] contradicts its own premise, so the probe
+         refuses it cleanly from the empty answer: the refusal does not come
+         from the budget, and the timeout is cleared. When the stopping
+         branch is [timed_out] again, the probe is inconclusive: the timeout
+         stays and the failure is reported. *)
+      let open Defs in
+      let open Terms in
+      let ta = VNam (Type_sort, "ta") and tb = VNam (Type_sort, "tb") in
+      let timed_out = host_branch [] [Eqty (TVar ta, ty_unit, dummy_loc)] in
+      let refused = host_branch [Eqty (TVar tb, TCons (CNam "Int", []), dummy_loc)]
+          [Eqty (TVar tb, ty_unit, dummy_loc)] in
+      let flags brs =
+        match SearchAdapters.Host.abd
+                ~settings:{ Settings.default with term_abd_steps = 0; term_abd_fails = 0 }
+                ~sort_negatives:true empty_q
+                (host_call ~bvs:(VarSet.singleton ta) ~has_guards:false)
+                ~discard:SearchAdapters.Host.no_discard brs [] with
+        | Error (NoAnswer (Type_sort, "term abduction failed", _, _), flags) ->
+          flags.term_timeout, flags.term_fail
+        | Error (exn, _) -> raise exn
+        | Ok _ -> assert_failure "expected the term stage to refuse" in
+      let pr (timeout, fail) = Printf.sprintf "term_timeout=%b term_fail=%b" timeout fail in
+      assert_equal ~msg:"resolved probe" ~printer:pr (false, false)
+        (flags [timed_out; refused; timed_out]);
+      assert_equal ~msg:"inconclusive probe" ~printer:pr (true, true)
+        (flags [timed_out; timed_out; timed_out]));
+
   "term host checks premise liveness on the correct side of the conclusion" >:: (fun () ->
       let open Defs in
       let open Terms in

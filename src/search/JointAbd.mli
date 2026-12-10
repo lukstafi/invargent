@@ -20,7 +20,9 @@ type probe =
 (** The loop's stop, reported to the observer before the refusal is raised. *)
 type stop = {
   sort : Defs.sort;
-  fails : int;  (** Failed attempts counted when the loop stopped. *)
+  fails : int;
+  (** Failed attempts counted before the stopping attempt: the count the
+      limit test compares with [limit]. The stopping attempt is not counted. *)
   limit : int;  (** The configured fail limit. *)
   probe : probe;
 }

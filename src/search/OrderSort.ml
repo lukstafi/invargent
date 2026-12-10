@@ -439,8 +439,8 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | Some c -> c
     | None -> List.fold_left pick (List.hd cls) (List.tl cls)
 
-  (* Prefer the rightmost variable, ties broken by name. *)
-  let rightmost_pick q acc t =
+  (* Prefer the leftmost variable, ties broken by name. *)
+  let leftmost_pick q acc t =
     match acc, t with
     | OVar v1, OVar v2 ->
       (match q.cmp_v v1 v2 with
@@ -468,7 +468,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
          | None -> true
          | Some ks -> VarSet.mem v ks || not (VarSet.mem v elimvs))
       | Bot | Top | Const _ -> true in
-    let eqs, leqs = Cl.project ~keep ?guard:guard_cl ~choose_rep:(rep_with (rightmost_pick q)) cl in
+    let eqs, leqs = Cl.project ~keep ?guard:guard_cl ~choose_rep:(rep_with (leftmost_pick q)) cl in
     let atoms = atoms_of_eqs_leqs eqs leqs in
     let atoms = match localvs with
       | None -> atoms
@@ -529,7 +529,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | (Bot | Top | Const _), (Bot | Top | Const _) -> false
 
   (* Collapse mutual [≤] into [=], choosing constants first, then [bvs], then
-     universals, then the rightmost variable. *)
+     universals, then the leftmost variable. *)
   let collapse_eqs q ~bvs poset atoms =
     match Cl.close poset (edges_of_formula atoms) with
     | Error _ -> atoms
@@ -542,7 +542,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
         if r_t < r_acc then t
         else if r_t > r_acc then acc
         else match acc, t with
-          | OVar _, OVar _ -> rightmost_pick q acc t
+          | OVar _, OVar _ -> leftmost_pick q acc t
           | _ -> if Stdlib.compare t acc < 0 then t else acc in
       let eqs, leqs = Cl.project ~keep:(fun _ -> true) ~choose_rep:(rep_with pick) cl in
       atoms_of_eqs_leqs eqs leqs
@@ -814,12 +814,12 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
                       dummy_loc live_cls)
             else None) all_terms) all_terms in
     (* Among variables, prefer a non-target representative, then the
-       rightmost. *)
+       leftmost. *)
     let pick acc t =
       match acc, t with
       | OVar v1, OVar v2 ->
         let t1 = VarSet.mem v1 target_ord and t2 = VarSet.mem v2 target_ord in
-        if t1 <> t2 then (if t2 then acc else t) else rightmost_pick q acc t
+        if t1 <> t2 then (if t2 then acc else t) else leftmost_pick q acc t
       | _ -> acc in
     let common =
       match Cl.close poset common_edges with
