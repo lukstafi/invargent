@@ -138,14 +138,16 @@ examples and 28 other OUnit cases. The tested source is
 `18e1ab666b53b5a8e4cf4911624dc480ab67c3a3`, whose tree is identical to
 PR #430's tested head `7180e89dfc75bf7dd2d211c83a1fe320a7c2626d`.
 
-The missing proposer replays account for 37 cases. Of these, 21 need
-`export_precondition`, nine need `call_inputs`, two need `guardless_callers`,
-and five need both `call_inputs` and `guardless_callers`. The remaining case
-tests cross-pass diagnostic flags. It reaches the expected term-abduction
-refusal and fails the assertion that the preceding numeric pass exercised
-candidate-limit recovery. The rewrite already records the diagnostic
-requirement. [Proposer decision](https://github.com/lukstafi/invargent/issues/349#issuecomment-7551761824)
-[Diagnostic requirement](https://github.com/lukstafi/invargent/issues/349#issuecomment-7582089875)
+The missing proposer replays account for all 38 cases. Twenty-one need
+`export_precondition`, ten need `call_inputs`, two need `guardless_callers`,
+and five need both caller strategies. The #244 cross-sort case needs the
+`call_inputs` replay to reach candidate-limit recovery. The new search
+reaches pass 1 and gives the expected term-abduction refusal before the test
+can check the flags. [Proposer decision](https://github.com/lukstafi/invargent/issues/349#issuecomment-7551761824)
+
+Each row identifies its evidence. A strategy-disable probe exercises the
+named example or the failing input of a compound case. Rows marked
+`Source and suite log` use the OUnit failure and the code that produced it.
 
 To regenerate the table, run both searches from that source revision on the
 same toolchain (OCaml 5.5.1 and Z3 5.4.1 for the recorded run on minix-amd-linux).
