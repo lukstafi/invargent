@@ -10,7 +10,10 @@ malformed row widths):
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
    signature is the expected one (the .gadti.target), and how many type
-   annotations the source has.
+   annotations the source has. Signature comparison reads the printed tokens
+   in .gadti and .gadti.target. It skips spacing between tokens and ordinary
+   comments, keeps doc comments and strings verbatim, and compares spellings
+   without interpreting aliases or type equivalences.
 2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
    unsat, unknown or timeout, and the time. Programs whose clauses have an
    existential head or a quantified body are not ordinary CHC and are
@@ -137,9 +140,10 @@ default and `any` exports, `clauses_of` parses SMT-LIB 2 S-expressions
 (ignoring `;` comments and whitespace), alpha-normalizes `forall`,
 `exists`, and `let` binders (requiring symbol binder names, ordering
 quantifier binders by first free occurrence in the body and unused
-binders by sort), and raises `ValueError` on malformed syntax or binder
-lists; `entry_any` records such a parse failure in `any_export_note` and
-leaves `entries_differ` blank so one bad export cannot abort the run.
+binders by sort). If the comparison encounters malformed syntax, a
+malformed binder list, or nesting beyond Python's recursion limit,
+`entry_any` records the failure in `any_export_note` and leaves
+`entries_differ` blank. Solver checks still run on the export.
 `clauses_of` does not rewrite `define-fun` parameters, sort expressions,
 term attributes (`!`), `match` binders, or operator operand order. It
 displays root
@@ -168,7 +172,9 @@ schemas, malformed JSON, or non-empty text without matching JSON, and
 falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
 both `*_json` columns), and recomputes `any_expected` and `any_expected_int`
 from those structured diagnostics. It does not re-verify solver models,
-consult programs.tsv, or rewrite entry_any.csv.
+consult programs.tsv, or rewrite entry_any.csv. In either report mode,
+only `yes` and `no` in `entries_differ` record a comparison. Each tier and
+the total show a separate count when any rows lack one.
 """
 import argparse
 import concurrent.futures
@@ -279,9 +285,9 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def read_text(path):
+def read_text(path, *, newline=None):
     """Read a UTF-8 text file and close its handle."""
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline=newline) as f:
         return f.read()
 
 
@@ -714,9 +720,54 @@ CODE_GAP = re.compile(r"\(\*\*?|" + STRING)
 COMMENT_TOKEN = re.compile(
     r"\(\*|\*\)|" + STRING + r"""|''|'(?:[^'\\]|\\(?:[0-9]{3}|x[0-9a-fA-F]{2}|.))'"""
 )
+# Multi-character lexemes from Lexer.mll must stay together.
+SIGNATURE_TOKEN = re.compile(
+    r"[A-Za-z][A-Za-z0-9_']*|-?[0-9]+|-->|->|==>|<=|\+=|&&|\.\.|"
+    r"\\(?:bot|top|sqcup|sqcap|A|E|/)|/\\|\*\)|[^ \t\r\n]"
+)
 MARKER = re.compile(r"(?<![\w'])(?:efunction|ematch|eif)(?![\w'])")
 ASSERTION = re.compile(r"(?<![\w'])assert\s+(?:num|type)(?![\w'])")
 VALUE_SIGNATURE = re.compile(r"^val(?=[ \t\n])[^\n]*(?:\n[ \t]+[^\n]*)*", re.M)
+
+
+def _code_gaps(source):
+    """Yield the spans of strings and nested comments, with no end for an unclosed comment."""
+    depth = offset = 0
+    while True:
+        tokens = COMMENT_TOKEN if depth else CODE_GAP
+        match = tokens.search(source, offset)
+        if match is None:
+            break
+        offset = match.end()
+        token = match.group()
+        if depth == 0:
+            start = match.start()
+        if token.startswith('"') and depth == 0:
+            yield start, offset
+        elif token.startswith("(*"):
+            depth += 1
+        elif token == "*)" and depth:
+            depth -= 1
+            if depth == 0:
+                yield start, offset
+    if depth:
+        yield start, None
+
+
+def signature_tokens(text):
+    tokens = []
+    offset = 0
+    for start, end in _code_gaps(text):
+        tokens.extend(SIGNATURE_TOKEN.findall(text, offset, start))
+        if end is None:
+            tokens.append(text[start:])
+            return tokens
+        # The lexer rejects (*) at top level. Keep it visible like an unclosed comment.
+        if text.startswith(('"', "(**", "(*)"), start):
+            tokens.append(text[start:end])
+        offset = end
+    tokens.extend(SIGNATURE_TOKEN.findall(text, offset))
+    return tokens
 
 
 def without_comments_and_strings(source):
@@ -735,29 +786,15 @@ def without_comments_and_strings(source):
     [True, False]
     """
     parts = []
-    depth = end = offset = 0
-    while True:
-        tokens = COMMENT_TOKEN if depth else CODE_GAP
-        match = tokens.search(source, offset)
-        if match is None:
-            break
-        offset = match.end()
-        token = match.group()
-        if depth == 0:
-            parts.append(source[end:match.start()])
-            start = match.start()
-        if token.startswith('"') and depth == 0:
-            parts.append('"' + "\n" * token.count("\n"))
-            end = match.end()
-        elif token.startswith("(*"):
-            depth += 1
-        elif token == "*)" and depth:
-            depth -= 1
-            if depth == 0:
-                end = match.end()
-                parts.append(" " + "\n" * source.count("\n", start, end))
-    if depth == 0:
-        parts.append(source[end:])
+    offset = 0
+    for start, end in _code_gaps(source):
+        parts.append(source[offset:start])
+        if end is None:
+            return "".join(parts)
+        parts.append(('"' if source[start] == '"' else " ")
+                     + "\n" * source.count("\n", start, end))
+        offset = end
+    parts.append(source[offset:])
     return "".join(parts)
 
 
@@ -1083,7 +1120,8 @@ def clauses_of(path):
     whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
     Does not rewrite `define-fun` parameters, sort expressions, term
     attributes (`!`), `match` binders, or commutative/associative operand
-    order; raises `ValueError` on malformed S-expressions or binder lists.
+    order. Raises `ValueError` on malformed S-expressions or binder lists
+    and `RecursionError` on nesting beyond Python's recursion limit.
     """
     return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]
 
@@ -1168,7 +1206,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["entries_differ"] = (
             "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
         )
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         res["entries_differ"] = ""
         note = "clause comparison failed: %s" % e
         previous = res.get("any_export_note")
@@ -1275,7 +1313,7 @@ def evaluate(row, args, solvers):
         if status == 0:
             target = os.path.join(EXAMPLES, name + ".gadti.target")
             got = os.path.join(work, name + ".gadti")
-            signature = read_text(got) if os.path.exists(got) else None
+            signature = read_text(got, newline="") if os.path.exists(got) else None
             if signature is not None:
                 vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
                 res["definitions"] = len(vals)
@@ -1286,8 +1324,8 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = "no target"
             else:
                 res["expected_type"] = ("yes" if signature is not None and
-                                        normalize(signature) ==
-                                        normalize(read_text(target)) else "no")
+                                        signature_tokens(signature) ==
+                                        signature_tokens(read_text(target, newline="")) else "no")
         if res["invargent"] != "accepts" or not os.path.exists(horn):
             return res
         st = horn_stats(horn)
@@ -2469,12 +2507,18 @@ def entry_any_markdown(rs, solvers, tc, args=None):
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    has_uncompared = False
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         ts = [r for r in rs if tier == "all" or r["tier"] == tier]
         if not ts:
             continue
-        cells = [tier, str(len(ts)),
-                 str(sum(r.get("entries_differ") == "yes" for r in ts)),
+        changed = sum(r.get("entries_differ") == "yes" for r in ts)
+        uncompared = sum(r.get("entries_differ") not in ("yes", "no") for r in ts)
+        comparison = str(changed)
+        if uncompared:
+            comparison += " (%d not compared)" % uncompared
+            has_uncompared = True
+        cells = [tier, str(len(ts)), comparison,
                  str(sum(r in needs for r in ts)),
                  str(sum(r in unsat_some for r in ts)),
                  str(sum(r in unsat_all for r in ts))]
@@ -2492,6 +2536,11 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             "\"Export text differs\" counts the problems whose two exported "
             "clause files differ textually (including binder numbering, even "
             "when no root has a numeric precondition). "
+        )
+    if has_uncompared:
+        diff_caption += (
+            'Rows marked "not compared" have no recorded clause comparison. '
+            "The CSV records export and comparison failures in `any_export_note`. "
         )
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
             "unknown, a timeout or an error. " + diff_caption

@@ -756,6 +756,46 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertFalse(os.path.exists(trap))
 
 
+class ExpectedTypeTest(unittest.TestCase):
+    def test_wrapped_target_matches(self):
+        name = "moving_floor"
+        target = evaluate.read_text(os.path.join(evaluate.EXAMPLES, name + ".gadti.target"))
+        wrap = "].\n   Integer"
+        self.assertIn(wrap, target)
+        printed = target.replace(wrap, "].Integer", 1)
+
+        def fake_run(cmd, timeout, cwd):
+            with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
+                f.write(printed)
+            return 0, "", 0.0
+
+        row = (name, "sprint", "", "", "")
+        args = types.SimpleNamespace(
+            compiler=None, export_only=False, infer_timeout=180, check_timeout=60000,
+            keep=False,
+        )
+        with mock.patch.object(evaluate, "run", side_effect=fake_run):
+            self.assertEqual(evaluate.evaluate(row, args, [])["expected_type"], "yes")
+        self.assertEqual(parity_tally.classify_run(0, "", printed, [], target)["target_match"],
+                         "yes")
+
+    def test_token_boundaries_and_payloads(self):
+        for left, right in [
+            ("Integer n", "Integern"),
+            ("Integer -1", "Integer - 1"),
+            ("A -> B", "A - > B"),
+            ('"external  name"', '"external name"'),
+            ("(** alpha  beta *)", "(** alpha beta *)"),
+            ("(** alpha\r\nbeta *)", "(** alpha\nbeta *)"),
+            ("val f : Int (*) note *)", "val f : Int"),
+        ]:
+            with self.subTest(left=left, right=right):
+                self.assertNotEqual(evaluate.signature_tokens(left),
+                                    evaluate.signature_tokens(right))
+        self.assertEqual(evaluate.signature_tokens("Integer(* nested (* note *) *)n"),
+                         evaluate.signature_tokens("Integer n"))
+
+
 class EvaluateSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1882,6 +1922,20 @@ class EntryAnyControlsTest(unittest.TestCase):
                 md,
             )
 
+    def test_entry_any_markdown_counts_uncompared_rows(self):
+        rows = [
+            {"program": "changed", "tier": "sprint", "entries_differ": "yes"},
+            {"program": "parse_failure", "tier": "sprint", "entries_differ": ""},
+            {"program": "incomplete_export", "tier": "sprint"},
+            {"program": "unchanged", "tier": "gadt", "entries_differ": "no"},
+        ]
+        md = evaluate.entry_any_markdown(
+            rows, ["spacer"], ["clause_comparison: alpha-normalized"])
+        self.assertIn("| gadt | 1 | 0 |", md)
+        self.assertIn("| sprint | 3 | 1 (2 not compared) |", md)
+        self.assertIn("| all | 4 | 1 (2 not compared) |", md)
+        self.assertIn("The CSV records export and comparison failures in `any_export_note`.", md)
+
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
@@ -2371,6 +2425,34 @@ class EntryAnyControlsTest(unittest.TestCase):
                 evaluate.entry_any(res_bad, "climb", st, inf, ["spacer"], [], work, args)
             self.assertEqual(res_bad["entries_differ"], "")
             self.assertIn("clause comparison failed:", res_bad["any_export_note"])
+
+    def test_entry_any_records_deep_clause_comparison_failure(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-clauses-deep-", dir=temp_parent()
+        ) as work:
+            header = (
+                "; Clauses: 1 rules, 0 queries.\n"
+                "; Existential heads: 0.\n"
+                "; Quantified bodies: 0.\n"
+            )
+            horn = os.path.join(work, "deep.smt2")
+            with open(horn, "w", encoding="utf-8") as f:
+                f.write(header + "(assert true)\n(check-sat)\n")
+            depth = sys.getrecursionlimit() + 1
+            with open(os.path.join(work, "deep.any.smt2"), "w", encoding="utf-8") as f:
+                f.write(header + "(assert " + "(not " * depth + "true"
+                        + ")" * depth + ")\n(check-sat)\n")
+            res = {}
+            st = evaluate.horn_stats(horn)
+            args = types.SimpleNamespace(infer_timeout=180)
+            with mock.patch.object(evaluate, "run", return_value=(0, "", 0)), \
+                 mock.patch.object(evaluate, "solve") as solve:
+                evaluate.entry_any(res, "deep", st, horn, ["spacer"], [], work, args)
+            self.assertEqual(res["any_export"], "ok")
+            self.assertEqual(res["entries_differ"], "")
+            self.assertIn("clause comparison failed: maximum recursion depth exceeded",
+                          res["any_export_note"])
+            solve.assert_called_once()
 
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
