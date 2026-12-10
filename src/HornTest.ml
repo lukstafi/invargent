@@ -153,10 +153,17 @@ let solver_log_lines k =
 
 (* Check InvarGenT's answer for [source]. Report whether some answer is
    quantified, whether a clause used plain check-sat, and whether one started
-   the quantified portfolio with the default tactic. *)
+   the quantified portfolio with the default tactic. Building the clauses
+   runs its own entailment checks first; only the session that defines the
+   answer's predicates counts. *)
 let answer_check_routes source =
   let annot, _ = export source in
   let lines = solver_log_lines (fun () -> check_answer annot) in
+  let rec from_answer = function
+    | [] -> assert_failure "the answer check defines no predicate"
+    | l :: _ as lines when String.starts_with ~prefix:"(define-fun |" l -> lines
+    | _ :: rest -> from_answer rest in
+  let lines = from_answer lines in
   List.exists (fun l ->
       String.starts_with ~prefix:"(define-fun" l
       && (contains l "(exists" || contains l "(forall")) lines,
