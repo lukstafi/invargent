@@ -112,15 +112,17 @@ val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
 val abd_fail_flag : bool ref
 val abd_timeout_flag : bool ref
 val abd_candidates_flag : bool ref
-type abd_flags = {
-  timeout : bool;
-  candidates : bool;
-  fail : bool;
-}
-val save_abd_flags : unit -> abd_flags
-val restore_abd_flags : abd_flags -> unit
+
+(** Save all solver flags. *)
+val save_abd_flags : unit -> Defs.solver_flags
+
+(** Restore or clear only the numeric flags. *)
+val restore_abd_flags : Defs.solver_flags -> unit
 val clear_abd_flags : unit -> unit
-val merge_abd_flags : abd_flags -> abd_flags -> abd_flags
+
+(** Merge the earlier numeric flags into the later snapshot. *)
+val merge_abd_flags : Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flags
+
 (** Bound a retry of numeric abduction by the shared retry candidate pool,
     defaulting to [min !abd_timeout_count !abd_candidates_count]. Returns
     [None] (and emits a trace limit line when [check] is given) when the
