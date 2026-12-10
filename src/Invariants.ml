@@ -748,6 +748,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     match numeric (concat_map (fun (_, _, u, c) -> if u then c else []) rows) with
     | None -> None
     | Some facts ->
+      (* Premise solving drops type contradictions. Numeric contradictions
+         stay until the fallback to numerically live rows below. *)
       let live_rows = map_some (fun (raw_prem, prem, _, concl) ->
           match prem_solved_of rows raw_prem prem with
           | None -> None
@@ -803,17 +805,18 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
         (* A numerically unreachable arm can disagree on an unrefined type
            variable without invalidating live arms; retry on live arms only. *)
         build_with (List.filter (fun (_, _, prem_num, _, _) -> is_num_live prem_num) live_rows)) in
+  let scope_var anchors v =
+    match VarMap.find_opt v anchors with Some a -> a | None -> v in
   (* Build quantifier blocks from outermost to innermost by grouping witnesses
      by the set of public keys each precedes under [q.cmp_v]. If those sets
      do not form a nested chain (e.g. a non-preorder test [cmp_v]), fall back
      soundly to the promoted split. [anchors] maps synthetic witness variables
      back to the type variable whose quantifier scope they inherit. *)
   let build_quant_prefix ~anchors ~all_keys ~all_witnesses =
-    let scope_var v = match VarMap.find_opt v anchors with Some a -> a | None -> v in
     let univ_keys = VarSet.filter is_public all_keys in
     let non_pub_keys = VarSet.diff all_keys univ_keys in
     let inner, outer = VarSet.partition
-        (fun w -> not (VarSet.exists (fun u -> q.cmp_v (scope_var w) u = Left_of) univ_keys))
+        (fun w -> not (VarSet.exists (fun u -> q.cmp_v (scope_var anchors w) u = Left_of) univ_keys))
         all_witnesses in
     let promoted =
       (if VarSet.is_empty outer then [] else [NumS.Exists outer]) @
@@ -824,7 +827,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
     else
       let by_after =
         VarSet.fold (fun w acc ->
-            let sw = scope_var w in
+            let sw = scope_var anchors w in
             let after = VarSet.filter (fun u -> q.cmp_v sw u = Left_of) univ_keys in
             let rec insert = function
               | [] -> [after, VarSet.singleton w]
@@ -872,14 +875,16 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
           extra_admission
       else extra_admission in
     witnesses_i, owner_admission @ extra_admission, post_i in
+  let witness_vars clauses =
+    List.fold_left (fun acc (ws, _, _) -> VarSet.union acc ws) VarSet.empty clauses in
+  let admission_mentions_witness witnesses clauses =
+    List.exists (fun (_, adm, _) ->
+        not (VarSet.disjoint witnesses (NumDefs.fvs_formula adm))) clauses in
   (* [Some true] when witnesses exist at every admitted key, [None] when
      the group is past the budget. *)
   let check_quantified_clauses ?(anchors=VarMap.empty) clauses_list =
-    let all_witnesses = List.fold_left (fun acc (w, _, _) ->
-        VarSet.union acc w) VarSet.empty clauses_list in
-    let all_admitted = List.fold_left (fun acc (_, adm, _) ->
-        VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_list in
-    if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
+    let all_witnesses = witness_vars clauses_list in
+    if admission_mentions_witness all_witnesses clauses_list then Some false
     (* Projection splits every extremum into its two arms. *)
     else if List.exists (fun (_, _, post_i) ->
         List.length (List.filter extremum post_i) > hidden_extremum_budget) clauses_list
@@ -972,8 +977,6 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
       | None -> Some false
       | Some (extra_required, anchors, link_nums) ->
         let required = VarSet.union required extra_required in
-        let scope_var v =
-          match VarMap.find_opt v anchors with Some a -> a | None -> v in
         let relevant_with_links = List.combine relevant_live link_nums in
         let raw_clauses = List.map (fun ((raw_prem, prem, prem_num, _, _), _) ->
             let active_concl = concat_map (fun (p, _, _, c) ->
@@ -991,7 +994,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                  outer witness is never erased into a later universal key. *)
               let nsb =
                 VarMap.filter (fun v t ->
-                    not (VarSet.exists (fun u -> q.cmp_v (scope_var v) u = Left_of)
+                    not (VarSet.exists (fun u -> q.cmp_v (scope_var anchors v) u = Left_of)
                            (NumDefs.fvs_term t)))
                   (outer_eq_subst rows raw_prem prem) in
               raw_prem, prem_num, required_b, post_b, nsb)
@@ -1016,11 +1019,8 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
             raw_prem, with_owner_admission (required_b, prem_num, post_b))
           raw_clauses in
         let clauses_prepared = List.map snd prepared in
-        let all_witnesses = List.fold_left (fun acc (w, _, _) ->
-            VarSet.union acc w) VarSet.empty clauses_prepared in
-        let all_admitted = List.fold_left (fun acc (_, adm, _) ->
-            VarSet.union acc (NumDefs.fvs_formula adm)) VarSet.empty clauses_prepared in
-        if not (VarSet.is_empty (VarSet.inter all_admitted all_witnesses)) then Some false
+        let all_witnesses = witness_vars clauses_prepared in
+        if admission_mentions_witness all_witnesses clauses_prepared then Some false
         else
           let is_chain = List.for_all (fun (p1, _) ->
               List.for_all (fun (p2, _) -> subformula p1 p2 || subformula p2 p1)
@@ -1037,7 +1037,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                                            (NumDefs.fvs_formula post)))
                      VarSet.empty clauses_prepared) in
               VarSet.exists (fun w ->
-                  VarSet.exists (fun u -> q.cmp_v (scope_var w) u = Left_of) all_public)
+                  VarSet.exists (fun u -> q.cmp_v (scope_var anchors w) u = Left_of) all_public)
                 all_witnesses in
           if is_chain && not has_outer_witness then
             let combine acc verdict = match acc, verdict with

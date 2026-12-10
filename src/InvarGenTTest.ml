@@ -123,6 +123,19 @@ let solver_version () =
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
 
+let explain_required_verdict name rlimit msg =
+  Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
+    msg name (solver_version ()) rlimit
+
+let run_required_verdict name run =
+  let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
+  Checker.timeout_ms := 0;
+  match Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) run with
+  | res -> res
+  | exception Checker.Rejected { msg; loc; refuted } ->
+    let msg = explain_required_verdict name rlimit msg in
+    raise (Checker.Rejected { msg; loc; refuted })
+
 let selected_search () =
   match Sys.getenv_opt "INVARGENT_SEARCH" with
   | None | Some "" | Some "old" -> InvarGenT.Old_search
@@ -140,19 +153,8 @@ let run_fixture ~do_ml ~full_annot file out =
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
   let rlimit = !Checker.rlimit in
-  let explain msg =
-    if decide then
-      Printf.sprintf "%s\n%s ran with %s, base -check_rlimit %d and -check_timeout 0"
-        msg name (solver_version ()) rlimit
-    else msg in
   let run_checked () =
-    if decide then (
-      let timeout = !Checker.timeout_ms in
-      Checker.timeout_ms := 0;
-      Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout)
-        (fun () ->
-           InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt")))
-    else if List.mem name quantifier_free then (
+    if List.mem name quantifier_free then (
       let before = Checker.stats.Checker.quantified in
       let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
@@ -169,19 +171,21 @@ let run_fixture ~do_ml ~full_annot file out =
     Infer.reset_state ();
     (match InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") with
      | _ ->
-       assert_failure (explain (Printf.sprintf
-                                  "the checker now accepts %s: remove it from the \
-                                   expected rejections (%s)" name issue))
+       let msg = Printf.sprintf
+           "the checker now accepts %s: remove it from the expected rejections (%s)"
+           name issue in
+       assert_failure (if decide then explain_required_verdict name rlimit msg else msg)
      | exception Checker.Rejected { refuted = true; _ } -> ()
      | exception Checker.Rejected { refuted = false; msg; _ } ->
        Format.printf "@\nUndecided, passing (#39): %s, listed as refuted (%s)@\n%s@\n%!"
          name issue msg);
     verif_res
+  | None when decide ->
+    run_required_verdict name (fun () ->
+        InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt"))
   | None ->
     match run_checked () with
     | res -> res
-    | exception Checker.Rejected { msg; loc; refuted } when decide ->
-      raise (Checker.Rejected { msg = explain msg; loc; refuted })
     | exception Checker.Rejected { refuted = false; msg; _ } ->
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
@@ -585,6 +589,7 @@ let assert_rejected msg expected run =
         with _ -> Printexc.to_string exn in
       let shown = String.trim shown in
       match actual with
+      | Some (Source _) -> failure ("a source error\n" ^ shown)
       | Some actual -> failure (pr_rejection actual ^ "\n" ^ shown)
       | None -> failure shown
 
@@ -2230,6 +2235,15 @@ test (let rec g : Integer = 1 in g)
         assert_bool mismatch
           (contains mismatch "expected a failed numeric abduction, got an exhausted numeric abduction");
         assert_bool mismatch (contains mismatch message));
+      "a source rejection mismatch prints the diagnostic once" >:: (fun () ->
+        let diagnostic = "Undefined variable missing\nCheck the name of the binding." in
+        match assert_rejected "control" Type_mismatch (fun () ->
+            raise (Defs.Report_toplevel (diagnostic, None))) with
+        | () -> assert_failure "the control must fail on a source error"
+        | exception OUnitTest.OUnit_failure msg ->
+          assert_equal ~printer:Fun.id
+            ("control: expected a type mismatch, got a source error\n" ^ diagnostic)
+            msg);
       "hidden constructor indices have a joint witness at the call" >:: (fun () ->
         let code = "datatype Gate : num * num\n" ^
           "datacons Bad : ∀x,y[min|max(x,y)]. Gate (x,y)\n" in
@@ -3605,7 +3619,7 @@ let pick = efunction
             Guard_projection_budget (input_file (example_path "two_input_interval" ^ ".gadt")));
       "a child interval chooses opposite endpoints at unbounded widths (variable_width_interval)" >::
         run_example "variable_width_interval";
-      "a guard can move with an observed input (moving_interval_guard)" >::
+      "required verdict for moving_interval_guard: a guard can move with an observed input" >::
         run_example "moving_interval_guard";
       "one recursive opening cannot take a different key for each guard (erased_interval)" >:: (fun () ->
         assert_rejects
@@ -3724,8 +3738,45 @@ let pick = efunction
             "without affine_retry and joint_retry the allowance-2 fixture must not converge"
             Not_converging
             (fun () -> ignore (infer_source ~check:false source))));
-      "a native argument keeps a separating key available after doubling (moving_native_menu)" >::
+      "required verdict for moving_native_menu: a native argument keeps a separating key available after doubling" >::
         test_case ~num_abd_timeout:40 "moving_native_menu";
+      "an abstract integer index keeps a separating key available" >:: (fun () ->
+        let fixture = input_file (example_path "moving_native_menu" ^ ".gadt") in
+        let source declarations ty index off on =
+          let argument = ty ^ " " ^ index in
+          fixture
+          |> replace_all ~sub:"external let seed" ~by:(declarations ^ "\nexternal let seed")
+          |> replace_all ~sub:"]. Integer i →" ~by:("]. " ^ argument ^ " →")
+          |> replace_all ~sub:"Integer i → Nat" ~by:(argument ^ " → Nat")
+          |> replace_all ~sub:"run 0 (S Z)" ~by:("run " ^ off ^ " (S Z)")
+          |> replace_all ~sub:"run 1 (S Z)" ~by:("run " ^ on ^ " (S Z)")
+          |> replace_all ~sub:"∀i[" ~by:("∀" ^ index ^ "[")
+          |> replace_all ~sub:"∀i,x[" ~by:("∀" ^ index ^ ",x[")
+          |> replace_all ~sub:"0≤i ∧ i≤2" ~by:("0≤" ^ index ^ " ∧ " ^ index ^ "≤2")
+          |> replace_all ~sub:"2 i" ~by:("2 " ^ index) in
+        let flag sort index =
+          source ("datatype Flag : " ^ sort ^
+                  "\ndatacons Off : Flag 0\ndatacons On : Flag 1\n") "Flag" index "Off" "On" in
+        let integer = flag "int" "i" and rational = flag "num" "y" in
+        let builtin_rational =
+          source {|external let off : Num 0 = "0.0"
+external let on : Num 1 = "1.0"
+|} "Num" "y" "off" "on" in
+        let limit = !NumS.abd_timeout_count and timeout = !Checker.timeout_ms in
+        NumS.abd_timeout_count := 40;
+        Checker.timeout_ms := 0;
+        Fun.protect ~finally:(fun () ->
+            NumS.abd_timeout_count := limit;
+            Checker.timeout_ms := timeout) @@ fun () ->
+        let _, annot = infer_source integer in
+        check_and_run annot;
+        assert_rejects "an abstract rational index leaves no separating key"
+          Num_abduction rational;
+        assert_rejects "a Num argument leaves no separating key"
+          Num_abduction builtin_rational;
+        Strategy.without ["exclude_bands"] (fun () ->
+            assert_rejects "the integer coordinate needs a call key that excludes the band"
+              Num_abduction integer));
       "the argument and recursive result are jointly integral (joint_native_guard)" >::
         run_example "joint_native_guard";
       "independent integer floor results agree at every input" >:: (fun () ->
@@ -3840,6 +3891,7 @@ let rec agree2 : ∀n. Integer n → Bool =
         run_example "oblique_guard";
       "negative guards share their choices across the live branches (coherent_negative_guards)" >::
         run_example "coherent_negative_guards";
+      (* The residual coverage cases for this guard are tracked in #193. *)
       "an integer package excludes a fractional intersection of two bands (lattice_guard)" >::
         run_example "lattice_guard";
       "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
@@ -5941,7 +5993,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
         let file = example_path "binomial_heap" in
         let source = input_file (file ^ ".gadt") in
-        let insert output =
+        let insert_declaration output =
           match String.split_on_char '\n' output
                 |> List.drop_while (fun line -> not (starts_with "val insert :" line)) with
           | [] -> assert_failure "missing val insert"
@@ -5962,7 +6014,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               (Format.pp_get_formatter_out_functions capture ());
             ignore (infer_source ~check:false source));
         assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
-          (insert (input_file (file ^ ".gadti.target"))) (insert (Buffer.contents buf)));
+          (insert_declaration (input_file (file ^ ".gadti.target")))
+          (insert_declaration (Buffer.contents buf)));
       (* [merge] has a written type here; every other type is inferred. *)
       "binomial_heap_merge" >::
         (fun () ->

@@ -103,11 +103,22 @@ let tests = "Trace" >::: [
         let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" in
         let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
         let is_source_row line =
-          try Scanf.sscanf line "TRACE num_abd witness-order source=[-1*x%u+ 1*x%u + 0 ≤ 0]%!"
-                (fun witness key -> witness <> key)
+          (* Match the complete event. Solver output and other trace lines
+             do not identify a candidate displacement. *)
+          try Scanf.sscanf line
+                "TRACE num_abd witness-order source=[-1*x%u+ 1*x%u + 0 ≤ 0] displaced=[-1*x%u + 1/4 ≤ 0]%!"
+                (fun witness key displaced -> witness <> key && displaced = witness)
           with Scanf.Scan_failure _ | End_of_file -> false in
         assert_has_line ~msg:"expected the source inequality to move ahead of a derived bound"
           is_source_row lines);
+
+    "witness preference is quiet when the source inequality already leads" >:: (fun () ->
+        let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "1 ≤ x" in
+        let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
+        assert_has_line ~msg:"expected numeric abduction to run"
+          (starts_with "TRACE num_abd ") lines;
+        assert_bool ("no row should be displaced; trace was:\n" ^ String.concat "\n" lines)
+          (not (List.exists (starts_with "TRACE num_abd witness-order ") lines)));
 
     "unsplit-fallback and postcondition restart are recorded" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "moving_floor_rising_test") in

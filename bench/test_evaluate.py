@@ -777,6 +777,27 @@ class GenNumbersTest(unittest.TestCase):
                     fn,
                 )
 
+    def test_gen_numbers_accepts_archived_schema_without_golem(self):
+        header, columns, rows = evaluate.read_csv_with_header(
+            os.path.join(ROOT, "bench", "results", "results.csv")
+        )
+        self.assertIn("golem", columns)
+        # Keep the current programs and outcomes while replaying the archived
+        # solver schema. The provenance test above compares the current TeX.
+        archived_columns = [c for c in columns if c != "golem" and not c.startswith("golem_")]
+        archived_header = [line for line in header if not line.startswith("golem:")]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-no-golem-", dir=temp_parent()
+        ) as tmp:
+            proc, out_dir = _gen_numbers_on_rows(tmp, archived_header, archived_columns, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
+            tables = read_text(os.path.join(out_dir, "tables.tex"))
+            self.assertEqual(macros["AllGolem"], r"\tbd{}")
+            self.assertNotIn("MainGolem", macros)
+            self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
+            self.assertNotIn(" & Golem", tables)
+
     def test_gen_numbers_separates_value_restriction_from_search_fails(self):
         # Structural checks on the checked-in TeX files (independent of total
         # benchmark counts, which change on routine reruns).

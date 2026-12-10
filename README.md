@@ -110,8 +110,8 @@ CI pins z3 5.4.1 because resource counts depend on the solver version. Before ch
 
 ```sh
 dune exec src/Tests.exe -- \
-  -only-name 'a guard can move with an observed input' \
-  -only-name 'a native argument keeps a separating key available after doubling'
+  -only-name 'required verdict for moving_interval_guard' \
+  -only-name 'required verdict for moving_native_menu'
 ```
 
 `moving_interval_guard` and `moving_native_menu` must reach their expected verdicts under z3's resource limit alone. Both tests set the checker timeout to zero and fail if z3 leaves the verdict undecided. See `must_decide` and `expected_rejections` in [the fixture tests](src/InvarGenTTest.ml) for the required verdicts.
@@ -121,6 +121,8 @@ To profile a run, set `INVARGENT_PROFILE`: every 10 ms of CPU time `invargent` s
 For a recursive definition with a `test` and a guarded `assert false` arm, the numeric solver shares one `-guard_abduction_work` budget across comparison and call-key replays (8,000,000 by default). It counts abduction candidates and the rows derived by abduction and affine separator projections. With `-trace`, it reports the breakdown across separator projections, candidate validations, candidate attempts, candidate preparation, and other rows. The solver also stops after four required abductions exceed `-num_search_rows`. Either limit leaves inference without an answer unless the call-key admission check independently refutes the written contract. After four affine separator checks exceed their 1,000-row cap, the solver skips further separator projections for that definition while leaving the rest of the guarded search running.
 
 `-trace` prints each search pass (its number and elapsed CPU time) and each answering numeric abduction call (`TRACE num_abd`: its site, `main` or `postcond`, attempt `split`, `unsplit`, `unsplit-fallback`, or a constant retry, `round_int`, and `retry_used`/`retry_limit` when a retry pool is active or the answer came from a keep-dead retry) to stderr, flushing each line as it runs so a stopped run still shows where it was. When a retry pool owned by `NumS.with_retry_budget` or an internal abduction retry closes, it prints a paired `TRACE num_retry` line with the retry `kind` (such as `abd.rounded_retry`, `unsplit-fallback`, `keep-dead`, `const-retry-global`, or `const-retry-local`), candidates spent, limit, and whether the pool ran out, so failed retries are visible too. It also prints each negative numeric proposal at `Abduction.neg_num`, showing the atoms sent to search and the atoms kept or dropped in the answer.
+
+`TRACE num_abd witness-order` records the source inequality and the leading derived row it displaces. The search promotes the source inequality when a source extremum shares its private witness.
 
 `-trace_answers` prints each pass's proposed predicate answers to stderr, one line per predicate variable (`TRACE answer pass=N [restart] [retry] [supplier] kind=pre|post Xk = ... t=...s`), along with each `TRACE item` header. Pass-level `restart`, `retry`, and `supplier` tags appear on the answer lines; whole-solve retries (`TRACE solve retry=...`) appear only when `-trace` is also given. Passing `-trace` alone omits `TRACE answer` lines, and passing both flags interleaves them with the pass and abduction lines.
 
