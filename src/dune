@@ -79,6 +79,7 @@
  (modules
   Tests
   MainExePath
+  TestFixtures
   TermsTest
   InferTest
   OrderSTest

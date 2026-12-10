@@ -15,6 +15,9 @@ HERE = Path(__file__).resolve().parent
 
 COMPILER = """#!/usr/bin/env python3
 import sys
+if "--noisy" in sys.argv:
+    print("stdout start " + "junk " * 100 + "stdout end")
+    print("stderr end", file=sys.stderr)
 sys.exit(0 if "good" in open(sys.argv[-1]).read() else 2)
 """
 
@@ -103,6 +106,16 @@ def main():
         assert "RuntimeError: third rejected" in report.stdout, report.stdout
         assert re.search(r"then left unfinished: driver\.py:\d+: NameError", report.stdout), report.stdout
         assert lines[-1].endswith("; 1 statements left unfinished after a difference"), lines[-1]
+
+        noisy = replay(work, "abcdef0", template=DRIVER + """
+result = subprocess.run([exe, "--noisy", work / "second.gadt"],
+                        text=True, capture_output=True)
+assert result.returncode == 0, result
+""")
+        assert noisy.returncode == 0, noisy.stdout + noisy.stderr
+        assert "CompletedProcess(returncode=2, stdout_tail=" in noisy.stdout, noisy.stdout
+        assert "stdout end" in noisy.stdout and "stderr end" in noisy.stdout, noisy.stdout
+        assert "stdout start" not in noisy.stdout, noisy.stdout
 
         # Against the revision the note names, the first changed expectation fails.
         for revision in ("0123456", "0123456789abcdef"):

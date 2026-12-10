@@ -55,8 +55,8 @@ jobs:
         if: matrix.slice == 1
         run: opam exec -- dune build @doc-private
 
-      # The runners are several times slower than the machine that measured
-      # the checker's expected rejections; its time limit scales with them.
+      # Give the checker time to decide on slower runners so the tests can
+      # catch verdict changes. Most fixtures tolerate undecided verdicts.
       # --no-buffer streams per-case timings as cases finish, so a timed-out
       # run still shows where it spent its time.
       - name: Run the test suite
