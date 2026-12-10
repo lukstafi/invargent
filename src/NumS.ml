@@ -1762,69 +1762,100 @@ let fvs_w_formula = List.fold_left
 let varset_intersects s1 s2 =
   VarSet.exists (fun v -> VarSet.mem v s2) s1
 
-(* Each multi-variable equation couples its variables symmetrically; a
-   single-variable binding [x = c] links no two distinct variables. Index
-   groups by variable with unique ids so BFS visits each reachable group once. *)
-let add_group_adj id adj g =
-  let entry = id, g in
-  VarSet.fold (fun v m ->
-      let cur = try VarMap.find v m with Not_found -> [] in
-      VarMap.add v (entry :: cur) m) g adj
+type eq_component = {
+  representative : var_name;
+  mutable parent : eq_component option;
+  mutable members : var_name list;
+  mutable size : int;
+}
 
-let eqs_var_adj_acc (eqs : w_subst) =
-  MonMap.fold (fun m rhs (next_id, adj) ->
-      let vs = VarSet.union (Mon.vars m) (fvs_w rhs) in
-      if VarSet.cardinal vs > 1 then
-        next_id + 1, add_group_adj next_id adj vs
-      else next_id, adj) eqs (0, VarMap.empty)
+let rec eq_component_root c =
+  match c.parent with
+  | None -> c
+  | Some p ->
+    let root = eq_component_root p in
+    if root != p then c.parent <- p.parent;
+    root
 
-let eqs_var_adj eqs =
-  if MonMap.is_empty eqs then VarMap.empty else snd (eqs_var_adj_acc eqs)
-
-let w_list_var_adj ~init ~start_id ws =
-  snd (List.fold_left (fun (next_id, adj) w ->
-      let vs = fvs_w w in
-      if VarSet.cardinal vs > 1 then
-        next_id + 1, add_group_adj next_id adj vs
-      else next_id, adj) (start_id, init) ws)
-
-let step_var_adj adj v (vis, sn, wk) =
-  match VarMap.find_opt v adj with
-  | None -> vis, sn, wk
-  | Some gs ->
-    List.fold_left (fun (vis, sn, wk) (id, g) ->
-        if Ints.mem id sn then vis, sn, wk
-        else
-          let sn = Ints.add id sn in
-          let vis, wk =
-            VarSet.fold (fun u (vis, wk) ->
-                if VarSet.mem u vis then vis, wk
-                else VarSet.add u vis, u :: wk) g (vis, wk) in
-          vis, sn, wk)
-      (vis, sn, wk) gs
-
-let close_vs_with_adj adj vs =
-  if VarMap.is_empty adj || VarSet.is_empty vs then vs
+(* Every equation connects all its variables. Joining each variable to one
+   anchor gives that connectivity without building a set for each equation.
+   Constant bindings need no entries. *)
+let eq_components ?(extra_eqns=[]) eqs =
+  if MonMap.is_empty eqs && extra_eqns = [] then None
   else
-    let rec bfs visited seen = function
-      | [] -> visited
-      | v :: work ->
-        let visited, seen, work = step_var_adj adj v (visited, seen, work) in
-        bfs visited seen work in
-    bfs vs Ints.empty (VarSet.elements vs)
+    let index = lazy (Hashtbl.create 8) in
+    let root index v =
+      match Hashtbl.find_opt index v with
+      | Some c -> eq_component_root c
+      | None ->
+        let c = {representative = v; parent = None; members = [v]; size = 1} in
+        Hashtbl.add index v c;
+        c in
+    let join small large =
+      small.parent <- Some large;
+      large.members <- List.rev_append small.members large.members;
+      large.size <- large.size + small.size;
+      small.members <- [] in
+    let rec link anchor = function
+      | [] -> ()
+      | v :: vs ->
+        if anchor <> v then (
+          let index = Lazy.force index in
+          let a = root index anchor and b = root index v in
+          if a != b then
+            if a.size < b.size then join a b else join b a);
+        link anchor vs in
+    let rec add_equation lhs terms =
+      match lhs, terms with
+      | [], [] -> ()
+      | [], (m, _) :: rest -> add_equation m rest
+      | anchor :: vs, _ ->
+        link anchor vs;
+        List.iter (fun (m, _) -> link anchor m) terms in
+    let add m (terms, _, _) = add_equation m terms in
+    MonMap.iter add eqs;
+    List.iter (add []) extra_eqns;
+    if Lazy.is_val index then Some (Lazy.force index) else None
 
-let close_vs_with_two_adjs adj1 adj2 vs =
-  if VarSet.is_empty vs then vs
-  else if VarMap.is_empty adj1 then close_vs_with_adj adj2 vs
-  else if VarMap.is_empty adj2 then close_vs_with_adj adj1 vs
-  else
-    let rec bfs visited seen1 seen2 = function
-      | [] -> visited
-      | v :: work ->
-        let visited, seen1, work = step_var_adj adj1 v (visited, seen1, work) in
-        let visited, seen2, work = step_var_adj adj2 v (visited, seen2, work) in
-        bfs visited seen1 seen2 work in
-    bfs vs Ints.empty Ints.empty (VarSet.elements vs)
+let close_vs_with_components components vs =
+  match components with
+  | None -> vs
+  | Some index ->
+    let closed = ref vs and seen = ref VarSet.empty in
+    VarSet.iter (fun v ->
+        match Hashtbl.find_opt index v with
+        | None -> ()
+        | Some c ->
+          let c = eq_component_root c in
+          if not (VarSet.mem c.representative !seen) then (
+            seen := VarSet.add c.representative !seen;
+            closed := List.fold_left (fun s u -> VarSet.add u s)
+                !closed c.members)) vs;
+    !closed
+
+(* Each component is a node in the union graph. A shared variable links a
+   premise component to a candidate component. *)
+let joint_components_touch premise candidate seeds targets =
+  let seen_premise = ref VarSet.empty and seen_candidate = ref VarSet.empty in
+  let enqueue index seen v work =
+    match Hashtbl.find_opt index v with
+    | None -> work
+    | Some c ->
+      let c = eq_component_root c in
+      if VarSet.mem c.representative !seen then work
+      else (
+        seen := VarSet.add c.representative !seen;
+        c.members :: work) in
+  let rec visit = function
+    | [] -> false
+    | [] :: work -> visit work
+    | (v :: vs) :: work ->
+      VarSet.mem v targets ||
+      visit (enqueue candidate seen_candidate v
+               (enqueue premise seen_premise v (vs :: work))) in
+  let work = VarSet.fold (fun v work -> enqueue premise seen_premise v work)
+      seeds [] in
+  visit work
 
 type t_br_state = (int ref * int) * (int * Terms.hvsubst) list *
                 num_solution * num_solution
@@ -3234,7 +3265,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
       *]*)
       let passes = ref false in
       let bh_ineqs = complete_ineqs ~cmp_v b_ineqs in
-      let eqs_acc0_adj = eqs_var_adj eqs_acc0 in
+      let eqs_acc0_components = lazy (eq_components eqs_acc0) in
       (* Extrema arrive in [optin]/[suboptin] with empty [new_eqn]/[new_ineqn];
          [validate_vs] below includes their variables for [validate]. *)
       let try_trans validation
@@ -3298,7 +3329,8 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
             let raw_vs =
               if optin = [] && suboptin = [] then all_new_vs
               else VarSet.union all_new_vs (vars_of_map fvs_2w (optin @ suboptin)) in
-            close_vs_with_adj eqs_acc0_adj raw_vs in
+            if VarSet.is_empty raw_vs then raw_vs
+            else close_vs_with_components (Lazy.force eqs_acc0_components) raw_vs in
           ignore (validate validate_vs
                     (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)));
         passes := true;
@@ -4037,7 +4069,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     match branch state [] with
     | None -> false
     | Some _ -> List.for_all proves checks in
-  let eqs_adj = lazy (eqs_var_adj eqs) in
+  let eqs_components = lazy (eq_components eqs) in
   let checked remaining bounds pairs =
     let candidate, new_eqn, new_ineqn, _, _ =
       solve_scoped ~use_quants:(Fail_viol bvs)
@@ -4048,7 +4080,9 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
     if crosses_xparams ~cmp_v:q.cmp_v ~bvs (VarSet.inter added bvs)
        || not (proves_all candidate) then None
     else
-      let validate_vs = close_vs_with_adj (Lazy.force eqs_adj) added in
+      let validate_vs =
+        if VarSet.is_empty added then added
+        else close_vs_with_components (Lazy.force eqs_components) added in
       (validate validate_vs candidate; Some candidate) in
   (* Pull an affine guard back through a call. If one arm is stationary
      and the other changes by a fixed increment, its sign suffices to
@@ -4342,15 +4376,10 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
-               let br_d_eq_adj =
-                 let next_id, adj =
-                   if MonMap.is_empty d_eqs then 0, VarMap.empty
-                   else eqs_var_adj_acc d_eqs in
-                 if d_opti_eqn = [] then adj
-                 else w_list_var_adj ~init:adj ~start_id:next_id d_opti_eqn in
+               let br_components = eq_components ~extra_eqns:d_opti_eqn d_eqs in
                let br_vs =
-                 close_vs_with_adj br_d_eq_adj (fvs_sep_w_formula concl) in
-               br, (br_vs, br_d_eq_adj, fvs_br_prem br,
+                 close_vs_with_components br_components (fvs_sep_w_formula concl) in
+               br, (br_vs, br_components, fvs_br_prem br,
                     br_prem_nonlin, brs_r, brs_live, brs_n, br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
@@ -4451,26 +4480,35 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
        @\n%!"
       pr_w_subst eqs pr_ineqs ineqs pr_optis optis pr_suboptis suboptis; *]*)
     (* TODO: introduce use-site substitutions *)
-    let cand_eq_adj = eqs_var_adj eqs in
-    let cand_added_vs = close_vs_with_adj cand_eq_adj added_vs in
+    let cand_eqs = eqs in
+    let cand_components = lazy (eq_components cand_eqs) in
+    let cand_added_vs = lazy (
+      close_vs_with_components (Lazy.force cand_components) added_vs) in
     let reset_brs () =
       List.iter (fun (_, _, _, _, brs_r, brs_live, brs_n, _) ->
           brs_r := brs_n; brs_live := false) validate_brs in
     try
       List.iter
-        (fun (br_vs, br_d_eq_adj, br_prem_vs, br_prem_nonlin,
+        (fun (br_vs, br_components, br_prem_vs, br_prem_nonlin,
               brs_r, brs_live, (_ (*[* as brs_n *]*)),
               (chi_pos, _, (d_eqn, d_ineqn),
                (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
           let touches_concl =
-            varset_intersects cand_added_vs br_vs ||
-            (not (VarMap.is_empty cand_eq_adj) &&
-             not (VarMap.is_empty br_d_eq_adj) &&
-             VarSet.exists (fun v -> VarMap.mem v br_d_eq_adj) cand_added_vs &&
-             varset_intersects
-               (close_vs_with_two_adjs br_d_eq_adj cand_eq_adj cand_added_vs)
-               br_vs) in
-          if !verif_all_brs || chi_pos <> [] || touches_concl then (
+            !verif_all_brs ||
+            (not (VarSet.is_empty added_vs || VarSet.is_empty br_vs) &&
+             (let known_vs =
+                if Lazy.is_val cand_added_vs then Lazy.force cand_added_vs
+                else added_vs in
+              varset_intersects known_vs br_vs ||
+              match Lazy.force cand_components with
+              | None -> false
+              | Some candidate ->
+                let seeds = Lazy.force cand_added_vs in
+                (seeds != known_vs && varset_intersects seeds br_vs) ||
+                match br_components with
+                | None -> false
+                | Some premise -> joint_components_touch premise candidate seeds br_vs)) in
+          if chi_pos <> [] || touches_concl then (
             let prem_state =
               (*[* Format.printf
                 "NumS.abd-validate: brs_r=%d; brs_n=%d\
@@ -4499,13 +4537,15 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 pr_eqn (u_eqn @ c_eqn) pr_ineqn (u_ineqn @ c_ineqn)
                 pr_optis (u_optis @ c_optis)
                 pr_suboptis (suboptis @ u_suboptis @ c_suboptis); *]*)
-              if !verif_all_brs || touches_concl ||
+              if touches_concl ||
                  (let u_vs = fvs_sep_w_formula u in
                   not (VarSet.is_empty u_vs) &&
                   (varset_intersects u_vs br_vs ||
-                   (not (MonMap.is_empty eqs) &&
+                   (let components =
+                      if eqs == cand_eqs then Lazy.force cand_components
+                      else eq_components eqs in
                     varset_intersects
-                      (close_vs_with_adj (eqs_var_adj eqs) u_vs) br_vs)))
+                      (close_vs_with_components components u_vs) br_vs)))
               then (
                 try
                   let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
