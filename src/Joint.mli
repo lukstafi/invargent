@@ -43,11 +43,12 @@ module JointAbduction (P : ABD_PARAMS) : sig
   (** [?probe_br] maps a failing branch (e.g., a split half) to the branch
       probed for unsolvability in [fail_stop]; [?probe_acc] optionally supplies
       an initial accumulator of forced unconditional equations for that same
-      failure probe. Neither affects the main search loop. *)
+      failure probe. [?seeded_validate] overrides validation for that probe. *)
   val abd :
     ?probe:((unit -> bool) -> bool) ->
     ?probe_br:(P.branch -> P.branch) ->
     ?probe_acc:(P.branch -> P.accu option) ->
+    ?seeded_validate:(VarSet.t -> P.answer -> unit) ->
     P.args -> discard:P.discarded list ->
     P.validation ->
     validate:(VarSet.t -> P.answer -> unit) ->

@@ -39,6 +39,7 @@ let debug_dep = ref 0
 module JointAbduction (P : ABD_PARAMS) = struct
 
   let abd ?(probe = fun f -> f ()) ?(probe_br = fun b -> b) ?probe_acc
+      ?seeded_validate
       args ~discard (init_validation : P.validation)
       ~validate ~neg_validate
       init_acc brs =
@@ -62,7 +63,7 @@ module JointAbduction (P : ABD_PARAMS) = struct
            and discard timeout/candidate flags set only while backtracking over
            discarded accumulators. *)
         let saved = Defs.save_solver_flags () in
-        let unsolvable_from acc b =
+        let unsolvable_from ~validate acc b =
           probe (fun () ->
               Defs.term_abd_timeout_flag := false;
               Defs.num_abd_timeout_flag := false;
@@ -100,12 +101,14 @@ module JointAbduction (P : ABD_PARAMS) = struct
                 false) in
         let unsolvable b =
           let b' = probe_br b in
-          unsolvable_from init_acc b ||
-          (b' != b && unsolvable_from init_acc b') ||
+          unsolvable_from ~validate init_acc b ||
+          (b' != b && unsolvable_from ~validate init_acc b') ||
           (match probe_acc with
            | Some acc_for ->
              (match acc_for b' with
-              | Some acc -> unsolvable_from acc b'
+              | Some acc ->
+                unsolvable_from ~validate:(Option.value seeded_validate ~default:validate)
+                  acc b'
               | None -> false)
            | None -> false) in
         let is_unsolvable =

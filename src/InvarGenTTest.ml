@@ -1417,9 +1417,13 @@ test (let p = run 3 (S (S Z)) in observe p)
            \  let _ = f (B 0) 1 0 in\n\
            \  f (A (0, 0, 0)) 1 0\n" in
         with_nodeadcode true (fun () ->
-            assert_num_reject ~abd_fail:true ~flag_label:"subopti_bad2" Num_budget
-              "subopti_bad2: pattern-bound index in d_eqs refuses during abduction" subopti_bad2;
-            check_neighbour_main "subopti_bad2 neighbour" subopti_bad2_ok));
+            assert_num_reject Num_deadcode
+              "subopti_bad2: the extremum leaves no live B arm" subopti_bad2;
+            check_neighbour_main "subopti_bad2 neighbour" subopti_bad2_ok);
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source subopti_bad2 in
+            Checker.check_program annot;
+            assert_bool "subopti_bad2 infers f when B may be dead" (List.mem_assoc "f" gamma)));
       "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under

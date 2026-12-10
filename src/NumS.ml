@@ -4383,7 +4383,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
-  let validate added_vs (eqs, ineqs, optis, suboptis) =
+  let validate ~check_alternatives added_vs (eqs, ineqs, optis, suboptis) =
     let chi_sb = lazy (
       local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis) in
@@ -4546,8 +4546,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                       (close_vs_with_components components u_vs) br_vs)))
               then (
                 try
-                  let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
-                    solve ~charge:(search_row_charge "abd_branches.validate") ~eqs ~ineqs
+                  let charge = search_row_charge "abd_branches.validate" in
+                  let br_eqs, br_ineqs, br_optis, br_suboptis =
+                    solve ~charge ~eqs ~ineqs
                       ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
                       ~optis:(optis @ u_optis @ c_optis)
                       ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
@@ -4556,7 +4557,15 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     "br_eqs=%a@\nbr_ineqs=%a@\nbr_optis=%a@\nbr_suboptis=%a@\n%!"
                     pr_w_subst br_eqs pr_ineqs br_ineqs pr_optis br_optis
                     pr_suboptis br_suboptis; *]*)
-                  ()
+                  (* Linear normalization can leave a min/max constraint
+                     whose arms are all inconsistent with the conclusion. *)
+                  if check_alternatives && (br_optis <> [] || br_suboptis <> []) &&
+                     not (exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v
+                            (fun _ _ -> true) br_eqs br_ineqs
+                            (choice_arms ~cmp_v ~intro_cho_ineq:false br_optis br_suboptis))
+                  then raise (Terms.Contradiction
+                                (Num_sort, "Incompatible numeric alternatives", None,
+                                 eqineq_loc_union (c_eqn, c_ineqn)))
                 with Terms.Contradiction _ as e ->
                   (* Under [-allow_dead_code], an unreachable premise hidden
                      behind remaining extrema does not require a consistent
@@ -4592,6 +4601,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     with e ->
       reset_brs ();
       raise e in
+  let seeded_validate = validate ~check_alternatives:true
+  and validate = validate ~check_alternatives:false in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
      keeps the bounds its normalization found. *)
@@ -4879,7 +4890,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
-      (JCA.abd ~probe:probe_joint ~probe_br ?probe_acc
+      (JCA.abd ~probe:probe_joint ~probe_br ?probe_acc ~seeded_validate
          {deadcode_unsat = strict_deadcode_unsat;
           round_int; samples; shared_br_vars; cmp_v; cmp_w; NumAbd.qcmp_v = q.cmp_v; orig_ren; b_of_v;
           upward_of; uni_v = q.uni_v; bvs; xbvs; nonparam_vars; branch_source_extrema}
