@@ -966,7 +966,7 @@ let direct_cycle self =
          let guard = Infer.numeric_admission phi in
          let fields = List.map (function
              | TCons (child, ts) when child = name && List.length ts = List.length params &&
-                 List.for_all (fun t -> is_numeric_sort (typ_sort t) &&
+                 List.for_all (fun t -> typ_is_numeric t &&
                                         VarSet.subset (fvs_typ t) interface) ts ->
                List.map NumS.num_of ts
              | _ -> raise Not_found) fields in
@@ -1007,7 +1007,7 @@ let cycle_callers self name params remaining =
     let _, phi, result = Infer.freshen_val_scheme scheme in
     match result with
     | TCons (head, ts) when head = name && List.length ts = List.length params &&
-        List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
+        List.for_all typ_is_numeric ts ->
       (try Some (List.map2 (fun v t ->
            NumDefs.Eq (NumDefs.Lin (1, 1, v), NumS.num_of t, lc)) params ts @
                  Infer.numeric_admission phi)
@@ -1082,7 +1082,7 @@ let covers_cycle_callers name params demands scheme loc =
   let vs, phi, result = Infer.freshen_val_scheme scheme in
   match result with
   | TCons (head, ts) when head = name && List.length ts = List.length params &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) ts ->
+      List.for_all typ_is_numeric ts ->
     (try
        let eqs = List.map2 (fun v t ->
            NumDefs.Eq (NumDefs.Lin (1, 1, v), NumS.num_of t, loc)) params ts in
@@ -1099,7 +1099,7 @@ let covers_cycle (guard, ty) inferred loc =
   match ty, result with
   | TCons (name, params), TCons (other, terms) when name = other &&
       List.length params = List.length terms &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) terms ->
+      List.for_all typ_is_numeric terms ->
     (try
        let equalities = List.map2 (fun p t ->
            NumDefs.Eq (NumS.num_of p, NumS.num_of t, loc)) params terms in
@@ -1117,7 +1117,7 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
   let vs, phi, result = Infer.freshen_val_scheme earlier in
   match result with
   | TCons (head, args) when head = name && List.length args = List.length params &&
-      List.for_all (fun t -> is_numeric_sort (typ_sort t)) args ->
+      List.for_all typ_is_numeric args ->
     (try
        let opened = List.map2 (fun p t ->
            NumDefs.Eq (NumDefs.Lin (1, 1, p), NumS.num_of t, loc)) params args in

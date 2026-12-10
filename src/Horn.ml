@@ -110,7 +110,7 @@ let generalize tbl t =
          the scheme (see [rewrite_ex]), or given. *)
       | TCons (Extype e, args) ->
         TCons (Extype e, List.map (fun t ->
-            if is_numeric_sort (typ_sort t) then t else go t) args)
+            if typ_is_numeric t then t else go t) args)
       | TCons (c, args) -> TCons (c, List.map go args) in
   go t
 
@@ -128,7 +128,7 @@ let num_vars_in_order tys =
 
 let numeric_atom = function
   | A (Num_atom _) -> true
-  | Eqty (t, _, _) -> is_numeric_sort (typ_sort t)
+  | Eqty (t, _, _) -> typ_is_numeric t
   | _ -> false
 
 (* Types in the header. An existential type prints as its name and
@@ -173,7 +173,7 @@ let describe name ty args =
    parameters, as terms over the new variables. *)
 let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
-let is_num_typ t = is_numeric_sort (typ_sort t)
+let is_num_typ t = typ_is_numeric t
 
 let leaf atom =
   {Checker.atom; ctx = {Checker.item = ""; arm = None}; kind = Checker.Other; what = ""}

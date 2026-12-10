@@ -52,12 +52,12 @@ let rec pr_ty ppf = function
   | TCons (c, []) -> pr_tycns ppf c
   | TCons (CNam "Tuple", exps) ->
     fprintf ppf "@[<2>(%a)@]" (pr_some_tys " *") exps
-  | TCons (c, [ty]) when typ_sort ty = Type_sort ->
+  | TCons (c, [ty]) when typ_is_type ty ->
     fprintf ppf "@[<2>%a@ %a@]" pr_one_ty ty pr_tycns c
   | TCons (c, [ty]) ->
     fprintf ppf "@[<2>(* %a *)@ %a@]" Terms.pr_ty ty pr_tycns c
   | TCons (c, exps)
-    when List.exists (fun t->typ_sort t=Type_sort) exps ->
+    when List.exists typ_is_type exps ->
     fprintf ppf "@[<2>(%a)@ %a@]" (pr_some_tys ",") exps pr_tycns c
   | TCons (c, exps) ->
     fprintf ppf "@[<2>(* %a *)@ %a@]"
@@ -72,15 +72,15 @@ let rec pr_ty ppf = function
 
 and pr_some_tys sep ppf tys =
   let pr_one ty =
-    if typ_sort ty = Type_sort then pr_ty ppf ty
+    if typ_is_type ty then pr_ty ppf ty
     else fprintf ppf "(* %a *)" Terms.pr_ty ty in
   let rec aux = function
   | [] -> ()
   | [ty] -> pr_one ty
   | ty::tys ->
-    if typ_sort ty = Type_sort
+    if typ_is_type ty
     then fprintf ppf "%a%s@ " pr_ty ty
-        (if List.exists (fun t->typ_sort t = Type_sort) tys
+        (if List.exists typ_is_type tys
          then sep else "")
     else fprintf ppf "(* %a%s*)@ " Terms.pr_ty ty sep;
     aux tys in
@@ -187,7 +187,7 @@ let rec typ_to_oty ctx scope_tvars local_tvars = function
   | TCons (c, exps) ->
     let args =
       List.filter_map (fun t ->
-          if typ_sort t = Type_sort
+          if typ_is_type t
           then Some (typ_to_oty ctx scope_tvars local_tvars t)
           else None)
         exps in
