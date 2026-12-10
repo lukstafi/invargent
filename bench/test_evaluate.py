@@ -816,6 +816,7 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertEqual(meta["compiler_sha256"], evaluate.file_sha256(evaluate.EXE))
             expected_limits = (
                 "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
+                "Horn answer and model checks 900 s per run, "
                 "each CHC solver 60 s"
             )
             self.assertEqual(meta["limits"], expected_limits)
@@ -1228,6 +1229,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertTrue(meta.get(key), f"missing {key} in entry_any.csv header")
             expected_limits = (
                 "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), "
+                "Horn answer and model checks 900 s per run, "
                 "each CHC solver 60 s"
             )
             self.assertEqual(meta["limits"], expected_limits)
@@ -1703,7 +1705,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 any_attempts = []
 
                 def fake_run(cmd, timeout, cwd=None, stdin=None):
-                    self.assertEqual(timeout, 100)
+                    self.assertEqual(timeout, 100 if "-horn_check_answer" in cmd else 12)
                     any_entry = "-horn_entry" in cmd
                     integer = "-horn_int" in cmd
                     if any_entry and not integer:
@@ -1718,7 +1720,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                     return 0, "", 95.0 if integer else 94.99
 
                 args = types.SimpleNamespace(
-                    out=out, infer_timeout=100, chc_timeout=60, entry="any",
+                    out=out, infer_timeout=12, answer_timeout=100, chc_timeout=60, entry="any",
                     compiler=None, check_timeout=None, export_only=False, keep=False,
                 )
                 solvers = ["spacer", "spacer_int"]
@@ -1738,7 +1740,7 @@ class EntryAnyControlsTest(unittest.TestCase):
 
                 md_path = os.path.join(out, "entry_any.md")
                 before = read_text(md_path)
-                self.assertIn("## Answer checks near the InvarGenT cap", before)
+                self.assertIn("## Answer checks near their wall-clock cap", before)
                 self.assertIn("`broader_guard` · `answer_solves_int` · 95.00 s (cap 100 s)", before)
                 self.assertIn("`broader_guard` · `any_answer_solves_int` · 100.02 s (cap 100 s)", before)
                 self.assertNotIn("`broader_guard` · `answer_solves`", before)
@@ -3558,12 +3560,19 @@ class CheckerTimeoutTest(unittest.TestCase):
         )
         gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
 
-        for configured, expected in ((None, "60000"), (1500, "1500"), (0, "0")):
-            with self.subTest(check_timeout=configured):
+        for configured, override, expected, answer_cap in (
+            (None, None, "60000", 900),
+            (1501, None, "1501", 198.012),
+            (0, None, "0", 900),
+            (1500, 35, "1500", 35),
+        ):
+            with self.subTest(check_timeout=configured, answer_timeout=override):
                 invargent_cmds = []
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
                     if cmd[0] == evaluate.EXE:
+                        rerun = "-horn_check_answer" in cmd or "-horn_model" in cmd
+                        self.assertEqual(timeout, answer_cap if rerun else 180, cmd)
                         invargent_cmds.append(list(cmd))
                         if "-horn" in cmd:
                             horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
@@ -3578,6 +3587,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                 row = ["broader_guard", "sprint", "-prefer_guess", "", ""]
                 args = types.SimpleNamespace(
                     infer_timeout=180,
+                    answer_timeout=override,
                     chc_timeout=60,
                     check_timeout=configured,
                     entry="any",
@@ -3756,11 +3766,13 @@ class CheckerTimeoutTest(unittest.TestCase):
             prefix="invargent-check-timeout-cli-", dir=temp_parent()
         ) as scratch:
             cases = [
-                ("default", [], "InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), each CHC solver 60 s"),
-                ("ms", ["--check-timeout", "1500"], "InvarGenT 180 s per program, checker -check_timeout 1500 ms, each CHC solver 60 s"),
-                ("zero", ["--check-timeout", "0"], "InvarGenT 180 s per program, checker -check_timeout 0 (resource limit alone), each CHC solver 60 s"),
+                ("default", [], 180, "60000 (60 s)", "900"),
+                ("ms", ["--check-timeout", "1501", "--infer-timeout", "20"],
+                 20, "1501 ms", "38.012"),
+                ("zero", ["--check-timeout", "0"], 180, "0 (resource limit alone)", "900"),
+                ("answer", ["--answer-timeout", "55"], 180, "60000 (60 s)", "55"),
             ]
-            for label, extra, expected_limits in cases:
+            for label, extra, infer_cap, checker_cap, answer_cap in cases:
                 with self.subTest(label=label):
                     out = os.path.join(scratch, label)
                     proc = run_evaluate([
@@ -3772,6 +3784,10 @@ class CheckerTimeoutTest(unittest.TestCase):
                         os.path.join(out, "results.csv")
                     )
                     meta = evaluate.parse_header_meta(header)
+                    expected_limits = (
+                        f"InvarGenT {infer_cap} s per program, checker -check_timeout {checker_cap}, "
+                        f"Horn answer and model checks {answer_cap} s per run, each CHC solver 60 s"
+                    )
                     self.assertEqual(meta["limits"], expected_limits)
                     self.assertEqual(rows[0]["flags"], "")
                     self.assertIn(

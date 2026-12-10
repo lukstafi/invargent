@@ -160,10 +160,11 @@ schemas, malformed JSON, or non-empty text without matching JSON, and
 falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
 both `*_json` columns), and recomputes `any_expected` and `any_expected_int`
 from those structured diagnostics. Near-cap reporting reads only the
-InvarGenT per-run cap at the start of the `limits` header and the four
+Horn answer and model check cap in the `limits` header and the four
 answer-check time columns. It does not infer times from checker diagnostics
-or classify runs against the checker or solver limits. Rendering does not
-re-verify solver models, consult programs.tsv, or rewrite entry_any.csv.
+or classify runs against the main compiler, checker or solver limits.
+Rendering does not re-verify solver models, consult programs.tsv, or rewrite
+entry_any.csv.
 In either report mode, only `yes` and `no` in `entries_differ` record a
 comparison. Each tier and the total show a separate count when any rows
 lack one.
@@ -196,6 +197,16 @@ def effective_check_timeout(args):
     """Configured -check_timeout value in ms for checker-running modes."""
     timeout = getattr(args, "check_timeout", None)
     return DEFAULT_CHECK_TIMEOUT_MS if timeout is None else timeout
+
+
+def effective_answer_timeout(args):
+    """Wall-clock seconds for a Horn answer or model check invocation."""
+    timeout = getattr(args, "answer_timeout", None)
+    if timeout is not None:
+        return timeout
+    tactic_ms = effective_check_timeout(args) or DEFAULT_CHECK_TIMEOUT_MS
+    # Budget for four reported failures, each with up to three tactics.
+    return args.infer_timeout + 12 * tactic_ms / 1000
 
 
 def checker_timeout_flags(args):
@@ -231,6 +242,8 @@ def limits_line(args, *, include_chc=True):
         format_checker_limit(effective_check_timeout(args)),
     ]
     if include_chc:
+        answer_seconds = f"{effective_answer_timeout(args):.3f}".rstrip("0").rstrip(".")
+        parts.append("Horn answer and model checks %s s per run" % answer_seconds)
         parts.append("each CHC solver %d s" % args.chc_timeout)
     return "limits: " + ", ".join(parts)
 
@@ -820,7 +833,7 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
                     + entry + (["-horn_int"] if spec["int"] else []),
                     flags, gadt, args,
                 ),
-                args.infer_timeout, cwd=work)
+                effective_answer_timeout(args), cwd=work)
             res[col + "_model"] = undecided_or(status, out)
 
 
@@ -1107,14 +1120,15 @@ def complete_horn(path):
 
 def export(cmd, path, res, args, work):
     """Retry a completed run without an export. Return the last attempt's time."""
-    status, out, secs = run(cmd, args.infer_timeout, cwd=work)
+    timeout = effective_answer_timeout(args)
+    status, out, secs = run(cmd, timeout, cwd=work)
     complete = complete_horn(path)
     if not complete:
         if status is not None:
             # A partial first file cannot count as the second run's export.
             if os.path.exists(path):
                 os.unlink(path)
-            status, out, secs = run(cmd, args.infer_timeout, cwd=work)
+            status, out, secs = run(cmd, timeout, cwd=work)
             complete = complete_horn(path)
         note = "%s: %s" % (os.path.basename(path),
                            "exported on a second try" if complete else "no complete export")
@@ -1294,7 +1308,7 @@ def evaluate(row, args, solvers):
                     ["-no_sig", "-horn_int", "-horn", name + ".int.smt2", "-horn_check_answer"],
                     flags, gadt, args,
                 ),
-                args.infer_timeout, cwd=work)
+                effective_answer_timeout(args), cwd=work)
             res["answer_solves_int_time"] = "%.2f" % secs
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
@@ -1305,7 +1319,7 @@ def evaluate(row, args, solvers):
             # no more than the problem InvarGenT solved.
             status, out, secs = run(
                 checked_invargent_cmd(EXE, ["-no_sig", "-horn_check_answer"], flags, gadt, args),
-                args.infer_timeout, cwd=work)
+                effective_answer_timeout(args), cwd=work)
             res["answer_solves"] = undecided_or(status, out)
             res["answer_solves_time"] = "%.2f" % secs
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
@@ -2395,23 +2409,28 @@ def entry_any_clause_comparison(header):
 
 
 def near_cap_answer_checks(rs, header):
-    """Name answer checks at or above 95% of the recorded per-run cap.
+    """Name answer checks at or above 95% of the recorded answer-check cap.
 
-    Read the 'InvarGenT N s per program' prefix of the limits metadata and
-    the four answer-check time fields. Older tables can omit those fields.
+    Read the 'Horn answer and model checks N s per run' component of the
+    limits metadata and the four answer-check time fields. Older tables
+    can omit those fields.
     """
     if not any(r.get(field + "_time") for r in rs for field in ANSWER_CHECK_FIELDS):
         return []
     limits = parse_header_meta(header, keys={"limits"}).get("limits", "")
-    cap_match = re.match(r"InvarGenT ([1-9][0-9]*) s per program(?:, |$)", limits)
+    cap_match = re.search(
+        r"(?:^|, )Horn answer and model checks ([0-9]+(?:\.[0-9]{1,3})?) s per run(?:, |$)",
+        limits,
+    )
     if not cap_match:
         return []
-    cap = int(cap_match.group(1))
+    cap = cap_match.group(1)
+    threshold = 0.95 * float(cap)
     cells = []
     for r in rs:
         for field in ANSWER_CHECK_FIELDS:
             elapsed = r.get(field + "_time", "")
-            if elapsed and float(elapsed) >= 0.95 * cap:
+            if elapsed and float(elapsed) >= threshold:
                 cells.append(f"- `{r['program']}` · `{field}` · {elapsed} s (cap {cap} s)")
     return cells
 
@@ -2552,7 +2571,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         out.append("")
     near_cap = near_cap_answer_checks(rs, header)
     if near_cap:
-        out += ["## Answer checks near the InvarGenT cap", ""] + near_cap + [""]
+        out += ["## Answer checks near their wall-clock cap", ""] + near_cap + [""]
     out += ["## Programs", "",
             "\"Root preconditions\" shows the constraints of roots that have one "
             "signature each. \"Answer\" is InvarGenT's "
@@ -2739,7 +2758,11 @@ def main():
                     "time limits are wall-clock, so a loaded machine can turn a "
                     "verdict into 'undecided'")
     ap.add_argument("--infer-timeout", type=int, default=180,
-                    help="seconds for one InvarGenT run (default 180)")
+                    help="seconds for the main InvarGenT run (default 180)")
+    ap.add_argument("--answer-timeout", type=int, metavar="SECONDS",
+                    help="seconds for one Horn answer or model check "
+                    "(default: --infer-timeout plus 12 times --check-timeout in "
+                    "seconds, using 60 s when --check-timeout is 0)")
     ap.add_argument("--chc-timeout", type=int, default=60,
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
@@ -2796,6 +2819,11 @@ def main():
             )
         if args.check_timeout < 0:
             ap.error("--check-timeout must be non-negative")
+    if args.answer_timeout is not None:
+        if args.export_only or ablation_mode or args.reached_only or args.entry_any_render:
+            ap.error("--answer-timeout requires a default or --entry any evaluation")
+        if args.answer_timeout <= 0:
+            ap.error("--answer-timeout must be positive")
     if args.compiler is not None:
         args.compiler = os.path.abspath(args.compiler)
         if not os.path.isfile(args.compiler) or not os.access(args.compiler, os.X_OK):
