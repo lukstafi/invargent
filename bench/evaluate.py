@@ -1033,7 +1033,8 @@ def clauses_of(path):
     whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
     Does not rewrite `define-fun` parameters, sort expressions, term
     attributes (`!`), `match` binders, or commutative/associative operand
-    order; raises `ValueError` on malformed S-expressions or binder lists.
+    order. Raises `ValueError` on malformed S-expressions or binder lists
+    and `RecursionError` on nesting beyond Python's recursion limit.
     """
     return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]
 
@@ -2418,6 +2419,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    has_uncompared = False
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         ts = [r for r in rs if tier == "all" or r["tier"] == tier]
         if not ts:
@@ -2427,6 +2429,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         comparison = str(changed)
         if uncompared:
             comparison += " (%d not compared)" % uncompared
+            has_uncompared = True
         cells = [tier, str(len(ts)), comparison,
                  str(sum(r in needs for r in ts)),
                  str(sum(r in unsat_some for r in ts)),
@@ -2445,6 +2448,11 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             "\"Export text differs\" counts the problems whose two exported "
             "clause files differ textually (including binder numbering, even "
             "when no root has a numeric precondition). "
+        )
+    if has_uncompared:
+        diff_caption += (
+            'Rows marked "not compared" have no recorded clause comparison. '
+            "The CSV records export and comparison failures in `any_export_note`. "
         )
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
             "unknown, a timeout or an error. " + diff_caption

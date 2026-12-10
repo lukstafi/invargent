@@ -1794,6 +1794,7 @@ class EntryAnyControlsTest(unittest.TestCase):
         self.assertIn("| gadt | 1 | 0 |", md)
         self.assertIn("| sprint | 3 | 1 (2 not compared) |", md)
         self.assertIn("| all | 4 | 1 (2 not compared) |", md)
+        self.assertIn("The CSV records export and comparison failures in `any_export_note`.", md)
 
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
