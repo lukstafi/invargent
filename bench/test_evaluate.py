@@ -1746,6 +1746,48 @@ class RejectionKindTest(unittest.TestCase):
                 rows = read_csv_rows(os.path.join(out, "entry_any.csv"))
                 self.assertEqual(rows[0][column], "fails")
 
+    def test_horn_export_retry_stops_on_checker_tool_error(self):
+        # The first attempt leaves an export without its final command, so
+        # the evaluator retries, and the retry meets a tool error.
+        diagnostic = "Checker: z3 stopped responding"
+        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
+        for integer in (False, True):
+            with self.subTest(integer=integer):
+                attempts = []
+
+                def fake_run(cmd, timeout, cwd=None):
+                    text = SYNTHETIC_HORN_EXPORT
+                    if ("-horn_entry" in cmd and "-horn_check_answer" in cmd
+                            and ("-horn_int" in cmd) == integer):
+                        attempts.append(list(cmd))
+                        if len(attempts) > 1:
+                            return 2, diagnostic + "\n", 0.01
+                        text = truncated
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(text)
+                    return 0, "", 0.01
+
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                    out = os.path.join(scratch, "results")
+                    argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                            "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+                    with mock.patch.object(sys, "argv", argv), \
+                         mock.patch.object(shutil, "which", return_value="z3"), \
+                         mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                         mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                         mock.patch.object(evaluate, "run_split",
+                                           return_value=(0, "sat\n", "", 0.01)), \
+                         contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        result = evaluate.main()
+                    self.assertEqual(result, 1, stderr.getvalue())
+                    self.assertIn("error: broader_guard:", stderr.getvalue())
+                    self.assertIn(diagnostic, stderr.getvalue())
+                    self.assertEqual(len(attempts), 2, attempts)
+                    self.assertEqual(attempts[0], attempts[1])
+                    self.assertFalse(os.path.exists(out))
+
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
         long_letrec = (
