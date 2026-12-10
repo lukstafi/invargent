@@ -412,6 +412,35 @@ let tests = "Horn" >::: [
         assert_bsearch_model_checks_with_plain_check_sat (fun text ->
             text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
 
+    "the solver log records each answer and replays to the same answers" >:: (fun () ->
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                let lines = solver_log_lines (fun () -> check_model annot model) in
+                let text = String.concat "\n" lines in
+                let rec answered_unsat = function
+                  | "(check-sat)" :: "; -> unsat" :: _ -> true
+                  | _ :: rest -> answered_unsat rest
+                  | [] -> false in
+                assert_bool ("a valid obligation must be logged as unsat:\n" ^ text)
+                  (answered_unsat lines);
+                (* The answers are comments, so z3 replays the log and gives
+                   back exactly the answers it records. *)
+                let prefix = "; -> " in
+                let logged = List.filter_map (fun l ->
+                    if String.starts_with ~prefix l then
+                      let n = String.length prefix in
+                      Some (String.sub l n (String.length l - n))
+                    else None) lines in
+                let replayed = with_temp_file ".smt2" (fun log ->
+                    Out_channel.with_open_text log (fun ch -> output_string ch text);
+                    let ic = Unix.open_process_args_in "z3" [|"z3"; "-smt2"; log|] in
+                    let out = In_channel.input_all ic in
+                    ignore (Unix.close_process_in ic);
+                    List.filter (( <> ) "")
+                      (List.map String.trim (String.split_on_char '\n' out))) in
+                assert_equal ~printer:(String.concat " | ") logged replayed)));
+
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in
