@@ -514,6 +514,22 @@ let write_text_file path text =
 let remove_if_exists path =
   if Sys.file_exists path then Sys.remove path
 
+(** Runs [f] on a fresh directory and removes the directory and its
+    entries afterwards, making them writable first. *)
+let with_export_dir f =
+  let dir = Filename.temp_dir "invargent_441" "" in
+  let rec remove path =
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+      Unix.chmod path 0o755;
+      Array.iter (fun f -> remove (Filename.concat path f)) (Sys.readdir path);
+      Unix.rmdir path
+    | _ -> Sys.remove path in
+  Fun.protect ~finally:(fun () -> remove dir) (fun () -> f dir)
+
+let listing dir = List.sort compare (Array.to_list (Sys.readdir dir))
+let pr_listing = String.concat ", "
+
 let run_invargent_cli args =
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
@@ -2114,53 +2130,128 @@ test (let rec g : Integer = 1 in g)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
       "#441: an interrupted export leaves no partial file at its path" >:: (fun () ->
-        let dir = Filename.temp_dir "invargent_441" "" in
-        let path = Filename.concat dir "prog.gadti" in
-        let listing () = List.sort compare (Array.to_list (Sys.readdir dir)) in
-        let pr_listing = String.concat ", " in
-        Fun.protect ~finally:(fun () ->
-            Array.iter (fun f -> Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
-            Sys.rmdir dir) (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
             (* The printer flushes the first byte of a three-byte character,
-               then fails, so the disk holds what a killed run would leave. *)
+               looks at [path] as a reader would, then fails. *)
+            let seen = ref None in
             let interrupted ppf () =
               Format.pp_print_string ppf "val f : \xe2";
               Format.pp_print_flush ppf ();
+              seen := Some (if Sys.file_exists path then Some (input_file path) else None);
               raise Exit in
             assert_raises Exit (fun () ->
                 InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"mid-write, a first export is absent"
+              (Some None) !seen;
             assert_equal ~msg:"an interrupted first write publishes nothing"
-              ~printer:pr_listing [] (listing ());
+              ~printer:pr_listing [] (listing dir);
             write_text_file path "val f : Int\n";
             assert_raises Exit (fun () ->
                 InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"mid-write, a rewritten export holds the previous text"
+              (Some (Some "val f : Int\n")) !seen;
             assert_equal ~msg:"an interrupted rewrite keeps the previous file"
               "val f : Int\n" (input_file path);
             assert_equal ~msg:"an interrupted rewrite leaves no sibling"
-              ~printer:pr_listing ["prog.gadti"] (listing ());
-            let reference = Filename.concat dir "reference" in
-            write_text_file reference "";
+              ~printer:pr_listing ["prog.gadti"] (listing dir);
             InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool";
             assert_equal ~msg:"a completed write publishes the whole text"
               "val g : Bool\n" (input_file path);
             assert_equal ~msg:"a completed write leaves no sibling"
-              ~printer:pr_listing ["prog.gadti"; "reference"] (listing ());
-            assert_equal ~msg:"the published file gets open_out's permissions"
-              ~printer:(Printf.sprintf "%o")
-              (Unix.stat reference).Unix.st_perm (Unix.stat path).Unix.st_perm;
-            Unix.chmod path 0o600;
-            InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
-            assert_equal ~msg:"a replaced file keeps its permissions"
-              ~printer:(Printf.sprintf "%o") 0o600 (Unix.stat path).Unix.st_perm;
+              ~printer:pr_listing ["prog.gadti"] (listing dir)));
+      "#441: an export gets open_out's mode and keeps a replaced file's mode" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let old_umask = Unix.umask 0o022 in
+            Fun.protect ~finally:(fun () -> ignore (Unix.umask old_umask)) (fun () ->
+                let path = Filename.concat dir "prog.gadti" in
+                let mode file = (Unix.stat file).Unix.st_perm in
+                let pr_mode = Printf.sprintf "%o" in
+                InvarGenT.write_file_atomically path Format.pp_print_string "val f : Int";
+                assert_equal ~msg:"a new export gets open_out's 0666 under the umask"
+                  ~printer:pr_mode 0o644 (mode path);
+                (* The printer reports the widest mode of any file in [dir]
+                   while the replacement is being written. *)
+                let widest = ref 0 in
+                let probe ppf text =
+                  Array.iter (fun f -> widest := !widest lor mode (Filename.concat dir f))
+                    (Sys.readdir dir);
+                  Format.pp_print_string ppf text in
+                Unix.chmod path 0o600;
+                InvarGenT.write_file_atomically path probe "val g : Int";
+                assert_equal ~msg:"a 0600 file stays 0600" ~printer:pr_mode 0o600 (mode path);
+                assert_equal ~msg:"mid-write, no file is wider than 0600"
+                  ~printer:pr_mode 0o600 !widest;
+                Unix.chmod path 0o664;
+                InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
+                assert_equal ~msg:"a 0664 file keeps the bits the umask masks"
+                  ~printer:pr_mode 0o664 (mode path))));
+      "#441: an export writes through symbolic links and keeps them" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
             let link = Filename.concat dir "link.gadti" in
+            let is_link file = (Unix.lstat file).Unix.st_kind = Unix.S_LNK in
+            write_text_file path "val f : Int\n";
             Unix.symlink "prog.gadti" link;
             InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
-            assert_equal ~msg:"a write through a link keeps the link"
-              Unix.S_LNK (Unix.lstat link).Unix.st_kind;
-            assert_equal ~msg:"a write through a link replaces the linked file"
+            assert_bool "a link to an existing file stays a link" (is_link link);
+            assert_equal ~msg:"the write replaces the linked file"
               "val k : Int\n" (input_file path);
-            assert_equal ~msg:"a write through a link leaves no sibling"
-              ~printer:pr_listing ["link.gadti"; "prog.gadti"; "reference"] (listing ())));
+            (* A link prepared before the first run names a file in its own
+               directory, not in the process's working directory. *)
+            Unix.mkdir (Filename.concat dir "sub") 0o755;
+            let dangling = Filename.concat dir "dangling.gadti" in
+            Unix.symlink "sub/generated.gadti" dangling;
+            InvarGenT.write_file_atomically dangling Format.pp_print_string "val d : Int";
+            assert_bool "a dangling link stays a link" (is_link dangling);
+            assert_equal ~msg:"the write creates the file the dangling link names"
+              "val d : Int\n" (input_file (Filename.concat dir "sub/generated.gadti"));
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically link (fun _ () -> raise Exit) ());
+            assert_bool "a failed write keeps the link" (is_link link);
+            assert_equal ~msg:"a failed write keeps the linked file"
+              "val k : Int\n" (input_file path);
+            let cycle = Filename.concat dir "cycle.gadti" in
+            Unix.symlink "cycle.gadti" cycle;
+            assert_raises (Sys_error (cycle ^ ": " ^ Unix.error_message Unix.ELOOP))
+              (fun () -> InvarGenT.write_file_atomically cycle Format.pp_print_string "x");
+            assert_bool "a link cycle stays a link" (is_link cycle);
+            assert_equal ~msg:"no sibling is left beside any target" ~printer:pr_listing
+              ["cycle.gadti"; "dangling.gadti"; "link.gadti"; "prog.gadti"; "sub"]
+              (listing dir)));
+      "#441: an export refuses a read-only file and writes a FIFO in place" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path = Filename.concat dir "prog.gadti" in
+            write_text_file path "val f : Int\n";
+            Unix.chmod path 0o444;
+            (* Root may write a 0444 file, as open_out would let it. *)
+            if Unix.geteuid () <> 0 then (
+              assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.EACCES))
+                (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "x");
+              assert_equal ~msg:"a read-only file keeps its text"
+                "val f : Int\n" (input_file path));
+            let fifo = Filename.concat dir "out.ml" in
+            Unix.mkfifo fifo 0o644;
+            let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
+            Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+                InvarGenT.write_file_atomically fifo Format.pp_print_string "let x = 1";
+                let buf = Bytes.create 64 in
+                let n = Unix.read reader buf 0 64 in
+                assert_equal ~msg:"the FIFO receives the text"
+                  "let x = 1\n" (Bytes.sub_string buf 0 n));
+            assert_equal ~msg:"the FIFO stays a FIFO"
+              Unix.S_FIFO (Unix.lstat fifo).Unix.st_kind));
+      "#441: an export with a 255-byte name is written" >:: (fun () ->
+        with_export_dir (fun dir ->
+            (* A 249-byte stem gives a 254-byte source and a 255-byte .gadti,
+               the longest name most file systems allow. *)
+            let source = Filename.concat dir (String.make 249 'a' ^ ".gadt") in
+            write_text_file source "let x = 1\n";
+            let status, out = run_invargent_cli ["-no_ml"; source] in
+            assert_equal ~msg:("-no_ml output:\n" ^ out) ~printer:pr_process_status
+              (Unix.WEXITED 0) status;
+            assert_bool ("the long .gadti names x:\n" ^ out)
+              (contains (input_file (Filename.chop_suffix source ".gadt" ^ ".gadti")) "val x")));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
