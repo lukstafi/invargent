@@ -4382,6 +4382,18 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
+  let has_case ~charge (eqs, ineqs, optis, suboptis) =
+    (optis = [] && suboptis = []) ||
+    exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
+      eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis) in
+  (* Linear normalization can leave a min/max constraint with no
+     surviving arm. A dead premise counts as one dead case of the
+     source branch. A live premise needs a compatible conclusion. *)
+  let require_case ~charge eqn ineqn state =
+    if not (has_case ~charge state) then
+      raise (Terms.Contradiction
+               (Num_sort, "Incompatible numeric alternatives", None,
+                eqineq_loc_union (eqn, ineqn))) in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
   let validate ~check_alternatives added_vs (eqs, ineqs, optis, suboptis) =
     let chi_sb = lazy (
@@ -4515,9 +4527,11 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 pr_eqn d_eqn pr_eqn c_eqn pr_ineqn d_ineqn pr_ineqn c_ineqn
                 pr_optis c_optis pr_suboptis c_suboptis; *]*)
               try
-                Right (solve ~charge:(search_row_charge "abd_branches.validate")
-                         ~eqs ~ineqs ~optis ~suboptis
-                         ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v)
+                let charge = search_row_charge "abd_branches.validate" in
+                let state = solve ~charge ~eqs ~ineqs ~optis ~suboptis
+                    ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
+                if check_alternatives then require_case ~charge d_eqn d_ineqn state;
+                Right state
               with Terms.Contradiction _ as e -> Left e in
             match prem_state with
             | Right (eqs,ineqs,optis,suboptis) ->
@@ -4547,7 +4561,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
               then (
                 try
                   let charge = search_row_charge "abd_branches.validate" in
-                  let br_eqs, br_ineqs, br_optis, br_suboptis =
+                  let (*[* (br_eqs, br_ineqs, br_optis, br_suboptis) as *]*) state =
                     solve ~charge ~eqs ~ineqs
                       ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
                       ~optis:(optis @ u_optis @ c_optis)
@@ -4557,26 +4571,16 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     "br_eqs=%a@\nbr_ineqs=%a@\nbr_optis=%a@\nbr_suboptis=%a@\n%!"
                     pr_w_subst br_eqs pr_ineqs br_ineqs pr_optis br_optis
                     pr_suboptis br_suboptis; *]*)
-                  (* Linear normalization can leave a min/max constraint
-                     whose arms are all inconsistent with the conclusion. *)
-                  if check_alternatives && (br_optis <> [] || br_suboptis <> []) &&
-                     not (exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v
-                            (fun _ _ -> true) br_eqs br_ineqs
-                            (choice_arms ~cmp_v ~intro_cho_ineq:false br_optis br_suboptis))
-                  then raise (Terms.Contradiction
-                                (Num_sort, "Incompatible numeric alternatives", None,
-                                 eqineq_loc_union (c_eqn, c_ineqn)))
+                  if check_alternatives then require_case ~charge c_eqn c_ineqn state
                 with Terms.Contradiction _ as e ->
                   (* Under [-allow_dead_code], an unreachable premise hidden
                      behind remaining extrema does not require a consistent
                      conclusion. *)
-                  if !nodeadcode || (optis = [] && suboptis = []) ||
+                  if !nodeadcode || check_alternatives ||
                      (try
-                        exists_linear_case
+                        has_case
                           ~charge:(search_row_charge "abd_branches.validate")
-                          ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
-                          eqs ineqs
-                          (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis)
+                          (eqs, ineqs, optis, suboptis)
                       with Projection_limit -> true)
                   then raise e)
             | Left e ->
