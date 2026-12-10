@@ -538,6 +538,11 @@ let pr_some pr_a ppf = function
 let pr_ints ppf ints =
   pr_sep_list "," (fun ppf -> fprintf ppf "%d") ppf (Ints.elements ints)
 
+let contains text part =
+  let n = String.length text and m = String.length part in
+  let rec at i = i + m <= n && (String.sub text i m = part || at (i + 1)) in
+  at 0
+
 (** Equality of texts up to runs of whitespace. [Format] breaks
     lines differently across OCaml releases, so tests comparing printed
     output use this instead of byte equality. *)

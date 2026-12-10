@@ -8,7 +8,7 @@
 *)
 open OUnit
 
-let contains = CheckerTest.contains
+let contains = Aux.contains
 
 let infer source =
   Terms.reset_state ();

@@ -87,9 +87,14 @@ let tests = "Terms" >::: [
     ] in
     let item = IValConstr
         (None, CNam "P", [i], phi, [], CNam "Pair", [TVar i; TVar i], Written, loc) in
+    let printed = Format.asprintf "%a" pr_signature [item] in
     assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
       "datacons P : ∀i, n[i = n ∧ min|max (0, -i)]. Pair (i, n)"
-      (Format.asprintf "%a" pr_signature [item]));
+      printed;
+    let source = "datatype Pair : int * int\n" ^ printed in
+    reset_state ();
+    Fun.protect ~finally:reset_state (fun () ->
+        ignore (InvarGenT.parse (Lexing.from_string source))));
 
   "signature keeps the first occurrence of a printed conjunct" >:: (fun () ->
     let i = VNam (Num_sort, "i") in
