@@ -69,6 +69,26 @@ let check_annotated annot =
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
         Checker.stats.obligations Checker.stats.queries Checker.stats.time)
 
+(** Prints [x] with [printer] into a temporary sibling of [path], then
+    renames the sibling onto [path] after it closes. A reader never finds
+    partial text at [path]: a write that raises removes the sibling and
+    leaves [path] as it was, and a killed process leaves at most a stray
+    [<path>.<random>.tmp]. The sibling sits in [path]'s directory so the
+    rename stays on one file system, and gets [open_out]'s permissions. *)
+let write_file_atomically path printer x =
+  let tmp, channel =
+    Filename.open_temp_file ~perms:0o666 ~temp_dir:(Filename.dirname path)
+      (Filename.basename path ^ ".") ".tmp" in
+  try
+    let output = Format.formatter_of_out_channel channel in
+    Format.fprintf output "%a@\n%!" printer x;
+    close_out channel;
+    Sys.rename tmp path
+  with exn ->
+    close_out_noerr channel;
+    (try Sys.remove tmp with Sys_error _ -> ());
+    raise exn
+
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?check fname =
@@ -104,12 +124,7 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   if !Horn.output_file <> "" then Horn.export ~source:fname annot;
   if !Horn.model_file <> "" then Horn.check_model annot;
   if !Horn.answer_check then Horn.check_answer annot;
-  let write_file path printer =
-    let channel = open_out path in
-    let output = Format.formatter_of_out_channel channel in
-    (try Format.fprintf output "%a@\n%!" printer annot
-     with exn -> close_out_noerr channel; raise exn);
-    close_out channel in
+  let write_file path printer = write_file_atomically path printer annot in
   let base = Filename.chop_extension fname in
   let sig_fname = base ^ ".gadti" in
   if do_sig then (

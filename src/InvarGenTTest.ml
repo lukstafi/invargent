@@ -2113,6 +2113,41 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
               None status;
             assert_equal "let x : int = \"stale\"" (input_file (base ^ ".ml"))));
+      "#441: an interrupted export leaves no partial file at its path" >:: (fun () ->
+        let dir = Filename.temp_dir "invargent_441" "" in
+        let path = Filename.concat dir "prog.gadti" in
+        let listing () = List.sort compare (Array.to_list (Sys.readdir dir)) in
+        let pr_listing = String.concat ", " in
+        Fun.protect ~finally:(fun () ->
+            Array.iter (fun f -> Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
+            Sys.rmdir dir) (fun () ->
+            (* The printer flushes the first byte of a three-byte character,
+               then fails, so the disk holds what a killed run would leave. *)
+            let interrupted ppf () =
+              Format.pp_print_string ppf "val f : \xe2";
+              Format.pp_print_flush ppf ();
+              raise Exit in
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"an interrupted first write publishes nothing"
+              ~printer:pr_listing [] (listing ());
+            write_text_file path "val f : Int\n";
+            assert_raises Exit (fun () ->
+                InvarGenT.write_file_atomically path interrupted ());
+            assert_equal ~msg:"an interrupted rewrite keeps the previous file"
+              "val f : Int\n" (input_file path);
+            assert_equal ~msg:"an interrupted rewrite leaves no sibling"
+              ~printer:pr_listing ["prog.gadti"] (listing ());
+            let reference = Filename.concat dir "reference" in
+            write_text_file reference "";
+            InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool";
+            assert_equal ~msg:"a completed write publishes the whole text"
+              "val g : Bool\n" (input_file path);
+            assert_equal ~msg:"a completed write leaves no sibling"
+              ~printer:pr_listing ["prog.gadti"; "reference"] (listing ());
+            assert_equal ~msg:"the published file gets open_out's permissions"
+              ~printer:(Printf.sprintf "%o")
+              (Unix.stat reference).Unix.st_perm (Unix.stat path).Unix.st_perm));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
         let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
         let bad_base = Filename.chop_suffix bad_source ".gadt" in
@@ -2133,6 +2168,7 @@ test (let rec g : Integer = 1 in g)
               (Unix.WEXITED 2) status;
             assert_bool "default run keeps .gadti"
               (Sys.file_exists (bad_base ^ ".gadti"));
+            let signature_after_failure = input_file (bad_base ^ ".gadti") in
             assert_bool "default run moves failing .ml aside"
               (not (Sys.file_exists (bad_base ^ ".ml")));
             assert_bool "default run keeps failing export as .ml.failed"
@@ -2181,6 +2217,17 @@ test (let rec g : Integer = 1 in g)
               (Unix.WEXITED 0) status;
             assert_bool "-no_ml writes .gadti"
               (Sys.file_exists (bad_base ^ ".gadti"));
+            (* #441: the failed verification left the completed signature. *)
+            assert_equal ~msg:"a failed verification keeps the whole signature"
+              (input_file (bad_base ^ ".gadti")) signature_after_failure;
+            assert_bool ("signature names x:\n" ^ signature_after_failure)
+              (contains signature_after_failure "val x");
+            let temp_siblings =
+              let prefix = Filename.basename bad_base ^ ".gadti." in
+              Array.to_list (Sys.readdir (Filename.dirname bad_base))
+              |> List.filter (fun f -> String.starts_with ~prefix f) in
+            assert_equal ~msg:"no temporary signature sibling is left"
+              ~printer:(String.concat ", ") [] temp_siblings;
             assert_bool "-no_ml writes no .ml"
               (not (Sys.file_exists (bad_base ^ ".ml")));
             (* -no_verif writes .ml without running ocamlc and exits 0. *)
