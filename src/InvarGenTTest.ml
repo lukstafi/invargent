@@ -115,6 +115,7 @@ let must_decide = [
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
   "liquid_gauss_harder_annotated_inplace";
+  "separate_subst_min_int";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -6487,6 +6488,11 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
         (fun () ->
            skip_if !debug "debug";
            run_example "transitive_cl_tighter" ());
+      "separate_subst_min_int" >::
+        (fun () ->
+           skip_if !debug "debug";
+           skip_if (Sys.int_size <> 63) "63-bit int fixture";
+           run_example "separate_subst_min_int" ());
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in
