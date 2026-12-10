@@ -1992,9 +1992,9 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                 Printf.fprintf oc "%s) last=%s; printf '%%s\\n' %s ;;\n"
                   pattern (Filename.quote reason) (Filename.quote status) in
               if Option.is_some qsat || Option.is_some qe then
-                emit "'(check-sat-using '*default*)" default;
-              Option.iter (emit "'(check-sat-using '*qsat*)") qsat;
-              Option.iter (emit "'(check-sat-using '*qe*)") qe;
+                emit "'(check-sat-using '*default*" default;
+              Option.iter (emit "'(check-sat-using '*qsat*") qsat;
+              Option.iter (emit "'(check-sat-using '*qe*") qe;
               Option.iter (emit "'(check-sat)'") plain;
               output_string oc
                 "    '(check-sat'*)\n\
