@@ -527,10 +527,7 @@ let tests = "LatticeS" >::: [
     assert_equal None
       (find_witness ~poset:p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
          [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
-    assert_bool
-      (Printf.sprintf "expected 0 < pool_size <= %d, got %d"
-         !witness_pool_limit !last_witness_pool_size)
-      (!last_witness_pool_size > 0 && !last_witness_pool_size <= !witness_pool_limit));
+    assert_equal ~printer:string_of_int !witness_pool_limit !last_witness_pool_size);
 
   "abduction prefers parameter variables over nonparam_vars and equality-preserving bounds over strict jumps" >:: (fun () ->
     let p = poset_exn [["A"]; ["B"]] in

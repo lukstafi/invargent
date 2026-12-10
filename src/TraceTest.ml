@@ -155,8 +155,7 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
 
     "keep-dead retry preserves retry usage on TRACE num_abd and TRACE num_retry" >:: (fun () ->
-        let numeric_formula s =
-          NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s)) in
+        let numeric_formula = NumSTest.numeric_formula in
         let split_branch =
           true, [], numeric_formula "0=min(i, 1 + -i) ∧ 0<=j", numeric_formula "i<=j" in
         let branches =
@@ -165,11 +164,8 @@ let tests = "Trace" >::: [
            true, [], numeric_formula "0<=i ∧ i<=2", numeric_formula "j<=0"] in
         let public = Defs.vars_of_list
             (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"]) in
-        let q = {Defs.cmp_v = (fun _ _ -> Defs.Same_params);
-                 uni_v = (fun _ -> false);
-                 same_as = (fun _ _ -> ());
-                 upward_of = (fun _ _ -> false);
-                 b_renaming = (fun _ -> Defs.VarMap.empty)} in
+        let q = {NumSTest.q with cmp_v = (fun _ _ -> Defs.Same_params);
+                                uni_v = (fun _ -> false)} in
         let _, lines =
           Trace.capture (fun () ->
               NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of

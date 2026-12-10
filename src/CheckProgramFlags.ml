@@ -14,9 +14,10 @@
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
-   Signature comparators, callbacks, and OCaml output selection belong to
-   the suite. Inline programs, calls in other bindings, and the table's
-   notes and tiers are outside the comparison.
+   Signature comparators, callbacks, OCaml output selection, and the
+   expected runtime exception ([expect_exn]) belong to the suite. Inline
+   programs, calls in other bindings, and the table's notes and tiers are
+   outside the comparison.
    With [--list <source> <table>], runs the same check, also reads literal
    [expected_rejections] and [must_decide] bindings from [<source>], and
    prints a tab-separated listing of every fixture in [<source>] or [<table>]
@@ -90,6 +91,7 @@ let fixture loc args =
   let annotated = annotation "full_annot" (annotation "test_annot" false) in
   let flags = List.concat_map (function
       | Labelled ("full_annot" | "test_annot" | "cmp_sig" | "do_ml" | "after"), _
+      | Labelled "expect_exn", _
       | Nolabel, _ -> []
       | Labelled "drop_assert_false", e -> switch "-keep_assert_false" false e
       | Labelled "richer_answers", e -> switch "-richer_answers" true e

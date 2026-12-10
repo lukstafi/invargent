@@ -40,8 +40,7 @@ let negate_coefficient j =
 
 let fraction j k =
   if k=0 then raise (Report_toplevel ("Zero denominator in a numeric index", Some (get_loc ())));
-  (* Numeric code assumes a positive denominator: [NumDefs.denom] does not
-     return on a negative one. *)
+  (* Numeric routines assume positive denominators. *)
   if k>0 then j,k else
     (* Reduce first: [min_int/-2] fits once reduced. *)
     let r = Ratio.normalize_ratio (Ratio.create_ratio (Big_int.big_int_of_int j) (Big_int.big_int_of_int k)) in

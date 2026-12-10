@@ -29,9 +29,7 @@ let signature_tokens text =
 let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
-let example_path name =
-  let path = "./examples/" ^ name in
-  if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
+let example_path = TestFixtures.example_path
 
 let floor_dir () =
   if Sys.file_exists "./bench/floor" then "./bench/floor"
@@ -351,11 +349,18 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Invariants.timeout_count := old_iterations_timeout
 
-let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode name () =
+let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name () =
   test_case ?test_annot ?cmp_sig ?full_annot ?nodeadcode
     ~after:(fun out ->
+      let command = "ocaml -noinit " ^ Filename.quote (out ^ ".ml") in
+      let command = match expect_exn with
+        | None -> command
+        | Some name ->
+          (* The toplevel can wrap an uncaught exception report across lines. *)
+          command ^ " 2>&1 | tr '\\n' ' ' | grep -q " ^
+          Filename.quote ("Exception: *" ^ name) in
       assert_equal ~printer:string_of_int 0
-        (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
+        (Sys.command command))
     name ()
 
 let infer_source ?check source =
@@ -364,15 +369,24 @@ let infer_source ?check source =
   let program = InvarGenT.parse (Lexing.from_string source) in
   InvarGenT.infer ?check (Infer.normalize_program program)
 
-let check_and_run annot =
+let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
   let ml, ch = Filename.open_temp_file "invargent_inline_" ".ml" in
   Fun.protect ~finally:(fun () -> close_out_noerr ch; Sys.remove ml) (fun () ->
       Format.fprintf (Format.formatter_of_out_channel ch) "%a@.%!"
         (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
       close_out ch;
-      assert_equal ~printer:string_of_int 0
-        (Sys.command ("ocaml -noinit " ^ Filename.quote ml)))
+      let cmd = "ocaml -noinit " ^ Filename.quote ml in
+      match expect_output with
+      | None -> assert_equal ~printer:string_of_int 0 (Sys.command cmd)
+      | Some expected ->
+        let ic = Unix.open_process_in cmd in
+        let output =
+          match In_channel.input_all ic with
+          | output -> output
+          | exception exn -> ignore (Unix.close_process_in ic); raise exn in
+        assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
+        assert_equal ~printer:Fun.id expected output)
 
 let contains text part =
   let n = String.length text and k = String.length part in
@@ -882,13 +896,8 @@ let tests =
           (Source "definition of diverge is not a value")
           (input_file (example_path "diverging_result" ^ ".gadt")));
       "#9: a function whose only arm is unreachable keeps its result type" >::
-        (* Running the program applies [only] to [Pick 0], which its only
-           arm's guard rejects. The toplevel may break its report of the
-           uncaught exception across lines. *)
-        test_case ~test_annot:true ~nodeadcode:false ~after:(fun out ->
-            assert_equal ~printer:string_of_int 0
-              (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
-                            " 2>&1 | tr '\\n' ' ' | grep -q 'Exception: *Match_failure'")))
+        (* [Pick 0] fails the guard on [only]'s sole arm. *)
+        run_example ~test_annot:true ~nodeadcode:false ~expect_exn:"Match_failure"
           "only_guarded_arm";
       "arithmetic abduction combines independent premise rows" >::
         run_example "joint_affine_abduction";
@@ -1077,17 +1086,7 @@ let rec run : ∀i,y,x[2 y=i ∧ 0≤i ∧ y≤2 ∧ 0≤x ∧ x≤1]. Integer i
 test (let p = run 3 (S (S Z)) in observe p)
 |} in
         let _, annot = infer_source (source_with "hit r") in
-        InvarGenT.check_annotated annot;
-        let path, chan = Filename.open_temp_file "invargent_affine_2y" ".ml" in
-        Fun.protect ~finally:(fun () -> close_out_noerr chan; Sys.remove path) (fun () ->
-            Format.fprintf (Format.formatter_of_out_channel chan)
-              "%a@." (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
-            close_out chan;
-            let ic = Unix.open_process_in ("ocaml -noinit " ^ Filename.quote path) in
-            let output = In_channel.input_all ic in
-            let status = Unix.close_process_in ic in
-            assert_equal (Unix.WEXITED 0) status;
-            assert_equal ~printer:Fun.id "1\n0\n" output);
+        check_and_run ~expect_output:"1\n0\n" annot;
         assert_rejects "odd input reaches guarded assert false"
           Unavailable_key (source_with "assert false"));
       "export_defs refuses fractional witnesses for integer variables" >:: (fun () ->
@@ -1743,6 +1742,16 @@ test (let rec g : Integer = 1 in g)
             ~run_suffix:"let () = assert (f Refl A)" annot_nested in
         assert_bool ("outer-Refl-refined dead arm B should be dropped:\n" ^ rendered_nested)
           (not (contains rendered_nested "B ->")));
+      "#188: unanchored uninhabited GADT match annotates the refutation pattern" >:: (fun () ->
+        let _, annot = infer_source
+            "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : ∀a. Eq (Int, Bool) → a = fun x ->\n\
+               match (fun y -> y) x with Refl -> assert false" in
+        Checker.check_program annot;
+        let rendered =
+          compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" annot in
+        assert_bool ("expected a typed wildcard refutation:\n" ^ rendered)
+          (contains rendered "(_ : (int, bool) eq) -> ."));
       "#188: export boundaries preserve inhabited matches, type aliases, and equal_assert" >:: (fun () ->
         let _, annot_pair = infer_source
             "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
@@ -5984,7 +5993,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             Format.pp_set_formatter_out_functions ppf
               (Format.pp_get_formatter_out_functions capture ());
             ignore (infer_source ~check:false source));
-        assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
           (insert_declaration (input_file (file ^ ".gadti.target")))
           (insert_declaration (Buffer.contents buf)));
       (* [merge] has a written type here; every other type is inferred. *)
@@ -6018,7 +6027,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_simpler" ());
-      "liquid_bsearch-simpler-exact" >::
+      "liquid_bsearch_simpler_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_simpler_exact" ());
@@ -6026,7 +6035,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch" ());
-      "liquid_bsearch-exact" >::
+      "liquid_bsearch_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_exact" ());
@@ -6034,7 +6043,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_harder" ());
-      "liquid_bsearch-harder-exact" >::
+      "liquid_bsearch_harder_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch_harder_exact" ());
@@ -6042,7 +6051,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler" ());
-      "liquid_bsearch2-simpler-exact" >::
+      "liquid_bsearch2_simpler_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_simpler_exact" ());
@@ -6054,7 +6063,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2" ());
-      "liquid_bsearch2-exact" >::
+      "liquid_bsearch2_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_exact" ());
@@ -6062,7 +6071,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder1" ());
-      "liquid_bsearch2-harder1-exact" >::
+      "liquid_bsearch2_harder1_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder1_exact" ());
@@ -6070,7 +6079,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder2" ());
-      "liquid_bsearch2-harder2-exact" >::
+      "liquid_bsearch2_harder2_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder2_exact" ());
@@ -6078,7 +6087,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_bsearch2_harder3" ());
-      "liquid_bsearch2-harder3-exact" >::
+      "liquid_bsearch2_harder3_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
@@ -6087,7 +6096,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
            todo "#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
            skip_if !debug "debug";
            test_case "liquid_bsearch2_harder4" ());
-      "liquid_bsearch2-harder4-exact" >::
+      "liquid_bsearch2_harder4_exact" >::
         (fun () ->
            todo "#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)";
            skip_if !debug "debug";
@@ -6210,7 +6219,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort" ());
-      "liquid_heapsort-exact" >::
+      "liquid_heapsort_exact" >::
         (fun () ->
            skip_if !debug "debug";
            test_case "liquid_heapsort_exact" ());

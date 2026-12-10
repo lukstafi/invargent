@@ -22,6 +22,8 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
 diffing, `evaluate.py` doctests, and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
+With CI's warning setting, the smoke wrappers read only lines beginning
+with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
@@ -89,26 +91,28 @@ def run_compare(baseline, rerun, *extra_args):
     )
 
 
-def run_evaluate(cli_args, env=None):
-    return subprocess.run(
-        [sys.executable, "-B", EVALUATE_PY] + cli_args,
+def run_bench(script, cli_args, env):
+    proc = subprocess.run(
+        [sys.executable, "-B", script] + cli_args,
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
         timeout=180,
     )
+    # A file finalizer can raise without changing the child's exit status.
+    if any(line.startswith("ResourceWarning: unclosed file ")
+           for line in proc.stderr.splitlines()):
+        raise AssertionError(proc.stderr)
+    return proc
+
+
+def run_evaluate(cli_args, env=None):
+    return run_bench(EVALUATE_PY, cli_args, env)
 
 
 def run_floor(cli_args, env=None):
-    return subprocess.run(
-        [sys.executable, "-B", FLOOR_PY] + cli_args,
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+    return run_bench(FLOOR_PY, cli_args, env)
 
 
 def _parse_tex_macros(tex_text):
@@ -4569,7 +4573,8 @@ class ParityTallyTest(unittest.TestCase):
                     gadt = argv[-1]
                     name = gadt[:-5]
                     is_new = "-new_search" in argv
-                    mode = open({mode_file!r}, encoding="utf-8").read().strip()
+                    with open({mode_file!r}, encoding="utf-8") as f:
+                        mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
                     if mode == "unknown_option" and is_new:
@@ -4585,7 +4590,8 @@ class ParityTallyTest(unittest.TestCase):
                         print("No answer in num: numerical abduction failed")
                         sys.exit(2)
                     target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
-                    sig = open(target_path, encoding="utf-8").read()
+                    with open(target_path, encoding="utf-8") as f:
+                        sig = f.read()
                     with open(name + ".gadti", "w", encoding="utf-8") as out:
                         out.write(sig)
                     sys.exit(0)
