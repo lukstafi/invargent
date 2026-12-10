@@ -519,8 +519,9 @@ let in_path prog =
     (String.split_on_char ':' path)
 
 (** When set, every command sent to a solver is copied here, and every
-    answer read back follows it as a comment line [; -> answer], so the
-    transcript still replays as SMT-LIB. *)
+    answer read back follows it as a comment line [; -> answer], or
+    [; diagnostic: (error ...)] for an error, so the transcript still
+    replays as SMT-LIB. *)
 let log : out_channel option ref = ref None
 
 let send ?(record=true) s cmd =
@@ -531,19 +532,27 @@ let send ?(record=true) s cmd =
   | Some _ -> ()
   | None -> ()
 
-let rec read_line s =
+(* Read one answer. Like [send], copy it to the log unless [record] is false;
+   the reply to an unrecorded command stays out with it. An error can answer
+   an earlier command that printed nothing, so it is logged as a diagnostic
+   rather than as the answer to the last command. [input_line] returns one
+   line, so either stays one comment. *)
+let rec read_line ?(record=true) s =
   match input_line s.ic with
   | exception End_of_file ->
     raise (Solver_failure (s.name ^ " stopped responding"))
   | line ->
     let line = String.trim line in
-    if line = "" then read_line s
-    else (
-      (* [input_line] returns one line, so the answer stays one comment. *)
-      Option.iter (fun ch -> output_string ch ("; -> " ^ line ^ "\n")) !log;
-      if String.starts_with ~prefix:"(error" line then
-        raise (Solver_failure (s.name ^ ": " ^ line))
-      else line)
+    if line = "" then read_line ~record s
+    else
+      let is_error = String.starts_with ~prefix:"(error" line in
+      (match !log with
+       | Some ch when record ->
+         output_string ch (if is_error then "; diagnostic: " else "; -> ");
+         output_string ch line; output_char ch '\n'
+       | Some _ | None -> ());
+      if is_error then raise (Solver_failure (s.name ^ ": " ^ line))
+      else line
 
 (* The options and logic of a session. *)
 let configure s =
