@@ -9,11 +9,14 @@ malformed row widths):
 1. InvarGenT infers the types, the checker of #16 checks them, and the
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
-   signature is the expected one (the .gadti.target), and how many type
-   annotations the source has. Signature comparison reads the printed tokens
-   in .gadti and .gadti.target. It skips spacing between tokens and ordinary
-   comments, keeps doc comments and strings verbatim, and compares spellings
-   without interpreting aliases or type equivalences.
+   signature is the expected one (the .gadti.target), how many type
+   annotations the source has, and the SHA-256 of the completed .gadti after
+   collapsing whitespace. For a failed or timed-out run, only the exact line
+   "InvarGenT: Generated file <program>.gadti" confirms export completion.
+   Target comparison reads the printed tokens in .gadti and .gadti.target.
+   It skips spacing between tokens and ordinary comments, keeps doc comments
+   and strings verbatim, and compares spellings without interpreting aliases
+   or type equivalences.
 2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
    unsat, unknown or timeout, and the time. Programs whose clauses have an
    existential head or a quantified body are not ordinary CHC and are
@@ -1310,10 +1313,17 @@ def evaluate(row, args, solvers):
                     if st is not None:
                         res.update(st)
             return res
+        signature_file = name + ".gadti"
+        got = os.path.join(work, signature_file)
+        # The compiler reports the export after closing the signature file.
+        signature_complete = (status == 0 or
+                              f"InvarGenT: Generated file {signature_file}" in out.splitlines())
+        signature = (read_text(got, newline="") if signature_complete and os.path.exists(got)
+                     else None)
+        normalized_signature = normalize(signature) if signature is not None else None
+        res["signature_sha256"] = signature_sha256(normalized_signature)
         if status == 0:
             target = os.path.join(EXAMPLES, name + ".gadti.target")
-            got = os.path.join(work, name + ".gadti")
-            signature = read_text(got, newline="") if os.path.exists(got) else None
             if signature is not None:
                 vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
                 res["definitions"] = len(vals)
@@ -1564,7 +1574,7 @@ def snapshot_fixtures(rows):
 
 
 def signature_sha256(signature):
-    """SHA-256 of a normalized signature, or '' when no signature was accepted."""
+    """SHA-256 of a normalized signature, or '' when there is no signature."""
     if signature is None:
         return ""
     return hashlib.sha256(signature.encode("utf-8")).hexdigest()
@@ -2233,8 +2243,8 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None)
 
 
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
-           "annotations", "predicates", "rules", "queries", "existential",
-           "quantified", "answer_solves", "answer_solves_int",
+           "signature_sha256", "annotations", "predicates", "rules", "queries",
+           "existential", "quantified", "answer_solves", "answer_solves_int",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
 METRIC_COLUMNS = ["checker_verdict", "rejection_kind", "source_lines",
                   "existential_markers", "assertion_hints", "definitions",

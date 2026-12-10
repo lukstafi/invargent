@@ -349,6 +349,23 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("p [y]", proc.stdout)
         self.assertNotIn("Only timings changed", proc.stdout)
 
+    def test_signature_difference_and_legacy_results(self):
+        header = "program,flags,fixture_sha256,invargent,expected_type"
+        row = "p,,a,accepts,no"
+        legacy = f"{header}\n{row}\n"
+        first = f"{header},signature_sha256\n{row},{'a' * 64}\n"
+        second = f"{header},signature_sha256\n{row},{'b' * 64}\n"
+
+        proc = self.compare(first, second)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("field changed: signature_sha256", proc.stdout)
+        self.assertIn("non-timing differences: 1.", proc.stdout)
+
+        proc = self.compare(legacy, second)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Rerun-only columns: signature_sha256", proc.stdout)
+        self.assertIn("non-timing differences: 0.", proc.stdout)
+
     def test_recognized_timings_and_effective_flags(self):
         baseline = (
             "# ablation_flags: -no_check\n# strategies: joint_retry, affine_retry\n"
@@ -548,6 +565,48 @@ class ResultsMarkdownTest(unittest.TestCase):
         self.assertEqual(cells["answer solves clauses"], "passes")
         self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
         self.assertEqual(cells["spacer"], "timeout")
+
+
+class ResultsSignatureTest(unittest.TestCase):
+    def test_results_csv_records_normalized_inferred_signature(self):
+        signature = b" \nval f :\n\tInteger  0\n"
+        digest = evaluate.signature_sha256("val f : Integer 0")
+        outcomes = {
+            "broader_guard": (0, "", signature),
+            "liquid_bcopy": (0, "", None),
+            "fixed_orbit": (2, "InvarGenT: Generated file fixed_orbit.gadti\n"
+                            "Generated OCaml failed verification", signature),
+            "moving_floor": (None, "InvarGenT: Generated file moving_floor.gadti.partial\n",
+                             b"val f : \xe2"),
+        }
+
+        def fake_run(cmd, timeout, cwd):
+            name = os.path.splitext(cmd[-1])[0]
+            status, output, written = outcomes[name]
+            if written is not None:
+                with open(os.path.join(cwd, name + ".gadti"), "wb") as f:
+                    f.write(written)
+            return status, output, 0.01
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as out:
+            argv = ["evaluate.py", "--no-build", "--jobs", "2", "--solvers", "",
+                    "--out", out, *outcomes]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                 mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                evaluate.main()
+            rows = {r["program"]: r for r in read_csv_rows(os.path.join(out, "results.csv"))}
+
+        self.assertEqual(rows["broader_guard"]["invargent"], "accepts")
+        self.assertEqual(rows["broader_guard"]["expected_type"], "no")
+        self.assertEqual(rows["broader_guard"]["signature_sha256"], digest)
+        self.assertEqual(rows["liquid_bcopy"]["invargent"], "accepts")
+        self.assertEqual(rows["liquid_bcopy"]["signature_sha256"], "")
+        self.assertEqual(rows["fixed_orbit"]["invargent"], "rejects")
+        self.assertEqual(rows["fixed_orbit"]["signature_sha256"], digest)
+        self.assertEqual(rows["moving_floor"]["invargent"], "timeout")
+        self.assertEqual(rows["moving_floor"]["signature_sha256"], "")
 
 
 class ToolchainTest(unittest.TestCase):
