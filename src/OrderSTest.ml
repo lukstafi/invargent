@@ -234,6 +234,22 @@ let tests = "OrderS" >::: [
         [leq (c "Mid") (OVar o1)] in
     assert_bool "extracted Mid <= o" (List.exists (eq_atom (leq (c "Mid") (OVar o))) more2));
 
+  "abduction clears stale flags when no branch has a goal" >:: (fun () ->
+    let saved_timeout = !abd_timeout_flag and saved_fail = !abd_fail_flag in
+    Fun.protect
+      ~finally:(fun () ->
+        abd_timeout_flag := saved_timeout;
+        abd_fail_flag := saved_fail)
+      (fun () ->
+        abd_timeout_flag := true;
+        abd_fail_flag := true;
+        let ans = abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] in
+        assert_equal ([], []) ans;
+        assert_equal ~msg:"abduction timeout and failure flags"
+          ~printer:(fun (timeout, fail) -> Printf.sprintf "(%b, %b)" timeout fail)
+          (false, false) (!abd_timeout_flag, !abd_fail_flag)));
+
   "abduction, negation_elim, disjelim, converge, and find_witness" >:: (fun () ->
     let p = poset_exn [
         ["Public"; "Internal"; "Secret"; "HighA"];

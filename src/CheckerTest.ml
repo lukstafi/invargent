@@ -720,7 +720,7 @@ let rec r : ∀n[n ≤ 0 ∧ 1 ≤ n]. P n = Mk
               let packages = List.map (function
                   | p, (WParams params, refs) ->
                     p, (WParams (List.map (fun t ->
-                        if is_numeric_sort (typ_sort t) then num (NumDefs.Cst (1000, 1)) else t)
+                        if typ_is_numeric t then num (NumDefs.Cst (1000, 1)) else t)
                         params), refs)
                   | entry -> entry) ch.packages in
               ILetRecVal (d, x, e, sch, tests, {ch with packages}, prov, lc)
@@ -766,7 +766,7 @@ let f n =
               let packages = List.map (function
                   | pat, (WParams params, refs) ->
                     pat, (WParams (List.map (fun t ->
-                        if is_numeric_sort (typ_sort t) then num (NumDefs.Cst (1000, 1)) else t)
+                        if typ_is_numeric t then num (NumDefs.Cst (1000, 1)) else t)
                         params), refs)
                   | entry -> entry) ch.packages in
               ILetVal (d, p, e, sch, schs, {ch with packages}, prov, lc)
