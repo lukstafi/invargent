@@ -528,10 +528,10 @@ let nonq_cmp_w (vars1,cst1,_) (vars2,cst2,_) =
         else aux (vs1, vs2) in
   aux (vars1, vars2)
 
+let equation_of_binding m (vars, cst, loc) = (m, !/(-1))::vars, cst, loc
+
 let unsubst sb =
-  MonMap.fold
-    (fun m (vars, cst, loc) acc -> ((m, !/(-1))::vars, cst, loc)::acc)
-    sb []
+  MonMap.fold (fun m rhs acc -> equation_of_binding m rhs :: acc) sb []
 
 (* FIXME: no need to sort the variables? *)
 let unsolve (ineqs : ineqs) : w list = concat_monmap
@@ -2809,7 +2809,8 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
 (* Keep existing choices for a successful item. Only a failed item that
    encountered a numeric opportunity replays its search with affine fits.
    Only {!Proposer.with_fits} writes these references. *)
-type search_mode = Ordinary | Observe of bool ref | Recover
+type opportunity = Unseen | Redundant | Possible
+type search_mode = Ordinary | Observe of opportunity ref | Recover
 type fits = {
   affine : search_mode;
   joint : search_mode;
@@ -2822,7 +2823,7 @@ let guard_choice = ref Ordinary
 
 let use_fit mode = match !mode with
   | Ordinary -> false
-  | Observe seen -> seen := true; false
+  | Observe seen -> seen := Possible; false
   | Recover -> true
 
 let use_affine_fit () = use_fit affine_search
@@ -2846,6 +2847,23 @@ let intersect_equations ~cmp_v rows eqs =
           diff ~cmp_v other (mult ratio row), diff ~cmp_v residual (mult ratio image) in
       kernel (List.map eliminate rest) in
   kernel (List.map (fun row -> row, subst_w ~cmp_v eqs row) rows)
+
+(* With one equation on the first branch, the intersection can only keep
+   that equation or discard it. A nonzero residual on any other branch
+   leaves no affine equation to add on replay. *)
+let use_common_affine_fit ~cmp_v first rest =
+  match !affine_search with
+  | Observe seen when !seen <> Possible ->
+    let possible = match MonMap.to_seq first () with
+      | Seq.Nil -> false
+      | Seq.Cons ((m, rhs), tail) when Seq.is_empty tail ->
+        let row = norm_w ~cmp_v (equation_of_binding m rhs) in
+        w_has_nonlinear row ||
+        List.for_all (fun (eqs, _) -> zero_p (subst_w ~cmp_v eqs row)) rest
+      | Seq.Cons _ -> true in
+    seen := (if possible then Possible else Redundant);
+    false
+  | _ -> use_affine_fit ()
 
 (* The goal is g = 0 and this premise fixes v = x. Each equation
    g + k(v-x) = 0 still proves the goal under the premise. A sibling
@@ -5648,7 +5666,8 @@ let disjelim_aux q ~previous ~target_vs ~preserve ~bvs ~param_bvs
       (VarSet.diff target_vs param_bvs) in
   let common_equations = match polytopes with
     | (first, _)::rest when VarSet.cardinal result_indices >= 2 ||
-        (not (VarSet.is_empty result_indices) && not (VarSet.is_empty param_bvs) && use_affine_fit ()) ->
+        (not (VarSet.is_empty result_indices) && not (VarSet.is_empty param_bvs) &&
+         use_common_affine_fit ~cmp_v first rest) ->
       let rows = List.map (norm_w ~cmp_v) (unsubst first) in
       let common = List.fold_left (fun rows (eqs, _) ->
           intersect_equations ~cmp_v rows eqs) rows rest in

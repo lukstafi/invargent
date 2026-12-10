@@ -69,7 +69,7 @@ let tests = "Proposer" >::: [
           Proposer.with_fits fits (fun () ->
               let mode_tag = match !NumS.guard_choice with
                 | NumS.Ordinary -> "ord"
-                | NumS.Observe r -> r := true; "obs"
+                | NumS.Observe r -> r := NumS.Possible; "obs"
                 | NumS.Recover -> "rec" in
               seen_calls := (tag ^ ":" ^ mode_tag) :: !seen_calls;
               tag ^ ":" ^ mode_tag, fits.guard = NumS.Recover) in
@@ -78,13 +78,13 @@ let tests = "Proposer" >::: [
         let improve_layer = Proposer.make_layer
             ~on_enter:(fun (tag, fits) ->
                 incr improve_entries;
-                tag, { fits with NumS.guard = NumS.Observe (ref false) })
+                tag, { fits with NumS.guard = NumS.Observe (ref NumS.Unseen) })
             [
               {
                 switch = Some Strategy.combined_guards;
                 ask = On_answer (fun (tag, fits) incumbent ->
                     match fits.NumS.guard with
-                    | NumS.Observe seen when !seen ->
+                    | NumS.Observe seen when !seen <> NumS.Unseen ->
                       Some (fun () ->
                           Tentative ((tag ^ "+cg", { fits with guard = NumS.Recover }), function
                               | Ok cand -> Keep cand
@@ -222,7 +222,7 @@ let tests = "Proposer" >::: [
         assert_equal None (Hashtbl.find_opt sigma (Extype 3)));
 
     "with_fits restores all three mode references after normal return and exception" >:: (fun () ->
-        let modes = NumS.{ affine = Recover; joint = Observe (ref false); guard = Recover } in
+        let modes = NumS.{ affine = Recover; joint = Observe (ref Unseen); guard = Recover } in
         let inside = Proposer.with_fits modes (fun () ->
             !NumS.affine_search = NumS.Recover && !NumS.guard_choice = NumS.Recover) in
         assert_bool "modes active inside with_fits" inside;

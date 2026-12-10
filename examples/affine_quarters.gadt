@@ -1,0 +1,11 @@
+datatype State : int
+datacons A : State 0
+datacons B : State 1
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+external let quarter : ∀k. Integer (4 k) → Bool = "fun n -> assert (n mod 4 = 0); true"
+let rec run state = efunction
+  | Z -> (match state with A -> 0 | B -> 4)
+  | S d -> run state d
+test (let _ = (let a = run A (S Z) in quarter a) in let b = run B (S Z) in quarter b)

@@ -3173,14 +3173,15 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       ~on_enter:(fun p ->
           match p.fits.affine with
           | NumS.Ordinary ->
-            { p with fits = { p.fits with affine = NumS.Observe (ref false) } }
+            { p with fits = { p.fits with affine = NumS.Observe (ref NumS.Unseen) } }
           | NumS.Observe _ | NumS.Recover -> p)
       [
         {
           switch = Some Strategy.affine_retry;
           ask = On_failure (fun p fail ->
               match p.fits.affine with
-              | NumS.Observe seen when !seen && retryable fail ->
+              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail
+                                   && (not fail.refuted || !seen = NumS.Possible) ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
                              function
@@ -3257,7 +3258,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
       ~on_enter:(fun p ->
           match p.fits.joint with
           | NumS.Ordinary ->
-            { p with fits = { p.fits with joint = NumS.Observe (ref false) } }
+            { p with fits = { p.fits with joint = NumS.Observe (ref NumS.Unseen) } }
           | NumS.Observe _ | NumS.Recover -> p)
       ~on_escape:(fun p exn ->
           match exn with
@@ -3285,7 +3286,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
           switch = Some Strategy.joint_retry;
           ask = On_failure (fun p fail ->
               match p.fits.joint with
-              | NumS.Observe seen when !seen && retryable fail ->
+              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail ->
                 Some (fun () ->
                     Problem ({ p with fits = { p.fits with joint = NumS.Recover;
                                                            affine = NumS.Recover } },
@@ -4702,7 +4703,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             make_layer
               ~on_enter:(fun p ->
                   if pat_loc <> None && defsig = None then
-                    { p with fits = { p.fits with guard = NumS.Observe (ref false) } }
+                    { p with fits = { p.fits with guard = NumS.Observe (ref NumS.Unseen) } }
                   else p)
               [
                 {
@@ -4710,7 +4711,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   ask = On_answer (fun p incumbent ->
                       let ans = found_value incumbent in
                       match p.fits.guard, answer_packages ans, answer_scheme ans with
-                      | NumS.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen ->
+                      | NumS.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen = NumS.Possible ->
                         Some (fun () ->
                             let trial_p = { p with fits = { p.fits with guard = NumS.Recover } } in
                             Tentative (trial_p, function

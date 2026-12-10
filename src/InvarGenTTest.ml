@@ -108,6 +108,7 @@ let quantifier_free = [
     the solver's resource limit alone so runner load cannot change that
     verdict. *)
 let must_decide = [
+  "affine_quarters";
   "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
   "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
   "non_pointwise_fd_comp_harder_annotated"; "liquid_bsearch2_harder4_annotated";
@@ -373,6 +374,18 @@ let contains text part =
   let n = String.length text and k = String.length part in
   let rec at i = i + k <= n && (String.sub text i k = part || at (i + 1)) in
   at 0
+
+let assert_fixture_refuted name expected =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let timeout = !Checker.timeout_ms in
+  Checker.timeout_ms := 0;
+  Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
+      with_scratch_copy (example_path name) (fun out ->
+          match InvarGenT.process_file ~search:(selected_search ()) (out ^ ".gadt") with
+          | _ -> assert_failure (name ^ " passed the checker")
+          | exception Checker.Rejected {refuted = true; msg; _} ->
+            assert_bool msg (contains msg expected)))
 
 let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(run_suffix="") annot =
@@ -3709,6 +3722,13 @@ let pick = efunction
             "without affine_retry and joint_retry the allowance-2 fixture must not converge"
             Not_converging
             (fun () -> ignore (infer_source ~check:false source))));
+      "#381: an inferred multiple of four recovers a refuted exact call" >:: (fun () ->
+        Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+            assert_fixture_refuted "affine_quarters" "does not follow (type), in a test of run");
+        Strategy.without ["joint_retry"] (fun () ->
+            run_example "affine_quarters" ();
+            assert_bool "the checked result needs the affine fit"
+              (List.memq Strategy.affine_retry (Strategy.reached ()))));
       "a native argument keeps a separating key available after doubling" >::
         test_case ~num_abd_timeout:40 "moving_native_menu";
       "the argument and recursive result are jointly integral" >::
@@ -6381,6 +6401,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
            skip_if !debug "debug";
            skip_if !short_tests_only "long test: 57s";
            test_case "liquid_fft_exact" ());
+      "#381: the refuted exact FFT call needs one search" >:: (fun () ->
+        Strategy.without [] (fun () ->
+            let (), lines = Trace.capture (fun () ->
+                assert_fixture_refuted "liquid_fft_exact"
+                  "does not follow (type), in the definition of fft") in
+            assert_equal ~printer:string_of_int 1
+              (List.length (List.filter (starts_with "TRACE solve converged ") lines));
+            assert_bool "the failed divisibility check reached affine_retry"
+              (not (List.memq Strategy.affine_retry (Strategy.reached ())))));
       "liquid_fft_tests" >::
         (fun () ->
            skip_if !debug "debug";
