@@ -193,180 +193,180 @@ let main () =
     Invariants.disj_step.(5) <- i in
   let cli = [
     "-inform", Arg.Set Infer.inform_toplevel,
-    "Print type schemes of toplevel definitions as they are inferred";
+    " Print type schemes of toplevel definitions as they are inferred";
     "-time", Arg.Set Infer.time_toplevel,
-    "Print the time it took to infer type schemes of toplevel definitions";
+    " Print the time it took to infer type schemes of toplevel definitions";
     "-no_sig", Arg.Clear do_sig,
-    "Do not generate the `.gadti` file";
+    " Do not generate the `.gadti` file";
     "-no_ml", Arg.Clear do_ml,
-    "Do not generate the `.ml` file";
+    " Do not generate the `.ml` file";
     "-overwrite_ml", Arg.Set overwrite_ml,
-    "Overwrite the `.ml` file if it already exists";
+    " Overwrite the `.ml` file if it already exists";
     "-ml_file", Arg.Set_string ml_fname,
-    "Generate the exported OCaml file under the provided name";
+    "<file> Generate the exported OCaml file under the provided name";
     "-no_verif", Arg.Clear verif_ml,
-    "Do not call `ocamlc -c` on the generated `.ml` file";
+    " Do not call `ocamlc -c` on the generated `.ml` file";
     "-full_annot", Arg.Set full_annot,
-    "Annotate the `function` and `let..in` nodes in generated OCaml code";
+    " Annotate the `function` and `let..in` nodes in generated OCaml code";
     "-keep_assert_false", Arg.Clear OCaml.drop_assert_false,
-    "Keep `assert false` clauses in exported code";
+    " Keep `assert false` clauses in exported code";
     "-allow_dead_code", Arg.Clear Defs.nodeadcode,
-    "Allow more programs with dead code";
+    " Allow more programs with dead code";
     "-force_no_dead_code", Arg.Set Defs.force_nodeadcode,
-    "Forbid programs with dead code (can discard some good programs with \
+    " Forbid programs with dead code (can discard some good programs with \
      `min` or `max` in invariants)";
     "-term_abduction_timeout", Arg.Set_int Abduction.timeout_count,
-    "Limit on term simple abduction steps (default 700)";
+    "<steps> Limit on term simple abduction steps (default 700)";
     "-term_abduction_fail", Arg.Set_int Abduction.fail_timeout_count,
-    "Limit on backtracking steps in term joint abduction (default 4)";
+    "<steps> Limit on backtracking steps in term joint abduction (default 4)";
     "-no_alien_prem", Arg.Set Abduction.no_alien_prem,
-    "Do not include alien (e.g. numerical) premise info in term abduction";
+    " Do not include alien (e.g. numerical) premise info in term abduction";
     "-convergence_step", Arg.Int set_convergence_step,
-    "First iteration for widening numeric postconditions. After a postcondition \
+    "<iteration> First iteration for widening numeric postconditions. After a postcondition \
      restart past this threshold, allow a longer window before widening. Keep \
      common atoms and old inequalities implied by the new numeric constraints \
      (default 8)";
     "-early_postcond_abd", Arg.Set Invariants.early_postcond_abd,
-    "Include postconditions from recursive calls in abduction from the start";
+    " Include postconditions from recursive calls in abduction from the start";
     "-num_abduction_rotations", Arg.Set_int NumS.abd_rotations,
-    "Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default 3)";
+    "<N> Numerical abduction: enumerate coefficients from +/- 1/N to +/- N before fitting branch samples (default 3)";
     "-num_prune_at", Arg.Set_int NumS.abd_prune_at,
-    "Keep less than N elements in abduction sums (default 6)";
+    "<N> Keep less than N elements in abduction sums (default 6)";
     "-num_abduction_timeout", Arg.Set_int NumS.abd_timeout_count,
-    "Limit on numerical simple abduction steps (default 1000)";
+    "<steps> Limit on numerical simple abduction steps (default 1000)";
     "-num_abduction_candidates", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative candidate limit");
         NumS.abd_candidates_count := n),
-    "Limit on candidate work in a first numerical simple abduction search (default 100000)";
+    "<count> Limit on candidate work in a first numerical simple abduction search (default 100000)";
     "-guard_abduction_work", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative work limit");
         NumS.guard_abduction_work := n),
-    "Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
+    "<count> Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
     "-num_search_rows", Arg.Int (fun n ->
         if n < 0 then raise (Arg.Bad "Expected a nonnegative row limit");
         NumS.search_max_rows := n),
-    "Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
+    "<rows> Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
     "-num_abduction_fail", Arg.Set_int NumS.abd_fail_timeout_count,
-    "Limit on backtracking steps in numerical joint abduction (default 10)";
+    "<steps> Limit on backtracking steps in numerical joint abduction (default 10)";
     "-affine_penalty", Arg.Set_int NumS.affine_penalty,
-    "How much to penalize an abduction candidate inequality for \
+    "<penalty> How much to penalize an abduction candidate inequality for \
      containing a constant term (default 4)";
     "-reward_constrn", Arg.Set_int NumS.reward_constrn,
-    "How much to reward introducing a constraint on so-far \
+    "<reward> How much to reward introducing a constraint on so-far \
      unconstrained varialbe, or penalize if negative (default 2)";
     "-complexity_penalty", Arg.Set_float NumS.complexity_penalty,
-    "How much to penalize for complexity; the coefficient of either \
+    "<coefficient> How much to penalize for complexity; the coefficient of either \
      the linear (default) or power scaling (default 2.5)";
     "-abd_lin_thres_scaling", Arg.Float set_lin_thres_scaling,
-    "Scale the complexity cost of coefficients linearly with a jump of \
+    "<height> Scale the complexity cost of coefficients linearly with a jump of \
      the given height after coefficient 1 (default 2.0)";
     "-abd_pow_scaling", Arg.Float set_pow_scaling,
-    "Scale the complexity cost of coefficients according to the given power";
+    "<power> Scale the complexity cost of coefficients according to the given power";
     "-prefer_bound_to_local", Arg.Set NumS.prefer_bound_to_local,
-    "Prefer a bound coming from outer scope, to inequality between \
+    " Prefer a bound coming from outer scope, to inequality between \
      two local parameters";
     "-prefer_bound_to_outer", Arg.Set NumS.prefer_bound_to_outer,
-    "Prefer a bound coming from outer scope, to inequality between \
+    " Prefer a bound coming from outer scope, to inequality between \
      two outer scope parameters";
     "-only_off_by_1", Arg.Set NumS.only_off_by_1,
-    "Limit the effect of -prefer_bound_to_local and \
+    " Limit the effect of -prefer_bound_to_local and \
      -prefer_bound_to_outer to inequalities with a constant 1";
     "-same_with_assertions", Arg.Set Invariants.same_with_assertions,
-    "Do not treat definitions with positive assertions (assert num, \
+    " Do not treat definitions with positive assertions (assert num, \
      assert type) specially";
     "-concl_abd_penalty", Arg.Set_int NumS.concl_abd_penalty,
-    "Penalize abductive guess when the supporting argument comes from \
+    "<penalty> Penalize abductive guess when the supporting argument comes from \
      the partial answer, instead of from the current premise (default 4)";
     "-more_general_num", Arg.Set NumS.more_general,
-    "Filter out less general numerical abduction candidate atoms";
+    " Filter out less general numerical abduction candidate atoms";
     "-no_num_abduction", Arg.Set Abduction.no_num_abduction,
-    "Turn off numerical abduction; will not ensure correctness";
+    " Turn off numerical abduction; will not ensure correctness";
     "-postcond_rotations", Arg.Set_int NumS.disjelim_rotations,
-    "In postconditions, check coefficients from 1/N to N (default 3)";
+    "<N> In postconditions, check coefficients from 1/N to N (default 3)";
     "-postcond_opti_limit", Arg.Set_int NumS.max_opti_postcond,
-    "Limit the number of atoms x = min(a, b), x = max(a, b) \
+    "<count> Limit the number of atoms x = min(a, b), x = max(a, b) \
      in (intermediate and final) postconditions (default 4)";
     "-postcond_subopti_limit", Arg.Set_int NumS.max_subopti_postcond,
-    "Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
+    "<count> Limit the number of atoms min(a, b) <= x, x <= max(a, b) \
      in (intermediate and final) postconditions (default 4)";
     "-iterations_timeout", Arg.Set_int Invariants.timeout_count,
     (Printf.sprintf
-       "Last main algorithm iteration, counting from zero; retries count toward it (default %d)"
+       "<iteration> Last main algorithm iteration, counting from zero; retries count toward it (default %d)"
        !Invariants.timeout_count);
     "-stronger_pruning", Arg.Set NumS.strong_int_pruning,
-    "Allow weaker answers by pruning integer inequalities whose violations \
+    " Allow weaker answers by pruning integer inequalities whose violations \
      cannot exceed a unit margin.";
     "-richer_answers", Arg.Set Abduction.richer_answers,
-    "Keep some equations in term abduction answers even if redundant.";
+    " Keep some equations in term abduction answers even if redundant.";
     "-prefer_guess", Arg.Set Abduction.prefer_guess,
-    "Try to guess equality-between-parameters before considering other \
+    " Try to guess equality-between-parameters before considering other \
      possibilities. Implied by -richer_answers.";
     "-more_existential", Arg.Set DisjElim.more_existential,
-    "More general invariant at expense of more existential postcondition.";
+    " More general invariant at expense of more existential postcondition.";
     "-show_extypes", Arg.Set Terms.show_extypes,
-    "Show datatypes encoding existential types, and their identifiers \
+    " Show datatypes encoding existential types, and their identifiers \
      with uses of existential types.";
     "-passing_ineq_trs", Arg.Set NumS.passing_ineq_trs,
-    "Include inequalities in conclusion when solving numerical abduction";
+    " Include inequalities in conclusion when solving numerical abduction";
     "-not_annotating_fun", Arg.Clear Infer.annotating_fun,
-    "Do not keep information for annotating `function` nodes";
+    " Do not keep information for annotating `function` nodes";
     "-annotating_letin", Arg.Set Infer.annotating_letin,
-    "Keep information for annotating `let..in` nodes";
+    " Keep information for annotating `let..in` nodes";
     "-let_in_fallback", Arg.Set let_in_fallback,
-    "Annotate `let..in` nodes in fallback mode of .ml generation";
+    " Annotate `let..in` nodes in fallback mode of .ml generation";
     "-no_check", Arg.Clear Checker.enabled,
-    "Do not check the inferred types with an external SMT solver";
+    " Do not check the inferred types with an external SMT solver";
     "-check_solver", Arg.Set_string Checker.solver_command,
-    "The SMT solver command for the checker, reading SMT-LIB 2 from its \
+    "<command> The SMT solver command for the checker, reading SMT-LIB 2 from its \
      standard input (default `z3 -in`; also `cvc5 --incremental`)";
     "-check_log", Arg.Set_string Checker.log_file,
-    "Write the commands sent to the checker's SMT solver to this file";
+    "<file> Write the commands sent to the checker's SMT solver to this file";
     "-check_verbose", Arg.Set Checker.verbose,
-    "Print the checker's constraints and obligations";
+    " Print the checker's constraints and obligations";
     "-check_rlimit", Arg.Set_int Checker.rlimit,
-    "The SMT solver's resource limit for one checker obligation, which gives \
+    "<limit> The SMT solver's resource limit for one checker obligation, which gives \
      the same verdict on every machine (default 1000000)";
     "-check_timeout", Arg.Set_int Checker.timeout_ms,
-    "Time limit per solver query (each tactic of a quantified z3 portfolio) \
+    "<ms> Time limit per solver query (each tactic of a quantified z3 portfolio) \
      and shared across diagnosis queries, in milliseconds (default 10000, \
      0 uses only the solver's resource limit)";
     "-horn", Arg.Set_string Horn.output_file,
-    "Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
+    "<file> Write the typing constraint as constrained Horn clauses (SMT-LIB 2) to \
      this file: the type shapes of the inferred answer, with its numeric \
      constraints as unknown predicates";
     "-horn_entry", Arg.String Horn.set_entry,
-    "What the predicate of a definition no later definition uses starts \
+    "<mode> What the predicate of a definition no later definition uses starts \
      from: `inferred` (its inferred precondition, the default), `any` (every \
      input) or `none` (only its tests)";
     "-horn_int", Arg.Set Horn.int_sort,
-    "Export, and check solutions of, the integer reading of the Horn \
+    " Export, and check solutions of, the integer reading of the Horn \
      clauses: Int indices, integer coefficients (for solvers without \
      reliable rational arithmetic, such as Eldarica)";
     "-horn_check_answer", Arg.Set Horn.answer_check,
-    "Check that the inferred answer solves the exported Horn clauses";
+    " Check that the inferred answer solves the exported Horn clauses";
     "-horn_model", Arg.Set_string Horn.model_file,
-    "Check a solution of the exported Horn clauses, the `define-fun` \
+    "<file> Check a solution of the exported Horn clauses, the `define-fun` \
      commands of a solver's model in this file, with the checker";
     "-disable", Arg.String Strategy.disable,
-    "Switch off these proposal strategies of the search, a comma-separated \
+    "<strategies> Switch off these proposal strategies of the search, a comma-separated \
      list of names (see -list_strategies), or the groups `cycles` and `all`";
     "-no_cycles", Arg.Clear Cycles.enabled,
-    "Do not run cyclic-value proposal strategies";
+    " Do not run cyclic-value proposal strategies";
     "-list_strategies", Arg.Unit (fun () ->
         List.iter (fun s -> Printf.printf "%-22s %s\n" s.Strategy.name s.Strategy.doc)
           (Strategy.all ());
         exit 0),
-    "Print the names of the proposal strategies that -disable takes";
+    " Print the names of the proposal strategies that -disable takes";
     "-reached", Arg.Unit (fun () -> at_exit (fun () ->
         Printf.eprintf "Strategies reached: %s\n%!"
           (String.concat "," (List.map (fun s -> s.Strategy.name) (Strategy.reached ()))))),
-    "On exit, print the proposal strategies this run consulted";
+    " On exit, print the proposal strategies this run consulted";
     "-trace", Arg.Unit Trace.to_stderr,
     " Print each search pass and which numeric abduction attempt answered, to stderr";
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,
     " Print each search pass's proposed predicate answers, to stderr";
     "-new_search", Arg.Unit (fun () -> search := New_search),
-    "Use the rewritten phase-driven search loop (#349)";
+    " Use the rewritten phase-driven search loop (#349)";
   ] in
   let fname = ref "" in
   let anon_fun f = fname := f in
