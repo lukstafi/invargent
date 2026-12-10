@@ -13,6 +13,13 @@ type t = {
   (** Candidate-search step limit for one term branch ([-term_abduction_timeout]). *)
   term_abd_fails : int;
   (** Backtracking limit across term branches ([-term_abduction_fail], default 10). *)
+  order_abd_steps : int;
+  (** Candidate-step limit for one order branch (default 1000). *)
+  order_abd_fails : int;
+  (** Backtracking limit across order branches (default 10). *)
+  on_joint_stop : JointAbd.stop -> unit;
+  (** Called when a joint abduction loop stops without an answer. The driver
+      connects it to the trace. *)
   more_general : bool;
   (** Try abstracting subterms before preserving them (from [Abduction.more_general]). *)
   richer_answers : bool;

@@ -44,23 +44,18 @@ let to_int_abd_branches brs =
 let captured_disjelim f =
   Result.map fst (with_captured_flags f)
 
+(* The legacy finite sorts' abduction behind the shared preparation, with
+   their joint loop's [Suspect] translated where it is raised. *)
 let finite_abd ~name ~sort ~subformula ~satisfiable ~negation_elim ~abduct
     q (call : Sort.abd_call) ~negatives brs =
   with_captured_flags (fun () ->
-      if call.dissociate then [], [] else
-      let verif_cns = List.filter_map (fun (_, _, prem, _) ->
-          let concl = Aux.concat_map (fun (_, _, p, c) ->
-              if subformula p prem then c else []) brs in
-          match satisfiable (prem @ concl) with
-          | Aux.Right st -> Some st
-          | Aux.Left (Contradiction _) -> None
-          | Aux.Left exn -> raise exn) brs in
-      let neg = if negatives = [] then [] else
-          negation_elim q ~bvs:call.bvs ~upward_of:call.upward_of ~verif_cns negatives in
-      let positive = List.filter (fun (_, _, _, c) -> c <> []) brs in
-      if positive = [] && neg = [] then [], [] else
-      try abduct ~verif_cns ((true, [], [], neg) :: positive)
-      with Suspect (_, lc) -> raise (NoAnswer (sort, name ^ " abduction failed", None, lc)))
+      FiniteAbd.abd ~satisfiable ~subformula
+        ~negation_elim:(fun ~verif_cns negs ->
+            negation_elim q ~bvs:call.bvs ~upward_of:call.upward_of ~verif_cns negs)
+        ~abduct:(fun ~verif_cns brs ->
+            try abduct ~verif_cns brs
+            with Suspect (_, lc) -> raise (NoAnswer (sort, name ^ " abduction failed", None, lc)))
+        ~dissociate:call.dissociate ~negatives brs)
 
 module Num_sort : Sort.S
   with type atom = NumDefs.atom
@@ -125,7 +120,7 @@ module Num_sort : Sort.S
   let negation_elim q ~bvs ~upward_of:_ ~verif_cns negs =
     NumS.negation_elim q ~bvs ~verif_cns negs
 
-  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
+  let abd ~settings:_ q (call : Sort.abd_call) ~discard ~negatives brs =
     with_captured_flags (fun () ->
         Abduction.abd_num q ~bvs:call.bvs ~xbvs:(to_int_xbvs call.xbvs)
           ~orig_ren:call.orig_ren ~b_of_v:call.b_of_v ~upward_of:call.upward_of
@@ -189,7 +184,7 @@ module Order_sort : Sort.S
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
     OrderS.negation_elim q ~bvs ~upward_of ~verif_cns negs
 
-  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
+  let abd ~settings:_ q (call : Sort.abd_call) ~discard ~negatives brs =
     finite_abd ~name:"order" ~sort ~subformula:OrderDefs.subformula
       ~satisfiable:(fun f -> OrderS.satisfiable f) ~negation_elim
       ~abduct:(fun ~verif_cns brs ->
@@ -255,7 +250,7 @@ module Lattice_sort : Sort.S
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
     LatticeS.negation_elim q ~bvs ~upward_of ~verif_cns negs
 
-  let abd q (call : Sort.abd_call) ~discard ~negatives brs =
+  let abd ~settings:_ q (call : Sort.abd_call) ~discard ~negatives brs =
     finite_abd ~name:"lattice" ~sort ~subformula:LatticeDefs.subformula
       ~satisfiable:(fun f -> LatticeS.satisfiable f) ~negation_elim
       ~abduct:(fun ~verif_cns brs ->
@@ -276,16 +271,24 @@ module Lattice_sort : Sort.S
     LatticeS.converge q ?localvs ?guard ~initstep c1 c2
 end
 
+module Native_order_sort = OrderSort.Make (struct
+    let poset = OrderDefs.current_order
+  end)
+
 (* Order [Num; Order; Lattice] is load-bearing: it matches the blamed-sort
    priority in [Invariants.check_neg_clause] and the atom ordering in
-   [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst]. *)
+   [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst].
+   The order entry is the new library's own sort; [Order_sort] above is the
+   differential oracle the tests compare it with. *)
 module Sort_list = struct
   let sorts : Sort.packed list = [
     Sort.Sort (module Num_sort);
-    Sort.Sort (module Order_sort);
+    Sort.Sort (module Native_order_sort);
     Sort.Sort (module Lattice_sort);
   ]
 end
+
+let sorts = Sort_list.sorts
 
 module Host = TermHost.Make (Sort_list) (struct
   let phantom_family name =
@@ -354,9 +357,21 @@ end
 
 module Search_impl = Search.Make (Sort_list) (NumS) (Host) (Legacy)
 
+let trace_joint_stop (stop : JointAbd.stop) =
+  if Trace.enabled () then
+    Trace.emit (Printf.sprintf "TRACE joint sort=%s fails=%d limit=%d probe=%s"
+                  (sort_str stop.sort) stop.fails stop.limit
+                  (match stop.probe with
+                   | JointAbd.Resolved -> "resolved"
+                   | Inconclusive -> "inconclusive"
+                   | Not_run -> "not-run"))
+
 let settings_of_globals () : Settings.t = {
   term_abd_steps = !Abduction.timeout_count;
   term_abd_fails = !Abduction.fail_timeout_count;
+  order_abd_steps = !OrderS.abd_timeout_count;
+  order_abd_fails = !OrderS.abd_fail_timeout_count;
+  on_joint_stop = trace_joint_stop;
   more_general = !Abduction.more_general;
   richer_answers = !Abduction.richer_answers;
   prefer_guess = !Abduction.prefer_guess;

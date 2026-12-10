@@ -338,60 +338,24 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   let joint settings q ~bvs ~dissociate ~validation ~neg_validate ~discard ~flags branches =
     let init = bvs, ([], VarMap.empty) in
-    let try_branch = abd_simple settings q ~obvs:bvs ~dissociate ~neg_validate in
-    let taut (_, (_, ans)) = VarMap.is_empty ans in
+    let note = function
+      | JointAbd.Timeout -> flags := { !flags with term_timeout = true }
+      | JointAbd.Timeout_cleared -> flags := { !flags with term_timeout = false }
+      | JointAbd.Failed -> flags := { !flags with term_fail = true } in
     let attempt ~discard ~validation (bvs, ans) br =
-      match try_branch ~bvs ~discard ~validation ans br with
-      | Solved (acc, states) -> Some (acc, states)
-      | Unsolved -> None
-      | Out_of_budget ->
-        flags := { !flags with term_timeout = true };
-        None in
-    let culprit = ref None and best_done = ref (-1) in
-    let fail ~exhausted ~discarded br =
-      if exhausted || discarded then (
-        let unsolvable br =
-          try
-            match try_branch ~bvs ~discard ~validation (snd init) br with
-            | Unsolved -> true
-            | Out_of_budget | Solved _ -> false
-          with
-          | Out_of_memory | Stack_overflow | Sys.Break as exn -> raise exn
-          | _ -> false in
-        if unsolvable br || Option.fold ~none:false
-            ~some:(fun c -> c != br && unsolvable c) !culprit
-        then flags := { !flags with term_timeout = false }
-        else if exhausted then flags := { !flags with term_fail = true });
-      let concl = match !culprit with Some (_, sb) -> to_formula sb | None -> [] in
+      match abd_simple settings q ~obvs:(fst init) ~bvs ~dissociate ~neg_validate
+              ~discard ~validation ans br with
+      | Solved (acc, states) -> JointAbd.Solved (acc, states)
+      | Unsolved -> JointAbd.Unsolved
+      | Out_of_budget -> JointAbd.Out_of_budget in
+    let refuse culprit =
+      let concl = match culprit with Some (_, sb) -> to_formula sb | None -> [] in
       let lc = List.fold_left (fun lc a -> loc_union lc (atom_loc a)) dummy_loc concl in
-      raise (NoAnswer (Type_sort, "term abduction failed", None, lc)) in
-    let rec scan fails cuts acc states done_brs aside = function
-      | [] ->
-        let n = List.length done_brs in
-        let best = n > !best_done in
-        if best then best_done := n;
-        revisit fails best cuts acc states done_brs aside
-      | br :: rest ->
-        match attempt ~discard:cuts ~validation:states acc br with
-        | Some (acc, states) -> scan fails cuts acc states (br :: done_brs) aside rest
-        | None ->
-          if fails > settings.term_abd_fails then
-            fail ~exhausted:(rest <> [] || not (taut acc))
-              ~discarded:(cuts != discard) br;
-          scan (fails + 1) cuts acc states done_brs (br :: aside) rest
-    and revisit fails best cuts acc states done_brs = function
-      | [] -> acc
-      | br :: rest as aside ->
-        match attempt ~discard:cuts ~validation:states acc br with
-        | Some (acc, states) -> revisit fails best cuts acc states (br :: done_brs) rest
-        | None ->
-          if best then culprit := Some br;
-          let taut = taut acc in
-          if taut || fails > settings.term_abd_fails then
-            fail ~exhausted:(not taut && fails > settings.term_abd_fails)
-              ~discarded:(cuts != discard) br;
-          scan (fails + 1) (snd acc :: cuts) init validation [] [] (aside @ List.rev done_brs) in
-    scan 0 discard init validation [] [] branches
+      NoAnswer (Type_sort, "term abduction failed", None, lc) in
+    JointAbd.run ~sort:Type_sort ~limit:settings.Settings.term_abd_fails
+      ~observe:settings.on_joint_stop ~note
+      ~taut:(fun (_, (_, ans)) -> VarMap.is_empty ans) ~cut:snd
+      ~attempt ~refuse ~discard ~validation init branches
 
   let abd_typ settings q ~bvs ~dissociate ~validation ~neg_validate ~discard ~flags brs =
     let alien_vs = ref [] in

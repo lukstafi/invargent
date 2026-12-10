@@ -93,6 +93,7 @@ module type S = sig
     formula
 
   val abd :
+    settings:Settings.t ->
     Defs.quant_ops -> abd_call -> discard:formula list ->
     negatives:(formula * Defs.loc) list ->
     (bool * (Problem.Pred.t * Terms.hvsubst) list * formula * formula) list ->
