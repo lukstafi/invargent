@@ -26,16 +26,18 @@ per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
 bytes).
 
 The CSV records a checker verdict on success with checking enabled. On a
-nonzero exit from the initial compiler run, the checker verdict reader scans
-only unindented "Checker:" lines in stdout and stderr. It looks first for
+nonzero exit from the initial compiler run or a Horn answer or model check,
+the checker verdict reader scans only unindented "Checker:" lines in stdout
+and stderr. It looks first for
 "Checker: [refuted]" and "Checker: [undecided]" headlines. Otherwise it uses
 the last "Checker:" line, skipping the exact `-time` summary, so that a
 failure after verbose progress supplies the diagnostic. It accepts only the
 legacy headlines in `legacy_checker_verdict` and the grouped headline
 "Checker: N obligations fail:" (a rejection with a blank verdict).
 Any other selected headline is a tool error. The CLI prints those errors
-and exits before writing tables. Hint lines and obligation bodies supply
-no checker verdict.
+and exits before writing tables. A Horn check tool error also stops work on
+that fixture, including retries for missing exports. Hint lines and
+obligation bodies supply no checker verdict.
 
 For non-checker rejections (`invargent == "rejects"`), `detail` keeps the
 last non-empty diagnostic
@@ -596,15 +598,32 @@ def undecided_or(status, out):
 
     >>> undecided_or(2, "Checker: [refuted] 2 obligations fail:\n    solver answered unknown")
     'fails'
+    >>> undecided_or(2, "Checker: z3 stopped responding")
+    'error'
     """
     if status == 0:
         return "passes"
     if status is None:
         return "timeout"
-    rejection = CHECKER_REJECTION.search(out)
-    if rejection and rejection.group(1) == "undecided":
+    headline, checker_verdict = checker_failure(out)
+    if headline is not None and checker_verdict is None:
+        return "error"
+    if checker_verdict == "undecided":
         return "undecided"
     return "fails"
+
+
+class CheckerToolError(Exception):
+    """The checker could not run to a verdict."""
+
+
+def run_horn_check(cmd, label, args, work):
+    status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+    outcome = undecided_or(status, out)
+    if outcome == "error":
+        headline, _ = checker_failure(out)
+        raise CheckerToolError(f"{label}: {headline[:160]}")
+    return outcome, out
 
 
 def normalize(text):
@@ -806,15 +825,15 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
             if stderr:
                 with open(os.path.join(work, col + ".stderr"), "w") as f:
                     f.write(stderr)
-            status, out, _ = run(
+            outcome, _ = run_horn_check(
                 checked_invargent_cmd(
                     EXE,
                     ["-no_sig", "-horn_model", col + ".model"]
                     + entry + (["-horn_int"] if spec["int"] else []),
                     flags, gadt, args,
                 ),
-                args.infer_timeout, cwd=work)
-            res[col + "_model"] = undecided_or(status, out)
+                col + "_model", args, work)
+            res[col + "_model"] = outcome
 
 
 ENTRIES = re.compile(r"^; Entries \(-horn_entry \w+\): (.*)$", re.M)
@@ -1099,20 +1118,20 @@ def complete_horn(path):
 
 def export(cmd, path, res, args, work):
     """Retry a completed run that leaves no usable export. Record timeouts."""
-    status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+    label = os.path.basename(path)
+    outcome, out = run_horn_check(cmd, label, args, work)
     complete = complete_horn(path)
     if not complete:
-        if status is not None:
+        if outcome != "timeout":
             # A partial first file cannot count as the second run's export.
             if os.path.exists(path):
                 os.unlink(path)
-            status, out, _ = run(cmd, args.infer_timeout, cwd=work)
+            outcome, out = run_horn_check(cmd, label, args, work)
             complete = complete_horn(path)
-        note = "%s: %s" % (os.path.basename(path),
-                           "exported on a second try" if complete else "no complete export")
+        note = "%s: %s" % (label, "exported on a second try" if complete else "no complete export")
         previous = res.get("any_export_note")
         res["any_export_note"] = previous + "; " + note if previous else note
-    return status, out, complete
+    return outcome, out, complete
 
 
 def entry_any(res, name, st, horn, solvers, flags, work, args):
@@ -1125,7 +1144,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
-    status, out, complete = export(
+    outcome, out, complete = export(
         checked_invargent_cmd(
             EXE,
             ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
@@ -1137,7 +1156,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         for s in solvers:
             res["any_" + s] = "error"
         return
-    res["any_answer_solves"] = undecided_or(status, out)
+    res["any_answer_solves"] = outcome
     res["any_answer_stops_at"] = checker_items(out)
     st_any = horn_stats(horn_any)
     res["any_export"] = ("not CHC" if st_any["existential"] or st_any["quantified"]
@@ -1156,7 +1175,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["any_export_note"] = previous + "; " + note if previous else note
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
-        status, out, complete = export(
+        outcome, out, complete = export(
             checked_invargent_cmd(
                 EXE,
                 ["-no_sig"] + entry
@@ -1165,7 +1184,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
             ),
             horn_any_int, res, args, work)
         if complete:
-            res["any_answer_solves_int"] = undecided_or(status, out)
+            res["any_answer_solves_int"] = outcome
             res["any_answer_stops_at_int"] = checker_items(out)
             res["any_expected_int"] = expected(res, "_int")
         else:
@@ -1228,6 +1247,7 @@ def evaluate(row, args, solvers):
                 res["detail"] = headline[:160]
                 if checker_verdict is None:
                     res["invargent"] = "error"
+                    res["checker_error"] = res["detail"]
                 else:
                     res["invargent"] = "checker rejects"
                     res["checker_verdict"] = checker_verdict
@@ -1275,28 +1295,31 @@ def evaluate(row, args, solvers):
         horn_int = os.path.join(work, name + ".int.smt2")
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
             # The integer reading, and InvarGenT's answer checked against it.
-            status, out, _ = run(
+            outcome, _ = run_horn_check(
                 checked_invargent_cmd(
                     EXE,
                     ["-no_sig", "-horn_int", "-horn", name + ".int.smt2", "-horn_check_answer"],
                     flags, gadt, args,
                 ),
-                args.infer_timeout, cwd=work)
+                "answer_solves_int", args, work)
             if args.entry == "any" and not complete_horn(horn_int):
                 horn_int = None
             else:
-                res["answer_solves_int"] = undecided_or(status, out)
+                res["answer_solves_int"] = outcome
         if st["predicates"]:
             # InvarGenT's own answer must solve the clauses: the export asks
             # no more than the problem InvarGenT solved.
-            status, out, _ = run(
+            outcome, _ = run_horn_check(
                 checked_invargent_cmd(EXE, ["-no_sig", "-horn_check_answer"], flags, gadt, args),
-                args.infer_timeout, cwd=work)
-            res["answer_solves"] = undecided_or(status, out)
+                "answer_solves", args, work)
+            res["answer_solves"] = outcome
         solve(res, "", [], st, horn, horn_int, solvers, flags, gadt, work, args)
         if args.entry == "any" and st["predicates"] \
                 and not (st["existential"] or st["quantified"]):
             entry_any(res, name, st, horn, solvers, flags, work, args)
+        return res
+    except CheckerToolError as e:
+        res["checker_error"] = str(e)
         return res
     finally:
         if not args.keep:
@@ -2822,17 +2845,18 @@ def main():
         for fut in concurrent.futures.as_completed(futures):
             r = fut.result()
             results.append(r)
-            print("%-40s %-16s %s" % (r["program"], r.get("invargent", ""),
+            outcome = "error" if "checker_error" in r else r["invargent"]
+            print("%-40s %-16s %s" % (r["program"], outcome,
                                       " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)
                                       + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
                                          if args.entry == "any" else "")),
                   file=sys.stderr)
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
-    errors = [r for r in results if r["invargent"] == "error"]
+    errors = [r for r in results if "checker_error" in r]
     if errors:
         for r in errors:
-            print(f"error: {r['program']}: {r['detail']}", file=sys.stderr)
+            print(f"error: {r['program']}: {r['checker_error']}", file=sys.stderr)
         return 1
     os.makedirs(args.out, exist_ok=True)
     if args.export_only:

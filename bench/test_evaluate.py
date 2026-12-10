@@ -42,6 +42,7 @@ import textwrap
 import types
 import unittest
 import warnings
+from itertools import product
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -1411,6 +1412,56 @@ class RejectionKindTest(unittest.TestCase):
                         res.get("rejection_kind"), "search_failure" if outcome == "rejects" else None,
                     )
 
+    def test_horn_checker_tool_errors_stop_table_publication(self):
+        horn_text = (
+            "; pre_f: description\n"
+            "; Clauses: 1 rules, 0 queries.\n"
+            "; Existential heads: 0.\n"
+            "; Quantified bodies: 0.\n"
+            "(check-sat)\n"
+        )
+        diagnostics = (
+            "Checker: z3 stopped responding",
+            'Checker: z3: (error "line 1 column 1: unexpected end of file")',
+        )
+        checks = ("-horn_check_answer", "-horn_model")
+        for check, entry_any, integer, diagnostic in product(
+            checks, (False, True), (False, True), diagnostics,
+        ):
+            with self.subTest(check=check, entry_any=entry_any, integer=integer,
+                              diagnostic=diagnostic):
+                failure_count = 0
+
+                def fake_run(cmd, timeout, cwd=None):
+                    nonlocal failure_count
+                    if (check in cmd and ("-horn_entry" in cmd) == entry_any
+                            and ("-horn_int" in cmd) == integer):
+                        failure_count += 1
+                        return 2, diagnostic + "\n", 0.01
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(horn_text)
+                    return 0, "", 0.01
+
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                    out = os.path.join(scratch, "results")
+                    argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                            "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+                    with mock.patch.object(sys, "argv", argv), \
+                         mock.patch.object(shutil, "which", return_value="z3"), \
+                         mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                         mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                         mock.patch.object(evaluate, "run_split",
+                                           return_value=(0, "sat\n", "", 0.01)), \
+                         contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        result = evaluate.main()
+                    self.assertEqual(result, 1, stderr.getvalue())
+                    self.assertIn("error: broader_guard:", stderr.getvalue())
+                    self.assertIn(diagnostic, stderr.getvalue())
+                    self.assertEqual(failure_count, 1)
+                    self.assertFalse(os.path.exists(out))
+
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
         long_letrec = (
@@ -2157,7 +2208,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w") as f:
                     f.write(horn_any_body)
-                return 1, multi, True
+                return "fails", multi, True
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "unsat"
@@ -2222,7 +2273,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(read_text(any_renum))
-                return 0, "", True
+                return "passes", "", True
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "sat"
@@ -2312,7 +2363,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_bad_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(bad_export)
-                return 0, "", True
+                return "passes", "", True
 
             res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
             with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
@@ -3533,7 +3584,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                     export_cmds.append(list(cmd))
                     with open(path, "w", encoding="utf-8") as f:
                         f.write(horn_text)
-                    return 0, "", True
+                    return "passes", "", True
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
