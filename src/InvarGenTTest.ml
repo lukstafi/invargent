@@ -4366,6 +4366,41 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:string_of_int 0 (count_reports box_prog);
         let _, box_annot = infer_source box_prog in
         check_and_run box_annot);
+      "#389: the CLI suggests -allow_dead_code only for a dead arm" >:: (fun () ->
+        let header =
+          "datatype Tag : type\n" ^
+          "datacons A : Tag Bool\n" ^
+          "datacons B : Tag String\n" in
+        let hint = "To allow unreachable branches, try -allow_dead_code." in
+        let check_mismatch flags source =
+          let status, out = run_invargent_cli_on_source flags source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool out (contains out "Contradiction in type: Type mismatch");
+          assert_bool out (not (contains out hint)) in
+        let mismatch = header ^ "let A = B" in
+        check_mismatch [] mismatch;
+        check_mismatch ["-allow_dead_code"] mismatch;
+        let pair =
+          header ^
+          "datatype Pair\n" ^
+          "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" in
+        check_mismatch []
+          (pair ^
+           "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+           "let f = match Both (A, A) with\n" ^
+           "  | Both (A, x) -> as_string x\n" ^
+           "  | _ -> False");
+        let dead =
+          pair ^
+          "let f = match Both (A, A) with\n" ^
+          "  | Both (A, B) -> \"dead\"\n" ^
+          "  | _ -> True" in
+        let status, out = run_invargent_cli_on_source [] dead in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out "Contradiction in type: Type mismatch");
+        assert_bool out (contains out hint);
+        let status, out = run_invargent_cli_on_source ["-allow_dead_code"] dead in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]

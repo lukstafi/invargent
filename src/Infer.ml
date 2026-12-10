@@ -5149,7 +5149,18 @@ let normalize_with_arms q cn =
            let dead, sb =
              try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
              with Contradiction _ as e ->
-               if !nodeadcode then (deadcode_flag := true; raise e)
+               if !nodeadcode then (
+                 let unifies cnj =
+                   match unify cnj with
+                   | _ -> true
+                   | exception Contradiction _ -> false in
+                 if prem <> [] then (
+                   (* [flat_cn] prefixes [guard_cnj] with [concl]. Only the
+                      enclosing constraints and premise determine reachability. *)
+                   let entry_guard = List.drop (List.length concl) guard_cnj in
+                   if unifies entry_guard && not (unifies (entry_guard @ prem))
+                   then deadcode_flag := true);
+                 raise e)
                else true, VarMap.empty in
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =
