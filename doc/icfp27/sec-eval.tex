@@ -42,7 +42,10 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
-\pending{Regenerate the tables at the submission commit and run on a second machine to identify differences.}
+A second-machine run of the same compiler, fixtures, and limits on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every verdict, expected-type check, Horn export count, and CHC solver outcome across the 248 manifest programs, and every outcome and signature across the 61 floor-division rows.
+Manifest runs taking at least 1\,s take a median 1.05 times as long on Linux (0.89--1.11$\times$).
+Across the 909 ablation cells and 125 unconstrained-entry CHC problems, only two cells differ, both at the 180\,s per-run cap: \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} with all strategies disabled rejects in 174.63\,s on macOS and times out on Linux, and the integer-reading answer check of \texttt{weighted\_\allowbreak prefix\_\allowbreak cycle} under \texttt{-horn\_entry any} times out on macOS while finishing undecided on Linux after two obligations hit the 60\,s checker limit.
+\pending{Regenerate the tables at the submission commit.}
 
 \subsection{Q1: Coverage}
 
