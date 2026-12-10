@@ -1419,16 +1419,17 @@ let charge_guard_rows ?(kind=Guard_other_rows) rows =
     let spend = budget.spend_work kind in
     fun n -> rows n; spend n
 
-let search_row_kind = function
-  | "abd_branches.validate" | "abd_simple.validate_incr" -> Guard_validate
-  | _ -> Guard_other_rows
-
 let traced_row_charge check =
   let limit = !search_max_rows in
   row_charge ~on_limit:(fun used -> Trace.num_limit check used limit) (Some limit)
 
 let search_row_charge check =
-  charge_guard_rows ~kind:(search_row_kind check) (traced_row_charge check)
+  charge_guard_rows (traced_row_charge check)
+
+(* Rows spent validating a candidate answer against the branches go to the
+   guarded search's validation bucket. *)
+let validate_row_charge check =
+  charge_guard_rows ~kind:Guard_validate (traced_row_charge check)
 
 let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
   let rec proj acc wn =
@@ -2780,7 +2781,7 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
               pr_w_subst d_eqs pr_ineqs d_ineqs
               pr_optis d_optis pr_suboptis d_suboptis; *]*)
             try
-              Right (solve ~charge:(search_row_charge "abd_simple.validate_incr")
+              Right (solve ~charge:(validate_row_charge "abd_simple.validate_incr")
                        ~eqs:d_eqs ~ineqs:d_ineqs
                        ~optis:d_optis ~suboptis:d_suboptis
                        ~cnj':[a]
@@ -2803,7 +2804,7 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
               "NumS.abd-validate-incr: trying u=%a@\n%!"
               pr_w_formula u; *]*)
             let dc_eqs, dc_ineqs, dc_optis, dc_suboptis =
-              solve ~charge:(search_row_charge "abd_simple.validate_incr")
+              solve ~charge:(validate_row_charge "abd_simple.validate_incr")
                 ~eqs:dc_eqs ~ineqs:dc_ineqs
                 ~optis:dc_optis ~suboptis:dc_suboptis
                 ~cnj':(a::u)
@@ -3863,7 +3864,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
                  Fourier-Motzkin coefficients blow up. *)
               let hwb_limit = min !search_max_rows 1024 in
               let hwb_charge =
-                charge_guard_rows ~kind:(search_row_kind "abd_simple.solve")
+                charge_guard_rows
                   (row_charge
                      ~on_limit:(fun used ->
                          Trace.num_limit "abd_simple.solve" used hwb_limit)
@@ -4545,7 +4546,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 pr_eqn d_eqn pr_eqn c_eqn pr_ineqn d_ineqn pr_ineqn c_ineqn
                 pr_optis c_optis pr_suboptis c_suboptis; *]*)
               try
-                let charge = search_row_charge "abd_branches.validate" in
+                let charge = validate_row_charge "abd_branches.validate" in
                 let state = solve ~charge ~eqs ~ineqs ~optis ~suboptis
                     ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
                 if check_alternatives then require_case ~charge d_eqn d_ineqn state;
@@ -4578,7 +4579,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                       (close_vs_with_components components u_vs) br_vs)))
               then (
                 try
-                  let charge = search_row_charge "abd_branches.validate" in
+                  let charge = validate_row_charge "abd_branches.validate" in
                   let (*[* (br_eqs, br_ineqs, br_optis, br_suboptis) as *]*) state =
                     solve ~charge ~eqs ~ineqs
                       ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
@@ -4597,7 +4598,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                   if !nodeadcode || check_alternatives ||
                      (try
                         has_case
-                          ~charge:(search_row_charge "abd_branches.validate")
+                          ~charge:(validate_row_charge "abd_branches.validate")
                           (eqs, ineqs, optis, suboptis)
                       with Projection_limit -> true)
                   then raise e)
@@ -4610,7 +4611,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
             | None -> brs_live := true
             | Some eqs_sub ->
               (try
-                 ignore (solve ~charge:(search_row_charge "abd_branches.validate")
+                 ignore (solve ~charge:(validate_row_charge "abd_branches.validate")
                            ~eqs:eqs_sub ~ineqs ~optis ~suboptis
                            ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v);
                  brs_live := true
@@ -4653,6 +4654,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                                      is live and fails its requirement",
                           None, eqineq_loc_union (c_eqn, c_ineqn))))
       (List.rev !discarded) in
+  (* Each branch's starting states for [validate_incr], built once per call
+     before any candidate exists. Their rows count as other rows, not as
+     candidate validation. *)
   let validation =
     map_some
       (fun (br_vs, _, _, _, brs_r, _, brs_n,
