@@ -4463,11 +4463,13 @@ class ParityTallyTest(unittest.TestCase):
                 if line.strip()
             ]
             self.assertEqual(len(recorded), 6)
-            for argv in recorded:
+            for run_number, argv in enumerate(recorded):
                 prog = argv[-1][:-5]
                 idx = argv.index("-check_timeout")
                 expected_ct = "0" if prog == "moving_interval_guard" else "45000"
                 self.assertEqual(argv[idx + 1], expected_ct, argv)
+                expected_variant = ["-new_search"] if run_number % 2 else []
+                self.assertEqual(argv[idx + 2:-1], expected_variant, argv)
 
             with open(mode_file, "w", encoding="utf-8") as f:
                 f.write("after")
