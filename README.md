@@ -71,7 +71,7 @@ sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
   texlive-plain-generic texlive-publishers
 ```
 
-`doc/icfp27/build-paper.sh` checks for the packages before it builds anything. It names every missing one at once. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning, so the check refuses that case too. The draft reads `fontname`, `mmap` and `mweights` when they are present, and the check does not require them. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the check.
+`doc/icfp27/build-paper.sh` checks for the packages before it builds anything. It names every missing one at once. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning, so the check refuses that case too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The check requires none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the check.
 
 For a compiler-only build of a pre-Dune revision, start in a separate checkout
 or source export. On `3804807~1`, use the OCaml 5 source edits from `ae3b6fd`

@@ -20,7 +20,9 @@ for pair in acmart:acmart.cls acmart:ACM-Reference-Format.bst \
   xcolor:xcolor.sty xkeyval:xkeyval.sty xstring:xstring.sty; do
   pkg=${pair%%:*}
   case " $missing " in *" $pkg "*) continue ;; esac
-  kpsewhich "${pair#*:}" >/dev/null 2>&1 || missing="$missing $pkg"
+  # Search the paths that pdflatex and bibtex search, TEXINPUTS_pdflatex included.
+  case $pair in *.bst) prog=bibtex ;; *) prog=pdflatex ;; esac
+  kpsewhich --progname=$prog "${pair#*:}" >/dev/null 2>&1 || missing="$missing $pkg"
 done
 if [ -n "$missing" ]; then
   echo "build-paper.sh: missing TeX packages:$missing" >&2
