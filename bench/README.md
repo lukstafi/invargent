@@ -80,6 +80,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
+- `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
 - `definitions`, `existential_signature`: the number of top-level `val` bindings and whether any of those signatures contains an existential type (1 or 0). The cells come from the run's `.gadti` and are blank if it produced none.
@@ -101,6 +102,8 @@ python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.
 ```
 
 The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
+
+`signature_sha256` lets the comparison report different inferred types even when both rows miss their target. When one CSV predates the column, the report lists it among the columns unique to the other file.
 
 For two `ablation.csv` tables, `--ablation` makes the diff strategy-aware:
 
