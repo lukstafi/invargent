@@ -26,6 +26,12 @@ solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
 `--out` points there.
 
+An optional suite log contributes only lines of the form
+`INVARGENT_PASS_COUNT<TAB>old|new<TAB>fixture<TAB>nonnegative integer`.
+The fixture key is an example basename or a `bench/floor/` key without
+the `.gadt` suffix. A malformed record is an input error. Other suite log
+lines, including OUnit verdicts and the human search trace, are ignored.
+
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors such as an
 unsupported `-new_search`, checker solver infrastructure failures, or exit 0
@@ -65,6 +71,9 @@ CLI_OPTION_ERROR = re.compile(
     r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
+SUITE_PASS_RECORD = re.compile(
+    r"INVARGENT_PASS_COUNT\t(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([0-9]+)"
+)
 
 BOTH_SAME_CLASS = {
     "rejects": "both_reject",
@@ -88,15 +97,34 @@ CSV_COLUMNS = (
     "old_target_match",
     "old_signature_sha256",
     "old_detail",
+    "old_suite_max_pass_count",
     "new_outcome",
     "new_checker_verdict",
     "new_rejection_kind",
     "new_target_match",
     "new_signature_sha256",
     "new_detail",
+    "new_suite_max_pass_count",
     "flags",
     "fixture_sha256",
 )
+
+
+def load_suite_pass_counts(paths):
+    """Take the maximum over all recorded executions of each search and fixture."""
+    counts = {}
+    for path in paths:
+        with open(path, encoding="utf-8", errors="replace") as log:
+            for lineno, line in enumerate(log, 1):
+                if not line.startswith("INVARGENT_PASS_COUNT"):
+                    continue
+                record = SUITE_PASS_RECORD.fullmatch(line.rstrip("\n"))
+                if record is None:
+                    raise ValueError(f"{path}:{lineno}: malformed fixture pass count")
+                search, fixture, count = record.groups()
+                key = (search, fixture)
+                counts[key] = max(counts.get(key, 0), int(count))
+    return counts
 
 
 def parse_fixture_listing(text):
@@ -443,6 +471,13 @@ def main(argv=None):
         help="optional path to write the per-fixture CSV (pairable by compare.py)",
     )
     ap.add_argument(
+        "--suite-log",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="read pass counts from a suite log made with INVARGENT_PASS_COUNTS=1 (repeatable)",
+    )
+    ap.add_argument(
         "--compiler",
         help=f"path to invargent executable (default: {ev.EXE})",
     )
@@ -503,6 +538,7 @@ def main(argv=None):
     try:
         all_fixtures = load_fixtures()
         selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
+        pass_counts = load_suite_pass_counts(args.suite_log)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -546,6 +582,9 @@ def main(argv=None):
         return 1
 
     ordered = [results[f["program"]] for f in selected]
+    for row in ordered:
+        for search in ("old", "new"):
+            row[f"{search}_suite_max_pass_count"] = pass_counts.get((search, row["program"]), "")
     if args.out:
         try:
             write_csv(args.out, ordered, header_lines)

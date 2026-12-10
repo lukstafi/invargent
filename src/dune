@@ -117,7 +117,8 @@
   (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
   (env_var INVARGENT_TEST_SLICE)
-  (env_var INVARGENT_SEARCH)))
+  (env_var INVARGENT_SEARCH)
+  (env_var INVARGENT_PASS_COUNTS)))
 
 (test
  (name CheckProgramFlags)

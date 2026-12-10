@@ -14,7 +14,7 @@ let infer source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Parser.program Lexer.token (Lexing.from_string source) in
-  let _, annot = InvarGenT.infer (Infer.normalize_program program) in
+  let _, annot = InvarGenTTest.infer_program program in
   annot
 
 let with_settings ?(entry = Horn.Entry_inferred) ?(int = false) ?(output = "")
@@ -245,7 +245,7 @@ let tests = "Horn" >::: [
             Out_channel.with_open_text file (fun ch -> output_string ch (bsearch ()));
             with_temp_file ".smt2" (fun out ->
                 with_settings ~output:out (fun () ->
-                    ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
+                    ignore (InvarGenT.process_file ~search:(InvarGenTTest.selected_search ()) ~check:(fun _ -> ()) file));
                 let text = InvarGenTTest.input_file out in
                 assert_bool ("indices are integers:\n" ^ text) (contains text "(Int Int Int) Bool"))));
 
@@ -1064,7 +1064,7 @@ let id : ∀x[x * x = 2]. R x → R x = fun r -> r
         Terms.reset_state ();
         Infer.reset_state ();
         let program = Parser.program Lexer.token (Lexing.from_string src) in
-        let _, annot = InvarGenT.infer ~check:false (Infer.normalize_program program) in
+        let _, annot = InvarGenTTest.infer_program ~check:false program in
         with_temp_file ~prefix:"invargent_sentinel_" ".smt2" (fun sentinel ->
             with_temp_file ~prefix:"invargent_empty_" ".model" (fun model ->
               List.iter (fun int ->
