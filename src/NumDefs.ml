@@ -568,6 +568,16 @@ let leq_zero_sides t =
     pack (List.map (fun (j, k, v) -> Lin (j, k, v)) left @ extra @ cst_left),
     pack (List.map (fun (j, k, v) -> Lin (-j, k, v)) right @ cst_right)
 
+(* The two sides of the inequality that [Opti (t1, t2)] states when one of
+   its terms is zero. [None] when neither is, or when a constant sum
+   overflows, as in [factor_opti]. *)
+let opti_leq_sides t1 t2 =
+  try
+    if is_zero_term t1 then Some (leq_zero_sides t2)
+    else if is_zero_term t2 then Some (leq_zero_sides t1)
+    else None
+  with Failure msg when msg="int_of_big_int" -> None
+
 let pr_atom ppf = function
   | Eq (t1, t2, _) ->
     fprintf ppf "@[<2>%a@ =@ %a@]" pr_term t1 pr_term t2
@@ -578,12 +588,12 @@ let pr_atom ppf = function
        give it a direction, it prints as an inequality when one term is
        zero, and as [0=max (t1, t2)] otherwise. *)
     (match factor_opti t1 t2 with
-    | None when is_zero_term t1 || is_zero_term t2 ->
-      let left, right =
-        leq_zero_sides (if is_zero_term t1 then t2 else t1) in
-      fprintf ppf "@[<2>%a@ ≤@ %a@]" pr_term left pr_term right
     | None ->
-      fprintf ppf "@[<2>0=max@ (%a,@ %a)@]" pr_term t1 pr_term t2
+      (match opti_leq_sides t1 t2 with
+       | Some (left, right) ->
+         fprintf ppf "@[<2>%a@ ≤@ %a@]" pr_term left pr_term right
+       | None ->
+         fprintf ppf "@[<2>0=max@ (%a,@ %a)@]" pr_term t1 pr_term t2)
     | Some ((j,k,v), true, t1, t2) ->
       fprintf ppf "@[<2>%a=min@ (%a,@ %a)@]" pr_term (Lin (j,k,v))
         pr_term t1 pr_term t2

@@ -143,6 +143,9 @@ let tests = "Terms" >::: [
     check "min|max (-1, i)" "0=max (-1, i)";
     check "min||max (k, -n + 1)" "min (k, -n + 1) ≤ 0";
     check "min||max (0, i)" "min (0, i) ≤ 0";
+    (* A constant sum that overflows when folded keeps the [0=max] form. *)
+    let overflow = Printf.sprintf "%d + 1" max_int in
+    check ("min|max (0, " ^ overflow ^ ")") ("0=max (0, " ^ overflow ^ ")");
     (* Directed atoms keep their forms. *)
     check "k=min (i, n)" "k=min (i, n)";
     check "k=max (i, n)" "k=max (i, n)";
