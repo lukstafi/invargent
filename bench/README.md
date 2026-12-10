@@ -69,7 +69,10 @@ Two checks guard the export:
 
 ## Columns
 
-- `InvarGenT`: accepts, rejects, checker rejects (the checker of #16 refutes the answer or cannot decide it), or timeout.
+A checker tool error during inference, a Horn answer check or a model check
+ends evaluation with exit 1 before it writes any tables.
+
+- `InvarGenT`: accepts, rejects, checker rejects (a tagged or legacy checker rejection), or timeout.
 - `checker_verdict`: accepted, refuted or undecided. The cell is blank when the run produces no checker verdict.
 - `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters. Blank for other outcomes.

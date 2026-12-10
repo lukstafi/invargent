@@ -15,11 +15,12 @@ checker timeout (`--check-timeout`; `must_decide` fixtures always use
 Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `Checker: [undecided]`, legacy `Checker:` verdict headlines, and
 `evaluate.classify_rejection`), the generated `<program>.gadti`, and
-`examples/<program>.gadti.target` when present. Any other `Checker:` line on a
-non-zero exit (such as a missing SMT solver or a solver protocol failure) is
-classified as a tool error. Compares each accepted signature with its target
-using `evaluate.signature_tokens`, as in `results.csv`'s `expected_type`. Compares
-the two searches and hashes their signatures after collapsing whitespace.
+`examples/<program>.gadti.target` when present. On a nonzero exit it uses
+`evaluate.checker_failure` to distinguish verdicts from tool errors such as
+missing solvers or broken solver protocols. Compares each accepted signature
+with its target using `evaluate.signature_tokens`, as in `results.csv`'s
+`expected_type`. Compares the two searches and hashes their signatures after
+collapsing whitespace.
 Deliberately does not compile or run exported OCaml, run CHC
 solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
@@ -41,6 +42,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
@@ -63,7 +65,6 @@ CLI_OPTION_ERROR = re.compile(
     r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
-LEGACY_GROUPED_CHECKER = re.compile(r"^Checker: \d+ obligations? fails?:$")
 
 BOTH_SAME_CLASS = {
     "rejects": "both_reject",
@@ -226,26 +227,16 @@ def classify_run(status, out, signature, flags, target_text):
         base["detail"] = first_nonempty[:160]
         return base
 
-    rejection = ev.CHECKER_REJECTION.search(out)
-    checker = [line for line in out.splitlines() if line.startswith("Checker:")]
-    if checker:
-        if rejection:
-            verdict = rejection.group(1)
+    headline, verdict = ev.checker_failure(out)
+    if headline is not None:
+        if verdict:
             base["outcome"] = "checker_" + verdict
             base["checker_verdict"] = verdict
-            base["detail"] = rejection.group()[:160]
+        elif verdict == "":
+            base["outcome"] = "checker_other"
         else:
-            legacy = ev.legacy_checker_verdict(checker[0])
-            if legacy in ("refuted", "undecided"):
-                base["outcome"] = "checker_" + legacy
-                base["checker_verdict"] = legacy
-            elif LEGACY_GROUPED_CHECKER.fullmatch(checker[0]):
-                base["outcome"] = "checker_other"
-            else:
-                # Any other Checker: line on a failing run (missing SMT solver,
-                # solver protocol failure, or encoding error) is a tool error.
-                base["outcome"] = "error"
-            base["detail"] = checker[0][:160]
+            base["outcome"] = "error"
+        base["detail"] = headline[:160]
         return base
 
     base["outcome"] = "rejects"
@@ -279,13 +270,11 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         gadt = name + ".gadt"
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw_bytes)
-        cmd = (
-            [compiler, "-no_verif", "-no_ml"]
-            + flags
-            + ["-check_timeout", str(check_timeout)]
-            + extra_flags
-            + [gadt]
+        cmd = ev.checked_invargent_cmd(
+            compiler, [], flags, gadt, SimpleNamespace(check_timeout=check_timeout)
         )
+        # Keep variant flags after the fixture flags and timeout, just before the input.
+        cmd[-1:-1] = extra_flags
         status, out, _ = ev.run(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
         signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None

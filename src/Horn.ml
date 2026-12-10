@@ -691,7 +691,7 @@ let reject_nonlinear_rational annot =
         fail loc (pr_to_str NumDefs.pr_atom a)
     | Eqty (t1, t2, lc) ->
       let loc = if lc = dummy_loc then fallback_loc else lc in
-      (match Checker.num_term_of t1, Checker.num_term_of t2 with
+      (match Terms.num_term_of t1, Terms.num_term_of t2 with
        | Some a, Some b ->
          if NumDefs.is_nonlinear_rational_diff a b then
            fail loc (pr_to_str NumDefs.pr_atom (NumDefs.Eq (a, b, loc)))
@@ -949,7 +949,7 @@ let rec decompose atom =
      | Fun (a1, r1), Fun (a2, r2) ->
        decompose (Eqty (a1, a2, loc)) @ decompose (Eqty (r1, r2, loc))
      | _ ->
-       match Checker.num_term_of t1, Checker.num_term_of t2 with
+       match Terms.num_term_of t1, Terms.num_term_of t2 with
        | Some x, Some y
          when Checker.Lin.(is_zero (add (of_term x) (scale (Num.num_of_int (-1)) (of_term y)))) ->
          []

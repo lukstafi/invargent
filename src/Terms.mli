@@ -465,8 +465,6 @@ val typ_fits_sort : typ -> Defs.sort -> bool
 
 val atom_sort : atom -> Defs.sort
 
-val var_not_left_of : Defs.quant_ops -> Defs.var_name -> typ -> bool
-
 (** Register variable as [NotEx]. *)
 val register_notex : Defs.var_name -> unit
 (** [use_quants] whether to check for quantifier violations. [bvs] are

@@ -52,9 +52,10 @@ let solver_command = ref "z3 -in"
 (* The [qe] tactic does not count resources at the same pace in every
    phase, so a time limit bounds it as well. *)
 let timeout_ms = ref 10000
-(* The base of the solver's resource limits per obligation. The limits give
-   the same verdict on every machine; for z3 one million units is a few
-   seconds of quantifier elimination on a recent desktop processor. *)
+(* The base resource limit per solver query. Z3 uses ten times this limit
+   for plain queries, [default], and [qsat], and a hundred times for [qe].
+   With the same solver version and a resource limit alone, the verdict
+   is reproducible across machines. *)
 let rlimit = ref 1_000_000
 let verbose = ref false
 let log_file = ref ""
@@ -159,8 +160,6 @@ type constructor = var_name list * formula * typ list * cns_name * typ list
     [None] stands for zero. [derive_invariants] below computes it. *)
 type bound = int option * int option
 type invariants = (cns_name * bound list) list
-
-let num_term_of = Terms.num_term_of
 
 let order_term_of = function
   | Alien (Order_term t) -> Some t

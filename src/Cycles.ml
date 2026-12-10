@@ -204,9 +204,6 @@ let is_folded_domain ~params domain loc =
   try with_folded_domain ~params domain loc (fun _ _ _ _ _ -> true) <> None
   with Not_found -> false
 
-(* Fourier-Motzkin projection, choosing the pivot with the fewest output
-   rows and merging parallel half-spaces at every stage. *)
-
 let linear_cycle_check ?pivot ?make_charge ~guard maps cell_rows loc =
   let guard_rows = cycle_rows guard in
   let budget () = match make_charge with
