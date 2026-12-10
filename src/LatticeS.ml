@@ -1188,6 +1188,7 @@ end
 module LatticeAbd = Joint.JointAbduction (LatticeAbdParams)
 
 let abd q ~bvs ~xbvs:_ ~upward_of ~nonparam_vars ~discard ?(verif_cns = []) brs =
+  abd_fail_flag := false;
   let poset = current_lattice () in
   let branches = List.map (fun (_, _, prem, concl) -> prem, concl) brs in
   let live_branches = List.filter (fun (_, concl) -> concl <> []) branches in
