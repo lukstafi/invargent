@@ -4786,6 +4786,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         refuse (List.find_map non_value_letrec (e :: tests))
       | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
       | _ -> ()) prog;
+  (* Typing drops code it skips, such as the continuation of a [let] over
+     [assert false], so a hole there would vanish from the annotated
+     program. A program with a hole is typed only for its reports (#432). *)
+  if on_holes = None then
+    (match List.concat_map (fun (_, item) -> struct_item_holes item) prog with
+     | loc :: _ ->
+       raise (Report_toplevel
+                ("typed hole: the program is incomplete; only a request for \
+                  hole reports types it", Some loc))
+     | [] -> ());
   OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let has_index_sorts = program_has_index_sorts prog in

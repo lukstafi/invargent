@@ -1207,7 +1207,10 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           assert_bool "a located report" (contains out "  goal: Integer n\n");
           assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel)));
   "#432: the OCaml printer refuses a program with a hole" >:: (fun () ->
-      let _, annot = infer_source ~check:false hole_bad in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let _, annot = InvarGenT.infer ~check:false ~on_holes:ignore
+          (Infer.normalize_program (InvarGenT.parse (Lexing.from_string hole_bad))) in
       match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
       | _ -> assert_failure "the OCaml printer accepted a program with a hole"
       | exception Defs.Report_toplevel (msg, Some loc) ->
@@ -1363,6 +1366,18 @@ Hole in h : ∀a, b. a → b
     f : ∀n. Integer n → Integer n
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#432: inference refuses a program with a hole unless reports are asked for" >:: (fun () ->
+      (* Typing drops the skipped continuation, so without the refusal the
+         hole would vanish from the annotated program. *)
+      let source = hole_avl_skipped () in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let program = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+      match InvarGenT.infer ~check:false program with
+      | _ -> assert_failure "inference accepted a program with a hole"
+      | exception Defs.Report_toplevel (msg, Some loc) ->
+        assert_bool msg (contains msg "typed hole");
+        assert_equal ~printer:string_of_int 30 loc.Defs.beg_pos.pos_lnum);
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
