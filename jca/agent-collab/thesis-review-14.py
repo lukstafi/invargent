@@ -64,7 +64,7 @@ def main():
         check("double_outside", double + client.replace("(-1) 2", "(-1) 4"),
               options=one_cap, error=ABDUCTION)
 
-        float_options = ("-num_is", "float")
+        float_options = replay_support.float_options(exe)
         floating = as_float(crossing)
         check("float_crossing", floating, options=float_options)
         midpoint = ('\nexternal let half : Num (3/2) = "1.5"\n'

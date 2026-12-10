@@ -143,7 +143,7 @@ def main():
                 if pair:
                     contract(pair[1],pair[0])
         path = out/"switch-2-True/switch.gadt"
-        r = subprocess.run([exe,"-num_is","float","-no_sig","-no_ml","-no_verif",path],
+        r = subprocess.run([exe,*replay_support.float_options(exe),"-no_sig","-no_ml","-no_verif",path],
                            text=True,capture_output=True,timeout=60)
         assert r.returncode and "Type mismatch" in r.stdout+r.stderr
         if opts.before:

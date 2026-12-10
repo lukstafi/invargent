@@ -73,10 +73,11 @@ def main():
         floating = '"'.join((before, primitive, after))
         floating += ('external let half : Num (1/2) = "0.5"\n'
                      'external let boundary : Num (39/2) = "19.5"\n')
+        float_options = replay_support.float_options(exe)
         check(out, exe, "half_boundary", floating + client("half half boundary 0"),
-              options=("-num_is", "float"))
+              options=float_options)
         check(out, exe, "unsafe_midpoint", floating + client("half 0 3 (-17)"),
-              "numerical abduction failed", ("-num_is", "float"))
+              "numerical abduction failed", float_options)
 
 
 if __name__ == "__main__":

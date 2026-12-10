@@ -68,9 +68,8 @@ def main():
         check("affine_tag", numeric)
         check("false_tag", numeric.replace("in check 7 pair", "in check 8 pair"),
               error="numerical abduction failed")
-        float_mode = ("-num_is", "float")
         rational_source = halves if sorted_indices else legacy_halves
-        rational_options = () if sorted_indices else float_mode
+        rational_options = replay_support.float_options(exe)
         check("rational_endpoints", rational_source, options=rational_options)
         check("outside_interval", rational_source.replace('Num (3/2) = "1.5"', 'Num (5/2) = "2.5"'),
               options=rational_options, error="Answers do not converge")

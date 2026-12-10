@@ -140,7 +140,7 @@ let answer = (match seed with Pick n when 9007199254740996 <= n -> True | _ -> F
 external let check : Bool → Bool = "fun x -> assert x; x"
 let checked = check answer
 '''
-        check("rounded_float", float_case, options=("-num_is", "float"))
+        check("rounded_float", float_case, options=replay_support.float_options(current))
         if args.before:
             old = args.before.resolve(strict=True)
             check("original_direct", dead, 10000, "Quantifier violation", exe=old)
