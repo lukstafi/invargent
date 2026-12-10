@@ -14,18 +14,19 @@
    Fixture names and compiler options must be literals. Pass a fixture's
    compiler options as arguments because the check cannot see settings
    changed around a call. This includes calls under [todo].
-   Signature comparators, callbacks, OCaml output selection, and the
-   expected runtime exception ([expect_exn]) belong to the suite. Inline
-   programs, calls in other bindings, and the table's notes and tiers are
-   outside the comparison.
+   Label descriptions, signature comparators, callbacks (including
+   [around]), OCaml output selection, and [expect_exn] belong to the
+   suite. Inline programs, calls in other bindings, and the table's
+   notes and tiers are outside the comparison.
    With [--list <source> <table>], runs the same check, also reads literal
    [expected_rejections] and [must_decide] bindings from [<source>], and
    prints a tab-separated listing of every fixture in [<source>] or [<table>]
    (program, in_suite, in_manifest, flags, expected_rejection, must_decide).
-   In [--list] mode, [todo] is recognised only as the direct head of a
-   sequence ([todo ...; ...]) or [let] binding inside [tests] (bare [todo]
-   values are refused; conditional or indirect [todo] calls are outside the
-   scan). Plain check mode leaves [todo] expressions untouched. *)
+   In [--list] mode, a case with a literal [~todo_reason] is marked todo.
+   A [todo] call marks the rest of a sequence ([todo ...; ...]) or the body
+   of a [let] binding inside [tests]. Bare [todo] values are refused.
+   Conditional and indirect [todo] calls are outside the scan. Plain check
+   mode leaves [todo] expressions untouched. *)
 open Asttypes
 open Parsetree
 
@@ -90,9 +91,10 @@ let fixture loc args =
     | None -> default in
   let annotated = annotation "full_annot" (annotation "test_annot" false) in
   let flags = List.concat_map (function
-      | Labelled ("full_annot" | "test_annot" | "cmp_sig" | "do_ml" | "after"), _
-      | Labelled "expect_exn", _
+      | Labelled ("full_annot" | "test_annot" | "cmp_sig" | "do_ml" | "after"
+                 | "expect_exn" | "description" | "around"), _
       | Nolabel, _ -> []
+      | Labelled "todo_reason", e -> ignore (string_literal e); []
       | Labelled "drop_assert_false", e -> switch "-keep_assert_false" false e
       | Labelled "richer_answers", e -> switch "-richer_answers" true e
       | Labelled "more_general_num", e -> switch "-more_general_num" true e
@@ -142,7 +144,8 @@ let read_fixtures ~check_todo path ast =
          | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident ("test_case" | "run_example"); _};
                         _}, args) ->
            let name, (annotated, flags) = fixture expr.pexp_loc args in
-           Hashtbl.add fixtures name (annotated, under_todo, flags);
+           let is_todo = under_todo || List.mem_assoc (Labelled "todo_reason") args in
+           Hashtbl.add fixtures name (annotated, is_todo, flags);
            List.iter (fun (_, arg) -> self.expr self arg) args
          | Pexp_ident {txt = Lident ("test_case" | "run_example"); _} ->
            refuse expr.pexp_loc "apply the fixture helper directly"

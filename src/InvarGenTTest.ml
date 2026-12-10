@@ -207,7 +207,34 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
       Infer.reset_state ();
       InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
 
-let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
+let fixture_case ?description ?(around=(fun run -> run ())) ?todo_reason file run =
+  let name = Filename.basename file in
+  let label =
+    if List.mem name must_decide then name ^ ": required verdict for " ^ name
+    else name in
+  let label = match description with
+    | None -> label
+    | Some description -> label ^ ": " ^ description in
+  label >:: (fun () ->
+      Option.iter todo todo_reason;
+      around run)
+
+let skip_debug_fixture run =
+  skip_if !debug "debug";
+  run ()
+
+let skip_long_fixture reason run =
+  skip_debug_fixture (fun () ->
+      skip_if !short_tests_only reason;
+      run ())
+
+let skip_non_63_bit_fixture run =
+  skip_debug_fixture (fun () ->
+      skip_if (Sys.int_size <> 63) "63-bit int fixture";
+      run ())
+
+let test_case ?description ?around ?todo_reason
+    ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false
     ?richer_answers ?more_general_num
     ?prefer_guess ?ty_abd_timeout
@@ -215,7 +242,8 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
     ?only_off_by_1 ?same_with_assertions ?reward_constrn
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
-    ?(after=fun _ -> ()) file () =
+    ?(after=fun _ -> ()) file =
+  fixture_case ?description ?around ?todo_reason file @@ fun () ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
   Infer.reset_state ();
@@ -361,8 +389,9 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Invariants.timeout_count := old_iterations_timeout
 
-let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name () =
-  test_case ?test_annot ?cmp_sig ?full_annot ?nodeadcode
+let run_example ?description ?around ?todo_reason
+    ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name =
+  test_case ?description ?around ?todo_reason ?test_annot ?cmp_sig ?full_annot ?nodeadcode
     ~after:(fun out ->
       let command = "ocaml -noinit " ^ Filename.quote (out ^ ".ml") in
       let command = match expect_exn with
@@ -373,7 +402,7 @@ let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name ()
           Filename.quote ("Exception: *" ^ name) in
       assert_equal ~printer:string_of_int 0
         (Sys.command command))
-    name ()
+    name
 
 let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
   InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
@@ -919,6 +948,23 @@ let tests =
               assert_bool msg (contains msg "resource limit");
               assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0");
               assert_equal timeout !Checker.timeout_ms));
+      "fixture basenames select both fixture runners through -only-name" >:: (fun () ->
+        let exe = Sys.executable_name in
+        List.iter (fun name ->
+            let selector = "InvarGenT:" ^ name in
+            let input = Unix.open_process_args_in exe
+                [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
+            let paths =
+              match In_channel.input_lines input with
+              | paths -> paths
+              | exception exn -> ignore (Unix.close_process_in input); raise exn in
+            assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
+            assert_equal ~msg:selector ~printer:(String.concat "\n")
+              [name] (List.map (fun path ->
+                  match String.split_on_char ':' path with
+                  | "InvarGenT" :: _ :: "InvarGenT" :: _ :: label :: _ -> label
+                  | _ -> path) paths))
+          ["pointwise_rbtree_rotate"; "only_guarded_arm"; "matrix_flatten"]);
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
@@ -957,30 +1003,38 @@ let tests =
         assert_rejects "the type of a call is not generalized"
           (Source "definition of diverge is not a value")
           (input_file (example_path "diverging_result" ^ ".gadt")));
-      "#9: a function whose only arm is unreachable keeps its result type (only_guarded_arm)" >::
-        (* [Pick 0] fails the guard on [only]'s sole arm. *)
-        run_example ~test_annot:true ~nodeadcode:false ~expect_exn:"Match_failure"
-          "only_guarded_arm";
-      "arithmetic abduction combines independent premise rows (joint_affine_abduction)" >::
-        run_example "joint_affine_abduction";
-      "a verified broader guard preserves both caller alternatives (broader_guard)" >::
-        run_example "broader_guard";
-      "an identity view exposes a constructor invariant to append (constructor_value_view)" >::
-        run_example "constructor_value_view";
-      "finite constructor observations broaden ordinary value bindings (constructor_value_bounds)" >::
-        run_example ~full_annot:true "constructor_value_bounds";
-      "affine constructor cycles recover their limiting guards (affine_cyclic_values)" >::
-        run_example ~full_annot:true "affine_cyclic_values";
-      "spectral bounds admit the sharp caller of a cyclic value (spectral_cyclic_value)" >::
-        run_example ~full_annot:true "spectral_cyclic_value";
-      "the written octagon covers every field of a fixed-root cycle (fixed_orbit)" >::
-        run_example ~full_annot:true "fixed_orbit";
+      (* [Pick 0] fails the guard on [only]'s sole arm. *)
+      run_example
+        ~description:"#9: a function whose only arm is unreachable keeps its result type"
+        ~test_annot:true ~nodeadcode:false ~expect_exn:"Match_failure" "only_guarded_arm";
+      run_example
+        ~description:"arithmetic abduction combines independent premise rows"
+        "joint_affine_abduction";
+      run_example
+        ~description:"a verified broader guard preserves both caller alternatives"
+        "broader_guard";
+      run_example
+        ~description:"an identity view exposes a constructor invariant to append"
+        "constructor_value_view";
+      run_example
+        ~description:"finite constructor observations broaden ordinary value bindings"
+        ~full_annot:true "constructor_value_bounds";
+      run_example
+        ~description:"affine constructor cycles recover their limiting guards"
+        ~full_annot:true "affine_cyclic_values";
+      run_example
+        ~description:"spectral bounds admit the sharp caller of a cyclic value"
+        ~full_annot:true "spectral_cyclic_value";
+      run_example
+        ~description:"the written octagon covers every field of a fixed-root cycle"
+        ~full_annot:true "fixed_orbit";
       "the next unfolding excludes a smaller scale" >:: (fun () ->
         let code = input_file (example_path "spectral_cyclic_value" ^ ".gadt") in
         assert_rejects "the first tile requires at least eight thirds" Num_abduction
           (code ^ "\nlet bad : Orbit (0,0,0,5/2,5/2,5/2) = ring"));
-      "later caller families can select a deeper common cyclic scheme (caller_cyclic_value)" >::
-        run_example ~full_annot:true "caller_cyclic_value";
+      run_example
+        ~description:"later caller families can select a deeper common cyclic scheme"
+        ~full_annot:true "caller_cyclic_value";
       "#386: inapplicable guards stay unreached when the caller guard proposes" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
         let reached =
@@ -994,27 +1048,32 @@ let tests =
         assert_equal ~printer:(String.concat ", ") []
           (List.filter_map (fun s ->
                if List.memq s reached then Some s.Strategy.name else None) earlier));
-      "private folds can open afresh at the rotating child (folded_cyclic_value)" >::
-        run_example ~full_annot:true "folded_cyclic_value";
+      run_example
+        ~description:"private folds can open afresh at the rotating child"
+        ~full_annot:true "folded_cyclic_value";
       "a plain alias preserves the deep inferred cyclic scheme" >:: (fun () ->
         let source = "datatype Probe : num * num * num\n" ^
           "datacons Spin : ∀x,y,z[x≤1+z]. Probe (3/5 x + -4/5 y,4/5 x + 3/5 y,2 z) ⟶ Probe (x,y,z)\n" ^
           "let rec probe = Spin probe\nlet alias = probe\nlet family : ∀w[1/4096≤w]. Probe (1,0,w) = alias" in
         ignore (infer_source source));
-      "folded witnesses cover a point, a box and an unbounded ray through an alias (inferred_folded_cycle)" >::
-        run_example ~full_annot:true "inferred_folded_cycle";
-      "recursive guards can require a weighted prefix and a zero-slack face (weighted_prefix_cycle)" >::
-        run_example ~full_annot:true "weighted_prefix_cycle";
-      "recursive values admit the finite word domain and the limiting shear face (word_guard_cycle)" >::
-        run_example ~full_annot:true "word_guard_cycle";
+      run_example
+        ~description:"folded witnesses cover a point, a box and an unbounded ray through an alias"
+        ~full_annot:true "inferred_folded_cycle";
+      run_example
+        ~description:"recursive guards can require a weighted prefix and a zero-slack face"
+        ~full_annot:true "weighted_prefix_cycle";
+      run_example
+        ~description:"recursive values admit the finite word domain and the limiting shear face"
+        ~full_annot:true "word_guard_cycle";
       "a caller can violate only the last layer of a recursive guard" >:: (fun () ->
         let source = input_file (example_path "word_guard_cycle" ^ ".gadt") in
         assert_rejects "the fifth layer excludes the caller" Num_abduction
           (source ^ "\nlet wrong : Node (-11,-5,-5,1) = node");
         assert_rejects "the shear fails after three steps" Num_abduction
           (source ^ "\nlet wrong : Shear (-7,6,1) = shear"));
-      "ten private folds admit a thousand-step quadratic caller (folded_quadratic_cycle)" >::
-        run_example ~full_annot:true "folded_quadratic_cycle";
+      run_example
+        ~description:"ten private folds admit a thousand-step quadratic caller"
+        ~full_annot:true "folded_quadratic_cycle";
       "the quadratic guard can first fail at step 1024" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
         assert_rejects "one less than the square violates the guard at step 1024" Num_abduction
@@ -1884,10 +1943,12 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
-      "#260: single-clause assert-false lambda bound by local let compiles and runs (local_let_assert_false)" >::
-        run_example "local_let_assert_false";
-      "#260: single-clause assert-false lambda bound by local let compiles and runs (full_annot) (local_let_assert_false)" >::
-        run_example ~full_annot:true "local_let_assert_false";
+      run_example
+        ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs"
+        "local_let_assert_false";
+      run_example
+        ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs (full_annot)"
+        ~full_annot:true "local_let_assert_false";
       "#260: neighbouring local-let assert-false export shapes compile" >:: (fun () ->
         let eq_header =
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n" in
@@ -1964,10 +2025,12 @@ test (let rec g : Integer = 1 in g)
             assert_bool ("unprintable unanchored refutation must fall back:\n" ^ rendered)
               (not (contains rendered "-> .")))
           [false, false; true, true]);
-      "#332: occurs-check equality export compiles and runs (occurs_check_refutation)" >::
-        run_example "occurs_check_refutation";
-      "#332: occurs-check equality export compiles and runs (full_annot) (occurs_check_refutation)" >::
-        run_example ~full_annot:true "occurs_check_refutation";
+      run_example
+        ~description:"#332: occurs-check equality export compiles and runs"
+        "occurs_check_refutation";
+      run_example
+        ~description:"#332: occurs-check equality export compiles and runs (full_annot)"
+        ~full_annot:true "occurs_check_refutation";
       "#332: occurs-check falls back to assert false while head clash keeps refutation" >:: (fun () ->
         let eq_list_header =
           "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
@@ -2235,13 +2298,18 @@ test (let rec g : Integer = 1 in g)
         ignore (infer_source (late ^ "let ok = closes_cycle observed"));
         assert_rejects "every constructor of Cargo must justify the weakened guard" Num_abduction
           (late ^ "let bad = unpack Owed"));
-      "GADT match result indices refine inside the branches (compare_term_indices)" >::
-        run_example ~full_annot:true "compare_term_indices";
-      "repeating a supplier preserves the other upper bound (choice_arms)" >::
-        test_case "choice_arms";
-      "one witness for three equal result indices (equal_triple)" >:: test_case "equal_triple";
-      "separate existential indices after the first unequal pair (separating_pair)" >::
-        test_case "separating_pair";
+      run_example
+        ~description:"GADT match result indices refine inside the branches"
+        ~full_annot:true "compare_term_indices";
+      test_case
+        ~description:"repeating a supplier preserves the other upper bound"
+        "choice_arms";
+      test_case
+        ~description:"one witness for three equal result indices"
+        "equal_triple";
+      test_case
+        ~description:"separate existential indices after the first unequal pair"
+        "separating_pair";
       "an equality client needs a shared result index" >:: (fun () ->
         let program step =
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
@@ -2346,8 +2414,9 @@ test (let rec g : Integer = 1 in g)
           (contains printed "∀i, n[i = n].Integer i * Integer i ⟶ Pair (i, n)");
         assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
           Num_contradiction (code "i + 1 ≤ j"));
-      "a satisfiable split premise keeps its branch (extremum_split_live)" >::
-        run_example "extremum_split_live";
+      run_example
+        ~description:"a satisfiable split premise keeps its branch"
+        "extremum_split_live";
       "#89: repeated affine result indices print an equality" >:: (fun () ->
         let _, annot = infer_source {|
 datatype Pair : num * num
@@ -2370,8 +2439,9 @@ let pick = efunction
         InvarGenT.check_annotated annot;
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed (contains printed "Choice → ∃o.Order o"));
-      "#126: keep_discarded_retry recovers mutually discarded split extremum cases (kept_discarded_retry)" >::
-        run_example "kept_discarded_retry";
+      run_example
+        ~description:"#126: keep_discarded_retry recovers mutually discarded split extremum cases"
+        "kept_discarded_retry";
       "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
         let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
         let reached = Strategy.without [] (fun () ->
@@ -2437,20 +2507,25 @@ let pick = efunction
         ignore (infer_source (code ^ "2"));
         assert_rejects "zero does not inhabit the annotated package" Num_abduction
           (code ^ "0"));
-      "partial annotation for both symbolic floor shifts (symbolic_floor_hint)" >::
-        test_case "symbolic_floor_hint";
-      "#93: a min requirement projects onto the parameter (exported_min_precondition)" >::
-        run_example "exported_min_precondition";
+      test_case
+        ~description:"partial annotation for both symbolic floor shifts"
+        "symbolic_floor_hint";
+      run_example
+        ~description:"#93: a min requirement projects onto the parameter"
+        "exported_min_precondition";
       "#93: an alias preserves the projected precondition" >:: (fun () ->
         assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "external let id : ∀i,j[i = j]. Integer i → Integer j = \"fun i -> i\"\n" ^
            "let f = fun s -> need (id s)\nlet good = f 0"));
-      "#77: the written precondition admits the min requirement (written_precondition)" >::
-        run_example "written_precondition";
-      "#77: the linear control keeps the same precondition (written_precondition_linear)" >::
-        run_example "written_precondition_linear";
-      "#388: a written pattern precondition discharges the RHS requirement" >::
-        run_example "pattern_written_precondition";
+      run_example
+        ~description:"#77: the written precondition admits the min requirement"
+        "written_precondition";
+      run_example
+        ~description:"#77: the linear control keeps the same precondition"
+        "written_precondition_linear";
+      run_example
+        ~description:"#388: a written pattern precondition discharges the RHS requirement"
+        "pattern_written_precondition";
       "#388: a pattern binding may specialize its written index" >:: (fun () ->
         let sigs, annot = infer_source
             "let (a, b) : ∀n. (Integer n, Integer n) = (7, 7)" in
@@ -2499,8 +2574,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
               (need_min ^ "let rec f : ∀n[n ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
                "let at_boundary = f 0")));
-      "#192/#181: recursive written precondition fixture passes (separate_precondition)" >::
-        run_example ~nodeadcode:false "separate_precondition";
+      run_example
+        ~description:"#192/#181: recursive written precondition fixture passes"
+        ~nodeadcode:false "separate_precondition";
       "#181: written body premise reaches hidden-index check without repeating item search" >:: (fun () ->
         let check_single_solve ?(nodeadcode=true) source =
           let written_calls = ref 0 in
@@ -3136,8 +3212,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           (List.length (List.filter (starts_with "TRACE num_limit") lines));
         assert_rejected "outside caller (2,0,1,1) must be rejected" Num_abduction
           (fun () -> ignore (infer_source (header ^ "let start : Node (2,0,1,1) = node\n"))));
-      "#93: a max requirement projects onto the parameter (exported_max_precondition)" >::
-        run_example "exported_max_precondition";
+      run_example
+        ~description:"#93: a max requirement projects onto the parameter"
+        "exported_max_precondition";
       "#93: min/max requirements on a phantom index" >:: (fun () ->
         let f = "let rec f = fun a -> use a (mk 0)\ntest (f 5)" in
         assert_scheme ~check:true "∀n[n ≤ 5 ∧ 3 ≤ n]. Integer n → Bool" "f"
@@ -3596,8 +3673,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
              "let f = if 0 <= 0 then assert false else 1"
          with e -> restore (); raise e);
         restore ());
-      "the restarted pair inference gets a fresh widening window (capped_pair)" >::
-        test_case ~iterations_timeout:24 "capped_pair";
+      test_case
+        ~description:"the restarted pair inference gets a fresh widening window"
+        ~iterations_timeout:24 "capped_pair";
       "a guarded assertion constrains the matched argument" >:: (fun () ->
         let guard = "let rec f = function x when x <= 0 -> assert false | x -> x\n" in
         ignore (infer_source (guard ^ "let safe = f 1"));
@@ -3616,52 +3694,48 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         let status = Sys.command ("ocaml -noinit " ^ Filename.quote file) in
         Sys.remove file;
         assert_equal ~printer:string_of_int 0 status);
-      "simple eval (simple_eval)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "simple_eval" ());
-      "eval" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "eval" ());
-      "simple when (simple_when)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "simple_when" ());
-      "equal1_wrong" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "equal1_wrong" ());
-      "equal_test" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "equal_test" ());
-      "equal_assert" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "equal_assert" ());
-      "capped climb (capped_climb)" >:: test_case "capped_climb";
-      "two admissible cap increments at the floor boundary (moving_cap_interval)" >::
-        test_case "moving_cap_interval";
-      "moving floor with an inferred cap increment (unit_floor_shift)" >:: test_case "unit_floor_shift";
-      "two recursive calls require a nonconvex floor guard (moving_floor_calls)" >::
-        test_case "moving_floor_calls";
+      test_case ~around:skip_debug_fixture "simple_eval";
+      test_case ~around:skip_debug_fixture "eval";
+      test_case ~around:skip_debug_fixture "simple_when";
+      test_case ~around:skip_debug_fixture "equal1_wrong";
+      test_case ~around:skip_debug_fixture "equal_test";
+      test_case ~around:skip_debug_fixture "equal_assert";
+      test_case "capped_climb";
+      test_case
+        ~description:"two admissible cap increments at the floor boundary"
+        "moving_cap_interval";
+      test_case
+        ~description:"moving floor with an inferred cap increment"
+        "unit_floor_shift";
+      test_case
+        ~description:"two recursive calls require a nonconvex floor guard"
+        "moving_floor_calls";
       (* The rising test call alone yields the whole rising region, which
          admits the later stationary call (issue #11). *)
-      "a rising test call keeps the later stationary call (moving_floor_rising_test)" >::
-        test_case "moving_floor_rising_test";
-      "reversing the sign of the floor increment (reflected_floor)" >::
-        test_case "reflected_floor";
-      "shared floor indices survive endpoint projection (skew_floor)" >::
-        test_case "skew_floor";
-      "recover a recursive payload from its affine tag (tagged_floor)" >:: test_case "tagged_floor";
-      "keep the payload index across signed tag updates (signed_tag)" >:: test_case "signed_tag";
-      "a redundant constructor arm preserves recursive inference (redundant_supplier)" >::
-        test_case "redundant_supplier";
-      "a supplier cap lowers with the rising floor (tighter_supplier)" >::
-        test_case "tighter_supplier";
-      "recursive callers can use either supplier cap (crossing_caps)" >::
-        test_case "crossing_caps";
+      test_case
+        ~description:"a rising test call keeps the later stationary call"
+        "moving_floor_rising_test";
+      test_case
+        ~description:"reversing the sign of the floor increment"
+        "reflected_floor";
+      test_case
+        ~description:"shared floor indices survive endpoint projection"
+        "skew_floor";
+      test_case
+        ~description:"recover a recursive payload from its affine tag"
+        "tagged_floor";
+      test_case
+        ~description:"keep the payload index across signed tag updates"
+        "signed_tag";
+      test_case
+        ~description:"a redundant constructor arm preserves recursive inference"
+        "redundant_supplier";
+      test_case
+        ~description:"a supplier cap lowers with the rising floor"
+        "tighter_supplier";
+      test_case
+        ~description:"recursive callers can use either supplier cap"
+        "crossing_caps";
       "restore caller checks after inferring a recursive package" >:: (fun () ->
         let body =
           "datatype Marker\ndatacons Mark : Marker\ndatatype Cargo\ndatacons Box : Cargo\n" ^
@@ -3678,14 +3752,21 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         assert_rejects "one conjunctive scheme cannot serve both marked calls"
           (Quantifier_violation Defs.Type_sort)
           (client "Left" "let (a,b) = f (Right Box) Z in let ok = same a Box in same x Box"));
-      "an impossible maximum excludes a failing branch (impossible_maximum)" >:: test_case "impossible_maximum";
-      "preserve guard evaluation and erase impossible payload clients (unreachable_payload)" >::
-        run_example "unreachable_payload";
-      "an opaque guard admits a type valid on either outcome (opaque_guard)" >::
-        run_example ~nodeadcode:false "opaque_guard";
-      "a guard inside an opened package excludes both marked calls (guard_contract)" >:: run_example "guard_contract";
-      "a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323) (guard_kills_sibling_arm)" >::
-        run_example ~nodeadcode:false "guard_kills_sibling_arm";
+      test_case
+        ~description:"an impossible maximum excludes a failing branch"
+        "impossible_maximum";
+      run_example
+        ~description:"preserve guard evaluation and erase impossible payload clients"
+        "unreachable_payload";
+      run_example
+        ~description:"an opaque guard admits a type valid on either outcome"
+        ~nodeadcode:false "opaque_guard";
+      run_example
+        ~description:"a guard inside an opened package excludes both marked calls"
+        "guard_contract";
+      run_example
+        ~description:"a premise-killing guard wins a negation_elim tie over a conclusion-refuting negation (#323)"
+        ~nodeadcode:false "guard_kills_sibling_arm";
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
         with_nodeadcode false (fun () ->
@@ -3700,41 +3781,60 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             check_and_run annot;
             assert_rejects "positive argument violates f's inferred precondition" Num_abduction
               (source ^ "\nlet bad = f 1 A")));
-      "arithmetic can wrap before a constructor match (guard_overflow)" >::
-        run_example ~nodeadcode:false "guard_overflow";
-      "a local guard helper can keep its inferred index (local_guard_helper)" >::
-        run_example ~nodeadcode:false "local_guard_helper";
-      "a local recursive definition supplies a necessary guard contract (local_guard_pair)" >:: run_example "local_guard_pair";
-      "one package relation excludes two arms and preserves the live arm (local_packed_guards)" >::
-        run_example "local_packed_guards";
-      "an existential can hide a closure with a free argument type (packed_closure)" >::
-        test_case ~test_annot:true "packed_closure";
-      "incompatible type demands reopen a provisional package (observed_tag)" >:: run_example "observed_tag";
-      "a failed abduction can fit a scalar index from two branches (scaled_coordinate)" >:: run_example "scaled_coordinate";
-      "a scalar package keeps the common affine equation after an offset (translated_coordinate)" >:: run_example "translated_coordinate";
-      "two excluded guards need the same interior package parameter (interior_interval)" >::
-        run_example "interior_interval";
-      "two interior forbidden bands constrain one recursive call (guarded_interval_bands)" >::
-        run_example "guarded_interval_bands";
-      "a recursive package chooses its key from the input state (state_dependent_interval)" >::
-        run_example "state_dependent_interval";
-      "private witnesses preserve the public interval bound (public_interval_bound)" >::
-        run_example "public_interval_bound";
+      run_example
+        ~description:"arithmetic can wrap before a constructor match"
+        ~nodeadcode:false "guard_overflow";
+      run_example
+        ~description:"a local guard helper can keep its inferred index"
+        ~nodeadcode:false "local_guard_helper";
+      run_example
+        ~description:"a local recursive definition supplies a necessary guard contract"
+        "local_guard_pair";
+      run_example
+        ~description:"one package relation excludes two arms and preserves the live arm"
+        "local_packed_guards";
+      test_case
+        ~description:"an existential can hide a closure with a free argument type"
+        ~test_annot:true "packed_closure";
+      run_example
+        ~description:"incompatible type demands reopen a provisional package"
+        "observed_tag";
+      run_example
+        ~description:"a failed abduction can fit a scalar index from two branches"
+        "scaled_coordinate";
+      run_example
+        ~description:"a scalar package keeps the common affine equation after an offset"
+        "translated_coordinate";
+      run_example
+        ~description:"two excluded guards need the same interior package parameter"
+        "interior_interval";
+      run_example
+        ~description:"two interior forbidden bands constrain one recursive call"
+        "guarded_interval_bands";
+      run_example
+        ~description:"a recursive package chooses its key from the input state"
+        "state_dependent_interval";
+      run_example
+        ~description:"private witnesses preserve the public interval bound"
+        "public_interval_bound";
       "a public package cannot promise a negative result at state zero" >:: (fun () ->
         let source = input_file (example_path "public_interval_bound" ^ ".gadt") in
         let client = "\nexternal let negative : ∀i[i≤0]. Integer i → Bool = \"fun n -> assert (n <= 0); true\"\n" ^
           "let broken = let p = run A (-3) Z in negative p" in
         assert_rejects "the base result is one" Num_abduction (source ^ client));
-      "four states choose a recursive interval across two forbidden bands (four_state_interval)" >::
-        run_example "four_state_interval";
+      run_example
+        ~description:"four states choose a recursive interval across two forbidden bands"
+        "four_state_interval";
       "#69: a two-input child key reaches repeated projection row limits (two_input_interval)" >::
         (fun () ->
           assert_rejects "the guarded search exhausts required projections"
             Guard_projection_budget (input_file (example_path "two_input_interval" ^ ".gadt")));
-      "a child interval chooses opposite endpoints at unbounded widths (variable_width_interval)" >::
-        run_example "variable_width_interval";
-      "required verdict for moving_interval_guard: a guard can move with an observed input" >::
-        run_example "moving_interval_guard";
+      run_example
+        ~description:"a child interval chooses opposite endpoints at unbounded widths"
+        "variable_width_interval";
+      run_example
+        ~description:"a guard can move with an observed input"
+        "moving_interval_guard";
       "one recursive opening cannot take a different key for each guard (erased_interval)" >:: (fun () ->
         assert_rejects
           "at state -1 and width two no interval holding -1 avoids both 0 and -2" Unavailable_key
@@ -3760,8 +3860,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         let _, annot = infer_source
             (body ^ "test (let p = run 2 (S (S Z)) in observe p)") in
         check_and_run annot);
-      "one fractional key excludes both possible positive results (punctured_two_keys)" >::
-        run_example "punctured_two_keys";
+      run_example
+        ~description:"one fractional key excludes both possible positive results"
+        "punctured_two_keys";
       "a recursive result cannot supply its own refuting key (result_dependent_key)" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
@@ -3806,18 +3907,24 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         let source = input_file (example_path "narrowed_result_band" ^ ".gadt") in
         assert_rejects "minus two reaches the second guard" Unavailable_key
           source);
-      "a recursive key can be admitted under the consumer guard (switched_result_band)" >::
-        run_example "switched_result_band";
-      "a fresh admission witness can follow the recursive key (private_result_key)" >::
-        run_example "private_result_key";
-      "visible package indices may have to move together (tied_result_keys)" >::
-        run_example "tied_result_keys";
-      "only a fractional payload could reach the native guard (fractional_guard_result)" >::
-        run_example "fractional_guard_result";
-      "recursive suppliers share an allowance across three result indices (shared_result_allowance)" >::
-        run_example "shared_result_allowance";
-      "#334: shared allowance of two needs affine_retry's three-coordinate projection (shared_result_allowance_2)" >::
-        run_example "shared_result_allowance_2";
+      run_example
+        ~description:"a recursive key can be admitted under the consumer guard"
+        "switched_result_band";
+      run_example
+        ~description:"a fresh admission witness can follow the recursive key"
+        "private_result_key";
+      run_example
+        ~description:"visible package indices may have to move together"
+        "tied_result_keys";
+      run_example
+        ~description:"only a fractional payload could reach the native guard"
+        "fractional_guard_result";
+      run_example
+        ~description:"recursive suppliers share an allowance across three result indices"
+        "shared_result_allowance";
+      run_example
+        ~description:"#334: shared allowance of two needs affine_retry's three-coordinate projection"
+        "shared_result_allowance_2";
       (* The golden test above pins the three-coordinate face from
          [NumS.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
@@ -3852,15 +3959,19 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             "without affine_retry and joint_retry the allowance-2 fixture must not converge"
             Not_converging
             (fun () -> ignore (infer_source ~check:false source))));
-      "#381: an inferred multiple of four recovers a refuted exact call" >:: (fun () ->
-        Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
-            assert_fixture_refuted "affine_quarters" "does not follow (type), in a test of run");
-        Strategy.without ["joint_retry"] (fun () ->
-            run_example "affine_quarters" ();
-            assert_bool "the checked result needs the affine fit"
-              (List.memq Strategy.affine_retry (Strategy.reached ()))));
-      "required verdict for moving_native_menu: a native argument keeps a separating key available after doubling" >::
-        test_case ~num_abd_timeout:40 "moving_native_menu";
+      run_example
+        ~description:"#381: an inferred multiple of four recovers a refuted exact call"
+        ~around:(fun run ->
+          Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
+              assert_fixture_refuted "affine_quarters" "does not follow (type), in a test of run");
+          Strategy.without ["joint_retry"] (fun () ->
+              run ();
+              assert_bool "the checked result needs the affine fit"
+                (List.memq Strategy.affine_retry (Strategy.reached ()))))
+        "affine_quarters";
+      test_case
+        ~description:"a native argument keeps a separating key available after doubling"
+        ~num_abd_timeout:40 "moving_native_menu";
       "an abstract integer index keeps a separating key available" >:: (fun () ->
         let fixture = input_file (example_path "moving_native_menu" ^ ".gadt") in
         let source declarations ty index off on =
@@ -3898,8 +4009,9 @@ external let on : Num 1 = "1.0"
         Strategy.without ["exclude_bands"] (fun () ->
             assert_rejects "the integer coordinate needs a call key that excludes the band"
               Num_abduction integer));
-      "the argument and recursive result are jointly integral (joint_native_guard)" >::
-        run_example "joint_native_guard";
+      run_example
+        ~description:"the argument and recursive result are jointly integral"
+        "joint_native_guard";
       "independent integer floor results agree at every input" >:: (fun () ->
         let source = {|
 external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
@@ -4008,13 +4120,16 @@ let rec agree2 : ∀n. Integer n → Bool =
           Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved) (fun () ->
               assert_rejects "no candidate or projection work is allowed"
                 Guard_budget source));
-      "one affine guard separates both live constructors (oblique_guard)" >::
-        run_example "oblique_guard";
-      "negative guards share their choices across the live branches (coherent_negative_guards)" >::
-        run_example "coherent_negative_guards";
+      run_example
+        ~description:"one affine guard separates both live constructors"
+        "oblique_guard";
+      run_example
+        ~description:"negative guards share their choices across the live branches"
+        "coherent_negative_guards";
       (* The residual coverage cases for this guard are tracked in #193. *)
-      "an integer package excludes a fractional intersection of two bands (lattice_guard)" >::
-        run_example "lattice_guard";
+      run_example
+        ~description:"an integer package excludes a fractional intersection of two bands"
+        "lattice_guard";
       "bounded integer cover excludes an inequality-only lattice intersection" >:: (fun () ->
         let make_source hi_i test_i lower = Printf.sprintf {|
 datatype Nat
@@ -4051,8 +4166,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
         assert_rejects "admitted integer point (0, 1) reaches the guarded arm"
           Reachable_assert (make_source 1 0 4));
-      "the input admits a triangle of indices and one isolated key (limit_result_keys)" >::
-        test_case ~num_abd_timeout:40 "limit_result_keys";
+      test_case
+        ~description:"the input admits a triangle of indices and one isolated key"
+        ~num_abd_timeout:40 "limit_result_keys";
       "concrete tests choose an admitted key when zero is excluded" >:: (fun () ->
         let source = input_file (example_path "limit_result_keys" ^ ".gadt") in
         (* Translate the phantom key by one, keeping the runtime arguments. *)
@@ -4073,18 +4189,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
-      "an odd width requires a fractional phantom index (scaled_result_key)" >::
-        run_example "scaled_result_key";
+      run_example
+        ~description:"an odd width requires a fractional phantom index"
+        "scaled_result_key";
       "all typings keep the actual recursive argument fixed (fixed_result_input)" >:: (fun () ->
         let source = input_file (example_path "fixed_result_input" ^ ".gadt") in
         assert_rejects "flag one fixes the result at one, inside the guard"
           Unavailable_key source);
-      "opposite keys cover the same guard in different states (opposite_result_bands)" >::
-        run_example "opposite_result_bands";
-      "a forced client key exposes the interior guard certificate (interior_result_key)" >::
-        run_example "interior_result_key";
-      "the second client fixes its key under the first opening (guarded_client_key)" >::
-        run_example "guarded_client_key";
+      run_example
+        ~description:"opposite keys cover the same guard in different states"
+        "opposite_result_bands";
+      run_example
+        ~description:"a forced client key exposes the interior guard certificate"
+        "interior_result_key";
+      run_example
+        ~description:"the second client fixes its key under the first opening"
+        "guarded_client_key";
       "conditional admission must respect the exported key domain (narrowed_guard_key)" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
         assert_rejects "the base returns one and the upper key is unavailable" Num_budget
@@ -4107,9 +4227,12 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let source = "external let sample : Integer 0 → ∃j[0≤j ∧ j≤6]. Integer j = \"fun _ -> 3\"\n" ^
           "let bad = let r = sample 0 in match r with v when 2 <= v && v <= 4 -> assert false | _ -> True" in
         assert_rejects "three reaches the guard" Reachable_assert source);
-      "a local match contract carries the observed index into the package (observed_coordinate)" >::
-        run_example "observed_coordinate";
-      "the state index reaches the package through a tail match (state_coordinate)" >:: run_example "state_coordinate";
+      run_example
+        ~description:"a local match contract carries the observed index into the package"
+        "observed_coordinate";
+      run_example
+        ~description:"the state index reaches the package through a tail match"
+        "state_coordinate";
       "the original programs of fixtures that excluded real code" >:::
         List.map (fun (name, _, expected) ->
             name >:: (fun () ->
@@ -5832,83 +5955,66 @@ let check_half : ∀x. Num x → Bool = fun x ->
           "let bad = let rec relay n = efunction Z -> n | S d -> relay n d in " ^
           "let r = relay 1 (S Z) in (match r with k when 1 <= k -> expects_nat k | _ -> True)" in
         assert_rejects "the guarded value is a number" Type_mismatch source);
-      "a constructor index witnesses a guarded call (guarded_payload)" >:: test_case "guarded_payload";
-      "a call reached after opening an earlier return (ordered_calls)" >:: test_case "ordered_calls";
-      "a partial application through two local aliases (function_alias)" >:: test_case "function_alias";
-      "recover the marked input through a callback (callback_input)" >:: test_case "callback_input";
-      "a callback can receive a function with a written existential return (written_callback)" >::
-        test_case "written_callback";
-      "instantiate each required call separately (marked_calls)" >:: test_case "marked_calls";
-      "empty existential binders and OCaml type names (packed_payload)" >:: test_case "packed_payload";
-      "an affine tag survives a reflected recursive input (affine_tag)" >:: test_case "affine_tag";
-      "written caller cap at crossing rates (crossing_caps_annotated)" >::
-        test_case "crossing_caps_annotated";
-      "a supplier cap depending on twice the rate (double_rate_supplier)" >::
-        test_case "double_rate_supplier";
-      "moving floor and cap (moving_floor)" >:: test_case "moving_floor";
-      "cap across two result constructors (split_shifted_climb)" >:: test_case "split_shifted_climb";
-      "shifted cap with a symbolic argument (shifted_capped_climb)" >:: test_case "shifted_capped_climb";
-      "max-capped climb (max_capped_climb)" >:: test_case "max_capped_climb";
-      "binary_plus" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binary_plus" ());
-      "binary_plus-harder (binary_plus_harder)" >::
-        (fun () ->
-           todo "#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type";
-           skip_if !debug "debug";
-           test_case "binary_plus_harder" ());
-      "binary_plus-harder-annotated (binary_plus_harder_annotated)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binary_plus_harder_annotated" ());
-      "flatten_pairs" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "flatten_pairs" ());
-      "flatten_quadrs" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "flatten_quadrs" ());
-      "flatten_septs" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~ty_abd_timeout:3000
-             ~abd_rotations:4 "flatten_septs" ());
-      "equational_reas" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "equational_reas" ());
-      "filter" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "filter" ());
-      "filter_map" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "filter_map" ());
-      "binary_upper_bound" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binary_upper_bound" ());
-      "ex_config_pc" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "ex_config_pc" ());
-      "mutual_simple_recursion_eval" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "mutual_simple_recursion_eval" ());
-      "binomial_heap_nonrec" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binomial_heap_nonrec" ());
-      "mutual_recursion_eval" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "mutual_recursion_eval" ());
-      "#40: a toplevel pattern packs the types it hides (toplevel_pattern_hidden)" >::
-        run_example "toplevel_pattern_hidden";
+      test_case
+        ~description:"a constructor index witnesses a guarded call"
+        "guarded_payload";
+      test_case
+        ~description:"a call reached after opening an earlier return"
+        "ordered_calls";
+      test_case
+        ~description:"a partial application through two local aliases"
+        "function_alias";
+      test_case
+        ~description:"recover the marked input through a callback"
+        "callback_input";
+      test_case
+        ~description:"a callback can receive a function with a written existential return"
+        "written_callback";
+      test_case
+        ~description:"instantiate each required call separately"
+        "marked_calls";
+      test_case
+        ~description:"empty existential binders and OCaml type names"
+        "packed_payload";
+      test_case
+        ~description:"an affine tag survives a reflected recursive input"
+        "affine_tag";
+      test_case
+        ~description:"written caller cap at crossing rates"
+        "crossing_caps_annotated";
+      test_case
+        ~description:"a supplier cap depending on twice the rate"
+        "double_rate_supplier";
+      test_case
+        ~description:"moving floor and cap"
+        "moving_floor";
+      test_case
+        ~description:"cap across two result constructors"
+        "split_shifted_climb";
+      test_case
+        ~description:"shifted cap with a symbolic argument"
+        "shifted_capped_climb";
+      test_case "max_capped_climb";
+      test_case ~around:skip_debug_fixture "binary_plus";
+      test_case
+        ~todo_reason:"#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type"
+        ~around:skip_debug_fixture
+        "binary_plus_harder";
+      test_case ~around:skip_debug_fixture "binary_plus_harder_annotated";
+      test_case ~around:skip_debug_fixture "flatten_pairs";
+      test_case ~around:skip_debug_fixture "flatten_quadrs";
+      test_case ~around:skip_debug_fixture ~ty_abd_timeout:3000 ~abd_rotations:4 "flatten_septs";
+      test_case ~around:skip_debug_fixture "equational_reas";
+      test_case ~around:skip_debug_fixture "filter";
+      test_case ~around:skip_debug_fixture "filter_map";
+      test_case ~around:skip_debug_fixture "binary_upper_bound";
+      test_case ~around:skip_debug_fixture "ex_config_pc";
+      test_case ~around:skip_debug_fixture "mutual_simple_recursion_eval";
+      test_case ~around:skip_debug_fixture "binomial_heap_nonrec";
+      test_case ~around:skip_debug_fixture "mutual_recursion_eval";
+      run_example
+        ~description:"#40: a toplevel pattern packs the types it hides"
+        "toplevel_pattern_hidden";
       "#40: a packed hidden type is neither a number nor a function" >:: (fun () ->
         let code = input_file (example_path "toplevel_pattern_hidden" ^ ".gadt") in
         List.iter (fun use ->
@@ -5921,63 +6027,38 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_bool ("the mismatch is not with the packed type of y in " ^ use)
                 (packed t1 || packed t2))
           ["y + 1"; "y 3"]);
-      "simple eval-annot (simple_eval)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "simple_eval" ());
-      "eval-annot" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "eval" ());
-      "equational_reas-annot" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "equational_reas" ());
-      "mutual_recursion_eval-annot (mutual_recursion_eval_docs)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "mutual_recursion_eval_docs" ());
-      "concat_strings-export" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "concat_strings" ());
-      "list-head (list_head)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "list_head" ());
-      "pointwise-head (pointwise_head)" >::
-        (fun () ->
-           todo "beyond current negation handling for term constraints";
-           skip_if !debug "debug";
-           test_case "pointwise_head" ());
-      "pointwise-refine (pointwise_refine)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_refine" ());
-      "pointwise-rbtree_rotate (pointwise_rbtree_rotate)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_rbtree_rotate" ());
-      "pointwise-zip2-simpler1 (pointwise_zip2_simpler1)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_zip2_simpler1" ());
-      "pointwise-zip2-simpler2 (pointwise_zip2_simpler2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_zip2_simpler2" ());
-      "pointwise-zip2-simpler3 (pointwise_zip2_simpler3)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_zip2_simpler3" ());
-      "pointwise-zip2-simpler4 (pointwise_zip2_simpler4)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_zip2_simpler4" ());
-      "pointwise-zip2 (pointwise_zip2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_zip2" ());
+      test_case
+        ~description:"annotated export"
+        ~around:skip_debug_fixture
+        ~test_annot:true "simple_eval";
+      test_case
+        ~description:"annotated export"
+        ~around:skip_debug_fixture
+        ~test_annot:true "eval";
+      test_case
+        ~description:"annotated export"
+        ~around:skip_debug_fixture
+        ~test_annot:true "equational_reas";
+      test_case
+        ~description:"annotated export"
+        ~around:skip_debug_fixture
+        ~test_annot:true "mutual_recursion_eval_docs";
+      test_case
+        ~description:"annotated export"
+        ~around:skip_debug_fixture
+        ~test_annot:true "concat_strings";
+      test_case ~around:skip_debug_fixture "list_head";
+      test_case
+        ~todo_reason:"beyond current negation handling for term constraints"
+        ~around:skip_debug_fixture
+        "pointwise_head";
+      test_case ~around:skip_debug_fixture "pointwise_refine";
+      test_case ~around:skip_debug_fixture "pointwise_rbtree_rotate";
+      test_case ~around:skip_debug_fixture "pointwise_zip2_simpler1";
+      test_case ~around:skip_debug_fixture "pointwise_zip2_simpler2";
+      test_case ~around:skip_debug_fixture "pointwise_zip2_simpler3";
+      test_case ~around:skip_debug_fixture "pointwise_zip2_simpler4";
+      test_case ~around:skip_debug_fixture "pointwise_zip2";
       "pointwise-zip2-harder (pointwise_zip2_harder)" >:: (fun () ->
         (* [let rec z2 = zipS f z2 n in z2] binds a call that takes [z2]
            itself as an argument: no value under call by value (#261). It
@@ -5985,131 +6066,43 @@ let check_half : ∀x. Num x → Bool = fun x ->
         assert_rejects "a recursive call is not a value"
           (Source "right-hand side of let rec z2 is not a value")
           (input_file (example_path "pointwise_zip2_harder" ^ ".gadt")));
-      "pointwise-avl_rotl (pointwise_avl_rotl)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_avl_rotl" ());
-      "pointwise-avl_ins (pointwise_avl_ins)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_avl_ins" ());
-      "pointwise-extract0 (pointwise_extract0)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_extract0" ());
-      "pointwise-extract1 (pointwise_extract1)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_extract1" ());
-      "pointwise-extract2 (pointwise_extract2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_extract2" ());
-      "pointwise-extract (pointwise_extract)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_extract" ());
-      "pointwise-run_state (pointwise_run_state)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "pointwise_run_state" ());
-      "non_outsidein-rx (non_outsidein_rx)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_outsidein_rx" ());
-      "non_pointwise-split (non_pointwise_split)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_split" ());
-      "non_pointwise-avl_small_rec (non_pointwise_avl_small_rec)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl_small_rec" ());
-      "non_pointwise-avl_small (non_pointwise_avl_small)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl_small" ());
+      test_case ~around:skip_debug_fixture "pointwise_avl_rotl";
+      test_case ~around:skip_debug_fixture "pointwise_avl_ins";
+      test_case ~around:skip_debug_fixture "pointwise_extract0";
+      test_case ~around:skip_debug_fixture "pointwise_extract1";
+      test_case ~around:skip_debug_fixture "pointwise_extract2";
+      test_case ~around:skip_debug_fixture "pointwise_extract";
+      test_case ~around:skip_debug_fixture "pointwise_run_state";
+      test_case ~around:skip_debug_fixture "non_outsidein_rx";
+      test_case ~around:skip_debug_fixture "non_pointwise_split";
+      test_case ~around:skip_debug_fixture "non_pointwise_avl_small_rec";
+      test_case ~around:skip_debug_fixture "non_pointwise_avl_small";
       (* "non_pointwise-vary" >::
         (fun () ->
            (* TODO: should not pass unless in a non-default setting *)
            test_case_fail "non_pointwise_vary" ()); *)
-      "non_pointwise-avl_rotr (non_pointwise_avl)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl" ());
-      "avl_delmin-simpler (avl_delmin_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "avl_delmin_simpler" ());
-      "non_pointwise-avl_delmin-modified (non_pointwise_avl_delmin_modified)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl_delmin_modified" ());
-      "non_pointwise-avl_delmin (non_pointwise_avl_delmin)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl_delmin" ());
-      "non_pointwise-avl_delmin2 (non_pointwise_avl_delmin2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_avl_delmin2" ());
-      "non_pointwise-fd_comp (non_pointwise_fd_comp)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_fd_comp" ());
-      "non_pointwise-fd_comp2 (non_pointwise_fd_comp2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_fd_comp2" ());
-      "non_pointwise-fd_comp-harder (non_pointwise_fd_comp_harder)" >::
-        (fun () ->
-           todo "#207 (search): unannotated specializes c = b without expanding fd2; non_pointwise_fd_comp_harder_annotated checks with the written type";
-           skip_if !debug "debug";
-           test_case "non_pointwise_fd_comp_harder" ());
-      "non_pointwise-fd_comp-harder-annotated (non_pointwise_fd_comp_harder_annotated)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_fd_comp_harder_annotated" ());
-      "non_pointwise-zip1-simpler (non_pointwise_zip1_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_guess:true "non_pointwise_zip1_simpler" ());
-      "non_pointwise-zip1-simpler2 (non_pointwise_zip1_simpler2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_guess:true "non_pointwise_zip1_simpler2" ());
-      "non_pointwise-zip1-modified (non_pointwise_zip1_modified)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_guess:true "non_pointwise_zip1_modified" ());
-      "non_pointwise-zip1 (non_pointwise_zip1)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_zip1" ());
-      "non_pointwise-leq (non_pointwise_leq)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_guess:true "non_pointwise_leq" ());
-      "non_pointwise-run_state (non_pointwise_run_state)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_run_state" ());
-      "non_pointwise-run_state2 (non_pointwise_run_state2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "non_pointwise_run_state2" ());
-      "avl_tree" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "avl_tree" ());
-      "avl_tree_merge3_annotated" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "avl_tree_merge3_annotated" ());
-      "binomial_heap" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binomial_heap" ());
+      test_case ~around:skip_debug_fixture "non_pointwise_avl";
+      test_case ~around:skip_debug_fixture "avl_delmin_simpler";
+      test_case ~around:skip_debug_fixture "non_pointwise_avl_delmin_modified";
+      test_case ~around:skip_debug_fixture "non_pointwise_avl_delmin";
+      test_case ~around:skip_debug_fixture "non_pointwise_avl_delmin2";
+      test_case ~around:skip_debug_fixture "non_pointwise_fd_comp";
+      test_case ~around:skip_debug_fixture "non_pointwise_fd_comp2";
+      test_case
+        ~todo_reason:"#207 (search): unannotated specializes c = b without expanding fd2; non_pointwise_fd_comp_harder_annotated checks with the written type"
+        ~around:skip_debug_fixture
+        "non_pointwise_fd_comp_harder";
+      test_case ~around:skip_debug_fixture "non_pointwise_fd_comp_harder_annotated";
+      test_case ~around:skip_debug_fixture ~prefer_guess:true "non_pointwise_zip1_simpler";
+      test_case ~around:skip_debug_fixture ~prefer_guess:true "non_pointwise_zip1_simpler2";
+      test_case ~around:skip_debug_fixture ~prefer_guess:true "non_pointwise_zip1_modified";
+      test_case ~around:skip_debug_fixture "non_pointwise_zip1";
+      test_case ~around:skip_debug_fixture ~prefer_guess:true "non_pointwise_leq";
+      test_case ~around:skip_debug_fixture "non_pointwise_run_state";
+      test_case ~around:skip_debug_fixture "non_pointwise_run_state2";
+      test_case ~around:skip_debug_fixture "avl_tree";
+      test_case ~around:skip_debug_fixture "avl_tree_merge3_annotated";
+      test_case ~around:skip_debug_fixture "binomial_heap";
       "binomial_heap progress prints each insert conjunct once" >:: (fun () ->
         let file = example_path "binomial_heap" in
         let source = input_file (file ^ ".gadt") in
@@ -6137,134 +6130,47 @@ let check_half : ∀x. Num x → Bool = fun x ->
           (insert_declaration (input_file (file ^ ".gadti.target")))
           (insert_declaration (Buffer.contents buf)));
       (* [merge] has a written type here; every other type is inferred. *)
-      "binomial_heap_merge" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "binomial_heap_merge" ());
+      test_case ~around:skip_debug_fixture "binomial_heap_merge";
       (* The same program with no written type: the cost witness of #29. *)
-      "binomial_heap_merge_unannotated" >::
-        (fun () ->
-           todo "#29: no answer for merge";
-           skip_if !debug "debug";
-           test_case "binomial_heap_merge_unannotated" ());
-      "liquid_dotprod-simpler (liquid_dotprod_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_dotprod_simpler" ());
-      "liquid_dotprod" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_dotprod" ());
-      "liquid_bcopy-simpler (liquid_bcopy_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bcopy_simpler" ());
-      "liquid_bcopy" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bcopy" ());
-      "liquid_bsearch-simpler (liquid_bsearch_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch_simpler" ());
-      "liquid_bsearch_simpler_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch_simpler_exact" ());
-      "liquid_bsearch" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch" ());
-      "liquid_bsearch_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch_exact" ());
-      "liquid_bsearch-harder (liquid_bsearch_harder)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch_harder" ());
-      "liquid_bsearch_harder_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch_harder_exact" ());
-      "liquid_bsearch2-simpler (liquid_bsearch2_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_simpler" ());
-      "liquid_bsearch2_simpler_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_simpler_exact" ());
-      "liquid_bsearch2-simpler2 (liquid_bsearch2_simpler2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_simpler2" ());
-      "liquid_bsearch2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2" ());
-      "liquid_bsearch2_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_exact" ());
-      "liquid_bsearch2-harder1 (liquid_bsearch2_harder1)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder1" ());
-      "liquid_bsearch2_harder1_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder1_exact" ());
-      "liquid_bsearch2-harder2 (liquid_bsearch2_harder2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder2" ());
-      "liquid_bsearch2_harder2_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder2_exact" ());
-      "liquid_bsearch2-harder3 (liquid_bsearch2_harder3)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "liquid_bsearch2_harder3" ());
-      "liquid_bsearch2_harder3_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "liquid_bsearch2_harder3_exact" ());
-      "liquid_bsearch2-harder4 (liquid_bsearch2_harder4)" >::
-        (fun () ->
-           todo "#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)";
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder4" ());
-      "liquid_bsearch2_harder4_exact" >::
-        (fun () ->
-           todo "#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)";
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder4_exact" ());
-      "liquid_bsearch2-harder4-annotated (liquid_bsearch2_harder4_annotated)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder4_annotated" ());
-      "liquid_bsearch2-harder4-annotated-inplace (liquid_bsearch2_harder4_annotated_inplace)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_bsearch2_harder4_annotated_inplace" ());
-      "liquid_queen-simpler (liquid_queen_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_queen_simpler" ());
-      "liquid_queen" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_queen" ());
-      "liquid_isort-simpler1 (liquid_isort_simpler1)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_simpler1" ());
-      "liquid_isort-simpler2 (liquid_isort_simpler2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_simpler2" ());
+      test_case
+        ~todo_reason:"#29: no answer for merge"
+        ~around:skip_debug_fixture
+        "binomial_heap_merge_unannotated";
+      test_case ~around:skip_debug_fixture "liquid_dotprod_simpler";
+      test_case ~around:skip_debug_fixture "liquid_dotprod";
+      test_case ~around:skip_debug_fixture "liquid_bcopy_simpler";
+      test_case ~around:skip_debug_fixture "liquid_bcopy";
+      test_case ~around:skip_debug_fixture "liquid_bsearch_simpler";
+      test_case ~around:skip_debug_fixture "liquid_bsearch_simpler_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch";
+      test_case ~around:skip_debug_fixture "liquid_bsearch_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch_harder";
+      test_case ~around:skip_debug_fixture "liquid_bsearch_harder_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_simpler";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_simpler_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_simpler2";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder1";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder1_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder2";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder2_exact";
+      test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3";
+      test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3_exact";
+      test_case
+        ~todo_reason:"#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)"
+        ~around:skip_debug_fixture
+        "liquid_bsearch2_harder4";
+      test_case
+        ~todo_reason:"#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)"
+        ~around:skip_debug_fixture
+        "liquid_bsearch2_harder4_exact";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated_inplace";
+      test_case ~around:skip_debug_fixture "liquid_queen_simpler";
+      test_case ~around:skip_debug_fixture "liquid_queen";
+      test_case ~around:skip_debug_fixture "liquid_isort_simpler1";
+      test_case ~around:skip_debug_fixture "liquid_isort_simpler2";
       "#261: liquid_isort-simpler2 once bound a call with let rec" >:: (fun () ->
         (* The fixture's original [let rec len = array_length arr in]. *)
         let source = input_file (example_path "liquid_isort_simpler2" ^ ".gadt") in
@@ -6279,121 +6185,45 @@ let check_half : ∀x. Num x → Bool = fun x ->
           String.sub source (at + n) (String.length source - at - n) in
         assert_rejects "a call is not a value"
           (Source "right-hand side of let rec len is not a value") original);
-      "liquid_isort-simpler3 (liquid_isort_simpler3)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_simpler3" ());
-      "liquid_isort-simpler (liquid_isort_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_simpler" ());
-      "liquid_isort" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort" ());
-      "liquid_isort-harder (liquid_isort_harder)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_harder" ());
-      "liquid_vecswap_simpler" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_vecswap_simpler" ());
-      "liquid_vecswap" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_vecswap" ());
-      "liquid_isort-full (liquid_isort_full)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_isort_full" ());
-      "liquid_tower_showposts" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_tower_showposts" ());
-      "liquid_tower_simpler" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_tower_simpler" ());
-      "liquid_tower_asserted" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_tower_asserted" ());
-      "liquid_tower" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_tower" ());
-      "liquid_tower_harder" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_bound_to_local:true "liquid_tower_harder" ());
-      "liquid_matmult" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_matmult" ());
-      "liquid_heapsort-heapify-simpler (liquid_heapsort_heapify_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapify_simpler" ());
-      "liquid_heapsort-heapify-simpler2 (liquid_heapsort_heapify_simpler2)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapify_simpler2" ());
-      "liquid_heapsort-heapify-simpler3 (liquid_heapsort_heapify_simpler3)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapify_simpler3" ());
-      "liquid_heapsort-heapify (liquid_heapsort_heapify)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapify" ());
-      "liquid_heapsort-heapsort-simpler (liquid_heapsort_heapsort_simpler)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapsort_simpler" ());
-      "liquid_heapsort-heapsort (liquid_heapsort_heapsort)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_heapsort" ());
-      "liquid_heapsort" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort" ());
-      "liquid_heapsort_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_heapsort_exact" ());
-      "liquid_simplex_step_2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_2" ());
-      "liquid_simplex_step_2a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_2a" ());
-      "liquid_simplex_step_3" >::
-        (fun () ->
-           (* Ideally, we would like to introduce a precondition that
-              j <= j' + 1, but InvarGenT only guesses required invariants. *)
-           todo "#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n; suggested .gadti.target precondition is too weak for the base return (checking it strengthens it), while liquid_simplex_step_3_annotated checks step 4's enter_var contract as written";
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_3" ());
-      "liquid_simplex_step_3_annotated" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_3_annotated" ());
-      "liquid_simplex_step_3a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           (* Type in target is slightly less general than most general type:
-              ∀k, n[1 ≤ n ∧ 3 ≤ k]. Matrix (n, k) → Float *)
-           test_case ~prefer_bound_to_local:true
-             ~only_off_by_1:true "liquid_simplex_step_3a" ());
-      "liquid_simplex_step_4" >::
-        (fun () ->
-           todo "#207, #249 (search): unannotated times out in search (cycling in pass 8 retry / pass 9); with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails";
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_4" ());
+      test_case ~around:skip_debug_fixture "liquid_isort_simpler3";
+      test_case ~around:skip_debug_fixture "liquid_isort_simpler";
+      test_case ~around:skip_debug_fixture "liquid_isort";
+      test_case ~around:skip_debug_fixture "liquid_isort_harder";
+      test_case ~around:skip_debug_fixture "liquid_vecswap_simpler";
+      test_case ~around:skip_debug_fixture "liquid_vecswap";
+      test_case ~around:skip_debug_fixture "liquid_isort_full";
+      test_case ~around:skip_debug_fixture "liquid_tower_showposts";
+      test_case ~around:skip_debug_fixture "liquid_tower_simpler";
+      test_case ~around:skip_debug_fixture "liquid_tower_asserted";
+      test_case ~around:skip_debug_fixture "liquid_tower";
+      test_case ~around:skip_debug_fixture ~prefer_bound_to_local:true "liquid_tower_harder";
+      test_case ~around:skip_debug_fixture "liquid_matmult";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapify_simpler";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapify_simpler2";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapify_simpler3";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapify";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapsort_simpler";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_heapsort";
+      test_case ~around:skip_debug_fixture "liquid_heapsort";
+      test_case ~around:skip_debug_fixture "liquid_heapsort_exact";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_2";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_2a";
+      (* Ideally, we would like to introduce a precondition that
+         j <= j' + 1, but InvarGenT only guesses required invariants. *)
+      test_case
+        ~todo_reason:"#207 (search): unannotated drops enter_var postcondition to ∃n. Integer n; suggested .gadti.target precondition is too weak for the base return (checking it strengthens it), while liquid_simplex_step_3_annotated checks step 4's enter_var contract as written"
+        ~around:skip_debug_fixture
+        "liquid_simplex_step_3";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_3_annotated";
+      (* Type in target is slightly less general than most general type:
+         ∀k, n[1 ≤ n ∧ 3 ≤ k]. Matrix (n, k) → Float *)
+      test_case
+        ~around:skip_debug_fixture
+        ~prefer_bound_to_local:true ~only_off_by_1:true "liquid_simplex_step_3a";
+      test_case
+        ~todo_reason:"#207, #249 (search): unannotated times out in search (cycling in pass 8 retry / pass 9); with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails"
+        ~around:skip_debug_fixture
+        "liquid_simplex_step_4";
       "#339: liquid_simplex_step_4 stops at -iterations_timeout across pass 8 retry" >::
         (fun () ->
            let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
@@ -6432,156 +6262,61 @@ let check_half : ∀x. Num x → Bool = fun x ->
                        (List.length passes <= limit + 1) in
                    check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
                    check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
-      "liquid_simplex_step_4_annotated" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_4_annotated" ());
-      "liquid_simplex_step_4_annotated_inplace" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_4_annotated_inplace" ());
-      "liquid_simplex_step_4a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_4a" ());
-      "liquid_simplex_step_5a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_5a" ());
-      "liquid_simplex_step_6a_1" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_6a_1" ());
-      "liquid_simplex_step_6_2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_6_2" ());
-      "liquid_simplex_step_6a_2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_bound_to_local:true
-             "liquid_simplex_step_6a_2" ());
-      "liquid_simplex_step_6_3" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_6_3" ());
-      "liquid_simplex_step_6a_3" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_6a_3" ());
-      "liquid_simplex_step_6a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_6a" ());
-      "liquid_simplex_step_7a" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_simplex_step_7a" ());
-      "liquid_simplex" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true "liquid_simplex" ());
-      "liquid_simplex-harder (liquid_simplex_harder)" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 53s";
-           test_case "liquid_simplex_harder" ());
-      "liquid_gauss_rowSwap" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_rowSwap" ());
-      "liquid_gauss_rowElim" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_rowElim" ());
-      "liquid_gauss_rowMax" >::
-        (fun () ->
-           (* The unuseful type inferred is correct, but we want better. *)
-           todo "#207 (search): unannotated drops rowMax postcondition to ∃n. Integer n even with efunction alone; liquid_gauss_rowMax_annotated adds efunction and the written type and checks";
-           skip_if !debug "debug";
-           test_case "liquid_gauss_rowMax" ());
-      "liquid_gauss_rowMax_annotated" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_rowMax_annotated" ());
-      "liquid_gauss_rowMax_2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_rowMax_2" ());
-      "liquid_gauss_simpler" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_simpler" ());
-      "liquid_gauss_simpler_asserted" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_simpler_asserted" ());
-      "liquid_gauss" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss" ());
-      "liquid_gauss2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~prefer_bound_to_local:true "liquid_gauss2" ());
-      "liquid_gauss_asserted" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_asserted" ());
-      "liquid_gauss_harder_asserted" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_harder_asserted" ());
-      "liquid_gauss_harder" >::
-        (fun () ->
-           todo "#207 (search and grammar): typing gauss alone still fails to converge without a type for the local let rec rowMax; liquid_gauss_harder_annotated hoists and types rowMax, liquid_gauss_harder_annotated_inplace types it where it is defined, and both check";
-           skip_if !debug "debug";
-           test_case "liquid_gauss_harder" ());
-      "liquid_gauss_harder_annotated" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_harder_annotated" ());
-      "liquid_gauss_harder_annotated_inplace" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_gauss_harder_annotated_inplace" ());
-      "liquid_fft_ffor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_fft_ffor" ());
-      "liquid_fft_simpler" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 62s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_simpler" ());
-      "liquid_fft_simpler_existential_floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 62s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_simpler_existential_floor" ());
-      "liquid_fft_simpler_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 62s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_simpler_exact" ());
-      "liquid_fft" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 57s";
-           test_case "liquid_fft" ());
-      "liquid_fft_existential_floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 57s";
-           test_case "liquid_fft_existential_floor" ());
-      "liquid_fft_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 57s";
-           test_case "liquid_fft_exact" ());
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_4_annotated";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_4_annotated_inplace";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_4a";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_5a";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_6a_1";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_6_2";
+      test_case ~around:skip_debug_fixture ~prefer_bound_to_local:true "liquid_simplex_step_6a_2";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_6_3";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_6a_3";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_6a";
+      test_case ~around:skip_debug_fixture "liquid_simplex_step_7a";
+      test_case ~around:skip_debug_fixture ~test_annot:true "liquid_simplex";
+      test_case
+        ~around:(skip_long_fixture "long test: 53s")
+        "liquid_simplex_harder";
+      test_case ~around:skip_debug_fixture "liquid_gauss_rowSwap";
+      test_case ~around:skip_debug_fixture "liquid_gauss_rowElim";
+      (* The unuseful type inferred is correct, but we want better. *)
+      test_case
+        ~todo_reason:"#207 (search): unannotated drops rowMax postcondition to ∃n. Integer n even with efunction alone; liquid_gauss_rowMax_annotated adds efunction and the written type and checks"
+        ~around:skip_debug_fixture
+        "liquid_gauss_rowMax";
+      test_case ~around:skip_debug_fixture "liquid_gauss_rowMax_annotated";
+      test_case ~around:skip_debug_fixture "liquid_gauss_rowMax_2";
+      test_case ~around:skip_debug_fixture "liquid_gauss_simpler";
+      test_case ~around:skip_debug_fixture "liquid_gauss_simpler_asserted";
+      test_case ~around:skip_debug_fixture "liquid_gauss";
+      test_case ~around:skip_debug_fixture ~prefer_bound_to_local:true "liquid_gauss2";
+      test_case ~around:skip_debug_fixture "liquid_gauss_asserted";
+      test_case ~around:skip_debug_fixture "liquid_gauss_harder_asserted";
+      test_case
+        ~todo_reason:"#207 (search and grammar): typing gauss alone still fails to converge without a type for the local let rec rowMax; liquid_gauss_harder_annotated hoists and types rowMax, liquid_gauss_harder_annotated_inplace types it where it is defined, and both check"
+        ~around:skip_debug_fixture
+        "liquid_gauss_harder";
+      test_case ~around:skip_debug_fixture "liquid_gauss_harder_annotated";
+      test_case ~around:skip_debug_fixture "liquid_gauss_harder_annotated_inplace";
+      test_case ~around:skip_debug_fixture "liquid_fft_ffor";
+      test_case
+        ~around:(skip_long_fixture "long test: 62s")
+        ~same_with_assertions:true "liquid_fft_simpler";
+      test_case
+        ~around:(skip_long_fixture "long test: 62s")
+        ~same_with_assertions:true "liquid_fft_simpler_existential_floor";
+      test_case
+        ~around:(skip_long_fixture "long test: 62s")
+        ~same_with_assertions:true "liquid_fft_simpler_exact";
+      test_case
+        ~around:(skip_long_fixture "long test: 57s")
+        "liquid_fft";
+      test_case
+        ~around:(skip_long_fixture "long test: 57s")
+        "liquid_fft_existential_floor";
+      test_case
+        ~around:(skip_long_fixture "long test: 57s")
+        "liquid_fft_exact";
       "#381: the refuted exact FFT call needs one search" >:: (fun () ->
         Strategy.without [] (fun () ->
             let (), lines = Trace.capture (fun () ->
@@ -6591,74 +6326,34 @@ let check_half : ∀x. Num x → Bool = fun x ->
               (List.length (List.filter (starts_with "TRACE solve converged ") lines));
             assert_bool "the failed divisibility check reached affine_retry"
               (not (List.memq Strategy.affine_retry (Strategy.reached ())))));
-      "liquid_fft_tests" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_fft_tests" ());
-      "liquid_fft_tests_existential_floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_fft_tests_existential_floor" ());
-      "liquid_fft_tests_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "liquid_fft_tests_exact" ());
-      "liquid_fft_full" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 66s";
-           test_case "liquid_fft_full" ());
-      "liquid_fft_full_existential_floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 66s";
-           test_case "liquid_fft_full_existential_floor" ());
-      "liquid_fft_full_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 66s";
-           test_case "liquid_fft_full_exact" ());
-      "liquid_fft_full_asserted" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 69s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_full_asserted" ());
-      "liquid_fft_full_asserted_existential_floor" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 69s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_full_asserted_existential_floor" ());
-      "liquid_fft_full_asserted_exact" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if !short_tests_only "long test: 69s";
-           test_case ~same_with_assertions:true
-             "liquid_fft_full_asserted_exact" ());
-      "issue2" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true ~drop_assert_false:false
-             "issue2" ());
-      "compact_array" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case ~test_annot:true
-             "compact_array" ());
-      "eval_alt_syntax" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "eval_alt_syntax" ());
-      "matrix_flatten" >::
-        (fun () ->
-           skip_if !debug "debug";
-           test_case "matrix_flatten" ());
-      "transitive_cl_bounds" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if (Sys.int_size <> 63) "63-bit int fixture";
-           run_example "transitive_cl_bounds" ());
+      test_case ~around:skip_debug_fixture "liquid_fft_tests";
+      test_case ~around:skip_debug_fixture "liquid_fft_tests_existential_floor";
+      test_case ~around:skip_debug_fixture "liquid_fft_tests_exact";
+      test_case
+        ~around:(skip_long_fixture "long test: 66s")
+        "liquid_fft_full";
+      test_case
+        ~around:(skip_long_fixture "long test: 66s")
+        "liquid_fft_full_existential_floor";
+      test_case
+        ~around:(skip_long_fixture "long test: 66s")
+        "liquid_fft_full_exact";
+      test_case
+        ~around:(skip_long_fixture "long test: 69s")
+        ~same_with_assertions:true "liquid_fft_full_asserted";
+      test_case
+        ~around:(skip_long_fixture "long test: 69s")
+        ~same_with_assertions:true "liquid_fft_full_asserted_existential_floor";
+      test_case
+        ~around:(skip_long_fixture "long test: 69s")
+        ~same_with_assertions:true "liquid_fft_full_asserted_exact";
+      test_case ~around:skip_debug_fixture ~test_annot:true ~drop_assert_false:false "issue2";
+      test_case ~around:skip_debug_fixture ~test_annot:true "compact_array";
+      test_case ~around:skip_debug_fixture "eval_alt_syntax";
+      test_case ~around:skip_debug_fixture "matrix_flatten";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "transitive_cl_bounds";
       "#325: transitive_cl min_int sign negative control" >::
         (fun () ->
            let ms = string_of_int max_int in
@@ -6693,15 +6388,10 @@ let min_direct = efunction
   | DNeg (x, y) -> Mk2 (x, y)
 let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
 |} mins mins));
-      "transitive_cl_tighter" >::
-        (fun () ->
-           skip_if !debug "debug";
-           run_example "transitive_cl_tighter" ());
-      "separate_subst_min_int" >::
-        (fun () ->
-           skip_if !debug "debug";
-           skip_if (Sys.int_size <> 63) "63-bit int fixture";
-           run_example "separate_subst_min_int" ());
+      run_example ~around:skip_debug_fixture "transitive_cl_tighter";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "separate_subst_min_int";
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in
@@ -6776,8 +6466,9 @@ let mat2x3 = MCons (row1, MCons (row2, MNil))" in
               and full checked inference must reject at the [let bad] line. *)
            assert_bad_line ~check:false;
            assert_bad_line ~check:true);
-      "#28: Relay non-lattice exact satisfiability example (order_relay)" >::
-        run_example "order_relay";
+      run_example
+        ~description:"#28: Relay non-lattice exact satisfiability example"
+        "order_relay";
       "#28: Relay Shared negative twin rejected checked and with -no_check" >:: (fun () ->
         let shared_base = {|
 order Dev ≤ Shared, Ops ≤ Shared, Shared ≤ Lead, Shared ≤ Sre
@@ -6804,17 +6495,22 @@ let x = Relay LShared
         Checker.enabled := false;
         Fun.protect ~finally:(fun () -> Checker.enabled := saved_check) (fun () ->
             assert_rejects "Shared twin rejected with -no_check" Reachable_assert shared));
-      "#28: security levels singleton over incomparable elements (order_security)" >::
-        run_example "order_security";
-      "#28: existential generalization and recursive convergence over incomparable elements (order_existential)" >::
-        run_example "order_existential";
-      "#28: mixed order and integer indices with negative controls (order_mixed)" >:: (fun () ->
-        run_example "order_mixed" ();
-        let src = input_file (example_path "order_mixed" ^ ".gadt") in
-        assert_rejects "order violation rejected" Order_abduction
-          (src ^ "\nlet bad_ord = forward LLow 2");
-        assert_rejects "numeric violation rejected" Num_abduction
-          (src ^ "\nlet bad_num = forward LHigh 0"));
+      run_example
+        ~description:"#28: security levels singleton over incomparable elements"
+        "order_security";
+      run_example
+        ~description:"#28: existential generalization and recursive convergence over incomparable elements"
+        "order_existential";
+      run_example
+        ~description:"#28: mixed order and integer indices with negative controls"
+        ~around:(fun run ->
+          run ();
+          let src = input_file (example_path "order_mixed" ^ ".gadt") in
+          assert_rejects "order violation rejected" Order_abduction
+            (src ^ "\nlet bad_ord = forward LLow 2");
+          assert_rejects "numeric violation rejected" Num_abduction
+            (src ^ "\nlet bad_num = forward LHigh 0"))
+        "order_mixed";
       "#28: 2014 stub crash #48 concrete singleton toplevel pattern" >:: (fun () ->
         let _, annot = infer_source {|
 order Low ≤ High
@@ -6906,17 +6602,22 @@ let out_of_boundary_arg = use_between (let y = LLow in y)
         assert_bool sig_oob
           (contains sig_oob "val out_of_boundary_let : Bool" &&
            contains sig_oob "val out_of_boundary_arg : Bool"));
-      "#26: lattice effects join postcondition and recursive traversal (lattice_effects)" >::
-        run_example "lattice_effects";
-      "#26: lattice security meet lower bound and negative join exclusion (lattice_security)" >::
-        run_example "lattice_security";
-      "#26: mixed lattice and integer indices with independent negative controls (lattice_mixed)" >:: (fun () ->
-        run_example "lattice_mixed" ();
-        let src = input_file (example_path "lattice_mixed" ^ ".gadt") in
-        assert_rejects "lattice violation rejected" Lattice_abduction
-          (src ^ "\nlet bad_lat = submit CRead 2");
-        assert_rejects "numeric violation rejected" Num_abduction
-          (src ^ "\nlet bad_num = submit (CBoth (CRead, CWrite)) 0"));
+      run_example
+        ~description:"#26: lattice effects join postcondition and recursive traversal"
+        "lattice_effects";
+      run_example
+        ~description:"#26: lattice security meet lower bound and negative join exclusion"
+        "lattice_security";
+      run_example
+        ~description:"#26: mixed lattice and integer indices with independent negative controls"
+        ~around:(fun run ->
+          run ();
+          let src = input_file (example_path "lattice_mixed" ^ ".gadt") in
+          assert_rejects "lattice violation rejected" Lattice_abduction
+            (src ^ "\nlet bad_lat = submit CRead 2");
+          assert_rejects "numeric violation rejected" Num_abduction
+            (src ^ "\nlet bad_num = submit (CBoth (CRead, CWrite)) 0"))
+        "lattice_mixed";
       "#26: lattice Relay rejected checked and with -no_check, with positive neighbour (lattice_relay)" >:: (fun () ->
         let relay_src = input_file (example_path "lattice_relay" ^ ".gadt") in
         assert_rejects "lattice_relay rejected with default checking" Reachable_assert relay_src;
