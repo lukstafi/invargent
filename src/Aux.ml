@@ -12,10 +12,12 @@ let (%) f g x = f (g x)
 let (%>) f g x = g (f x)
 let (|>) x f = f x
 
-let rec gcd a b =
-  if b > a then gcd b a
-  else if b = 0 then a
-  else gcd b (a mod b)
+let gcd a b =
+  (* Take the magnitude at the end so [min_int] can go through the same
+     remainder steps as other inputs. *)
+  let rec loop a b =
+    if b = 0 then abs a else loop b (a mod b) in
+  loop a b
 
 let lcm a b = (a * b) / gcd a b
 

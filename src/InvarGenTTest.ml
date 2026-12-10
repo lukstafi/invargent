@@ -29,9 +29,7 @@ let signature_tokens text =
 let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
-let example_path name =
-  let path = "./examples/" ^ name in
-  if Sys.file_exists (path ^ ".gadt") then path else "../examples/" ^ name
+let example_path = TestFixtures.example_path
 
 let floor_dir () =
   if Sys.file_exists "./bench/floor" then "./bench/floor"
@@ -346,11 +344,18 @@ let test_case ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_s
   Defs.nodeadcode := old_nodeadcode;
   Invariants.timeout_count := old_iterations_timeout
 
-let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode name () =
+let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name () =
   test_case ?test_annot ?cmp_sig ?full_annot ?nodeadcode
     ~after:(fun out ->
+      let command = "ocaml -noinit " ^ Filename.quote (out ^ ".ml") in
+      let command = match expect_exn with
+        | None -> command
+        | Some name ->
+          (* The toplevel can wrap an uncaught exception report across lines. *)
+          command ^ " 2>&1 | tr '\\n' ' ' | grep -q " ^
+          Filename.quote ("Exception: *" ^ name) in
       assert_equal ~printer:string_of_int 0
-        (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
+        (Sys.command command))
     name ()
 
 let infer_source ?check source =
@@ -864,13 +869,8 @@ let tests =
           (Source "definition of diverge is not a value")
           (input_file (example_path "diverging_result" ^ ".gadt")));
       "#9: a function whose only arm is unreachable keeps its result type" >::
-        (* Running the program applies [only] to [Pick 0], which its only
-           arm's guard rejects. The toplevel may break its report of the
-           uncaught exception across lines. *)
-        test_case ~test_annot:true ~nodeadcode:false ~after:(fun out ->
-            assert_equal ~printer:string_of_int 0
-              (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml") ^
-                            " 2>&1 | tr '\\n' ' ' | grep -q 'Exception: *Match_failure'")))
+        (* [Pick 0] fails the guard on [only]'s sole arm. *)
+        run_example ~test_annot:true ~nodeadcode:false ~expect_exn:"Match_failure"
           "only_guarded_arm";
       "arithmetic abduction combines independent premise rows" >::
         run_example "joint_affine_abduction";
