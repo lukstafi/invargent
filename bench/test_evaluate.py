@@ -22,6 +22,8 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
 diffing, `evaluate.py` doctests, and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
+With CI's warning setting, the smoke wrappers read only lines beginning
+with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
@@ -97,9 +99,7 @@ def run_bench(script, cli_args, env):
         text=True,
         timeout=180,
     )
-    # CPython reports these exceptions on stderr when a file finalizer
-    # raises, and the child can still exit successfully. Read only the
-    # unclosed-file diagnostic from these two drivers' captured stderr.
+    # A file finalizer can raise without changing the child's exit status.
     if any(line.startswith("ResourceWarning: unclosed file ")
            for line in proc.stderr.splitlines()):
         raise AssertionError(proc.stderr)
@@ -4416,7 +4416,8 @@ class ParityTallyTest(unittest.TestCase):
                     gadt = argv[-1]
                     name = gadt[:-5]
                     is_new = "-new_search" in argv
-                    mode = open({mode_file!r}, encoding="utf-8").read().strip()
+                    with open({mode_file!r}, encoding="utf-8") as f:
+                        mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
                     if mode == "unknown_option" and is_new:
@@ -4432,7 +4433,8 @@ class ParityTallyTest(unittest.TestCase):
                         print("No answer in num: numerical abduction failed")
                         sys.exit(2)
                     target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
-                    sig = open(target_path, encoding="utf-8").read()
+                    with open(target_path, encoding="utf-8") as f:
+                        sig = f.read()
                     with open(name + ".gadti", "w", encoding="utf-8") as out:
                         out.write(sig)
                     sys.exit(0)
