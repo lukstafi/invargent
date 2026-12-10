@@ -2841,6 +2841,9 @@ let validate_incr ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a =
 
 (* Keep existing choices for a successful item. Only a failed item that
    encountered a numeric opportunity replays its search with affine fits.
+   If the checker refuted the failed answer, the opportunity must also be
+   [Possible]. A [Redundant] fit leaves the inferred equations unchanged,
+   so its replay would return the refuted answer again.
    Only {!Proposer.with_fits} writes these references. *)
 type opportunity = Unseen | Redundant | Possible
 type search_mode = Ordinary | Observe of opportunity ref | Recover
