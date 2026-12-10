@@ -2221,7 +2221,7 @@ test (let rec g : Integer = 1 in g)
                 ignore (Unix.lseek fd 0 Unix.SEEK_SET);
                 assert_equal ~msg:"the open descriptor of a redirected file sees the text"
                   "let y = 1\n" (read_all fd))));
-      "#441: an export refuses a read-only file and writes a FIFO in place" >:: (fun () ->
+      "#441: an export refuses a read-only file and writes in place where it cannot rename" >:: (fun () ->
         with_export_dir (fun dir ->
             let path = Filename.concat dir "prog.gadti" in
             write_text_file path "val f : Int\n";
@@ -2231,7 +2231,16 @@ test (let rec g : Integer = 1 in g)
               assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.EACCES))
                 (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "x");
               assert_equal ~msg:"a read-only file keeps its text"
-                "val f : Int\n" (input_file path));
+                "val f : Int\n" (input_file path);
+              (* A writable file in a directory that refuses new files. *)
+              let locked = Filename.concat dir "locked" in
+              Unix.mkdir locked 0o755;
+              let inside = Filename.concat locked "prog.gadti" in
+              write_text_file inside "val f : Int\n";
+              Unix.chmod locked 0o555;
+              InvarGenT.write_file_atomically inside Format.pp_print_string "val g : Int";
+              assert_equal ~msg:"a read-only directory's file is written in place"
+                "val g : Int\n" (input_file inside));
             let fifo = Filename.concat dir "out.ml" in
             Unix.mkfifo fifo 0o644;
             let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in

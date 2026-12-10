@@ -71,20 +71,20 @@ let check_annotated annot =
 
 (** Prints [x] with [printer] to [path] so that a reader of a regular file
     never finds partial text there. Recognised destinations (closed):
-    - [path] absent, or a regular file that is not a symbolic link: the
-      text goes into a temporary sibling in the same directory, which is
-      renamed onto [path] after it closes. A write that raises removes the
-      sibling and leaves [path] as it was; a killed process leaves at most
-      a stray sibling, [<name>.<random>.tmp] ([invargent-export.<random>.tmp]
-      beside a name longer than 240 bytes). A new file gets [open_out]'s
-      permissions. A replaced file must be writable, and keeps its mode
-      bits; its sibling is created with no mode bits beyond the file's.
-      The replacement is a new file, so it may change owner, group and ACLs,
-      and hard links or open descriptors to the old file keep the old text.
-      The directory must be writable.
+    - [path] absent, or a regular file that is not a symbolic link, in a
+      directory that accepts a new file: the text goes into a temporary
+      sibling in that directory, which is renamed onto [path] after it
+      closes. A write that raises removes the sibling and leaves [path] as
+      it was; a killed process leaves at most a stray sibling,
+      [<name>.<random>.tmp] ([invargent-export.<random>.tmp] beside a name
+      longer than 240 bytes). A new file gets [open_out]'s permissions. A
+      replaced file must be writable, and keeps its mode bits; its sibling
+      is created with no mode bits beyond the file's. The replacement is a
+      new file, so it may change owner, group and ACLs, and hard links or
+      open descriptors to the old file keep the old text.
     - anything else (a symbolic link, a FIFO, a device, [/dev/stdout], a
-      descriptor link under [/dev/fd] or [/proc]): written in place through
-      [path], as [open_out] would.
+      descriptor under [/dev/fd] or [/proc], a file whose directory refuses
+      the sibling): written in place through [path], as [open_out] would.
     Errors are raised as [Sys_error]. *)
 let write_file_atomically path printer x =
   let print channel =
@@ -94,23 +94,29 @@ let write_file_atomically path printer x =
   let existing =
     try Some (Unix.lstat path) with Unix.Unix_error (Unix.ENOENT, _, _) -> None
                                   | Unix.Unix_error (err, _, _) -> fail err in
-  match existing with
-  | Some st when st.Unix.st_kind <> Unix.S_REG ->
+  let in_place () =
     let channel = open_out path in
     (try print channel with exn -> close_out_noerr channel; raise exn);
-    close_out channel
+    close_out channel in
+  match existing with
+  | Some st when st.Unix.st_kind <> Unix.S_REG -> in_place ()
   | _ ->
     Option.iter (fun _ ->
         try Unix.access path [Unix.W_OK]
         with Unix.Unix_error (err, _, _) -> fail err) existing;
     let old_perms = Option.map (fun st -> st.Unix.st_perm) existing in
     let name = Filename.basename path in
-    let tmp, channel =
+    (* On macOS, [/dev/fd/<n>] of a regular file reports a regular file;
+       its directory refuses the sibling. *)
+    match
       Filename.open_temp_file
         ~perms:(match old_perms with Some p -> p land 0o777 | None -> 0o666)
         ~temp_dir:(Filename.dirname path)
         (if String.length name <= 240 then name ^ "." else "invargent-export.")
-        ".tmp" in
+        ".tmp"
+    with
+    | exception Sys_error _ -> in_place ()
+    | tmp, channel ->
     try
       Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) old_perms;
       print channel;
