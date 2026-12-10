@@ -233,7 +233,10 @@ def programs(compiler, before):
             print("Skipped reachable_float and numeric_float (require legacy float mode).")
         if before:
             run(before,"old_native",src)
-    print("Verified the full scheme, native executions, and reachable-guard controls.",flush=True)
+    if float_options:
+        print("Verified the full scheme, native and float executions, and both reachable-guard controls.",flush=True)
+    else:
+        print("Verified the full scheme, native executions, and reachable-guard controls.",flush=True)
 
 
 if __name__=="__main__":

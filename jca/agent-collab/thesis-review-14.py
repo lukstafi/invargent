@@ -69,15 +69,16 @@ def main():
             print("Skipped float_crossing and midpoint_rejected (require legacy float mode).")
             return
         floating = as_float(crossing)
-        check("float_crossing", floating, options=float_options)
+        signature = check("float_crossing", floating, options=float_options)
         midpoint = ('\nexternal let half : Num (3/2) = "1.5"\n'
                     'let gap = climb (-1 * half) half 0 0 Z\n')
         check("midpoint_rejected", floating + midpoint, options=float_options, error=ABDUCTION)
+        if signature is None:
+            return
         # Invoke the emitted function directly to observe the bad depth.
         # The typed client above cannot enter it on this input.
-        ml = out / "float_crossing.ml"
-        with ml.open("a") as stream:
-            stream.write("""
+        ml = (out / "float_crossing.ml").read_text()
+        ml += """
 let rec depth n = if n = 0 then Z else S (depth (n-1))
 let () =
   ignore (climb (-1.) 1. 0. 0. (depth 30));
@@ -85,8 +86,8 @@ let () =
   ignore (climb (-1.5) 1.5 0. 0. (depth 8));
   assert (try ignore (climb (-1.5) 1.5 0. 0. (depth 9)); false
           with Assert_failure _ -> true)
-""")
-        subprocess.run(["ocaml", str(ml)], check=True, timeout=30)
+"""
+        subprocess.run(["ocaml", "-stdin"], input=ml, text=True, check=True, timeout=30)
         print("Both endpoints executed at depth 30. The midpoint first failed at depth 9.")
 
 
