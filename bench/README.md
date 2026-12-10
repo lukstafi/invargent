@@ -126,6 +126,8 @@ Set `INVARGENT_SEARCH=new` to run the suite's inference tests with the new searc
 
 Pass the count files of both suite runs from the same revision to `parity_tally.py` with one `--suite-pass-counts PATH` per file. The CSV's `old_suite_max_pass_count` and `new_suite_max_pass_count` columns take the maximum over records for each search and example. An empty cell means the supplied files had no record for that search and example. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
 
+Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run. When cases run an example with different budgets, the maximum combines those cases. A headroom comparison needs the count and budget from the same case.
+
 ## The pre-witness verdict baseline
 
 [`results/pre_witness.csv`](results/pre_witness.csv) records 194 accepted, 6 refuted and 14 undecided programs from `facc6d2`. Six compiler failures and one compiler timeout supply no checker verdict. The comparison above displays the archived source and identifies which pairs use the same recorded fixture and options.
