@@ -518,7 +518,9 @@ let in_path prog =
       dir <> "" && Sys.file_exists (Filename.concat dir prog))
     (String.split_on_char ':' path)
 
-(** When set, every command sent to a solver is copied here. *)
+(** When set, every command sent to a solver is copied here, and every
+    answer read back follows it as a comment line [; -> answer], so the
+    transcript still replays as SMT-LIB. *)
 let log : out_channel option ref = ref None
 
 let send ?(record=true) s cmd =
@@ -536,9 +538,12 @@ let rec read_line s =
   | line ->
     let line = String.trim line in
     if line = "" then read_line s
-    else if String.starts_with ~prefix:"(error" line then
-      raise (Solver_failure (s.name ^ ": " ^ line))
-    else line
+    else (
+      (* [input_line] returns one line, so the answer stays one comment. *)
+      Option.iter (fun ch -> output_string ch ("; -> " ^ line ^ "\n")) !log;
+      if String.starts_with ~prefix:"(error" line then
+        raise (Solver_failure (s.name ^ ": " ^ line))
+      else line)
 
 (* The options and logic of a session. *)
 let configure s =
