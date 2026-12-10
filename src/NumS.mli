@@ -76,7 +76,8 @@ val more_general : bool ref
     a jump at the given threshold with the given height
     i.e. [a*k + a*1_{b<=k}]. Default [`LinThres (2, 2.0)]. *)
 val complexity_scale : [`LinThres of float * float | `Pow of float] ref
-(** Twice as many angles of rotation are tried out for *)
+(** Upper bound on the integer weights used to combine each pair of faces
+    at a ridge in disjunction elimination. Default [3]. *)
 val disjelim_rotations : int ref
 (** How many opti atoms: [x = min(a, b)], [x = max(a, b)] in a
     postcondition. *)

@@ -54,6 +54,31 @@ dune build @doc-private # build the API documentation into _build/default/_doc/_
 dune clean              # remove the build directory
 ```
 
+For a compiler-only build of a pre-Dune revision, start in a separate checkout
+or source export. On `3804807~1`, use the OCaml 5 source edits from `ae3b6fd`
+as a guide. Rename the identifier `nonrec` to `nonrecursive_branch`, replace
+`Pervasives` with `Stdlib` and `Array.create` with `Array.make`, and use
+`String.capitalize_ascii` and `String.uncapitalize_ascii` in place of the old
+functions. Apply the library name changes to the embedded OCaml in any examples
+you plan to run. Use `(lang dune 3.0)` for `dune-project` and add this
+`src/dune`:
+
+```lisp
+(ocamllex Lexer)
+(ocamlyacc Parser)
+(executable
+ (name InvarGenT)
+ (modules (:standard \ Tests TermsTest InferTest OrderSTest NumSTest
+            AbductionTest DisjElimTest InvariantsTest InvarGenTTest))
+ (libraries num)
+ (flags (-g)))
+```
+
+`dune build src/InvarGenT.exe` produces `_build/default/src/InvarGenT.exe`.
+The recipe stops at the compiler executable. To run the old test suite,
+port its OUnit dependencies and see `ae3b6fd` for the changes to comparisons
+of printed output.
+
 The tests give each checker query 10 s of wall-clock time, a limit measured on an Apple M4 Pro. On a machine that is slower per core, a case can come back undecided. `INVARGENT_CHECK_TIMEOUT_MS=60000 dune test` runs the tests with the limit CI uses.
 
 Index variables beginning with `n k i j m l` range over the integers and those beginning with `x y z w` range over the rationals. Datatype declarations name the sort of each index, as in `datatype List : type * int`. Numeric terms are polynomials over index variables: `*` multiplies inside formulas and parenthesized type arguments, while keeping its role as argument separator at the top level of constructor declarations. An integer polynomial also fits a `num` index, and a constraint can relate variables of both sorts. The numeric solver works linearly in the monomials, so equations like `n = k + 1` distribute through products such as `n * m`, while products do not multiply inequalities or generate nonlinear lemmas.
@@ -67,6 +92,11 @@ A definition may carry a written type scheme, as in `let rec f : ∀n[0 ≤ n]. 
 Running `invargent` and the tests also needs the SMT solver [z3](https://github.com/Z3Prover/z3) on `PATH` (`brew install z3`, `apt-get install z3`). Before any file is written, an independent checker regenerates the typing constraint of the annotated program from the plain typing rules and sends each obligation to the solver. Integer indices are SMT `Int` and rational indices are `Real`. When a nonlinear obligation mentions a `num` variable, an `Unsat` answer over `Real` proves validity over the rationals, while a `Sat` answer or a residual `num` existential becomes undecided so irrational solutions cannot pass as rational witnesses or countermodels. One rule goes beyond them: a definition that fails is checked again assuming, for each argument of a datatype type, the bounds on its indices that every value of the datatype satisfies. The checker derives these bounds from the program's constructors itself. An obligation that fails, or that the solver cannot decide, rejects the program and names the branch. Where the search chose a type the program does not record, such as the parameters of a package or the hidden indices of a cyclic value at a use, inference exports its choice and the checker checks the obligation at that choice, without the quantifier. `-no_check` turns the checker off. `-check_solver` picks another solver, such as `cvc5 --incremental`. `-check_rlimit` sets the base resource limit per solver query (default 1000000). Z3 uses ten times this limit for plain queries, `default`, and `qsat`, and a hundred times for `qe`. With the same solver version and a resource limit alone, as with `-check_timeout 0`, queries give the same verdict across machines. `-check_timeout` sets a time limit in milliseconds for each solver query and a shared budget for diagnosis queries (default 10000). Under z3, each tactic of a quantified query's portfolio gets the full limit, so one query can take up to three times `-check_timeout`. An obligation that requires several queries (such as term-witness checks for order or lattice existentials) can take several times that. With `-check_timeout 0`, the solver's resource limit alone bounds each query, including diagnosis. `-check_log` writes the solver session to a file.
 
 By default, `invargent foo.gadt` writes `foo.gadti` and `foo.ml` beside the input and compiles `foo.ml` with `ocamlc -c`. If `foo.ml` already exists, `invargent` leaves it untouched without verifying it unless `-overwrite_ml` is passed. If `ocamlc` rejects a generated `.ml`, `invargent` moves the failing file to `foo.ml.failed` for inspection and exits non-zero, so a rerun without `-overwrite_ml` regenerates and rechecks it. `-no_ml` skips OCaml export, and `-no_verif` skips compilation.
+
+To reproduce an annotated `.ml.target`, use `-full_annot -overwrite_ml` and
+the inference options of that fixture's `test_case`. For example,
+`only_guarded_arm` also needs `-allow_dead_code`. The comparison allows
+differences in layout.
 
 `-horn file.smt2` writes the typing constraint as constrained Horn clauses in SMT-LIB 2, for CHC solvers such as Spacer (`z3 fp.engine=spacer`). The clauses keep the type shapes of the inferred answer. Each inferred numeric constraint becomes an unknown predicate: the precondition of a definition and the constraint of an existential type. A type scheme given in the source, on a toplevel or a local definition, stays as written. The file's header names each predicate and counts the clauses with an existential head, which ordinary CHC solvers do not accept. Integer-only nonlinear programs export with `; Arithmetic: nonlinear.` in the header; nonlinear rational programs are refused before writing a file so irrational models cannot enter the clauses. A CHC solver finds some solution, not the weakest one. So each definition that no later definition uses starts from the precondition InvarGenT inferred for it. `-horn_entry any` starts it from every input instead, and `-horn_entry none` gives it no start. `-horn_model model.smt2` checks a solver's solution, the `define-fun`s of its model, with the checker's solver. `-horn_check_answer` checks that InvarGenT's own answer solves the clauses, so the export asks no more than the problem InvarGenT solved. `-horn_int` writes, and checks solutions of, the integer reading of the clauses for solvers without reliable rational arithmetic, such as Eldarica. `bench/evaluate.py` runs all of this over the examples and tabulates the results (see `bench/README.md`).
 
