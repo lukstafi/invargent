@@ -2320,7 +2320,17 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
             self.assertIn("**Of the 2 problems, 1 received an unsat verdict", md)
-            self.assertIn("| tier | problems | export text differs |", md)
+            # The blank entries_differ cell counts as not compared, under the
+            # legacy column label.
+            self.assertIn(
+                "| tier | problems | export text differs | answer stops at an entry |"
+                " unsat by some solver | unsat by every solver | spacer, inferred |"
+                " spacer, any |\n"
+                "|---|---|---|---|---|---|---|---|\n"
+                "| sprint | 2 | 1 (1 not compared) |",
+                md,
+            )
+            self.assertIn("| all | 2 | 1 (1 not compared) |", md)
             self.assertIn("differ textually (including binder numbering", md)
             self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
