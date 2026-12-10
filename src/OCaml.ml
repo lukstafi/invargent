@@ -443,7 +443,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
       | eqs', bindings -> eqs', bindings @ env
       | exception Ocaml_type_clash _ -> eqs, env in
     infer_oty ctx env' eqs' scope_tvars e2
-  | Lam _ | ExLam _ | AssertFalse _ | RuntimeFailure _ -> None
+  | Lam _ | ExLam _ | AssertFalse _ | RuntimeFailure _ | Hole _ -> None
 
 let build_ocaml_ctx constrs prog =
   let prim_typs =
@@ -551,7 +551,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann in
       postprocess_lam ~scrut_anchored:is_anchored ~body_anchored:is_anchored
         env eqs scope_tvars id_names ann cls loc scrut_oty body_expected
-    | AssertFalse _ as e -> e
+    | (AssertFalse _ | Hole _) as e -> e
     | RuntimeFailure (e, loc) ->
       RuntimeFailure (aux ~anchored:false ~expected:None env eqs scope_tvars id_names e, loc)
     (* Assertions are statically guaranteed to hold. *)
@@ -955,6 +955,13 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
   | [] -> ()
 
 let pr_ml ~funtys ~lettys ppf prog =
+  (* An incomplete program has no OCaml export; refuse before printing
+     anything (#432). *)
+  (match List.concat_map annot_item_holes prog with
+   | loc :: _ ->
+     raise (Report_toplevel
+              ("typed hole: no OCaml is written for an incomplete program", Some loc))
+   | [] -> ());
   let types = List.fold_left (fun types -> function
       | ITypConstr (_, name, _, _) | IPrimTyp (_, name, _, _, _) -> CNames.add name types
       | _ -> types) init_types prog in

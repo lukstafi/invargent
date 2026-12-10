@@ -143,7 +143,7 @@ let ex_intro_elim e =
     | ExLam _ -> true
     | Letrec (_, _, _, _, e2, _) -> aux e2
     | Letin (_, _, _, e2, _) -> true
-    | AssertFalse _ -> true
+    | AssertFalse _ | Hole _ -> true
     | RuntimeFailure _ -> true
     | AssertLeq (_, _, e, _)
     | AssertEqty (_, _, e, _) -> aux e in
@@ -212,7 +212,7 @@ let normalize_with_target ?target e =
               aux ?target k' e2, lc)
     | _, _, Letin (docu, p, e1, e2, lc) ->
       Letin (docu, p, aux None e1, aux ?target k' e2, lc)
-    | _, _, (AssertFalse _ as e) -> e
+    | _, _, ((AssertFalse _ | Hole _) as e) -> e
     | _, _, RuntimeFailure (e, lc) -> RuntimeFailure (aux None e, lc)
     | _, _, AssertLeq (e1, e2, range, lc) ->
       AssertLeq (e1, e2, aux ?target k' range, lc)
@@ -245,7 +245,7 @@ let rewrite_matches transform e tests =
       | AssertLeq (a, b, body, loc) -> AssertLeq (value a, value b, tail body, loc)
       | AssertEqty (a, b, body, loc) -> AssertEqty (value a, value b, tail body, loc)
       | RuntimeFailure (msg, loc) -> RuntimeFailure (value msg, loc)
-      | (Var _ | Num _ | String _ | AssertFalse _) as e -> e in
+      | (Var _ | Num _ | String _ | AssertFalse _ | Hole _) as e -> e in
     transform consumed expr
   and visit_arm (p, gs, body) =
     p, List.map (fun (a, b) -> visit true a, visit true b) gs, visit false body in
@@ -264,7 +264,7 @@ let branch_packages e tests =
     | Letrec (doc, sch, x, v, body, loc) -> Letrec (doc, sch, x, v, pack k body, loc)
     | AssertLeq (a, b, body, loc) -> AssertLeq (a, b, pack k body, loc)
     | AssertEqty (a, b, body, loc) -> AssertEqty (a, b, pack k body, loc)
-    | (AssertFalse _ | RuntimeFailure _) as e -> e
+    | (AssertFalse _ | RuntimeFailure _ | Hole _) as e -> e
     | value -> pack_value k value in
   let move _ = function
     | Letin (None, PVar ("xcase", _), (App (Lam _, _, _) as cases),
@@ -449,7 +449,7 @@ let rec has_written_local (e : uexpr) =
     List.exists (fun (a, b) -> has_written_local a || has_written_local b) guards
     || has_written_local body in
   match e with
-  | Var _ | Num _ | String _ | AssertFalse _ -> false
+  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
   | Letrec (_, Some _, _, _, _, _) -> true
   | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_written_local a
   | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, None, _, a, b, _)
@@ -569,7 +569,7 @@ let annotate_lam_clauses = function
    all end in [assert false]). Both match exhaustively over [Terms.expr]. *)
 let rec evals_to_assert_false = function
     | AssertFalse _ -> true
-    | Var _ | Num _ | String _ | Lam _ | ExLam _ -> false
+    | Var _ | Num _ | String _ | Lam _ | ExLam _ | Hole _ -> false
     | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
       evals_to_assert_false arg
       || (cls <> [] && List.for_all (fun (_, _, e) -> evals_to_assert_false e) cls)
@@ -584,7 +584,7 @@ let rec evals_to_assert_false = function
 
 let rec ends_in_assert_false = function
     | AssertFalse _ -> true
-    | Var _ | Num _ | String _ -> false
+    | Var _ | Num _ | String _ | Hole _ -> false
     | NumAdd (e1, e2, _) ->
       evals_to_assert_false e1 || evals_to_assert_false e2
     | NumCoef (_, e, _) | RuntimeFailure (e, _) -> evals_to_assert_false e
@@ -720,6 +720,23 @@ let necessary_contract gamma anchor body =
 type guard_observation =
   | Evaluated of cnstrnt
   | Entered_let of cnstrnt * typ * atom * (cns_name * formula) list
+  | Rigid of VarSet.t
+  (** The variables of an enclosing local written scheme, which a hole in
+      its definition cannot choose (#432); built only for hole reports. *)
+
+(* What constraint generation saw at a hole (#432): its expected type, the
+   observations of the enclosing patterns, guards and lets, the atoms of the
+   constructor applications and calls whose arguments hold it, and the
+   environment. The hole itself contributes no constraint, so these are
+   captured here rather than read back from the constraint. *)
+type hole_observation = {
+  hole_loc : loc;
+  hole_goal : typ;
+  hole_scope : guard_observation Lazy.t list;
+  hole_requires : formula ref;
+  hole_gamma : (string * typ_scheme) list;
+  hole_outer : (string * typ_scheme) list;
+}
 
 (* Keep necessary first-order observations. Existential names are fresh per
    occurrence. A plain let binds the RHS itself. A package supplies its local
@@ -745,7 +762,8 @@ let guard_context contracts observations =
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
       let facts, openings = collect acc cn in
-      facts, (rhs, plain, packages, A []) :: openings in
+      facts, (rhs, plain, packages, A []) :: openings
+    | Rigid _ -> acc in
   let rec close (facts, openings) =
     let solved = unify ~use_quants:false empty_q facts in
     let open_one ((added, waiting) as acc) ((rhs, plain, packages, sub) as opening) =
@@ -937,7 +955,15 @@ let value_patterns families relevant e arrow =
     | _ -> [] in
   collect (arg_types arrow) e
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ~erase_bodies arities gamma e t =
+(* The atoms a constraint asserts unconditionally, not those under a
+   premise, a universal binder or a disjunction. *)
+let rec shallow_atoms acc = function
+  | A atoms -> List.rev_append atoms acc
+  | And cns -> List.fold_left shallow_atoms acc cns
+  | Ex (_, cn) | Impl ([], cn) -> shallow_atoms acc cn
+  | All _ | Or _ | Impl _ | ArmCheck _ -> acc
+
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?(written=[]) ~erase_bodies arities gamma e t =
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -954,6 +980,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | e -> lambda_depth e in
   let elim_extype = ref [] and preserve = ref [] in
   let collecting = match erase_bodies with Collect_guards _ -> true | _ -> false in
+  (* A hole's report reads the same observations that guard collection
+     builds (#432). *)
+  let observing = collecting || holes <> None in
+  let gamma0 = gamma in
   (* Only a saturated reference to this recursive binding gets a paired
      opening. A local binding with the same spelling has its own scheme. *)
   let rec paired_call gamma depth = function
@@ -967,7 +997,30 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                other renaming)
        | _ -> None)
     | _ -> None in
-  let rec aux_in scope ?(in_neg=false) ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
+  let rec call_head = function
+    | App (f, _, _) -> call_head f
+    | Var _ -> true
+    | _ -> false in
+  let rec aux_in scope ?in_neg ?scrutinee ?operator ?call gamma t e =
+    match holes with
+    | None -> aux_gen scope ?in_neg ?scrutinee ?operator ?call gamma t e
+    | Some recorded ->
+      let before = !recorded in
+      let (cn, _) as result =
+        aux_gen scope ?in_neg ?scrutinee ?operator ?call gamma t e in
+      (match e with
+       | Cons _ | App _ when !recorded != before && (match e with App _ -> call_head e | _ -> true) ->
+         (* A hole among the arguments of a constructor or a call must meet
+            what that application asserts. *)
+         let atoms = shallow_atoms [] cn in
+         let rec attach = function
+           | l when l == before -> ()
+           | h :: rest -> h.hole_requires := atoms @ !(h.hole_requires); attach rest
+           | [] -> () in
+         attach !recorded
+       | _ -> ());
+      result
+  and aux_gen scope ?(in_neg=false) ?scrutinee ?operator ?call gamma t e : cnstrnt * iexpr =
     let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
@@ -1057,7 +1110,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
       let (cn1, e1), (cn2, e2) = match e1 with
-        | Lam _ when collecting ->
+        | Lam _ when observing ->
           (* A literal lambda enters its body after the argument returns.
              Generate the function first to retain the normal variable order. *)
           let argument = ref (And []) in
@@ -1096,6 +1149,23 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Ex (vars_of_list [a1; a2], cn),
       Lam ((a1, a2), cls, loc)
     | AssertFalse loc as e -> A [CFalse loc], e
+    | Hole loc as e ->
+      (* Typed at the expected type, as [assert false] is without the
+         [CFalse] (#432). *)
+      (match holes with
+       | None -> ()
+       | Some recorded ->
+         let rec split acc g =
+           if g == gamma0 then List.rev acc, g
+           else match g with
+             | b :: rest -> split (b :: acc) rest
+             | [] -> List.rev acc, [] in
+         let locals, outer = split [] gamma in
+         recorded := {
+           hole_loc = loc; hole_goal = t; hole_scope = scope;
+           hole_requires = ref []; hole_gamma = locals; hole_outer = outer;
+         } :: !recorded);
+      A [], e
     | RuntimeFailure (e, loc) ->
       let cn, e = aux gamma ty_string e in
       cn, RuntimeFailure (e, loc)
@@ -1174,7 +1244,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let gamma =
         (x, (VarSet.elements anchor_vars @ vs, chi_b :: signature_shape @ sig_cn, tb))
         :: gamma in
-      let cn1, e1 = aux gamma anchor e1 in
+      (* A hole in the definition may assume its written precondition. Guard
+         collection keeps its own observations. *)
+      let def_scope = if holes <> None
+        then lazy (Rigid (vars_of_list vs))
+             :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
+        else scope in
+      let cn1, e1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
       let cn2, e2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
@@ -1195,7 +1271,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A variable pattern binds this ordinary value at the same monotype.
          Keep the binding in scope for every use of the alias. *)
       let value_cn, rhs = aux gamma ta rhs in
-      let body_scope = if collecting then lazy (Evaluated value_cn) :: scope else scope in
+      let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
       let body_cn, body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
       Ex (VarSet.singleton a, cn_and value_cn body_cn),
@@ -1225,7 +1301,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          The exported predicate must certify the whole family before use. *)
       let packages = ref [] in
       let plain = Eqty (tb0, ta0, loc) in
-      let body_scope = if collecting then
+      let body_scope = if observing then
           lazy (Entered_let (cn1, ta0, plain, !packages)) :: scope else scope in
       (* A refutable constructor pattern in [let] is a one-arm match, so it
          gets the same unreachability check unless [e1] unconditionally
@@ -1271,7 +1347,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                     Eqty (tb0,value,loc) :: premises @ post @ phi
                   | _ -> bs,entered)
                | _ -> bs,entered in
-             if collecting then packages := (k, entered) :: !packages;
+             if observing then packages := (k, entered) :: !packages;
              bs, pcn, entered, trigger)
           !all_ex_types in
       let altcn = A [NotEx (ta0, loc)] in
@@ -1327,8 +1403,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       count pr_ty t1 pr_ty t2 pr_ty t3 pr_vars bs pr_formula prem; *]*)
     let gamma' = List.map typ_to_sch env @ gamma in
     let returned = ref (And [], []) in
-    let pattern_scope = if collecting then lazy (Evaluated (A prem)) :: scope else scope in
-    let body_scope = if not collecting || guards = [] then pattern_scope else
+    let pattern_scope = if observing then lazy (Evaluated (A prem)) :: scope else scope in
+    let body_scope = if not observing || guards = [] then pattern_scope else
         lazy (let evaluation, tests = !returned in Evaluated (And [evaluation; A tests])) :: pattern_scope in
     (* An arm of real code is never erased: it must type-check (#6, #12).
        A path ending in [assert false] keeps its negative obligation, and
@@ -1344,8 +1420,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let (g_as, g_concl, g_cond), checked_guards = fold_map
         (fun (g_as, g_concl, g_cond) (e1,e2) ->
            let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
-           let cn1,e1 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a1])) e1
-           and cn2,e2 = aux_in pattern_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+           (* A hole in an operand is evaluated after the comparisons before
+              it passed. Guard collection keeps its own observations. *)
+           let operand_scope =
+             if holes = None || g_cond = [] then pattern_scope
+             else lazy (Evaluated (And [g_concl; A g_cond])) :: pattern_scope in
+           let cn1,e1 = aux_in operand_scope gamma' (TCons (integertype, [TVar a1])) e1
+           and cn2,e2 = aux_in operand_scope gamma' (TCons (integertype, [TVar a2])) e2 in
            (add_vars [a1; a2] g_as,
             cn_and (cn_and cn1 cn2) g_concl,
             Terms.A (Num_atom (NumDefs.Leq
@@ -1395,7 +1476,26 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     (if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
     (p, checked_guards, e) in
 
-  let cn = aux_in [] gamma t e in
+  (* A hole's report starts from the definition's written premises. *)
+  let scope0 = match holes, written with
+    | Some _, _ :: _ -> [lazy (Evaluated (A written))]
+    | _ -> [] in
+  let cn = aux_in scope0 gamma t e in
+  (* Keep every variable a hole's report will name (#432). *)
+  Option.iter (List.iter (fun h ->
+      let observed = List.concat_map (fun o ->
+          match Lazy.force o with
+          | Evaluated cn -> shallow_atoms [] cn
+          | Entered_let (cn, rhs, plain, packages) ->
+            Eqty (rhs, rhs, dummy_loc) :: plain
+            :: shallow_atoms (List.concat_map snd packages) cn
+          | Rigid vs ->
+            VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs [])
+          h.hole_scope in
+      let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
+          (VarSet.union (fvs_typ h.hole_goal)
+             (fvs_formula (observed @ !(h.hole_requires)))) h.hole_gamma in
+      preserve := VarSet.elements vs @ !preserve)) (Option.map (!) holes);
   cn, elim_extype, !preserve
 
 (* Once a package introduction disappears, regenerate the item's let
@@ -1410,18 +1510,27 @@ let rec with_live_packages mode generate =
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ?package_openings ~erase_bodies gamma e t =
-  with_live_packages erase_bodies (fun () ->
-      constr_gen_expr_with_arities ?package_openings ~erase_bodies (Hashtbl.create 2) gamma e t)
+(* A retry of [with_live_packages] generates again: forget the holes the
+   abandoned attempt recorded. *)
+let restarting holes generate =
+  match holes with
+  | None -> generate
+  | Some recorded ->
+    let saved = !recorded in
+    fun () -> recorded := saved; generate ()
+
+let gen_expr ?package_openings ?holes ?written ~erase_bodies gamma e t =
+  with_live_packages erase_bodies (restarting holes (fun () ->
+      constr_gen_expr_with_arities ?package_openings ?holes ?written ~erase_bodies (Hashtbl.create 2) gamma e t))
 
 let constr_gen_expr gamma e t = gen_expr ~erase_bodies:Keep_bodies gamma e t
 
-let constr_gen_tests ?package_openings ~erase_bodies ~arities gamma tests =
+let constr_gen_tests ?package_openings ?holes ~erase_bodies ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ~erase_bodies arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ~erase_bodies arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -1484,7 +1593,7 @@ let observed_bands arrow body bands =
     | NumCoef (_,a,_) | RuntimeFailure (a,_) -> child a
     | Cons (_,xs,_) -> List.iter child xs
     | AssertLeq (a,b,c,_) | AssertEqty (a,b,c,_) -> child a; child b; visit env args c
-    | Num _ | String _ | AssertFalse _ -> () in
+    | Num _ | String _ | AssertFalse _ | Hole _ -> () in
   if List.exists (function Between (Literal _,Literal _) | At_least (Literal _) | At_most (Literal _) -> false | _ -> true) bands then
     visit [] (List.map (fun t -> Some t) (arg_types arrow)) body;
   let resolve = function Literal n -> NumDefs.Cst (n,1)
@@ -1520,7 +1629,7 @@ let prefer_unreachable ~fail retry =
   if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
   then retry else fail
 
-let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
+let gen_letrec ?paired_openings ?package_openings ?holes ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -1561,7 +1670,9 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
       Some (def_typ,def_typ,other) in
   let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ~value_patterns ~erase_bodies arities gamma e anchor in
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes
+      ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
+      ~value_patterns ~erase_bodies arities gamma e anchor in
   let def_cn =
     (* A local written scheme may name this definition's written variables,
        so its body goes under their binder. *)
@@ -1583,13 +1694,13 @@ let gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precon
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ~erase_bodies ~arities gamma tests in
+    constr_gen_tests ?package_openings ?holes ~erase_bodies ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
 
-let constr_gen_letrec ?paired_openings ?package_openings ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
-  with_live_packages erase_bodies (fun () -> gen_letrec ?paired_openings ?package_openings ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
+let constr_gen_letrec ?paired_openings ?package_openings ?holes ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+  with_live_packages erase_bodies (restarting holes @@ fun () -> gen_letrec ?paired_openings ?package_openings ?holes ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
 let rec erase_index_args extra = function
   | TVar v as t when var_sort v = Type_sort -> t
@@ -1600,11 +1711,11 @@ let rec erase_index_args extra = function
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
-let constr_gen_let ?package_openings ~erase_bodies gamma p e ta =
+let constr_gen_let ?package_openings ?holes ?written ~erase_bodies gamma p e ta =
   let is_arm = refutable_pat p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ~erase_bodies gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?written ~erase_bodies gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -1647,7 +1758,7 @@ type program = ((int * Defs.loc) list * Terms.struct_item) list
 let can_erase_guarded_bodies prog =
   let rec exact = function
     | NumAdd _ | NumCoef _ -> false
-    | Var _ | Num _ | String _ | AssertFalse _ -> true
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> true
     | App (a,b,_) | Letrec (_,_,_,a,b,_) | Letin (_,_,a,b,_) -> exact a && exact b
     | Cons (_,args,_) -> List.for_all exact args
     | Lam (_,arms,_) | ExLam (_,arms,_) -> List.for_all (fun (_,guards,body) ->
@@ -1867,6 +1978,7 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
       VarSet.union evs1 evs2,
       Letin (docu, p, e1, e2, lc)
     | AssertFalse lc -> VarSet.empty, AssertFalse lc
+    | Hole lc -> VarSet.empty, Hole lc
     | RuntimeFailure (e, lc) ->
       let evs, e = aux ws e in
       evs, RuntimeFailure (e, lc)
@@ -1905,6 +2017,332 @@ let annotate_expr_with_scopes q res_sb chi_sb nice_sb top_names (e : iexpr)
 
 let annotate_expr q res_sb chi_sb nice_sb e : texpr =
   fst (annotate_expr_with_scopes q res_sb chi_sb nice_sb VarSet.empty e)
+
+(** {3 Hole reports (#432)} *)
+
+(* Resolve what generation observed at each hole with the committed
+   answer: [sb] is its substitution before the naming [nice_sb], and
+   [chi_sb] its predicate solutions. A hole whose goal is a variable that
+   nothing names has any type, unless a written scheme quantifies it. *)
+(* Combine the like summands of a linear term, as substitution leaves
+   [n + -1 + 1]. *)
+let num_term t = Alien (Num_term t)
+
+(* A linear term as its coefficients and constant, or [None] if it holds
+   a product. *)
+let linear_of_term t =
+  let open Num in
+  let exception Nonlinear in
+  let rec flat (vars, cst as acc) = function
+    | NumDefs.Add sum -> List.fold_left flat acc sum
+    | NumDefs.Cst (j, k) -> vars, cst +/ (num_of_int j // num_of_int k)
+    | NumDefs.Lin (j, k, v) ->
+      let c = num_of_int j // num_of_int k in
+      (match List.assoc_opt v vars with
+       | Some c' -> (v, c' +/ c) :: List.remove_assoc v vars
+       | None -> (v, c) :: vars), cst
+    | NumDefs.Mul _ -> raise Nonlinear in
+  try
+    let vars, cst = flat ([], num_of_int 0) t in
+    Some (List.rev (List.filter (fun (_, c) -> sign_num c <> 0) vars), cst)
+  with Nonlinear -> None
+
+let term_of_linear (vars, cst) =
+  let open Num in
+  let frac c = match NumDefs.source_fraction_opt c with
+    | Some jk -> jk | None -> raise Not_found in
+  let summands =
+    List.map (fun (v, c) -> let j, k = frac c in NumDefs.Lin (j, k, v)) vars
+    @ (if sign_num cst = 0 then [] else let j, k = frac cst in [NumDefs.Cst (j, k)]) in
+  match summands with
+  | [] -> NumDefs.Cst (0, 1)
+  | [t] -> t
+  | ts -> NumDefs.Add ts
+
+(* Combine the like summands of a linear term, as substitution leaves
+   [n + -1 + 1]. *)
+let norm_num_term t =
+  match linear_of_term t with
+  | Some lin -> (try term_of_linear lin with Not_found -> t)
+  | None -> t
+
+let rec norm_num_typ = function
+  | TVar _ as t -> t
+  | TCons (n, args) -> TCons (n, List.map norm_num_typ args)
+  | Fun (a, b) -> Fun (norm_num_typ a, norm_num_typ b)
+  | Alien (Num_term t) -> Alien (Num_term (norm_num_term t))
+  | Alien _ as t -> t
+
+let norm_num_atom = function
+  | Terms.A (Num_atom a) ->
+    let n = norm_num_term in
+    Terms.A (Num_atom (match a with
+        | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
+        | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
+        | NumDefs.Opti (t1, t2, lc) -> NumDefs.Opti (n t1, n t2, lc)
+        | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)))
+  | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
+  | atom -> atom
+
+let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observations =
+  (* The scheme annotation selected for each local [let rec], keyed by its
+     definition's location, which its predicate variable carries. *)
+  let local_schemes = Hashtbl.create 8 in
+  let rec collect = function
+    | Letrec (_, (sch, _, _), _, e1, e2, _) ->
+      Hashtbl.replace local_schemes (expr_loc e1) sch; collect e1; collect e2
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect a
+    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) -> collect a; collect b
+    | Cons (_, args, _) -> List.iter collect args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> collect a; collect b; collect c
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, guards, body) ->
+          List.iter (fun (a, b) -> collect a; collect b) guards; collect body) cls in
+  List.iter (function
+      | ILetRecVal (_, _, e, _, tests, _, _, _) -> List.iter collect (e :: tests)
+      | ILetVal (_, _, e, _, _, _, _, _) -> collect e
+      | _ -> ()) annotated;
+  let selected_local phi = List.find_map (function
+      | PredVarU (_, _, lc) -> Hashtbl.find_opt local_schemes lc
+      | _ -> None) phi in
+  (* [generalized] collects the copies of a predicate solution's own
+     variables, which a local scheme quantifies. *)
+  let inst_pred ?(generalized = ref VarSet.empty) = function
+    | PredVarU (i, t, _) ->
+      (match List.assoc_opt i chi_sb with
+       | Some (vs, phi) ->
+         let fresh, renaming = freshening vs in
+         generalized := add_vars fresh !generalized;
+         sb_phi_unary t (hvsubst_formula renaming phi)
+       | None -> [])
+    | PredVarB (i, t1, t2, _) ->
+      (* The postcondition of a package the definition itself infers. *)
+      (match List.assoc_opt i chi_sb with
+       | Some (vs, phi) ->
+         let _, renaming = freshening vs in
+         (try sb_phi_binary t1 t2 (hvsubst_formula renaming phi)
+          with Assert_failure _ -> [])
+       | None -> [])
+    | (Eqty _ | Terms.A _ | CFalse _) as atom -> [atom]
+    | NotEx _ | RetType _ -> [] in
+  let resolve ?generalized phi = concat_map (inst_pred ?generalized) (subst_formula sb phi) in
+  let observed = function
+    | Evaluated cn -> shallow_atoms [] cn
+    | Entered_let (cn, rhs, plain, packages) ->
+      (* As [guard_context] does: the answer says which way the [let] was
+         entered, by a plain binding or by opening a package. *)
+      let entered = match subst_typ sb rhs with
+        | TCons ((Extype _ as tag), _) when List.mem_assoc tag packages ->
+          List.assoc tag packages
+        | _ -> [plain] in
+      shallow_atoms entered cn
+    | Rigid _ -> [] in
+  let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
+  let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
+  let others phi = List.filter (function Terms.A (Num_atom _) | Eqty _ -> false | _ -> true) phi in
+  let sep_formula sep =
+    List.map (fun a -> Terms.A (Num_atom a)) sep.cnj_num
+    @ List.map (fun a -> Terms.A (Order_atom a)) sep.cnj_ord
+    @ List.map (fun a -> Terms.A (Lattice_atom a)) sep.cnj_lat in
+  let report h =
+    let given = resolve (List.concat_map (fun o -> observed (Lazy.force o)) h.hole_scope) in
+    let requires = resolve !(h.hole_requires) in
+    let given_sep = unify ~use_quants:false empty_q given in
+    let typ_sb = given_sep.cnj_typ in
+    let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
+    let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
+    let solve_typ t = subst_typ typ_sb (subst_typ sb t) in
+    let simplify_over visible phi =
+      let num = List.map (fun a -> Terms.A (Num_atom a))
+          (numeric (subst_formula typ_sb phi)) in
+      let rec eliminate num =
+        (* An equation where a hidden variable has coefficient 1 or -1
+           defines it. *)
+        let defines = function
+          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+            (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
+             | None -> None
+             | Some (vars, cst) ->
+               List.find_map (fun (v, c) ->
+                   if VarSet.mem v visible || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
+                   else
+                     let rest = List.remove_assoc v vars in
+                     let scale x = Num.div_num (Num.minus_num x) c in
+                     let rest = List.map (fun (w, d) -> w, scale d) rest and cst = scale cst in
+                     (* An integer variable is replaced only by an integral
+                        term, or its integrality would be lost. *)
+                     if var_sort v <> Num_sort &&
+                        not (Num.is_integer_num cst &&
+                             List.for_all (fun (w, d) -> var_sort w <> Num_sort &&
+                                                         Num.is_integer_num d) rest)
+                     then None
+                     else try Some (v, term_of_linear (rest, cst))
+                       with Not_found -> None) vars)
+          | _ -> None in
+        match List.find_map (fun a -> Option.map (fun d -> a, d) (defines a)) num with
+        | None -> num
+        | Some (atom, (v, t)) ->
+          eliminate (subst_formula (VarMap.singleton v (num_term t, dummy_loc))
+                       (List.filter (( != ) atom) num)) in
+      let phi = eliminate num @ others (subst_formula typ_sb phi) in
+      let phi = List.filter (function
+          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
+          | Eqty (t1, t2, _) -> t1 <> t2
+          | _ -> true) (List.map norm_num_atom phi) in
+      let phi = List.fold_left (fun acc a ->
+          if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
+          then acc else a :: acc) [] phi in
+      let phi = List.rev phi in
+      (* A ground atom, such as a written lattice premise, is kept: no
+         variable connects it, yet it may be what decides the hole. *)
+      let kept = snd (connected (VarSet.elements visible) ([], phi)) in
+      List.filter (fun a -> List.memq a kept || VarSet.is_empty (fvs_atom a)) phi in
+    let binding local (name, (vs, phi0, ty0)) =
+      (* A local [let rec] reports the scheme its annotation selected. *)
+      match selected_local phi0 with
+      | Some sch when local -> {Holes.name; scheme = sch; local}
+      | _ ->
+      let generalized = ref VarSet.empty in
+      let phi = resolve ~generalized phi0 in
+      let sep = unify ~use_quants:false empty_q phi in
+      let ty = subst_typ sep.cnj_typ (solve_typ ty0) in
+      let phi = simplify_over (fvs_typ ty) (sep_formula sep @ others phi) in
+      (* A local scheme quantifies the images of its written variables and
+         the variables its predicate's solution generalizes. The anchor its
+         predicate holds of is not one of them: its image is the whole type,
+         which may name variables of the enclosing definition. *)
+      let anchors = List.fold_left (fun acc -> function
+          | PredVarU (_, t, _) -> VarSet.union acc (fvs_typ t)
+          | _ -> acc) VarSet.empty phi0 in
+      let image v = fvs_typ (subst_typ sep.cnj_typ (solve_typ (TVar v))) in
+      let written_vs = List.filter (fun v -> not (VarSet.mem v anchors)) vs in
+      let images = List.fold_left (fun acc v -> VarSet.union acc (image v))
+          VarSet.empty written_vs in
+      let shown = VarSet.union (fvs_typ ty) (fvs_formula phi) in
+      let vs = VarSet.inter shown (VarSet.union images !generalized) in
+      {Holes.name; scheme = VarSet.elements vs, phi, ty; local} in
+    let seen = Hashtbl.create 16 in
+    let fresh_name (name, _) =
+      not (Hashtbl.mem seen name) && (Hashtbl.add seen name (); true) in
+    let locals = List.map (binding true) (List.filter fresh_name h.hole_gamma) in
+    (* Only the recursive binding of the definition itself, which still
+       holds its predicate variable, takes the selected scheme. *)
+    let self_binding (_, (_, phi, _)) =
+      List.exists (function PredVarU _ -> true | _ -> false) phi in
+    (* An earlier definition keeps the scheme it was declared or committed
+       with. The builtins the environment starts from are not the program's. *)
+    let rec before_builtins = function
+      | g when g == builtin_gamma -> []
+      | b :: rest -> b :: before_builtins rest
+      | [] -> [] in
+    let outer = List.map (fun ((name, sch) as b) ->
+        if name = item && self_binding b then {Holes.name; scheme; local = false}
+        else {Holes.name; scheme = sch; local = false})
+        (List.filter fresh_name (before_builtins h.hole_outer)) in
+    let goal = solve_typ h.hole_goal in
+    (* A variable of an enclosing local written scheme is rigid: the hole
+       cannot choose it. *)
+    let rigid = List.fold_left (fun acc o -> match Lazy.force o with
+        | Rigid vs -> VarSet.fold (fun v acc -> VarSet.union acc
+                                      (fvs_typ (solve_typ (TVar v)))) vs acc
+        | Evaluated _ | Entered_let _ -> acc) VarSet.empty h.hole_scope in
+    let goal_rigid = match goal with
+      | TVar v -> VarSet.mem v rigid
+      | _ -> false in
+    let visible = List.fold_left (fun vs b ->
+        let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
+        (VarSet.union nice_names (fvs_typ goal)) locals in
+    (* Eliminate the local variables that equal something visible, such as
+       the index a guard operand shares with the value it measures. *)
+    let simplify = simplify_over visible in
+    let given = simplify (sep_formula given_sep @ others given) in
+    let requires = simplify (sep_formula requires_sep @ others requires) in
+    (* A requirement that the given facts already imply says nothing. *)
+    let requires =
+      try
+        let state = NumS.satisfiable_exn (numeric given) in
+        List.filter (function
+            | Terms.A (Num_atom a) -> not (NumS.implies_cnj state [a])
+            | atom ->
+              let plain = replace_loc_atom dummy_loc in
+              not (List.exists (fun g -> plain g = plain atom) given)) requires
+      with Contradiction _ | NoAnswer _ | NumS.Projection_limit -> requires in
+    let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
+    let goal = nice_typ goal in
+    let nice_binding b =
+      let vs, phi, ty = b.Holes.scheme in
+      {b with Holes.scheme = List.map (fun v -> try VarMap.find v nice_sb with Not_found -> v) vs,
+                             nice phi, nice_typ ty} in
+    let locals = List.map nice_binding locals in
+    let given = nice given and requires = nice requires in
+    (* Name the variables the answer left unnamed, such as the indices of
+       pattern variables, away from the names already shown. *)
+    let shown_typs = goal :: List.map (fun b -> let _, _, ty = b.Holes.scheme in ty) locals in
+    let shown = List.fold_left (fun vs t -> VarSet.union vs (fvs_typ t))
+        (fvs_formula (given @ requires @
+                      List.concat_map (fun b -> let _, phi, _ = b.Holes.scheme in phi) locals))
+        shown_typs in
+    let unnamed = VarSet.elements (VarSet.filter (function VNam _ -> false | _ -> true) shown) in
+    let named = VarSet.filter (function VNam _ -> true | _ -> false) shown in
+    let _, sch_phi, sch_ty = scheme in
+    (* Index names stay apart from the names of program variables. *)
+    let program_names = List.concat_map (fun b ->
+        [VNam (Num_sort, b.Holes.name); VNam (Type_sort, b.Holes.name)]) locals in
+    let rename, _ = nice_ans
+        ~fvs:(add_vars (unnamed @ program_names)
+                (VarSet.union named
+                   (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))
+        (unnamed, []) in
+    let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
+    let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
+    let goal = rn_typ goal and given = rn given and requires = rn requires in
+    let rn_var v = match hvsubst_typ rename (TVar v) with TVar w -> w | _ -> v in
+    let locals = List.rev_map (fun b ->
+        let vs, phi, ty = b.Holes.scheme in
+        {b with Holes.scheme = List.map rn_var vs, rn phi, rn_typ ty}) locals in
+    (* The binders of a local polymorphic scheme get names of their own:
+       a recursive call can instantiate them apart from the indices in
+       scope. *)
+    let avoid = ref (List.fold_left (fun acc b ->
+        let _, phi, ty = b.Holes.scheme in
+        VarSet.union acc (VarSet.union (fvs_typ ty) (fvs_formula phi)))
+        (add_vars program_names
+           (VarSet.union (fvs_typ goal)
+              (VarSet.union (fvs_formula (given @ requires))
+                 (VarSet.union (fvs_formula sch_phi) (fvs_typ sch_ty))))) locals) in
+    let locals = List.map (fun b ->
+        match b.Holes.scheme with
+        | [], _, _ -> b
+        | vs, phi, ty ->
+          let ren = List.fold_left (fun ren v ->
+              let w = next_var !avoid (var_sort v) in
+              avoid := VarSet.add w !avoid;
+              VarMap.add v w ren) VarMap.empty vs in
+          {b with Holes.scheme = List.map (fun v -> VarMap.find v ren) vs,
+                                 hvsubst_formula ren phi, hvsubst_typ ren ty}) locals in
+    let any_type = match goal with
+      | TVar v when var_sort v = Type_sort ->
+        let _, _, sch_ty = scheme in
+        not goal_rigid
+        && not (written && VarSet.mem v (fvs_typ sch_ty))
+        && not (VarSet.mem v (fvs_formula (given @ requires)))
+        && not (List.exists (fun b -> let _, _, ty = b.Holes.scheme in
+                              VarSet.mem v (fvs_typ ty)) locals)
+      | _ -> false in
+    {Holes.loc = h.hole_loc; item; item_scheme = Some scheme; status = Holes.Goal;
+     goal = Some goal; any_type; given; requires; bindings = locals @ outer} in
+  let seen = Hashtbl.create 8 in
+  List.filter_map (fun h ->
+      if Hashtbl.mem seen h.hole_loc then None else (
+        Hashtbl.add seen h.hole_loc ();
+        Some (try report h with
+            | (Contradiction _ | NoAnswer _ | Report_toplevel _ | Not_found
+              | Failure _ | Invalid_argument _) as exn ->
+              {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
+               status = Holes.Unavailable (Printexc.to_string exn); goal = None;
+               any_type = false; given = []; requires = []; bindings = []})))
+    (List.rev observations)
 
 (* The path to [v] in [solved], restricted to steps that [Terms.var_at_path]
    can take through the opened pattern's type [opened]. *)
@@ -2690,7 +3128,7 @@ let concrete_test_calls name written tests =
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect acc a
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       collect (collect (collect acc a) b) c
-    | Var _ | Num _ | String _ | AssertFalse _ | Lam _ | ExLam _ | Letrec _ -> acc in
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ | Lam _ | ExLam _ | Letrec _ -> acc in
   List.fold_left collect [] tests
 
 (* A fresh typing must match every numeric position of the arrow. Each scheme
@@ -2979,9 +3417,13 @@ type answer =
       scheme : Terms.typ_scheme Lazy.t;
       used_combined : bool;
       finished : Proposer.finished_candidate Lazy.t;
+      holes : Terms.annot_item list -> Holes.report list;
+      (** Called only for the candidate selected, with its annotated items
+          (#432). *)
     }
   | Solved_letval of {
-      finish : unit -> Proposer.finished_candidate;
+      finish : unit -> Proposer.finished_candidate *
+                       (Terms.annot_item list -> Holes.report list);
     }
 
 let problem_source p = p.ctx.source
@@ -3016,10 +3458,12 @@ let refuse_generalization loc (x, (_, _, ty)) =
   if vs <> [] then
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
-let finish_answer = function
-  | Direct fc -> fc
-  | Solved_letrec r -> Lazy.force r.finished
+let finish_with_holes = function
+  | Direct fc -> fc, (fun _ -> [])
+  | Solved_letrec r -> Lazy.force r.finished, r.holes
   | Solved_letval r -> r.finish ()
+
+let finish_answer ans = fst (finish_with_holes ans)
 
 let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc x scheme =
   let uses = match witness with None -> [] | Some w -> [(y, lc), w] in
@@ -3345,7 +3789,7 @@ let program_has_index_sorts (prog : program) =
       List.exists (fun (_, gs, b) ->
           List.exists (fun (a, c) -> has_idx_expr a || has_idx_expr c) gs
           || has_idx_expr b) cls
-    | Var _ | Num _ | String _ | AssertFalse _ -> false in
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false in
   List.exists (fun (_, item) ->
       match item with
       | OrderDecl _ | LatticeDecl _ -> true
@@ -3587,7 +4031,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       WEx ([a1; a2], [],
            WConj (WAtoms [Eqty (Fun (t1, t2), t, loc)]
                   :: List.map (gen_clause ren opened_envs env t1 t2) cls))
-    | AssertFalse _ -> WConj []
+    | AssertFalse _ | Hole _ -> WConj []
     | RuntimeFailure (e1, _) -> gen ren opened_envs env e1 ty_string
     | Letin (_, _, AssertFalse _, _, _) -> WConj []
     | Letin (_, _, (RuntimeFailure _ as e1), _, _) ->
@@ -4374,7 +4818,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   !uses
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
-    ?(check = !Checker.enabled) ?accept ?on_commit ?(extra_layers = [])
+    ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?(extra_layers = [])
     solver prog =
   (* The thesis gives [let rec x = e] a meaning only for a value [e], as
      [μx.v]. Refuse any other right-hand side before typing anything: a
@@ -4389,6 +4833,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         refuse (List.find_map non_value_letrec (e :: tests))
       | LetVal (_, _, e, _, _) -> refuse (non_value_letrec e)
       | _ -> ()) prog;
+  (* Typing drops code it skips, such as the continuation of a [let] over
+     [assert false], so a hole there would vanish from the annotated
+     program. A program with a hole is typed only for its reports (#432). *)
+  if on_holes = None then
+    (match List.concat_map (fun (_, item) -> struct_item_holes item) prog with
+     | loc :: _ ->
+       raise (Report_toplevel
+                ("typed hole: the program is incomplete; only a request for \
+                  hole reports types it", Some loc))
+     | [] -> ());
   OrderDefs.with_order (order_of_struct_items (List.map snd prog)) @@ fun () ->
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let has_index_sorts = program_has_index_sorts prog in
@@ -4472,6 +4926,25 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         guard_budget;
       } in
     let infer_one source remaining =
+      (* A definition with a hole reports it from the selected candidate,
+         when the caller asked for reports (#432). Without that request a
+         hole is typed like any other code. *)
+      let reports_holes =
+        on_holes <> None && Terms.struct_item_holes (snd source) <> [] in
+      let item_reporting ~leaf ~layers p =
+        match on_holes with
+        | Some report when reports_holes ->
+          let produced = ref [] in
+          let finish ans =
+            let fc, holes = finish_with_holes ans in
+            produced := (fc, holes) :: !produced;
+            fc in
+          let selected fc =
+            match List.assq_opt fc !produced with
+            | Some holes -> report (holes fc.Proposer.items)
+            | None -> () in
+          Proposer.item ~selected driver ~finish ~leaf ~layers p
+        | _ -> Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _) -> Trace.item x
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
@@ -4587,8 +5060,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               | No_call_policy -> None in
             let paired_openings = ref [] in
             let package_openings = ref [] in
+            let holes = if reports_holes then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
-              constr_gen_letrec ~paired_openings ~package_openings ?call_signature
+              constr_gen_letrec ~paired_openings ~package_openings ?holes ?call_signature
                 ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
                 ~erase_bodies:p.guards ~nonrecursive_branch:(pat_loc <> None)
@@ -4636,11 +5110,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 items = ex_items @ [annot_item];
                 reusable_schemes = [];
               }) in
+            let holes annotated = match holes with
+                | None -> []
+                | Some recorded ->
+                  let nice_sb, _, sb, typ_sch = Lazy.force answer_tuple in
+                  hole_reports ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                    ~annotated sb sb_chi nice_sb !recorded in
             Solved_letrec {
               packages;
               scheme;
               used_combined = (p.fits.guard = NumS.Recover);
               finished;
+              holes;
             }
           with Failure msg when msg = "int_of_big_int" ->
             raise (NoAnswer (Num_sort,
@@ -4805,7 +5286,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               Option.iter (fun b ->
                   if Lazy.is_val b then NumS.trace_guard_search_budget (Lazy.force b))
                 guard_budget)
-          (fun () -> Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p)
+          (fun () -> item_reporting ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
         let generalizes = is_value e in
         let vs, sig_cn, t = match defsig with
@@ -4819,8 +5300,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           try
             uses_pos_assertions := false;
             let package_openings = ref [] in
+            let holes = if reports_holes then Some (ref []) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
-              constr_gen_let ~package_openings ~erase_bodies:p.guards p.ctx.gamma p_pat p.expr t in
+              constr_gen_let ~package_openings ?holes ~written:sig_cn
+                ~erase_bodies:p.guards p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
@@ -4947,6 +5430,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~extra_items:(ex_items @ List.rev !more_items)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
+              let hole_reports annotated = match holes with
+                  | None -> []
+                  | Some recorded ->
+                    hole_reports ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                      ~written:(defsig <> None) ~annotated sb_raw sb_chi nice_sb !recorded in
               Proposer.{
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @
@@ -4954,7 +5442,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                                   { opened = elim_extypes; packages = pkg_ws; uses = idx_uses },
                                   prov, loc)];
                 reusable_schemes = [];
-              } in
+              }, hole_reports in
             Solved_letval { finish }
           with Failure msg when msg = "int_of_big_int" ->
             raise (NoAnswer (Num_sort,
@@ -4965,7 +5453,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             ~propose_call:(fun _ -> [])
             ~refutation:(lazy false)
             ~admitted:(fun _ _ -> Admitted) in
-        Proposer.item driver ~finish:finish_answer ~leaf ~layers base_p in
+        item_reporting ~leaf ~layers base_p in
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->

@@ -16,6 +16,7 @@
   OrderDefs
   LatticeDefs
   Terms
+  Holes
   Parser
   Lexer
   OCaml

@@ -379,6 +379,7 @@ let commit driver (cc : checked_candidate) =
   driver.rev_items <- List.rev_append cc.finished.items driver.rev_items;
   List.iter (fun (x, sch) -> driver.report x sch) cc.finished.bindings
 
-let item driver ~finish ~leaf ~layers problem =
+let item ?(selected = ignore) driver ~finish ~leaf ~layers problem =
   let cc = solve driver ~finish ~leaf ~layers problem in
+  selected cc.finished;
   commit driver cc

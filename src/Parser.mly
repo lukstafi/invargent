@@ -419,7 +419,7 @@ let finalize_program raw_items =
 %token FUNCTION EFUNCTION FUN MATCH EMATCH WITH WHEN IF EIF THEN ELSE
 %token NUM INT_SORT TYPE ORDER LATTICE
 %token LESSEQUAL
-%token ASSERT FALSE RUNTIME_FAILURE TEST
+%token ASSERT FALSE RUNTIME_FAILURE TEST QUESTION
 %token DATACONS DATATYPE EXTERNAL LONGARROW DOUBLEARROW
 %token EOF
 
@@ -743,6 +743,8 @@ simple_expr:
       { Num ($1, get_loc ()) }
   | STRING
       { String ($1, get_loc ()) }
+  | QUESTION
+      { Hole (get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN

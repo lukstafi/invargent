@@ -57,6 +57,7 @@ type ('a, 'b) expr =
 | Letrec of string option * 'a * string * ('a, 'b) expr * ('a, 'b) expr * lc
 | Letin of string option * pat * ('a, 'b) expr * ('a, 'b) expr * lc
 | AssertFalse of lc
+| Hole of lc
 | RuntimeFailure of ('a, 'b) expr * lc
 | AssertLeq of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * lc
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * lc
@@ -69,6 +70,9 @@ val clause_loc : ('a, 'b) clause -> lc
 (** Whether [name] occurs free in the expression, respecting shadowing by
     patterns and local bindings. *)
 val expr_uses_var : string -> ('a, 'b) expr -> bool
+(** The holes ([?]) of an expression in source order, including those in
+    clause guards and in code that typing skips (#432). *)
+val expr_holes : ('a, 'b) expr -> lc list
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]
     of values around values. Only the definition of a value is generalized
@@ -216,6 +220,9 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * typ_scheme option * lc
 
+(** The holes of a definition's body and tests (#432). *)
+val struct_item_holes : struct_item -> lc list
+
 (** {2 Witnesses}
 
     A witness is the search's choice for a variable that the plain typing
@@ -288,6 +295,9 @@ type annot_item =
 | ILetVal of
     string option * pat * texpr * typ_scheme * (string * typ_scheme) list *
       choices * provenance * lc
+
+(** The holes of an annotated definition's body and tests (#432). *)
+val annot_item_holes : annot_item -> lc list
 
 val nonidentity_bound_schemes :
   pat -> typ_scheme -> (string * typ_scheme) list -> (string * typ_scheme) list

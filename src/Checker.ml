@@ -349,6 +349,13 @@ let constructor st k loc =
   let ws, phi, args, c_n, c_args, _, _ = constructor_with_sb st k loc in
   ws, phi, args, c_n, c_args
 
+(* A program with a hole is incomplete, so no obligation can certify it
+   (#432). *)
+let hole_msg = "typed hole: the program is incomplete"
+
+let skipped_hole e =
+  match expr_holes e with loc :: _ -> reject hole_msg loc | [] -> ()
+
 let check_arity k expected found loc =
   if expected <> found then
     reject (Printf.sprintf "arity mismatch for %s (expected %d, found %d)"
@@ -481,10 +488,16 @@ let rec gen st env e t : f =
       (Conj (leaves st.ctx "type" [Eqty (Fun (t1, t2), t, loc)]
              :: List.map (gen_clause st env t1 t2) cls))
   | AssertFalse loc -> leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
+  | Hole loc -> reject hole_msg loc
   | RuntimeFailure (e, _) -> gen st env e ty_string
-  | Letin (_, _, AssertFalse _, _, loc) ->
+  (* The continuation is skipped, but a hole in it still makes the program
+     incomplete. *)
+  | Letin (_, _, AssertFalse _, e2, loc) ->
+    skipped_hole e2;
     leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
-  | Letin (_, _, (RuntimeFailure _ as e1), _, _) -> gen st env e1 t
+  | Letin (_, _, (RuntimeFailure _ as e1), e2, _) ->
+    skipped_hole e2;
+    gen st env e1 t
   | AssertLeq (e1, e2, e3, loc) ->
     let a1 = fresh Int_sort and a2 = fresh Int_sort in
     ex [a1; a2]
