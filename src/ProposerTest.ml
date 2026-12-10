@@ -84,7 +84,7 @@ let tests = "Proposer" >::: [
                 switch = Some Strategy.combined_guards;
                 ask = On_answer (fun (tag, fits) incumbent ->
                     match fits.NumS.guard with
-                    | NumS.Observe seen when !seen <> NumS.Unseen ->
+                    | NumS.Observe seen when !seen = NumS.Possible ->
                       Some (fun () ->
                           Tentative ((tag ^ "+cg", { fits with guard = NumS.Recover }), function
                               | Ok cand -> Keep cand

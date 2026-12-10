@@ -595,7 +595,7 @@ let assert_cli_rejects_without_hint ~expect flags source =
   let status, out = run_invargent_cli_on_source flags source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   assert_bool out (contains out expect);
-  assert_bool out (not (contains out dead_code_hint))
+  assert_bool ("unexpected hint:\n" ^ out) (not (contains out dead_code_hint))
 
 (** Runs the CLI on [source], whose dead arm is a type mismatch: by default
     it rejects with the [-allow_dead_code] hint, and the flag admits it. *)
@@ -603,7 +603,7 @@ let assert_cli_dead_arm_hint source =
   let status, out = run_invargent_cli_on_source [] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   assert_bool out (contains out "Contradiction in type: Type mismatch");
-  assert_bool out (contains out dead_code_hint);
+  assert_bool ("missing hint:\n" ^ out) (contains out dead_code_hint);
   let status, out = run_invargent_cli_on_source ["-allow_dead_code"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
@@ -963,6 +963,22 @@ let cli_help_defaults =
               check_from (start + 1) in
           check_from 0) defaults)
 
+(** {2 The -allow_dead_code hint (#389)}
+
+    The CLI suggests -allow_dead_code only when an arm is dead. *)
+
+let tag_decls =
+  "datatype Tag : type\n" ^
+  "datacons A : Tag Bool\n" ^
+  "datacons B : Tag String\n"
+
+let tag_pair_decls =
+  tag_decls ^
+  "datatype Pair\n" ^
+  "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n"
+
+let type_mismatch = "Contradiction in type: Type mismatch"
+
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
@@ -1110,23 +1126,26 @@ let tests =
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
               assert_bool msg (contains msg "the solver could not decide")));
-      "fixture basenames select both fixture runners through -only-name" >:: (fun () ->
+      "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
-        List.iter (fun name ->
-            let selector = "InvarGenT:" ^ name in
-            let input = Unix.open_process_args_in exe
-                [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
-            let paths =
-              match In_channel.input_lines input with
-              | paths -> paths
-              | exception exn -> ignore (Unix.close_process_in input); raise exn in
-            assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
-            assert_equal ~msg:selector ~printer:(String.concat "\n")
-              [name] (List.map (fun path ->
-                  match String.split_on_char ':' path with
-                  | "InvarGenT" :: _ :: "InvarGenT" :: _ :: label :: _ -> label
-                  | _ -> path) paths))
-          ["pointwise_rbtree_rotate"; "only_guarded_arm"; "matrix_flatten"]);
+        let selects selector name =
+          let input = Unix.open_process_args_in exe
+              [|exe; "-slice"; "1/1"; "-only-name"; selector; "-list-test"|] in
+          let paths =
+            match In_channel.input_lines input with
+            | paths -> paths
+            | exception exn -> ignore (Unix.close_process_in input); raise exn in
+          assert_equal ~msg:selector (Unix.WEXITED 0) (Unix.close_process_in input);
+          assert_equal ~msg:selector ~printer:(String.concat "\n")
+            [name] (List.map (fun path ->
+                match String.split_on_char ':' path with
+                | "InvarGenT" :: _ :: "InvarGenT" :: _ :: label :: _ -> label
+                | _ -> path) paths) in
+        List.iter (fun name -> selects ("InvarGenT:" ^ name) name)
+          ["pointwise_rbtree_rotate"; "only_guarded_arm"; "matrix_flatten"];
+        (* README.md gives these selectors for checking a new z3 pin. *)
+        List.iter (fun name -> selects ("required verdict for " ^ name) name)
+          ["moving_interval_guard"; "moving_native_menu"]);
       "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
         let msg = "Quantifier violation" in
         let loc = Defs.dummy_loc in
@@ -5045,29 +5064,21 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_equal ~printer:string_of_int 0 (count_reports box_prog);
         let _, box_annot = infer_source box_prog in
         check_and_run box_annot);
-      "#389: the CLI suggests -allow_dead_code only for a dead arm" >:: (fun () ->
-        let header =
-          "datatype Tag : type\n" ^
-          "datacons A : Tag Bool\n" ^
-          "datacons B : Tag String\n" in
-        let check_mismatch =
-          assert_cli_rejects_without_hint
-            ~expect:"Contradiction in type: Type mismatch" in
-        let mismatch = header ^ "let A = B" in
-        check_mismatch [] mismatch;
-        check_mismatch ["-allow_dead_code"] mismatch;
-        let pair =
-          header ^
-          "datatype Pair\n" ^
-          "datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" in
-        check_mismatch []
-          (pair ^
+      "#389: an unconditional type mismatch gets no -allow_dead_code hint" >:: (fun () ->
+        let mismatch = tag_decls ^ "let A = B" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] mismatch);
+      "#389: a mismatch in a reachable arm gets no -allow_dead_code hint" >:: (fun () ->
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          (tag_pair_decls ^
            "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
            "let f = match Both (A, A) with\n" ^
            "  | Both (A, x) -> as_string x\n" ^
-           "  | _ -> False");
+           "  | _ -> False"));
+      "#389: a dead arm gets the -allow_dead_code hint" >:: (fun () ->
         assert_cli_dead_arm_hint
-          (pair ^
+          (tag_pair_decls ^
            "let f = match Both (A, A) with\n" ^
            "  | Both (A, B) -> \"dead\"\n" ^
            "  | _ -> True"));
@@ -5569,7 +5580,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           and saved_deadcode = !Defs.deadcode_flag
           and saved_term_to = !Abduction.abd_timeout_flag
           and saved_term_fail = !Abduction.abd_fail_flag
-          and saved_num_flags = NumS.save_abd_flags () in
+          and saved_num_flags = Defs.save_solver_flags () in
           Defs.current_file_name := "<inline source>";
           Defs.deadcode_flag := false;
           Abduction.abd_timeout_flag := false;
@@ -5647,7 +5658,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         (* A numeric abduction budget stop is not converted into a false reachable assert false. *)
         let saved_to = !NumS.abd_timeout_count
         and saved_cands = !NumS.abd_candidates_count
-        and saved_num_flags = NumS.save_abd_flags () in
+        and saved_num_flags = Defs.save_solver_flags () in
         NumS.abd_timeout_count := 1;
         NumS.abd_candidates_count := 1;
         NumS.clear_abd_flags ();

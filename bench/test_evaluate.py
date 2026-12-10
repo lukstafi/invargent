@@ -73,6 +73,19 @@ CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTa
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
 
+# A complete Horn export of one precondition and the signature it was
+# inferred with, for tests that fake the compiler.
+SYNTHETIC_HORN_EXPORT = (
+    "; pre_f: description\n"
+    "; Clauses: 1 rules, 1 queries.\n"
+    "; Existential heads: 0.\n"
+    "; Quantified bodies: 0.\n"
+    "; Entries (-horn_entry inferred): f\n"
+    "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
+    "(check-sat)\n"
+)
+SYNTHETIC_GADTI = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
+
 
 def temp_parent():
     parent = os.environ.get("RUNNER_TEMP")
@@ -1654,6 +1667,24 @@ class RejectionKindTest(unittest.TestCase):
         "(check-sat)\n"
     )
 
+    def run_entry_any_main(self, scratch, fake_run):
+        """Run evaluate.py --entry any on broader_guard with both z3 solvers,
+        `fake_run` standing in for every InvarGenT run. Return main's result,
+        its stderr and the --out directory."""
+        out = os.path.join(scratch, "results")
+        argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(shutil, "which", return_value="z3"), \
+             mock.patch.object(evaluate, "toolchain", return_value=[]), \
+             mock.patch.object(evaluate, "run", side_effect=fake_run), \
+             mock.patch.object(evaluate, "run_split",
+                               return_value=(0, "sat\n", "", 0.01)), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()) as stderr:
+            result = evaluate.main()
+        return result, stderr.getvalue(), out
+
     def run_horn_check_case(self, scratch, check, entry_any, integer, status, output):
         """Run evaluate.py --entry any on broader_guard, with the Horn check
         `check` in the chosen entry mode and sort answering (status, output)
@@ -1674,19 +1705,8 @@ class RejectionKindTest(unittest.TestCase):
                 return status, output, 0.01
             return 0, "", 0.01
 
-        out = os.path.join(scratch, "results")
-        argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
-                "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
-        with mock.patch.object(sys, "argv", argv), \
-             mock.patch.object(shutil, "which", return_value="z3"), \
-             mock.patch.object(evaluate, "toolchain", return_value=[]), \
-             mock.patch.object(evaluate, "run", side_effect=fake_run), \
-             mock.patch.object(evaluate, "run_split",
-                               return_value=(0, "sat\n", "", 0.01)), \
-             contextlib.redirect_stdout(io.StringIO()), \
-             contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = evaluate.main()
-        return result, stderr.getvalue(), out, calls
+        result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+        return result, stderr, out, calls
 
     def test_horn_checker_tool_errors_stop_table_publication(self):
         # (status, output, the message the error names). A negative status is
@@ -1732,6 +1752,38 @@ class RejectionKindTest(unittest.TestCase):
                 self.assertIsNone(result, stderr)
                 rows = read_csv_rows(os.path.join(out, "entry_any.csv"))
                 self.assertEqual(rows[0][column], "fails")
+
+    def test_horn_export_retry_stops_on_checker_tool_error(self):
+        # The first attempt leaves an export without its final command, so
+        # the evaluator retries, and the retry meets a tool error.
+        diagnostic = "Checker: z3 stopped responding"
+        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
+        for integer in (False, True):
+            with self.subTest(integer=integer):
+                attempts = []
+
+                def fake_run(cmd, timeout, cwd=None):
+                    text = SYNTHETIC_HORN_EXPORT
+                    if ("-horn_entry" in cmd and "-horn_check_answer" in cmd
+                            and ("-horn_int" in cmd) == integer):
+                        attempts.append(list(cmd))
+                        if len(attempts) > 1:
+                            return 2, diagnostic + "\n", 0.01
+                        text = truncated
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(text)
+                    return 0, "", 0.01
+
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                    result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+                    self.assertEqual(result, 1, stderr)
+                    self.assertIn("error: broader_guard:", stderr)
+                    self.assertIn(diagnostic, stderr)
+                    self.assertEqual(len(attempts), 2, attempts)
+                    self.assertEqual(attempts[0], attempts[1])
+                    self.assertFalse(os.path.exists(out))
 
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
@@ -2244,6 +2296,27 @@ class EntryAnyControlsTest(unittest.TestCase):
             md,
         )
 
+    def test_solver_diagnostic_escapes_backslash_before_pipe(self):
+        # Escaping the pipe alone would render `\|` as `\\|`: an escaped
+        # backslash, then a cell boundary.
+        stop = r"the definition of g \| h"
+        row = {"program": "p", "tier": "sprint", "entries_differ": "no",
+               "any_answer_solves": "fails", "any_answer_stops_at": [stop],
+               "any_spacer": "unsat"}
+        md = evaluate.entry_any_markdown([row], ["spacer"], [])
+        self.assertIn(
+            "| p | spacer | no prediction | unsat | "
+            r"InvarGenT's answer check fails at the definition of g \\\| h |",
+            md,
+        )
+        result = dict(program="p", tier="sprint", invargent="checker rejects",
+                      detail=stop)
+        args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
+        with mock.patch.object(evaluate, "dsolve_table", return_value={}), \
+             mock.patch.object(evaluate, "liquidhaskell_table", return_value={}):
+            md = evaluate.markdown([result], ["spacer"], [], args)
+        self.assertIn(r"|  the definition of g \\\| h |", md)
+
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
@@ -2265,7 +2338,17 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = read_text(os.path.join(out, "entry_any.md"))
             self.assertIn("- invargent: 2b7ffa1b5a2ae5f93a4cb86ade12561f4d056794", md)
             self.assertIn("**Of the 2 problems, 1 received an unsat verdict", md)
-            self.assertIn("| tier | problems | export text differs |", md)
+            # The blank entries_differ cell counts as not compared, under the
+            # legacy column label.
+            self.assertIn(
+                "| tier | problems | export text differs | answer stops at an entry |"
+                " unsat by some solver | unsat by every solver | spacer, inferred |"
+                " spacer, any |\n"
+                "|---|---|---|---|---|---|---|---|\n"
+                "| sprint | 2 | 1 (1 not compared) |",
+                md,
+            )
+            self.assertIn("| all | 2 | 1 (1 not compared) |", md)
             self.assertIn("differ textually (including binder numbering", md)
             self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
@@ -2582,7 +2665,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             res = {"program": "semi", "tier": "sprint", "answer_solves": "passes"}
             st = evaluate.horn_stats(horn_default)
             args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
-            with mock.patch.object(evaluate, "export", side_effect=fake_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res, "semi", st, horn_default, ["spacer"], [], work, args)
             self.assertEqual(res["any_expected"], "unsat")
@@ -2647,7 +2730,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             res = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
             st = evaluate.horn_stats(inf)
             args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
-            with mock.patch.object(evaluate, "export", side_effect=fake_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res, "climb", st, inf, ["spacer"], [], work, args)
             self.assertEqual(res["entries_differ"], "no")
@@ -2732,7 +2815,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 return "passes", "", True, 0.01
 
             res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
-            with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_bad_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res_bad, "climb", st, inf, ["spacer"], [], work, args)
             self.assertEqual(res_bad["entries_differ"], "")
@@ -3888,17 +3971,6 @@ class SelectionValidationTest(unittest.TestCase):
 
 class CheckerTimeoutTest(unittest.TestCase):
     def test_evaluate_and_entry_any_pass_checker_timeout_to_every_invargent_call(self):
-        horn_text = (
-            "; pre_f: description\n"
-            "; Clauses: 1 rules, 1 queries.\n"
-            "; Existential heads: 0.\n"
-            "; Quantified bodies: 0.\n"
-            "; Entries (-horn_entry inferred): f\n"
-            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
-            "(check-sat)\n"
-        )
-        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
-
         for configured, override, expected, answer_cap in (
             (None, None, "60000", 900),
             (1501, None, "1501", 198.012),
@@ -3916,10 +3988,10 @@ class CheckerTimeoutTest(unittest.TestCase):
                         if "-horn" in cmd:
                             horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                             with open(horn_path, "w", encoding="utf-8") as f:
-                                f.write(horn_text)
+                                f.write(SYNTHETIC_HORN_EXPORT)
                         if "-no_sig" not in cmd:
                             with open(os.path.join(cwd, "broader_guard.gadti"), "w", encoding="utf-8") as f:
-                                f.write(gadti_text)
+                                f.write(SYNTHETIC_GADTI)
                         return 0, "", "", 0.01
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
 
@@ -3959,17 +4031,6 @@ class CheckerTimeoutTest(unittest.TestCase):
         )
 
     def test_checked_invargent_cmd_preserves_exact_argvs(self):
-        horn_text = (
-            "; pre_f: description\n"
-            "; Clauses: 1 rules, 1 queries.\n"
-            "; Existential heads: 0.\n"
-            "; Quantified bodies: 0.\n"
-            "; Entries (-horn_entry inferred): f\n"
-            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
-            "(check-sat)\n"
-        )
-        gadti_text = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
-
         for configured_compiler, expected_compiler in (
             (None, evaluate.EXE),
             ("/custom/invargent", "/custom/invargent"),
@@ -3983,20 +4044,20 @@ class CheckerTimeoutTest(unittest.TestCase):
                     if "-horn" in cmd:
                         horn_path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                         with open(horn_path, "w", encoding="utf-8") as f:
-                            f.write(horn_text)
+                            f.write(SYNTHETIC_HORN_EXPORT)
                     if "-no_sig" not in cmd:
                         with open(
                             os.path.join(cwd, "broader_guard.gadti"),
                             "w",
                             encoding="utf-8",
                         ) as f:
-                            f.write(gadti_text)
+                            f.write(SYNTHETIC_GADTI)
                     return 0, "", 0.01
 
                 def fake_export(cmd, path, res, args, work):
                     export_cmds.append(list(cmd))
                     with open(path, "w", encoding="utf-8") as f:
-                        f.write(horn_text)
+                        f.write(SYNTHETIC_HORN_EXPORT)
                     return "passes", "", True, 0.01
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
@@ -4013,7 +4074,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                     keep=False,
                 )
                 with mock.patch.object(evaluate, "run", side_effect=fake_run), \
-                     mock.patch.object(evaluate, "export", side_effect=fake_export), \
+                     mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                      mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
                     res = evaluate.evaluate(row, args, ["spacer", "spacer_int"])
 
@@ -5216,6 +5277,36 @@ class DoctestTest(unittest.TestCase):
                 [],
                 "\n".join(str(w.message) for w in resource_warnings),
             )
+
+
+class ResourceWarningWrapperTest(unittest.TestCase):
+    def test_run_bench_raises_on_a_child_that_leaks_a_file(self):
+        env = dict(os.environ, PYTHONWARNINGS="error::ResourceWarning")
+        real_run = subprocess.run
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-leak-", dir=temp_parent()
+        ) as scratch:
+            for leaks in (False, True):
+                with self.subTest(leaks=leaks):
+                    script = os.path.join(scratch, "child.py")
+                    with open(script, "w", encoding="utf-8") as f:
+                        f.write("leaked = open(__file__)\ndel leaked\n" if leaks
+                                else "with open(__file__):\n    pass\n")
+                    procs = []
+
+                    def recording_run(*a, **k):
+                        procs.append(real_run(*a, **k))
+                        return procs[-1]
+
+                    with mock.patch.object(subprocess, "run", side_effect=recording_run):
+                        if leaks:
+                            with self.assertRaises(AssertionError) as caught:
+                                run_bench(script, [], env)
+                            self.assertIn("ResourceWarning: unclosed file ",
+                                          str(caught.exception))
+                        else:
+                            run_bench(script, [], env)
+                    self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
 
 
 if __name__ == "__main__":

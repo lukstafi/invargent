@@ -142,7 +142,7 @@ let bsearch () =
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
-let assert_quantifier_free_bsearch_model rewrite =
+let assert_bsearch_model_checks_with_plain_check_sat rewrite =
   with_export (bsearch ()) (fun annot file _ ->
       with_spacer file (fun answer model ->
           assert_equal ~printer:Fun.id "sat" answer;
@@ -354,12 +354,12 @@ let tests = "Horn" >::: [
                   assert_failure ("expected undecided, got refuted:\n" ^ msg))));
 
     "#387: a model comment mentioning forall keeps quantifier-free checks" >:: (fun () ->
-        assert_quantifier_free_bsearch_model (fun text ->
+        assert_bsearch_model_checks_with_plain_check_sat (fun text ->
             CheckerTest.replace_once text ~sub:"(define-fun pre_look "
               ~by:"(define-fun pre_look ; (forall in a comment\n  "));
 
     "#387: an unused quantified helper keeps quantifier-free checks" >:: (fun () ->
-        assert_quantifier_free_bsearch_model (fun text ->
+        assert_bsearch_model_checks_with_plain_check_sat (fun text ->
             text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
 
     "a written existential type stays given, nested ones too" >:: (fun () ->

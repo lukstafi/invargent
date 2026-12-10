@@ -250,6 +250,30 @@ let tests = "OrderS" >::: [
           ~printer:(fun (timeout, fail) -> Printf.sprintf "(%b, %b)" timeout fail)
           (false, false) (!abd_timeout_flag, !abd_fail_flag)));
 
+  "abduction keeps the timeout flag that its own call set" >:: (fun () ->
+    let saved_count = !abd_timeout_count in
+    let saved_timeout = !abd_timeout_flag and saved_fail = !abd_fail_flag in
+    Fun.protect
+      ~finally:(fun () ->
+        abd_timeout_count := saved_count;
+        abd_timeout_flag := saved_timeout;
+        abd_fail_flag := saved_fail)
+      (fun () ->
+        with_order (poset_exn [["Low"; "Mid"; "High"]]) @@ fun () ->
+        let o = v "o" in
+        let q_ord = make_q ~uni_v:(fun x -> x = o) () in
+        (* With no candidate step allowed, the first candidate for [o ≤ Mid]
+           exceeds the budget. *)
+        abd_timeout_count := 0;
+        abd_timeout_flag := false;
+        (try
+           ignore (abd q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:q_ord.upward_of
+                     ~nonparam_vars:VarSet.empty ~discard:[]
+                     [(true, [], [], [leq (OVar o) (c "Mid")])]);
+           assert_failure "expected Suspect when the candidate-step budget is zero"
+         with Terms.Suspect _ -> ());
+        assert_bool "abduction timeout flag after the refusal" !abd_timeout_flag));
+
   "abduction, negation_elim, disjelim, converge, and find_witness" >:: (fun () ->
     let p = poset_exn [
         ["Public"; "Internal"; "Secret"; "HighA"];

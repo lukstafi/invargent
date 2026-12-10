@@ -3933,7 +3933,7 @@ let tests = "NumS" >::: [
         let early = {Defs.empty_solver_flags with term_fail = true; num_fail = true} in
         let late = {Defs.empty_solver_flags with iter_timeout = true; num_timeout = true} in
         Defs.restore_solver_flags early;
-        let snapshot = save_abd_flags () in
+        let snapshot = Defs.save_solver_flags () in
         assert_equal ~msg:"save all solver flags" early snapshot;
         let merged = merge_abd_flags snapshot late in
         assert_equal ~msg:"keep the later nonnumeric flags" {late with num_fail = true} merged;
@@ -3942,7 +3942,7 @@ let tests = "NumS" >::: [
           {early with num_timeout = true} (Defs.save_solver_flags ())));
 
   "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
-    let saved_flags = save_abd_flags () in
+    let saved_flags = Defs.save_solver_flags () in
     Fun.protect ~finally:(fun () -> restore_abd_flags saved_flags) (fun () ->
         with_nodeadcode true (fun () ->
             let vn = VNam (Int_sort, "n") in
@@ -3976,6 +3976,34 @@ let tests = "NumS" >::: [
               (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
                  (numeric_formula "m = 0") &&
                not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0"))))));
+
+  "#383: the seeded failure probe counts a dead extremum case and keeps its sibling" >:: (fun () ->
+    (* The empty-premise branch forces x = k and seeds Joint.abd's failure
+       probe. The premise min(k, 5 - i) ≤ 0 splits into one case per arm:
+       k ≤ 0 and 5 ≤ i. The probe's candidate i ≤ 0 kills the 5 ≤ i case
+       and leaves the k ≤ 0 case live, so the case counter accepts it.
+       A zero fail budget stops the main search. Since the probe finds the
+       failing branch solvable, abd_fail_flag reports a budget stop.
+       Rejecting the candidate at its first dead case would make the probe
+       call the branch unsolvable and clear the flag. *)
+    let saved_flags = Defs.save_solver_flags ()
+    and saved_fail_timeout = !abd_fail_timeout_count in
+    Fun.protect ~finally:(fun () ->
+        abd_fail_timeout_count := saved_fail_timeout;
+        Defs.restore_solver_flags saved_flags) (fun () ->
+        with_nodeadcode true (fun () ->
+            abd_fail_timeout_count := 0;
+            let branch prem concl =
+              (if prem = "" then [] else numeric_formula prem), numeric_formula concl in
+            match run_brs ~unis:VarSet.empty
+                    [branch "" "x = k";
+                     branch "min(k, 5 + -i) ≤ 0" "i ≤ 0";
+                     branch "i ≤ 9" "1 ≤ x";
+                     branch "j ≤ 0" "j ≤ i"] with
+            | _ -> assert_failure "expected the zero fail budget to stop abduction"
+            | exception Terms.Suspect _ ->
+              assert_bool "a solvable failing branch keeps abd_fail_flag set"
+                !abd_fail_flag)));
 
 ]
 
