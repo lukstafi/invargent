@@ -865,7 +865,9 @@ let sep_formulas cnj =
   let cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so = List.fold_left
     (fun (cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so) ->
       function
-      | (Eqty (TVar v, t, lc) | Eqty (t, TVar v, lc))
+      | Eqty (TVar v, t, lc) when var_sort v = Type_sort ->
+        VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
+      | Eqty (((Fun _ | TCons _ | Alien _) as t), TVar v, lc)
         when var_sort v = Type_sort ->
         VarMap.add v (t,lc) cnj_typ, cnj_num, cnj_ord, cnj_lat, cnj_so
       | Eqty (t1, t2, lc) when typ_is_numeric t1 ->
@@ -1051,12 +1053,16 @@ type choices = {
 
 let no_choices = { opened = []; packages = []; uses = [] }
 
+let var_of_typ = function
+  | TVar v
+  | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v))
+  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
+  | _ -> None
+
 let rec var_at_path t path =
   match t, path with
-  | (TVar v
-     | Alien (Num_term (NumDefs.Lin (1, 1, v)))
-     | Alien (Order_term (OrderDefs.OVar v))
-     | Alien (Lattice_term (LatticeDefs.LVar v))), [] -> Some v
+  | _, [] -> var_of_typ t
   | TCons (_, args), i :: rest when i >= 0 && i < List.length args ->
     var_at_path (List.nth args i) rest
   | Fun (a, _), 0 :: rest -> var_at_path a rest
@@ -2342,7 +2348,11 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         raise
           (Contradiction (Type_sort, "Type sort mismatch",
                           Some (t1, t2), loc))
-      | (TVar v as t1, t2 | t2, (TVar v as t1))
+      | (TVar v as t1), t2 when var_sort v <> Type_sort ->
+        raise
+          (Contradiction (Type_sort, "Type sort mismatch",
+                          Some (t1, t2), loc))
+      | ((Fun _ | TCons _) as t2), (TVar v as t1)
         when var_sort v <> Type_sort ->
         raise
           (Contradiction (Type_sort, "Type sort mismatch",
@@ -2352,7 +2362,10 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) q cnj =
         when is_old_notex v ->
         raise (Contradiction (Type_sort, "Should not be existential",
                               Some (tv, t), loc))        
-      | (TVar v as tv, t | t, (TVar v as tv))
+      | (TVar v as tv), t when VarSet.mem v (fvs_typ t) ->
+        raise (Contradiction (Type_sort, "Occurs check fail",
+                              Some (tv, t), loc))
+      | ((Fun _ | TCons _) as t), (TVar v as tv)
         when VarSet.mem v (fvs_typ t) ->
         raise (Contradiction (Type_sort, "Occurs check fail",
                               Some (tv, t), loc))
