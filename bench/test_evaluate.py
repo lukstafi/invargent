@@ -127,12 +127,8 @@ def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
         ):
             shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
     csv_path = os.path.join(results_dir, "results.csv")
-    if isinstance(raw_csv, bytes):
-        with open(csv_path, "wb") as f:
-            f.write(raw_csv)
-    else:
-        with open(csv_path, "w", encoding="utf-8", newline="") as f:
-            f.write(raw_csv)
+    with open(csv_path, "wb") as f:
+        f.write(raw_csv)
     out_dir = os.path.join(tmp, out_name)
     os.makedirs(out_dir, exist_ok=True)
     proc = subprocess.run(
@@ -149,7 +145,7 @@ def _gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
     w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
     w.writeheader()
     w.writerows(rows)
-    return _gen_numbers_on_raw(tmp, buf.getvalue(), out_name=out_name)
+    return _gen_numbers_on_raw(tmp, buf.getvalue().encode("utf-8"), out_name=out_name)
 
 
 class ManifestAnnotationTest(unittest.TestCase):
@@ -756,6 +752,83 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertFalse(os.path.exists(trap))
 
 
+class GenNumbersTest(unittest.TestCase):
+    def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-gen-numbers-", dir=temp_parent()
+        ) as tmp:
+            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
+                raw_csv = (
+                    b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
+                    b"# z3: Z3 version 5.4.1 - 64 bit\n"
+                    b"# box: test-box\n"
+                    + src.read()
+                )
+            proc, out_dir = _gen_numbers_on_raw(tmp, raw_csv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for fn in ("numbers.tex", "tables.tex"):
+                self.assertEqual(
+                    read_text(os.path.join(out_dir, fn)),
+                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
+                    fn,
+                )
+
+    def test_gen_numbers_separates_value_restriction_from_search_fails(self):
+        # Structural checks on the checked-in TeX files (independent of total
+        # benchmark counts, which change on routine reruns).
+        macros = _parse_tex_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
+        tables = read_text(os.path.join(ROOT, "doc", "icfp27", "tables.tex"))
+        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
+            self.assertEqual(
+                int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"]),
+                int(macros[f"{tier}Rejects"]),
+                tier,
+            )
+            self.assertEqual(
+                int(macros[f"{tier}Accepted"])
+                + int(macros[f"{tier}Checker"])
+                + int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"])
+                + int(macros[f"{tier}Timeout"]),
+                int(macros[f"{tier}Programs"]),
+                tier,
+            )
+        self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
+        for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
+            self.assertIn(r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "), macros["ValueRestrictionList"])
+            line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
+            self.assertIn(" & value restr. & ", line)
+        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
+        qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
+        self.assertIn(" & parse error & ", qsort_line)
+
+        # A results.csv without rejection_kind must fail closed (both when
+        # detail is still present and when neither classification column is).
+        header, cols, base_rows = evaluate.read_csv_with_header(
+            os.path.join(ROOT, "bench", "results", "results.csv")
+        )
+        cols_without_kind = [c for c in cols if c != "rejection_kind"]
+        cols_without_kind_or_detail = [c for c in cols_without_kind if c != "detail"]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-vr-", dir=temp_parent()
+        ) as tmp:
+            for label, fieldnames, test_rows in (
+                ("missing_rejection_kind_with_detail", cols_without_kind, base_rows),
+                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail, base_rows),
+                ("header_only_missing_rejection_kind", cols_without_kind, []),
+            ):
+                with self.subTest(label=label):
+                    proc, _ = _gen_numbers_on_rows(
+                        tmp, header, fieldnames, test_rows
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn("no 'rejection_kind' column", proc.stderr, label)
+                    self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
+
+
 class ExpectedTypeTest(unittest.TestCase):
     def test_wrapped_target_matches(self):
         name = "moving_floor"
@@ -1302,81 +1375,6 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertIn("- compiler_sha256: ", md)
             self.assertIn("- limits: " + expected_limits, md)
 
-    def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-smoke-gen-numbers-", dir=temp_parent()
-        ) as tmp:
-            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
-                raw_csv = (
-                    b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
-                    b"# z3: Z3 version 5.4.1 - 64 bit\n"
-                    b"# box: test-box\n"
-                    + src.read()
-                )
-            proc, out_dir = _gen_numbers_on_raw(tmp, raw_csv)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            for fn in ("numbers.tex", "tables.tex"):
-                self.assertEqual(
-                    read_text(os.path.join(out_dir, fn)),
-                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
-                    fn,
-                )
-
-    def test_gen_numbers_separates_value_restriction_from_search_fails(self):
-        # Structural checks on the checked-in TeX files (independent of total
-        # benchmark counts, which change on routine reruns).
-        macros = _parse_tex_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
-        tables = read_text(os.path.join(ROOT, "doc", "icfp27", "tables.tex"))
-        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
-            self.assertEqual(
-                int(macros[f"{tier}ValueRestriction"])
-                + int(macros[f"{tier}ParseErrors"])
-                + int(macros[f"{tier}SearchFails"]),
-                int(macros[f"{tier}Rejects"]),
-                tier,
-            )
-            self.assertEqual(
-                int(macros[f"{tier}Accepted"])
-                + int(macros[f"{tier}Checker"])
-                + int(macros[f"{tier}ValueRestriction"])
-                + int(macros[f"{tier}ParseErrors"])
-                + int(macros[f"{tier}SearchFails"])
-                + int(macros[f"{tier}Timeout"]),
-                int(macros[f"{tier}Programs"]),
-                tier,
-            )
-        self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
-        for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
-            self.assertIn(r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "), macros["ValueRestrictionList"])
-            line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
-            self.assertIn(" & value restr. & ", line)
-        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
-        qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
-        self.assertIn(" & parse error & ", qsort_line)
-
-        # A results.csv without rejection_kind must fail closed (both when
-        # detail is still present and when neither classification column is).
-        header, cols, base_rows = evaluate.read_csv_with_header(
-            os.path.join(ROOT, "bench", "results", "results.csv")
-        )
-        cols_without_kind = [c for c in cols if c != "rejection_kind"]
-        cols_without_kind_or_detail = [c for c in cols_without_kind if c != "detail"]
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-gen-numbers-vr-", dir=temp_parent()
-        ) as tmp:
-            for label, fieldnames, test_rows in (
-                ("missing_rejection_kind_with_detail", cols_without_kind, base_rows),
-                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail, base_rows),
-                ("header_only_missing_rejection_kind", cols_without_kind, []),
-            ):
-                with self.subTest(label=label):
-                    proc, _ = _gen_numbers_on_rows(
-                        tmp, header, fieldnames, test_rows
-                    )
-                    self.assertNotEqual(proc.returncode, 0, label)
-                    self.assertIn("no 'rejection_kind' column", proc.stderr, label)
-                    self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
-
     def test_results_csv_records_rejection_kind_live(self):
         programs = [
             "diverging_result",
@@ -1662,15 +1660,13 @@ class RejectionKindTest(unittest.TestCase):
         base_sf = int(base_macros["AllSearchFails"])
 
         self.assertIn("rejection_kind", base_cols)
-        cols_with_kind = list(base_cols)
-        typed_rows = [dict(r) for r in base_rows]
 
         with tempfile.TemporaryDirectory(
             prefix="invargent-gen-numbers-rk-", dir=temp_parent()
         ) as tmp:
-            # 1. Exact parity on committed rows once rejection_kind is populated.
+            # 1. Exact parity on the committed rows.
             proc, out_dir = _gen_numbers_on_rows(
-                tmp, header, cols_with_kind, typed_rows
+                tmp, header, base_cols, base_rows
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
@@ -1683,7 +1679,7 @@ class RejectionKindTest(unittest.TestCase):
             # 2. Structured rejection_kind overrides truncated or empty detail,
             #    including an identifier so long that "is not a value" fell past
             #    the 160-character detail cut.
-            overridden = [dict(r) for r in typed_rows]
+            overridden = [dict(r) for r in base_rows]
             for r in overridden:
                 if r["program"] == "non_pointwise_vary":
                     r["detail"] = ("The definition of " + "x" * 150)[:160]
@@ -1692,7 +1688,7 @@ class RejectionKindTest(unittest.TestCase):
                     r["detail"] = ""
                     r["rejection_kind"] = "parse_error"
             proc, out_dir = _gen_numbers_on_rows(
-                tmp, header, cols_with_kind, overridden
+                tmp, header, base_cols, overridden
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
@@ -1708,7 +1704,7 @@ class RejectionKindTest(unittest.TestCase):
             self.assertIn(" & parse error & ", head_line)
 
             # 3. With rejection_kind present, detail column is not required.
-            cols_no_detail = [c for c in cols_with_kind if c != "detail"]
+            cols_no_detail = [c for c in base_cols if c != "detail"]
             proc, out_dir = _gen_numbers_on_rows(
                 tmp, header, cols_no_detail, overridden
             )
@@ -1720,7 +1716,7 @@ class RejectionKindTest(unittest.TestCase):
 
             # 4. Fail-closed negative controls when rejection_kind is present.
             def mutate_one(target_prog, new_kind, new_invargent=None):
-                copy = [dict(r) for r in typed_rows]
+                copy = [dict(r) for r in base_rows]
                 for r in copy:
                     if r["program"] == target_prog:
                         if new_invargent is not None:
@@ -1738,22 +1734,22 @@ class RejectionKindTest(unittest.TestCase):
             for label, bad_rows, expected_msg in negative_cases:
                 with self.subTest(label=label):
                     proc, _ = _gen_numbers_on_rows(
-                        tmp, header, cols_with_kind, bad_rows
+                        tmp, header, base_cols, bad_rows
                     )
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn(expected_msg, proc.stderr, label)
 
             # Duplicate rejection_kind column fails closed.
             proc, _ = _gen_numbers_on_rows(
-                tmp, header, cols_with_kind + ["rejection_kind"], typed_rows, out_name="out-dup"
+                tmp, header, base_cols + ["rejection_kind"], base_rows, out_name="out-dup"
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("duplicate CSV columns", proc.stderr)
 
             # Truncated CSV row missing its rejection_kind cell fails closed.
-            truncated_csv = ",".join(cols_with_kind) + "\nnon_pointwise_vary,sprint,rejects\n"
+            truncated_csv = ",".join(base_cols) + "\nnon_pointwise_vary,sprint,rejects\n"
             proc, _ = _gen_numbers_on_raw(
-                tmp, truncated_csv, out_name="out-trunc"
+                tmp, truncated_csv.encode("utf-8"), out_name="out-trunc"
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("missing 'rejection_kind' cell", proc.stderr)
@@ -4607,11 +4603,13 @@ class ParityTallyTest(unittest.TestCase):
                 if line.strip()
             ]
             self.assertEqual(len(recorded), 6)
-            for argv in recorded:
+            for run_number, argv in enumerate(recorded):
                 prog = argv[-1][:-5]
                 idx = argv.index("-check_timeout")
                 expected_ct = "0" if prog == "moving_interval_guard" else "45000"
                 self.assertEqual(argv[idx + 1], expected_ct, argv)
+                expected_variant = ["-new_search"] if run_number % 2 else []
+                self.assertEqual(argv[idx + 2:-1], expected_variant, argv)
 
             with open(mode_file, "w", encoding="utf-8") as f:
                 f.write("after")

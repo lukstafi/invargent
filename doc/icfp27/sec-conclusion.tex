@@ -26,8 +26,8 @@ Because a type annotation may sit on a local $\kw{let\ rec}$ binding, all three 
 For \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, keeping \texttt{rowMax} local narrows the caller precondition of \texttt{gauss} from $0 \le n$ to $1 \le n$, because \rulename{LetRec} requires the local scheme's constraint to be satisfiable where it is defined.
 
 \paragraph{The checker rejects answers that may be right}
-In the current manifest, the solver leaves none of the benchmark programs undecided (\NCheckerUndecided{} of \NAllPrograms{}).
-The witnesses of \S\ref{sec:undecided} can help the solver decide these obligations.
+The solver leaves \NCheckerUndecided{} of \NAllPrograms{} benchmark programs undecided in the current manifest.
+When an obligation remains undecided, the witnesses of \S\ref{sec:undecided} can help the solver decide it.
 In the pre-witness run, five other programs failed because the search chose a witness out of the order of the rules.
 Those programs need either a parametricity rule with its own soundness proof or a search that respects the order.
 

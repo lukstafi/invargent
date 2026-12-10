@@ -838,6 +838,18 @@ let tests =
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
           jca_copies_that_differ (jca_copy_differences ()));
+      "rejection_of distinguishes quantifier violations by exception constructor" >:: (fun () ->
+        let msg = "Quantifier violation" in
+        let loc = Defs.dummy_loc in
+        let print = function
+          | None -> "None"
+          | Some rejection -> pr_rejection rejection in
+        List.iter (fun sort ->
+            assert_equal ~printer:print (Some (Quantifier_violation sort))
+              (rejection_of (Terms.NoAnswer (sort, msg, None, loc)));
+            assert_equal ~printer:print None
+              (rejection_of (Terms.Contradiction (sort, msg, None, loc))))
+          [Defs.Num_sort; Defs.Type_sort]);
       "a failed fully annotated solve restores the annotation settings" >:: (fun () ->
         let file, channel = Filename.open_temp_file "invargent_annotations" ".gadt" in
         output_string channel "let bad : Bool = 1";
@@ -1173,17 +1185,13 @@ test (let p = run 3 (S (S Z)) in observe p)
           "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
            let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0");
       "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "dead efunction under -allow_dead_code"
               (Source "No valid disjunct")
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
                let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0"));
       "lookup audit: Infer.normalize keeps dead-branch packages out of live let bindings" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             (* Disable [name_consumed_matches] so a retry cannot hide [v_exty] poisoning
                on the first normalization pass. *)
             Strategy.without ["name_consumed_matches"] (fun () ->
@@ -1228,12 +1236,7 @@ test (let p = run 3 (S (S Z)) in observe p)
            | Low _, y -> let _ = Pos y in 0\n\
            | High x, _ -> let _ = Pos (x + -1) in 0\n\
            let main = f (Low 1, 0) + f (High 2, 1)" in
-        let saved_nodeadcode = !Defs.nodeadcode
-        and saved_deadcode = !Defs.deadcode_flag in
-        Fun.protect ~finally:(fun () ->
-            Defs.nodeadcode := saved_nodeadcode;
-            Defs.deadcode_flag := saved_deadcode) (fun () ->
-            Defs.nodeadcode := true;
+        with_nodeadcode true (fun () ->
             Defs.deadcode_flag := false;
             assert_rejects "1<=n kills Low arm even when n is premise-only"
               Num_deadcode dead_prog;
@@ -1424,9 +1427,7 @@ test (let p = run 3 (S (S Z)) in observe p)
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
            -allow_dead_code and erased on export. It binds no value (#261). *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "assert false is not a value"
               (Source "right-hand side of let rec g is not a value")
               "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
@@ -1514,9 +1515,7 @@ let bad = function arr ->
           "let id = function x -> x\nlet three = id 3";
         (* A numeric [if] of values is a value: the parser's guard for its
            else arm adds one to an operand. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_scheme "∀a. a → a" "pick"
               "let pick = if 1 <= 2 then (function x -> x) else (function y -> y)"));
       "#261: the checker refuses a non-value on its own" >:: (fun () ->
@@ -1661,9 +1660,7 @@ let rec f x = x
 test (let rec g : Integer = 1 in g)
 |});
       "#188: type-impossible GADT arms drop regardless of order and preserve live arms" >:: (fun () ->
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let prefix =
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
                datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
@@ -1772,9 +1769,7 @@ test (let rec g : Integer = 1 in g)
           (not (contains rendered_phantom "-> ."));
         assert_bool ("non-injective external alias should retain Refl:\n" ^ rendered_phantom)
           (contains rendered_phantom "Refl");
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let _, annot_phantom_cycle = infer_source
                 "external type Phantom : type = \"unit\"\n\
                  datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
@@ -3546,9 +3541,7 @@ let pick = efunction
         run_example ~nodeadcode:false "guard_kills_sibling_arm";
       "guard_kills_sibling_arm admits nonpositive calls and rejects positive calls under -allow_dead_code (#323)" >:: (fun () ->
         let source = input_file (example_path "guard_kills_sibling_arm" ^ ".gadt") in
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let ok_source =
               source ^
               "\nexternal let check : Integer 1 → Bool = \"fun n -> assert (n = 1); true\"" ^
@@ -3678,6 +3671,8 @@ let pick = efunction
         run_example "shared_result_allowance";
       "#334: shared allowance of two needs affine_retry's three-coordinate projection" >::
         run_example "shared_result_allowance_2";
+      (* The golden test above pins the three-coordinate face from
+         [NumS.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
         let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
         let (sigs, _), (reached, trace) =
@@ -3958,9 +3953,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let run_source = source ^ "\nexternal let check : Bool → Bool = \"fun b -> assert (not b); b\"\nlet ok = check (g (Pick 0))" in
             let sigs, annot = infer_source run_source in
             let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "g" sigs) in
@@ -4011,9 +4004,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let f x = let y = produce x in match y with n when 1 <= n -> True | _ -> False" in
         assert_rejects "opened package i <= 0 kills 1 <= n" Unreachable_arm opened_pkg;
         (* Reachable assert false stays rejected even under -allow_dead_code. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "reachable assert false under -allow_dead_code" Reachable_assert
               (pick_seed ^ "let bad = function Pick n when n <= 0 -> assert false | _ -> True")));
       "#205: two distinct dead arms with equivalent premises report two locations" >:: (fun () ->
@@ -4057,9 +4048,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "#205: assert-false tail behind nonrecursive let stays exempt; redundant nested eif else is rejected" >:: (fun () ->
         assert_scheme ~check:true "Seed → Bool" "g"
           (pick_seed ^ "let g = function Pick n when 1 <= n -> let x = 0 in assert false | _ -> False");
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "reachable assert false behind let under -allow_dead_code" Reachable_assert
               (pick_seed ^ "let bad = function Pick n when n <= 0 -> let x = 0 in assert false | _ -> True"));
         assert_rejects "else n after j = min(i, n) is unreachable" Unreachable_arm
@@ -4102,9 +4091,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
                 assert_failure (label ^ ": unexpected " ^ Terms.pr_to_str Terms.pr_exception exn)) in
         check_rejected "default";
         check_rejected ~check:false "with -no_check";
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let run_source = dead ^ "\nlet ok = True" in
             let sigs, annot = infer_source run_source in
             let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" sigs) in
@@ -4224,9 +4211,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         let status_ok, out_ok = run_invargent_cli_on_source ["-allow_dead_code"] dead in
         assert_equal ~msg:out_ok (Unix.WEXITED 0) status_ok;
         (* Under -allow_dead_code, the binding is inferred, checked, usable downstream, and compiles. *)
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             let sigs, annot = infer_source (dead ^ "\nlet m = n + 1") in
             let n_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "n" sigs) in
             let m_sig = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "m" sigs) in
@@ -4250,9 +4235,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "datacons A : ∀k[k = 0]. Integer k ⟶ T k\n" ^
           "datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k\n" in
         let check_lifted source =
-          let saved_nodeadcode = !Defs.nodeadcode in
-          Defs.nodeadcode := false;
-          Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+          with_nodeadcode false (fun () ->
               let sigs, annot = infer_source source in
               InvarGenT.check_annotated annot;
               ignore (compile_exported_ml annot);
@@ -4311,9 +4294,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let A = B" in
         assert_rejects "type-index mismatch in toplevel let stays Type_mismatch by default"
           Type_mismatch type_idx_dead;
-        let saved_nodeadcode = !Defs.nodeadcode in
-        Defs.nodeadcode := false;
-        Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+        with_nodeadcode false (fun () ->
             assert_rejects "type-index mismatch in toplevel let stays Type_mismatch under -allow_dead_code"
               Type_mismatch type_idx_dead);
         let mixed_idx_dead =
@@ -5302,14 +5283,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
                | High (x, _), _ -> let _ = Pos (x + -1) in f (Low 0, 0)\n" in
           let with_caller =
             producers_only ^ "test (let p = f (Low 0, 0) in need_int p)\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                assert_rejected "producers alone fail with numeric dead code" Num_deadcode
                  (fun () -> ignore (infer_source ~check:false producers_only));
                let prod_flags = Defs.save_solver_flags () in
@@ -5360,14 +5336,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
                      | High x -> let _ = Pos (x + -1) in 0) in\n\
                    let (x,y) = f (Third Box) (S Z) in same x Box\n\
                | _ -> True)\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without ["branch_packages"; "value_patterns"] (fun () ->
@@ -5391,14 +5362,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
             "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s ->\n\
                let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n\
              let at_boundary = f -1\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect
-            ~finally:(fun () ->
-                Defs.nodeadcode := saved_nodeadcode;
-                Defs.restore_solver_flags saved_flags)
-            (fun () ->
-               Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+             Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without [] (fun () ->
@@ -5512,12 +5478,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
              external let need_ge0 : ∀n [0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
              external let need_le_neg1 : ∀n [n ≤ -1]. Integer n → Bool = \"fun _ -> true\"\n\
              let f = fun t n -> match t with Z -> need_ge0 n | O -> need_le_neg1 n\n" in
-          let saved_nodeadcode = !Defs.nodeadcode
-          and saved_flags = Defs.save_solver_flags () in
-          Fun.protect ~finally:(fun () ->
-              Defs.nodeadcode := saved_nodeadcode;
-              Defs.restore_solver_flags saved_flags) (fun () ->
-              Defs.nodeadcode := true;
+          let saved_flags = Defs.save_solver_flags () in
+          with_nodeadcode true (fun () ->
+              Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
               (* 1. Tuple-wrapped refutable let: rejects as Unreachable_arm with no budget hint. *)
               assert_rejects "tuple-wrapped refutable let rejects as Unreachable_arm"
                 Unreachable_arm refutable_tuple_bad;

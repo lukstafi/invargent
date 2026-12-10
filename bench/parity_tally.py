@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
@@ -269,13 +270,11 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         gadt = name + ".gadt"
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw_bytes)
-        cmd = (
-            [compiler, "-no_verif", "-no_ml"]
-            + flags
-            + ["-check_timeout", str(check_timeout)]
-            + extra_flags
-            + [gadt]
+        cmd = ev.checked_invargent_cmd(
+            compiler, [], flags, gadt, SimpleNamespace(check_timeout=check_timeout)
         )
+        # Keep variant flags after the fixture flags and timeout, just before the input.
+        cmd[-1:-1] = extra_flags
         status, out, _ = ev.run(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
         signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None
