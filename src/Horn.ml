@@ -175,9 +175,6 @@ let ex_params : (int, typ list) Hashtbl.t = Hashtbl.create 8
 
 let is_num_typ t = typ_is_numeric t
 
-let leaf atom =
-  {Checker.atom; ctx = {Checker.item = ""; arm = None}; kind = Checker.Other; what = ""}
-
 let rec ex_uses acc = function
   | TVar _ | Alien _ -> acc
   | Fun (a, b) -> ex_uses (ex_uses acc a) b
@@ -220,7 +217,7 @@ let params_determine_vars nums =
   let vars = fvs_typs nums in
   let _, copies = Checker.renaming (VarSet.elements vars) in
   let equal_params = List.map (fun t ->
-      leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
+      Checker.mk_leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
   let undetermined, _, _ = Checker.one_point vars equal_params in
   VarSet.is_empty undetermined
 
@@ -864,7 +861,7 @@ let clause ~lattice kind prems goal_text goal ob =
 let rec eliminate_premises f =
   match f with
   | Checker.All (vs, Checker.Imp (prem, body)) ->
-    let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map leaf prem) in
+    let flex, sb, prem = Checker.one_point (vars_of_list vs) (List.map Checker.mk_leaf prem) in
     let body, restored_vs, restored_eqs = Checker.subst_f_pruning sb body in
     let flex = VarSet.union flex restored_vs in
     let prem = restored_eqs @ List.map (fun l -> l.Checker.atom) prem in
@@ -875,7 +872,7 @@ let rec eliminate_premises f =
   | Checker.Imp (prem, g) ->
     (* No variable to bind, but equations between constructor terms still
        decompose, and identities drop. *)
-    let _, _, prem = Checker.one_point VarSet.empty (List.map leaf prem) in
+    let _, _, prem = Checker.one_point VarSet.empty (List.map Checker.mk_leaf prem) in
     let prem = List.map (fun l -> l.Checker.atom) prem in
     if List.exists clash prem then Checker.Conj [] else
       Checker.imp prem (eliminate_premises g)
@@ -971,7 +968,7 @@ let rec clauses_of_obligation ?(lattice = LatticeDefs.empty_poset) (ob : Checker
       (VarSet.union (fvs_formula ob.prems) (Checker.fvs_f ob.goal)) in
   (* Every variable of an obligation is universal: equations in the
      premise substitute, and decompose between constructor terms. *)
-  let _, sb, prems = Checker.one_point all (List.map leaf ob.prems) in
+  let _, sb, prems = Checker.one_point all (List.map Checker.mk_leaf ob.prems) in
   let goal, _, restored_eqs = Checker.subst_f_pruning sb ob.goal in
   let prems = restored_eqs @ List.map (fun l -> l.Checker.atom) prems in
   if List.exists clash prems then [] else
