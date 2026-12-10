@@ -84,15 +84,16 @@ elif [ -z "$eld_asset" ]; then
   say "eldarica: no native build for $(uname -s) $(uname -m); the release's" \
       "eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM. Skipping."
 else
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  curl -sSLf -o "$tmp/$eld_asset" \
+  etmp="$(mktemp -d)"
+  trap 'rm -rf "$etmp"' EXIT
+  curl -sSLf -o "$etmp/$eld_asset" \
     "https://github.com/uuverifiers/eldarica/releases/download/v$ELDARICA_VERSION/$eld_asset"
-  [ "$(sha256 "$tmp/$eld_asset")" = "$eld_sha" ] \
+  [ "$(sha256 "$etmp/$eld_asset")" = "$eld_sha" ] \
     || die "eldarica: checksum mismatch for $eld_asset"
-  gunzip -c "$tmp/$eld_asset" > "$tmp/eld"
+  gunzip -c "$etmp/$eld_asset" > "$etmp/eld"
   mkdir -p "$PREFIX"
-  install -m 755 "$tmp/eld" "$PREFIX/eld"
+  install -m 755 "$etmp/eld" "$PREFIX/eld"
+  rm -rf "$etmp"
   say "eldarica: installed $("$PREFIX/eld" -h 2>&1 | head -1) as $PREFIX/eld"
 fi
 
@@ -116,7 +117,7 @@ elif [ -z "$golem_asset" ]; then
   say "golem: no release build for $(uname -s) $(uname -m). Skipping."
 else
   gtmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp:-}" "$gtmp"' EXIT
+  trap 'rm -rf "$gtmp"' EXIT
   curl -sSLf -o "$gtmp/$golem_asset" \
     "https://github.com/usi-verification-and-security/golem/releases/download/v$GOLEM_VERSION/$golem_asset"
   [ "$(sha256 "$gtmp/$golem_asset")" = "$golem_sha" ] \
@@ -124,6 +125,7 @@ else
   tar -xjf "$gtmp/$golem_asset" -C "$gtmp" golem
   mkdir -p "$PREFIX"
   install -m 755 "$gtmp/golem" "$PREFIX/golem"
+  rm -rf "$gtmp"
   say "golem: installed $("$PREFIX/golem" --version 2>&1 | head -1) as $PREFIX/golem"
 fi
 
