@@ -1170,9 +1170,6 @@ let check_answer annot =
       "clause " ^ string_of_int (i + 1),
       Checker.all c.vars (Checker.imp c.ob.prems c.ob.goal),
       c.lattice) cls in
-  let saved = !Checker.quantified_declarations in
-  Checker.quantified_declarations := true;
-  Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items);
+  Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items;
   Format.printf "InvarGenT: The inferred answer solves the exported clauses \
                  (%d predicates)@\n%!" (List.length !preds)

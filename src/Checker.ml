@@ -64,9 +64,6 @@ let log_file = ref ""
    constraint. The Horn export turns this off: over an unknown predicate
    the requirement is an existential head. *)
 let inhabited_obligations = ref true
-(* [Horn.check_answer] forces the quantified portfolio for the search's
-   own answer. Solver models use the parsed facts of each obligation. *)
-let quantified_declarations = ref false
 
 (** The checker does not accept the program. [refuted] says that some
     obligation has a counterexample; otherwise the solver could only not
@@ -1446,15 +1443,23 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
      decl_facts.has_nonlinear_real
      || (has_nonlinear_ob && not !Smt.int_mode &&
          VarSet.exists (fun v -> var_sort v = Num_sort) all_ob_vars) in
-   let quantified_decls = !quantified_declarations || decl_facts.has_quantifier in
+   let quantified_decls = decl_facts.has_quantifier in
    let free = VarSet.diff
        (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
    match ob.univ, ob.prems, goal with
    | [], [], (Ex (us, g) | SatEx (us, g)) when not quantified_decls
-                          && VarSet.is_empty free && not (quantified g) ->
+                          && VarSet.is_empty free && not (quantified g)
+                          && (match goal with
+                              | SatEx _ -> true
+                              | _ -> not (Smt.contains (smt_query g) "|LC_")) ->
      (* A closed existential holds iff its body is satisfiable.
         Over nonlinear [Real], a model can use irrational coordinates, so [Sat]
-        cannot witness a rational point, while [Unsat] still refutes it. *)
+        cannot witness a rational point, while [Unsat] still refutes it.
+        A lattice constant's symbolic coordinate is a solver constant. A
+        requirement ranges over it, and a satisfiability check would choose
+        it, so a requirement that names one takes the validity check. A
+        scheme's constraint needs to hold in some extension of the lattice
+        only (#26), so its satisfiability check may choose the coordinate. *)
      Smt.push solver;
      List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
      Smt.assert_ solver (smt_query g);

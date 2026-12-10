@@ -142,23 +142,73 @@ let bsearch () =
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
+(* The lines of the solver session that [k] runs. *)
+let solver_log_lines k =
+  with_temp_file ".smt2" (fun log ->
+      Out_channel.with_open_text log (fun ch ->
+          let saved = !Smt.log in
+          Smt.log := Some ch;
+          Fun.protect ~finally:(fun () -> Smt.log := saved) k);
+      String.split_on_char '\n' (InvarGenTTest.input_file log))
+
+(* Check InvarGenT's answer for [source]. Return the answer's quantified
+   predicates and, for each obligation's scope, whether its assertions
+   reference one of them and the first solver check it sends. Building the
+   clauses runs its own entailment checks first; only the session that
+   defines the answer's predicates counts. *)
+let answer_check_routes source =
+  let annot, _ = export source in
+  let lines = solver_log_lines (fun () -> check_answer annot) in
+  let rec from_answer = function
+    | [] -> assert_failure "the answer check defines no predicate"
+    | l :: _ as lines when String.starts_with ~prefix:"(define-fun |" l -> lines
+    | _ :: rest -> from_answer rest in
+  let lines = from_answer lines in
+  let quantified = List.filter_map (fun l ->
+      if String.starts_with ~prefix:"(define-fun |" l
+      && (contains l "(exists" || contains l "(forall")
+      then Some (List.nth (String.split_on_char ' ' l) 1) else None) lines in
+  let over_quantified l = List.exists (fun p -> contains l p) quantified in
+  let is_check = String.starts_with ~prefix:"(check-sat" in
+  let rec scopes acc = function
+    | [] -> List.rev acc
+    | l :: rest when String.starts_with ~prefix:"(push" l ->
+      let rec scope over = function
+        | l :: rest when is_check l -> Some (over, l), rest
+        | l :: rest when String.starts_with ~prefix:"(pop" l -> None, rest
+        | l :: rest -> scope (over || over_quantified l) rest
+        | [] -> None, [] in
+      (match scope false rest with
+       | Some s, rest -> scopes (s :: acc) rest
+       | None, rest -> scopes acc rest)
+    | _ :: rest -> scopes acc rest in
+  quantified, scopes [] lines
+
+(* Every obligation over a quantified answer starts the quantified portfolio
+   with the default tactic, and no other obligation does. *)
+let assert_answer_routes scopes =
+  assert_bool "the answer check sends obligations" (scopes <> []);
+  List.iter (fun (over, check) ->
+      if over then
+        assert_bool ("an obligation over a quantified answer sent " ^ check)
+          (String.starts_with ~prefix:"(check-sat-using " check && contains check "default")
+      else
+        assert_bool ("an obligation over quantifier-free answers sent " ^ check)
+          (not (contains check "default"))) scopes;
+  assert_bool "some obligation must use plain check-sat"
+    (List.exists (fun (_, check) -> check = "(check-sat)") scopes)
+
 let assert_bsearch_model_checks_with_plain_check_sat rewrite =
   with_export (bsearch ()) (fun annot file _ ->
       with_spacer file (fun answer model ->
           assert_equal ~printer:Fun.id "sat" answer;
           let text = rewrite (InvarGenTTest.input_file model) in
           Out_channel.with_open_text model (fun ch -> output_string ch text);
-          with_temp_file ".smt2" (fun log ->
-              Out_channel.with_open_text log (fun ch ->
-                  let saved = !Smt.log in
-                  Smt.log := Some ch;
-                  Fun.protect ~finally:(fun () -> Smt.log := saved)
-                    (fun () -> check_model annot model));
-              let lines = String.split_on_char '\n' (InvarGenTTest.input_file log) in
-              assert_bool "model check must use plain check-sat"
-                (List.mem "(check-sat)" lines);
-              assert_bool "model check must avoid the quantified portfolio"
-                (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines)))))
+          let lines = solver_log_lines (fun () -> check_model annot model) in
+          assert_bool "model check must use plain check-sat"
+            (List.mem "(check-sat)" lines);
+          assert_bool "model check must avoid the quantified portfolio"
+            (not (List.exists (String.starts_with ~prefix:"(check-sat-using ") lines))))
 
 let tests = "Horn" >::: [
     "bsearch: two predicates, ordinary CHC" >:: (fun () ->
@@ -545,6 +595,52 @@ let tests = "Horn" >::: [
         let annot, text = export (CheckerTest.fixture_source "avl_tree") in
         assert_header text "; Existential heads: 0.";
         check_answer annot);
+
+    "#438: the answer check routes quantifier-free answers to plain check-sat" >:: (fun () ->
+        (* The answer's definitions pass through the same parsed facts as a
+           solver's model, so no clause over these answers needs the default
+           tactic that the quantified portfolio starts with. *)
+        let quantified, scopes = answer_check_routes (bsearch ()) in
+        assert_bool "the answer is quantifier-free" (quantified = []);
+        assert_answer_routes scopes;
+        (* bsearch has no existential head and no quantified body. *)
+        List.iter (fun (_, check) ->
+            assert_equal ~printer:Fun.id "(check-sat)" check) scopes);
+
+    "#438: a quantified answer still starts the quantified portfolio" >:: (fun () ->
+        (* Two of this program's answers are existential. The obligations
+           that reference them take the portfolio; the rest take plain
+           check-sat, or qsat for a quantified goal. *)
+        let quantified, scopes =
+          answer_check_routes (CheckerTest.fixture_source "toplevel_pattern_hidden") in
+        assert_bool "the answer is quantified" (quantified <> []);
+        assert_bool "some obligation references a quantified answer"
+          (List.exists fst scopes);
+        assert_answer_routes scopes);
+
+    "#438: a closed existential over lattice constants takes the validity check" >:: (fun () ->
+        (* [∃n. 0 ≤ n ∧ (0 ≤ n ⇒ A ⊓ B ≤ ⊥)] has no premise and no free
+           variable, and its body is satisfiable. It does not hold: the
+           symbolic coordinates of A and B can both be set, and the
+           obligation ranges over them. The existential needs a use of [n],
+           or the checker drops it. *)
+        let lat = match LatticeDefs.build_poset [["A"]; ["B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lc = Defs.dummy_loc in
+        let meet_bot = Terms.A (Terms.Lattice_atom (
+            LatticeDefs.Leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"),
+                             LatticeDefs.Bot, lc))) in
+        let n = Defs.VNam (Defs.Int_sort, "n") in
+        let nonneg = Terms.a_num (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, n), lc)) in
+        let leaf = Checker.mk_leaf ~ctx:{ item = "closed"; arm = None } ~what:"closed" in
+        let goal = Checker.Ex ([n], Checker.Conj [
+            Checker.Atoms [leaf nonneg];
+            Checker.Imp ([nonneg], Checker.Atoms [leaf meet_bot])]) in
+        match Checker.check_items_by_lattice ["closed", goal, lat] with
+        | () -> assert_failure "a closed existential over lattice constants must be refuted"
+        | exception Checker.Rejected { refuted = true; _ } -> ()
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_failure ("expected refuted, got undecided:\n" ^ msg));
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
         with_temp_file ".smt2" (fun file ->
