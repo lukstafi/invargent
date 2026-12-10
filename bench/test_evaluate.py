@@ -114,15 +114,7 @@ def _parse_tex_macros(tex_text):
     return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
 
 
-def _gen_numbers_on(
-    tmp,
-    *,
-    header=(),
-    fieldnames=None,
-    rows=None,
-    raw_csv=None,
-    out_name="out",
-):
+def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
     fake_root = os.path.join(tmp, "root")
     results_dir = os.path.join(fake_root, "bench", "results")
     if not os.path.isdir(results_dir):
@@ -134,26 +126,12 @@ def _gen_numbers_on(
         ):
             shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
     csv_path = os.path.join(results_dir, "results.csv")
-    if raw_csv is not None:
-        if isinstance(raw_csv, bytes):
-            with open(csv_path, "wb") as f:
-                f.write(raw_csv)
-        else:
-            with open(csv_path, "w", encoding="utf-8", newline="") as f:
-                f.write(raw_csv)
+    if isinstance(raw_csv, bytes):
+        with open(csv_path, "wb") as f:
+            f.write(raw_csv)
     else:
         with open(csv_path, "w", encoding="utf-8", newline="") as f:
-            for h in header:
-                f.write("# " + h + "\n")
-            if fieldnames is not None:
-                w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-                w.writeheader()
-                for r in rows:
-                    w.writerow(r)
-            else:
-                w = csv.writer(f)
-                for r in rows:
-                    w.writerow(r)
+            f.write(raw_csv)
     out_dir = os.path.join(tmp, out_name)
     os.makedirs(out_dir, exist_ok=True)
     proc = subprocess.run(
@@ -161,6 +139,16 @@ def _gen_numbers_on(
         capture_output=True, text=True, timeout=60,
     )
     return proc, out_dir
+
+
+def _gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
+    buf = io.StringIO()
+    for h in header:
+        buf.write("# " + h + "\n")
+    w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    w.writeheader()
+    w.writerows(rows)
+    return _gen_numbers_on_raw(tmp, buf.getvalue(), out_name=out_name)
 
 
 class ManifestAnnotationTest(unittest.TestCase):
@@ -1265,7 +1253,7 @@ class EvaluateSmokeTest(unittest.TestCase):
                     b"# box: test-box\n"
                     + src.read()
                 )
-            proc, out_dir = _gen_numbers_on(tmp, raw_csv=raw_csv)
+            proc, out_dir = _gen_numbers_on_raw(tmp, raw_csv)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
                 self.assertEqual(
@@ -1321,8 +1309,8 @@ class EvaluateSmokeTest(unittest.TestCase):
                 ("missing_rejection_kind_and_detail", cols_without_kind_or_detail),
             ):
                 with self.subTest(label=label):
-                    proc, _ = _gen_numbers_on(
-                        tmp, header=header, fieldnames=fieldnames, rows=base_rows
+                    proc, _ = _gen_numbers_on_rows(
+                        tmp, header, fieldnames, base_rows
                     )
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn("no 'rejection_kind' column", proc.stderr, label)
@@ -1540,8 +1528,8 @@ class RejectionKindTest(unittest.TestCase):
             prefix="invargent-gen-numbers-rk-", dir=temp_parent()
         ) as tmp:
             # 1. Exact parity on committed rows once rejection_kind is populated.
-            proc, out_dir = _gen_numbers_on(
-                tmp, header=header, fieldnames=cols_with_kind, rows=typed_rows
+            proc, out_dir = _gen_numbers_on_rows(
+                tmp, header, cols_with_kind, typed_rows
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
@@ -1562,8 +1550,8 @@ class RejectionKindTest(unittest.TestCase):
                 elif r["program"] == "pointwise_head":
                     r["detail"] = ""
                     r["rejection_kind"] = "parse_error"
-            proc, out_dir = _gen_numbers_on(
-                tmp, header=header, fieldnames=cols_with_kind, rows=overridden
+            proc, out_dir = _gen_numbers_on_rows(
+                tmp, header, cols_with_kind, overridden
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
@@ -1580,8 +1568,8 @@ class RejectionKindTest(unittest.TestCase):
 
             # 3. With rejection_kind present, detail column is not required.
             cols_no_detail = [c for c in cols_with_kind if c != "detail"]
-            proc, out_dir = _gen_numbers_on(
-                tmp, header=header, fieldnames=cols_no_detail, rows=overridden
+            proc, out_dir = _gen_numbers_on_rows(
+                tmp, header, cols_no_detail, overridden
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got_no_detail = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
@@ -1608,27 +1596,23 @@ class RejectionKindTest(unittest.TestCase):
             ]
             for label, bad_rows, expected_msg in negative_cases:
                 with self.subTest(label=label):
-                    proc, _ = _gen_numbers_on(
-                        tmp, header=header, fieldnames=cols_with_kind, rows=bad_rows
+                    proc, _ = _gen_numbers_on_rows(
+                        tmp, header, cols_with_kind, bad_rows
                     )
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn(expected_msg, proc.stderr, label)
 
             # Duplicate rejection_kind column fails closed.
-            dup_rows = [cols_with_kind + ["rejection_kind"]] + [
-                [r.get(c, "") for c in cols_with_kind] + [r.get("rejection_kind", "")]
-                for r in typed_rows
-            ]
-            proc, _ = _gen_numbers_on(
-                tmp, header=header, rows=dup_rows, out_name="out-dup"
+            proc, _ = _gen_numbers_on_rows(
+                tmp, header, cols_with_kind + ["rejection_kind"], typed_rows, out_name="out-dup"
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("duplicate CSV columns", proc.stderr)
 
             # Truncated CSV row missing its rejection_kind cell fails closed.
             truncated_csv = ",".join(cols_with_kind) + "\nnon_pointwise_vary,sprint,rejects\n"
-            proc, _ = _gen_numbers_on(
-                tmp, raw_csv=truncated_csv, out_name="out-trunc"
+            proc, _ = _gen_numbers_on_raw(
+                tmp, truncated_csv, out_name="out-trunc"
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("missing 'rejection_kind' cell", proc.stderr)
