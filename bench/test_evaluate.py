@@ -6,9 +6,12 @@ default, --ablation, --recheck, --ablation-render, --entry any, and
 --entry-any-render modes using z3 (spacer and spacer_int), one fast DSolve
 program (liquid_bcopy) in floor_division.py, provenance headers and per-row
 fixture hashes, fail-closed --recheck negative controls, and unit controls for
---entry any and --entry-any-render edge cases (missing solver, unpredicted
-unsat, semicolon-bearing structured diagnostics, legacy CSV rendering, and
-malformed inputs). Also covers the pinned pre-witness diagnostic reader.
+--entry any and --entry-any-render. The entry controls cover uncompared rows,
+deeply nested Horn exports that exceed the comparison's recursion limit,
+interrupted exports, and rendering legacy CSVs without structured diagnostics
+or export notes. They also cover missing solvers, unpredicted unsat,
+semicolon-bearing structured diagnostics, and malformed inputs. The suite
+covers the pinned pre-witness diagnostic reader too.
 Temporary outputs go to $RUNNER_TEMP when set.
 
 Also covers row comparison across CSV schemas, export-only runs with a
