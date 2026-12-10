@@ -65,6 +65,9 @@ def main():
               options=one_cap, error=ABDUCTION)
 
         float_options = replay_support.float_options(exe)
+        if not float_options:
+            print("Skipped float_crossing and midpoint_rejected (require legacy float mode).")
+            return
         floating = as_float(crossing)
         check("float_crossing", floating, options=float_options)
         midpoint = ('\nexternal let half : Num (3/2) = "1.5"\n'

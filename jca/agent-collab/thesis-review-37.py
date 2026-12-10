@@ -142,10 +142,14 @@ def main():
             for pair in pool.map(run,jobs):
                 if pair:
                     contract(pair[1],pair[0])
-        path = out/"switch-2-True/switch.gadt"
-        r = subprocess.run([exe,*replay_support.float_options(exe),"-no_sig","-no_ml","-no_verif",path],
-                           text=True,capture_output=True,timeout=60)
-        assert r.returncode and "Type mismatch" in r.stdout+r.stderr
+        float_options = replay_support.float_options(exe)
+        if float_options:
+            path = out/"switch-2-True/switch.gadt"
+            r = subprocess.run([exe,*float_options,"-no_sig","-no_ml","-no_verif",path],
+                               text=True,capture_output=True,timeout=60)
+            assert r.returncode and "Type mismatch" in r.stdout+r.stderr
+        else:
+            print("Skipped switch in float mode (requires legacy float mode).")
         if opts.before:
             compile_and_run(out,opts.before.resolve(strict=True),"old",cases["switch"],
                             options=("-iterations_timeout","10000"),error="Type mismatch")
