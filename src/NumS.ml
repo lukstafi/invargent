@@ -4400,8 +4400,20 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
+  let has_case ~charge (eqs, ineqs, optis, suboptis) =
+    (optis = [] && suboptis = []) ||
+    exists_linear_case ~charge ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
+      eqs ineqs (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis) in
+  (* Linear normalization can leave a min/max constraint with no
+     surviving arm. A dead premise counts as one dead case of the
+     source branch. A live premise needs a compatible conclusion. *)
+  let require_case ~charge eqn ineqn state =
+    if not (has_case ~charge state) then
+      raise (Terms.Contradiction
+               (Num_sort, "Incompatible numeric alternatives", None,
+                eqineq_loc_union (eqn, ineqn))) in
   (*[* Format.printf "NumS.abd: brs processing past merging@\n%!"; *]*)
-  let validate added_vs (eqs, ineqs, optis, suboptis) =
+  let validate ~check_alternatives added_vs (eqs, ineqs, optis, suboptis) =
     let chi_sb = lazy (
       local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis) in
@@ -4533,9 +4545,11 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                 pr_eqn d_eqn pr_eqn c_eqn pr_ineqn d_ineqn pr_ineqn c_ineqn
                 pr_optis c_optis pr_suboptis c_suboptis; *]*)
               try
-                Right (solve ~charge:(search_row_charge "abd_branches.validate")
-                         ~eqs ~ineqs ~optis ~suboptis
-                         ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v)
+                let charge = search_row_charge "abd_branches.validate" in
+                let state = solve ~charge ~eqs ~ineqs ~optis ~suboptis
+                    ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
+                if check_alternatives then require_case ~charge d_eqn d_ineqn state;
+                Right state
               with Terms.Contradiction _ as e -> Left e in
             match prem_state with
             | Right (eqs,ineqs,optis,suboptis) ->
@@ -4564,8 +4578,9 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                       (close_vs_with_components components u_vs) br_vs)))
               then (
                 try
-                  let (*[* br_eqs,br_ineqs,br_optis,br_suboptis *]*) _ =
-                    solve ~charge:(search_row_charge "abd_branches.validate") ~eqs ~ineqs
+                  let charge = search_row_charge "abd_branches.validate" in
+                  let (*[* (br_eqs, br_ineqs, br_optis, br_suboptis) as *]*) state =
+                    solve ~charge ~eqs ~ineqs
                       ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
                       ~optis:(optis @ u_optis @ c_optis)
                       ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
@@ -4574,18 +4589,16 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     "br_eqs=%a@\nbr_ineqs=%a@\nbr_optis=%a@\nbr_suboptis=%a@\n%!"
                     pr_w_subst br_eqs pr_ineqs br_ineqs pr_optis br_optis
                     pr_suboptis br_suboptis; *]*)
-                  ()
+                  if check_alternatives then require_case ~charge c_eqn c_ineqn state
                 with Terms.Contradiction _ as e ->
                   (* Under [-allow_dead_code], an unreachable premise hidden
                      behind remaining extrema does not require a consistent
                      conclusion. *)
-                  if !nodeadcode || (optis = [] && suboptis = []) ||
+                  if !nodeadcode || check_alternatives ||
                      (try
-                        exists_linear_case
+                        has_case
                           ~charge:(search_row_charge "abd_branches.validate")
-                          ~cmp_v ~cmp_w q.uni_v (fun _ _ -> true)
-                          eqs ineqs
-                          (choice_arms ~cmp_v ~intro_cho_ineq:false optis suboptis)
+                          (eqs, ineqs, optis, suboptis)
                       with Projection_limit -> true)
                   then raise e)
             | Left e ->
@@ -4610,6 +4623,8 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     with e ->
       reset_brs ();
       raise e in
+  let seeded_validate = validate ~check_alternatives:true
+  and validate = validate ~check_alternatives:false in
   (* Under the answer, a discarded case is dead (its premise is
      contradictory) or its conclusion follows from its premise. The premise
      keeps the bounds its normalization found. *)
@@ -4892,7 +4907,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                   (vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn))
                   (vars_of_map fvs_2w (c_optis @ c_suboptis)) in
               if VarSet.exists (fun v -> VarSet.mem v u_vs) br_vs
-              then Some seeded else None)
+              then Some (seeded, seeded_validate) else None)
       with Terms.Contradiction _ | Projection_limit -> None in
   let saved_deadcode = !deadcode_flag in
   let ans =
