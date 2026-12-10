@@ -1008,11 +1008,15 @@ class ExpectedTypeTest(unittest.TestCase):
             spellings[token].add(re.sub(r"\\(.)", r"\1", literal))
         self.assertIn("→", spellings["ARROW"])
         aliased = set()
+        token_of = {}
         for token, group in spellings.items():
             with self.subTest(token=token):
                 for spelling in group:
                     self.assertEqual(evaluate.SIGNATURE_TOKEN.findall(spelling), [spelling])
-                self.assertEqual(len({evaluate.LEXER_ALIASES.get(t, t) for t in group}), 1)
+                canonical = {evaluate.LEXER_ALIASES.get(t, t) for t in group}
+                self.assertEqual(len(canonical), 1)
+                # Different lexer tokens must not share a spelling after aliasing.
+                self.assertEqual(token_of.setdefault(canonical.pop(), token), token)
             if len(group) > 1:
                 aliased |= group
         canonical = set(evaluate.LEXER_ALIASES.values())
