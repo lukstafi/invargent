@@ -4,8 +4,8 @@
 Reads CSV cells and the leading invargent, compiler_sha256, archive, limit,
 limits, ablation_flags and strategies metadata. Field names must be unique
 and each row must have a unique key.
-Only time, infer_time, baseline_time and the known solver time columns
-are treated as timings. Other shared fields are compared as written,
+Only time, infer_time, baseline_time and the known solver and answer-check
+time columns are treated as timings. Other shared fields are compared as written,
 with whitespace normalization for flags. Run metadata identifies the
 inputs and supplies ablation-wide flags. It cannot recover unrecorded
 effective options or fixture hashes, and the command reads no live
@@ -37,6 +37,8 @@ SOLVER_FIELDS = {prefix + solver
                  for prefix in ("", "any_") for solver in ev.SOLVERS}
 TIMINGS = {"time", "infer_time", "baseline_time"} | {
     solver + "_time" for solver in SOLVER_FIELDS
+} | {
+    field + "_time" for field in ev.ANSWER_CHECK_FIELDS
 }
 VERDICTS = {
     "invargent", "checker_verdict", "rejection_kind", "outcome", "baseline",

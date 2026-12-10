@@ -314,6 +314,16 @@ class CompareTest(unittest.TestCase):
                 f.write(content)
         return run_compare(self.baseline, self.rerun, *extra_args)
 
+    def test_answer_check_elapsed_columns_compare_as_timings(self):
+        fields = ("answer_solves_time", "answer_solves_int_time",
+                  "any_answer_solves_time", "any_answer_solves_int_time")
+        header = "program,fixture_sha256,flags," + ",".join(fields) + "\n"
+        proc = self.compare(header + "p,hash,,1.00,2.00,3.00,4.00\n",
+                            header + "p,hash,,2.00,3.00,4.00,5.00\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Pairs with timing differences: 1.", proc.stdout)
+        self.assertIn("Only timings changed.", proc.stdout)
+
     def test_schema_difference_compares_shared_fields_by_variant(self):
         baseline = (
             "# invargent: abc\n# archive: def:bench/results/results.csv\n"
@@ -816,6 +826,8 @@ class EvaluateSmokeTest(unittest.TestCase):
                 self.assertEqual(rows[prog]["spacer"], "sat", prog)
                 self.assertEqual(rows[prog]["spacer_model"], "passes", prog)
                 self.assertEqual(rows[prog]["flags"], "", prog)
+                self.assertGreaterEqual(float(rows[prog]["answer_solves_time"]), 0)
+                self.assertGreaterEqual(float(rows[prog]["answer_solves_int_time"]), 0)
                 self.assertEqual(
                     rows[prog]["fixture_sha256"],
                     evaluate.fixture_sha256(prog),
@@ -1675,6 +1687,65 @@ class RejectionKindTest(unittest.TestCase):
 
 
 class EntryAnyControlsTest(unittest.TestCase):
+    def test_answer_check_times_and_near_cap_report(self):
+        horn_text = (
+            "; pre_f: description\n"
+            "; Clauses: 1 rules, 1 queries.\n"
+            "; Existential heads: 0.\n"
+            "; Quantified bodies: 0.\n"
+            "(assert (forall ((n Int)) (=> (>= n 0) (pre_f n))))\n"
+            "(check-sat)\n"
+        )
+        for complete in (True, False):
+            with self.subTest(complete=complete), tempfile.TemporaryDirectory(
+                dir=temp_parent()
+            ) as out:
+                any_attempts = []
+
+                def fake_run(cmd, timeout, cwd=None, stdin=None):
+                    self.assertEqual(timeout, 100)
+                    any_entry = "-horn_entry" in cmd
+                    integer = "-horn_int" in cmd
+                    if any_entry and not integer:
+                        any_attempts.append(cmd)
+                        if len(any_attempts) == 1:
+                            return 1, "", 99.0  # No export, so retry.
+                    if "-horn" in cmd and (not any_entry or not integer or complete):
+                        with open(os.path.join(cwd, cmd[cmd.index("-horn") + 1]), "w") as f:
+                            f.write(horn_text)
+                    if any_entry:
+                        return (None, "", 100.02) if integer else (0, "", 0.75)
+                    return 0, "", 95.0 if integer else 94.99
+
+                args = types.SimpleNamespace(
+                    out=out, infer_timeout=100, chc_timeout=60, entry="any",
+                    compiler=None, check_timeout=None, export_only=False, keep=False,
+                )
+                solvers = ["spacer", "spacer_int"]
+                row = ["broader_guard", "sprint", "", "", ""]
+                with mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                     mock.patch.object(evaluate, "solve"):
+                    result = evaluate.evaluate(row, args, solvers)
+                self.assertEqual(len(any_attempts), 2)
+
+                evaluate.write_entry_any([result], solvers, ["test: 1"], args)
+                [recorded] = read_csv_rows(os.path.join(out, "entry_any.csv"))
+                self.assertEqual(recorded["answer_solves_time"], "94.99")
+                self.assertEqual(recorded["answer_solves_int_time"], "95.00")
+                self.assertEqual(recorded["any_answer_solves_time"], "0.75")
+                self.assertEqual(recorded["any_answer_solves_int_time"], "100.02")
+                self.assertEqual(recorded["any_answer_solves_int"], "timeout" if complete else "")
+
+                md_path = os.path.join(out, "entry_any.md")
+                before = read_text(md_path)
+                self.assertIn("## Answer checks near the InvarGenT cap", before)
+                self.assertIn("`broader_guard` · `answer_solves_int` · 95.00 s (cap 100 s)", before)
+                self.assertIn("`broader_guard` · `any_answer_solves_int` · 100.02 s (cap 100 s)", before)
+                self.assertNotIn("`broader_guard` · `answer_solves`", before)
+                self.assertNotIn("`broader_guard` · `any_answer_solves`", before)
+                evaluate.render_entry_any(out)
+                self.assertEqual(read_text(md_path), before)
+
     def test_entry_any_rejects_missing_solver(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-smoke-nosolver-", dir=temp_parent()
@@ -2162,7 +2233,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w") as f:
                     f.write(horn_any_body)
-                return 1, multi, True
+                return 1, multi, True, 0.01
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "unsat"
@@ -2227,7 +2298,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(read_text(any_renum))
-                return 0, "", True
+                return 0, "", True, 0.01
 
             def fake_solve(res_arg, prefix, *rest):
                 res_arg[prefix + "spacer"] = "sat"
@@ -2317,7 +2388,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             def fake_bad_export(cmd, path, res_arg, args_arg, work_arg):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(bad_export)
-                return 0, "", True
+                return 0, "", True, 0.01
 
             res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
             with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
@@ -3566,7 +3637,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                     export_cmds.append(list(cmd))
                     with open(path, "w", encoding="utf-8") as f:
                         f.write(horn_text)
-                    return 0, "", True
+                    return 0, "", True, 0.01
 
                 def fake_run_split(cmd, timeout, cwd=None, stdin=None):
                     return 0, "sat\n(define-fun pre_f ((n Int)) Bool true)\n", "", 0.01
