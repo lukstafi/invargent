@@ -39,12 +39,14 @@ verified by running and what you verified by reading.
 
 ## Project tests and traps
 
-- The toolchain is the box's opam switch `5.5.1` (already current in your shell: `which dune` is
-  `~/.opam/5.5.1/bin/dune`) with `ounit2`, and z3 5.4.1 at `/opt/homebrew/bin/z3`, the version CI
-  pins. Rerun `moving_interval_guard` and `moving_native_menu` before changing the pin or the
-  default `-check_rlimit`. Both use z3's resource limit alone. See `must_decide` and
-  `expected_rejections` in `src/InvarGenTTest.ml` for the required verdicts.
-  Install nothing into the switch; a missing tool is a report to the coordinator.
+- The toolchain is OCaml 5.5.1 with `ounit2` and z3 5.4.1 (the version CI pins): on the Macs,
+  opam switch `5.5.1` (`~/.opam/5.5.1/bin/dune`) and z3 at `/opt/homebrew/bin/z3`; on
+  `minix-amd-linux` (Ubuntu x86_64, 32 cores), opam switch `fleet-5.5.1`
+  (`~/.opam/fleet-5.5.1/bin/dune`) and z3 in `~/.local/bin`. Rerun `moving_interval_guard` and
+  `moving_native_menu` before changing the pin or the default `-check_rlimit`. Both use z3's
+  resource limit alone. See `must_decide` and `expected_rejections` in `src/InvarGenTTest.ml` for
+  the required verdicts. Install nothing into the switch; a missing tool is a report to the
+  coordinator.
 - `dune build` compiles both `_build/install/default/bin/invargent` and the test executables
   (`src/Tests.exe`, `src/CheckProgramFlags.exe`). It takes seconds and needs no slot. It writes
   `_build/` in your worktree, and two `dune` processes in one worktree block each other on its
@@ -76,7 +78,8 @@ verified by running and what you verified by reading.
   alone under the slot before investigating and record the result in the PR.
 - **Timings taken while siblings run are not measurements.** The 11-30 wave's box reached a load
   average of 67. A fixture's time goes in a `todo`, a table or an issue only when measured alone,
-  and then it names the Mac. If your task has no measurement reservation, report counts such as
+  and then it names the box (`macbook-pro` or `minix-amd-linux`). A before-and-after timing keeps
+  both halves on one box. If your task has no measurement reservation, report counts such as
   passes, rows or candidates when your change affects cost.
 - To try a program by hand, write it under `@@SCR@@/` and run
   `"@@WT@@/_build/install/default/bin/invargent" <file>.gadt` from that directory: the tool writes
@@ -86,16 +89,25 @@ verified by running and what you verified by reading.
 - **Every direct `invargent` run has a time bound.** The search need not terminate, and a worker
   waiting on it looks the same as a worker at work: in the 12-07 wave one run held its worker for
   seven hours before anyone looked. Prefix the command with `timeout -k 5 600`
-  (`/usr/bin/timeout` on both Macs), in a script or loop of yours as much as at the prompt. An
+  (`/usr/bin/timeout` on both Macs and `minix-amd-linux`), in a script or loop of yours as much
+  as at the prompt. An
   exit status of 124 means the bound ended the run. A status of 137 means the run outlived that
   signal and was killed five seconds later, which a profiled run (`INVARGENT_PROFILE`) can do
   while it writes its report. Either way, record "did not finish in 600 s" as the result, naming
   the bound you passed, and go on. Use a longer bound only when the task part names one.
   `bench/evaluate.py` caps each compiler run itself (`--infer-timeout`).
-- Both Macs have z3, Eldarica (`eld`) and Golem 0.9.0. Golem is in `~/.local/bin`. Lean 4.19
-  is on `mac-studio`. See the task part for the environment Mathlib needs there.
-  `macbook-pro` has no Lean. Regenerate tables on the box named in the task part.
-  Run `which golem eld` to check `PATH` before regenerating a solver table, then use
+- Both Macs and `minix-amd-linux` have z3 5.4.1, Eldarica 2.3 (`eld`) and Golem 0.9.0 (`golem`).
+  On `minix-amd-linux`, z3, Eldarica, Golem and `ghcup` are in `~/.local/bin`; on the Macs, Golem
+  is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
+  Mathlib needs there); neither `macbook-pro` nor `minix-amd-linux` has Lean.
+  Under the 60 s `-check_timeout` evaluation limit (#279), verdicts, inferred types, Horn export
+  counts and ablation reached counts transfer between `macbook-pro` and `minix-amd-linux`, so a
+  verdict-only regeneration may run on whichever box is free. Times (including timing-threshold
+  counts), before-and-after timings and cells near a wall-clock cap (180 s per InvarGenT run,
+  60 s per CHC solver, or multi-obligation checks hitting `-check_timeout 60000` near 180 s) must
+  come from the box named in the task part, and `bench/evaluate.py --recheck` always runs on the
+  box that wrote `ablation.csv`.
+  Run `which z3 golem eld` to check `PATH` before regenerating a solver table, then use
   `bench/evaluate.py --solvers` to select the columns the task calls for. The script skips
   solvers it cannot find. See `bench/README.md` for the pinned versions and setup.
 - The pre-sprint compiler some issues compare against is `3804807~1`; it predates Dune and OCaml

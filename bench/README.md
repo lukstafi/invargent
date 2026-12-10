@@ -132,6 +132,20 @@ python3 -B bench/pre_witness.py --out /path/to/scratch
 
 InvarGenT gets 180 s per program, the limit of the review drivers of #10. The evaluation passes `-check_timeout 60000` (60 s, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`; `--check-timeout MS` overrides it) so the resource limit decides each solver query across machines. Each CHC solver gets 60 s. The machine, the versions, and all three limits are recorded in `results/toolchain.txt`, at the top of `results/results.md`, and in the `# limits:` provenance header of each checker-running CSV.
 
+### Portability across machines
+
+The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. A second-machine run on `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) at commit `3f4e7cb` against the `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) tables from `fbf4b66` (identical in compiler, fixtures, and limits: `--jobs 4`, Z3 5.4.1, Eldarica 2.3, Golem 0.9.0; #279) compared all 1,343 paired rows across the four CSV tables:
+
+- `results.csv` (248 rows) and `floor_division.csv` (61 rows) had zero non-timing differences. Every InvarGenT verdict, checker verdict, `expected_type` check, `floor_division.csv` signature, Horn export count, and CHC solver outcome and model check matched.
+- `ablation.csv` (909 rows: 248 default runs and 661 non-default cells) matched on every default-run reached set (248 of 248) and on 660 of 661 non-default cells (908 of 909 rows total). Only `liquid_bsearch_harder [all]` differed, at the 180 s per-run cap: on `macbook-pro`, its parallel pass timed out and its serial confirmation and `--recheck` rejected in 174.63 s (`first_outcome`: `unstable (timeout, then rejects)`); on `minix-amd-linux`, both the parallel pass and serial `--recheck` timed out at 180.10 s.
+- `entry_any.csv` (125 rows) matched on every solver verdict, entry-clause comparison, and prediction. Only `weighted_prefix_cycle` `any_answer_solves_int` differed, at the 180 s per-run cap (with `-check_timeout 60000` per Z3 tactic): it timed out at 180 s on `macbook-pro` and finished `undecided` on `minix-amd-linux` after two obligations (`node`, `ray`) each hit the 60 s checker limit (`canceled`).
+
+Outputs therefore split as follows:
+
+- **Either box (`macbook-pro` or `minix-amd-linux`).** Verdict-only runs may use whichever box is free for InvarGenT verdicts, checker verdicts, inferred types, Horn export counts, CHC solver verdicts and model checks, and ablation reached counts and non-timeout strategy verdicts.
+- **The box named in the task.** Timings, timing-threshold counts (such as programs over 10 s or under 1 s), before-and-after timing comparisons (both halves on one box), and cells near a wall-clock cap (180 s per InvarGenT run, 60 s per CHC solver, or multi-obligation checks hitting `-check_timeout 60000` near 180 s) must come from the box named in the task.
+- **`--recheck`.** `bench/evaluate.py --recheck` always runs on the box that wrote `ablation.csv`, because it verifies the recorded `box` and `compiler_sha256`.
+
 ## The ablation
 
 The search falls back on proposal strategies when its first attempt fails. `invargent -list_strategies` names them, and `-disable` switches them off (see the main `README.md`). `python3 bench/evaluate.py --ablation` measures which results rest on which strategy. It writes `results/ablation.csv` and `results/ablation.md`, and leaves the solver table alone.
