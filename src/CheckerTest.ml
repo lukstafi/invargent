@@ -7,10 +7,7 @@ open OUnit
 open Defs
 open Terms
 
-let contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
-  at 0
+let contains = Aux.contains
 
 let with_iterations n k =
   let old = !Invariants.timeout_count in
