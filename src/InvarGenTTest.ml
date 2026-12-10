@@ -2390,6 +2390,19 @@ let (a, b) : ∀n[0 ≤ n]. (Integer n, Integer n) = (mk_nat, mk_nat)
 external let mk_pos_val : ∀k[1 ≤ k]. T k = "B 1"
 let A p : ∀k[1 ≤ k]. T k = mk_pos_val
 |}));
+      "#388: a field keeps a bound through another written index" >:: (fun () ->
+        let source = {|
+let (f, b) : ∀n,k[n ≤ k ∧ k ≤ 0]. ((Integer n → Bool), Bool) = ((fun x -> True), True)
+|} in
+        let _, annot = infer_source (source ^ "let ok = f 0") in
+        check_and_run annot;
+        assert_rejects "one exceeds the bound through k" Num_abduction
+          (source ^ "let outside = f 1"));
+      "#388: a written equality fixes the fields of a non-value" >:: (fun () ->
+        assert_scheme ~check:true "Integer 0" "a" {|
+external let make : Bool → (Integer 0, Integer 0) = "fun _ -> (0, 0)"
+let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
+|});
       "#77: a caller must prove the written precondition" >:: (fun () ->
         let source = input_file (example_path "written_precondition" ^ ".gadt") in
         assert_rejects "one is outside the declared domain" Num_abduction

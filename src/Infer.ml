@@ -1997,12 +1997,19 @@ let package_witnesses package_openings q res_sb scopes elim =
          with Not_found -> None)
       | _ -> None) selected
     
-let prepare_scheme phi res =
+let prepare_scheme ?(indirect=false) phi res =
   let rvs = fvs_typ res in
+  (* A written field guard can reach a bound through a second index,
+     as in [n ≤ k ∧ k ≤ 0] for a field of type [Integer n]. *)
+  let relevant =
+    if indirect then
+      let _, guard = connected (VarSet.elements rvs) ([], phi) in
+      VarSet.union rvs (fvs_formula guard)
+    else rvs in
   let phi = List.filter
       (fun a ->
          let avs = fvs_atom a in
-         not (VarSet.is_empty (VarSet.inter rvs avs))
+         not (VarSet.is_empty (VarSet.inter relevant avs))
          || (match a with
              | Terms.A (Lattice_atom _) -> VarSet.is_empty avs
              | _ -> false))
@@ -4846,10 +4853,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 ~packages:new_ex_types ~written:None ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
-              let sb, phi = separate_subst ~bvs:preserve ~apply:true q phi in
               (* The body used the written guard as a premise. Its atoms can
-                 therefore be absent from the residual. *)
-              let phi = phi @ formula_diff (subst_formula sb sig_cn) phi in
+                 fix an index even when the residual leaves it free. *)
+              let sb, phi = separate_subst ~bvs:preserve ~apply:true q
+                  (phi @ formula_diff sig_cn phi) in
               let res = subst_typ sb t in
               let gvs = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
               let nice_sb, (gvs, phi) = nice_ans ~fvs:(fvs_typ res) (gvs, phi) in
@@ -4876,14 +4883,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
                 || snd (prepare_scheme exphi res) <> [] in
               let packed_vars = List.map fst (List.filter hides env) in
+              let field_scheme = prepare_scheme ~indirect:(sig_cn <> []) phi in
               let plain (x, res) =
                 let res' = subst_typ exsb res in
-                let gvs, phi = prepare_scheme phi res' in
+                let gvs, phi = field_scheme res' in
                 x, (VarSet.elements gvs, phi, res') in
               let pack (x, res) =
                 let res = subst_typ exsb res in
-                let item_phi = phi in
-                let gvs, phi = prepare_scheme phi res in
+                let gvs, phi = field_scheme res in
                 let exvs, exphi = prepare_scheme exphi res in
                 let more_sb, exphi =
                   separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
@@ -4915,7 +4922,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Hashtbl.add sigma ety_n ex_sch;
                 all_ex_types := (ety_id, loc) :: !all_ex_types;
                 let ety = TCons (ety_n, List.map (fun v -> TVar v) pvs) in
-                let pgvs, pphi = prepare_scheme item_phi ety in
+                let pgvs, pphi = field_scheme ety in
                 let gvs = VarSet.elements (add_vars gvs pgvs) in
                 let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
                 x, (gvs, phi, ety) in
