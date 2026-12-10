@@ -2845,7 +2845,9 @@ def main():
                     help="seconds for one CHC solver run (default 60)")
     ap.add_argument("--solvers", default=",".join(SOLVERS),
                     help="comma-separated CHC solvers to run if installed, or '' "
-                    "for none (default: all known)")
+                    "for none (default: all known). Only the default evaluation "
+                    "and --entry any run CHC solvers; the other modes check the "
+                    "names and run none")
     ap.add_argument("--entry", choices=["inferred", "any"], default="inferred",
                     help="'any' also exports each ordinary CHC problem with "
                     "-horn_entry any, runs the solvers on it, and writes "
