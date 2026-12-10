@@ -1646,55 +1646,92 @@ class RejectionKindTest(unittest.TestCase):
                         res.get("rejection_kind"), "search_failure" if outcome == "rejects" else None,
                     )
 
+    HORN_TEXT = (
+        "; pre_f: description\n"
+        "; Clauses: 1 rules, 0 queries.\n"
+        "; Existential heads: 0.\n"
+        "; Quantified bodies: 0.\n"
+        "(check-sat)\n"
+    )
+
+    def run_horn_check_case(self, scratch, check, entry_any, integer, status, output):
+        """Run evaluate.py --entry any on broader_guard, with the Horn check
+        `check` in the chosen entry mode and sort answering (status, output)
+        and every other run passing. Return main's result, its stderr, the
+        --out directory and how many times the chosen check ran."""
+        calls = 0
+
+        def fake_run(cmd, timeout, cwd=None):
+            nonlocal calls
+            # A run that exports writes its file before it checks.
+            if "-horn" in cmd:
+                path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(self.HORN_TEXT)
+            if (check in cmd and ("-horn_entry" in cmd) == entry_any
+                    and ("-horn_int" in cmd) == integer):
+                calls += 1
+                return status, output, 0.01
+            return 0, "", 0.01
+
+        out = os.path.join(scratch, "results")
+        argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
+                "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(shutil, "which", return_value="z3"), \
+             mock.patch.object(evaluate, "toolchain", return_value=[]), \
+             mock.patch.object(evaluate, "run", side_effect=fake_run), \
+             mock.patch.object(evaluate, "run_split",
+                               return_value=(0, "sat\n", "", 0.01)), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()) as stderr:
+            result = evaluate.main()
+        return result, stderr.getvalue(), out, calls
+
     def test_horn_checker_tool_errors_stop_table_publication(self):
-        horn_text = (
-            "; pre_f: description\n"
-            "; Clauses: 1 rules, 0 queries.\n"
-            "; Existential heads: 0.\n"
-            "; Quantified bodies: 0.\n"
-            "(check-sat)\n"
-        )
-        diagnostics = (
-            "Checker: z3 stopped responding",
-            'Checker: z3: (error "line 1 column 1: unexpected end of file")',
+        # (status, output, the message the error names). A negative status is
+        # a death by signal, which reaches no verdict even after a checker
+        # diagnostic.
+        failures = (
+            (2, "Checker: z3 stopped responding\n", "Checker: z3 stopped responding"),
+            (2, 'Checker: z3: (error "line 1 column 1: unexpected end of file")\n',
+             'Checker: z3: (error "line 1 column 1: unexpected end of file")'),
+            (-9, "", "killed by signal 9"),
+            (-9, "Checker: [refuted] 1 obligation fails:\n", "killed by signal 9"),
         )
         checks = ("-horn_check_answer", "-horn_model")
-        for check, entry_any, integer, diagnostic in product(
-            checks, (False, True), (False, True), diagnostics,
+        for check, entry_any, integer, (status, output, diagnostic) in product(
+            checks, (False, True), (False, True), failures,
         ):
             with self.subTest(check=check, entry_any=entry_any, integer=integer,
-                              diagnostic=diagnostic):
-                failure_count = 0
+                              status=status, output=output), \
+                 tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                result, stderr, out, calls = self.run_horn_check_case(
+                    scratch, check, entry_any, integer, status, output)
+                self.assertEqual(result, 1, stderr)
+                self.assertIn("error: broader_guard:", stderr)
+                self.assertIn(diagnostic, stderr)
+                self.assertEqual(calls, 1)
+                self.assertFalse(os.path.exists(out))
 
-                def fake_run(cmd, timeout, cwd=None):
-                    nonlocal failure_count
-                    if (check in cmd and ("-horn_entry" in cmd) == entry_any
-                            and ("-horn_int" in cmd) == integer):
-                        failure_count += 1
-                        return 2, diagnostic + "\n", 0.01
-                    if "-horn" in cmd:
-                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
-                        with open(path, "w", encoding="utf-8") as f:
-                            f.write(horn_text)
-                    return 0, "", 0.01
-
-                with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
-                    out = os.path.join(scratch, "results")
-                    argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--entry", "any",
-                            "--solvers", "spacer,spacer_int", "--out", out, "broader_guard"]
-                    with mock.patch.object(sys, "argv", argv), \
-                         mock.patch.object(shutil, "which", return_value="z3"), \
-                         mock.patch.object(evaluate, "toolchain", return_value=[]), \
-                         mock.patch.object(evaluate, "run", side_effect=fake_run), \
-                         mock.patch.object(evaluate, "run_split",
-                                           return_value=(0, "sat\n", "", 0.01)), \
-                         contextlib.redirect_stderr(io.StringIO()) as stderr:
-                        result = evaluate.main()
-                    self.assertEqual(result, 1, stderr.getvalue())
-                    self.assertIn("error: broader_guard:", stderr.getvalue())
-                    self.assertIn(diagnostic, stderr.getvalue())
-                    self.assertEqual(failure_count, 1)
-                    self.assertFalse(os.path.exists(out))
+    def test_horn_check_refutation_is_recorded_as_fails(self):
+        # The companion of the signal exits above: a check that exits with
+        # the checker's refutation is a verdict, and the tables are written.
+        checks = ("-horn_check_answer", "-horn_model")
+        for check, entry_any, integer in product(checks, (False, True), (False, True)):
+            if check == "-horn_check_answer":
+                column = "answer_solves" + ("_int" if integer else "")
+            else:
+                column = ("spacer_int" if integer else "spacer") + "_model"
+            column = ("any_" if entry_any else "") + column
+            with self.subTest(check=check, entry_any=entry_any, integer=integer), \
+                 tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                result, stderr, out, _ = self.run_horn_check_case(
+                    scratch, check, entry_any, integer,
+                    2, "Checker: [refuted] 1 obligation fails:\n")
+                self.assertIsNone(result, stderr)
+                rows = read_csv_rows(os.path.join(out, "entry_any.csv"))
+                self.assertEqual(rows[0][column], "fails")
 
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150

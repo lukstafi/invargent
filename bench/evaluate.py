@@ -630,11 +630,19 @@ def undecided_or(status, out):
     'fails'
     >>> undecided_or(2, "Checker: z3 stopped responding")
     'error'
+
+    A negative status means a signal killed the check, so it reached no
+    verdict, whatever it printed before it died.
+
+    >>> undecided_or(-9, "")
+    'error'
     """
     if status == 0:
         return "passes"
     if status is None:
         return "timeout"
+    if status < 0:
+        return "error"
     headline, checker_verdict = checker_failure(out)
     if headline is not None and checker_verdict is None:
         return "error"
@@ -651,6 +659,8 @@ def run_horn_check(cmd, label, args, work):
     status, out, secs = run(cmd, effective_answer_timeout(args), cwd=work)
     outcome = undecided_or(status, out)
     if outcome == "error":
+        if status < 0:
+            raise CheckerToolError(f"{label}: killed by signal {-status}")
         headline, _ = checker_failure(out)
         raise CheckerToolError(f"{label}: {headline[:160]}")
     return outcome, out, secs
