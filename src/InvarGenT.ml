@@ -43,8 +43,9 @@ let solver = default_check_excluded []
     candidate inside the driver when [check] is true. *)
 let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit prog =
-  let extra_layers = if !Cycles.enabled then Cycles.layers () else [] in
+    ?accept ?on_commit ?(extra_layers = []) prog =
+  let extra_layers =
+    if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit
     ~extra_layers solver prog
 

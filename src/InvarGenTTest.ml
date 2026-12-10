@@ -356,11 +356,11 @@ let run_example ?test_annot ?cmp_sig ?full_annot ?nodeadcode name () =
         (Sys.command ("ocaml -noinit " ^ Filename.quote (out ^ ".ml"))))
     name ()
 
-let infer_source ?check source =
+let infer_source ?check ?extra_layers source =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = InvarGenT.parse (Lexing.from_string source) in
-  InvarGenT.infer ?check (Infer.normalize_program program)
+  InvarGenT.infer ?check ?extra_layers (Infer.normalize_program program)
 
 let check_and_run annot =
   InvarGenT.check_annotated annot;
@@ -2708,33 +2708,29 @@ let pick = efunction
           let on_failure_src =
             weird ^
             "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
-          let infer_without_bounds ?check source =
-            Terms.reset_state ();
-            Infer.reset_state ();
-            let program =
-              InvarGenT.parse (Lexing.from_string source) |> Infer.normalize_program in
-            (* The outer layer observes the same lazy bounds after search
-               returns an answer or raises the original refusal. *)
+          let observe_bounds run =
             let observed = ref None in
             let observer = Proposer.make_layer
                 ~on_enter:(fun p -> observed := Some p; p) [] in
-            Fun.protect
-              ~finally:(fun () ->
-                  match !observed with
-                  | None -> assert_failure "the observer must see the inference problem"
-                  | Some p ->
-                    assert_bool "disabled value_patterns must leave constructor bounds lazy"
-                      (not (Infer.problem_value_bounds_computed p)))
-              (fun () ->
-                  Infer.infer_prog ?check ~extra_layers:[observer] InvarGenT.solver program) in
+            let result = run observer in
+            (match !observed with
+             | None -> assert_failure "the observer must see the inference problem"
+             | Some p ->
+               assert_bool "disabled value_patterns must leave constructor bounds lazy"
+                 (not (Infer.problem_value_bounds_computed p)));
+            result in
           Strategy.without ["value_patterns"] (fun () ->
-              let schemes, annot = infer_without_bounds on_answer_src in
+              let schemes, annot =
+                observe_bounds (fun observer ->
+                    infer_source ~extra_layers:[observer] on_answer_src) in
               InvarGenT.check_annotated annot;
               assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
-              assert_rejected "disabled value_patterns skips constructor bounds on failure"
-                Num_contradiction
-                (fun () -> ignore (infer_without_bounds ~check:false on_failure_src))));
+              observe_bounds (fun observer ->
+                  assert_rejected "disabled value_patterns skips constructor bounds on failure"
+                    Num_contradiction
+                    (fun () ->
+                       ignore (infer_source ~check:false ~extra_layers:[observer] on_failure_src)))));
       ];
       "#258: constructor_value_bounds handles concrete-type equalities in constructor guards" >::: [
         "concrete-type equality in constructor guard does not crash enabled value_patterns" >:: (fun () ->
