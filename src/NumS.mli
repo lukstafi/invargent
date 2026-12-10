@@ -134,6 +134,8 @@ val merge_abd_flags : Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flag
     replenishing it. *)
 val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
+(** Reported for a {!Projection_limit} that escapes a definition's search. *)
+val solver_size_limit_msg : string
 val case_split_limit_msg : string
 (** One budget for candidates, projected rows, repeated separator row-cap
     hits and required projection failures across guarded replays. Exhausting
@@ -249,7 +251,8 @@ val pr_state : Format.formatter -> state -> unit
 (** Raised by a check given [max_rows] once its derived rows (pairs of
     opposite bounds combined), nontrivial polynomial products, and visited
     extremum branches exceed that budget. It is not a verdict: the formula
-    may be satisfiable or not. A check without [max_rows] never raises it. *)
+    may be satisfiable or not. A check without [max_rows] raises it only when
+    a polynomial product exceeds {!NumDefs.max_poly_monomials}. *)
 exception Projection_limit
 (** Raised when an exact, complementing, or enumerating path cannot eliminate
     a variable that still occurs inside a degree >= 2 monomial after linear

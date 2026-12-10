@@ -38,6 +38,9 @@ type poly = Num.num MonMap.t * Num.num
 (** Maximum number of monomials allowed during polynomial expansion. *)
 val max_poly_monomials : int
 
+(** Message of the [Report_toplevel] raised past {!max_poly_monomials}. *)
+val poly_limit_msg : string
+
 val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
 val scale_poly : Num.num -> poly -> poly
@@ -48,6 +51,8 @@ val is_nonlinear_term : term -> bool
 val is_nonlinear_diff : term -> term -> bool
 val is_nonlinear_rational_term : term -> bool
 val is_nonlinear_rational_diff : term -> term -> bool
+(** Exact sort. A product is classified from its factors, each expanded on
+    its own; only a sum expands its summands in full. *)
 val term_sort : term -> Defs.sort
 
 val add : term -> term -> term

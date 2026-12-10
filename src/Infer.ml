@@ -4972,18 +4972,28 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        (try infer_one source rest with Not_found ->
+        let item_name_loc () = match snd source with
+          | LetRecVal (_, x, _, _, _, loc)
+          | PrimVal (_, x, _, _, loc) -> x, loc
+          | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
+          | OrderDecl (_, _, loc) -> "order", loc
+          | LatticeDecl (_, _, loc) -> "lattice", loc
+          | TypConstr (_, tag, _, loc)
+          | PrimTyp (_, tag, _, _, loc)
+          | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
+        (* A size limit that escapes the item's search names the item. *)
+        let size_limit msg =
+          let name, loc = item_name_loc () in
+          raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc)) in
+        (try infer_one source rest with
+         | Not_found ->
            let backtrace = Printexc.get_raw_backtrace () in
-           let name, loc = match snd source with
-             | LetRecVal (_, x, _, _, _, loc)
-             | PrimVal (_, x, _, _, loc) -> x, loc
-             | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
-             | OrderDecl (_, _, loc) -> "order", loc
-             | LatticeDecl (_, _, loc) -> "lattice", loc
-             | TypConstr (_, tag, _, loc)
-             | PrimTyp (_, tag, _, _, loc)
-             | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc in
-           raise (Internal_inference_error (name, loc, backtrace)));
+           let name, loc = item_name_loc () in
+           raise (Internal_inference_error (name, loc, backtrace))
+         | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
+           size_limit msg
+         | NumS.Projection_limit ->
+           size_limit NumS.solver_size_limit_msg);
         infer_items rest in
     infer_items prog;
     if !time_toplevel then

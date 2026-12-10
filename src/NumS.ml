@@ -130,6 +130,8 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
 exception Projection_limit
 exception Nonlinear_elimination
 
+let solver_size_limit_msg = "numerical solving exceeded its expansion or projection limit"
+
 let (!/) i = num_of_int i
 type mon = NumDefs.Mon.t
 type w = (mon * num) list * num * loc

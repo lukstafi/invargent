@@ -478,9 +478,8 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let ys = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" i))) in
       let big_poly = Mul [Add xs; Add ys] in
       let big_typ = Alien (Num_term big_poly) in
-      assert_bool "typ_sort hits polynomial expansion limit on large rational product"
-        (try ignore (typ_sort big_typ); false
-         with Report_toplevel ("Polynomial expansion exceeded term limit", None) -> true);
+      (* #439: the product is classified from its factors. *)
+      assert_equal Num_sort (typ_sort big_typ);
       assert_equal (Some big_poly) (num_term_of big_typ);
       assert_equal
         (Some (Guard_num (Eq (Lin (1, 1, x), big_poly, loc))))
@@ -575,6 +574,59 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let left = num product and right = TVar (VNam (Type_sort, "a")) in
       assert_raises (Contradiction (Num_sort, "Sort mismatch", Some (left, right), dummy_loc))
         (fun () -> ignore (atom_sort (Eqty (left, right, dummy_loc)))));
+
+  "#439: term_sort classifies a large product from its factors" >::
+    (fun () ->
+      let var sort prefix i = VNam (sort, Printf.sprintf "%s%d" prefix i) in
+      let sum ?(j=1) ?(k=1) sort prefix =
+        Add (List.init 65 (fun i -> Lin (j, k, var sort prefix i))) in
+      let x = VNam (Num_sort, "x") and n = VNam (Int_sort, "n") in
+      let cancelled = Add [Lin (1, 1, x); Lin (-1, 1, x)] in
+      let sort_str = function Int_sort -> "int" | Num_sort -> "num" | _ -> "other" in
+      List.iter (fun (label, expected, t) ->
+          assert_equal ~msg:label ~printer:sort_str expected (term_sort t))
+        [
+          "rational variables", Num_sort, Mul [sum Num_sort "x"; sum Num_sort "y"];
+          "halves times doubles", Int_sort,
+          Mul [sum ~k:2 Int_sort "n"; sum ~j:2 Int_sort "m"];
+          "halves times units", Num_sort,
+          Mul [sum ~k:2 Int_sort "n"; sum Int_sort "m"];
+          "a zero factor", Int_sort, Mul [sum Num_sort "x"; cancelled; sum Num_sort "y"];
+          "a zero factor before one too large to expand", Int_sort,
+          Mul [cancelled; Add [Mul [sum Num_sort "x"; sum Num_sort "y"];
+                               Mul [sum Num_sort "u"; sum Num_sort "v"]]];
+          "a rational variable cancelled in a factor", Int_sort,
+          Mul [Add [cancelled; Lin (1, 1, n)]; sum Int_sort "m"; sum Int_sort "k"];
+          "a nested product under a one-summand sum", Int_sort,
+          Mul [Add [Mul [sum ~k:2 Int_sort "n"; sum Int_sort "m"]]; Cst (2, 1)];
+        ];
+      (* On products small enough to expand, the factored classification
+         agrees with the expanded polynomial. *)
+      let i name = Lin (1, 1, VNam (Int_sort, name))
+      and q name = Lin (1, 1, VNam (Num_sort, name)) in
+      let small = [
+        Mul [Add [Lin (2, 3, n); Lin (4, 3, VNam (Int_sort, "m"))];
+             Add [Lin (3, 2, VNam (Int_sort, "k")); Lin (9, 2, VNam (Int_sort, "l"))]];
+        Mul [Add [Lin (2, 3, n); Cst (4, 3)]; Add [Lin (3, 4, VNam (Int_sort, "k")); Cst (9, 4)]];
+        Mul [Add [Lin (1, 2, n); Cst (1, 2)]; Cst (2, 1)];
+        Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (6, 1)];
+        Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (3, 1)];
+        Mul [Add [q "x"; i "n"]; Add [q "x"; Lin (-1, 1, n)]];
+        Mul [Add [i "n"; Lin (-1, 1, n)]; Lin (1, 2, x)];
+        Mul [Cst (1, 2); Cst (4, 1); Lin (1, 2, n)];
+        Mul [];
+      ] in
+      List.iter (fun t ->
+          let expanded = if integer_poly (poly_of_term t) then Int_sort else Num_sort in
+          assert_equal ~msg:(pr_to_str pr_term t) ~printer:sort_str expanded (term_sort t))
+        small);
+
+  "#439: a sum of large products still reaches the expansion limit" >::
+    (fun () ->
+      let sum prefix = Add (List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "%s%d" prefix i)))) in
+      (* Monomials of different summands can cancel, so the sum is expanded. *)
+      let t = Add [Mul [sum "x"; sum "y"]; Mul [sum "u"; sum "v"]] in
+      assert_raises (Report_toplevel (poly_limit_msg, None)) (fun () -> ignore (term_sort t)));
 
 ]
 
