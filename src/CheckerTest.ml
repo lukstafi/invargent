@@ -2001,6 +2001,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                  while IFS= read -r line; do\n\
                    case \"$line\" in\n\
                      '(echo \"ready\")') printf 'ready\\n' ;;\n";
+              (* The emitter supplies the case arm's closing parenthesis. *)
               let emit pattern (status, reason) =
                 Printf.fprintf oc "%s) last=%s; printf '%%s\\n' %s ;;\n"
                   pattern (Filename.quote reason) (Filename.quote status) in
