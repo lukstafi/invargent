@@ -1220,8 +1220,10 @@ def complete_horn(path):
         HEADER[key].search(text) for key in ("rules", "existential", "quantified"))
 
 
-def export(cmd, path, res, args, work):
-    """Retry a completed run without an export. Return the last attempt's time."""
+def export_and_check_answer(cmd, path, res, args, work):
+    """Export the clauses and check InvarGenT's answer against them in one
+    invocation. Retry a completed run without an export. Return the last
+    attempt's time."""
     label = os.path.basename(path)
     outcome, out, secs = run_horn_check(cmd, label, args, work)
     complete = complete_horn(path)
@@ -1248,7 +1250,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
     horn_any_int = os.path.join(work, name + ".any.int.smt2")
     # InvarGenT's answer solves these clauses only when the precondition it
     # inferred for every root holds of every input.
-    outcome, out, complete, secs = export(
+    outcome, out, complete, secs = export_and_check_answer(
         checked_invargent_cmd(
             EXE,
             ["-no_sig"] + entry + ["-horn", name + ".any.smt2", "-horn_check_answer"],
@@ -1280,7 +1282,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["any_export_note"] = previous + "; " + note if previous else note
     res["any_expected"] = expected(res, "")
     if any(SOLVERS[s]["int"] for s in solvers):
-        outcome, out, complete, secs = export(
+        outcome, out, complete, secs = export_and_check_answer(
             checked_invargent_cmd(
                 EXE,
                 ["-no_sig"] + entry

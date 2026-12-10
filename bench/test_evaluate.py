@@ -2582,7 +2582,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             res = {"program": "semi", "tier": "sprint", "answer_solves": "passes"}
             st = evaluate.horn_stats(horn_default)
             args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
-            with mock.patch.object(evaluate, "export", side_effect=fake_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res, "semi", st, horn_default, ["spacer"], [], work, args)
             self.assertEqual(res["any_expected"], "unsat")
@@ -2647,7 +2647,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             res = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
             st = evaluate.horn_stats(inf)
             args = types.SimpleNamespace(infer_timeout=180, chc_timeout=60)
-            with mock.patch.object(evaluate, "export", side_effect=fake_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res, "climb", st, inf, ["spacer"], [], work, args)
             self.assertEqual(res["entries_differ"], "no")
@@ -2732,7 +2732,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 return "passes", "", True, 0.01
 
             res_bad = {"program": "climb", "tier": "sprint", "answer_solves": "passes"}
-            with mock.patch.object(evaluate, "export", side_effect=fake_bad_export), \
+            with mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_bad_export), \
                  mock.patch.object(evaluate, "solve", side_effect=fake_solve):
                 evaluate.entry_any(res_bad, "climb", st, inf, ["spacer"], [], work, args)
             self.assertEqual(res_bad["entries_differ"], "")
@@ -4013,7 +4013,7 @@ class CheckerTimeoutTest(unittest.TestCase):
                     keep=False,
                 )
                 with mock.patch.object(evaluate, "run", side_effect=fake_run), \
-                     mock.patch.object(evaluate, "export", side_effect=fake_export), \
+                     mock.patch.object(evaluate, "export_and_check_answer", side_effect=fake_export), \
                      mock.patch.object(evaluate, "run_split", side_effect=fake_run_split):
                     res = evaluate.evaluate(row, args, ["spacer", "spacer_int"])
 
