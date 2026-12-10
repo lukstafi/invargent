@@ -6,9 +6,13 @@
     @since Mar 2013
 *)
 
+(** [Redundant] means every fit seen so far would leave the inferred
+    equations unchanged. *)
+type opportunity = Unseen | Redundant | Possible
+
 (** Search modes read by numeric abduction. Only {!Proposer.with_fits} writes
-    these references. *)
-type search_mode = Ordinary | Observe of bool ref | Recover
+    the current modes. *)
+type search_mode = Ordinary | Observe of opportunity ref | Recover
 type fits = {
   affine : search_mode;
   joint : search_mode;
