@@ -119,14 +119,14 @@ val negation_elim :
 
     Entry clears [abd_timeout_flag] and [abd_fail_flag], so flags left by an
     earlier call never reach the caller, even when no branch has a goal.
-    The current call can then set them. [abd_timeout_flag] marks a branch
-    whose candidate search ran past [abd_timeout_count] steps.
-    [abd_fail_flag] marks a search that stopped after
-    [abd_fail_timeout_count] failed branches without showing a branch
-    unsolvable. Both stay set when the call returns or raises, with one
-    exception: when a failure probe shows a branch unsolvable without
-    reaching a budget, [Joint] restores [abd_timeout_flag] to its entry
-    value, which is clear, even if an earlier branch ran past its budget. *)
+    A budget stop in the current call can set them: [abd_timeout_flag] when
+    a branch's candidate search runs past [abd_timeout_count] steps, and
+    [abd_fail_flag] when the search stops after [abd_fail_timeout_count]
+    failed branches. When [Joint]'s failure probe finds no answer for a
+    branch without reaching a budget, it restores [abd_timeout_flag] to its
+    entry value, which is clear. Every other probe outcome restores the
+    flags as they stood before the probe, so a timeout raised only inside a
+    probe never reaches the caller. *)
 val abd :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
