@@ -4860,11 +4860,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 with Contradiction (sort, _, _, _) when is_arm && sort <> Type_sort ->
                   (* An unreachable refutable pattern allowed through by
                      [-allow_dead_code] or [on_unreachable_arm] still needs
-                     structural bindings for its pattern variables. Dropping
-                     the constructors' constraints from [exphi] loses no
-                     type-level fact: [constr_gen_let]'s [type_cn] already
-                     constrains the pattern's type equations, and [exeqs]
-                     supplies the structural equations. *)
+                     structural bindings for its pattern variables. The fallback
+                     solves only [exeqs], the constructor-result equations
+                     that bind them. [constr_gen_let]'s [type_cn] separately
+                     checks that the scrutinee's type fits the pattern, with
+                     indices erased, over fresh variables. Constraints the
+                     constructors put on existential fields are dropped. *)
                   separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q
                     (subst_formula sb exeqs) in
               let exsb = update_sb ~more_sb:exsb sb in
