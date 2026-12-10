@@ -235,16 +235,16 @@ let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
 (* The factors of a product, each expanded on its own. [None] stands for
    the zero polynomial. A sum expands its summands in full, because their
    monomials can cancel. *)
-let rec poly_factors = function
+let rec poly_factors fs = function
   | Mul terms ->
     List.fold_left (fun acc t ->
         match acc with
         | None -> None
-        | Some fs -> Option.map (fun gs -> fs @ gs) (poly_factors t)) (Some []) terms
-  | Add [t] -> poly_factors t
+        | Some fs -> poly_factors fs t) (Some fs) terms
+  | Add [t] -> poly_factors fs t
   | t ->
     let p = poly_of_term t in
-    if is_zero_poly p then None else Some [p]
+    if is_zero_poly p then None else Some (p :: fs)
 
 (* The greatest rational that divides a nonzero polynomial to integer
    coefficients: the gcd of the numerators over the lcm of the denominators. *)
@@ -268,7 +268,7 @@ let poly_content (mons, cst) =
    contents multiply to an integer, and the product itself is never
    expanded. *)
 let integer_product t =
-  match poly_factors t with
+  match poly_factors [] t with
   | None -> true
   | Some fs ->
     List.for_all (fun (mons, _) -> MonMap.for_all (fun m _ -> Mon.is_int m) mons) fs &&
