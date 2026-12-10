@@ -125,9 +125,10 @@ default and `any` exports, `clauses_of` parses SMT-LIB 2 S-expressions
 (ignoring `;` comments and whitespace), alpha-normalizes `forall`,
 `exists`, and `let` binders (requiring symbol binder names, ordering
 quantifier binders by first free occurrence in the body and unused
-binders by sort), and raises `ValueError` on malformed syntax or binder
-lists; `entry_any` records such a parse failure in `any_export_note` and
-leaves `entries_differ` blank so one bad export cannot abort the run.
+binders by sort). If the comparison encounters malformed syntax, a
+malformed binder list, or nesting beyond Python's recursion limit,
+`entry_any` records the failure in `any_export_note` and leaves
+`entries_differ` blank. Solver checks still run on the export.
 `clauses_of` does not rewrite `define-fun` parameters, sort expressions,
 term attributes (`!`), `match` binders, or operator operand order. It
 displays root
@@ -156,7 +157,9 @@ schemas, malformed JSON, or non-empty text without matching JSON, and
 falling back to bracket-aware `"; "` splitting only on legacy CSVs lacking
 both `*_json` columns), and recomputes `any_expected` and `any_expected_int`
 from those structured diagnostics. It does not re-verify solver models,
-consult programs.tsv, or rewrite entry_any.csv.
+consult programs.tsv, or rewrite entry_any.csv. In either report mode,
+only `yes` and `no` in `entries_differ` record a comparison. Each tier and
+the total show a separate count when any rows lack one.
 """
 import argparse
 import concurrent.futures
@@ -1030,7 +1033,8 @@ def clauses_of(path):
     whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
     Does not rewrite `define-fun` parameters, sort expressions, term
     attributes (`!`), `match` binders, or commutative/associative operand
-    order; raises `ValueError` on malformed S-expressions or binder lists.
+    order. Raises `ValueError` on malformed S-expressions or binder lists
+    and `RecursionError` on nesting beyond Python's recursion limit.
     """
     return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]
 
@@ -1115,7 +1119,7 @@ def entry_any(res, name, st, horn, solvers, flags, work, args):
         res["entries_differ"] = (
             "yes" if clauses_of(horn) != clauses_of(horn_any) else "no"
         )
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         res["entries_differ"] = ""
         note = "clause comparison failed: %s" % e
         previous = res.get("any_export_note")
@@ -2415,12 +2419,18 @@ def entry_any_markdown(rs, solvers, tc, args=None):
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
     out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    has_uncompared = False
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         ts = [r for r in rs if tier == "all" or r["tier"] == tier]
         if not ts:
             continue
-        cells = [tier, str(len(ts)),
-                 str(sum(r.get("entries_differ") == "yes" for r in ts)),
+        changed = sum(r.get("entries_differ") == "yes" for r in ts)
+        uncompared = sum(r.get("entries_differ") not in ("yes", "no") for r in ts)
+        comparison = str(changed)
+        if uncompared:
+            comparison += " (%d not compared)" % uncompared
+            has_uncompared = True
+        cells = [tier, str(len(ts)), comparison,
                  str(sum(r in needs for r in ts)),
                  str(sum(r in unsat_some for r in ts)),
                  str(sum(r in unsat_all for r in ts))]
@@ -2438,6 +2448,11 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             "\"Export text differs\" counts the problems whose two exported "
             "clause files differ textually (including binder numbering, even "
             "when no root has a numeric precondition). "
+        )
+    if has_uncompared:
+        diff_caption += (
+            'Rows marked "not compared" have no recorded clause comparison. '
+            "The CSV records export and comparison failures in `any_export_note`. "
         )
     out += ["", "A solver's cell counts sat / unsat / undecided, where undecided is "
             "unknown, a timeout or an error. " + diff_caption
