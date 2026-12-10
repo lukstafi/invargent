@@ -21,6 +21,11 @@ missing solvers or broken solver protocols. Compares each accepted signature
 with its target using `evaluate.signature_tokens`, as in `results.csv`'s
 `expected_type`. Compares the two searches and hashes their signatures after
 collapsing whitespace.
+A CLI option error is read from stderr alone: every stderr line is matched
+against OCaml `Arg`'s three error forms, so a runtime warning printed before
+the error does not hide it. Stdout carries the compiler's program output and is
+never read for option errors, so a lookalike line there classifies as it
+would without the option-error check.
 Deliberately does not compile or run exported OCaml, run CHC
 solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
 disagreement is preferable (#350), or write any file inside the checkout unless
@@ -321,8 +326,13 @@ def select_fixtures(fixtures, *, scope="all", programs=None):
     return scoped
 
 
-def classify_run(status, out, signature, flags, target_text):
-    """Classify one CLI invocation's output and optional `.gadti` signature."""
+def classify_run(status, out, signature, flags, target_text, err=""):
+    """Classify one CLI invocation's output and optional `.gadti` signature.
+
+    `out` is the compiler's stdout and `err` its stderr. `Arg` reports an
+    option error on stderr before the compiler writes to stdout, so only `err`
+    is searched for one, on every line.
+    """
     base = {
         "outcome": "",
         "checker_verdict": "",
@@ -357,12 +367,14 @@ def classify_run(status, out, signature, flags, target_text):
         base["signature_sha256"] = ev.signature_sha256(norm)
         return base
 
-    first_nonempty = next((line.strip() for line in out.splitlines() if line.strip()), "")
-    if first_nonempty and CLI_OPTION_ERROR.fullmatch(first_nonempty):
+    option_error = next((line.strip() for line in err.splitlines()
+                         if CLI_OPTION_ERROR.fullmatch(line.strip())), None)
+    if option_error is not None:
         base["outcome"] = "error"
-        base["detail"] = first_nonempty[:160]
+        base["detail"] = option_error[:160]
         return base
 
+    out = ev.join_output(out, err)
     headline, verdict = ev.checker_failure(out)
     if headline is not None:
         if verdict:
@@ -407,14 +419,13 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         with open(os.path.join(work, gadt), "wb") as f:
             f.write(raw_bytes)
         cmd = ev.checked_invargent_cmd(
-            compiler, [], flags, gadt, SimpleNamespace(check_timeout=check_timeout)
+            compiler, [], flags, gadt, SimpleNamespace(check_timeout=check_timeout),
+            trailing_flags=extra_flags,
         )
-        # Keep variant flags after the fixture flags and timeout, just before the input.
-        cmd[-1:-1] = extra_flags
-        status, out, _ = ev.run(cmd, infer_timeout, cwd=work)
+        status, out, err, _ = ev.run_split(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
         signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None
-    return classify_run(status, out, signature, flags, target_text)
+    return classify_run(status, out, signature, flags, target_text, err=err)
 
 
 def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=ev.EXAMPLES):

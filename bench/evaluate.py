@@ -231,10 +231,13 @@ def checker_timeout_flags(args):
     return ["-check_timeout", str(effective_check_timeout(args))]
 
 
-def checked_invargent_cmd(binary, mode_args, flags, gadt, args):
-    """Build the argv for a checker-running `invargent` invocation."""
+def checked_invargent_cmd(binary, mode_args, flags, gadt, args, trailing_flags=()):
+    """Build the argv for a checker-running `invargent` invocation.
+
+    `trailing_flags` go after the checker timeout, just before the input.
+    """
     return ([binary, "-no_verif", "-no_ml"] + list(mode_args)
-            + list(flags) + checker_timeout_flags(args) + [gadt])
+            + list(flags) + checker_timeout_flags(args) + list(trailing_flags) + [gadt])
 
 
 def format_checker_limit(timeout_ms):
@@ -282,12 +285,23 @@ def run_split(cmd, timeout, cwd=None, stdin=None):
         return None, out, err, time.monotonic() - start
 
 
+def join_output(out, err):
+    """Join stdout and then stderr, preserving stream line boundaries.
+
+    >>> join_output("a", "b\\n")
+    'a\\nb\\n'
+    >>> join_output("", "b")
+    'b'
+    """
+    if out and err and not out.endswith("\n"):
+        out += "\n"
+    return out + err
+
+
 def run(cmd, timeout, cwd=None, stdin=None):
     """Return (status, joined output, seconds), preserving stream line boundaries."""
     status, out, err, secs = run_split(cmd, timeout, cwd=cwd, stdin=stdin)
-    if out and err and not out.endswith("\n"):
-        out += "\n"
-    return status, out + err, secs
+    return status, join_output(out, err), secs
 
 
 def first_line(cmd):

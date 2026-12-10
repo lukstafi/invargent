@@ -3815,6 +3815,17 @@ class CheckerTimeoutTest(unittest.TestCase):
                     self.assertEqual(cmd[idx + 1], expected, cmd)
                     self.assertIn("-prefer_guess", cmd)
 
+    def test_checked_invargent_cmd_trailing_flags_follow_timeout(self):
+        args = types.SimpleNamespace(check_timeout=45000)
+        self.assertEqual(
+            evaluate.checked_invargent_cmd(
+                "inv", ["-horn", "f.smt2"], ["-full_annot"], "f.gadt", args,
+                trailing_flags=["-new_search"],
+            ),
+            ["inv", "-no_verif", "-no_ml", "-horn", "f.smt2", "-full_annot",
+             "-check_timeout", "45000", "-new_search", "f.gadt"],
+        )
+
     def test_checked_invargent_cmd_preserves_exact_argvs(self):
         horn_text = (
             "; pre_f: description\n"
@@ -4759,12 +4770,30 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(missing_sig["outcome"], "error")
 
         unknown_opt = parity_tally.classify_run(
-            2,
-            "invargent: unknown option '-new_search'.\nUsage: invargent [OPTIONS] source.gadt\n",
-            None, [], target,
+            2, "", None, [], target,
+            err="invargent: unknown option '-new_search'.\nUsage: invargent [OPTIONS] source.gadt\n",
         )
         self.assertEqual(unknown_opt["outcome"], "error")
         self.assertIn("unknown option '-new_search'", unknown_opt["detail"])
+
+        # A runtime warning printed before the option error does not hide it.
+        warned_opt = parity_tally.classify_run(
+            2, "", None, [], target,
+            err=("sys:1: ResourceWarning: unclosed file <_io.TextIOWrapper name='x'>\n"
+                 "invargent: unknown option '-new_search'.\n"
+                 "Usage: invargent [OPTIONS] source.gadt\n"),
+        )
+        self.assertEqual(warned_opt["outcome"], "error")
+        self.assertEqual(warned_opt["detail"], "invargent: unknown option '-new_search'.")
+
+        # Option-error lookalike text in program output (stdout) is left alone.
+        lookalike = parity_tally.classify_run(
+            2,
+            "f.gadt: unknown option '-x'.\nNo answer in num: numerical abduction failed\n",
+            None, [], target,
+        )
+        self.assertEqual(lookalike["outcome"], "rejects")
+        self.assertEqual(lookalike["rejection_kind"], "search_failure")
 
         # Pair classifications across all categories.
         self.assertEqual(parity_tally.classify_pair(acc_exact, acc_exact), "same_type")
@@ -4808,8 +4837,14 @@ class ParityTallyTest(unittest.TestCase):
                         mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
-                    if mode == "unknown_option" and is_new:
+                    if mode in ("unknown_option", "warned_unknown_option") and is_new:
+                        if mode == "warned_unknown_option":
+                            print("sys:1: ResourceWarning: unclosed file", file=sys.stderr)
                         print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
+                        sys.exit(2)
+                    if mode == "lookalike" and is_new:
+                        print("fake_invargent: unknown option '-new_search'.")
+                        print("No answer in num: numerical abduction failed")
                         sys.exit(2)
                     if mode == "missing_solver":
                         print("Checker: the SMT solver `z3 -in` is not installed or not in PATH.")
@@ -4921,10 +4956,27 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("tool error on fixture(s): broader_guard", bad.stderr)
 
             # Negative control: compiler rejecting -new_search as an unknown
-            # option is a tool error, not a search regression.
+            # option is a tool error, not a search regression, also when a
+            # runtime warning precedes the option error on stderr.
+            for mode in ("unknown_option", "warned_unknown_option"):
+                with self.subTest(mode=mode):
+                    with open(mode_file, "w", encoding="utf-8") as f:
+                        f.write(mode)
+                    bad_opt = subprocess.run(
+                        [
+                            sys.executable, "-B", PARITY_TALLY_PY,
+                            "--no-build", "--compiler", compiler, "--jobs", "1",
+                            "broader_guard",
+                        ],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(bad_opt.returncode, 0)
+                    self.assertIn("tool error on fixture(s): broader_guard", bad_opt.stderr)
+
+            # Option-error lookalike text in program output stays a rejection.
             with open(mode_file, "w", encoding="utf-8") as f:
-                f.write("unknown_option")
-            bad_opt = subprocess.run(
+                f.write("lookalike")
+            lookalike = subprocess.run(
                 [
                     sys.executable, "-B", PARITY_TALLY_PY,
                     "--no-build", "--compiler", compiler, "--jobs", "1",
@@ -4932,8 +4984,8 @@ class ParityTallyTest(unittest.TestCase):
                 ],
                 cwd=ROOT, capture_output=True, text=True, timeout=30,
             )
-            self.assertNotEqual(bad_opt.returncode, 0)
-            self.assertIn("tool error on fixture(s): broader_guard", bad_opt.stderr)
+            self.assertEqual(lookalike.returncode, 0, lookalike.stderr)
+            self.assertIn("new_rejects: 1", lookalike.stdout)
 
             # Negative control: missing SMT solver on both sides is a tool error,
             # not both_checker_other with exit 0.
