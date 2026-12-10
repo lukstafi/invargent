@@ -5251,5 +5251,35 @@ class DoctestTest(unittest.TestCase):
             )
 
 
+class ResourceWarningWrapperTest(unittest.TestCase):
+    def test_run_bench_raises_on_a_child_that_leaks_a_file(self):
+        env = dict(os.environ, PYTHONWARNINGS="error::ResourceWarning")
+        real_run = subprocess.run
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-leak-", dir=temp_parent()
+        ) as scratch:
+            for leaks in (False, True):
+                with self.subTest(leaks=leaks):
+                    script = os.path.join(scratch, "child.py")
+                    with open(script, "w", encoding="utf-8") as f:
+                        f.write("leaked = open(__file__)\ndel leaked\n" if leaks
+                                else "with open(__file__):\n    pass\n")
+                    procs = []
+
+                    def recording_run(*a, **k):
+                        procs.append(real_run(*a, **k))
+                        return procs[-1]
+
+                    with mock.patch.object(subprocess, "run", side_effect=recording_run):
+                        if leaks:
+                            with self.assertRaises(AssertionError) as caught:
+                                run_bench(script, [], env)
+                            self.assertIn("ResourceWarning: unclosed file ",
+                                          str(caught.exception))
+                        else:
+                            run_bench(script, [], env)
+                    self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
