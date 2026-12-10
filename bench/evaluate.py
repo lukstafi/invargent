@@ -1043,6 +1043,20 @@ def _smt_resolve_binders(expr):
     free = set()
     clock = [0]
 
+    def scoped(env, names, binders, body):
+        # One environment for the whole walk: install the binders, resolve
+        # the body, then restore what they shadowed. Binder names are
+        # distinct, and no binding maps to None.
+        shadowed = [(name, env.get(name)) for name in names]
+        env.update(zip(names, binders))
+        resolved = walk(body, env)
+        for name, old in shadowed:
+            if old is None:
+                del env[name]
+            else:
+                env[name] = old
+        return resolved
+
     def walk(node, env):
         if isinstance(node, str):
             binder = env.get(node)
@@ -1058,24 +1072,18 @@ def _smt_resolve_binders(expr):
         head = node[0]
         if head in ("forall", "exists"):
             _, pairs, body = _smt_binding_pairs(node)
-            inner = dict(env)
-            binders = []
-            for name, sort_expr in pairs:
+            for _, sort_expr in pairs:
                 walk(sort_expr, {})
-                binder = _SmtBinder()
-                inner[name] = binder
-                binders.append((binder, sort_expr))
-            return (head, binders, walk(body, inner))
+            binders = [(_SmtBinder(), sort_expr) for _, sort_expr in pairs]
+            return (head, binders, scoped(env, [name for name, _ in pairs],
+                                          [b for b, _ in binders], body))
         if head == "let":
             _, pairs, body = _smt_binding_pairs(node)
-            inner = dict(env)
-            bindings = []
-            for name, rhs in pairs:
-                resolved = walk(rhs, env)
-                binder = _SmtBinder()
-                inner[name] = binder
-                bindings.append((binder, resolved))
-            return (head, bindings, walk(body, inner))
+            # Every right-hand side sees the outer scope, before any of
+            # this let's binders is installed.
+            bindings = [(_SmtBinder(), walk(rhs, env)) for _, rhs in pairs]
+            return (head, bindings, scoped(env, [name for name, _ in pairs],
+                                           [b for b, _ in bindings], body))
         return [walk(sub, env) for sub in node]
 
     return walk(expr, {}), free
