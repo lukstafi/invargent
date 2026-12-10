@@ -2630,7 +2630,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
   !found
 
-(* Collects concrete integer indices from direct, unconditionally
+(* Collects tuples of concrete integer indices from direct, unconditionally
    evaluated calls to [name] in [tests]. Discards continuations after
    [AssertFalse] and [RuntimeFailure] initializers to match constraint
    generation. *)
@@ -2651,8 +2651,8 @@ let concrete_test_calls name written tests =
         else Some (concat_map (function Some xs -> xs | None -> []) parts)
     | _ -> None in
   let rec arg_constants ty expr = match ty, expr with
-    (* [Integer] is the argument type. [const_int] reads its literal or
-       constant arithmetic from the expression, where [Num] denotes an integer literal. *)
+    (* [Integer] is the argument type. [const_int] reads a [Num] literal
+       or a literal scaled by [NumCoef]. *)
     | TCons (n, [t]), e when n = integertype && typ_is_numeric t ->
       Option.map (fun c -> [Cst (c, 1)]) (const_int e)
     | TCons (n, ts), Cons (m, es, _)
@@ -2796,7 +2796,8 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
     let calls = lazy (concrete_test_calls name written tests) in
     let witnesses_arm constructors (csts,args) =
       List.length csts = List.length inputs && List.for_all (matches_arm args) constructors in
-    let concrete_refutation () =
+    match inferred with
+    | None ->
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
           |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
@@ -2835,9 +2836,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
               not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
         with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
-      then Refuted else Unavailable in
-    match inferred with
-    | None -> concrete_refutation ()
+      then Refuted else Unavailable
     | Some (bands,(inferred_bound,actual,_)) ->
       let actual = numeric_admission actual in
       let written_cells = domain bound written_terms decl in
