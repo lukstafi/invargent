@@ -122,6 +122,14 @@ let assert_retry_row_stop ~retry ~disabled ~check ~limit ~used branches =
     first retried;
   assert_row_stop ~check ~used ~limit lines
 
+(* The recurrence of [folded_quadratic_cycle]: i steps down by one, j
+   steps down along the squares, and the lone guard is 0≤j. *)
+let quadratic_cycle () =
+  let v n = VNam (Int_sort, n) in
+  let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
+      | [Eq (_, term, _)] -> term | _ -> assert false) terms in
+  [v "i"; v "j"], numeric_formula "0≤j", [field ["i + -1"; "j + -2 i + 1"]]
+
 let tests = "NumS" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
@@ -687,11 +695,7 @@ let tests = "NumS" >::: [
        | _ -> assert_failure "planar fold should export its tight-opening definitions"));
   "quadratic fold exports its own witnesses and callers validate with settled signs (#44)" >:: (fun () ->
     let v n = VNam (Int_sort, n) in
-    let params = [v "i"; v "j"] in
-    let field terms = List.map (fun s -> match numeric_formula ("n=" ^ s) with
-        | [Eq (_, term, _)] -> term | _ -> assert false) terms in
-    let fields = [field ["i + -1"; "j + -2 i + 1"]] in
-    let guard = numeric_formula "0≤j" in
+    let params, guard, fields = quadratic_cycle () in
     let demands = [numeric_formula "i=1024 ∧ j=1048576"] in
     match Cycles.folded_caller_guard ~params ~guard ~fields ~demands dummy_loc with
     | None -> assert_failure "expected a ten-fold quadratic domain"
@@ -735,6 +739,15 @@ let tests = "NumS" >::: [
         assert_equal ~printer:string_of_int 4 (List.length defs);
         assert_bool (Printf.sprintf "settled ray used %d LPs (expected <= 6)" !chain_lps)
           (!chain_lps <= 6));
+  "the quadratic cycle's guard 0≤j seeds no caller cone (#435)" >:: (fun () ->
+    (* Every cone seed needs a guard row bounding one coordinate by another.
+       The lone row -j≤0 bounds j by no coordinate, so [cycle_caller] must
+       return [None] here and leave [folded_quadratic_cycle] to [cycle_folded]. *)
+    let params, guard, fields = quadratic_cycle () in
+    let demands = List.map numeric_formula
+        ["i=1024 ∧ j=1048576"; "i=1024 ∧ 1048576≤j"; "i≤4 ∧ 16≤j"] in
+    assert_bool "the caller cone has no seed"
+      (Cycles.caller_cycle_guard ~params ~guard ~fields ~demands dummy_loc = None));
   "fold recognition stays in rationals when an isolated bound exceeds max_int" >:: (fun () ->
     let v n = VNam (Int_sort, n) and c = string_of_int max_int in
     let domain = numeric_formula

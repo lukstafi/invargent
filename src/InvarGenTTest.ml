@@ -1132,6 +1132,15 @@ let tests =
       run_example
         ~description:"ten private folds admit a thousand-step quadratic caller"
         ~full_annot:true "folded_quadratic_cycle";
+      "#435: the caller guard stays unreached when only the folded guard proposes" >:: (fun () ->
+        let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
+        let reached =
+          Strategy.without [] (fun () ->
+              ignore (infer_source source);
+              Strategy.reached ()) in
+        assert_bool "cycle_folded should be reached" (List.memq Strategy.cycle_folded reached);
+        assert_bool "cycle_caller should stay unreached"
+          (not (List.memq Strategy.cycle_caller reached)));
       "the quadratic guard can first fail at step 1024" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
         assert_rejects "one less than the square violates the guard at step 1024" Num_abduction
