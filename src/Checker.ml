@@ -63,8 +63,8 @@ let log_file = ref ""
    constraint. The Horn export turns this off: over an unknown predicate
    the requirement is an existential head. *)
 let inhabited_obligations = ref true
-(* Treat every goal as quantified: the declarations sent before the
-   obligations (a Horn solver's model) may contain quantifiers. *)
+(* [Horn.check_answer] forces the quantified portfolio for the search's
+   own answer. Solver models use the parsed facts of each obligation. *)
 let quantified_declarations = ref false
 
 (** The checker does not accept the program. [refuted] says that some

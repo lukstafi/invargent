@@ -1128,7 +1128,9 @@ let read_file fname =
     obligations are the exported clauses; with [~full] they are the
     checker's obligations for the abstracted program and its entries,
     before the export's eliminations, which the solver decides only for
-    small programs. Raises [Checker.Rejected] when an obligation fails. *)
+    small programs. The checker uses parsed facts for the predicates
+    each obligation references, including their helper dependencies.
+    Raises [Checker.Rejected] when an obligation fails. *)
 let check_model ?(full=false) annot =
   with_mode @@ fun () ->
   let defs = definitions_named (read_file !model_file) in
@@ -1152,13 +1154,8 @@ let check_model ?(full=false) annot =
         raise (Report_toplevel
                  ("Horn: the model in " ^ !model_file ^ " does not define "
                   ^ pr.name, None))) !preds;
-  let quantified = List.exists (fun d ->
-      Smt.contains d "(forall" || Smt.contains d "(exists") defs in
   let order = order_of_annot_items annot in
-  let saved = !Checker.quantified_declarations in
-  Checker.quantified_declarations := quantified;
-  Fun.protect ~finally:(fun () -> Checker.quantified_declarations := saved)
-    (fun () -> Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items);
+  Checker.check_items_by_lattice ~order ~lookup ~declarations:defs items;
   Format.printf "InvarGenT: The solution in %s passes the checker (%d predicates)@\n%!"
     !model_file (List.length !preds)
 
