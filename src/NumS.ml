@@ -1836,7 +1836,11 @@ let close_vs_with_components components vs =
     !closed
 
 (* Each component is a node in the union graph. A shared variable links a
-   premise component to a candidate component. *)
+   premise component to a candidate component.
+   The one caller, [validate] in [abd_branches], passes [seeds] already
+   closed through the candidate equations and already tested for direct
+   overlap with [targets]. A seed's own candidate component therefore adds
+   nothing, and the walk starts from the premise components of [seeds]. *)
 let joint_components_touch premise candidate seeds targets =
   let seen_premise = ref VarSet.empty and seen_candidate = ref VarSet.empty in
   let enqueue index seen v work =
