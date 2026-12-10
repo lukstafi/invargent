@@ -275,6 +275,9 @@ def native(exe,p,source,*,ok=True,ml=False,extra=()):
         p.with_suffix(".ml").unlink(missing_ok=True)
     flags = ["-full_annot","-overwrite_ml"] if ml else ["-no_ml"]
     result = subprocess.run([exe,*flags,*extra,p],text=True,capture_output=True,timeout=native_timeout(extra))
+    if ml and result.returncode:
+        # The interface may remain, but a failed run leaves no export to execute.
+        p.with_suffix(".ml").unlink(missing_ok=True)
     assert (result.returncode==0)==ok, (result.stdout,result.stderr)
     if not ok:
         assert "No answer" in result.stdout+result.stderr or "Contradiction" in result.stdout+result.stderr
@@ -309,7 +312,7 @@ def replay_scenario(exe,p,names,oblique,fields):
     sch = signature(text,"node")
     assert sch == signature(text,"alias")
     verify_export(*scheme(sch),oblique,fields)
-    if text is not None:
+    if p.with_suffix(".ml").exists():
         pattern = "Step a" if len(fields)==1 else "Fork (a,b)"
         children = "a==node" if len(fields)==1 else "a==node && b==node"
         ml = p.with_suffix(".ml").read_text()

@@ -189,11 +189,10 @@ def programs(compiler,before):
                                             ("No answer in num","Contradiction in num")), r
                 return
             assert r.returncode == 0, r
-            if r.returncode:
-                return
-            ml = path.with_suffix(".ml").read_text()
-            ml += '\nlet () = print_endline (string_of_bool (a && b && east && north && fixed && along && origin && tip))\n'
-            assert subprocess.run(["ocaml","-stdin"],input=ml,capture_output=True,text=True,check=True).stdout == "true\n"
+            if r.returncode == 0:
+                ml = path.with_suffix(".ml").read_text()
+                ml += '\nlet () = print_endline (string_of_bool (a && b && east && north && fixed && along && origin && tip))\n'
+                assert subprocess.run(["ocaml","-stdin"],input=ml,capture_output=True,text=True,check=True).stdout == "true\n"
             return " ".join(path.with_suffix(".gadti").read_text().split())
         if before:
             check(before,"before",source,False)
