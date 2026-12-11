@@ -53,7 +53,7 @@ let replace_once text ~sub ~by =
 (** {2 Programs without inference} *)
 
 (* An annotated program written directly: every [let rec], local ones
-   included, carries its scheme, and no arm is erased. It isolates the checker from the search. *)
+   included, carries its scheme. It isolates the checker from the search. *)
 let rec texpr : uexpr -> texpr = function
   | Var (x, l) -> Var (x, l)
   | Num (i, l) -> Num (i, l)
@@ -2768,6 +2768,553 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
               contains msg "the definition of mk_comp")
          | exception Checker.Rejected { refuted = false; msg; _ } ->
            assert_failure ("expected refuted for Boolean-complement trap, got undecided:\n" ^ msg)));
+    "#474: lattice SatEx binds coordinates existentially in every obligation shape" >:: (fun () ->
+        let expect_refuted label expected_sub f =
+          match f () with
+          | () -> assert_failure (label ^ ": checker accepted unsound program")
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool (label ^ ": expected substring " ^ expected_sub ^ " in:\n" ^ msg)
+              (contains msg expected_sub)
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ ": expected refuted, got undecided:\n" ^ msg) in
+        let lc = dummy_loc in
+        let lat_ab = match LatticeDefs.build_poset [["A"]; ["B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lat_a = match LatticeDefs.build_poset [["A"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lat_abc = match LatticeDefs.build_poset [["A"; "B"]; ["C"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let e = VNam (Lattice_sort, "e") in
+        let f = VNam (Lattice_sort, "f") in
+        let ctx item = { Checker.item; arm = None } in
+        let lat_eq a b = A (Lattice_atom (LatticeDefs.Eq (a, b, lc))) in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, lc))) in
+        let meet_ab_bot =
+          lat_eq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"))
+            LatticeDefs.Bot in
+
+        (* T1. Free universal type variable, empty premises: takes the validity path. *)
+        Checker.check_program (annotated {|
+lattice A, B
+let rec outer : ∀a. a → a = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|});
+
+        (* T2. Premise-bearing SatEx with ground lattice constraint. *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|});
+
+        (* T2b. Free lattice variable and surviving scheme binder, with and without premise. *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e && A /\ B = \bot]. Cap f → Cap f = fun y -> y in
+  x
+|});
+        let free_var_no_prem =
+          Checker.All ([e],
+            Checker.SatEx ([f],
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "free_var") ~kind:Checker.Inhabitation
+                  ~what:"satisfiability of the type of inner"
+                  (lat_leq (LatticeDefs.LVar f) (LatticeDefs.LVar e));
+                Checker.mk_leaf ~ctx:(ctx "free_var") ~kind:Checker.Inhabitation
+                  ~what:"satisfiability of the type of inner"
+                  meet_ab_bot;
+              ])) in
+        Checker.check_items_by_lattice ["free_var", free_var_no_prem, lat_ab];
+
+        (* T3. After Sub <= A, Sub <= B, both open shapes refute A /\ B = Bot. *)
+        expect_refuted "T1 refuted after Sub <= A, Sub <= B"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A, B
+lattice Sub <= A, Sub <= B
+let rec outer : ∀a. a → a = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|}));
+        expect_refuted "T2b refuted after Sub <= A, Sub <= B"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A, B
+lattice Sub <= A, Sub <= B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e && A /\ B = \bot]. Cap f → Cap f = fun y -> y in
+  x
+|}));
+
+        (* T4. Ground premise Top <= A stays universal (mutation control for binder placement). *)
+        expect_refuted "ground premise Top <= A stays universal"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A
+let rec outer : ∀a[\top <= A]. a → a = fun x ->
+  let rec inner : ∀b[A <= \bot]. b → b = fun y -> y in
+  x
+|}));
+
+        (* T5. Up-set guard under the SatEx binder (mutation control: accepted if guard is omitted). *)
+        let e_leq_ac =
+          lat_leq (LatticeDefs.LVar e)
+            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C")) in
+        let b_meet_e_bot =
+          lat_leq (LatticeDefs.Meet (LatticeDefs.Const "B", LatticeDefs.LVar e))
+            LatticeDefs.Bot in
+        let guard_ob =
+          Checker.All ([e],
+            Checker.Imp ([e_leq_ac],
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "guarded") ~kind:Checker.Inhabitation
+                    ~what:"satisfiability of the type of guarded" e_leq_ac;
+                  Checker.mk_leaf ~ctx:(ctx "guarded") ~kind:Checker.Inhabitation
+                    ~what:"satisfiability of the type of guarded" b_meet_e_bot;
+                ]))) in
+        expect_refuted "up-set guard under SatEx binder" "guarded" (fun () ->
+            Checker.check_items_by_lattice ["guarded", guard_ob, lat_abc]);
+
+        (* T5b. Diagnosis sub-queries thread the lattice poset, blaming only A <= Bot. *)
+        let diag_ob =
+          Checker.All ([e],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar e) (LatticeDefs.Const "A")],
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "diag") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet conjunct" meet_ab_bot;
+                  Checker.mk_leaf ~ctx:(ctx "diag") ~kind:Checker.Inhabitation
+                    ~what:"impossible constant-below-bot conjunct"
+                    (lat_leq (LatticeDefs.Const "A") LatticeDefs.Bot);
+                ]))) in
+        (match Checker.check_items_by_lattice ["diag", diag_ob, lat_ab] with
+         | () -> assert_failure "diagnosis test must be refuted"
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_bool ("expected only impossible conjunct blamed, got:\n" ^ msg)
+             (contains msg "impossible constant-below-bot conjunct"
+              && not (contains msg "open-world meet conjunct"))
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted in diagnosis test, got undecided:\n" ^ msg));
+
+        (* T5d. Outer defining equalities over lattice constants must not be substituted into SatEx. *)
+        let cap_hoistable =
+          Checker.Ex ([e],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_hoist") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_hoist") ~kind:Checker.Inhabitation
+                    ~what:"inner requires Top <= e"
+                    (lat_leq LatticeDefs.Top (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        expect_refuted "outer equality e = A must not be captured by SatEx"
+          "inner requires Top <= e" (fun () ->
+            Checker.check_items_by_lattice ["capture_hoist", cap_hoistable, lat_a]);
+        let cap_nonhoistable =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_nonhoist") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_nonhoist") ~kind:Checker.Inhabitation
+                    ~what:"inner requires Top <= e"
+                    (lat_leq LatticeDefs.Top (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        expect_refuted "outer non-hoistable equality e = f /\\ A must not be captured by SatEx"
+          "inner requires Top <= e" (fun () ->
+            Checker.check_items_by_lattice ["capture_nonhoist", cap_nonhoistable, lat_a]);
+        (* Trivial SatEx disappearing under simplification must not leave a
+           redundant outer lattice existential for check_term_witnesses to reject. *)
+        let g = VNam (Lattice_sort, "g") in
+        let cap_trivial_satex =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_trivial") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_trivial") ~kind:Checker.Inhabitation
+                    ~what:"trivial inner equality"
+                    (lat_eq (LatticeDefs.LVar g) (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["capture_trivial", cap_trivial_satex, lat_a];
+        (* When a non-trivial inequality survives beside [g = e] inside SatEx,
+           simplifying [sf] on the fallback must drop [g = e] so the capture
+           guard sees [e] is no longer free. *)
+        let lat_ab_ord = match LatticeDefs.build_poset [["A"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let cap_fallback_satex =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar g) (LatticeDefs.LVar e));
+                  Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~kind:Checker.Inhabitation
+                    ~what:"independent inequality"
+                    (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "B"));
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["capture_fallback", cap_fallback_satex, lat_ab_ord];
+        (* Dependent outer equality that also discharges the whole SatEx under
+           global coordinates must not lose its witness to the capture guard. *)
+        let b = VNam (Type_sort, "b") in
+        let bool_ty = TCons (booltype, []) in
+        let id_sch =
+          ([b],
+           [lat_eq (LatticeDefs.LVar e)
+              (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"))],
+           Fun (TVar b, TVar b)) in
+        let dep_eq_prog = [
+          ILatticeDecl (None, [["A"]], lc);
+          ILetRecVal (None, "outer",
+            Lam (None, [(PVar ("x", lc), [],
+              Letrec (None, (id_sch, true, Inferred), "id",
+                Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
+            ([], [], Fun (bool_ty, bool_ty)),
+            [], no_choices, Written, lc);
+        ] in
+        Checker.check_program dep_eq_prog;
+        (* Same dependent outer equality when an independent inequality survives
+           inside SatEx (reflexive [A <= A] or declared [A <= B]). *)
+        let dep_eq_with_ineq decls extra_atom =
+          let sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e)
+                (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"));
+              extra_atom],
+             Fun (TVar b, TVar b)) in
+          [
+            ILatticeDecl (None, decls, lc);
+            ILetRecVal (None, "outer",
+              Lam (None, [(PVar ("x", lc), [],
+                Letrec (None, (sch, true, Inferred), "id",
+                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                  App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
+              ([], [], Fun (bool_ty, bool_ty)),
+              [], no_choices, Written, lc);
+          ] in
+        Checker.check_program
+          (dep_eq_with_ineq [["A"]] (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "A")));
+        Checker.check_program
+          (dep_eq_with_ineq [["A"; "B"]] (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "B")));
+        (* Hoistable outer equality beside an open-world SatEx conjunct still
+           keeps the SatEx existential coordinates via hoisting. *)
+        let hoist_open_world =
+          Checker.Ex ([e],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "hoist_open") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "hoist_open") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+                  Checker.mk_leaf ~ctx:(ctx "hoist_open") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["hoist_open", hoist_open_world, lat_ab];
+        (* Soundness control: with e = A (no f), e = A /\ A /\ h <= Bot is
+           refuted directly; with e = f /\ A, it fails for f = Top so
+           check_term_witnesses rejects the unwitnessed f. *)
+        let h = VNam (Lattice_sort, "h") in
+        let lat_ac = match LatticeDefs.build_poset [["A"]; ["C"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let strengthen_soundness_ground =
+          Checker.All ([h],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar h)
+                            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C"))],
+              Checker.Ex ([e],
+                Checker.Conj [
+                  Checker.Atoms [
+                    Checker.mk_leaf ~ctx:(ctx "strengthen_sound_g") ~what:"outer equality"
+                      (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+                  ];
+                  Checker.SatEx ([],
+                    Checker.Atoms [
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound_g") ~kind:Checker.Inhabitation
+                        ~what:"inner equality"
+                        (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound_g") ~kind:Checker.Inhabitation
+                        ~what:"contradicts global A"
+                        (lat_leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.LVar h))
+                           LatticeDefs.Bot);
+                    ]);
+                ]))) in
+        expect_refuted "aliased outer A refutes conjunct contradicting global A"
+          "contradicts global A" (fun () ->
+            Checker.check_items_by_lattice ["strengthen_sound_g", strengthen_soundness_ground, lat_ac]);
+        let strengthen_soundness =
+          Checker.All ([h],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar h)
+                            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C"))],
+              Checker.Ex ([e; f],
+                Checker.Conj [
+                  Checker.Atoms [
+                    Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~what:"outer equality"
+                      (lat_eq (LatticeDefs.LVar e)
+                         (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  ];
+                  Checker.SatEx ([],
+                    Checker.Atoms [
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~kind:Checker.Inhabitation
+                        ~what:"inner equality"
+                        (lat_eq (LatticeDefs.LVar e)
+                           (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~kind:Checker.Inhabitation
+                        ~what:"contradicts global A"
+                        (lat_leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.LVar h))
+                           LatticeDefs.Bot);
+                    ]);
+                ]))) in
+        expect_refuted "unwitnessed f failing at f = Top is rejected by term-witness check"
+          "lattice existential requires a term witness" (fun () ->
+            Checker.check_items_by_lattice ["strengthen_sound", strengthen_soundness, lat_ac]);
+        (* Non-hoistable outer equality beside an open-world SatEx conjunct (A /\ B = Bot)
+           aliases only the outer definition and leaves A and B existential: accepted before Sub, refuted after. *)
+        let lat_ab_sub = match LatticeDefs.build_poset [["Sub"; "A"]; ["Sub"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let nonhoist_open_world =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e)
+                       (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["nonhoist_open", nonhoist_open_world, lat_ab];
+        expect_refuted "non-hoistable open-world meet refuted after Sub <= A, Sub <= B"
+          "open-world meet" (fun () ->
+            Checker.check_items_by_lattice ["nonhoist_open", nonhoist_open_world, lat_ab_sub]);
+        (* Surviving SatEx lattice binder g stays inside SatEx when pinning A. *)
+        let nonhoist_surviving_binder =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"inner binder bound"
+                    (lat_leq (LatticeDefs.LVar g) (LatticeDefs.Const "B"));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e)
+                       (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["nonhoist_binder", nonhoist_surviving_binder, lat_ab];
+        (* Monotonicity soundness with pinned A under A <= B, C: pinning A via v_A = A
+           still enforces |LC_cex_A| => |LC_cex_B| inside SatEx. *)
+        let pinned_monotone_sound =
+          Checker.All ([h],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar h)
+                            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C"))],
+              Checker.Ex ([e; f],
+                Checker.Conj [
+                  Checker.Atoms [
+                    Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~what:"outer equality"
+                      (lat_eq (LatticeDefs.LVar e)
+                         (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  ];
+                  Checker.SatEx ([],
+                    Checker.Atoms [
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"inner equality"
+                        (lat_eq (LatticeDefs.LVar e)
+                           (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"h below A meet C"
+                        (lat_leq (LatticeDefs.LVar h)
+                           (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C")));
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"B disjoint from h"
+                        (lat_leq (LatticeDefs.Meet (LatticeDefs.Const "B", LatticeDefs.LVar h))
+                           LatticeDefs.Bot);
+                    ]);
+                ]))) in
+        expect_refuted "pinned A preserves A <= B monotonicity under SatEx"
+          "pinned_monotone" (fun () ->
+            Checker.check_items_by_lattice ["pinned_monotone", pinned_monotone_sound, lat_abc]);
+        (* Outer-constant aliasing without pinning inner atoms: substituting
+           e = f /\ (A /\ B) and g = f /\ (A /\ B) discharges e = g in probe's
+           SatEx for every f, leaving P's own existential coordinates unpinned
+           both when P mentions A, B and when P mentions C, D with A <= C, B <= D. *)
+        let probe_prog decls p_atom =
+          let rhs_ab =
+            LatticeDefs.Meet (LatticeDefs.LVar f,
+              LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B")) in
+          let id_two_sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e) rhs_ab;
+              lat_eq (LatticeDefs.LVar g) rhs_ab],
+             Fun (TVar b, TVar b)) in
+          let probe_sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e) (LatticeDefs.LVar g); p_atom],
+             Fun (TVar b, TVar b)) in
+          [
+            ILatticeDecl (None, decls, lc);
+            ILetRecVal (None, "outer",
+              Lam (None, [(PVar ("x", lc), [],
+                Letrec (None, (id_two_sch, true, Inferred), "id",
+                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                  Letrec (None, (probe_sch, true, Inferred), "probe",
+                    Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                    App (Var ("id", lc), Var ("x", lc), lc), lc), lc))], lc),
+              ([], [], Fun (bool_ty, bool_ty)),
+              [], no_choices, Written, lc);
+          ] in
+        Checker.check_program (probe_prog [["A"]; ["B"]] meet_ab_bot);
+        Checker.check_program
+          (probe_prog [["A"; "C"]; ["B"; "D"]]
+             (lat_eq (LatticeDefs.Meet (LatticeDefs.Const "C", LatticeDefs.Const "D"))
+                LatticeDefs.Bot));
+        (* Confirm round 3 cases: exact aliased residual holds for arbitrary f
+           with inner coordinates staying existential (no pinning of A or B):
+           1. e = f /\ (A \/ B) beside A /\ B = Bot (inner takes A' = A \/ B, B' = false);
+           2. e = f /\ A and g = B beside g <= Top and A /\ B = Bot (inner takes A' = A, B' = false). *)
+        let probe_ab_prog id_reqs probe_reqs =
+          let id_sch' = ([b], id_reqs, Fun (TVar b, TVar b)) in
+          let probe_sch' = ([b], probe_reqs, Fun (TVar b, TVar b)) in
+          [
+            ILatticeDecl (None, [["A"]; ["B"]], lc);
+            ILetRecVal (None, "outer",
+              Lam (None, [(PVar ("x", lc), [],
+                Letrec (None, (id_sch', true, Inferred), "id",
+                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                  Letrec (None, (probe_sch', true, Inferred), "probe",
+                    Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                    App (Var ("id", lc), Var ("x", lc), lc), lc), lc))], lc),
+              ([], [], Fun (bool_ty, bool_ty)),
+              [], no_choices, Written, lc);
+          ] in
+        let join_eq =
+          lat_eq (LatticeDefs.LVar e)
+            (LatticeDefs.Meet (LatticeDefs.LVar f,
+               LatticeDefs.Join (LatticeDefs.Const "A", LatticeDefs.Const "B"))) in
+        Checker.check_program (probe_ab_prog [join_eq] [join_eq; meet_ab_bot]);
+        let eq_fa =
+          lat_eq (LatticeDefs.LVar e)
+            (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")) in
+        let eq_gb = lat_eq (LatticeDefs.LVar g) (LatticeDefs.Const "B") in
+        let g_leq_top = lat_leq (LatticeDefs.LVar g) LatticeDefs.Top in
+        Checker.check_program
+          (probe_ab_prog [eq_fa; eq_gb] [eq_fa; g_leq_top; meet_ab_bot]);
+        (* Order and lattice existentials in one Ex must be checked together so
+           neither sort can serve as an unwitnessed escape hatch for the other,
+           and a joint failure reports both sorts rather than blaming order alone. *)
+        expect_refuted "mixed order and lattice existential with no simultaneous term witness"
+          "order and lattice existentials require simultaneous term witnesses" (fun () ->
+            Checker.check_program (annotated {|
+datatype Gate : order * order * lattice * lattice
+datacons Same : ∀o,p,e,f[o = p && e = f]. Gate (o,p,e,f)
+datatype Out : order * lattice
+datacons Pack : ∀o,p,e,f. (Gate (o,p,e,f) → Bool) ⟶ Out (o,e)
+let rec bad : ∀o,e. Bool → Out (o,e) =
+  fun _ -> Pack (function Same -> assert false)
+|}));
+        expect_refuted "mixed order and lattice existential where only lattice lacks a witness"
+          "order and lattice existentials require simultaneous term witnesses" (fun () ->
+            Checker.check_program (annotated {|
+datatype Gate : order * order * lattice * lattice
+datacons Same : ∀o,p,e,f[p <= p && e = f]. Gate (o,p,e,f)
+datatype Out : order * lattice
+datacons Pack : ∀o,p,e,f. (Gate (o,p,e,f) → Bool) ⟶ Out (o,e)
+let rec bad : ∀o,e. Bool → Out (o,e) =
+  fun _ -> Pack (function Same -> assert false)
+|}));
+
+        (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in
+  x
+|}));
+    "#474: smt_query emits explicit existential lattice coordinate binders only on lattice SatEx" >:: (fun () ->
+        let lc = dummy_loc in
+        let lat_ab = match LatticeDefs.build_poset [["A"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let e = VNam (Lattice_sort, "e") in
+        let f = VNam (Lattice_sort, "f") in
+        let lat_eq a b = A (Lattice_atom (LatticeDefs.Eq (a, b, lc))) in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, lc))) in
+        let meet_bot =
+          Checker.mk_leaf
+            (lat_eq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"))
+               LatticeDefs.Bot) in
+        let satex_smt =
+          Checker.smt_query ~lattice:lat_ab (Checker.SatEx ([], Checker.Atoms [meet_bot])) in
+        assert_bool ("expected existential coordinate binder in:\n" ^ satex_smt)
+          (contains satex_smt "(exists ((|LC_cex_A| Bool) (|LC_cex_B| Bool))");
+        assert_bool ("expected up-set monotonicity guard in:\n" ^ satex_smt)
+          (contains satex_smt "(=> |LC_cex_A| |LC_cex_B|)");
+        assert_bool ("expected local let aliases in:\n" ^ satex_smt)
+          (contains satex_smt "(let ((|LC_A| (|LC_fn_A| |LC_cex_A|)) (|LC_B| (|LC_fn_B| |LC_cex_B|)))");
+        let ex_smt =
+          Checker.smt_query ~lattice:lat_ab (Checker.Ex ([], Checker.Atoms [meet_bot])) in
+        assert_bool ("Ex must keep global |LC_A| without coordinate binder:\n" ^ ex_smt)
+          (contains ex_smt "|LC_A|" && not (contains ex_smt "|LC_cex_") && not (contains ex_smt "(let ("));
+        let no_const_smt =
+          Checker.smt_query ~lattice:lat_ab
+            (Checker.SatEx ([f],
+               Checker.Atoms [Checker.mk_leaf (lat_leq (LatticeDefs.LVar f) (LatticeDefs.LVar e))])) in
+        assert_bool ("SatEx without lattice constants must not bind coordinates:\n" ^ no_const_smt)
+          (not (contains no_const_smt "|LC_cex_") && not (contains no_const_smt "(let ("));
+        let imp_smt =
+          Checker.smt_query ~lattice:lat_ab
+            (Checker.Imp ([lat_leq LatticeDefs.Top (LatticeDefs.Const "A")],
+               Checker.SatEx ([], Checker.Atoms [meet_bot]))) in
+        let expected_prefix = "(=> (lleq L_Top |LC_A|) (exists ((|LC_cex_A| Bool)" in
+        assert_bool ("premise must stay outside SatEx coordinate binder:\n" ^ imp_smt)
+          (String.starts_with ~prefix:expected_prefix imp_smt));
     "describe dispatches on leaf.kind rather than leaf.what prose" >:: (fun () ->
         let ctx = { Checker.item = "the definition of f"; arm = None } in
         let af_leaf =

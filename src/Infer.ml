@@ -856,7 +856,7 @@ type guard_bounds =
 
 (* A comparison forced on even one package boundary is a poor choice to
    falsify throughout an opening. Use the remaining position to propose a
-   goal. Only the check on the full package can certify an erased arm. *)
+   goal. Only the check on the full package can certify the assertion. *)
 let remaining_comparison mode context conditions =
   match conditions, context with
   | [_], _ -> Some 0
@@ -881,11 +881,11 @@ let remaining_comparison mode context conditions =
   | _ -> None
 
 type source_arm = (typ_scheme option, unit) clause
-type arm_check = Check_with_postconditions of int option | Keep_arm
-type guard_erasure =
-  | Keep_bodies
-  | Collect_guards of (source_arm * (unit -> arm_check)) list ref * guard_bounds
-  | Certified_guards of source_arm list * (source_arm * int) list
+type arm_check = Check_with_postconditions of int option | No_assertion_goal
+type assertion_goals =
+  | No_assertion_goals
+  | Collect_assertion_goals of (source_arm * (unit -> arm_check)) list ref * guard_bounds
+  | Check_assertion_goals of source_arm list * (source_arm * int) list
 
 type numeric_band = NumDefs.term guard_band
 (* A call policy types each recursive call at one instance of its scheme,
@@ -1266,7 +1266,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   ignore (walk (1, max_int) [] root);
   Option.iter (fun f -> f !visits) on_hole_obs
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?(written=[]) ?(in_body=true) ~erase_bodies arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1282,7 +1282,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           | _ -> n) depth phi
     | e -> lambda_depth e in
   let elim_extype = ref [] and preserve = ref [] in
-  let collecting = match erase_bodies with Collect_guards _ -> true | _ -> false in
+  let collecting = match assertion_goals with Collect_assertion_goals _ -> true | _ -> false in
   (* A hole's report reads the same observations that guard collection
      builds (#432). *)
   let observing = collecting || holes <> None in
@@ -1640,7 +1640,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
        Letrec (docu, (chi_id, Inferred), x, e1, e2, loc)),
       mk_oe (Oe_letrec (x, oe1, oe2))
     | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
-      (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
+      (* As [constr_gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
          precondition. The scheme generalizes only its own variables; any
          other name is a variable of an enclosing written scheme. *)
@@ -1867,8 +1867,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            (e1,e2))
         (VarSet.empty, And [], [], None, []) guards in
     returned := g_concl, g_cond;
-    (match erase_bodies with
-     | Collect_guards (pending, bounds) when asserted_guard ->
+    (match assertion_goals with
+     | Collect_assertion_goals (pending, bounds) when asserted_guard ->
        let check () =
          let observations = Evaluated g_concl :: List.map Lazy.force pattern_scope in
          let context = lazy (guard_context contracts observations) in
@@ -1877,10 +1877,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            | Observe_comparisons seen | Prove_complements (seen,_) ->
              (* Leave source assertions in the ordinary searches. A later
                 replay may use a check-only negative at their original site. *)
-             seen := true; Keep_arm
+             seen := true; No_assertion_goal
            | Probe_boundaries _ ->
              Check_with_postconditions (remaining_comparison bounds (Lazy.force context) g_cond))
-         else Keep_arm in
+         else No_assertion_goal in
        pending := (arm, check) :: !pending
      | _ -> ());
     let arm_concl =
@@ -1888,8 +1888,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       then cn_and (ArmCheck (clause_loc arm)) concl
       else concl in
     let checked = impl (neg_prem @ g_cond) arm_concl in
-    let checked = match erase_bodies with
-      | Certified_guards (_, bounds) when List.mem_assq arm bounds ->
+    let checked = match assertion_goals with
+      | Check_assertion_goals (_, bounds) when List.mem_assq arm bounds ->
         (* Make the failed comparison a conclusion at this opening. All uses
            share its call instance. The original negative remains checked. *)
         (match integer_complement (List.nth g_cond (List.assq arm bounds)) with
@@ -1950,39 +1950,19 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       preserve := VarSet.elements vs @ !preserve)) (Option.map (!) holes);
   cn, elim_extype, !preserve
 
-(* Once a package introduction disappears, regenerate the item's let
-   choices so that none can open a package declared only in erased code. *)
-let rec with_live_packages mode generate =
-  let saved = match mode with Collect_guards (pending, _) -> !pending | _ -> [] in
-  let before = !all_ex_types in
-  let result = generate () in
-  if before == !all_ex_types then result else (
-    (match mode with Collect_guards (pending, _) -> pending := saved | _ -> ());
-    with_live_packages mode generate)
-
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-(* A retry of [with_live_packages] generates again: forget the holes the
-   abandoned attempt recorded. *)
-let restarting holes generate =
-  match holes with
-  | None -> generate
-  | Some recorded ->
-    let saved = !recorded in
-    fun () -> recorded := saved; generate ()
+let gen_expr ?package_openings ?holes ?on_hole_obs ?written ~assertion_goals gamma e t =
+  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?written ~assertion_goals (Hashtbl.create 2) gamma e t
 
-let gen_expr ?package_openings ?holes ?on_hole_obs ?written ~erase_bodies gamma e t =
-  with_live_packages erase_bodies (restarting holes (fun () ->
-      constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?written ~erase_bodies (Hashtbl.create 2) gamma e t))
+let constr_gen_expr gamma e t = gen_expr ~assertion_goals:No_assertion_goals gamma e t
 
-let constr_gen_expr gamma e t = gen_expr ~erase_bodies:Keep_bodies gamma e t
-
-let constr_gen_tests ?package_openings ?holes ?on_hole_obs ~erase_bodies ~arities gamma tests =
+let constr_gen_tests ?package_openings ?holes ?on_hole_obs ~assertion_goals ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ~in_body:false ~erase_bodies arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ~in_body:false ~assertion_goals arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -2081,7 +2061,7 @@ let prefer_unreachable ~fail retry =
   if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
   then retry else fail
 
-let gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests =
+let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -2124,7 +2104,7 @@ let gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_sign
   let (expr_cn, e), elim_cell, preserve =
     constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs
       ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
-      ~value_patterns ~erase_bodies arities gamma e anchor in
+      ~value_patterns ~assertion_goals arities gamma e anchor in
   let def_cn =
     (* A local written scheme may name this definition's written variables,
        so its body goes under their binder. *)
@@ -2146,13 +2126,10 @@ let gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_sign
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ?holes ?on_hole_obs ~erase_bodies ~arities gamma tests in
+    constr_gen_tests ?package_openings ?holes ?on_hole_obs ~assertion_goals ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
-
-let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~erase_bodies ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
-  with_live_packages erase_bodies (restarting holes @@ fun () -> gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?call_signature ~assume_precondition ~value_patterns ~call_constraints ~erase_bodies ~nonrecursive_branch gamma x e sig_cn tb tests)
 
 let rec erase_index_args extra = function
   | TVar v as t when var_sort v = Type_sort -> t
@@ -2163,11 +2140,11 @@ let rec erase_index_args extra = function
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
-let constr_gen_let ?package_openings ?holes ?on_hole_obs ?written ~erase_bodies gamma p e ta =
+let constr_gen_let ?package_openings ?holes ?on_hole_obs ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?written ~erase_bodies gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?written ~assertion_goals gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -2207,7 +2184,7 @@ type program = ((int * Defs.loc) list * Terms.struct_item) list
 
 (* Native overflow can invalidate the index of a value before it reaches a
    constructor, including through a call in a later item. *)
-let can_erase_guarded_bodies prog =
+let can_use_assertion_goals prog =
   let rec exact = function
     | NumAdd _ | NumCoef _ -> false
     | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> true
@@ -2228,7 +2205,7 @@ let can_erase_guarded_bodies prog =
     | _ -> true) prog
 
 let infer_prog_mockup (prog : program) =
-  let erase_bodies = Keep_bodies in
+  let assertion_goals = No_assertion_goals in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
     match item with
     | _, OrderDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
@@ -2249,7 +2226,7 @@ let infer_prog_mockup (prog : program) =
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
       let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
-        constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t tests in
+        constr_gen_letrec ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t tests in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types,
       (LetVal (_docu, PVar (x, _), e, defsig, _loc) as it) ->
@@ -2262,7 +2239,7 @@ let infer_prog_mockup (prog : program) =
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
       let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
-        constr_gen_letrec ~erase_bodies ~nonrecursive_branch gamma x e sig_cn t [] in
+        constr_gen_letrec ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t [] in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
       let sig_vs, sig_cn, t = match defsig with
@@ -2271,7 +2248,7 @@ let infer_prog_mockup (prog : program) =
           [], [], TVar a
         | Some sch -> sch in
       let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
-        constr_gen_let ~erase_bodies gamma p e t in
+        constr_gen_let ~assertion_goals gamma p e t in
       let preserve = add_vars preserve
         (VarSet.union (fvs_typ t)
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
@@ -4142,7 +4119,7 @@ type problem = {
   tests : Terms.uexpr list;
   fits : NumS.fits;
   bounds : guard_bounds;
-  guards : guard_erasure;
+  assertion_goals : assertion_goals;
   calls : call_policy;
   value_patterns :
     (Terms.pat * (Terms.cns_name * Defs.sort list * (int option * int option) list)) list;
@@ -4247,7 +4224,8 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
 let solve_item_layers ~propose_call ~refutation ~admitted =
   let exception Key_refuted in
   let open Proposer in
-  (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets).
+  (* Layer 1: assertion goals (Collect_assertion_goals -> Check_assertion_goals
+     subsets), gated by [Strategy.guard_erasure].
      Peek before collecting so items without an opened-package guarded assert
      or an intervening guard budget leave [guard_erasure] unreached. Budget
      interventions are marked by [run_solver] as the budgeted solve exits,
@@ -4261,7 +4239,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
               then None
               else Some (fun () ->
                   let pending = ref [] in
-                  Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
+                  Problem ({ p with assertion_goals = Collect_assertion_goals (pending, p.bounds) }, function
                       | Ok ans -> Keep ans
                       | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
                         when msg <> "Answers do not converge" ->
@@ -4271,7 +4249,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                         let proposals = List.fold_right (fun (arm, check) rest ->
                             match check () with
                             | Check_with_postconditions i -> (arm, i) :: rest
-                            | Keep_arm -> rest) !pending [] in
+                            | No_assertion_goal -> rest) !pending [] in
                         let observed_after = match p.bounds with
                           | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
                           | Probe_boundaries _ -> false in
@@ -4299,7 +4277,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                 not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
                             if repeated then retry rest
                             else
-                              Problem ({ p with guards = Certified_guards (checked, comparisons) }, function
+                              Problem ({ p with assertion_goals = Check_assertion_goals (checked, comparisons) }, function
                                   | Ok ans -> Keep ans
                                   | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
                                     let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
@@ -5626,7 +5604,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       on_commit items in
     let value_families = lazy (try constructor_value_bounds declarations with
         Failure msg when msg = "int_of_big_int" -> []) in
-    let check_guards = not !force_nodeadcode && can_erase_guarded_bodies prog in
+    let check_guards = not !force_nodeadcode && can_use_assertion_goals prog in
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
     let report_value x scheme =
@@ -5647,7 +5625,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let run_solver ~guard_budget ~mode ~packages ~written ~preserve cn =
       let packages = live_packages packages in
       let solver = match mode, check_excluded with
-        | Certified_guards ((_ :: _ as checked), _), Some check ->
+        | Check_assertion_goals ((_ :: _ as checked), _), Some check ->
           check (List.map (fun (_, _, body) -> expr_loc body) checked)
         | _ -> solver in
       let solve () = solver ?written ~uses_pos_assertions:!uses_pos_assertions
@@ -5660,9 +5638,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 ignore (Proposer.is_enabled driver Strategy.guard_erasure))
           (fun () -> NumS.with_guard_search_budget budget solve) in
       let solution = match guard_budget, mode with
-        | Some budget, Collect_guards (pending, _) when !pending <> [] ->
+        | Some budget, Collect_assertion_goals (pending, _) when !pending <> [] ->
           run_budgeted budget
-        | Some budget, Certified_guards _ ->
+        | Some budget, Check_assertion_goals _ ->
           run_budgeted budget
         | _ -> solve () in
       packages, solution in
@@ -5683,7 +5661,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         tests;
         fits = NumS.ordinary_fits;
         bounds = Observe_comparisons (ref false);
-        guards = Keep_bodies;
+        assertion_goals = No_assertion_goals;
         calls = No_call_policy;
         value_patterns = [];
         contract = None;
@@ -5838,13 +5816,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?call_signature
                 ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
-                ~erase_bodies:p.guards ~nonrecursive_branch:(pat_loc <> None)
+                ~assertion_goals:p.assertion_goals ~nonrecursive_branch:(pat_loc <> None)
                 p.ctx.gamma x p.expr sig_cn t p.tests in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
             let written_opt = if written <> [] then Some (chi_id, t, written) else None in
             let packages, ((q, phi_res, sb_chi) as solution) =
-              run_solver ~guard_budget:p.guard_budget ~mode:p.guards
+              run_solver ~guard_budget:p.guard_budget ~mode:p.assertion_goals
                 ~packages:new_ex_types ~written:written_opt ~preserve cn in
             let answer_tuple = lazy (answer_fn chi_id solution) in
             let scheme = lazy (let _, _, _, typ_sch = Lazy.force answer_tuple in typ_sch) in
@@ -6083,7 +6061,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let holes = if reports_holes then Some (ref []) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
               constr_gen_let ~package_openings ?holes ?on_hole_obs ~written:sig_cn
-                ~erase_bodies:p.guards p.ctx.gamma p_pat p.expr t in
+                ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
@@ -6092,7 +6070,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                for a named binding. The resulting scheme generalizes them. *)
             let cn = if vs = [] then cn else Ex (vars_of_list vs, cn) in
             let packages, (q, phi, sb_chi) =
-              run_solver ~guard_budget:None ~mode:p.guards
+              run_solver ~guard_budget:None ~mode:p.assertion_goals
                 ~packages:new_ex_types ~written:None ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
