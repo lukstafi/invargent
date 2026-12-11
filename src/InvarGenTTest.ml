@@ -1513,6 +1513,88 @@ Hole in outer : ∀a. a → a
   g : ∀i[0 ≤ i ∧ n ≤ i]. Integer i → Integer n
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: an applied lambda or match adds its shallow body obligations to requires" >:: (fun () ->
+      let source = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> (fun x -> positive x) ?
+|hole} in
+      assert_hole_report source {hole|File "<src>", line 2, characters 39-40:
+Hole in f : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let _, annot = infer_source (replace_once ~sub:"?" ~by:"0" source) in
+      check_and_run annot;
+      assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f = fun u -> match ? with x -> positive x
+let g = fun u -> (fun x y -> positive y) 0 ?
+let h = fun u -> (fun x y -> at_least y x) ? (clamp u)
+|hole} {hole|File "<src>", line 4, characters 23-24:
+Hole in f : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 5, characters 43-44:
+Hole in g : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f : ∀a. a → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 6, characters 43-44:
+Hole in h : ∀n. Integer n → Bool
+  goal: Integer i
+  requires: k=max (n, 0) ∧ i ≤ k
+  u : Integer n
+  in scope:
+    g : ∀a. a → Bool
+    f : ∀a. a → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#470: an applied lambda attaches body obligations only to argument holes" >:: (fun () ->
+      assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f_arm = fun u -> (function x -> ? | x -> positive x) u
+let f_guarded = fun u -> (fun x -> if 0 <= x then positive x else False) ?
+let f_partial = fun u -> (fun ignored y -> positive u) ?
+|hole} {hole|File "<src>", line 2, characters 36-37:
+Hole in f_arm : ∀n[0 ≤ n]. Integer n → Bool
+  goal: Bool
+  u : Integer n
+  x : Integer n
+  in scope:
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 3, characters 73-74:
+Hole in f_guarded : ∀a. a → Bool
+  goal: Integer n
+  u : a
+  in scope:
+    f_arm : ∀n[0 ≤ n]. Integer n → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 4, characters 55-56:
+Hole in f_partial : ∀n, a[0 ≤ n]. Integer n → a → Bool
+  goal: any type
+  u : Integer n
+  in scope:
+    f_guarded : ∀a. a → Bool
+    f_arm : ∀n[0 ≤ n]. Integer n → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
