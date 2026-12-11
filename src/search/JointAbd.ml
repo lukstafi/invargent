@@ -20,7 +20,7 @@ type stop = {
 
 type signal = Timeout | Timeout_cleared | Failed
 
-let run ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refuse
+let run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refuse
     ~discard ~validation init branches =
   let try_branch ~discard ~validation acc br =
     match attempt ~discard ~validation acc br with
@@ -33,11 +33,17 @@ let run ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refuse
       if not (exhausted || discarded) then Not_run
       else
         let unsolvable br =
-          match attempt ~discard ~validation init br with
-          | Unsolved -> true
-          | Out_of_budget | Solved _ -> false
-          | exception (Out_of_memory | Stack_overflow | Sys.Break as exn) -> raise exn
-          | exception _ -> false in
+          match probe_unsolvable with
+          | Some check ->
+            (try check br with
+             | (Out_of_memory | Stack_overflow | Sys.Break) as exn -> raise exn
+             | _ -> false)
+          | None ->
+            (match attempt ~discard ~validation init br with
+             | Unsolved -> true
+             | Out_of_budget | Solved _ -> false
+             | exception (Out_of_memory | Stack_overflow | Sys.Break as exn) -> raise exn
+             | exception _ -> false) in
         if unsolvable br
         || Option.fold ~none:false ~some:(fun c -> c != br && unsolvable c) !culprit
         then Resolved else Inconclusive in

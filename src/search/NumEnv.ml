@@ -206,6 +206,13 @@ type ctx = {
   mutable retry : retry_pool option;
 }
 
+type saved_flags = {
+  deadcode : bool;
+  num_timeout : bool;
+  num_candidates : bool;
+  num_fail : bool;
+}
+
 let new_ctx ~nodeadcode env = {
   env;
   nodeadcode;
@@ -222,6 +229,27 @@ let clear_abd_flags ctx =
   ctx.flags.num_timeout <- false;
   ctx.flags.num_candidates <- false;
   ctx.flags.num_fail <- false
+
+let save_flags ctx = {
+  deadcode = ctx.flags.deadcode;
+  num_timeout = ctx.flags.num_timeout;
+  num_candidates = ctx.flags.num_candidates;
+  num_fail = ctx.flags.num_fail;
+}
+
+let restore_flags ctx s =
+  ctx.flags.deadcode <- s.deadcode;
+  ctx.flags.num_timeout <- s.num_timeout;
+  ctx.flags.num_candidates <- s.num_candidates;
+  ctx.flags.num_fail <- s.num_fail
+
+let restore_abd_flags ctx s =
+  ctx.flags.num_timeout <- s.num_timeout;
+  ctx.flags.num_candidates <- s.num_candidates;
+  ctx.flags.num_fail <- s.num_fail
+
+let hit_abd_budget ctx =
+  ctx.flags.num_timeout || ctx.flags.num_candidates || ctx.flags.num_fail
 
 let solver_flags_of_ctx ctx : Defs.solver_flags = {
   Defs.empty_solver_flags with

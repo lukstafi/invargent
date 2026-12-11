@@ -366,8 +366,11 @@ let num_env () : NumEnv.t =
     };
   }
 
-module Native_num_core =
-  NumSort.Make_core (NumLogic) (struct let env = num_env end)
+module Native_num_sort =
+  NumSort.Make (NumLogic) (struct let env = num_env end)
+
+(* Compile-time proof that the native numeric sort satisfies [Sort.S]. *)
+module _ : Sort.S = Native_num_sort
 
 let shadow_enabled =
   match Sys.getenv_opt "INVARGENT_NUM_SHADOW" with
@@ -546,7 +549,7 @@ let check_shadow_state s1 s2 =
 let check_shadow_formula (f1 : NumDefs.formula) (f2 : NumDefs.formula) =
   check_shadow_outcomes "formula" ~eq:equal_residual ~pp:formula_pp (Ok f1) (Ok f2)
 
-let shadow_compare op ~eq ~pp ~native ~oracle =
+let shadow_compare ?(filter_native_trace = fun _ -> true) op ~eq ~pp ~native ~oracle =
   if not shadow_enabled then native ()
   else (
     record_shadow_call op;
@@ -574,13 +577,21 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
     if native_new_reached <> oracle_new_reached then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW reached mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
                   op (String.concat "," native_new_reached) (String.concat "," oracle_new_reached));
-    let n_lines = List.rev !native_trace in
+    let n_lines = List.filter filter_native_trace (List.rev !native_trace) in
     if n_lines <> oracle_trace then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW trace mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
                   op (String.concat " | " n_lines) (String.concat " | " oracle_trace));
     match native_res with
     | Ok v -> v
     | Error exn -> raise exn)
+
+let is_num_joint_trace line =
+  String.starts_with ~prefix:"TRACE joint sort=num " line
+
+let flags_pp (f : Defs.solver_flags) =
+  Printf.sprintf "{dead=%b,nt=%b,nc=%b,nf=%b,tt=%b,tf=%b,ot=%b,of=%b}"
+    f.deadcode f.num_timeout f.num_candidates f.num_fail
+    f.term_timeout f.term_fail f.order_timeout f.order_fail
 
 (* Pair each native split comparator with its own persistent oracle comparator
    in an unhashed ephemeron bucket (physical identity): OCaml's [Hashtbl.hash]
@@ -599,15 +610,15 @@ let oracle_cmp_opt = function
     | Some oracle_cmp -> Some oracle_cmp
     | None ->
       failwith
-        "INVARGENT_NUM_SHADOW: comparator was not created by Hybrid_num_sort.make_cmp"
+        "INVARGENT_NUM_SHADOW: comparator was not created by Shadow_num_sort.make_cmp"
 
-module Hybrid_num_sort : Sort.S
+module Shadow_num_sort : Sort.S
   with type atom = NumDefs.atom
    and type state = NumLogic.state = struct
-  include Native_num_core
+  include Native_num_sort
 
   let make_cmp q_ops =
-    if not shadow_enabled then Native_num_core.make_cmp q_ops
+    if not shadow_enabled then Native_num_sort.make_cmp q_ops
     else
       let native_cmp = NumLogic.make_cmp q_ops in
       let oracle_cmp = NumS.make_cmp q_ops in
@@ -621,23 +632,23 @@ module Hybrid_num_sort : Sort.S
           | Aux.Left e1, Aux.Left e2 -> exn_eq e1 e2
           | _ -> false)
       ~pp:(function Aux.Right st -> "R:" ^ state_pp st | Aux.Left e -> "L:" ^ exn_pp e)
-      ~native:(fun () -> Native_num_core.satisfiable ?charge_label ?state f)
+      ~native:(fun () -> Native_num_sort.satisfiable ?charge_label ?state f)
       ~oracle:(fun () -> Num_sort.satisfiable ?charge_label ?state f)
 
   let satisfiable_sorted f =
     shadow_compare "satisfiable_sorted" ~eq:( = ) ~pp:string_of_bool
-      ~native:(fun () -> Native_num_core.satisfiable_sorted f)
+      ~native:(fun () -> Native_num_sort.satisfiable_sorted f)
       ~oracle:(fun () -> Num_sort.satisfiable_sorted f)
 
   let implies_cnj st f =
     shadow_compare "implies_cnj" ~eq:( = ) ~pp:string_of_bool
-      ~native:(fun () -> Native_num_core.implies_cnj st f)
+      ~native:(fun () -> Native_num_sort.implies_cnj st f)
       ~oracle:(fun () -> Num_sort.implies_cnj st f)
 
   let holds ?cmp_v q avs st f =
     let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
     shadow_compare "holds" ~eq:exact_state_eq ~pp:state_pp
-      ~native:(fun () -> Native_num_core.holds ?cmp_v q avs st f)
+      ~native:(fun () -> Native_num_sort.holds ?cmp_v q avs st f)
       ~oracle:(fun () -> Num_sort.holds ?cmp_v:oracle_cmp q avs st f)
 
   let abductive_holds ?cmp_v q ~bvs st f =
@@ -645,7 +656,7 @@ module Hybrid_num_sort : Sort.S
     shadow_compare "abductive_holds"
       ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && equal_residual m1 m2)
       ~pp:(fun (st', more) -> state_pp st' ^ "||" ^ formula_pp more)
-      ~native:(fun () -> Native_num_core.abductive_holds ?cmp_v q ~bvs st f)
+      ~native:(fun () -> Native_num_sort.abductive_holds ?cmp_v q ~bvs st f)
       ~oracle:(fun () -> Num_sort.abductive_holds ?cmp_v:oracle_cmp q ~bvs st f)
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
@@ -653,7 +664,7 @@ module Hybrid_num_sort : Sort.S
       ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
       ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
       ~native:(fun () ->
-          Native_num_core.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
+          Native_num_sort.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
       ~oracle:(fun () ->
           Num_sort.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
 
@@ -661,7 +672,7 @@ module Hybrid_num_sort : Sort.S
     shadow_compare "solved_form"
       ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
       ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
-      ~native:(fun () -> Native_num_core.solved_form q ~keep ~bvs f)
+      ~native:(fun () -> Native_num_sort.solved_form q ~keep ~bvs f)
       ~oracle:(fun () -> Num_sort.solved_form q ~keep ~bvs f)
 
   let simplify q ?keepvs ?localvs ?guard elimvs f =
@@ -669,29 +680,29 @@ module Hybrid_num_sort : Sort.S
       ~eq:(fun (v1, a1) (v2, a2) -> v1 = v2 && equal_residual a1 a2)
       ~pp:(fun (vs, ans) ->
           String.concat "," (List.map var_str vs) ^ "||" ^ formula_pp ans)
-      ~native:(fun () -> Native_num_core.simplify q ?keepvs ?localvs ?guard elimvs f)
+      ~native:(fun () -> Native_num_sort.simplify q ?keepvs ?localvs ?guard elimvs f)
       ~oracle:(fun () -> Num_sort.simplify q ?keepvs ?localvs ?guard elimvs f)
 
   let prune_redundant q ?localvs ?guard ~initstep f =
     shadow_compare "prune_redundant" ~eq:equal_residual ~pp:formula_pp
-      ~native:(fun () -> Native_num_core.prune_redundant q ?localvs ?guard ~initstep f)
+      ~native:(fun () -> Native_num_sort.prune_redundant q ?localvs ?guard ~initstep f)
       ~oracle:(fun () -> Num_sort.prune_redundant q ?localvs ?guard ~initstep f)
 
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
     shadow_compare "converge" ~eq:equal_residual ~pp:formula_pp
       ~native:(fun () ->
-          Native_num_core.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
+          Native_num_sort.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
       ~oracle:(fun () ->
           Num_sort.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
 
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
     if shadow_enabled && NumS.active_guard_hooks () <> None then (
       record_shadow_skip "negation_elim";
-      Native_num_core.negation_elim q ~bvs ~upward_of ~verif_cns negs)
+      Native_num_sort.negation_elim q ~bvs ~upward_of ~verif_cns negs)
     else
       shadow_compare "negation_elim" ~eq:equal_residual ~pp:formula_pp
         ~native:(fun () ->
-            Native_num_core.negation_elim q ~bvs ~upward_of ~verif_cns negs)
+            Native_num_sort.negation_elim q ~bvs ~upward_of ~verif_cns negs)
         ~oracle:(fun () ->
             Num_sort.negation_elim q ~bvs ~upward_of ~verif_cns negs)
 
@@ -712,17 +723,42 @@ module Hybrid_num_sort : Sort.S
           (formula_pp abd) (formula_pp cnj)
           (String.concat ";" (List.map (fun (i, f) ->
                Printf.sprintf "%d:%s" i (formula_pp f)) brs))
-      | Error (e, _) -> "Error:" ^ exn_pp e in
+      | Error (e, fl) -> Printf.sprintf "Error:%s@%s" (exn_pp e) (flags_pp fl) in
     shadow_compare "disjelim" ~eq:disjelim_eq ~pp:disjelim_pp
       ~native:(fun () ->
-          Native_num_core.disjelim q ?previous ~target_vs ~preserve ~bvs
+          Native_num_sort.disjelim q ?previous ~target_vs ~preserve ~bvs
             ~param_bvs ~guess ~initstep brs)
       ~oracle:(fun () ->
           Num_sort.disjelim q ?previous ~target_vs ~preserve ~bvs
             ~param_bvs ~guess ~initstep brs)
 
-  (* Legacy abduction ported in c3. *)
-  let abd = Num_sort.abd
+  let abd ~settings q call ~discard ~negatives brs =
+    if shadow_enabled && NumS.active_guard_hooks () <> None then (
+      record_shadow_skip "abd";
+      Native_num_sort.abd ~settings q call ~discard ~negatives brs)
+    else
+      let abd_eq a b = match a, b with
+        | Ok ((vs1, f1), fl1), Ok ((vs2, f2), fl2) ->
+          vs1 = vs2 && equal_residual f1 f2 && fl1 = fl2
+        | Error (e1, fl1), Error (e2, fl2) ->
+          exn_eq e1 e2 && fl1 = fl2
+        | _ -> false in
+      let abd_pp = function
+        | Ok ((vs, f), fl) ->
+          Printf.sprintf "Ok([%s]|%s)@%s"
+            (String.concat "," (List.map var_str vs))
+            (formula_pp f) (flags_pp fl)
+        | Error (e, fl) ->
+          Printf.sprintf "Error:%s@%s" (exn_pp e) (flags_pp fl) in
+      (* R1 intentionally emits [TRACE joint sort=num ...] on numeric joint
+         stops, which the legacy [Joint.JointAbduction] loop never emits. *)
+      shadow_compare "abd"
+        ~filter_native_trace:(fun line -> not (is_num_joint_trace line))
+        ~eq:abd_eq ~pp:abd_pp
+        ~native:(fun () ->
+            Native_num_sort.abd ~settings q call ~discard ~negatives brs)
+        ~oracle:(fun () ->
+            Num_sort.abd ~settings q call ~discard ~negatives brs)
 end
 
 module Native_order_sort = OrderSort.Make (struct
@@ -736,13 +772,13 @@ module Native_lattice_sort = LatticeSort.Make (struct
 (* Order [Num; Order; Lattice] is load-bearing: it matches the blamed-sort
    priority in [Invariants.check_neg_clause] and the atom ordering in
    [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst].
-   The numeric entry runs [Hybrid_num_sort] ([Native_num_core] for the core
-   operations, [disjelim], and [negation_elim], and [Num_sort] for [abd] until
-   c3); [Num_sort], [Order_sort], and [Lattice_sort] above are the differential
-   oracles the tests compare them with. *)
+   All three entries are native modules in [Invargent_search]; [Num_sort],
+   [Order_sort], and [Lattice_sort] above are the differential oracles the
+   tests compare them with. *)
 module Sort_list = struct
   let sorts : Sort.packed list = [
-    Sort.Sort (module Hybrid_num_sort);
+    (if shadow_enabled then Sort.Sort (module Shadow_num_sort)
+     else Sort.Sort (module Native_num_sort));
     Sort.Sort (module Native_order_sort);
     Sort.Sort (module Native_lattice_sort);
   ]
@@ -794,7 +830,7 @@ module Legacy : Sort.LEGACY with type proposal = Invariants.export = struct
       Aux.concat_map (fun (br : Problem.raw_branch) ->
           Aux.map_some (function
               | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as a))
-                when not (Abduction.is_integral_num_atom a) -> Some a
+                when not (NumDefs.is_integral_atom a) -> Some a
               | _ -> None)
             (br.prem @ br.concl))
         brs in

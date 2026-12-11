@@ -6,6 +6,10 @@
 
 val w_complexity2 : Defs.VarSet.t -> NumLogic.w -> Big_int.big_int
 
+val intersect_equations :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumLogic.w list -> NumLogic.w_subst -> NumLogic.w list
+
 val disjelim_indexed :
   NumEnv.t ->
   Defs.quant_ops ->

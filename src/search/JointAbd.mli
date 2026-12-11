@@ -34,8 +34,9 @@ type signal =
   | Timeout_cleared  (** A clean probe showed the budget did not cause the refusal. *)
   | Failed  (** The fail limit was exhausted and the probe was inconclusive. *)
 
-(** [run ~sort ~limit ~observe ~note ~taut ~cut ~attempt ~refuse ~discard
-    ~validation init branches] solves [branches] jointly from [init].
+(** [run ?probe_unsolvable ~sort ~limit ~observe ~note ~taut ~cut ~attempt
+    ~refuse ~discard ~validation init branches] solves [branches] jointly from
+    [init].
 
     It scans the branches in order, setting aside each one that fails, then
     revisits the aside branches. When a revisit fails, it cuts the accumulated
@@ -44,12 +45,14 @@ type signal =
     [limit] attempts have failed, or when a revisit fails on a tautological
     answer. At a stop that is exhausted or follows a cut, it probes the stopped
     branch, then the culprit (the branch whose revisit failed after the longest
-    run of solved branches), from [init] with the original discards and
-    validation. Then it calls [observe] and raises [refuse culprit].
+    run of solved branches), using [probe_unsolvable] when supplied or by
+    running [attempt] from [init] with the original discards and validation.
+    Then it calls [observe] and raises [refuse culprit].
 
     The probe does not report its own budget stops, and only [Out_of_memory],
     [Stack_overflow] and [Sys.Break] escape it. *)
 val run :
+  ?probe_unsolvable:('br -> bool) ->
   sort:Defs.sort ->
   limit:int ->
   observe:(stop -> unit) ->
