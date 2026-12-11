@@ -74,10 +74,10 @@ Two checks guard the export:
 A checker tool error during inference, a Horn answer check or a model check
 ends evaluation with exit 1 before it writes any tables.
 
-- `InvarGenT`: accepts, rejects, checker rejects (a tagged or legacy checker rejection), or timeout.
+- `InvarGenT`: accepts, rejects, checker rejects (a tagged or legacy checker rejection), timeout, or killed (terminated by a signal).
 - `checker_verdict`: accepted, refuted or undecided. The cell is blank when the run produces no checker verdict.
 - `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
-- `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters. Blank for other outcomes.
+- `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters; for `killed`, `signal N`. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
 - `expected type`: the signature equals the `.gadti.target`, up to layout.
 - `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
