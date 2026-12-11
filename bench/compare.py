@@ -2,13 +2,15 @@
 """Compare two benchmark CSVs by program and recorded variant or strategy.
 
 Reads CSV cells and the leading invargent, compiler_sha256, archive, limit,
-limits, ablation_flags and strategies metadata. Field names must be unique
-and each row must have a unique key.
+limits, search, ablation_flags and strategies metadata. Field names must be
+unique and each row must have a unique key.
 Only time, infer_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
 signature_sha256, are compared as written, with whitespace normalization
 for flags.
-Run metadata identifies the inputs and supplies ablation-wide flags.
+Run metadata identifies the inputs, compares recorded run limits and search
+mode once, and supplies ablation-wide flags (required when either table has a
+strategy or reached column).
 It cannot recover unrecorded effective options or fixture hashes, and
 the command reads no live fixtures, logs or rendered reports.
 
@@ -43,14 +45,17 @@ TIMINGS = {"time", "infer_time", "baseline_time"} | {
 }
 VERDICTS = {
     "invargent", "checker_verdict", "rejection_kind", "outcome", "baseline",
-    "first_outcome", "answer_solves", "answer_solves_int", "any_answer_solves",
-    "any_answer_solves_int", "any_expected", "any_expected_int", "any_export",
-    "horn_export",
+    "first_outcome", "verdict", "answer_solves", "answer_solves_int",
+    "any_answer_solves", "any_answer_solves_int", "any_expected",
+    "any_expected_int", "any_export", "horn_export",
 } | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS}
 INPUTS = {"fixture_sha256", "flags"}
 KEYS = {"program", "variant", "strategy"}
 LIMITS = ("limit", "limits")
-METADATA = {"invargent", "compiler_sha256", "archive", "ablation_flags", "strategies", *LIMITS}
+METADATA = {
+    "invargent", "compiler_sha256", "archive", "ablation_flags",
+    "strategies", "search", *LIMITS,
+}
 
 
 def row_label(key):
@@ -134,8 +139,10 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     shared = sorted((left_fields & right_fields) - KEYS - INPUTS)
     old_flags = ev.normalize_flags(left_meta.get("ablation_flags", ""))
     new_flags = ev.normalize_flags(right_meta.get("ablation_flags", ""))
-    ablation_flags_unknown = (("strategy" in left_fields and not old_flags)
-                              or ("strategy" in right_fields and not new_flags))
+    ablation_flags_unknown = (
+        (("strategy" in left_fields or "reached" in left_fields) and not old_flags)
+        or (("strategy" in right_fields or "reached" in right_fields) and not new_flags)
+    )
     old_strategies = set(ev.split_strategies(left_meta.get("strategies", "")))
     new_strategies = set(ev.split_strategies(right_meta.get("strategies", "")))
     if ablation and ignored_strategies:
@@ -173,6 +180,10 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
         if old != new:
             limits_changed = True
             print(f"Run limits changed: {field} ({old!r} -> {new!r})")
+    old_search, new_search = left_meta.get("search"), right_meta.get("search")
+    search_changed = old_search != new_search
+    if search_changed:
+        print(f"Search mode changed: {old_search!r} -> {new_search!r}")
     strategies_changed = False
     if ablation:
         if not old_strategies or not new_strategies:
@@ -268,7 +279,7 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     print(f"Paired rows: {paired}. Unpaired rows: {unpaired}.")
     print(f"Pairs with input warnings or non-timing differences: {changed}. "
           f"Pairs with timing differences: {timing}.")
-    if (not limits_changed and not strategies_changed
+    if (not limits_changed and not search_changed and not strategies_changed
             and changed == unpaired == 0 and left_fields == right_fields):
         print("Only timings changed." if timing else "No row differences.")
 
