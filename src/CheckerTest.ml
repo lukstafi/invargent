@@ -1088,7 +1088,9 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
         | () -> assert_failure "expected resource exhaustion at a limit of 1"
         | exception Checker.Rejected { refuted = false; msg; _ } ->
           assert_bool msg (contains msg "<inline> ran with z3 (:version \"");
-          assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0")
+          assert_bool msg (contains msg "base -check_rlimit 1 and -check_timeout 0");
+          assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
+          assert_bool msg (not (contains msg "ambiguous"))
         | exception Checker.Rejected { refuted = true; msg; _ } ->
           assert_failure ("expected an undecided verdict, got:\n" ^ msg));
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
@@ -1855,11 +1857,17 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
              done\n"
             (Filename.quote reply);
           close_out oc;
-          let saved_cmd = !Checker.solver_command in
+          let saved_cmd = !Checker.solver_command
+          and saved_rlimit = !Checker.rlimit
+          and saved_timeout = !Checker.timeout_ms in
           Checker.solver_command := "/bin/sh " ^ script;
+          Checker.rlimit := 1_000_000;
+          Checker.timeout_ms := 10_000;
           Fun.protect
             ~finally:(fun () ->
                 Checker.solver_command := saved_cmd;
+                Checker.rlimit := saved_rlimit;
+                Checker.timeout_ms := saved_timeout;
                 if Sys.file_exists script then Sys.remove script)
             (fun () ->
                 match Checker.check_items items with
@@ -1951,8 +1959,9 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                && not (contains msg_rlimit "ambiguous")
                && not (contains msg_rlimit "-check_timeout")))
           [0; 10_000];
-        (* 2. Quantifier-free obligation under incremental push with rlimit=1, timeout=0
-           returns z3's ambiguous "canceled" reason. *)
+        (* 2. Quantifier-free obligation under incremental push with rlimit=1:
+           z3 emits "canceled". With a wall-clock timeout it stays ambiguous;
+           with timeout=0 only the resource limit can stop z3 (#482). *)
         let qf_goal =
           Checker.All ([x1; x2],
             Checker.Imp ([leq zero (lin 1 x1); leq zero (lin 1 x2)],
@@ -1960,11 +1969,18 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                 leaf "linear bound"
                   (leq zero (NumDefs.Add [lin 2 x1; lin 3 x2]))
               ])) in
-        let msg_canceled = run_z3 ~rlimit:1 ~timeout_ms:0 ["probe", qf_goal] in
-        assert_bool ("expected ambiguous canceled reason in:\n" ^ msg_canceled)
-          (contains msg_canceled "[undecided]"
-           && contains msg_canceled
+        let msg_canceled_timed = run_z3 ~rlimit:1 ~timeout_ms:10_000 ["probe", qf_goal] in
+        assert_bool ("expected ambiguous canceled reason with timeout>0 in:\n" ^ msg_canceled_timed)
+          (contains msg_canceled_timed "[undecided]"
+           && contains msg_canceled_timed
              "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]");
+        let msg_canceled_rlimit = run_z3 ~rlimit:1 ~timeout_ms:0 ["probe", qf_goal] in
+        assert_bool ("expected resource-limit canceled reason with timeout=0 in:\n" ^ msg_canceled_rlimit)
+          (contains msg_canceled_rlimit "[undecided]"
+           && contains msg_canceled_rlimit
+             "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
+           && not (contains msg_canceled_rlimit "ambiguous")
+           && not (contains msg_canceled_rlimit "-check_timeout"));
         (* 3. Expired deadline in Checker.query produces a timeout diagnostic. *)
         let ob = List.hd (Checker.obligations_of ["probe", qf_goal]) in
         let solver = Smt.start !Checker.solver_command
@@ -2110,10 +2126,17 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ["p", Checker.All ([n], Checker.Ex ([m],
              Checker.Atoms [mk_leaf (leq (lin n) (NumDefs.Mul [lin m; lin m]))]))] in
         let check_with_script script items =
-          let saved_cmd = !Checker.solver_command in
+          let saved_cmd = !Checker.solver_command
+          and saved_rlimit = !Checker.rlimit
+          and saved_timeout = !Checker.timeout_ms in
           Checker.solver_command := script;
+          Checker.rlimit := 1_000_000;
+          Checker.timeout_ms := 10_000;
           Fun.protect
-            ~finally:(fun () -> Checker.solver_command := saved_cmd)
+            ~finally:(fun () ->
+                Checker.solver_command := saved_cmd;
+                Checker.rlimit := saved_rlimit;
+                Checker.timeout_ms := saved_timeout)
             (fun () ->
                 match Checker.check_items items with
                 | () -> None
@@ -2312,6 +2335,206 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                   let ans = Smt.check ~quantified:true solver in
                   Smt.pop solver;
                   assert_equal (Smt.Unknown (Smt.Single "resourceout")) ans)));
+
+    "#482: canceled classification uses effective timeout and rlimit" >:: (fun () ->
+        let kind_str = function
+          | Smt.Resource_limit -> "Resource_limit"
+          | Smt.Timeout -> "Timeout"
+          | Smt.Ambiguous -> "Ambiguous"
+          | Smt.Other -> "Other" in
+        (* 1. Unit classification of canceled and explicit reasons across limit settings. *)
+        List.iter (fun reason ->
+            assert_equal ~printer:kind_str Smt.Resource_limit
+              (Smt.classify_reason ~timeout_ms:0 reason);
+            assert_equal ~printer:kind_str Smt.Resource_limit
+              (Smt.classify_reason ~timeout_ms:0 ~rlimit:1 reason);
+            assert_equal ~printer:kind_str Smt.Ambiguous
+              (Smt.classify_reason ~timeout_ms:10_000 ~rlimit:1 reason);
+            assert_equal ~printer:kind_str Smt.Timeout
+              (Smt.classify_reason ~timeout_ms:10_000 ~rlimit:0 reason);
+            assert_equal ~printer:kind_str Smt.Other
+              (Smt.classify_reason ~timeout_ms:0 ~rlimit:0 reason))
+          ["canceled"; "push canceled"; "cancelled"; "interrupted"];
+        assert_equal ~printer:kind_str Smt.Timeout
+          (Smt.classify_reason ~timeout_ms:0 "timeout");
+        assert_equal ~printer:kind_str Smt.Resource_limit
+          (Smt.classify_reason ~timeout_ms:0 ~rlimit:0 "max. resource limit exceeded");
+        assert_equal ~printer:kind_str Smt.Ambiguous
+          (Smt.classify_reason ~timeout_ms:0 "timeout or resource limit");
+        assert_equal ~printer:kind_str Smt.Other
+          (Smt.classify_reason ~timeout_ms:0 "incomplete");
+        assert_equal ~printer:Fun.id
+          " [the solver ran out of its resource limit: canceled; see -check_rlimit]"
+          (Checker.failure_reason ~timeout_ms:0 (Smt.Unknown (Smt.Single "canceled")));
+        assert_equal ~printer:Fun.id
+          " [the solver timed out: canceled; see -check_timeout]"
+          (Checker.failure_reason ~timeout_ms:10_000 ~rlimit:0 (Smt.Unknown (Smt.Single "canceled")));
+        assert_equal ~printer:Fun.id
+          " [the solver answered unknown: canceled]"
+          (Checker.failure_reason ~timeout_ms:0 ~rlimit:0 (Smt.Unknown (Smt.Single "canceled")));
+        (* 2. Portfolio classification and formatting under timeout=0 and rlimit=0. *)
+        let u t r = Smt.Step_unknown (t, r) and s t = Smt.Step_skipped t in
+        let r_canceled_rlimit =
+          Smt.Portfolio [u "qsat" "canceled"; u "qe" "max. resource limit exceeded"] in
+        assert_equal ~printer:kind_str Smt.Resource_limit
+          (Smt.classify_unknown ~timeout_ms:0 r_canceled_rlimit);
+        assert_equal ~printer:Fun.id
+          " [the solver ran out of its resource limit: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit]"
+          (Checker.failure_reason ~timeout_ms:0 (Smt.Unknown r_canceled_rlimit));
+        let r_canceled_incomplete =
+          Smt.Portfolio [u "default" "canceled"; u "qsat" "canceled"; u "qe" "incomplete"] in
+        assert_equal ~printer:kind_str Smt.Resource_limit
+          (Smt.classify_unknown ~timeout_ms:0 r_canceled_incomplete);
+        assert_equal ~printer:kind_str Smt.Timeout
+          (Smt.classify_unknown ~timeout_ms:10_000 ~rlimit:0 r_canceled_incomplete);
+        assert_equal ~printer:kind_str Smt.Other
+          (Smt.classify_unknown ~timeout_ms:0 ~rlimit:0 r_canceled_incomplete);
+        assert_equal ~printer:kind_str Smt.Ambiguous
+          (Smt.classify_unknown ~timeout_ms:0
+             (Smt.Portfolio [u "qsat" "canceled"; u "qe" "timeout"]));
+        assert_equal ~printer:kind_str Smt.Ambiguous
+          (Smt.classify_unknown ~timeout_ms:0
+             (Smt.Portfolio [u "qsat" "canceled"; s "qe"]));
+        (* 3. End-to-end mock z3 runs through Checker.check_items. *)
+        let run_mock ~name ~body ~rlimit ~timeout_ms ?(order = OrderDefs.empty_poset) items =
+          let dir = Filename.temp_dir "invargent_mock_482_" "" in
+          let script = Filename.concat dir name in
+          Out_channel.with_open_text script (fun oc -> output_string oc body);
+          Unix.chmod script 0o755;
+          let saved_cmd = !Checker.solver_command
+          and saved_rlimit = !Checker.rlimit
+          and saved_timeout = !Checker.timeout_ms in
+          Checker.solver_command := script;
+          Checker.rlimit := rlimit;
+          Checker.timeout_ms := timeout_ms;
+          Fun.protect
+            ~finally:(fun () ->
+                Checker.solver_command := saved_cmd;
+                Checker.rlimit := saved_rlimit;
+                Checker.timeout_ms := saved_timeout;
+                if Sys.file_exists script then Sys.remove script;
+                if Sys.file_exists dir then Unix.rmdir dir)
+            (fun () ->
+                match Checker.check_items ~order items with
+                | () -> assert_failure "expected undecided rejection"
+                | exception Checker.Rejected { refuted = false; msg; _ } -> msg
+                | exception Checker.Rejected { refuted = true; msg; _ } ->
+                  assert_failure ("expected undecided, got refuted:\n" ^ msg)) in
+        let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+        let lin v = NumDefs.Lin (1, 1, v) in
+        let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
+        let mk_leaf =
+          Checker.mk_leaf ~ctx:{ item = "the definition of p"; arm = None }
+            ~what:"requirement of need" in
+        let q_item =
+          ["p", Checker.All ([n], Checker.Ex ([m], Checker.Atoms [mk_leaf (leq (lin n) (lin m))]))] in
+        let qf_item =
+          ["p", Checker.All ([n], Checker.Atoms [mk_leaf (leq (NumDefs.Cst (0, 1)) (lin n))])] in
+        let portfolio_mock =
+          "#!/bin/sh\n\
+           last=\"\"\n\
+           while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+               '(echo \"ready\")') printf 'ready\\n' ;;\n\
+               '(check-sat-using '*qsat*) last='(:reason-unknown \"canceled\")'; printf 'unknown\\n' ;;\n\
+               '(check-sat-using '*qe*) last='(:reason-unknown \"max. resource limit exceeded\")'; printf 'unknown\\n' ;;\n\
+               '(check-sat'*) printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
+               '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
+               '(exit)') exit 0 ;;\n\
+             esac\n\
+           done\n" in
+        let msg_p0 = run_mock ~name:"z3" ~body:portfolio_mock ~rlimit:1000 ~timeout_ms:0 q_item in
+        assert_bool ("expected portfolio resource-limit diagnostic in:\n" ^ msg_p0)
+          (contains msg_p0 "[undecided]"
+           && contains msg_p0
+             "[the solver ran out of its resource limit: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit]"
+           && not (contains msg_p0 "ambiguous")
+           && not (contains msg_p0 "-check_timeout"));
+        let plain_canceled_mock =
+          "#!/bin/sh\n\
+           while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+               '(echo \"ready\")') printf 'ready\\n' ;;\n\
+               '(check-sat'*) printf 'unknown\\n' ;;\n\
+               '(get-info :reason-unknown)') printf '(:reason-unknown \"canceled\")\\n' ;;\n\
+               '(exit)') exit 0 ;;\n\
+             esac\n\
+           done\n" in
+        let msg_t_only =
+          run_mock ~name:"z3" ~body:plain_canceled_mock ~rlimit:0 ~timeout_ms:10_000 qf_item in
+        assert_bool ("expected timeout-only diagnostic in:\n" ^ msg_t_only)
+          (contains msg_t_only "[undecided]"
+           && contains msg_t_only "[the solver timed out: canceled; see -check_timeout]"
+           && not (contains msg_t_only "ambiguous")
+           && not (contains msg_t_only "-check_rlimit"));
+        let msg_none =
+          run_mock ~name:"z3" ~body:plain_canceled_mock ~rlimit:0 ~timeout_ms:0 qf_item in
+        assert_bool ("expected neutral unknown diagnostic in:\n" ^ msg_none)
+          (contains msg_none "[undecided]"
+           && contains msg_none "[the solver answered unknown: canceled]"
+           && not (contains msg_none "ambiguous")
+           && not (contains msg_none "-check_rlimit")
+           && not (contains msg_none "-check_timeout"));
+        (* cvc5 also has configured limits, while unknown backends stay Ambiguous. *)
+        let msg_cvc5 =
+          run_mock ~name:"cvc5" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        assert_bool ("expected resource-limit diagnostic for cvc5 in:\n" ^ msg_cvc5)
+          (contains msg_cvc5 "[undecided]"
+           && contains msg_cvc5 "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
+           && not (contains msg_cvc5 "ambiguous")
+           && not (contains msg_cvc5 "-check_timeout"));
+        let msg_other =
+          run_mock ~name:"other_smt" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        assert_bool ("expected ambiguous diagnostic for unknown backend in:\n" ^ msg_other)
+          (contains msg_other "[undecided]"
+           && contains msg_other
+             "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]");
+        (* 4. Term-witness check returning canceled under timeout=0 reports resource limit. *)
+        let order = match OrderDefs.build_poset [["Low"; "Mid"; "High"]] with
+          | Ok p -> p
+          | Error msg -> assert_failure msg in
+        let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p") and q = VNam (Order_sort, "q") in
+        let oleq a b = A (Order_atom (OrderDefs.Leq (a, b, dummy_loc))) in
+        let low = OrderDefs.Const "Low" and high = OrderDefs.Const "High" in
+        let ov v = OrderDefs.OVar v in
+        let witness_item =
+          ["mk", Checker.All ([o; p],
+             Checker.Imp ([oleq (ov o) high; oleq low (ov p); oleq (ov o) (ov p)],
+               Checker.Ex ([q],
+                 Checker.Atoms [
+                   mk_leaf (oleq low (ov q));
+                   mk_leaf (oleq (ov o) (ov q));
+                   mk_leaf (oleq (ov q) (ov p));
+                   mk_leaf (oleq (ov q) high);
+                 ])))] in
+        let witness_mock =
+          "#!/bin/sh\n\
+           n=0\n\
+           while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+               '(echo \"ready\")') printf 'ready\\n' ;;\n\
+               '(check-sat'*)\n\
+                 n=$((n + 1))\n\
+                 if [ \"$n\" -eq 1 ]; then printf 'unsat\\n'; else printf 'unknown\\n'; fi ;;\n\
+               '(get-info :reason-unknown)') printf '(:reason-unknown \"canceled\")\\n' ;;\n\
+               '(exit)') exit 0 ;;\n\
+             esac\n\
+           done\n" in
+        let msg_w =
+          run_mock ~name:"z3" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
+        assert_bool ("expected term-witness resource-limit diagnostic in:\n" ^ msg_w)
+          (contains msg_w "[undecided]"
+           && contains msg_w "order existential requires a term witness"
+           && contains msg_w "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
+           && not (contains msg_w "ambiguous")
+           && not (contains msg_w "-check_timeout"));
+        let msg_w_other =
+          run_mock ~name:"other_smt" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
+        assert_bool ("expected term-witness ambiguous diagnostic for unknown backend in:\n" ^ msg_w_other)
+          (contains msg_w_other "[undecided]"
+           && contains msg_w_other "order existential requires a term witness"
+           && contains msg_w_other
+             "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]"));
 
     "#26: lattice rejection classes, open-world semantics, per-item inhabitation, and Boolean-complement trap" >:: (fun () ->
         let expect_refuted label expected_sub annot =

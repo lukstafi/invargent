@@ -487,7 +487,8 @@ let main () =
   | Internal_inference_error _ as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     exit 2
-  | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
+  | (Report_toplevel _ | NumDefs.Projection_limit _
+    | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     if !Defs.deadcode_flag && !Defs.nodeadcode then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";

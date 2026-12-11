@@ -555,6 +555,49 @@ let tests = "Proposer" >::: [
                  (Defs.save_solver_flags ())
              | exception exn -> assert_failure ("unexpected: " ^ Printexc.to_string exn))));
 
+    "#497: Tentative catches Expansion limit without making leaf Expansion retryable" >:: (fun () ->
+        let finish tag =
+          Proposer.{ bindings = [tag, ([], [], TCons (CNam "Bool", []))]; items = []; reusable_schemes = [] } in
+        (* A tentative improvement that hits Projection_limit Expansion hands Error
+           to its continuation so the strategy keeps its incumbent. *)
+        let driver1 = Proposer.create () in
+        let leaf1 step =
+          if step = 0 then "incumbent"
+          else raise (NumDefs.Projection_limit NumDefs.Expansion) in
+        let layer1 = Proposer.make_layer [
+            {
+              switch = None;
+              ask = On_answer (fun _p incumbent ->
+                  Some (fun () ->
+                      Tentative (1, function
+                          | Ok better -> Keep better
+                          | Error { exn = NumDefs.Projection_limit NumDefs.Expansion; _ } ->
+                            Keep incumbent
+                          | Error f -> Fail f)));
+            };
+          ] in
+        Proposer.item driver1 ~finish ~leaf:leaf1 ~layers:[layer1] 0;
+        let gamma1, _ = Proposer.results driver1 in
+        assert_equal ~printer:(String.concat ",")
+          ["incumbent"] (List.map fst gamma1);
+        (* Outside Tentative, Projection_limit Expansion is not a search failure
+           and escapes without triggering On_failure retries. *)
+        let driver2 = Proposer.create () in
+        let retried = ref false in
+        let layer2 = Proposer.make_layer [
+            {
+              switch = None;
+              ask = On_failure (fun _p _fail ->
+                  retried := true;
+                  Some (fun () -> Answer "fallback"));
+            };
+          ] in
+        assert_raises (NumDefs.Projection_limit NumDefs.Expansion) (fun () ->
+            Proposer.item driver2 ~finish
+              ~leaf:(fun _ -> raise (NumDefs.Projection_limit NumDefs.Expansion))
+              ~layers:[layer2] 0);
+        assert_bool "ordinary Projection_limit Expansion must not invoke On_failure" (not !retried));
+
     "-no_cycles bypasses Cycles plugin, rejects witnessed cyclic fixtures, and keeps acyclic numeric aliases" >:: (fun () ->
         Cycles.without (fun () ->
             assert_equal [] (Cycles.layers ());

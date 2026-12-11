@@ -1958,7 +1958,7 @@ let check_source_sorts items =
       | _ -> None) items) in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
-      NumDefs.locate_poly_limit name loc @@ fun () ->
+      NumDefs.locate_size_limit name loc @@ fun () ->
       match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
@@ -2190,6 +2190,8 @@ let pr_exception ppf = function
   | Report_toplevel (what, Some where) ->
     pr_loc_long ppf where;
     Format.fprintf ppf "%!\n%s\n%!" what
+  | NumDefs.Projection_limit cause ->
+    Format.fprintf ppf "%!\n%s\n%!" (NumDefs.solver_size_limit_msg cause)
   | Internal_inference_error (name, where, backtrace) ->
     Format.fprintf ppf "%a\nInternal error while inferring %s (unexpected Not_found)\n%s%!"
       pr_loc_long where name (Printexc.raw_backtrace_to_string backtrace)

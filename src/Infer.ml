@@ -413,7 +413,10 @@ let extract_phantom_enumerations = function
        with Not_found -> Hashtbl.add phantom_enumeration c_name [])
     | _ -> ()
 
-let normalize_item = function
+let normalize_item item =
+  let name, loc = struct_item_name_loc item in
+  NumDefs.locate_size_limit name loc @@ fun () ->
+  match item with
   | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
@@ -2341,7 +2344,8 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
      any_type = false; given = []; requires = []; bindings = []; split = None} in
   let try_report loc f =
     try f () with
-    | (Contradiction _ | NoAnswer _ | Report_toplevel _ | Not_found
+    | (Contradiction _ | NoAnswer _ | Report_toplevel _
+      | NumDefs.Projection_limit NumDefs.Expansion | Not_found
       | Failure _ | Invalid_argument _) as exn -> unavailable loc exn in
   let report_resolved h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
@@ -3425,7 +3429,8 @@ let concrete_test_calls name written tests =
 
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
-let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature written inferred loc =
+let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound signature written inferred loc =
+  if inferred = None && not (peek_enabled Strategy.exclude_bands) then Unavailable else
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
@@ -3533,7 +3538,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
           |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
-      if calls = [] || band_sets = [] || not (enabled Strategy.exclude_bands) then Unavailable else
+      if calls = [] || band_sets = [] then Unavailable else
       (* Pin the payload before projecting private witnesses. *)
       let result = match value with
         | Lin (1,1,r) when var_sort r = Int_sort && VarSet.mem r witnesses -> r
@@ -3568,7 +3573,8 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
               not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
         with Not_found | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
-      then Refuted else Unavailable
+      then (ignore (enabled Strategy.exclude_bands); Refuted)
+      else Unavailable
     | Some (bands,(inferred_bound,actual,_)) ->
       let actual = numeric_admission actual in
       let written_cells = domain bound written_terms decl in
@@ -3644,6 +3650,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
+  NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
   let sb, phi = constructor_subst ~apply:true vs phi in
   let args = List.map (subst_typ sb) args in
   let c_args = List.map
@@ -3801,58 +3808,71 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
 let solve_item_layers ~propose_call ~refutation ~admitted =
   let exception Key_refuted in
   let open Proposer in
-  (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets). *)
+  (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets).
+     Peek before collecting so items without an opened-package guarded assert
+     or an intervening guard budget leave [guard_erasure] unreached. Budget
+     interventions are marked by [run_solver] as the budgeted solve exits,
+     before [Proposer.check_found] can raise [Undecided_stop]. *)
   let layer1 =
     make_layer [
-      {
-        switch = Some Strategy.guard_erasure;
-        ask = Instead (fun p ->
-            if not p.ctx.check_guards then None
-            else Some (fun () ->
-                let pending = ref [] in
-                Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
-                    | Ok ans -> Keep ans
-                    | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
-                      when msg <> "Answers do not converge" ->
-                      let proposals = List.fold_right (fun (arm, check) rest ->
-                          match check () with
-                          | Check_with_postconditions i -> (arm, i) :: rest
-                          | Keep_arm -> rest) !pending [] in
-                      let unresolved = List.map fst proposals in
-                      (match p.bounds with
-                       | Prove_complements (_, bands) | Probe_boundaries bands ->
-                         bands := unique_sorted (map_some guard_band unresolved @ !bands)
-                       | _ -> ());
-                      let choices = match unresolved with
-                        | [] -> []
-                        | [_] -> [unresolved]
-                        | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved in
-                      let rec retry = function
-                        | [] -> Fail original
-                        | checked :: rest ->
-                          let comparisons = map_some (fun arm -> match List.assq arm proposals with
-                              | Some i -> Some (arm, i) | None -> None) checked in
-                          let repeated = match p.bounds with
-                            | Observe_comparisons _ -> false
-                            | Prove_complements _ -> comparisons = []
-                            | Probe_boundaries _ ->
-                              comparisons = [] &&
-                              not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
-                          if repeated then retry rest
-                          else
-                            Problem ({ p with guards = Certified_guards (checked, comparisons) }, function
-                                | Ok ans -> Keep ans
-                                | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
-                                  let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
-                                  if List.length keep > 1 && List.length keep < List.length checked
-                                  then retry (keep :: rest) else retry rest
-                                | Error { refuted = true; _ } ->
-                                  retry rest
-                                | Error e -> Fail e) in
-                      retry choices
-                    | Error original -> Fail original)));
-      };
-    ] in
+        {
+          switch = None;
+          ask = Instead (fun p ->
+              if not p.ctx.check_guards || not (p.ctx.peek_enabled Strategy.guard_erasure)
+              then None
+              else Some (fun () ->
+                  let pending = ref [] in
+                  Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
+                      | Ok ans -> Keep ans
+                      | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
+                        when msg <> "Answers do not converge" ->
+                        let observed_before = match p.bounds with
+                          | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
+                          | Probe_boundaries _ -> false in
+                        let proposals = List.fold_right (fun (arm, check) rest ->
+                            match check () with
+                            | Check_with_postconditions i -> (arm, i) :: rest
+                            | Keep_arm -> rest) !pending [] in
+                        let observed_after = match p.bounds with
+                          | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
+                          | Probe_boundaries _ -> false in
+                        if (not observed_before && observed_after) || proposals <> [] then
+                          ignore (p.ctx.enabled Strategy.guard_erasure);
+                        let unresolved = List.map fst proposals in
+                        (match p.bounds with
+                         | Prove_complements (_, bands) | Probe_boundaries bands ->
+                           bands := unique_sorted (map_some guard_band unresolved @ !bands)
+                         | _ -> ());
+                        let choices = match unresolved with
+                          | [] -> []
+                          | [_] -> [unresolved]
+                          | _ -> unresolved :: List.map (fun guard -> [guard]) unresolved in
+                        let rec retry = function
+                          | [] -> Fail original
+                          | checked :: rest ->
+                            let comparisons = map_some (fun arm -> match List.assq arm proposals with
+                                | Some i -> Some (arm, i) | None -> None) checked in
+                            let repeated = match p.bounds with
+                              | Observe_comparisons _ -> false
+                              | Prove_complements _ -> comparisons = []
+                              | Probe_boundaries _ ->
+                                comparisons = [] &&
+                                not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
+                            if repeated then retry rest
+                            else
+                              Problem ({ p with guards = Certified_guards (checked, comparisons) }, function
+                                  | Ok ans -> Keep ans
+                                  | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
+                                    let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
+                                    if List.length keep > 1 && List.length keep < List.length checked
+                                    then retry (keep :: rest) else retry rest
+                                  | Error { refuted = true; _ } ->
+                                    retry rest
+                                  | Error e -> Fail e) in
+                        retry choices
+                      | Error original -> Fail original)));
+        };
+      ] in
   let retryable fail =
     fail.refuted
     || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
@@ -3937,7 +3957,13 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                             | [], [] -> Fail fail
                             | [], (strat, next) :: rest ->
                               let next_cands =
-                                if p.ctx.enabled strat then next () else [] in
+                                if not (p.ctx.peek_enabled strat) then []
+                                else
+                                  match next () with
+                                  | [] -> []
+                                  | cands ->
+                                    ignore (p.ctx.enabled strat);
+                                    cands in
                               try_keys next_cands rest
                             | call_constraints :: rest, _ ->
                               let p' = { p with calls = call_constraints;
@@ -5187,11 +5213,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | _ -> solver in
       let solve () = solver ?written ~uses_pos_assertions:!uses_pos_assertions
           ~new_ex_types:packages ~preserve cn in
+      let run_budgeted budget =
+        let budget = Lazy.force budget in
+        Fun.protect
+          ~finally:(fun () ->
+              if NumS.guard_budget_intervened budget then
+                ignore (Proposer.is_enabled driver Strategy.guard_erasure))
+          (fun () -> NumS.with_guard_search_budget budget solve) in
       let solution = match guard_budget, mode with
         | Some budget, Collect_guards (pending, _) when !pending <> [] ->
-          NumS.with_guard_search_budget (Lazy.force budget) solve
+          run_budgeted budget
         | Some budget, Certified_guards _ ->
-          NumS.with_guard_search_budget (Lazy.force budget) solve
+          run_budgeted budget
         | _ -> solve () in
       packages, solution in
     let make_base_problem source remaining expr tests guard_budget =
@@ -5343,12 +5376,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | None, Some _ -> interval_call_key t e bands
           | _ -> [] in
         let key_admission inferred =
-          check_key_admission ~enabled:base_p.ctx.enabled ~gamma:base_p.ctx.gamma
-            ~name:x ~body:e ~tests bvs sig_cn t inferred loc in
+          check_key_admission ~enabled:base_p.ctx.enabled ~peek_enabled:base_p.ctx.peek_enabled
+            ~gamma:base_p.ctx.gamma ~name:x ~body:e ~tests bvs sig_cn t inferred loc in
         let refutation = lazy (
           pat_loc = None && defsig <> None && check_guards && tests <> [] &&
-          base_p.ctx.enabled Strategy.guard_erasure &&
-          preserving_fresh_ids (fun () -> key_admission None = Refuted)) in
+          base_p.ctx.peek_enabled Strategy.guard_erasure &&
+          preserving_fresh_ids (fun () ->
+              if key_admission None = Refuted then (
+                ignore (base_p.ctx.enabled Strategy.guard_erasure);
+                true)
+              else false)) in
         let admitted policy ans = match policy with
           | No_call_policy -> Admitted
           | Exclude_bands bands ->
@@ -5356,7 +5393,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                match answer_scheme ans with
                | Some scheme -> key_admission (Some (bands, scheme))
                | None -> Unavailable
-             with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
+             with Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
+                | NoAnswer _ | Contradiction _ -> Unavailable) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           try
@@ -5477,7 +5515,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            a failed improvement keeps the incumbent. *)
         let safe_scheme ans =
           try answer_scheme ans with
-          | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
+          | NoAnswer _ | Contradiction _ | Report_toplevel _
+          | NumDefs.Projection_limit NumDefs.Expansion | NumS.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
@@ -5777,20 +5816,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        let item_name_loc () = struct_item_name_loc (snd source) in
+        let name, loc = struct_item_name_loc (snd source) in
         (* A size limit that escapes the item's search names the item. *)
-        let size_limit msg =
-          let name, loc = item_name_loc () in
-          raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc)) in
-        (try infer_one source rest with
-         | Not_found ->
+        (try
+           NumDefs.locate_size_limit name loc (fun () -> infer_one source rest)
+         with Not_found ->
            let backtrace = Printexc.get_raw_backtrace () in
-           let name, loc = item_name_loc () in
-           raise (Internal_inference_error (name, loc, backtrace))
-         | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
-           size_limit msg
-         | NumS.Projection_limit cause ->
-           size_limit (NumS.solver_size_limit_msg cause));
+           raise (Internal_inference_error (name, loc, backtrace)));
         infer_items rest in
     infer_items prog;
     if !time_toplevel then

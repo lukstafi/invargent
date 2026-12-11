@@ -23,7 +23,7 @@ let large_rational_product () =
     | name :: rest -> List.fold_left (fun t v -> add t (variable v)) (variable name) rest
     | [] -> assert false in
   let term = add (Mul [factor xs; factor ys]) (Cst (1, 1)) in
-  assert_raises (Report_toplevel (poly_limit_msg, None))
+  assert_raises (Projection_limit Expansion)
     (fun () -> ignore (term_sort term));
   xs @ ys, source, term
 
@@ -559,7 +559,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* Adding one makes exact classification expand the product. *)
       let big_poly = add (Mul [Add xs; Add ys]) (Cst (1, 1)) in
       let big_typ = Alien (Num_term big_poly) in
-      assert_raises (Report_toplevel (poly_limit_msg, None))
+      assert_raises (Projection_limit Expansion)
         (fun () -> ignore (typ_sort big_typ));
       assert_equal (Some big_poly) (num_term_of big_typ);
       assert_equal
@@ -762,9 +762,9 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         small_products;
       (* Two distinct products of equal degree >= 2 still expand, because
          their monomials could cancel. *)
-      assert_raises (Report_toplevel (poly_limit_msg, None))
+      assert_raises (Projection_limit Expansion)
         (fun () -> ignore (is_nonlinear_term (Add [p65; p65_other])));
-      assert_raises (Report_toplevel (poly_limit_msg, None))
+      assert_raises (Projection_limit Expansion)
         (fun () -> ignore (is_nonlinear_diff p65 p65_other)));
 
   "#439: a sum of large products still reaches the expansion limit" >::
@@ -772,7 +772,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let sum prefix = Add (List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "%s%d" prefix i)))) in
       (* Monomials of different summands can cancel, so the sum is expanded. *)
       let t = Add [Mul [sum "x"; sum "y"]; Mul [sum "u"; sum "v"]] in
-      assert_raises (Report_toplevel (poly_limit_msg, None)) (fun () -> ignore (term_sort t)));
+      assert_raises (Projection_limit Expansion) (fun () -> ignore (term_sort t));
+      (* A linear sum over more than max_poly_monomials distinct variables hits add_poly's cap. *)
+      let many = Add (List.init (max_poly_monomials + 1)
+                        (fun i -> Lin (1, 1, VNam (Int_sort, Printf.sprintf "n%d" i)))) in
+      assert_raises (Projection_limit Expansion) (fun () -> ignore (poly_of_term many));
+      (* Printing an undirected extremum falls back when its zero probe hits the cap. *)
+      let printed = pr_to_str NumDefs.pr_atom (Opti (t, Cst (1, 1), dummy_loc)) in
+      assert_bool ("expected factored max form, got: " ^ printed)
+        (String.starts_with ~prefix:"0=max" printed));
 
   "#439: source sort checks report the expansion limit at the item" >::
     (fun () ->
@@ -783,11 +791,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         reset_state ();
         Fun.protect ~finally:reset_state (fun () ->
             Parser.program Lexer.token (Lexing.from_string source)) in
+      let expected name =
+        "numerical solving exceeded its expansion limit of 4096 monomials \
+         in the definition of " ^ name in
       List.iter (fun (name, line, source) ->
           match parse source with
-          | exception Report_toplevel (msg, Some loc)
-            when msg = poly_limit_msg ^ " in the definition of " ^ name ->
+          | exception Report_toplevel (msg, Some loc) when msg = expected name ->
             assert_equal ~msg:name ~printer:string_of_int line loc.beg_pos.Lexing.pos_lnum
+          | exception Report_toplevel (msg, _) ->
+            assert_failure ("expected the located expansion limit for " ^ name ^ ", got: " ^ msg)
           | _ -> assert_failure ("expected the located expansion limit for " ^ name))
         [
           (* An integer index needs the exact sort of its rational operand. *)
@@ -904,8 +916,11 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "%slet rec zero : ∀%s. Num (%s) → Integer (%s - %s) = fun v -> assert false"
         pre vars prod prod prod) with
       | exception Report_toplevel (msg, Some loc)
-        when msg = poly_limit_msg ^ " in the definition of zero" ->
+        when msg = "numerical solving exceeded its expansion limit of 4096 \
+                    monomials in the definition of zero" ->
         assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum
+      | exception Report_toplevel (msg, _) ->
+        assert_failure ("expected located expansion limit rather than: " ^ msg)
       | _ -> assert_failure "expected located expansion limit rather than a syntax error");
 
   "an equality between integer variables has the numeric sort class" >::

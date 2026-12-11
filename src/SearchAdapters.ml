@@ -275,16 +275,21 @@ module Native_order_sort = OrderSort.Make (struct
     let poset = OrderDefs.current_order
   end)
 
+module Native_lattice_sort = LatticeSort.Make (struct
+    let poset = LatticeDefs.current_lattice
+  end)
+
 (* Order [Num; Order; Lattice] is load-bearing: it matches the blamed-sort
    priority in [Invariants.check_neg_clause] and the atom ordering in
    [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst].
-   The order entry is the new library's own sort; [Order_sort] above is the
-   differential oracle the tests compare it with. *)
+   The order and lattice entries are the new library's own sorts; [Order_sort]
+   and [Lattice_sort] above are the differential oracles the tests compare
+   them with. *)
 module Sort_list = struct
   let sorts : Sort.packed list = [
     Sort.Sort (module Num_sort);
     Sort.Sort (module Native_order_sort);
-    Sort.Sort (module Lattice_sort);
+    Sort.Sort (module Native_lattice_sort);
   ]
 end
 
@@ -400,7 +405,7 @@ let settings_of_globals () : Settings.t = {
   check_negatives = !Invariants.neg_constrns;
   pure_lattice_bypass = !Invariants.pure_lattice_budget_bypass;
   nodeadcode = !Defs.nodeadcode;
-  supplier_pass = (fun () -> Strategy.on Strategy.supplier_pass);
+  supplier_pass = (fun () -> Strategy.is_enabled Strategy.supplier_pass);
 }
 
 let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
