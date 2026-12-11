@@ -3843,12 +3843,15 @@ class FloorDivisionControlsTest(unittest.TestCase):
             args,
         )
         # Whole programs table: primitive row and non-primitive row.
+        # Plain-text cells double backslashes before escaping pipes; inline
+        # code spans from sig_cell escape only pipes so GFM keeps literal
+        # backslashes undoubled.
         self.assertIn(
             r"| whole_div\\1\|2\\\|3 | accepts "
-            r"| `val f : a \\ b \| c \\\| d` | 0.10 "
+            r"| `val f : a \ b \| c \\| d` | 0.10 "
             r"| rejects: a \\ b \| c \\\| d |  | 0.20 "
             r"| guard a \\ b \| c \\\| d "
-            r"| accepts, other types | `val g : x \\ y \| z \\\| w` | 0.30 "
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.30 "
             r"| no matching signature |",
             md,
         )
@@ -3867,9 +3870,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
         # Other division-primitive programs table.
         self.assertIn(
             r"| other_div\\1\|2\\\|3 | accepts "
-            r"| `val f : a \\ b \| c \\\| d` | 0.11 "
+            r"| `val f : a \ b \| c \\| d` | 0.11 "
             r"| checker rejects: a \\ b \| c \\\| d |  | 0.21 "
-            r"| accepts, other types | `val g : x \\ y \| z \\\| w` | 0.31 |",
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.31 |",
             md,
         )
 

@@ -185,12 +185,20 @@ def outcome_cell(res, original):
     return res["outcome"]
 
 
+class _RawCell(str):
+    """A table cell whose inline Markdown is already escaped for table layout."""
+
+
 def sig_cell(res, original=None):
     if res["outcome"] != "accepts":
         return ""
     if original is not None and same(res, original):
         return "same"
-    return "<br>".join("`%s`" % v for v in res["signature"])
+    # GFM code spans treat backslashes literally, while table cell splitting
+    # still unescapes `\|` to `|`.
+    return _RawCell(
+        "<br>".join("`%s`" % v.replace("|", "\\|") for v in res["signature"])
+    )
 
 
 def needed(r, form):
@@ -206,7 +214,9 @@ def needed(r, form):
 
 
 def row(cells):
-    return "| " + " | ".join(ev.markdown_cell(c) for c in cells) + " |"
+    return "| " + " | ".join(
+        c if isinstance(c, _RawCell) else ev.markdown_cell(c) for c in cells
+    ) + " |"
 
 
 def table(names, results, with_needed):
