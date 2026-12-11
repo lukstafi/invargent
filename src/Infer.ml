@@ -5830,10 +5830,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            {prem; guard_cnj; concl=dsjs; entry_clash;
             arm_facts=next_arm_facts; arm_prems},
            cnj, entry_guard, []) dsjs in
-    let child_clash = make_entry_clash entry_clash guard_cnj in
     let brs, dsj_brs2, arms_sub = split3
         (List.map
            (fun (more_prem, concl) ->
+              let child_clash = make_entry_clash entry_clash guard_cnj in
               let more_prem = List.filter
                   (function
                     | Eqty (t1, t2, _) when t1=t2 -> false

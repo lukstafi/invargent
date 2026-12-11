@@ -5617,6 +5617,19 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "let g = match B with\n" ^
            "  | B -> True\n" ^
            "  | A -> \"dead\"");
+        (* Two dead sibling arms with different result types must not share a
+           dead-arm validation group and constrain each other. *)
+        let two_dead_siblings =
+          "datatype Tag3 : type\n" ^
+          "datacons A3 : Tag3 Bool\n" ^
+          "datacons B3 : Tag3 String\n" ^
+          "datacons C3 : Tag3 Bool\n" ^
+          "let g = match B3 with\n" ^
+          "  | B3 -> True\n" ^
+          "  | A3 -> False\n" ^
+          "  | C3 -> \"dead\"" in
+        assert_cli_dead_arm_hint two_dead_siblings;
+        assert_cli_dead_arm_new_search two_dead_siblings;
         assert_cli_dead_arm_hint
           (tag_pair_decls ^
            "let g = function\n" ^
