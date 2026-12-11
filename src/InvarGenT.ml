@@ -111,14 +111,22 @@ let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
   (* Progress lines would break the JSON document on standard output. *)
   let inform = !Infer.inform_toplevel and time = !Infer.time_toplevel in
   if json then (Infer.inform_toplevel := false; Infer.time_toplevel := false);
+  let collected_verdicts = ref [] in
+  let deferred_written =
+    Option.map (fun _ vs -> collected_verdicts := !collected_verdicts @ vs)
+      on_written_schemes in
   let failure =
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
           ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
                     ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
-                    ?on_written_schemes
+                    ?on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
+          (match on_written_schemes with
+           | Some check_fn when !collected_verdicts <> [] ->
+             check_fn !collected_verdicts
+           | _ -> ());
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in

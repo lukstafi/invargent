@@ -5390,17 +5390,16 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       (* A definition with a hole reports it from the selected candidate,
          when the caller asked for reports (#432). Without that request a
          hole is typed like any other code. Written-scheme checking (#468)
-         runs on complete selected candidates before commit so the search
-         is unchanged. *)
-      let has_holes = Terms.struct_item_holes (snd source) <> [] in
-      let reports_holes = on_holes <> None && has_holes in
+         also runs on the selected candidate after [on_holes] and before
+         commit so the search is unchanged. *)
+      let reports_holes =
+        on_holes <> None && Terms.struct_item_holes (snd source) <> [] in
       let reports_split =
         on_holes <> None &&
         Terms.struct_item_holes
           ~filter:(function Cases _ -> true | Fill -> false) (snd source) <> [] in
-      let item_checking_rigid = checking_rigid && not has_holes in
       let item_reporting ~leaf ~layers p =
-        if reports_holes || item_checking_rigid then (
+        if reports_holes || checking_rigid then (
           let produced = ref [] in
           let finish ans =
             let fc, holes, solved = finish_with_meta ans in
@@ -5413,10 +5412,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             (match on_holes with
              | Some report when reports_holes -> report (holes fc.Proposer.items)
              | _ -> ());
-            if item_checking_rigid then
-              Option.iter (fun check_fn ->
-                  check_fn (Contract.check_item ~solved (snd source) fc.Proposer.items))
-                on_written_schemes in
+            Option.iter (fun check_fn ->
+                check_fn (Contract.check_item ~solved (snd source) fc.Proposer.items))
+              on_written_schemes in
           Proposer.item ~selected driver ~finish ~leaf ~layers p)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with

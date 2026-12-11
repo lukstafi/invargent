@@ -9707,16 +9707,26 @@ let bad_local_bot =
            let src =
              "external let need : ∀y[0 ≤ y]. Num y → Bool = \"fun _ -> true\"\n\
               let f : ∀a. a → Bool = fun x -> need x\n" in
+           let seen = ref [] in
+           ignore (infer_source ~audit:false
+                     ~on_written_schemes:(fun vs -> seen := !seen @ vs) src);
+           (match !seen with
+            | [{ Contract.name = "f"; outcome = Contract.Strengthened ([w], atoms); _ }] ->
+              let formatted = Contract.format_strengthened [w] atoms in
+              let wn = Defs.var_str w in
+              assert_equal ~msg:("expected 2 linked atoms in " ^ formatted)
+                ~printer:string_of_int 2 (List.length atoms);
+              assert_bool ("expected explicit binder in " ^ formatted)
+                (contains formatted ("∃" ^ wn ^ "."));
+              assert_bool ("expected a = (Num " ^ wn ^ ") in " ^ formatted)
+                (contains formatted ("a = (Num " ^ wn ^ ")"));
+              assert_bool ("expected 0 ≤ " ^ wn ^ " in " ^ formatted)
+                (contains formatted ("0 ≤ " ^ wn))
+            | _ -> assert_failure "expected single Strengthened verdict with linked witness for f");
            match infer_source ~audit:false ~on_written_schemes:Contract.refuse src with
            | _ -> assert_failure "expected rigid-scheme refusal for f"
            | exception Defs.Report_toplevel (msg, Some _) ->
-             assert_bool ("expected explicit binder in:\n" ^ msg) (contains msg "∃");
-             assert_bool ("expected a = (Num ...) in:\n" ^ msg) (contains msg "a = (Num ");
-             assert_bool ("expected linked 0 ≤ bound in:\n" ^ msg) (contains msg "0 ≤ ");
-             (* Ensure the type equation is not duplicated across type matching and binder_images. *)
-             let first = String.index msg '=' in
-             assert_bool ("duplicate a = (Num ...) in:\n" ^ msg)
-               (not (contains (String.sub msg (first + 1) (String.length msg - first - 1)) "a = (Num "))
+             assert_bool ("expected explicit binder in:\n" ^ msg) (contains msg "∃")
            | exception Defs.Report_toplevel (msg, None) ->
              assert_failure ("expected located error for f:\n" ^ msg));
          "flexible twins pass under Contract.refuse and leak no _" >:: (fun () ->
@@ -9926,16 +9936,27 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
          "folded_cyclic_value passes rigid check without projection limit" >:: (fun () ->
            let folded_src = input_file (example_path "folded_cyclic_value" ^ ".gadt") in
            ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse folded_src));
-         "holed definition skips rigid refusal so later holes still report" >:: (fun () ->
+         "holed definition reports both solved hole goals and deferred rigid refusal" >:: (fun () ->
            let holed_src =
              "let f : ∀a. a → a = fun x -> let _ = ? in True\n\
               let g = fun y -> ?\n" in
            let status, out = run_invargent_cli_on_source ["-rigid_schemes"] holed_src in
-           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 1) status;
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
            assert_bool ("expected hole report for f in:\n" ^ out) (contains out "Hole in f");
            assert_bool ("expected hole report for g in:\n" ^ out) (contains out "Hole in g");
-           assert_bool ("holed f must not trigger rigid-scheme refusal:\n" ^ out)
-             (not (contains out "The written type of f is a contract")));
+           assert_bool ("g's hole must receive its solved goal, not unsolved:\n" ^ out)
+             (not (contains out "unsolved"));
+           assert_bool ("expected rigid-scheme refusal for f after hole reports:\n" ^ out)
+             (contains out "The written type of f is a contract");
+           assert_bool ("expected missing equation a = Bool for f:\n" ^ out)
+             (contains out "a = Bool");
+           let status_json, out_json =
+             run_invargent_cli_on_source ["-holes_json"; "-rigid_schemes"] holed_src in
+           assert_equal ~msg:out_json ~printer:pr_process_status (Unix.WEXITED 2) status_json;
+           assert_bool ("expected solved JSON status for g:\n" ^ out_json)
+             (not (contains out_json "\"unsolved\""));
+           assert_bool ("expected rigid refusal on stderr after JSON holes:\n" ^ out_json)
+             (contains out_json "a = Bool"));
          "CLI -rigid_schemes exits 2 without writing files and accepts _" >:: (fun () ->
            let cli_options, _ = InvarGenT.cli_options () in
            assert_bool "expected -rigid_schemes in cli_options"

@@ -381,6 +381,48 @@ let tests = "Infer" >::: [
          assert_failure "expected Strengthened on a -> Bool vs Num y [0 <= y] -> Bool"
        | Contract.Undetermined r, _, _ ->
          assert_failure ("unexpected Undetermined: " ^ r));
+      (* Linked witness with undecided nonlinear guard returns Undetermined, never incomplete Strengthened (#468 confirm). *)
+      (match Contract.lacks ~ambient:[]
+               ~written:([a], [], Fun (TVar a, bool_ty))
+               ~published:([n], [leq (cst 1) (NumDefs.Mul [lin n; lin n])],
+                           Fun (int_ty n, bool_ty)) () with
+       | Contract.Undetermined reason, _, _ ->
+         assert_bool reason (Aux.contains reason "nonlinear")
+       | Contract.Satisfied, _, _ ->
+         assert_failure "expected Undetermined on linked nonlinear 1 <= n * n"
+       | Contract.Strengthened (ws, atoms), _, _ ->
+         assert_failure ("dropped linked nonlinear guard into incomplete Strengthened: "
+                         ^ Contract.format_strengthened ws atoms));
+      (* Linked witness with >64-element order returns Undetermined, never incomplete Strengthened (#468 confirm). *)
+      let big_chain = List.init 65 (Printf.sprintf "E%d") in
+      let big_order = match OrderDefs.build_poset [big_chain] with
+        | Ok p -> p | Error msg -> failwith msg in
+      OrderDefs.with_order big_order (fun () ->
+        let o = ov "o" in
+        let ord_ty v = TCons (CNam "Lvl", [TVar v]) in
+        let oleq a b = Terms.A (Order_atom (OrderDefs.Leq (a, b, dummy_loc))) in
+        match Contract.lacks ~ambient:[]
+                ~written:([a], [], Fun (TVar a, bool_ty))
+                ~published:([o], [oleq (OrderDefs.Const "E64") (OrderDefs.OVar o)],
+                            Fun (ord_ty o, bool_ty)) () with
+        | Contract.Undetermined reason, _, _ ->
+          assert_bool reason (Aux.contains reason "order")
+        | Contract.Satisfied, _, _ ->
+          assert_failure "expected Undetermined on >64-element linked order guard"
+        | Contract.Strengthened (ws, atoms), _, _ ->
+          assert_failure ("dropped >64-element linked order guard into incomplete Strengthened: "
+                          ^ Contract.format_strengthened ws atoms));
+      (* Linked witness with unwitnessed private integer existential returns Undetermined (#468 confirm). *)
+      (match Contract.lacks ~ambient:[]
+               ~written:([a], [], Fun (TVar a, bool_ty))
+               ~published:([n; j], [eq (NumDefs.Lin (2, 1, j)) (lin n)],
+                           Fun (int_ty n, bool_ty)) () with
+       | Contract.Undetermined _, _, _ -> ()
+       | Contract.Satisfied, _, _ ->
+         assert_failure "expected Undetermined on linked unwitnessed 2*j = n"
+       | Contract.Strengthened (ws, atoms), _, _ ->
+         assert_failure ("dropped linked private existential into incomplete Strengthened: "
+                         ^ Contract.format_strengthened ws atoms));
       (* Written type equality exposes constructor argument before matching (#468 local review P2). *)
       let box_ty t = TCons (CNam "Box", [t]) in
       let a = tv "a" and b = tv "b" and c = tv "c" in

@@ -335,15 +335,7 @@ let num_has_counterexample ~max_rows w_num a =
         | Atom_unknown r ->
           let unknown = match unknown with Some _ -> unknown | None -> Some r in
           check_any unknown rest in
-    let zero = NumDefs.Cst (0, 1) in
-    (* Mirror [NumS.atom_violations]: [Opti (t1, t2)] means [max (t1, t2) = 0]
-       and [Subopti (t1, t2)] means [min (t1, t2) <= 0]. *)
-    let branches = match a with
-      | NumDefs.Leq (t1, t2, lc) -> [[t1, t2, lc]]
-      | NumDefs.Eq (t1, t2, lc) -> [[t1, t2, lc]; [t2, t1, lc]]
-      | NumDefs.Subopti (t1, t2, lc) -> [[t1, zero, lc; t2, zero, lc]]
-      | NumDefs.Opti (t1, t2, lc) ->
-        [[t1, zero, lc]; [t2, zero, lc]; [zero, t1, lc; zero, t2, lc]] in
+    let branches = NumS.atom_violations (fun lc hi lo -> hi, lo, lc) a in
     check_any None branches
 
 let order_has_counterexample w_ord a =
@@ -688,9 +680,15 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
                 then `Match else `Phi in
               tag, a) all_idx' in
           rem_priv, all_idx', tagged' in
+      let exposed_set = vars_of_list exposed_vars in
+      let mentions_exposed atoms =
+        not (VarSet.is_empty exposed_set)
+        && not (VarSet.is_empty (VarSet.inter exposed_set (fvs_formula atoms))) in
       let undetermined_reason = ref None in
-      let set_undetermined reason =
-        if !undetermined_reason = None then undetermined_reason := Some reason in
+      let linked_undetermined = ref None in
+      let set_undetermined ?(linked = false) reason =
+        if !undetermined_reason = None then undetermined_reason := Some reason;
+        if linked && !linked_undetermined = None then linked_undetermined := Some reason in
       let is_private_atom a =
         not (VarSet.is_empty (VarSet.inter rem_priv (fvs_atom a))) in
       let pub_tagged, priv_atoms =
@@ -699,6 +697,8 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       let extra_pub = ref [] in
       (* Discharge private numeric existentials. *)
       let priv_num = numeric priv_atoms in
+      let priv_num_linked =
+        mentions_exposed (List.map (fun a -> Terms.A (Num_atom a)) priv_num) in
       let rem_num = VarSet.inter rem_priv (NumDefs.fvs_formula priv_num) in
       if not (VarSet.is_empty rem_num) then (
         let all_rat = VarSet.for_all (fun v -> var_sort v = Num_sort) rem_num in
@@ -710,13 +710,19 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
             match NumS.project_exists ~max_rows:4096 ~vars:rem_num priv_num with
             | [projected] ->
               extra_pub := !extra_pub @ List.map (fun a -> `Phi, Terms.A (Num_atom a)) projected
-            | [] -> set_undetermined "unsatisfiable private numeric existential"
-            | _ -> set_undetermined "disjunctive rational existential projection"
+            | [] ->
+              set_undetermined ~linked:priv_num_linked
+                "unsatisfiable private numeric existential"
+            | _ ->
+              set_undetermined ~linked:priv_num_linked
+                "disjunctive rational existential projection"
           with
-          | NumS.Nonlinear_elimination -> set_undetermined "nonlinear elimination limit"
-          | NumS.Projection_limit _ -> set_undetermined "numeric projection limit"
+          | NumS.Nonlinear_elimination ->
+            set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
+          | NumS.Projection_limit _ ->
+            set_undetermined ~linked:priv_num_linked "numeric projection limit"
           | Failure msg when msg = "int_of_big_int" ->
-            set_undetermined "numeric coefficient overflow")
+            set_undetermined ~linked:priv_num_linked "numeric coefficient overflow")
         else
           (try
              match NumS.instance_opening ~premise:w_num ~hidden:rem_num priv_num dummy_loc with
@@ -734,37 +740,47 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
                      norm_num_atom (subst_atom sb (Terms.A (Num_atom a)))) priv_num in
                  if List.exists (fun a ->
                      not (VarSet.is_empty (VarSet.inter rem_num (fvs_atom a)))) inst then
-                   set_undetermined "unwitnessed integer existential"
+                   set_undetermined ~linked:priv_num_linked "unwitnessed integer existential"
                  else
                    extra_pub := !extra_pub @ List.map (fun a -> `Phi, a) inst)
-               else set_undetermined "unwitnessed integer existential"
-             | None -> set_undetermined "unwitnessed integer existential"
+               else set_undetermined ~linked:priv_num_linked "unwitnessed integer existential"
+             | None -> set_undetermined ~linked:priv_num_linked "unwitnessed integer existential"
            with
-           | NumS.Projection_limit _ -> set_undetermined "numeric projection limit"
-           | NumS.Nonlinear_elimination -> set_undetermined "nonlinear elimination limit"
+           | NumS.Projection_limit _ ->
+             set_undetermined ~linked:priv_num_linked "numeric projection limit"
+           | NumS.Nonlinear_elimination ->
+             set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
            | Failure msg when msg = "int_of_big_int" ->
-             set_undetermined "numeric coefficient overflow"));
+             set_undetermined ~linked:priv_num_linked "numeric coefficient overflow"));
       (* Discharge private order existentials. *)
       let priv_ord = ordered priv_atoms in
+      let priv_ord_linked =
+        mentions_exposed (List.map (fun a -> Terms.A (Order_atom a)) priv_ord) in
       let rem_ord = VarSet.inter rem_priv (OrderDefs.fvs_formula priv_ord) in
       if not (VarSet.is_empty rem_ord) then (
         let scope_ord = VarSet.filter (fun v -> var_sort v = Order_sort) w_all_vars in
         match OrderS.find_witness ~premise:w_ord ~scope:scope_ord
                 ~hidden:(VarSet.elements rem_ord) priv_ord with
         | Some _ -> ()
-        | None -> set_undetermined "unwitnessed order existential");
+        | None -> set_undetermined ~linked:priv_ord_linked "unwitnessed order existential");
       (* Discharge private lattice existentials. *)
       let priv_lat = latticed priv_atoms in
+      let priv_lat_linked =
+        mentions_exposed (List.map (fun a -> Terms.A (Lattice_atom a)) priv_lat) in
       let rem_lat = VarSet.inter rem_priv (LatticeDefs.fvs_formula priv_lat) in
       if not (VarSet.is_empty rem_lat) then (
         let scope_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) w_all_vars in
         match LatticeS.find_witness ~premise:w_lat ~scope:scope_lat
                 ~hidden:(VarSet.elements rem_lat) priv_lat with
         | Some _ -> ()
-        | None -> set_undetermined "unwitnessed lattice existential");
+        | None -> set_undetermined ~linked:priv_lat_linked "unwitnessed lattice existential");
       let pub_tagged = pub_tagged @ !extra_pub in
       let pub_atoms = dedup_atoms (List.map snd pub_tagged) in
       let goal_public = type_reqs @ pub_atoms in
+      let finish_undetermined reason =
+        match check_premise_feasible ~max_rows:4096 w_premise_atoms with
+        | Feas_unsat -> Satisfied, sigma_orig, goal_public
+        | Feas_sat | Feas_unknown _ -> Undetermined reason, sigma_orig, goal_public in
       let finish_strengthened missing =
         let missing_fvs = fvs_formula missing in
         let witnesses = List.filter (fun v -> VarSet.mem v missing_fvs) exposed_vars in
@@ -775,8 +791,12 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       match unimplied_checked ~max_rows:4096 ~round_int:true w_premise_atoms pub_atoms with
       | Unsat_premise -> Satisfied, sigma_orig, goal_public
       | Limit reason ->
-        if type_reqs <> [] then finish_strengthened type_reqs
-        else Undetermined reason, sigma_orig, goal_public
+        (match !linked_undetermined with
+         | Some r -> finish_undetermined r
+         | None ->
+           if mentions_exposed pub_atoms then finish_undetermined reason
+           else if type_reqs <> [] then finish_strengthened type_reqs
+           else finish_undetermined reason)
       | Unimplied cand_idx ->
         (* Certify every unproved index atom with a sort-aware counterexample so
            an incomplete proof never turns into a false [Strengthened] verdict. *)
@@ -794,7 +814,7 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
               | Atom_counterexample -> Some a
               | Atom_entailed -> None
               | Atom_unknown reason ->
-                set_undetermined reason;
+                set_undetermined ~linked:(mentions_exposed [a]) reason;
                 None) cand_idx in
         let is_match_atom a =
           List.exists (fun (t, b) -> t = `Match && eq_atom a b) pub_tagged
@@ -815,15 +835,15 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
           drop_redundant kept phi_a in
         let missing_idx = if missing_idx = [] then [] else prune missing_idx in
         let missing = type_reqs @ missing_idx in
-        if missing <> [] then
-          finish_strengthened missing
-        else
-          match !undetermined_reason with
-          | None -> Satisfied, sigma_orig, goal_public
-          | Some reason ->
-            match check_premise_feasible ~max_rows:4096 w_premise_atoms with
-            | Feas_unsat -> Satisfied, sigma_orig, goal_public
-            | Feas_sat | Feas_unknown _ -> Undetermined reason, sigma_orig, goal_public
+        (match !linked_undetermined with
+         | Some reason -> finish_undetermined reason
+         | None ->
+           if missing <> [] then
+             finish_strengthened missing
+           else
+             match !undetermined_reason with
+             | None -> Satisfied, sigma_orig, goal_public
+             | Some reason -> finish_undetermined reason)
 
 let lacks ?binder_images ~ambient ~written ~published () =
   preserving_fresh_ids (fun () ->
