@@ -58,6 +58,10 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+type hole_request =
+| Fill
+| Cases of loc
+
 type ('a, 'b) expr =
 | Var of string * loc
 | Num of int * loc
@@ -71,7 +75,7 @@ type ('a, 'b) expr =
 | Letrec of string option * 'a * string * ('a, 'b) expr * ('a, 'b) expr * loc
 | Letin of string option * pat * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertFalse of loc
-| Hole of loc
+| Hole of hole_request * loc
 | RuntimeFailure of ('a, 'b) expr * loc
 | AssertLeq of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
@@ -112,7 +116,7 @@ let rec equal_expr x y = match x, y with
   | Letin (_, x, a, b, _), Letin (_, y, c, d, _) ->
     equal_pat x y && equal_expr a c && equal_expr b d
   | AssertFalse _, AssertFalse _ -> true
-  | Hole l1, Hole l2 -> l1 = l2
+  | Hole (r1, l1), Hole (r2, l2) -> r1 = r2 && l1 = l2
   | RuntimeFailure (s, _), RuntimeFailure (t, _) -> equal_expr s t
   | AssertLeq (a, b, c, _), AssertLeq (d, e, f, _) ->
     equal_expr a d && equal_expr b e && equal_expr c f
@@ -139,7 +143,7 @@ let expr_loc = function
   | Letrec (_, _, _, _, _, loc)
   | Letin (_, _, _, _, loc)
   | AssertFalse loc
-  | Hole loc
+  | Hole (_, loc)
   | RuntimeFailure (_, loc)
   | AssertLeq (_, _, _, loc)
   | AssertEqty (_, _, _, loc)
@@ -238,7 +242,11 @@ let rec expr_uses_var name = function
    [let] over [assert false] (#432). *)
 let expr_holes e =
   let rec aux acc = function
-    | Hole loc -> loc :: acc
+    | Hole (_, loc) -> loc :: acc
+    | App ((Lam (_, [One _, [], Hole (Cases _, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases _, q)], _)), scrut, _) ->
+      (* Visit the scrutinee before the split's [?] to keep source order. *)
+      q :: aux acc scrut
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
     | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
@@ -1319,6 +1327,10 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs
+    | App (Lam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+      fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
+    | App (ExLam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+      fprintf ppf "@[<2>(ematch@ %a@ with@ ?)@]" aux e
     | App (Lam (ann, [(v,[],body)], _), def, _) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)

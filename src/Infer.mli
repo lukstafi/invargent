@@ -29,6 +29,14 @@ type cnstrnt =
 
 val cn_and : cnstrnt -> cnstrnt -> cnstrnt
 
+(** Bounded multi-sort satisfiability of a conjunction of atoms.
+    Returns [Ok (sep, witness_sort)] when satisfiable (treating numeric row
+    limits, nonlinearity stops, and coefficient overflow conservatively as
+    satisfiable), or [Error ()] when a contradiction is proved. *)
+val check_conjunction_sat :
+  ?check_cfalse:bool -> Defs.quant_ops -> Terms.formula ->
+  (Terms.sep_formula * Defs.sort, unit) result
+
 (** {2 Constraint inference} *)
 
 val freshen_cns_scheme :

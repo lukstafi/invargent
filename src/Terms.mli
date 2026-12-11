@@ -41,6 +41,13 @@ val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
 
+(** What a hole [?] asks for (#432): a fill at an expression position, or a
+    case split at [match e with ?] / [ematch e with ?], carrying the span of
+    the whole split expression. *)
+type hole_request =
+| Fill
+| Cases of lc
+
 (** [string option] at [Letrec] and [Letin] are documentation
     comments. ['a] and ['b] parameters stand for annotations, e.g. type
     annotations in the last stage of inference. *)
@@ -57,7 +64,7 @@ type ('a, 'b) expr =
 | Letrec of string option * 'a * string * ('a, 'b) expr * ('a, 'b) expr * lc
 | Letin of string option * pat * ('a, 'b) expr * ('a, 'b) expr * lc
 | AssertFalse of lc
-| Hole of lc
+| Hole of hole_request * lc
 | RuntimeFailure of ('a, 'b) expr * lc
 | AssertLeq of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * lc
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * lc
