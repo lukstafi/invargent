@@ -7247,8 +7247,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_dead_arm_new_search many_disjoint_ok;
         (* Captured [let] bindings whose RHS matches produce [Tag Bool] stay
            admitted when used at [Tag Bool] in both top-level and nested dead
-           arms, as do valid numeric obligations and numerically dead inner
-           arms inside a type-dead outer arm. *)
+           arms. *)
         let let_match_outside_ok =
           tag_decls ^
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
@@ -7267,22 +7266,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "    match B with B -> True | A -> as_bool y" in
         assert_cli_dead_arm_hint let_match_nested_ok;
         assert_cli_dead_arm_new_search let_match_nested_ok;
-        let numeric_dead_body_ok =
-          tag_decls ^
-          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
-          "let g = match B with B -> True | A -> let y = 1 in check y" in
-        assert_cli_dead_arm_hint numeric_dead_body_ok;
-        assert_cli_dead_arm_new_search numeric_dead_body_ok;
-        let numeric_dead_inner_arm =
-          tag_decls ^
-          "datatype N : int\n" ^
-          "datacons Z : N 0\n" ^
-          "datacons O : N 1\n" ^
-          "let g = match B with\n" ^
-          "  | B -> True\n" ^
-          "  | A -> (match Z with Z -> True | O -> \"dead\")" in
-        assert_cli_dead_arm_hint numeric_dead_inner_arm;
-        assert_cli_dead_arm_new_search numeric_dead_inner_arm;
         (* Opaque external tuple scrutinee keeps its nonconflicting sibling
            field usable at its real type. *)
         let external_tuple_ok =
@@ -7313,43 +7296,67 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           tag_decls ^ hidden_wrap ^
           "let g h = match B with B -> True | A -> (match h with Wrap _ -> True)" in
         assert_cli_dead_arm_hint hidden_ctor_num_ok;
-        assert_cli_dead_arm_new_search hidden_ctor_num_ok);
-      "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
+        assert_cli_dead_arm_new_search hidden_ctor_num_ok;
+        (* Positive typing control for [div2 2]: valid in a live arm alongside
+           a type-only dead arm. *)
+        let div2_live_ok =
+          tag_decls ^
+          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
+          "let g = match B with B -> let _ = div2 2 in True | A -> False" in
+        assert_cli_dead_arm_hint div2_live_ok;
+        assert_cli_dead_arm_new_search div2_live_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source div2_live_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot)));
+      "#475: dead arm opening an existential package admits type-only packages and withholds hint on numeric packages" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
           tag_pair_decls ^
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" in
+        let assert_numeric_refusal source =
+          assert_cli_rejects_without_hint ~expect:type_mismatch [] source;
+          let status, out =
+            run_invargent_cli_on_source ["-allow_dead_code"] source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("expected located numeric refusal:\n" ^ out)
+            ((contains out "line " || contains out "lines ")
+             && contains out "numeric constraints");
+          assert_bool ("unexpected hint:\n" ^ out)
+            (not (contains out dead_code_hint)) in
+        (* Shape 1 (#475 fallback, recorded on #349): opening [filter] generates
+           numeric constraints, so default flags withhold the hint and
+           [-allow_dead_code] refuses with a source location. *)
         let shape1 =
           header ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let ys = filter (fun _ -> True) LNil in True" in
-        assert_cli_dead_arm_hint shape1;
-        assert_cli_dead_arm_new_search shape1;
-        with_nodeadcode false (fun () ->
-            let gamma, annot = infer_source shape1 in
-            Checker.check_program annot;
-            assert_equal ~printer:(fun s -> s) "Bool"
-              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
-            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot));
-        assert_cli_dead_arm_hint
+        assert_numeric_refusal shape1;
+        (* Even under a self-contradictory pattern [Both (A, B)], opening a
+           numeric [filter] package is refused on the numeric boundary, while
+           a type-only package stays admitted. *)
+        assert_numeric_refusal
           (header ^
            "let g = match Both (A, A) with\n" ^
            "  | Both (A, B) -> let ys = filter (fun _ -> True) LNil in True\n" ^
            "  | _ -> True");
         assert_cli_dead_arm_hint
+          (tag_pair_decls ^
+           input_file (example_path "packed_closure" ^ ".gadt") ^
+           "\nlet g = match Both (A, A) with\n" ^
+           "  | Both (A, B) -> let h = hide R in True\n" ^
+           "  | _ -> True");
+        assert_numeric_refusal
           (header ^
            "let g = function\n" ^
            "  | Both (B, x) -> (match x with\n" ^
            "      | B -> True\n" ^
            "      | A -> let ys = filter (fun _ -> True) LNil in True)\n" ^
            "  | _ -> True");
-        assert_cli_dead_arm_hint
-          (header ^
-           "let g = match B with\n" ^
-           "  | B -> True\n" ^
-           "  | A -> let y = True in y");
-        assert_cli_dead_arm_hint
+        assert_numeric_refusal
           (header ^
            "let g = match B with\n" ^
            "  | B -> True\n" ^
@@ -7357,11 +7364,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "    let ys = filter (fun _ -> True) LNil in\n" ^
            "    let zs = filter (fun _ -> True) ys in\n" ^
            "    True");
+        (* Type-only existential packages and [let] bindings stay admitted. *)
+        let type_pack_shape =
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nlet g = match B with B -> True | A -> let h = hide R in True" in
+        assert_cli_dead_arm_hint type_pack_shape;
+        assert_cli_dead_arm_new_search type_pack_shape;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source type_pack_shape in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot));
         assert_cli_dead_arm_hint
           (header ^
            "let g = match B with\n" ^
            "  | B -> True\n" ^
-           "  | A -> let ys = filter (fun _ -> True) LNil in \"dead\"");
+           "  | A -> let y = True in y");
         let refinement_let =
           header ^
           "let g = let x = B in\n" ^
@@ -7371,44 +7391,33 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_dead_arm_hint refinement_let;
         assert_cli_dead_arm_new_search refinement_let;
         (* When [guard_cnj] itself clashes via a dead refinement, [let_cnj]
-           still governs package opening on a valid binding. *)
+           still governs package opening on a valid type-only binding. *)
         assert_cli_dead_arm_hint
           (tag_decls ^
            "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
            "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
-           "let pack = efunction | x -> let _ = as_bool x in 0\n" ^
+           "let pack = efunction | (x, True) -> let _ = as_bool x in A | (x, False) -> let _ = as_bool x in B\n" ^
            "let f x = (as_string x, match x with\n" ^
            "  | B -> True\n" ^
-           "  | A -> let y = pack x in True)");
-        (* Sibling pattern bindings keep linking [p] to the package when only
-           the first tuple component clashes. *)
+           "  | A -> let y = pack (x, True) in True)");
+        (* Sibling pattern bindings keep linking [p] to a type-only package
+           when only the first tuple component clashes. *)
         assert_cli_dead_arm_hint
-          (header ^
-           "let g = match (B, filter (fun _ -> True) LNil) with\n" ^
+          (tag_decls ^
+           input_file (example_path "packed_closure" ^ ".gadt") ^
+           "\nlet g = match (B, hide R) with\n" ^
            "  | (A, p) -> let ys = p in True\n" ^
            "  | _ -> True");
-        (* Nested payload pattern under a constrained existential package. *)
+        (* Nested payload pattern under a type-only existential package. *)
         let guarded_pack_ok =
           tag_decls ^
-          "let pack_aux = efunction | (x, True) -> (x, 0) | (x, False) -> (x, 1)\n" ^
+          "let pack_aux = efunction | (x, True) -> (x, A) | (x, False) -> (x, B)\n" ^
           "let pack x = pack_aux (x, True)\n" ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let (s, _) = pack \"s\" in True" in
         assert_cli_dead_arm_hint guarded_pack_ok;
-        assert_cli_dead_arm_new_search guarded_pack_ok;
-        (* Closed integer witness that exists over Z ([2 k = 2]) stays admitted. *)
-        let div2_even_ok =
-          tag_decls ^
-          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
-          "let g = match B with B -> True | A -> let _ = div2 2 in True" in
-        assert_cli_dead_arm_hint div2_even_ok;
-        assert_cli_dead_arm_new_search div2_even_ok;
-        let div2_even_ret_ok =
-          tag_decls ^
-          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
-          "let g = match B with B -> 1 | A -> div2 2" in
-        assert_cli_dead_arm_hint div2_even_ret_ok);
+        assert_cli_dead_arm_new_search guarded_pack_ok);
       "#475: dead-arm admission keeps live and internal mismatches rejected" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -7604,7 +7613,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             run_invargent_cli_on_source ["-allow_dead_code"] source in
           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
           assert_bool ("expected located refusal matching " ^ expect ^ ":\n" ^ out)
-            (contains out "line " && contains out expect);
+            ((contains out "line " || contains out "lines ")
+             && contains out expect);
           assert_bool ("unexpected hint:\n" ^ out)
             (not (contains out dead_code_hint)) in
         (* When dead-arm validation would need to combine multiple enclosing
@@ -7636,22 +7646,30 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  match B with B -> True | A -> as_string y" in
         assert_located_refusal ~expect:"multiple enclosing branches"
           chained_enclosing_mismatch;
-        (* False numeric obligations inside a type-dead arm must produce a
-           located refusal under [-allow_dead_code] and no hint by default. *)
+        (* Any numeric obligation inside a type-dead arm must produce a located
+           refusal under [-allow_dead_code] and no hint by default. *)
         let numeric_dead_body_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = match B with B -> True | A -> let y = 0 in check y" in
-        assert_located_refusal ~expect:"Contradiction in num"
+        assert_located_refusal ~expect:"numeric constraints"
           numeric_dead_body_bad;
+        let numeric_dead_inner_arm_refused =
+          tag_decls ^
+          "datatype N : int\n" ^
+          "datacons Z : N 0\n" ^
+          "datacons O : N 1\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match Z with Z -> True | O -> \"dead\")" in
+        assert_located_refusal ~expect:"numeric constraints"
+          numeric_dead_inner_arm_refused;
         let numeric_captured_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = let y = 0 in match B with B -> True | A -> check y" in
-        assert_located_refusal ~expect:"Contradiction in num"
+        assert_located_refusal ~expect:"numeric constraints"
           numeric_captured_bad;
-        (* Specializing an opened existential witness (numeric or type) in a
-           dead arm must produce a located refusal and no default hint. *)
         let numeric_witness_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
@@ -7660,7 +7678,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let (_, y) = pack \"s\" in check y" in
-        assert_located_refusal ~expect:"specialize opened existential witness"
+        assert_located_refusal ~expect:"numeric constraints"
           numeric_witness_bad;
         let type_witness_bad =
           tag_decls ^
@@ -7670,8 +7688,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_located_refusal ~expect:"Quantifier violation"
           type_witness_bad;
         (* An opened witness must not escape into a captured function type,
-           and constructor-pattern hidden witnesses (type and numeric) must
-           also reject specialization with a location and no default hint. *)
+           and constructor-pattern hidden witnesses must reject specialization
+           or numeric obligations with a location and no default hint. *)
         let witness_escape_fn_bad =
           tag_decls ^
           input_file (example_path "packed_closure" ^ ".gadt") ^
@@ -7690,33 +7708,38 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           tag_decls ^ hidden_wrap ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap n -> check n)" in
-        assert_located_refusal ~expect:"specialize opened existential witness"
+        assert_located_refusal ~expect:"numeric constraints"
           hidden_ctor_num_bad;
-        (* Rational-only integer witnesses (both under a hidden constructor
-           index and on a closed odd argument) must get a located refusal and
-           no default hint. *)
+        (* Dead-arm calls to [div2] — hidden index, odd argument, and even
+           argument alike — generate numeric constraints and must get a
+           located refusal with no default hint. *)
         let div2_decl =
           "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" in
         let hidden_ctor_div2_bad =
           tag_decls ^ hidden_wrap ^ div2_decl ^
           "let g h = match B with B -> True | A -> (match h with Wrap x -> let _ = div2 x in True)" in
-        assert_located_refusal ~expect:"specialize opened existential witness"
+        assert_located_refusal ~expect:"numeric constraints"
           hidden_ctor_div2_bad;
         let hidden_ctor_div2_chained_bad =
           tag_decls ^ hidden_wrap ^ div2_decl ^
           "external let add_zero : ∀m, n [n = m]. Integer m → Integer n = \"fun x -> x\"\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = add_zero x in let _ = div2 y in True)" in
-        assert_located_refusal ~expect:"specialize opened existential witness"
+        assert_located_refusal ~expect:"numeric constraints"
           hidden_ctor_div2_chained_bad;
         let closed_div2_odd_bad =
           tag_decls ^ div2_decl ^
           "let g = match B with B -> True | A -> let _ = div2 1 in True" in
-        assert_located_refusal ~expect:"integer witness"
+        assert_located_refusal ~expect:"numeric constraints"
           closed_div2_odd_bad;
+        let closed_div2_even_dead =
+          tag_decls ^ div2_decl ^
+          "let g = match B with B -> True | A -> let _ = div2 2 in True" in
+        assert_located_refusal ~expect:"numeric constraints"
+          closed_div2_even_dead;
         let captured_div2_odd_bad =
           tag_decls ^ div2_decl ^
           "let g = let y = 1 in match B with B -> True | A -> let _ = div2 y in True" in
-        assert_located_refusal ~expect:"integer witness"
+        assert_located_refusal ~expect:"numeric constraints"
           captured_div2_odd_bad;
         (* Unresolved local recursive calls inside a dead arm must produce a
            located refusal at the call site and no default hint. *)
@@ -7762,20 +7785,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           ~expect:"No valid disjunct, check existential type use"
           ["-allow_dead_code"] ill_typed_package_pat;
         let ill_typed_package_cont =
-          header ^
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nexternal let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
-          "  | A -> let ys = filter (fun _ -> True) LNil in as_string A" in
+          "  | A -> let h = hide R in as_string A" in
         assert_cli_rejects_without_hint ~expect:type_mismatch [] ill_typed_package_cont;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] ill_typed_package_cont;
         let ill_typed_opened_var =
-          header ^
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nexternal let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
-          "  | A -> let ys = filter (fun _ -> True) LNil in as_string ys" in
+          "  | A -> let h = hide R in as_string h" in
         assert_cli_rejects_without_hint ~expect:type_mismatch [] ill_typed_opened_var;
-        assert_cli_rejects_without_hint ~expect:type_mismatch
+        assert_cli_rejects_without_hint ~expect:"Quantifier violation"
           ["-allow_dead_code"] ill_typed_opened_var;
         (* Nested payload pattern under a constrained existential package must
            keep the root equation linking the package parameter to [String]. *)
