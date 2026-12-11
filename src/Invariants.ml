@@ -299,6 +299,10 @@ let holds ?num_cmp q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
   ty_st, num_st, ord_st, lat_st
 
 let satisfiable ?max_rows ?charge q (ty_st, num_st, ord_st, lat_st) cnj =
+  (match List.find_opt (function CFalse _ -> true | _ -> false) cnj with
+   | Some (CFalse lc) ->
+     raise (Contradiction (Type_sort, "Contradiction from false premise", None, lc))
+   | _ -> ());
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   let num_st = match charge with
@@ -360,24 +364,9 @@ let is_reachable_assert = function
   | _ -> false
 
 let check_neg_clause q ans (cnj, loc) =
-  try
-    let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_lat=lat_cn; cnj_so=_} =
-      unify ~use_quants:false q.op (ans @ cnj) in
-    if num_cn = [] && ord_cn = [] && lat_cn = [] then
-      raise (NoAnswer (Type_sort, reachable_assert_msg, None, loc));
-    let num_sat =
-      num_cn = [] ||
-      (Aux.is_right (NumS.satisfiable num_cn) &&
-       NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn) in
-    let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
-    let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
-    if num_sat && ord_sat && lat_sat then
-      let sort =
-        if lat_cn <> [] && num_cn = [] && ord_cn = [] then Lattice_sort
-        else if ord_cn <> [] && num_cn = [] then Order_sort
-        else Num_sort in
-      raise (NoAnswer (sort, reachable_assert_msg, None, loc))
-  with Contradiction _ -> ()
+  match Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false q.op (ans @ cnj) with
+  | Error () -> ()
+  | Ok (_, sort) -> raise (NoAnswer (sort, reachable_assert_msg, None, loc))
 
 let discard_of_sep ~empty_disc sort s_discard =
   (* The complication is because we do not always do alien subterm dissociation. *)
@@ -500,14 +489,16 @@ let is_solver_limit exn =
 
 let owner_predicate q b = PredVarU (q.find_chi b, TVar b, dummy_loc)
 
+type export = {
+  owner : var_name;
+  guard : NumDefs.formula;
+  instantiated : NumDefs.formula;
+  refusal : exn;
+}
+
 type extremum_check =
   | Covered of NumDefs.formula option
-  | Export of {
-      owner : var_name;
-      guard : NumDefs.formula;
-      instantiated : NumDefs.formula;
-      refusal : exn;
-    }
+  | Export of export
 
 (* The final residual is assumed at every negative branch, and it is
    dropped when the scheme is published. The solver can leave a min/max
@@ -552,7 +543,7 @@ type extremum_check =
    for one owner. Its hidden indices must all follow its keys, and the
    guard must preserve live branch premises. The caller replays inference
    with that guard before trusting the residual. *)
-let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
+let check_hidden_extrema q ~can_export ?(check_strategy = true) ~written ~brs rol sol residual =
   let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
   let owned b = Hashtbl.find q.b_vs b in
   let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -1072,7 +1063,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
             | Left _ -> false | Right _ -> true) rows in
   let proposal witnesses post keys refusal =
     match List.filter (fun b -> VarSet.subset keys (owned b)) owners with
-    | [b] ->
+    | [b] when Strategy.is_enabled Strategy.export_precondition ->
       (try
          let keep, written = align_written b in
          let base = invariant_of [b] in
@@ -1098,7 +1089,7 @@ let check_hidden_extrema q ~can_export ~written ~brs rol sol residual =
                | [] when not (VarMap.mem v renaming) -> inverse
                | _ -> raise Not_found) (NumDefs.fvs_formula cell) VarMap.empty in
            let guard = List.map (NumDefs.hvsubst_atom inverse) cell in
-           if Strategy.on Strategy.export_precondition
+           if not check_strategy || Strategy.on Strategy.export_precondition
            then Some (Export {owner=b; guard; instantiated=cell; refusal})
            else None
          | _ -> None
@@ -1202,10 +1193,8 @@ let make_q_view ~op ~positive_b ~is_chiK ~add_b_vs_of ~b_vs ~b_qvs ~b_renaming
   recover_escaping;
 }
 
-let check_hidden_extrema_live q ~written ~brs ~rol ~sol residual =
-  match check_hidden_extrema q ~can_export:false ~written ~brs rol sol residual with
-  | Covered replaced -> replaced
-  | Export _ -> assert false
+let check_hidden_extrema_live q ~can_export ~written ~brs ~rol ~sol residual =
+  check_hidden_extrema q ~can_export ~check_strategy:false ~written ~brs rol sol residual
 
 (* 10 *)
 let strat q bvs b ans =
@@ -1874,6 +1863,35 @@ let call_input_samples q branches sites =
             if i = j then instance formals actuals else None) calls)
           (domains v conclusion)
       | _ -> []) branches
+
+(* An external package opening may demand a type before its captured
+   parameters are known. Keep the calls that constrain the input, infer
+   a proposal, then restore every opening for the next full pass. *)
+let opens_result_at_caller ~is_rec_exchi prem =
+  not (List.exists (function PredVarU _ -> true | _ -> false) prem) &&
+  List.exists (function PredVarB (i, _, _, _) -> is_rec_exchi i | _ -> false) prem
+
+(* Strip numeric guards from external callers of recursive predicates. Returns
+   [None] when no external caller carries a numeric guard. *)
+let strengthen_guarded_callers ~is_chiK brs =
+  let external_premise p =
+    not (List.exists (function PredVarU _ -> true | _ -> false) p) in
+  let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
+  let guarded_calls = map_some (fun (_, p, c) ->
+      let recursive_call = function
+        | PredVarU (i, _, _) -> not (is_chiK i)
+        | _ -> false in
+      if external_premise p && List.exists numeric p && List.exists recursive_call c
+      then Some (p, List.filter numeric p) else None) brs in
+  if guarded_calls = [] then None
+  else
+    let strengthen ((role, p, c) as row) =
+      if external_premise p then
+        let removed = concat_map (fun (guard, tests) ->
+            if subformula guard p then tests else []) guarded_calls in
+        role, formula_diff p removed, c
+      else row in
+    Some (List.map strengthen brs)
 
 (* Reject a recursive predicate whose unconditionally reached self-calls leave
    the recession cone of its unconditional linear guards. Only equations forced
@@ -3188,7 +3206,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
             if supplier_pass = None && iter_no >= jump_at && not !initstep &&
                !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
                not dissoc_abdsj && not !dropped_from_sol &&
-               Strategy.on Strategy.supplier_pass
+               Strategy.is_enabled Strategy.supplier_pass
             then Some (iter_no+1) else supplier_pass in
           finish supplier_pass rol2 sol2)
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in
@@ -3199,19 +3217,16 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     seen_lat_states := [];
     pass_count := 0;
     loop ~branches ~call_inputs ~jump_at:disj_step.(5) 0 empty_dl rolT solT [] in
-  (* An external package opening may demand a type before its captured
-     parameters are known. Keep the calls that constrain the input, infer
-     a proposal, then restore every opening for the next full pass. *)
   let opens_result_at_caller (_, prem, _) =
-    not (List.exists (function PredVarU _ -> true | _ -> false) prem) &&
-    List.exists (function PredVarB (i, _, _, _) -> is_rec_exchi i | _ -> false) prem in
+    opens_result_at_caller ~is_rec_exchi prem in
   let search brs =
     match start brs with
-    | Aux.Left (Type_sort, orig_e) as err when Strategy.on Strategy.call_inputs ->
+    | Aux.Left (Type_sort, orig_e) as err when Strategy.is_enabled Strategy.call_inputs ->
       preserve_reachable_assert err (fun () ->
           let saved_err_flags = Defs.save_solver_flags () in
           let callers, producers = List.partition opens_result_at_caller brs in
           let propose call_inputs =
+            ignore (Strategy.on Strategy.call_inputs);
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
             match fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
@@ -3263,28 +3278,16 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     try
       let result = match search brs with
         | Aux.Left (Type_sort, orig_e) as err
-          when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
+          when not !force_nodeadcode && Strategy.is_enabled Strategy.guardless_callers ->
           preserve_reachable_assert err (fun () ->
-              let external_premise p =
-                not (List.exists (function PredVarU _ -> true | _ -> false) p) in
-              let numeric = function Terms.A (Num_atom _) -> true | _ -> false in
-              let guarded_calls = map_some (fun (_, p, c) ->
-                  let recursive_call = function
-                    | PredVarU (i, _, _) -> not (q.is_chiK i)
-                    | _ -> false in
-                  if external_premise p && List.exists numeric p && List.exists recursive_call c
-                  then Some (p, List.filter numeric p) else None) brs in
-              if guarded_calls = [] then err else
-              let strengthen ((role, p, c) as row) =
-                if external_premise p then
-                  let removed = concat_map (fun (guard, tests) ->
-                      if subformula guard p then tests else []) guarded_calls in
-                  role, formula_diff p removed, c
-                else row in
-              let saved_err_flags = Defs.save_solver_flags () in
-              Trace.solve_retry "guardless_callers";
-              fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
-                (fun () -> search (List.map strengthen brs)))
+              match strengthen_guarded_callers ~is_chiK:q.is_chiK brs with
+              | None -> err
+              | Some strengthened ->
+                ignore (Strategy.on Strategy.guardless_callers);
+                let saved_err_flags = Defs.save_solver_flags () in
+                Trace.solve_retry "guardless_callers";
+                fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
+                  (fun () -> search strengthened))
         | result -> result in
       match result with
       | Aux.Left (_, e) -> raise e

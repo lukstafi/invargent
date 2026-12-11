@@ -152,27 +152,6 @@ let has_finite_model ?(force_search = false) poset cnj =
   | Error _ -> false
   | Ok cl -> model_exists ~force_search poset cl
 
-(* The three outcomes of the quantifier check for one derived edge. *)
-type ownership =
-  | Unchecked  (** No maximal variable is universal. *)
-  | Permitted
-  | Refused
-
-(* A variable of the edge is maximal when no other variable of the edge lies
-   to its right. Maximality is decided over all variables before the
-   universals are selected, so a later existential shields an earlier
-   universal. Every maximal universal must be permitted: a tie under
-   [Same_quant] or [Same_params] gets the same decision in either name order
-   (#385). *)
-let ownership q ~permitted vs =
-  let elems = VarSet.elements vs in
-  let maximal = List.filter (fun v ->
-      not (List.exists (fun w -> q.cmp_v w v = Right_of) elems)) elems in
-  match List.filter q.uni_v maximal with
-  | [] -> Unchecked
-  | unis -> if List.for_all (fun v -> VarSet.mem v permitted) unis then Permitted
-    else Refused
-
 module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   let sort = Order_sort
   let check_premise = true
@@ -264,7 +243,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
         else
           let vs = fvs_atom a in
           if VarSet.is_empty vs then None
-          else Some (ownership q ~permitted vs, a))
+          else Some (QuantScope.ownership q ~permitted vs, a))
       (all_implied_leqs cl)
 
   let violation a =
@@ -276,7 +255,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | Empty -> Empty
     | Closed cl as next ->
       List.iter (function
-          | Refused, a -> raise (violation a)
+          | QuantScope.Refused, a -> raise (violation a)
           | (Unchecked | Permitted), _ -> ())
         (consequences q ~permitted:avs state cl);
       next
@@ -316,7 +295,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | Empty -> Empty, []
     | Closed cl as next ->
       let storeable = List.filter_map (function
-          | Refused, a -> raise (violation a)
+          | QuantScope.Refused, a -> raise (violation a)
           | Permitted, a -> Some a
           | Unchecked, _ -> None)
           (consequences q ~permitted:bvs state cl) in
@@ -504,28 +483,11 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   (* {2 Abduction and negation elimination} *)
 
   let scope_ok q ~bvs ~upward_of u v =
-    let check_var w = VarSet.mem w bvs || not (q.uni_v w) in
     match u, v with
     | OVar v1, OVar v2 ->
-      if v1 = v2 then false
-      else
-        let b1 = VarSet.mem v1 bvs and b2 = VarSet.mem v2 bvs in
-        if b1 && b2 then
-          let right, left =
-            if q.cmp_v v1 v2 = Right_of then v1, v2 else v2, v1 in
-          upward_of left right
-          || q.cmp_v right left = Same_params
-          || q.cmp_v right left = Same_quant
-        else
-          let ok1 = check_var v1 and ok2 = check_var v2 in
-          if ok1 && ok2 then true
-          else if ok1 && q.uni_v v2 then
-            q.cmp_v v2 v1 = Left_of && upward_of v2 v1
-          else if ok2 && q.uni_v v1 then
-            q.cmp_v v1 v2 = Left_of && upward_of v1 v2
-          else false
+      v1 <> v2 && QuantScope.pair_ok q ~bvs ~upward_of v1 v2
     | OVar v1, (Bot | Top | Const _)
-    | (Bot | Top | Const _), OVar v1 -> check_var v1
+    | (Bot | Top | Const _), OVar v1 -> QuantScope.var_ok q ~bvs v1
     | (Bot | Top | Const _), (Bot | Top | Const _) -> false
 
   (* Collapse mutual [≤] into [=], choosing constants first, then [bvs], then
@@ -627,34 +589,18 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | Error _ -> true
     | Ok cl -> List.exists (fun d -> d <> [] && implies_cnj (Closed cl) d) discard
 
-  let validate_candidate q ~bvs ?(discard = []) ?(verif_cns = []) ?(validation = []) ans =
+  let validate_candidate q ~bvs ?discard ?verif_cns ?validation ans =
     let poset = P.poset () in
-    if implies_discard poset ans discard then None else
-    match satisfiable ans with
-    | Left _ -> None
-    | Right st_ans ->
-      (* Reject a candidate whose closure gives a universal outside [bvs] the
-         last word, such as an opened package's variable, so the search
-         backtracks here instead of failing later in the split. *)
-      let has_foreign_uni =
-        VarSet.exists (fun v -> q.uni_v v && not (VarSet.mem v bvs)) (fvs_formula ans) in
-      let refused =
-        has_foreign_uni &&
-        (match st_ans with
-         | Empty -> false
-         | Closed cl ->
-           List.exists (fun (own, _) -> own = Refused)
-             (consequences q ~permitted:bvs Empty cl)) in
-      if refused then None else
-      if not (List.for_all (fun st -> is_right (satisfiable ~state:st ans)) verif_cns)
-      then None else
-      let rec check_val acc = function
-        | [] -> Some (List.rev acc)
-        | (vs, st) :: rest ->
-          match satisfiable ~state:st ans with
-          | Left _ -> None
-          | Right st' -> check_val ((vs, st') :: acc) rest in
-      check_val [] validation
+    FiniteAbd.validate
+      ~implies_discard:(implies_discard poset)
+      ~satisfiable:(fun ?state f -> satisfiable ?state f)
+      ~fvs:fvs_formula
+      ~refuses_foreign:(function
+          | Empty -> false
+          | Closed cl ->
+            List.exists (fun (own, _) -> own = QuantScope.Refused)
+              (consequences q ~permitted:bvs Empty cl))
+      q ~bvs ?discard ?verif_cns ?validation ans
 
   (* Under the closure of [ans @ prem], adding [u ≤ v] derives [a ≤ b] iff
      [a ≤ u] and [v ≤ b] already hold. *)
@@ -719,45 +665,20 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   let abduct ~(settings : Settings.t) ~note q ~bvs ~upward_of ~nonparam_vars
       ~discard ~verif_cns brs =
     let poset = P.poset () in
-    let branches = List.map (fun (_, _, prem, concl) -> prem, concl) brs in
-    let live = List.filter (fun (_, concl) -> concl <> []) branches in
-    if live = [] then [], [] else
-    let validation = List.filter_map (fun (prem, concl) ->
-        match satisfiable (prem @ concl) with
-        | Right st -> Some (VarSet.union (fvs_formula prem) (fvs_formula concl), st)
-        | Left _ -> None) branches in
-    let refuse culprit =
-      let concl = match culprit with
-        | Some (_, concl) -> formula_of_sort concl
-        | None -> [] in
-      let lc = List.fold_left loc_union dummy_loc (List.map Terms.atom_loc concl) in
-      Terms.NoAnswer (Order_sort, "order abduction failed", None, lc) in
-    let ans =
-      JointAbd.run ~sort:Order_sort ~limit:settings.order_abd_fails
-        ~observe:settings.on_joint_stop ~note
-        ~taut:(fun ans -> ans = []) ~cut:Fun.id
-        ~attempt:(fun ~discard ~validation acc br ->
-            abd_simple ~steps:settings.order_abd_steps q ~bvs ~upward_of ~nonparam_vars
-              ~verif_cns ~discard ~validation acc br)
-        ~refuse ~discard ~validation [] live in
-    (* Collapse mutual [≤] into [=], then drop each atom whose removal keeps
-       every branch's conclusion implied, satisfiability, the verification
-       states and discard avoidance. *)
-    let preserves atoms =
-      not (implies_discard poset atoms discard) &&
-      is_right (satisfiable atoms) &&
-      List.for_all (fun st -> is_right (satisfiable ~state:st atoms)) verif_cns &&
-      List.for_all (fun (prem, concl) ->
+    FiniteAbd.joint ~sort:Order_sort ~name:"order"
+      ~limit:settings.order_abd_fails ~observe:settings.on_joint_stop ~note
+      ~satisfiable:(fun ?state f -> satisfiable ?state f)
+      ~fvs:fvs_formula ~formula_of_sort
+      ~implies_discard:(implies_discard poset)
+      ~branch_implies:(fun atoms prem concl ->
           match Cl.close poset (edges_of_formula (atoms @ prem)) with
           | Error _ -> false
-          | Ok cl -> implies_cnj (Closed cl) concl) live in
-    let rec trim kept = function
-      | [] -> List.rev kept
-      | a :: rest ->
-        let others = List.rev_append kept rest in
-        if preserves others then trim kept rest
-        else trim (a :: kept) rest in
-    [], trim [] (collapse_eqs q ~bvs poset ans)
+          | Ok cl -> implies_cnj (Closed cl) concl)
+      ~collapse:(collapse_eqs q ~bvs poset)
+      ~attempt:(fun ~discard ~validation acc br ->
+          abd_simple ~steps:settings.order_abd_steps q ~bvs ~upward_of ~nonparam_vars
+            ~verif_cns ~discard ~validation acc br)
+      ~discard ~verif_cns brs
 
   let abd ~settings q (call : Sort.abd_call) ~discard ~negatives brs =
     let flags = ref empty_solver_flags in

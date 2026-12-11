@@ -17,34 +17,33 @@ module Order_sort : Invargent_search.Sort.S
   with type atom = OrderDefs.atom
    and type state = OrderS.state
 
+(** The old lattice sort behind {!Invargent_search.Sort.S}. Not installed:
+    the tests compare the new library's lattice sort with it. *)
 module Lattice_sort : Invargent_search.Sort.S
   with type atom = LatticeDefs.atom
    and type state = LatticeS.state
 
 (** The sorts the new search runs, in the order [Num; Order; Lattice]. The
-    order entry is {!Invargent_search.OrderSort} over the declared poset. *)
+    order and lattice entries are {!Invargent_search.OrderSort} and
+    {!Invargent_search.LatticeSort} over their declared posets. *)
+module Sort_list : sig
+  val sorts : Invargent_search.Sort.packed list
+end
+
 val sorts : Invargent_search.Sort.packed list
 
 module Host : Invargent_search.Sort.HOST
 
 module Legacy : Invargent_search.Sort.LEGACY
+  with type proposal = Invariants.export
+
+val live_view : Invargent_search.Quantifier.t -> Invariants.q_view
+val raw_branches :
+  Invargent_search.Problem.raw_branch list ->
+  (bool * Terms.formula * Terms.formula) list
+val chi_subst_of_map :
+  Terms.answer Invargent_search.Problem.Pred.Map.t -> Invariants.chi_subst
 
 (** Snapshot existing CLI and test references into an immutable
     {!Invargent_search.Settings.t} record. *)
 val settings_of_globals : unit -> Invargent_search.Settings.t
-
-(** Entry point matching {!Invariants.solve}, using the rewritten search loop.
-    When [settings] is omitted, reads current settings via
-    {!settings_of_globals}. Commits existential packages to {!Terms.val-sigma} on
-    success and syncs {!Defs.solver_flags} and {!Invariants.last_solve_pass}
-    on both success and failure. *)
-val solve :
-  ?settings:Invargent_search.Settings.t ->
-  ?check_only:Defs.loc list ->
-  ?arms:Infer.arm_premise list ->
-  ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
-  ?written:(int * Terms.typ * Terms.formula) ->
-  uses_pos_assertions:bool ->
-  Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
-  (Terms.formula * Terms.formula) list ->
-  Defs.quant_ops * Terms.formula * Invariants.chi_subst

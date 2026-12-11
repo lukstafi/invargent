@@ -125,16 +125,31 @@ examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
 
-Only the Python standard library is needed.
+Only the Python standard library is needed. Every tool-capturing subprocess
+call reads raw bytes and decodes them as UTF-8 with `backslashreplace` and
+normalized LF newlines through `decode_output`, independent of locale, on
+both normal and timeout paths; `run_split` encodes `str` `stdin` as UTF-8.
+`invargent_rev` inspects `git status --porcelain -- src` as bytes so
+non-UTF-8 filenames do not fail. Every output text file is written as UTF-8,
+while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
 per program and writes export_only.csv. --compiler selects an existing
-binary and skips the build. The typing checker runs as usual. Counts come
-from the leading Horn comments for clauses, existential heads, quantified
-bodies and predicate descriptions, with a final (check-sat) required for
-a complete export. For an older compiler, explicit legacy checker
-headlines supply the verdict. The mode neither interprets the clauses nor
-solves them, and skips the answer and model checks.
+binary and skips the build. The typing checker runs as usual. Any
+published .smt2 file is validated against the content check regardless of
+exit status (exit 0, non-zero exit, or timeout); a file that fails it is a
+tool error and ends evaluation with exit 1 before writing tables. On a
+successful compiler run, horn_export records `yes` when the exported .smt2
+file exists and passes the content check, or `missing` when no file was
+published; non-zero exits and timeouts with no export (or a valid export)
+leave horn_export and the count cells blank. The content check requires
+valid UTF-8, a leading `;` comment block with exactly one `; Clauses:`,
+`; Existential heads:`, and `; Quantified bodies:` line, and a final
+`\n(check-sat)` line after stripping trailing whitespace. Counts come only
+from that leading comment block (`; pre_`, `; inv_`, `; post_` lines for
+predicates). For an older compiler, explicit legacy checker headlines
+supply the verdict. The mode neither parses nor solves SMT-LIB assertions,
+and skips the answer and model checks.
 
 With --entry any the script compares two starting points instead. Each
 ordinary CHC problem is exported a second time with -horn_entry any, which
@@ -152,9 +167,10 @@ in `any_export_note` and leaves `entries_differ` blank. Solver checks
 still run on the export. The comparison displays root preconditions only
 for names with a single signature. A passing `any`
 check predicts sat. Only a passing default check and reported failures
-at entry obligations predict unsat. An export is usable once its clause
-counts and final check-sat are present. A completed run without a usable
-`any` export gets one retry, and a timed-out run is recorded as incomplete.
+at entry obligations predict unsat. Each published export must pass the same leading-header and final
+`(check-sat)` content check; a file that fails it is a tool error. A
+completed run that leaves no `any` export gets one retry, and a timed-out
+run with no export is recorded without retrying.
 The comparison uses the solver's verdict line and checks models through
 `-horn_model`. It does not infer predictions from source annotations, parse
 arbitrary SMT-LIB beyond those S-expression binding forms, or validate an
@@ -269,20 +285,37 @@ def limits_line(args, *, include_chc=True):
     return "limits: " + ", ".join(parts)
 
 
+def decode_output(data):
+    r"""A tool's captured bytes as text, by the one rule every path uses.
+
+    The bytes are decoded as UTF-8 whatever the locale. A byte outside valid
+    UTF-8 becomes a `\xNN` escape, so output cut mid-character by a timeout
+    still decodes. Line endings translate as text mode does. `None`, a stream
+    left unread on timeout, becomes the empty string.
+
+    >>> decode_output("t10 → t10\r\n".encode("utf-8"))
+    't10 → t10\n'
+    >>> decode_output("t10 →".encode("utf-8")[:-1])
+    't10 \\xe2\\x86'
+    >>> decode_output(None)
+    ''
+    """
+    text = (data or b"").decode("utf-8", errors="backslashreplace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def run_split(cmd, timeout, cwd=None, stdin=None):
     """Run a command; return (status, stdout, stderr, seconds). The status
     is the exit code, or None on a timeout."""
     start = time.monotonic()
+    data = None if stdin is None else stdin.encode("utf-8")
     try:
-        p = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True,
-                           text=True, timeout=timeout)
-        return p.returncode, p.stdout, p.stderr, time.monotonic() - start
+        p = subprocess.run(cmd, cwd=cwd, input=data, capture_output=True,
+                           timeout=timeout)
+        status, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"")
-        out = out.decode() if isinstance(out, bytes) else out
-        err = (e.stderr or b"")
-        err = err.decode() if isinstance(err, bytes) else err
-        return None, out, err, time.monotonic() - start
+        status, out, err = None, e.stdout, e.stderr
+    return status, decode_output(out), decode_output(err), time.monotonic() - start
 
 
 def join_output(out, err):
@@ -306,8 +339,8 @@ def run(cmd, timeout, cwd=None, stdin=None):
 
 def first_line(cmd):
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        text = (out.stdout or out.stderr).strip()
+        out = subprocess.run(cmd, capture_output=True, timeout=30)
+        text = decode_output(out.stdout or out.stderr).strip()
         return text.splitlines()[0] if text else "?"
     except (OSError, subprocess.TimeoutExpired):
         return "not installed"
@@ -664,7 +697,11 @@ def undecided_or(status, out):
     return "fails"
 
 
-class CheckerToolError(Exception):
+class ToolError(Exception):
+    """A tool or Horn export content-check failure that invalidates the run."""
+
+
+class CheckerToolError(ToolError):
     """The checker could not run to a verdict."""
 
 
@@ -866,26 +903,46 @@ HEADER = {
     "quantified": re.compile(r"^; Quantified bodies: (\d+)\.?$", re.M),
     "predicates": re.compile(r"^; (?:pre|inv|post)_", re.M),
 }
+HEADER_PREFIXES = (
+    ("rules", "; Clauses:"),
+    ("existential", "; Existential heads:"),
+    ("quantified", "; Quantified bodies:"),
+)
 
 
-def horn_stats(path, *, require_complete=False):
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    if require_complete:
-        if not text.rstrip().endswith("\n(check-sat)"):
-            return None
-        text = "\n".join(itertools.takewhile(lambda line: line.startswith(";"),
-                                              text.splitlines()))
-        if any(len(HEADER[key].findall(text)) != 1
-               for key in ("rules", "existential", "quantified")):
-            return None
-    m = HEADER["rules"].search(text)
+def horn_stats(path):
+    """Validate a published Horn export's leading header and final
+    `(check-sat)`, and return its counts. Raises ToolError on failure."""
+    label = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError as e:
+        raise ToolError(f"{label}: Horn export is not valid UTF-8 ({e})") from e
+    if not text.rstrip().endswith("\n(check-sat)"):
+        raise ToolError(f"{label}: Horn export missing final (check-sat)")
+    header_lines = list(itertools.takewhile(lambda line: line.startswith(";"),
+                                            text.splitlines()))
+    header = "\n".join(header_lines)
+    matches = {}
+    bad = []
+    for key, prefix in HEADER_PREFIXES:
+        lines = [line for line in header_lines if line.startswith(prefix)]
+        m = HEADER[key].fullmatch(lines[0]) if len(lines) == 1 else None
+        if m is None:
+            bad.append(key)
+        else:
+            matches[key] = m
+    if bad:
+        raise ToolError(
+            f"{label}: Horn export header check failed ({', '.join(bad)})"
+        )
     return {
-        "predicates": len(HEADER["predicates"].findall(text)),
-        "rules": int(m.group(1)) if m else 0,
-        "queries": int(m.group(2)) if m else 0,
-        "existential": int(HEADER["existential"].search(text).group(1)),
-        "quantified": int(HEADER["quantified"].search(text).group(1)),
+        "predicates": len(HEADER["predicates"].findall(header)),
+        "rules": int(matches["rules"].group(1)),
+        "queries": int(matches["rules"].group(2)),
+        "existential": int(matches["existential"].group(1)),
+        "quantified": int(matches["quantified"].group(1)),
     }
 
 
@@ -919,10 +976,10 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
         res[col + "_time"] = "%.2f" % secs
         if v == "sat" and spec["model"]:
             model = os.path.join(work, col + ".model")
-            with open(model, "w") as f:
+            with open(model, "w", encoding="utf-8") as f:
                 f.write(stdout)
             if stderr:
-                with open(os.path.join(work, col + ".stderr"), "w") as f:
+                with open(os.path.join(work, col + ".stderr"), "w", encoding="utf-8") as f:
                     f.write(stderr)
             outcome, _, _ = run_horn_check(
                 checked_invargent_cmd(
@@ -1215,34 +1272,31 @@ def checker_items(out):
     return []
 
 
-def complete_horn(path):
-    """Recognise the header counts and final command of InvarGenT's export."""
+def check_horn_export(path):
+    """Return True if a valid Horn export exists at path, False if absent.
+    Raises ToolError if a file exists at path and fails the content check."""
     if not os.path.exists(path):
         return False
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    return text.rstrip().endswith("\n(check-sat)") and all(
-        HEADER[key].search(text) for key in ("rules", "existential", "quantified"))
+    horn_stats(path)
+    return True
 
 
 def export_and_check_answer(cmd, path, res, args, work):
     """Export the clauses and check InvarGenT's answer against them in one
-    invocation. Retry a completed run without an export. Return the last
+    invocation. Retry a completed run that leaves no export. A published
+    export that fails the content check raises ToolError. Return the last
     attempt's time."""
     label = os.path.basename(path)
     outcome, out, secs = run_horn_check(cmd, label, args, work)
-    complete = complete_horn(path)
-    if not complete:
+    exported = check_horn_export(path)
+    if not exported:
         if outcome != "timeout":
-            # A partial first file cannot count as the second run's export.
-            if os.path.exists(path):
-                os.unlink(path)
             outcome, out, secs = run_horn_check(cmd, label, args, work)
-            complete = complete_horn(path)
-        note = "%s: %s" % (label, "exported on a second try" if complete else "no complete export")
+            exported = check_horn_export(path)
+        note = "%s: %s" % (label, "exported on a second try" if exported else "no export")
         previous = res.get("any_export_note")
         res["any_export_note"] = previous + "; " + note if previous else note
-    return outcome, out, complete, secs
+    return outcome, out, exported, secs
 
 
 def entry_any(res, name, st, horn, solvers, flags, work, args):
@@ -1364,7 +1418,7 @@ def evaluate(row, args, solvers):
                 res["detail"] = headline[:160]
                 if checker_verdict is None:
                     res["invargent"] = "error"
-                    res["checker_error"] = res["detail"]
+                    res["tool_error"] = res["detail"]
                 else:
                     res["invargent"] = "checker rejects"
                     res["checker_verdict"] = checker_verdict
@@ -1380,14 +1434,14 @@ def evaluate(row, args, solvers):
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
         horn = os.path.join(work, name + ".smt2")
+        st = horn_stats(horn) if os.path.exists(horn) else None
         if args.export_only:
             if status == 0:
-                res["horn_export"] = "missing"
-                if os.path.exists(horn):
-                    st = horn_stats(horn, require_complete=True)
-                    res["horn_export"] = "incomplete" if st is None else "complete"
-                    if st is not None:
-                        res.update(st)
+                if st is not None:
+                    res["horn_export"] = "yes"
+                    res.update(st)
+                else:
+                    res["horn_export"] = "missing"
             return res
         signature_file = name + ".gadti"
         got = os.path.join(work, signature_file)
@@ -1412,9 +1466,8 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = ("yes" if signature is not None and
                                         signature_tokens(signature) ==
                                         signature_tokens(read_text(target, newline="")) else "no")
-        if res["invargent"] != "accepts" or not os.path.exists(horn):
+        if res["invargent"] != "accepts" or st is None:
             return res
-        st = horn_stats(horn)
         res.update({k: st[k] for k in st})
         horn_int = os.path.join(work, name + ".int.smt2")
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):
@@ -1427,7 +1480,8 @@ def evaluate(row, args, solvers):
                 ),
                 "answer_solves_int", args, work)
             res["answer_solves_int_time"] = "%.2f" % secs
-            if args.entry == "any" and not complete_horn(horn_int):
+            exported_int = check_horn_export(horn_int)
+            if args.entry == "any" and not exported_int:
                 horn_int = None
             else:
                 res["answer_solves_int"] = outcome
@@ -1444,8 +1498,9 @@ def evaluate(row, args, solvers):
                 and not (st["existential"] or st["quantified"]):
             entry_any(res, name, st, horn, solvers, flags, work, args)
         return res
-    except CheckerToolError as e:
-        res["checker_error"] = str(e)
+    except ToolError as e:
+        res["invargent"] = "error"
+        res["tool_error"] = str(e)
         return res
     finally:
         if not args.keep:
@@ -1577,8 +1632,10 @@ def needs_no_cycles(row, reached, *, full=False):
 
 def strategies():
     """The names -disable takes, as the binary lists them."""
-    out = subprocess.run([EXE, "-list_strategies"], capture_output=True,
-                         text=True, check=True).stdout
+    out = decode_output(
+        subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                       check=True).stdout
+    )
     return [line.split()[0] for line in out.splitlines() if line.strip()]
 
 
@@ -1812,7 +1869,7 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
         "run times out has no verdict to compare with, and is not ablated."]
-    with open(os.path.join(args.out, "ablation.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "ablation.csv"), "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.writer(f)
@@ -2063,7 +2120,7 @@ def recheck_timeouts(args):
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "budget_hints", "first_outcome", "flags",
               "fixture_sha256", "tags"]
-    with open(path, "w", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
@@ -2104,10 +2161,12 @@ def split_strategies(value):
 
 def invargent_rev():
     """The commit string written to the header of results.md and ablation.md."""
-    git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
-                                    capture_output=True, text=True).stdout.strip()
-    return git("rev-parse", "HEAD") + (
-        " (uncommitted changes)" if git("status", "--porcelain", "--", "src") else "")
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
+                                    capture_output=True).stdout.strip()
+    # Only whether status printed anything matters, so filenames stay raw bytes.
+    dirty = git("status", "--porcelain", "--", "src")
+    return decode_output(git("rev-parse", "HEAD")) + (
+        " (uncommitted changes)" if dirty else "")
 
 
 def header_matches_head(header):
@@ -2123,8 +2182,9 @@ def render_ablation(out_dir, header):
     # The strategies of the run are those its CSV names; the binary, when
     # built, adds its descriptions and the strategies no program reached.
     try:
-        listing = subprocess.run([EXE, "-list_strategies"], capture_output=True,
-                                 text=True).stdout.splitlines()
+        listing = decode_output(
+            subprocess.run([EXE, "-list_strategies"], capture_output=True).stdout
+        ).splitlines()
     except OSError:
         listing = []
     doc = dict(l.split(None, 1) for l in listing if l.strip())
@@ -2283,7 +2343,7 @@ def render_ablation(out_dir, header):
             "strategy off, one at a time"
             + (", with `-no_cycles` when tested," if has_no_cycles else "")
             + " and all at once.", ""]
-    with open(os.path.join(out_dir, "ablation.md"), "w") as f:
+    with open(os.path.join(out_dir, "ablation.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(out))
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
@@ -2816,7 +2876,7 @@ def write_entry_any(results, solvers, tc, args):
         header.append(limits_line(args))
     if not any(l.startswith("clause_comparison: ") for l in header):
         header.append("clause_comparison: alpha-normalized")
-    with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "entry_any.csv"), "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -2830,7 +2890,7 @@ def write_entry_any(results, solvers, tc, args):
                 row[field] = "; ".join(items)
                 row[field + "_json"] = json.dumps(items) if items else ""
             w.writerow(row)
-    with open(os.path.join(args.out, "entry_any.md"), "w") as f:
+    with open(os.path.join(args.out, "entry_any.md"), "w", encoding="utf-8") as f:
         f.write(entry_any_markdown(rs, solvers, header))
     print("Wrote %s/entry_any.{csv,md}" % args.out, file=sys.stderr)
 
@@ -2884,7 +2944,7 @@ def render_entry_any(out_dir):
         md = entry_any_markdown(records, solvers, header)
     except ValueError as e:
         sys.exit("Cannot render %s: %s" % (path, e))
-    with open(os.path.join(out_dir, "entry_any.md"), "w") as f:
+    with open(os.path.join(out_dir, "entry_any.md"), "w", encoding="utf-8") as f:
         f.write(md)
     print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
 
@@ -3052,7 +3112,7 @@ def main():
         for fut in concurrent.futures.as_completed(futures):
             r = fut.result()
             results.append(r)
-            outcome = "error" if "checker_error" in r else r["invargent"]
+            outcome = "error" if "tool_error" in r else r["invargent"]
             print("%-40s %-16s %s" % (r["program"], outcome,
                                       " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)
                                       + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
@@ -3060,10 +3120,10 @@ def main():
                   file=sys.stderr)
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
-    errors = [r for r in results if "checker_error" in r]
+    errors = [r for r in results if "tool_error" in r]
     if errors:
         for r in errors:
-            print(f"error: {r['program']}: {r['checker_error']}", file=sys.stderr)
+            print(f"error: {r['program']}: {r['tool_error']}", file=sys.stderr)
         return 1
     os.makedirs(args.out, exist_ok=True)
     if args.export_only:
@@ -3083,16 +3143,16 @@ def main():
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
         + ["flags", "fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
     limits = limits_line(args)
-    with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "results.csv"), "w", encoding="utf-8", newline="") as f:
         for l in tc + [limits]:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in results:
             w.writerow(r)
-    with open(os.path.join(args.out, "results.md"), "w") as f:
+    with open(os.path.join(args.out, "results.md"), "w", encoding="utf-8") as f:
         f.write(markdown(results, solvers, tc, args))
-    with open(os.path.join(args.out, "toolchain.txt"), "w") as f:
+    with open(os.path.join(args.out, "toolchain.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(tc + [limits]) + "\n")
     print("Wrote %s/results.{csv,md}" % args.out, file=sys.stderr)
 

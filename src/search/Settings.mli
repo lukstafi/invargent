@@ -74,8 +74,9 @@ type t = {
   nodeadcode : bool;
   (** Reject unreachable source arms when no observer callback overrides it. *)
   supplier_pass : unit -> bool;
-  (** Consulted only when the supplier-pass conditions hold, so the strategy
-      is marked reached only when tested. *)
+  (** Whether the supplier-pass strategy is enabled, queried without marking
+      it reached; numeric convergence marks reach when tighter supplier caps
+      are proposed. *)
 }
 
 (** Default settings matching the old search's defaults, with [supplier_pass]

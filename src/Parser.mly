@@ -168,6 +168,13 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
         App (ExLam (!extype_id, cases, lc), cond, lc))
   else App (Lam ((), cases, lc), cond, lc)
 
+let split_expr is_ex scrutinee q_loc whole_loc =
+  let arm = [One q_loc, [], Hole (Cases whole_loc, q_loc)] in
+  let fn =
+    if is_ex then (incr extype_id; ExLam (!extype_id, arm, q_loc))
+    else Lam ((), arm, q_loc) in
+  App (fn, scrutinee, whole_loc)
+
 type parsed_item =
   | Ready of Terms.struct_item
   | RawValConstr of
@@ -360,7 +367,7 @@ let finalize_program raw_items =
                    List.map (resolve_local_schemes VarSet.empty) tests, loc)
       | Ready item -> item
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
-        NumDefs.locate_poly_limit (cns_str n) loc @@ fun () ->
+        NumDefs.locate_size_limit (cns_str n) loc @@ fun () ->
         let lattice = !cur_lattice in
         let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
         let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
@@ -446,8 +453,8 @@ let finalize_program raw_items =
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
 %nonassoc LPAREN LBRACKET
 
-%start program typ formula cn_branches
-%type <Terms.struct_item list> program
+%start program signature typ formula cn_branches
+%type <Terms.struct_item list> program signature
 %type <Terms.typ> simple_typ typ
 %type <Terms.formula> formula
 %type <(Terms.formula * Terms.formula) list> cn_branches
@@ -583,6 +590,8 @@ num_term:
     { $1 }
   | num_term PLUS num_prod
     { NumDefs.add $1 $3 }
+  | num_term MINUS num_prod
+    { NumDefs.diff $1 $3 }
 ;
 
 num_term_nostar:
@@ -590,6 +599,8 @@ num_term_nostar:
     { $1 }
   | num_term_nostar PLUS num_factor
     { NumDefs.add $1 $3 }
+  | num_term_nostar MINUS num_factor
+    { NumDefs.diff $1 $3 }
 ;
 
 num_atom:
@@ -664,6 +675,10 @@ expr:
         App (ExLam (!extype_id, List.rev $5,
                   make_loc (rhs_start_pos 3) (rhs_end_pos 5)),
              $2, get_loc ()) }
+  | MATCH expr WITH QUESTION
+      { split_expr false $2 (rhs_loc 4) (get_loc ()) }
+  | EMATCH expr WITH QUESTION
+      { split_expr true $2 (rhs_loc 4) (get_loc ()) }
   | MATCH expr error
       { unclosed "match" 1 "with" 3 }
   | EMATCH expr error
@@ -744,7 +759,7 @@ simple_expr:
   | STRING
       { String ($1, get_loc ()) }
   | QUESTION
-      { Hole (get_loc ()) }
+      { Hole (Fill, get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN
@@ -936,6 +951,9 @@ formula:
   | alien_atom
       { [A $1] }
   | FALSE    { [CFalse (get_loc ())] }
+  | UIDENT
+      { if $1 = "FALSE" then [CFalse (get_loc ())]
+        else syntax_error ("unexpected identifier " ^ $1 ^ " in formula") 1 }
 ;
 
 formula_logand_list:
@@ -991,7 +1009,7 @@ lident_list:
       { VNam (name_sort 3 $3, $3) :: $1 }
 ;
 
-structure_item_raw:
+decl_item_raw:
   | opt_docucomment ORDER order_chains
       { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
   | opt_docucomment ORDER error
@@ -1030,6 +1048,20 @@ structure_item_raw:
 	  "lacking constructor identifier" 3 }
   | opt_docucomment DATACONS UIDENT error
       { unclosed "datacons" 2 ":" 4 }
+  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
+      {
+        if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
+        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
+  | opt_docucomment DATATYPE COLON
+      { syntax_error
+	  "lacking type identifier" 3 }
+  | opt_docucomment DATATYPE UIDENT
+      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+;
+
+structure_item_raw:
+  | decl_item_raw
+      { $1 }
   | opt_docucomment
     TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ_star_list
       LONGARROW typ
@@ -1043,10 +1075,6 @@ structure_item_raw:
         let vs, phi = $7 in
         RawValConstr ($1, n, vs, phi, [], $8,
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
-  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
-      {
-        if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
-        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
       {
         if List.length ($7) = 1 then Hashtbl.add unary_typs ($3) ();
@@ -1055,11 +1083,6 @@ structure_item_raw:
       {
         if List.length ($6) = 1 then Hashtbl.add unary_typs ($4) ();
         Ready (PrimTyp ($1, CNam ($4), List.rev ($6), $8, get_loc ())) }
-  | opt_docucomment DATATYPE COLON
-      { syntax_error
-	  "lacking type identifier" 3 }
-  | opt_docucomment DATATYPE UIDENT
-      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT
       { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT EQUAL STRING
@@ -1151,6 +1174,40 @@ structure_item_list:
 program:
   | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
   | structure_item_list EOF { finalize_program (List.concat (List.rev $1)) }
+;
+
+sig_item_raw:
+  | decl_item_raw
+      { $1 }
+  | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list
+      { if List.length $6 = 1 then Hashtbl.add unary_typs $4 ();
+        Ready (PrimTyp ($1, CNam $4, List.rev $6, $4, get_loc ())) }
+  | opt_docucomment EXTERNAL TYPE UIDENT
+      { Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
+  | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
+      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
+  | opt_docucomment EXTERNAL LIDENT_RESERVED lident COLON opt_constr_intro typ
+      { if $3 <> "val" then syntax_error ("expected val, got " ^ $3) 3;
+        Ready (PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $4, get_loc ())) }
+  | opt_docucomment LIDENT_RESERVED lident COLON opt_constr_intro typ
+      { if $2 <> "val" then syntax_error ("expected val, got " ^ $2) 2;
+        Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Right $3, get_loc ())) }
+;
+
+sig_item:
+  | sig_item_raw
+      { let res = List.map (fun it -> Ready it) (List.rev !more_items) @ [ $1 ] in
+        more_items := []; res }
+;
+
+sig_item_list:
+  | sig_item    { [ $1 ] }
+  | sig_item_list sig_item { $2 :: $1 }
+;
+
+signature:
+  | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | sig_item_list EOF { finalize_program (List.concat (List.rev $1)) }
 ;
 
 lident:

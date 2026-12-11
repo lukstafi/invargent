@@ -23,9 +23,30 @@ let large_rational_product () =
     | name :: rest -> List.fold_left (fun t v -> add t (variable v)) (variable name) rest
     | [] -> assert false in
   let term = add (Mul [factor xs; factor ys]) (Cst (1, 1)) in
-  assert_raises (Report_toplevel (poly_limit_msg, None))
+  assert_raises (Projection_limit Expansion)
     (fun () -> ignore (term_sort term));
   xs @ ys, source, term
+
+let small_products =
+  let n = VNam (Int_sort, "n") and x = VNam (Num_sort, "x") in
+  let i name = Lin (1, 1, VNam (Int_sort, name))
+  and q name = Lin (1, 1, VNam (Num_sort, name)) in
+  [
+    Mul [Add [Lin (2, 3, n); Lin (4, 3, VNam (Int_sort, "m"))];
+         Add [Lin (3, 2, VNam (Int_sort, "k")); Lin (9, 2, VNam (Int_sort, "l"))]];
+    Mul [Add [Lin (2, 3, n); Cst (4, 3)]; Add [Lin (3, 4, VNam (Int_sort, "k")); Cst (9, 4)]];
+    Mul [Add [Lin (1, 2, n); Cst (1, 2)]; Cst (2, 1)];
+    Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (6, 1)];
+    Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (3, 1)];
+    Mul [Add [q "x"; i "n"]; Add [q "x"; Lin (-1, 1, n)]];
+    Mul [Add [i "n"; Lin (-1, 1, n)]; Lin (1, 2, x)];
+    Mul [Cst (1, 2); Cst (4, 1); Lin (1, 2, n)];
+    Mul [];
+    Add [Mul [q "x"; q "y"]; Lin (1, 1, n)];
+    Mul [Add [q "x"; Cst (1, 1)]; Add [q "y"; Cst (1, 1)]];
+    Mul [q "x"; q "y"];
+    Mul [q "y"; q "x"];
+  ]
 
 let tests = "Terms" >::: [
   "quantified bindings respect the prefix after composition" >::
@@ -538,7 +559,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* Adding one makes exact classification expand the product. *)
       let big_poly = add (Mul [Add xs; Add ys]) (Cst (1, 1)) in
       let big_typ = Alien (Num_term big_poly) in
-      assert_raises (Report_toplevel (poly_limit_msg, None))
+      assert_raises (Projection_limit Expansion)
         (fun () -> ignore (typ_sort big_typ));
       assert_equal (Some big_poly) (num_term_of big_typ);
       assert_equal
@@ -662,31 +683,104 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         ];
       (* On products small enough to expand, the factored classification
          agrees with the expanded polynomial. *)
-      let i name = Lin (1, 1, VNam (Int_sort, name))
-      and q name = Lin (1, 1, VNam (Num_sort, name)) in
-      let small = [
-        Mul [Add [Lin (2, 3, n); Lin (4, 3, VNam (Int_sort, "m"))];
-             Add [Lin (3, 2, VNam (Int_sort, "k")); Lin (9, 2, VNam (Int_sort, "l"))]];
-        Mul [Add [Lin (2, 3, n); Cst (4, 3)]; Add [Lin (3, 4, VNam (Int_sort, "k")); Cst (9, 4)]];
-        Mul [Add [Lin (1, 2, n); Cst (1, 2)]; Cst (2, 1)];
-        Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (6, 1)];
-        Mul [Add [Lin (1, 2, n); Cst (1, 3)]; Cst (3, 1)];
-        Mul [Add [q "x"; i "n"]; Add [q "x"; Lin (-1, 1, n)]];
-        Mul [Add [i "n"; Lin (-1, 1, n)]; Lin (1, 2, x)];
-        Mul [Cst (1, 2); Cst (4, 1); Lin (1, 2, n)];
-        Mul [];
-      ] in
       List.iter (fun t ->
           let expanded = if integer_poly (poly_of_term t) then Int_sort else Num_sort in
           assert_equal ~msg:(pr_to_str pr_term t) ~printer:sort_str expanded (term_sort t))
-        small);
+        small_products);
+
+  "#439: nonlinearity is read from degrees" >::
+    (fun () ->
+      let var sort prefix i = VNam (sort, Printf.sprintf "%s%d" prefix i) in
+      let sum n prefix =
+        Add (List.init n (fun i -> Lin (1, 1, var Num_sort prefix i))) in
+      let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y")
+      and z = VNam (Num_sort, "z") and n = VNam (Int_sort, "n")
+      and m = VNam (Int_sort, "m") in
+      let cancelled = Add [Lin (1, 1, x); Lin (-1, 1, x)] in
+      let p65 = Mul [sum 65 "x"; sum 65 "y"] in
+      let p65_other = Mul [sum 65 "u"; sum 65 "v"] in
+      let p65_deg3 = Mul [sum 65 "x"; sum 65 "y"; Lin (1, 1, z)] in
+      let expanded64 =
+        List.concat_map (fun i ->
+            List.init 64 (fun j ->
+                Mul [Lin (1, 1, var Num_sort "x" i); Lin (1, 1, var Num_sort "y" j)]))
+          (List.init 64 Fun.id) in
+      let q_extra = Mul [Lin (1, 1, z); Lin (1, 1, z)] in
+      let x0 = var Num_sort "x" 0 and y0 = var Num_sort "y" 0 in
+      List.iter (fun (label, expected, t) ->
+          assert_equal ~msg:label ~printer:string_of_bool expected (is_nonlinear_term t))
+        [
+          "65x65 product", true, p65;
+          "linear plus 65x65 product", true, Add [Lin (1, 1, n); p65];
+          "zero factor before 65x65 product", false, Mul [cancelled; p65];
+          "scaled 65-term sum", false, Mul [Cst (2, 1); sum 65 "x"];
+          "cancelling bilinear terms", false,
+          Add [Mul [Lin (1, 1, x); Lin (1, 1, y)]; Mul [Lin (-1, 1, x); Lin (1, 1, y)]];
+          "cancelling pair before 4096-monomial sum preserves order", true,
+          Add (q_extra :: scale_term (-1) 1 q_extra :: expanded64);
+          "nested cancelling pair after 4096-monomial sum preserves grouping", true,
+          Add [Add expanded64; Add [q_extra; scale_term (-1) 1 q_extra]];
+          "product affine part dropped before merging into 4096-monomial sum", true,
+          Add [Lin (-1, 1, y0); Mul [Add [Lin (1, 1, x0); Cst (1, 1)]; Lin (1, 1, y0)];
+               Add expanded64];
+        ];
+      List.iter (fun (label, expected, t1, t2) ->
+          assert_equal ~msg:label ~printer:string_of_bool expected (is_nonlinear_diff t1 t2))
+        [
+          "linear minus 65x65 product", true, Lin (1, 1, n), p65;
+          "65x65 product minus linear", true, p65, Lin (1, 1, n);
+          "degree 3 product minus degree 2 product", true,
+          p65_deg3, Mul [Lin (1, 1, x); Lin (1, 1, y)];
+          "identical 65x65 products", false, p65, p65;
+          "linear shift of identical 65x65 products", false,
+          Add [Lin (1, 1, n); p65], Add [Lin (1, 1, m); p65];
+          "expanded 64x64 sum minus linear variable", true,
+          Add expanded64, Lin (1, 1, z);
+          "pivoted monomial minus linear plus 4095 monomials", true,
+          List.hd expanded64, Add (Lin (1, 1, z) :: List.tl expanded64);
+          "commuted product cancellation", false,
+          Mul [Lin (1, 1, x); Lin (1, 1, y)], Mul [Lin (1, 1, y); Lin (1, 1, x)];
+          "nonlinear part cancels leaving linear", false,
+          Mul [Add [Lin (1, 1, x); Cst (1, 1)]; Add [Lin (1, 1, y); Cst (1, 1)]],
+          Mul [Lin (1, 1, x); Lin (1, 1, y)];
+        ];
+      (* On terms and pairs small enough to expand, degree-based checks
+         agree with expanded polynomials. *)
+      List.iter (fun t ->
+          let expanded = is_nonlinear_poly (poly_of_term t) in
+          assert_equal ~msg:(pr_to_str pr_term t) ~printer:string_of_bool
+            expanded (is_nonlinear_term t))
+        small_products;
+      List.iter (fun a ->
+          List.iter (fun b ->
+              let diff = add_poly (poly_of_term a)
+                  (scale_poly (Num.num_of_int (-1)) (poly_of_term b)) in
+              let label = Printf.sprintf "%s - %s" (pr_to_str pr_term a) (pr_to_str pr_term b) in
+              assert_equal ~msg:label ~printer:string_of_bool
+                (is_nonlinear_poly diff) (is_nonlinear_diff a b))
+            small_products)
+        small_products;
+      (* Two distinct products of equal degree >= 2 still expand, because
+         their monomials could cancel. *)
+      assert_raises (Projection_limit Expansion)
+        (fun () -> ignore (is_nonlinear_term (Add [p65; p65_other])));
+      assert_raises (Projection_limit Expansion)
+        (fun () -> ignore (is_nonlinear_diff p65 p65_other)));
 
   "#439: a sum of large products still reaches the expansion limit" >::
     (fun () ->
       let sum prefix = Add (List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "%s%d" prefix i)))) in
       (* Monomials of different summands can cancel, so the sum is expanded. *)
       let t = Add [Mul [sum "x"; sum "y"]; Mul [sum "u"; sum "v"]] in
-      assert_raises (Report_toplevel (poly_limit_msg, None)) (fun () -> ignore (term_sort t)));
+      assert_raises (Projection_limit Expansion) (fun () -> ignore (term_sort t));
+      (* A linear sum over more than max_poly_monomials distinct variables hits add_poly's cap. *)
+      let many = Add (List.init (max_poly_monomials + 1)
+                        (fun i -> Lin (1, 1, VNam (Int_sort, Printf.sprintf "n%d" i)))) in
+      assert_raises (Projection_limit Expansion) (fun () -> ignore (poly_of_term many));
+      (* Printing an undirected extremum falls back when its zero probe hits the cap. *)
+      let printed = pr_to_str NumDefs.pr_atom (Opti (t, Cst (1, 1), dummy_loc)) in
+      assert_bool ("expected factored max form, got: " ^ printed)
+        (String.starts_with ~prefix:"0=max" printed));
 
   "#439: source sort checks report the expansion limit at the item" >::
     (fun () ->
@@ -697,11 +791,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         reset_state ();
         Fun.protect ~finally:reset_state (fun () ->
             Parser.program Lexer.token (Lexing.from_string source)) in
+      let expected name =
+        "numerical solving exceeded its expansion limit of 4096 monomials \
+         in the definition of " ^ name in
       List.iter (fun (name, line, source) ->
           match parse source with
-          | exception Report_toplevel (msg, Some loc)
-            when msg = poly_limit_msg ^ " in the definition of " ^ name ->
+          | exception Report_toplevel (msg, Some loc) when msg = expected name ->
             assert_equal ~msg:name ~printer:string_of_int line loc.beg_pos.Lexing.pos_lnum
+          | exception Report_toplevel (msg, _) ->
+            assert_failure ("expected the located expansion limit for " ^ name ^ ", got: " ^ msg)
           | _ -> assert_failure ("expected the located expansion limit for " ^ name))
         [
           (* An integer index needs the exact sort of its rational operand. *)
@@ -713,6 +811,118 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             pre vars product;
         ]);
 
+  "#479: binary subtraction parses in numeric type indices and formulas" >::
+    (fun () ->
+      let var s name = Lin (1, 1, VNam (s, name)) in
+      let n = var Int_sort "n" and m = var Int_sort "m"
+      and k = var Int_sort "k" and l = var Int_sort "l"
+      and x = var Num_sort "x" in
+      let same_poly t1 t2 =
+        let mons, cst = poly_of_term (diff t1 t2) in
+        MonMap.is_empty mons && Num.sign_num cst = 0 in
+      let parse_rhs expr =
+        match Parser.formula Lexer.token (Lexing.from_string ("i = " ^ expr)) with
+        | [A (Num_atom (Eq (_, rhs, _)))] -> rhs
+        | _ -> assert_failure ("expected numeric equation for: " ^ expr) in
+      let assert_same_poly expr expected =
+        let actual = parse_rhs expr in
+        assert_bool
+          (Printf.sprintf "%s parsed as %s, expected %s"
+             expr (pr_to_str pr_term actual) (pr_to_str pr_term expected))
+          (same_poly actual expected) in
+      List.iter (fun (expr, expected) -> assert_same_poly expr expected)
+        [
+          "n - m", diff n m;
+          "n - 1", diff n (Cst (1, 1));
+          "(n) * (m) - (n) * (m)", Cst (0, 1);
+          "(x + 1) * (y + 2) - (x + 1) * (y + 1)", add x (Cst (1, 1));
+          "n - m - k", diff (diff n m) k;
+          "n - m + k", add (diff n m) k;
+          "n - (m - k)", add (diff n m) k;
+          "n - 2 * m", diff n (Lin (2, 1, VNam (Int_sort, "m")));
+          "n - 2 m", diff n (Lin (2, 1, VNam (Int_sort, "m")));
+          "n * m - k * l", diff (Mul [n; m]) (Mul [k; l]);
+          "n - 1/2", diff n (Cst (1, 2));
+          "n - (1/2) * m", diff n (Lin (1, 2, VNam (Int_sort, "m")));
+          "n - -m", add n m;
+          "n - -1", add n (Cst (1, 1));
+          "n - - 1", add n (Cst (1, 1));
+          "n - -(m + k)", add n (add m k);
+          "-n - m", diff (scale_term (-1) 1 n) m;
+          "-(n) * (m) - (n) * (m)", Mul [Cst (-2, 1); n; m];
+          Printf.sprintf "n - %d" min_int, add n (Add [Cst (max_int, 1); Cst (1, 1)]);
+        ];
+      (match Parser.formula Lexer.token (Lexing.from_string "n - m <= k - l") with
+       | [A (Num_atom (Leq (lhs, rhs, _)))] ->
+         assert_bool "leq lhs is n - m" (same_poly lhs (diff n m));
+         assert_bool "leq rhs is k - l" (same_poly rhs (diff k l))
+       | _ -> assert_failure "expected single numeric inequality");
+      (match Parser.formula Lexer.token (Lexing.from_string "n - 1 = max (m - 1, k - 2)") with
+       | [A (Num_atom (Opti (a, b, _)))] ->
+         assert_bool "max arm 1 is m - n" (same_poly a (diff m n));
+         assert_bool "max arm 2 is k - n - 1" (same_poly b (diff (diff k n) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Opti atom");
+      (match Parser.formula Lexer.token (Lexing.from_string "n - 1 <= max (m - 1, k - 2)") with
+       | [A (Num_atom (Subopti (a, b, _)))] ->
+         assert_bool "leq max arm 1 is n - m" (same_poly a (diff n m));
+         assert_bool "leq max arm 2 is n - k + 1" (same_poly b (add (diff n k) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Subopti atom for <= max");
+      (match Parser.formula Lexer.token (Lexing.from_string "min (m - 1, k - 2) <= n - 1") with
+       | [A (Num_atom (Subopti (a, b, _)))] ->
+         assert_bool "min <= arm 1 is m - n" (same_poly a (diff m n));
+         assert_bool "min <= arm 2 is k - n - 1" (same_poly b (diff (diff k n) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Subopti atom for min <=");
+      (* Unparenthesised subtraction in constructor arguments keeps * as separator. *)
+      reset_state ();
+      let prog = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string
+            "datatype Box : int\n\
+             datacons Mk : ∀n, m. Integer n - 1 * Integer m - n ⟶ Box (n - m)\n\
+             let rec zero : ∀x, y. Num ((x) * (y)) → Integer ((x) * (y) - (x) * (y)) = fun _ -> 0")) in
+      (match prog with
+       | [TypConstr _;
+          ValConstr (_, CNam "Mk", _, phi, [TCons (c1, [a1]); TCons (c2, [a2])], _, [res_v], _);
+          LetRecVal (_, "zero", _, Some (_, [], Fun (_, TCons (c3, [res_idx]))), _, _)]
+         when c1 = integertype && c2 = integertype && c3 = integertype ->
+         (match num_term_of a1, num_term_of a2, num_term_of res_idx with
+          | Some t1, Some t2, Some t3 ->
+            assert_bool "first arg index is n - 1" (same_poly t1 (diff n (Cst (1, 1))));
+            assert_bool "second arg index is m - n" (same_poly t2 (diff m n));
+            assert_bool "zero return index cancels to 0" (same_poly t3 (Cst (0, 1)))
+          | _ -> assert_failure "expected numeric index arguments");
+         assert_bool "Mk result index is n - m"
+           (List.exists (function
+               | Eqty (lhs, TVar v, _) when v = res_v ->
+                 (match num_term_of lhs with
+                  | Some t -> same_poly t (diff n m)
+                  | None -> false)
+               | _ -> false) phi)
+       | _ -> assert_failure "expected Box, Mk with two arguments, and zero");
+      (* The large parenthesised product difference from #479 parses in both Num and Integer. *)
+      let xs = List.init 65 (Printf.sprintf "x%d")
+      and ys = List.init 65 (Printf.sprintf "y%d") in
+      let vars = String.concat ", " (xs @ ys) in
+      let prod = Printf.sprintf "(%s) * (%s)"
+          (String.concat " + " xs) (String.concat " + " ys) in
+      let parse_prog src =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            Parser.program Lexer.token (Lexing.from_string src)) in
+      ignore (parse_prog (Printf.sprintf
+        "let rec id : ∀%s. Num (%s) → Num (%s - %s) = fun v -> v"
+        vars prod prod prod));
+      let pre = "external let pre : Integer 0 = \"0\"\n" in
+      match parse_prog (Printf.sprintf
+        "%slet rec zero : ∀%s. Num (%s) → Integer (%s - %s) = fun v -> assert false"
+        pre vars prod prod prod) with
+      | exception Report_toplevel (msg, Some loc)
+        when msg = "numerical solving exceeded its expansion limit of 4096 \
+                    monomials in the definition of zero" ->
+        assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum
+      | exception Report_toplevel (msg, _) ->
+        assert_failure ("expected located expansion limit rather than: " ^ msg)
+      | _ -> assert_failure "expected located expansion limit rather than a syntax error");
+
   "an equality between integer variables has the numeric sort class" >::
     (fun () ->
       let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
@@ -721,6 +931,111 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal ~printer:sort_str Num_sort (atom_sort atom);
       assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
         [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
+
+  "#477: function types inside tuples and multi-argument constructors round-trip" >::
+    (fun () ->
+      let parse_val_typ prelude val_decl =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            let items = InvarGenT.parse_signature
+                (Lexing.from_string (prelude ^ "\n" ^ val_decl)) in
+            match List.rev items with
+            | PrimVal (_, _, (_, _, ty), _, _) :: _ -> ty, pr_to_str pr_ty ty
+            | _ -> assert_failure ("expected val item in: " ^ val_decl)) in
+      let a = TVar (VNam (Type_sort, "a"))
+      and b = TVar (VNam (Type_sort, "b"))
+      and c = TVar (VNam (Type_sort, "c")) in
+      let prelude = "datatype Wrap : type\ndatatype Pair : type * type" in
+      (* Single-argument constructor keeps one pair of parentheses. *)
+      let ty_wrap = TCons (CNam "Wrap", [Fun (a, b)]) in
+      let s_wrap = pr_to_str pr_ty ty_wrap in
+      assert_equal ~printer:Fun.id "Wrap (a → b)" s_wrap;
+      let parsed_wrap, _ = parse_val_typ prelude ("val f : ∀a, b. " ^ s_wrap) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_wrap parsed_wrap;
+      (* Multi-argument constructor and tuple parenthesize arrow arguments because
+         COMMA binds more tightly than ARROW in the source grammar. *)
+      let ty_pair = TCons (CNam "Pair", [Fun (a, b); Fun (b, c)]) in
+      let s_pair = pr_to_str pr_ty ty_pair in
+      assert_equal ~printer:Fun.id "Pair ((a → b), (b → c))" s_pair;
+      let parsed_pair, _ = parse_val_typ prelude ("val f : ∀a, b, c. " ^ s_pair) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_pair parsed_pair;
+      let ty_tup = TCons (tuple, [Fun (a, b); c]) in
+      let s_tup = pr_to_str pr_ty ty_tup in
+      assert_equal ~printer:Fun.id "((a → b), c)" s_tup;
+      let parsed_tup, _ = parse_val_typ prelude ("val f : ∀a, b, c. " ^ s_tup) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_tup parsed_tup;
+      (* Existential in a tuple stays distinct from an existential over a tuple. *)
+      let parsed_ex_tup, s_ex_tup = parse_val_typ prelude "val f : ∀b. (∃a.a, b)" in
+      (match parsed_ex_tup with
+       | TCons (CNam "Tuple", [TCons (Extype _, _); TVar _]) -> ()
+       | _ -> assert_failure ("expected tuple of existential and var, got: " ^ s_ex_tup));
+      (* Signature parser accepts every printed item kind and rejects bad forms. *)
+      let full_sig =
+        "order Low ≤ High\n\
+         lattice Read, Write\n\
+         (** doc *)\n\
+         datatype Box : type * int\n\
+         external type Matrix : int * int\n\
+         external type Token\n\
+         datacons Mk : ∀a, n[0 ≤ n].a * Integer n ⟶ Box (a, n)\n\
+         external raw : ∀n. Integer n → Token\n\
+         external val prim : ∀n, e[0 ≤ n ∧ Read ≤ e]. Integer n → Matrix (n, n)\n\
+         val run : ∀o, a[Low ≤ o]. Box (a, 0) → ((a → a), Token)" in
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          let items = InvarGenT.parse_signature (Lexing.from_string full_sig) in
+          assert_bool "full signature yields items" (List.length items >= 9));
+      let expect_sig_error label text =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            match InvarGenT.parse_signature (Lexing.from_string text) with
+            | _ -> assert_failure ("expected signature parse failure for " ^ label)
+            | exception Report_toplevel _ -> ()) in
+      (* Emitted FALSE guard round-trips through pr_signature and parse_signature. *)
+      let false_item =
+        IPrimVal (None, "never",
+                  ([VNam (Type_sort, "a")], [CFalse dummy_loc],
+                   Fun (a, TCons (CNam "Bool", []))),
+                  Left "never", dummy_loc) in
+      let false_sig = pr_to_str pr_signature [false_item] in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        "external never : ∀a[FALSE]. a → Bool" false_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          match InvarGenT.parse_signature (Lexing.from_string false_sig) with
+          | [PrimVal (_, "never", (_, [CFalse _], _), _, _)] -> ()
+          | _ -> assert_failure ("expected CFalse guard in: " ^ false_sig));
+      (* A documented binding that exports no names emits no dangling doc comment. *)
+      let no_choices = { opened = []; packages = []; uses = [] } in
+      let keep_item =
+        ILetVal (None, PVar ("x", dummy_loc),
+                 Num (0, dummy_loc), ([], [], TCons (CNam "Int", [])),
+                 ["x", ([], [], TCons (CNam "Int", []))],
+                 no_choices, Written, dummy_loc) in
+      let drop_item =
+        ILetVal (Some " ignored ", One dummy_loc,
+                 Cons (tuple, [], dummy_loc), ([], [], TCons (tuple, [])),
+                 [], no_choices, Written, dummy_loc) in
+      let trimmed_sig = pr_to_str pr_signature [keep_item; drop_item] in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        "val x : Int" trimmed_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          ignore (InvarGenT.parse_signature (Lexing.from_string trimmed_sig)));
+      (* A program with no exported bindings emits an empty interface that parses to []. *)
+      let empty_sig = pr_to_str pr_signature [drop_item] in
+      assert_equal ~printer:Fun.id "" empty_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          assert_equal [] (InvarGenT.parse_signature (Lexing.from_string empty_sig)));
+      expect_sig_error "non-val leading word" "var x : Int";
+      expect_sig_error "non-val after external" "external var x : Int";
+      expect_sig_error "unknown uppercase identifier in formula"
+        "external bad : ∀a[BOGUS]. a → Bool";
+      expect_sig_error "unparenthesized arrow in 2-arg constructor"
+        "datatype Pair : type * type\ndatacons P : ∀a, b, c. Pair (a → b, b → c)";
+      expect_sig_error "sort mismatch in signature"
+        "datatype Box : int\nval f : ∀a. Box a");
 
 ]
 

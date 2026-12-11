@@ -100,6 +100,13 @@ verified by running and what you verified by reading.
   On `minix-amd-linux`, z3, Eldarica, Golem and `ghcup` are in `~/.local/bin`; on the Macs, Golem
   is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
   Mathlib needs there); neither `macbook-pro` nor `minix-amd-linux` has Lean.
+- For the JCA replay (`jca/agent-collab/replay-all.py`) and its z3 drivers, use the Python
+  environment at `~/.venvs/invargent-jca/bin/python3`, built from
+  `jca/agent-collab/requirements.txt`. It is provisioned on `mac-studio` and `minix-amd-linux`. On
+  `macbook-pro` or another box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
+  ~/.venvs/invargent-jca/bin/pip install -r jca/agent-collab/requirements.txt`. `replay-all.py`
+  checks these imports up front and refuses with the missing module names when run under an
+  interpreter that lacks them.
   Under the 60 s `-check_timeout` evaluation limit (#279), verdicts, inferred types, Horn export
   counts and ablation reached counts transfer between `macbook-pro` and `minix-amd-linux`, so a
   verdict-only regeneration may run on whichever box is free. Times (including timing-threshold

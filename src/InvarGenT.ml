@@ -29,7 +29,7 @@ let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
   | Old_search ->
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search ->
-    SearchAdapters.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?search check_only =
   solve_checked_with ?search check_only
@@ -59,6 +59,18 @@ let parse lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
+(** Parses a default printed [.gadti] signature (without [-show_extypes]),
+    reporting a parse error at the token where the parser stopped. Call
+    {!Terms.reset_state} before parsing an independent signature, as for
+    {!parse}. *)
+let parse_signature lexbuf =
+  try Parser.signature Lexer.token lexbuf
+  with Parsing.Parse_error ->
+    raise (Report_toplevel
+             ("Syntax error",
+              Some (make_loc (Lexing.lexeme_start_p lexbuf)
+                      (Lexing.lexeme_end_p lexbuf))))
+
 (** Runs the independent checker of [Checker] on the annotated program,
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
@@ -68,82 +80,6 @@ let check_annotated annot =
     if !Infer.time_toplevel then
       Format.printf "Checker: %d obligations, %d solver queries, %.3fs@\n%!"
         Checker.stats.obligations Checker.stats.queries Checker.stats.time)
-
-(** Creates a new file [<prefix><random>.tmp] in [dir] with permissions
-    [perms] under the umask. Returns [None] when [dir] refuses a new entry
-    ([EACCES], [EROFS], [EPERM], or [ENOENT], which macOS's [/dev/fd] gives);
-    any other failure raises [Unix.Unix_error]. *)
-let create_sibling dir prefix perms =
-  let rng = Random.State.make_self_init () in
-  let rec attempt n =
-    let name = Filename.concat dir
-        (Printf.sprintf "%s%06x.tmp" prefix (Random.State.bits rng land 0xFFFFFF)) in
-    match Unix.openfile name Unix.[O_WRONLY; O_CREAT; O_EXCL; O_CLOEXEC] perms with
-    | fd -> Some (name, Unix.out_channel_of_descr fd)
-    | exception Unix.Unix_error (Unix.EEXIST, _, _) when n < 1000 -> attempt (n + 1)
-    | exception Unix.Unix_error ((Unix.EACCES | Unix.EROFS | Unix.EPERM | Unix.ENOENT), _, _) ->
-      None in
-  attempt 0
-
-(** Prints [x] with [printer] to [path] so that a reader of a regular file
-    never finds partial text there. Recognised destinations (closed):
-    - [path] absent, or a regular file that is not a symbolic link: the text
-      goes into a temporary sibling in the same directory, which is renamed
-      onto [path] after it closes. A write that raises removes the sibling
-      and leaves [path] as it was; a killed process leaves at most a stray
-      sibling, [<name>.<random>.tmp] ([invargent-export.<random>.tmp] beside
-      a name longer than 240 bytes). A failure to create the sibling raises
-      before [path] is opened. A new file gets [open_out]'s permissions. A
-      replaced file must be writable, and keeps its permission bits (0o777);
-      its sibling is created with none beyond the file's. The replacement is
-      a new file, so it may change owner, group, ACLs and the setuid, setgid
-      and sticky bits, and hard links or open descriptors to the old file
-      keep the old text.
-    - anything else (a symbolic link, a FIFO, a device, [/dev/stdout], a
-      descriptor under [/dev/fd] or [/proc]), and a regular file whose
-      directory refuses the sibling: written in place through [path], as
-      [open_out] would.
-    Errors are raised as [Sys_error]. *)
-let write_file_atomically path printer x =
-  let print channel =
-    let output = Format.formatter_of_out_channel channel in
-    Format.fprintf output "%a@\n%!" printer x in
-  let fail err = raise (Sys_error (path ^ ": " ^ Unix.error_message err)) in
-  let existing =
-    try Some (Unix.lstat path) with Unix.Unix_error (Unix.ENOENT, _, _) -> None
-                                  | Unix.Unix_error (err, _, _) -> fail err in
-  let in_place () =
-    let channel = open_out path in
-    (try print channel with exn -> close_out_noerr channel; raise exn);
-    close_out channel in
-  match existing with
-  | Some st when st.Unix.st_kind <> Unix.S_REG -> in_place ()
-  | _ ->
-    Option.iter (fun _ ->
-        try Unix.access path [Unix.W_OK]
-        with Unix.Unix_error (err, _, _) -> fail err) existing;
-    let old_perms = Option.map (fun st -> st.Unix.st_perm land 0o777) existing in
-    let name = Filename.basename path in
-    let sibling =
-      try
-        create_sibling (Filename.dirname path)
-          (if String.length name <= 240 then name ^ "." else "invargent-export.")
-          (Option.value old_perms ~default:0o666)
-      with Unix.Unix_error (err, _, _) -> fail err in
-    match sibling with
-    | None -> in_place ()
-    | Some (tmp, channel) ->
-    try
-      Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) old_perms;
-      print channel;
-      close_out channel;
-      Sys.rename tmp path
-    with exn ->
-      close_out_noerr channel;
-      (try Sys.remove tmp with Sys_error _ -> ());
-      (match exn with
-       | Unix.Unix_error (err, _, _) -> fail err
-       | exn -> raise exn)
 
 (** A program with holes was reported and nothing was written (#432). The
     argument counts the holes. *)
@@ -157,7 +93,7 @@ exception Incomplete_program_failed of int
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
-let report_holes ~search ~json fname parsed =
+let report_holes ~search ~json ~source fname parsed =
   (* The definitions that hold holes, in the order inference meets them;
      each one whose answer is committed reports once, perhaps nothing. *)
   let holed = List.filter_map (fun item ->
@@ -194,14 +130,14 @@ let report_holes ~search ~json fname parsed =
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = [];
-                     bindings = []}) locs) holed) in
+                     bindings = []; split = None}) locs) holed) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf
       "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
        checked and no file was written." count (if count = 1 then "" else "s") in
   if json then (
-    print_string (Holes.to_json ~file:fname reports);
+    print_string (Holes.to_json ~source ~file:fname reports);
     print_newline ();
     prerr_endline note)
   else (
@@ -220,12 +156,13 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
-  let file = try open_in fname
+  let file = try open_in_bin fname
     with Sys_error msg -> raise (Report_toplevel (msg, None)) in
-  let parsed =
-    try parse (Lexing.from_channel file)
+  let source =
+    try In_channel.input_all file
     with exn -> close_in_noerr file; raise exn in
   close_in file;
+  let parsed = parse (Lexing.from_string source) in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
     Infer.annotating_letin := infer_annot_letin in
@@ -233,7 +170,7 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_letin := infer_annot_letin || full_annot;
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~search ~json:holes_json fname parsed);
+    report_holes ~search ~json:holes_json ~source fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
@@ -562,7 +499,8 @@ let main () =
   | Internal_inference_error _ as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     exit 2
-  | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
+  | (Report_toplevel _ | NumDefs.Projection_limit _
+    | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     if !Defs.deadcode_flag && !Defs.nodeadcode then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";

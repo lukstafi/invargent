@@ -15,6 +15,7 @@
   NumDefs
   OrderDefs
   LatticeDefs
+  LatticeLogic
   Terms
   Holes
   Parser
@@ -50,7 +51,7 @@
 (library
  (name invargent_driver)
  (wrapped false)
- (modules SearchAdapters InvarGenT)
+ (modules SearchAdapters SearchReplays InvarGenT)
  (libraries invargent_shared invargent_old_search invargent_search unix))
 
 (executable
@@ -97,6 +98,7 @@
   InvariantsTest
   SearchTest
   OrderSortTest
+  LatticeSortTest
   InvarGenTTest
   CheckerTest
   HornTest

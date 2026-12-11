@@ -161,7 +161,9 @@ module type HOST = sig
   val cut : Defs.sort -> Terms.formula -> discard -> (Defs.sort * discard) option
   val sort_discards : Defs.sort -> discard -> Terms.formula list
   val abd :
-    settings:Settings.t -> sort_negatives:bool -> Defs.quant_ops -> abd_call ->
+    settings:Settings.t -> sort_negatives:bool ->
+    call_inputs:Terms.sep_formula list ->
+    Defs.quant_ops -> abd_call ->
     discard:discard ->
     Problem.abd_branch list ->
     (Terms.formula * Defs.loc) list ->
@@ -185,6 +187,8 @@ module type HOST = sig
 end
 
 module type LEGACY = sig
+  type proposal
+
   val is_solver_limit : Defs.solver_flags -> exn -> bool
   val allow_fractional : Problem.raw_branch list -> NumDefs.atom -> bool
 
@@ -194,10 +198,11 @@ module type LEGACY = sig
 
   val check_hidden_extrema :
     Quantifier.t ->
+    can_export:bool ->
     written:Problem.written_contract option ->
     brs:Problem.raw_branch list ->
     rol:Terms.answer Problem.Pred.Map.t ->
     sol:Terms.answer Problem.Pred.Map.t ->
     residual:Terms.formula ->
-    Terms.formula option
+    (Terms.formula option, proposal) result
 end
