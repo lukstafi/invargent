@@ -1280,10 +1280,8 @@ let run_obs_graph ?on_hole_obs recorded root =
             | Some cv -> mark_val_holes_unavailable obs_ambiguous_msg allowed cv
             | None -> ())
           body.oe_fvs;
-        if has_holes allowed body then
-          ignore (walk (intersect allowed (body.oe_lo, body.oe_hi))
-                    (taint_closures_for_branch env') body);
-        intern_ambiguous (List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs)
+        let body_v = walk_sub allowed (taint_closures_for_branch env') body in
+        intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs)
       end
     | Oe_letrec (x, rhs, body) ->
       let env' = (x, Ov_none) :: env in
@@ -1359,37 +1357,40 @@ let run_obs_graph ?on_hole_obs recorded root =
                     mark_val_holes_unavailable obs_ambiguous_msg eff_allowed cv)
                   cap_env;
                 mark_val_holes_unavailable obs_ambiguous_msg eff_allowed v2;
-                List.iteri (fun idx arm ->
-                    if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
-                      Hashtbl.replace visited_arms (lam_oe_id, idx) ();
-                      let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
-                      walk_choice_arm eff_allowed env' idx arm
-                    end)
-                  arms
-              end;
-              intern_ambiguous (v2 :: List.map snd cap_env)
+                let arm_results =
+                  List.mapi (fun idx arm ->
+                      if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
+                        Hashtbl.replace visited_arms (lam_oe_id, idx) ();
+                        let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
+                        walk_choice_arm eff_allowed env' idx arm
+                      end else Ov_none)
+                    arms in
+                intern_ambiguous (arm_results @ v2 :: List.map snd cap_env)
+              end else
+                intern_ambiguous (v2 :: List.map snd cap_env)
             end in
           Hashtbl.replace discover_cache key res;
           res
         end
   and walk_sub allowed env sub =
     if has_holes allowed sub then
-      ignore (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
+      walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub
+    else Ov_none
   and walk_choice_arm allowed env' idx arm =
     let tainted = lazy (taint_closures_for_branch env') in
     (match arm.oa_first_guard with
      | Some g ->
        let g_env = if idx = 0 && not arm.oa_has_prem then env' else Lazy.force tainted in
-       walk_sub allowed g_env g
+       ignore (walk_sub allowed g_env g)
      | None -> ());
-    List.iter (fun g -> walk_sub allowed (Lazy.force tainted) g) arm.oa_later_guards;
+    List.iter (fun g -> ignore (walk_sub allowed (Lazy.force tainted) g)) arm.oa_later_guards;
     walk_sub allowed (Lazy.force tainted) arm.oa_body in
   let walk_unapplied_arm straight_line allowed env idx arm =
     let env' = bind_obs_none env arm.oa_vars in
     if straight_line then
-      List.iter (walk_sub allowed env') (arm_oes arm)
+      List.iter (fun sub -> ignore (walk_sub allowed env' sub)) (arm_oes arm)
     else
-      walk_choice_arm allowed env' idx arm in
+      ignore (walk_choice_arm allowed env' idx arm) in
   ignore (walk (1, max_int) [] root);
   while !deferred_lams <> [] do
     let batch = List.rev !deferred_lams in

@@ -2162,6 +2162,8 @@ let f_repeated_ctor = fun b -> let cb = fun k -> k ? in match b with True -> cb 
 let f_taut_guard = fun u -> let cb = fun k -> k ? in match u with x when x <= x -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
 let f_nested_test = fun b -> let cb = fun k -> k ? in match b with True -> (match b with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)) | False -> cb (fun z -> True)
 let f_joined_tuple = fun b -> let cb = fun k -> k ? in let p = match b with True -> (True, True) | False -> (True, False) in match p with (True, _) -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
+let f_returned_inline_cb = fun b -> (match b with True -> (fun k -> k ?) | False -> (fun k -> True)) (fun z -> positive z)
+let f_let_inline_cb = fun b -> (let True = b in (fun k -> k ?)) (fun z -> positive z)
 |hole} {hole|File "<src>", line 2, characters 46-47:
 Hole in f_shadowed : ∀a. a → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
@@ -2195,7 +2197,13 @@ Hole in f_nested_test : Bool → Bool
 File "<src>", line 11, characters 50-51:
 Hole in f_joined_tuple : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
-InvarGenT: 11 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 12, characters 70-71:
+Hole in f_returned_inline_cb : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 13, characters 60-61:
+Hole in f_let_inline_cb : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+InvarGenT: 13 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
