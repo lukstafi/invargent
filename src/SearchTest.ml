@@ -1681,12 +1681,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 check failure with clear flags; restore flags and last_solve_pass
                 BEFORE invoking on_solve_end, so a raising observer sees cleared
                 flags and cannot leave stale iter_timeout set afterwards. *)
-          let observed_in_end = ref None in
+          let observed_in_end = ref [] in
           let raising_settings = {
             Settings.default with
             on_solve_end = (fun status r ->
                 observed_in_end :=
-                  Some (status, r, Defs.save_solver_flags (), !Invariants.last_solve_pass);
+                  (status, r, Defs.save_solver_flags (), !Invariants.last_solve_pass)
+                  :: !observed_in_end;
                 failwith "observer boom");
           } in
           Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
@@ -1699,11 +1700,31 @@ let check_half : ∀x. Num x → Bool = fun x ->
               false
             with Failure msg when msg = "observer boom" -> true in
           assert_bool "raising on_solve_end must propagate" observer_raised;
-          assert_equal ~msg:"on_solve_end must observe restored empty flags and round 2"
-            (Some ("failed-after-convergence", 2, empty_solver_flags, 2))
+          assert_equal ~msg:"on_solve_end must run once with restored empty flags and round 2"
+            [("failed-after-convergence", 2, empty_solver_flags, 2)]
             !observed_in_end;
           assert_equal ~msg:"stale iter_timeout must remain cleared after raising observer"
             empty_solver_flags (Defs.save_solver_flags ());
           assert_equal ~msg:"last_solve_pass must remain updated after raising observer"
+            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+          (* 6. A raising success observer on a converged solve must run once
+                and leave round 2 and cleared flags visible after it raises. *)
+          observed_in_end := [];
+          Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
+          Invariants.last_solve_pass := 99;
+          let success_observer_raised =
+            try
+              ignore (SearchReplays.solve ~settings:raising_settings
+                        ~check_only:[] ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1) []);
+              false
+            with Failure msg when msg = "observer boom" -> true in
+          assert_bool "raising success on_solve_end must propagate" success_observer_raised;
+          assert_equal ~msg:"success on_solve_end must run once with restored empty flags and round 2"
+            [("converged", 2, empty_solver_flags, 2)]
+            !observed_in_end;
+          assert_equal ~msg:"stale iter_timeout must remain cleared after raising success observer"
+            empty_solver_flags (Defs.save_solver_flags ());
+          assert_equal ~msg:"last_solve_pass must remain round 2 after raising success observer"
             ~printer:string_of_int 2 !Invariants.last_solve_pass));
 ]

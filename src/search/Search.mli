@@ -164,17 +164,15 @@ module Make
   (** Run post-convergence settlement ([check], defaulting to
       {!val-check}[ ~can_export:false], followed by {!finish}) on [converged]'s
       originating session with uniform failure and end-observer handling.
-      Invokes [on_solve_end "converged" result.last_round] before returning
-      [Ok result]. On any typed failure from either step, invokes
-      [before_error_end failure last_round] before
-      [on_solve_end "failed-after-convergence" last_round] so callers can
-      publish restored flags and round before a possibly raising observer runs;
-      on any unexpected exception escaping either step, invokes
-      [before_exn_end last_round] before [on_solve_end] and re-raises. *)
+      Invokes [before_end flags_opt round] before [on_solve_end] on every
+      outcome ([Some result.flags] on convergence, [Some failure.flags] on
+      typed failure, [None] on unexpected exception) so callers publish the
+      round and restored flags through one path before a possibly raising
+      observer runs while still committing packages only after [finalize]
+      returns [Ok result]. *)
   val finalize :
     ?check:(converged -> (checked, Problem.failure) result) ->
-    ?before_error_end:(Problem.failure -> int -> unit) ->
-    ?before_exn_end:(int -> unit) ->
+    ?before_end:(Defs.solver_flags option -> int -> unit) ->
     converged ->
     (Problem.solve_result, Problem.failure * int) result
 

@@ -1221,8 +1221,7 @@ module Make
     | Error (Proposed _) -> assert false
 
   let finalize ?(check = default_check)
-      ?(before_error_end = fun _ _ -> ())
-      ?(before_exn_end = fun _ -> ())
+      ?(before_end = fun _ _ -> ())
       (conv : converged) :
       (solve_result, failure * int) result =
     let s = conv.session in
@@ -1235,15 +1234,16 @@ module Make
         finish checked
     with
     | Ok result ->
+      before_end (Some result.flags) result.last_round;
       s.settings.on_solve_end "converged" result.last_round;
       Ok result
     | Error f ->
-      before_error_end f s.last_round;
+      before_end (Some f.flags) s.last_round;
       s.settings.on_solve_end "failed-after-convergence" s.last_round;
       Error (f, s.last_round)
     | exception exn ->
       let bt = Printexc.get_raw_backtrace () in
-      before_exn_end s.last_round;
+      before_end None s.last_round;
       s.settings.on_solve_end "failed-after-convergence" s.last_round;
       Printexc.raise_with_backtrace exn bt
 

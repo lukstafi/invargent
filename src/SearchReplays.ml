@@ -238,6 +238,10 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
             | NoAnswer _ | Contradiction _ -> Error (fail_export e)
             | Failure msg when msg = "int_of_big_int" -> Error (fail_export e) in
 
+      let publish_before_end flags_opt r =
+        Option.iter Defs.restore_solver_flags flags_opt;
+        Invariants.last_solve_pass := r in
+
       settings.on_solve_begin ();
       let outcome =
         try Ok (search_with_guardless ())
@@ -247,34 +251,28 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
           let status = match exn with
             | NoAnswer (_, "Answers do not converge", _, _) -> "timeout"
             | _ -> "failed" in
-          Invariants.last_solve_pass := r;
+          publish_before_end None r;
           settings.on_solve_end status r;
           Printexc.raise_with_backtrace exn bt in
       match outcome with
       | Error _ -> assert false
       | Ok (Search_impl.Backtrack (f, _) | Search_impl.Abort (f, _)) ->
         let r = get_round () in
-        Defs.restore_solver_flags f.flags;
-        Invariants.last_solve_pass := r;
+        publish_before_end (Some f.flags) r;
         settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") r;
         raise f.exn
       | Ok (Search_impl.Run_ok conv) ->
         match
           Search_impl.finalize ~check:settle
-            ~before_error_end:(fun f r ->
-                Defs.restore_solver_flags f.flags;
-                Invariants.last_solve_pass := r)
-            ~before_exn_end:(fun r -> Invariants.last_solve_pass := r)
-            conv
+            ~before_end:publish_before_end conv
         with
         | Error (f, _) -> raise f.exn
         | Ok res ->
-          (* [finalize] invokes [on_solve_end "converged"] before returning, so
-             a raising observer never leaves committed packages in [sigma]. *)
+          (* [finalize] publishes flags/round and invokes [on_solve_end
+             "converged"] before returning, so a raising observer never leaves
+             committed packages in [sigma] or a stale round behind. *)
           List.iter (fun (name, scheme) -> Hashtbl.replace sigma name scheme)
             res.packages;
-          Defs.restore_solver_flags res.flags;
-          Invariants.last_solve_pass := res.last_round;
           res.q_ops, res.residual, res.sol)
 
 module For_tests = struct
