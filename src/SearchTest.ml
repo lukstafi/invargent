@@ -1067,6 +1067,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       Terms.reset_state ();
       let b_neg = VNam (Type_sort, "bn") in
       let b_pos = VNam (Type_sort, "bp") in
+      let b_caller = VNam (Type_sort, "b_caller") in
       let w = VNam (Type_sort, "tw") in
       let box = CNam "Box" in
       let seen_pos_vars = ref [] in
@@ -1090,37 +1091,46 @@ let check_half : ∀x. Num x → Bool = fun x ->
                     when v1 = b_pos && c = box ->
                     seen_pos_vars := v2 :: !seen_pos_vars
                   | _ -> ()) br.concl) brs;
-          match !mode with
-          | `Producer ->
-            if round = 0 then
-              Ok ((VarSet.empty, VarMap.empty,
-                   ([w], [Eqty (TVar b_neg, TCons (box, [TVar w]), dummy_loc)])),
-                  empty_solver_flags)
-            else
+          let has_caller =
+            List.exists (fun (br : Problem.abd_branch) ->
+                List.exists (function
+                    | Eqty (TVar v, _, _) when v = b_caller -> true
+                    | _ -> false) br.concl) brs in
+          if has_caller then
+            Error (NoAnswer (Type_sort, "caller obligation failed", None, dummy_loc),
+                   empty_solver_flags)
+          else
+            match !mode with
+            | `Producer ->
+              if round = 0 then
+                Ok ((VarSet.empty, VarMap.empty,
+                     ([w], [Eqty (TVar b_neg, TCons (box, [TVar w]), dummy_loc)])),
+                    empty_solver_flags)
+              else
+                Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
+            | `Resume_converge ->
               Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-          | `Resume_converge ->
-            Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-          | `Resume_diverge ->
-            (* Deepen the innermost Box witness from [br.prem] on every pass so
-               [sol2] strictly grows and exhausts the seed's remaining rounds. *)
-            let rec innermost = function
-              | TCons (_, [t]) -> innermost t
-              | TVar v -> Some v
-              | _ -> None in
-            let target =
-              match brs with
-              | br :: _ ->
-                (match List.find_map (function
-                     | Eqty (TVar v, t, _) when v = b_neg -> innermost t
-                     | Eqty (t, TVar v, _) when v = b_neg -> innermost t
-                     | _ -> None) br.prem with
-                 | Some v -> v
-                 | None -> b_neg)
-              | [] -> b_neg in
-            let fresh = fresh_typ_var () in
-            Ok ((VarSet.empty, VarMap.empty,
-                 ([fresh], [Eqty (TVar target, TCons (box, [TVar fresh]), dummy_loc)])),
-                empty_solver_flags)
+            | `Resume_diverge ->
+              (* Deepen the innermost Box witness from [br.prem] on every pass so
+                 [sol2] strictly grows and exhausts the seed's remaining rounds. *)
+              let rec innermost = function
+                | TCons (_, [t]) -> innermost t
+                | TVar v -> Some v
+                | _ -> None in
+              let target =
+                match brs with
+                | br :: _ ->
+                  (match List.find_map (function
+                       | Eqty (TVar v, t, _) when v = b_neg -> innermost t
+                       | Eqty (t, TVar v, _) when v = b_neg -> innermost t
+                       | _ -> None) br.prem with
+                   | Some v -> v
+                   | None -> b_neg)
+                | [] -> b_neg in
+              let fresh = fresh_typ_var () in
+              Ok ((VarSet.empty, VarMap.empty,
+                   ([fresh], [Eqty (TVar target, TCons (box, [TVar fresh]), dummy_loc)])),
+                  empty_solver_flags)
         let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
@@ -1160,7 +1170,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (* Producer ran passes 0, 1, 2; matchup_vars freshened the solution witness
          on positive [b_pos] into a non-identity entry in [q.b_renaming b_pos]. *)
       let sol_vs, _ =
-        Problem.Pred.Map.find (Problem.Pred.make ~kind:Invariant 1) conv.solution.sol in
+        Problem.Pred.Map.find (Problem.Pred.make ~kind:Invariant 1)
+          (S.converged_solution conv).sol in
       let sol_w = match sol_vs with
         | [v] -> v
         | _ -> assert_failure "expected one witness variable in producer solution" in
@@ -1176,23 +1187,36 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let next_phase = S.seed_phase seed in
       assert_equal ~printer:string_of_int 3 next_phase.elapsed;
       assert_equal ~printer:string_of_int 2 next_phase.rounds_left;
-      (* Resuming on the originating session via S.solve ~seed must reuse
+      (* Resuming on the originating session via S.solve_session ~seed must reuse
          renamed_w without allocating a new witness. *)
       seen_pos_vars := [];
       abd_rounds := [];
       mode := `Resume_converge;
-      (match S.solve ~settings ~seed ~check_only:[] ~arms:[]
-               q_mock [] (Hashtbl.create 1) brs with
+      (match S.solve_session session ~seed () with
        | Ok res -> assert_equal ~printer:string_of_int 3 res.last_round
        | Error (f, _) ->
-         assert_failure ("expected seeded solve to converge, got: " ^ Printexc.to_string f.exn));
+         assert_failure ("expected seeded solve_session to converge, got: " ^ Printexc.to_string f.exn));
       assert_equal ~msg:"resumed host must observe the exact same renamed witness"
         [renamed_w] !seen_pos_vars;
-      assert_equal ~msg:"resumed solve must start at pass 3" [3] !abd_rounds;
+      assert_equal ~msg:"resumed solve_session must start at pass 3" [3] !abd_rounds;
       (* Contrast: a fresh session allocates a distinct witness name for b_pos,
-         showing why opaque seeds bind to their originating session. *)
+         and solve_session rejects a seed from a different session. *)
       let fresh_session =
         S.prepare ~settings ~check_only:[] ~arms:[] q_mock [] (Hashtbl.create 1) brs in
+      let mismatched_rejected =
+        try ignore (S.solve_session fresh_session ~seed ()); false
+        with Invalid_argument _ -> true in
+      assert_bool "solve_session must reject a seed belonging to a different session"
+        mismatched_rejected;
+      let cfalse_branch_rejected =
+        try
+          ignore (S.solve_session session ~seed
+                    ~branches:[{ Problem.is_nonrec = true; prem = [];
+                                 concl = [CFalse dummy_loc] }] ());
+          false
+        with Invalid_argument _ -> true in
+      assert_bool "solve_session must reject CFalse negative checks passed via ~branches"
+        cfalse_branch_rejected;
       seen_pos_vars := [];
       mode := `Producer;
       (match S.run fresh_session () with
@@ -1200,6 +1224,37 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | _ -> assert_failure "expected fresh-session run to converge");
       assert_bool "fresh session must allocate a different witness name"
         (List.exists (fun v -> v <> renamed_w) !seen_pos_vars);
+      (* Restoring an omitted caller changes the verdict through solve_session ~seed. *)
+      let brs_with_caller = brs @ [
+        [PredVarU (1, TVar b_neg, dummy_loc)],
+        [Eqty (TVar b_caller, ty_unit, dummy_loc)];
+      ] in
+      let caller_session =
+        S.prepare ~settings ~check_only:[] ~arms:[]
+          q_mock [] (Hashtbl.create 1) brs_with_caller in
+      let producer_only =
+        List.filter (fun (br : Problem.raw_branch) ->
+            not (List.exists (function
+                | Eqty (TVar v, _, _) when v = b_caller -> true
+                | _ -> false) br.concl))
+          (S.branches caller_session) in
+      mode := `Producer;
+      let prod_conv = match S.run caller_session ~branches:producer_only () with
+        | S.Run_ok c -> c
+        | _ -> assert_failure "expected producer-only subset to converge" in
+      let prod_seed = Option.get (S.resume_seed prod_conv) in
+      mode := `Resume_converge;
+      (match S.solve_session caller_session ~seed:prod_seed ~branches:producer_only () with
+       | Ok _ -> ()
+       | Error (f, _) ->
+         assert_failure ("expected producer-only seeded solve to stay Ok, got: " ^
+                         Printexc.to_string f.exn));
+      (match S.solve_session caller_session ~seed:prod_seed () with
+       | Error ({ exn = NoAnswer (Type_sort, "caller obligation failed", _, _); _ }, _) -> ()
+       | Ok _ ->
+         assert_failure "restoring omitted caller via solve_session ~seed must change verdict to Error"
+       | Error (f, _) ->
+         assert_failure ("unexpected error on restored caller: " ^ Printexc.to_string f.exn));
       (* Budget charging: a diverging seeded run starting with rounds_left = 2
          executes passes 3, 4, 5 and stops with Answers do not converge. *)
       abd_rounds := [];
@@ -1214,7 +1269,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           [3; 4; 5] (List.rev !abd_rounds)
       | S.Run_ok c ->
         assert_failure (Printf.sprintf "expected Abort, got Run_ok at round %d (rounds=%s)"
-                          c.final_round
+                          (S.converged_round c)
                           (String.concat "," (List.map string_of_int (List.rev !abd_rounds))))
       | S.Backtrack (f, _) ->
         assert_failure (Printf.sprintf "expected Abort, got Backtrack: %s (rounds=%s)"
@@ -1365,14 +1420,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let dummy_session =
         Search_impl.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
           empty_q [] (Hashtbl.create 1) [] in
-      let conv_ok : Search_impl.converged = {
-        session = dummy_session;
-        phase = Phase.initial Settings.default;
-        final_round = 5;
-        residual = [];
-        solution = { sol = Problem.Pred.Map.empty; rol = Problem.Pred.Map.empty };
-        flags = { empty_solver_flags with order_timeout = true };
-      } in
+      let conv_ok = match Search_impl.run dummy_session () with
+        | Search_impl.Run_ok c -> c
+        | _ -> assert_failure "expected empty session to converge" in
       (match
          preserving_reachable_assert
            ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
@@ -1380,10 +1430,47 @@ let check_half : ∀x. Num x → Bool = fun x ->
            (fun () -> round := 5; Search_impl.Run_ok conv_ok)
        with
        | Search_impl.Run_ok c ->
-         assert_bool "success merges saved num_candidates" c.flags.num_candidates;
-         assert_bool "success preserves retry's order_timeout" c.flags.order_timeout;
-         assert_bool "success does not merge saved deadcode" (not c.flags.deadcode)
+         let fl = Search_impl.converged_flags c in
+         assert_bool "success merges saved num_candidates" fl.num_candidates;
+         assert_bool "success does not merge saved deadcode" (not fl.deadcode)
        | _ -> assert_failure "expected Run_ok");
+      (* Verify Search.Make.merge_num_abd_flags preserves non-numeric retry flags
+         (such as order_timeout) on a genuine converged value. *)
+      let module Flag_sorts = struct let sorts = [] end in
+      let module Flag_host : Sort.HOST with type discard = unit = struct
+        type discard = unit
+        let no_discard = ()
+        let is_empty_discard () = true
+        let cut _ _ _ = None
+        let sort_discards _ _ = []
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+          Ok ((VarSet.empty, VarMap.empty, ([], [])),
+              { empty_solver_flags with order_timeout = true })
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let module Flag_legacy : Sort.LEGACY with type proposal = unit = struct
+        type proposal = unit
+        let is_solver_limit = Invariants.is_solver_limit_with
+        let allow_fractional _ _ = false
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
+          Ok None
+      end in
+      let module SF = Search.Make (Flag_sorts) (NumS) (Flag_host) (Flag_legacy) in
+      let b_flag = VNam (Type_sort, "b_flag") in
+      let flag_session =
+        SF.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          { empty_q with uni_v = (fun v -> v = b_flag) } [] (Hashtbl.create 1)
+          [[PredVarU (1, TVar b_flag, dummy_loc)], [PredVarU (1, TVar b_flag, dummy_loc)]] in
+      let flag_conv = match SF.run flag_session () with
+        | SF.Run_ok c -> c
+        | _ -> assert_failure "expected flag_session to converge" in
+      let merged_fl = SF.converged_flags (SF.merge_num_abd_flags reach_flags flag_conv) in
+      assert_bool "merge_num_abd_flags merges saved num_candidates" merged_fl.num_candidates;
+      assert_bool "merge_num_abd_flags preserves retry's order_timeout" merged_fl.order_timeout;
+      assert_bool "merge_num_abd_flags does not merge saved deadcode" (not merged_fl.deadcode);
       round := 3;
       (match
          preserving_reachable_assert
@@ -1470,4 +1557,114 @@ let check_half : ∀x. Num x → Bool = fun x ->
             timed_out;
           assert_bool "iter_timeout flag must be set on producer budget exhaustion"
             !Invariants.timeout_flag));
+
+  "settlement failures: raising check adapter and raising arm callback" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let module Mock_sorts = struct let sorts = [] end in
+      let module Mock_host : Sort.HOST with type discard = unit = struct
+        type discard = unit
+        let no_discard = ()
+        let is_empty_discard () = true
+        let cut _ _ _ = None
+        let sort_discards _ _ = []
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+          Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let raise_in_check = ref false in
+      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
+        type proposal = unit
+        let is_solver_limit = Invariants.is_solver_limit_with
+        let allow_fractional _ _ = false
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
+          if !raise_in_check then raise (NumS.Projection_limit NumS.Rows)
+          else Ok None
+      end in
+      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let end_events = ref [] in
+      let settings = {
+        Settings.default with
+        on_solve_end = (fun status r -> end_events := (status, r) :: !end_events);
+      } in
+      (* 1. Unexpected exception escaping check (NumS.Projection_limit) must
+            invoke on_solve_end "failed-after-convergence" and propagate. *)
+      raise_in_check := true;
+      let check_raised =
+        try
+          ignore (S.solve ~settings ~check_only:[] ~arms:[]
+                    empty_q [] (Hashtbl.create 1) []);
+          false
+        with NumS.Projection_limit NumS.Rows -> true in
+      assert_bool "Projection_limit escaping check must propagate" check_raised;
+      assert_equal ~msg:"raising check adapter must emit failed-after-convergence at round 2"
+        [("failed-after-convergence", 2)] !end_events;
+      (* 2. Contradiction raised by on_unreachable_arm inside finish must return
+            Error with empty flags and emit failed-after-convergence in Search.Make.solve. *)
+      raise_in_check := false;
+      end_events := [];
+      let unreachable_arm =
+        [Eqty (TCons (CNam "Int", []), TCons (booltype, []), dummy_loc)], [], dummy_loc in
+      let arm_cb sort loc =
+        raise (Contradiction (sort, "arm callback boom", None, loc)) in
+      (match S.solve ~settings ~check_only:[] ~arms:[unreachable_arm]
+               ~on_unreachable_arm:arm_cb empty_q [] (Hashtbl.create 1) [] with
+       | Error (f, r) ->
+         (match f.exn with
+          | Contradiction (Type_sort, "arm callback boom", None, _) -> ()
+          | other -> assert_failure ("unexpected exn: " ^ Printexc.to_string other));
+         assert_equal ~msg:"settlement failure from finish must have empty flags"
+           empty_solver_flags f.flags;
+         assert_equal ~msg:"last_round must report round 2" ~printer:string_of_int 2 r;
+         assert_equal ~msg:"raising arm callback must emit failed-after-convergence"
+           [("failed-after-convergence", 2)] !end_events
+       | Ok _ -> assert_failure "expected Error from raising arm callback");
+      (* 3. In SearchReplays.solve, a Contradiction raised by on_unreachable_arm
+            must clear stale global flags (e.g. iter_timeout from a prior solve),
+            update last_solve_pass, and emit failed-after-convergence. *)
+      let saved_flags = Defs.save_solver_flags () in
+      let saved_pass = !Invariants.last_solve_pass in
+      Fun.protect ~finally:(fun () ->
+          Defs.restore_solver_flags saved_flags;
+          Invariants.last_solve_pass := saved_pass) (fun () ->
+          end_events := [];
+          Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
+          Invariants.last_solve_pass := 99;
+          let raised_arm =
+            try
+              ignore (SearchReplays.solve ~settings ~check_only:[]
+                        ~arms:[unreachable_arm] ~on_unreachable_arm:arm_cb
+                        ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1) []);
+              false
+            with Contradiction (Type_sort, "arm callback boom", None, _) -> true in
+          assert_bool "arm callback Contradiction must propagate from SearchReplays.solve"
+            raised_arm;
+          assert_equal ~msg:"SearchReplays.solve must clear stale iter_timeout on finish Contradiction"
+            empty_solver_flags (Defs.save_solver_flags ());
+          assert_equal ~msg:"SearchReplays.solve must update last_solve_pass"
+            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+          assert_equal ~msg:"SearchReplays.solve must emit failed-after-convergence once"
+            [("failed-after-convergence", 2)] !end_events;
+          (* 4. Unexpected exception from on_unreachable_arm in SearchReplays.solve
+                must update last_solve_pass and emit failed-after-convergence once. *)
+          end_events := [];
+          Invariants.last_solve_pass := 99;
+          let raised_unexpected =
+            try
+              ignore (SearchReplays.solve ~settings ~check_only:[]
+                        ~arms:[unreachable_arm]
+                        ~on_unreachable_arm:(fun _ _ -> failwith "arm unexpected")
+                        ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1) []);
+              false
+            with Failure msg when msg = "arm unexpected" -> true in
+          assert_bool "unexpected exception from finish must propagate" raised_unexpected;
+          assert_equal ~msg:"unexpected finish exception must update last_solve_pass"
+            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+          assert_equal ~msg:"unexpected finish exception must emit failed-after-convergence once"
+            [("failed-after-convergence", 2)] !end_events));
 ]

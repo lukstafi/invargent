@@ -29,14 +29,7 @@ module For_tests : sig
   module Search_impl : sig
     type session
     type state
-    type converged = {
-      session : session;
-      phase : Invargent_search.Phase.t;
-      final_round : int;
-      residual : Terms.formula;
-      solution : Invargent_search.Problem.solution;
-      flags : Defs.solver_flags;
-    }
+    type converged
     type descent = {
       d_phase : Invargent_search.Phase.t;
       d_seen_finite_states : Invargent_search.Sorts.finite_history;
@@ -45,6 +38,8 @@ module For_tests : sig
       | Run_ok of converged
       | Backtrack of Invargent_search.Problem.failure * descent
       | Abort of Invargent_search.Problem.failure * descent
+
+    val converged_flags : converged -> Defs.solver_flags
 
     val prepare :
       settings:Invargent_search.Settings.t ->
@@ -57,6 +52,13 @@ module For_tests : sig
       (int, int) Hashtbl.t ->
       (Terms.formula * Terms.formula) list ->
       session
+
+    val run :
+      session ->
+      ?branches:Invargent_search.Problem.raw_branch list ->
+      ?call_inputs:Terms.sep_formula list ->
+      unit ->
+      run_outcome
   end
 
   val preserving_reachable_assert :

@@ -30,17 +30,20 @@ module Make
       classified clauses, negative checks, and per-session last round. *)
   type session
 
-  (** Result of a converged loop run prior to post-convergence checks.
-      Carries its originating {!type-session} so {!resume_seed} binds every
-      seed to the run that produced it. *)
-  type converged = {
-    session : session;
-    phase : Phase.t;
-    final_round : int;
-    residual : Terms.formula;
-    solution : Problem.solution;
-    flags : Defs.solver_flags;
-  }
+  (** Abstract result of a converged loop run prior to post-convergence checks.
+      Carries its originating {!type-session} so {!resume_seed}, {!check},
+      {!finalize}, and {!merge_num_abd_flags} preserve provenance and round
+      budget without allowing callers to forge or tamper with either. *)
+  type converged
+
+  val converged_solution : converged -> Problem.solution
+  val converged_phase : converged -> Phase.t
+  val converged_flags : converged -> Defs.solver_flags
+  val converged_round : converged -> int
+
+  (** Merge saved numeric abduction flags from a reachable-assert failure into
+      a retry's converged flags, preserving all other flags of [converged]. *)
+  val merge_num_abd_flags : Defs.solver_flags -> converged -> converged
 
   (** Budget and finite-domain history carried back from a failed descent so
       retries never restore spent rounds or forget visited finite states. *)
@@ -106,8 +109,9 @@ module Make
   val set_last_round : session -> int -> unit
 
   (** Run the fixpoint loop from pass 0 on [session]. [branches] defaults to
-      the session's full positive branches; [call_inputs] applies to the
-      starting pass and its backtracking retries only. *)
+      the session's full positive branches (and must not contain [CFalse]
+      negative checks, which belong to {!prepare}); [call_inputs] applies to
+      the starting pass and its backtracking retries only. *)
   val run :
     session ->
     ?branches:Problem.raw_branch list ->
@@ -115,8 +119,9 @@ module Make
     unit ->
     run_outcome
 
-  (** Resume the fixpoint loop on [seed.session] from [seed.solution],
-      [seed.phase], and [seed.flags]. *)
+  (** Resume the fixpoint loop on [seed]'s originating session from its
+      solution, phase, and flags. [branches] defaults to the session's full
+      positive branches and must not contain [CFalse] negative checks. *)
   val resume :
     seed ->
     ?branches:Problem.raw_branch list ->
@@ -125,10 +130,10 @@ module Make
     run_outcome
 
   (** Run post-convergence residual, hidden-extrema, negative-clause, and
-      dead-arm checks without firing [on_unreachable_arm] or building
-      packages. *)
+      dead-arm checks on [converged]'s originating session without firing
+      [on_unreachable_arm] or building packages. *)
   val check :
-    session -> can_export:bool -> converged -> (checked, refusal) result
+    can_export:bool -> converged -> (checked, refusal) result
 
   (** Predicate solution of a validated {!checked} result. *)
   val solution : checked -> Problem.solution
@@ -143,17 +148,43 @@ module Make
     bool
 
   (** Report unreachable arms (if an observer is installed) and build
-      existential packages for a validated {!checked} result. *)
-  val finish : session -> checked -> Problem.solve_result
+      existential packages for a validated {!checked} result on its originating
+      session. Catches [NoAnswer] and [Contradiction] into a typed settlement
+      failure with empty flags. *)
+  val finish : checked -> (Problem.solve_result, Problem.failure) result
 
-  (** Solve a normalized constraint system using the phase-driven loop.
-      When [seed] is supplied, resumes [seed.session] directly without
-      allocating a fresh quantifier environment. Returns [Ok result] on
-      convergence and settlement, or [Error (failure, last_round)] on
-      failure. *)
+  (** Run post-convergence settlement ([check], defaulting to
+      {!val-check}[ ~can_export:false], followed by {!finish}) on [converged]'s
+      originating session with uniform failure and end-observer handling.
+      Invokes [on_solve_end "converged" result.last_round] before returning
+      [Ok result], and [on_solve_end "failed-after-convergence" last_round] on
+      any typed failure or unexpected exception escaping either step. *)
+  val finalize :
+    ?check:(converged -> (checked, Problem.failure) result) ->
+    converged ->
+    (Problem.solve_result, Problem.failure * int) result
+
+  (** Run (or resume from [seed]) and settle on a prepared [session].
+      [session] encodes the settings, negative ([CFalse]) checks, arms,
+      unreachable-arm observer, and written contract; callers vary only the
+      optional [seed], positive [branches] selection (defaulting to
+      [branches session]), and starting-pass [call_inputs]. Raises
+      [Invalid_argument] if [seed] belongs to a different session or if
+      [branches] contains a [CFalse] check. *)
+  val solve_session :
+    session ->
+    ?seed:seed ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    (Problem.solve_result, Problem.failure * int) result
+
+  (** Solve a fresh normalized constraint system using the phase-driven loop.
+      Convenience wrapper over {!prepare} and {!solve_session}. Returns
+      [Ok result] on convergence and settlement, or
+      [Error (failure, last_round)] on failure. *)
   val solve :
     settings:Settings.t ->
-    ?seed:seed ->
     ?call_inputs:Terms.sep_formula list ->
     check_only:Defs.loc list ->
     arms:Problem.arm_premise list ->

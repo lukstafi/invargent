@@ -100,6 +100,13 @@ module Make
     flags : solver_flags;
   }
 
+  let converged_solution (c : converged) = c.solution
+  let converged_phase (c : converged) = c.phase
+  let converged_flags (c : converged) = c.flags
+  let converged_round (c : converged) = c.final_round
+  let merge_num_abd_flags saved (c : converged) =
+    { c with flags = Problem.merge_num_abd_flags saved c.flags }
+
   type descent = {
     d_phase : Phase.t;
     d_seen_finite_states : Sorts.finite_history;
@@ -999,8 +1006,19 @@ module Make
                 run_loop retry_st in
     run_loop initial_state
 
+  let select_branches (s : session) = function
+    | None -> s.branches
+    | Some branches ->
+      if List.exists (fun (br : raw_branch) ->
+          List.exists (function CFalse _ -> true | _ -> false) br.concl)
+          branches
+      then
+        invalid_arg
+          "Search.Make: negative (CFalse) checks belong to prepare, not ~branches";
+      branches
+
   let run (s : session) ?branches ?(call_inputs = []) () =
-    let branches = Option.value ~default:s.branches branches in
+    let branches = select_branches s branches in
     let initial_state = {
       phase = Phase.initial s.settings;
       discard = Host.no_discard;
@@ -1015,7 +1033,7 @@ module Make
 
   let resume (seed : seed) ?branches ?(call_inputs = []) () =
     let s = seed.session in
-    let branches = Option.value ~default:s.branches branches in
+    let branches = select_branches s branches in
     (* Finite-domain history grows only once [rounds_left = 0], while any
        resumable phase had [rounds_left > 0] at convergence, so a resumed run
        starts with an empty history. *)
@@ -1043,7 +1061,8 @@ module Make
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
     | Sort.Charge_limit -> None
 
-  let check (s : session) ~can_export (conv : converged) : (checked, refusal) result =
+  let check ~can_export (conv : converged) : (checked, refusal) result =
+    let s = conv.session in
     let { residual = ans_res; solution = { sol; rol }; _ } = conv in
     (* The fixpoint loop converged; post-convergence refusals must not
        inherit budget or dead-code flags left behind by earlier passes
@@ -1096,122 +1115,156 @@ module Make
     let st = MS.satisfiable s.q MS.empty_state phi in
     MS.implies s.q st formula
 
-  let finish (s : session) ({ converged; residual_state } : checked) : solve_result =
+  let finish ({ converged; residual_state } : checked) :
+      (solve_result, failure) result =
+    let s = converged.session in
     let { final_round; residual = ans_res; solution = { sol; rol }; _ } = converged in
-    (match s.on_unreachable_arm with
-     | Some report ->
-       List.iter (fun arm ->
-           match check_arm s residual_state rol sol arm with
-           | None -> ()
-           | Some (sort, arm_loc) -> report sort arm_loc)
-         s.arms
-     | None -> ());
-    let bvs = Quantifier.bparams ~include_postconds:true s.q in
-    let q_op =
-      let cmp_v v1 v2 =
-        let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
-        if c1 && c2 then Same_quant
-        else if c1 then Left_of
-        else if c2 then Right_of
-        else s.q.op.Defs.cmp_v v1 v2 in
-      { s.q.op with cmp_v } in
-    let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
-    let etys_sb = List.map (fun (ex_i, _) ->
-        let n = Extype ex_i in
-        n, (function
-            | [TCons (t, args)] when t = tuple -> TCons (n, args)
-            | targs -> TCons (n, targs))) s.new_ex_types in
-    let esb_formula = List.map (function
-        | Eqty (t1, t2, lc) ->
-          Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
-        | a -> a) in
-    let ans_res = esb_formula ans_res in
-    let sol_out =
-      List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
-        (Pred.Map.bindings sol) in
-    let packages = List.map (fun (ex_i, _) ->
-        let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
-        let ty = match ty with [ty] -> ty | _ -> assert false in
-        let chi_i, t1, t2 =
-          match exphi with
-          | PredVarB (chi_i, t1, t2, _) :: _ -> chi_i, t1, t2
-          | _ -> assert false in
-        assert (ty = t1 && t1 = tdelta);
-        assert (t2 = tdelta' && pvs = [delta']);
-        let chi_vs, phi =
-          match Pred.Map.find_opt (Pred.make ~kind:Postcondition chi_i) rol with
-          | Some ans -> ans
-          | None -> [], [] in
-        let sb, rphi =
-          MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
-            ~apply:true q_op phi in
-        let sb = update_sb ~more_sb:ans_sb sb in
-        let sb = List.map (function
-            | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->
-              v2, (TVar v, lc)
-            | sv -> sv) (varmap_to_assoc sb) in
-        let sb = varmap_of_assoc sb in
-        let rty = subst_typ sb ty
-        and rphi = subst_formula sb rphi in
-        let pvs =
-          try
-            match fst (VarMap.find delta' sb) with
-            | TCons (t, args) when t = tuple ->
-              concat_map (fun a -> VarSet.elements (fvs_typ a)) args
-            | t -> VarSet.elements (fvs_typ t)
-          with Not_found -> [delta'] in
-        let allvs =
-          add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
-        let ety_n = Extype ex_i in
-        ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
-        s.new_ex_types in
-    let final_q_ops = {
-      s.q.op with
-      b_renaming = (fun b ->
-          try Hashtbl.find s.q.b_renaming b with Not_found -> VarMap.empty);
-    } in
-    {
-      q_ops = final_q_ops;
-      residual = ans_res;
-      sol = sol_out;
-      packages;
-      flags = Defs.empty_solver_flags;
-      last_round = final_round;
-    }
+    try
+      (match s.on_unreachable_arm with
+       | Some report ->
+         List.iter (fun arm ->
+             match check_arm s residual_state rol sol arm with
+             | None -> ()
+             | Some (sort, arm_loc) -> report sort arm_loc)
+           s.arms
+       | None -> ());
+      let bvs = Quantifier.bparams ~include_postconds:true s.q in
+      let q_op =
+        let cmp_v v1 v2 =
+          let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
+          if c1 && c2 then Same_quant
+          else if c1 then Left_of
+          else if c2 then Right_of
+          else s.q.op.Defs.cmp_v v1 v2 in
+        { s.q.op with cmp_v } in
+      let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
+      let etys_sb = List.map (fun (ex_i, _) ->
+          let n = Extype ex_i in
+          n, (function
+              | [TCons (t, args)] when t = tuple -> TCons (n, args)
+              | targs -> TCons (n, targs))) s.new_ex_types in
+      let esb_formula = List.map (function
+          | Eqty (t1, t2, lc) ->
+            Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
+          | a -> a) in
+      let ans_res = esb_formula ans_res in
+      let sol_out =
+        List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
+          (Pred.Map.bindings sol) in
+      let packages = List.map (fun (ex_i, _) ->
+          let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
+          let ty = match ty with [ty] -> ty | _ -> assert false in
+          let chi_i, t1, t2 =
+            match exphi with
+            | PredVarB (chi_i, t1, t2, _) :: _ -> chi_i, t1, t2
+            | _ -> assert false in
+          assert (ty = t1 && t1 = tdelta);
+          assert (t2 = tdelta' && pvs = [delta']);
+          let chi_vs, phi =
+            match Pred.Map.find_opt (Pred.make ~kind:Postcondition chi_i) rol with
+            | Some ans -> ans
+            | None -> [], [] in
+          let sb, rphi =
+            MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
+              ~apply:true q_op phi in
+          let sb = update_sb ~more_sb:ans_sb sb in
+          let sb = List.map (function
+              | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->
+                v2, (TVar v, lc)
+              | sv -> sv) (varmap_to_assoc sb) in
+          let sb = varmap_of_assoc sb in
+          let rty = subst_typ sb ty
+          and rphi = subst_formula sb rphi in
+          let pvs =
+            try
+              match fst (VarMap.find delta' sb) with
+              | TCons (t, args) when t = tuple ->
+                concat_map (fun a -> VarSet.elements (fvs_typ a)) args
+              | t -> VarSet.elements (fvs_typ t)
+            with Not_found -> [delta'] in
+          let allvs =
+            add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
+          let ety_n = Extype ex_i in
+          ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
+          s.new_ex_types in
+      let final_q_ops = {
+        s.q.op with
+        b_renaming = (fun b ->
+            try Hashtbl.find s.q.b_renaming b with Not_found -> VarMap.empty);
+      } in
+      Ok {
+        q_ops = final_q_ops;
+        residual = ans_res;
+        sol = sol_out;
+        packages;
+        flags = Defs.empty_solver_flags;
+        last_round = final_round;
+      }
+    with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+      let flags = Defs.empty_solver_flags in
+      Error { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
 
-  let solve ~(settings : Settings.t) ?seed ?(call_inputs = [])
-      ~check_only ~arms ?on_unreachable_arm ?written
-      q_ops new_ex_types exty_res_chi brs =
-    let s = match seed with
-      | Some seed -> seed.session
-      | None ->
-        prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written
-          q_ops new_ex_types exty_res_chi brs in
+  let default_check conv =
+    match check ~can_export:false conv with
+    | Ok checked -> Ok checked
+    | Error (Refused f) -> Error f
+    | Error (Proposed _) -> assert false
+
+  let finalize ?(check = default_check) (conv : converged) :
+      (solve_result, failure * int) result =
+    let s = conv.session in
+    match
+      match check conv with
+      | Error f -> Error f
+      | Ok checked ->
+        if checked.converged.session != s then
+          invalid_arg "Search.Make.finalize: checked result belongs to a different session";
+        finish checked
+    with
+    | Ok result ->
+      s.settings.on_solve_end "converged" result.last_round;
+      Ok result
+    | Error f ->
+      s.settings.on_solve_end "failed-after-convergence" s.last_round;
+      Error (f, s.last_round)
+    | exception exn ->
+      let bt = Printexc.get_raw_backtrace () in
+      s.settings.on_solve_end "failed-after-convergence" s.last_round;
+      Printexc.raise_with_backtrace exn bt
+
+  let solve_session (s : session) ?seed ?branches ?(call_inputs = []) () =
+    (match seed with
+     | Some seed when seed.session != s ->
+       invalid_arg "Search.Make.solve_session: seed belongs to a different session"
+     | _ -> ());
+    let branches = select_branches s branches in
     s.settings.on_solve_begin ();
-    let outcome = match seed with
-      | Some seed -> resume seed ~call_inputs ()
-      | None -> run s ~call_inputs () in
+    let outcome =
+      try
+        match seed with
+        | Some seed -> resume seed ~branches ~call_inputs ()
+        | None -> run s ~branches ~call_inputs ()
+      with exn ->
+        let bt = Printexc.get_raw_backtrace () in
+        let status = match exn with
+          | NoAnswer (_, "Answers do not converge", _, _) -> "timeout"
+          | _ -> "failed" in
+        s.settings.on_solve_end status s.last_round;
+        Printexc.raise_with_backtrace exn bt in
     match outcome with
     | Backtrack (f, _) | Abort (f, _) ->
-      s.settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") s.last_round;
+      s.settings.on_solve_end
+        (if f.flags.iter_timeout then "timeout" else "failed")
+        s.last_round;
       Error (f, s.last_round)
     | Run_ok conv ->
-      match check s ~can_export:false conv with
-      | Error (Refused f) ->
-        s.settings.on_solve_end "failed-after-convergence" s.last_round;
-        Error (f, s.last_round)
-      | Error (Proposed _) -> assert false
-      | Ok checked ->
-        match finish s checked with
-        | result ->
-          s.settings.on_solve_end "converged" result.last_round;
-          Ok result
-        | exception ((NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn) ->
-          s.settings.on_solve_end "failed-after-convergence" s.last_round;
-          let flags = Defs.empty_solver_flags in
-          Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, s.last_round)
-        | exception exn ->
-          let bt = Printexc.get_raw_backtrace () in
-          s.settings.on_solve_end "failed-after-convergence" s.last_round;
-          Printexc.raise_with_backtrace exn bt
+      finalize conv
+
+  let solve ~(settings : Settings.t) ?call_inputs
+      ~check_only ~arms ?on_unreachable_arm ?written
+      q_ops new_ex_types exty_res_chi brs =
+    let s =
+      prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written
+        q_ops new_ex_types exty_res_chi brs in
+    solve_session s ?call_inputs ()
 end

@@ -22,10 +22,7 @@ let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     (try
        match retry () with
        | Search_impl.Run_ok conv ->
-         Search_impl.Run_ok {
-           conv with
-           flags = Problem.merge_num_abd_flags orig_f.flags conv.flags;
-         }
+         Search_impl.Run_ok (Search_impl.merge_num_abd_flags orig_f.flags conv)
        | (Search_impl.Backtrack (rf, _) | Search_impl.Abort (rf, _)) as res
          when rf.limit -> res
        | Search_impl.Backtrack _ | Search_impl.Abort _ -> keep_original ()
@@ -124,15 +121,16 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
                           let loc = formula_loc
                               (Aux.concat_map (fun (br : Problem.raw_branch) -> br.prem)
                                  callers) in
-                          let f = Problem.not_converging ~flags:prod_conv.flags loc in
+                          let f = Problem.not_converging
+                              ~flags:(Search_impl.converged_flags prod_conv) loc in
                           let d : Search_impl.descent = {
-                            d_phase = prod_conv.phase;
+                            d_phase = Search_impl.converged_phase prod_conv;
                             d_seen_finite_states = Sorts.empty_finite_history;
                           } in
                           Search_impl.Abort (f, d), None
                         | Some seed ->
                           Search_impl.resume seed ~branches ~call_inputs:[] (),
-                          Some prod_conv.solution in
+                          Some (Search_impl.converged_solution prod_conv) in
                   let previous = if callers = [] then err, None else propose [] in
                   match previous with
                   | Search_impl.Backtrack (f, _), _ when f.sort = Type_sort ->
@@ -212,7 +210,7 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
           (Search_impl.checked, Problem.failure) result =
         let can_export =
           check_only = [] && Option.is_some (Search_impl.resume_seed conv) in
-        match Search_impl.check session ~can_export conv with
+        match Search_impl.check ~can_export conv with
         | Ok checked -> Ok checked
         | Error (Search_impl.Refused f) -> Error f
         | Error (Search_impl.Proposed e) ->
@@ -223,7 +221,7 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
               Search_impl.owner_implies session ~owner:e.owner ~solution
                 (NumS.formula_of_sort e.instantiated) in
             try
-              let sol' = add_export_guard q e conv.solution in
+              let sol' = add_export_guard q e (Search_impl.converged_solution conv) in
               if not (keeps_guard sol') then Error (fail_export e)
               else
                 match
@@ -267,33 +265,20 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
         settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") r;
         raise f.exn
       | Ok (Search_impl.Run_ok conv) ->
-        let settled =
-          try settle conv
+        let finalized =
+          try Search_impl.finalize ~check:settle conv
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
-            let r = get_round () in
-            Invariants.last_solve_pass := r;
-            settings.on_solve_end "failed-after-convergence" r;
+            Invariants.last_solve_pass := get_round ();
             Printexc.raise_with_backtrace exn bt in
-        match settled with
-        | Error f ->
-          let r = get_round () in
+        match finalized with
+        | Error (f, r) ->
           Defs.restore_solver_flags f.flags;
           Invariants.last_solve_pass := r;
-          settings.on_solve_end "failed-after-convergence" r;
           raise f.exn
-        | Ok checked ->
-          let res =
-            try Search_impl.finish session checked
-            with exn ->
-              let bt = Printexc.get_raw_backtrace () in
-              let r = get_round () in
-              Invariants.last_solve_pass := r;
-              settings.on_solve_end "failed-after-convergence" r;
-              Printexc.raise_with_backtrace exn bt in
-          (* Call the end observer before publishing packages to [sigma] so a
-             raising observer never leaves committed packages behind. *)
-          settings.on_solve_end "converged" res.last_round;
+        | Ok res ->
+          (* [finalize] invokes [on_solve_end "converged"] before returning, so
+             a raising observer never leaves committed packages in [sigma]. *)
           List.iter (fun (name, scheme) -> Hashtbl.replace sigma name scheme)
             res.packages;
           Defs.restore_solver_flags res.flags;
