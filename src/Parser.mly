@@ -583,6 +583,8 @@ num_term:
     { $1 }
   | num_term PLUS num_prod
     { NumDefs.add $1 $3 }
+  | num_term MINUS num_prod
+    { NumDefs.diff $1 $3 }
 ;
 
 num_term_nostar:
@@ -590,6 +592,8 @@ num_term_nostar:
     { $1 }
   | num_term_nostar PLUS num_factor
     { NumDefs.add $1 $3 }
+  | num_term_nostar MINUS num_factor
+    { NumDefs.diff $1 $3 }
 ;
 
 num_atom:

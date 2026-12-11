@@ -799,6 +799,115 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             pre vars product;
         ]);
 
+  "#479: binary subtraction parses in numeric type indices and formulas" >::
+    (fun () ->
+      let var s name = Lin (1, 1, VNam (s, name)) in
+      let n = var Int_sort "n" and m = var Int_sort "m"
+      and k = var Int_sort "k" and l = var Int_sort "l"
+      and x = var Num_sort "x" in
+      let same_poly t1 t2 =
+        let mons, cst = poly_of_term (diff t1 t2) in
+        MonMap.is_empty mons && Num.sign_num cst = 0 in
+      let parse_rhs expr =
+        match Parser.formula Lexer.token (Lexing.from_string ("i = " ^ expr)) with
+        | [A (Num_atom (Eq (_, rhs, _)))] -> rhs
+        | _ -> assert_failure ("expected numeric equation for: " ^ expr) in
+      let assert_same_poly expr expected =
+        let actual = parse_rhs expr in
+        assert_bool
+          (Printf.sprintf "%s parsed as %s, expected %s"
+             expr (pr_to_str pr_term actual) (pr_to_str pr_term expected))
+          (same_poly actual expected) in
+      List.iter (fun (expr, expected) -> assert_same_poly expr expected)
+        [
+          "n - m", diff n m;
+          "n - 1", diff n (Cst (1, 1));
+          "(n) * (m) - (n) * (m)", Cst (0, 1);
+          "(x + 1) * (y + 2) - (x + 1) * (y + 1)", add x (Cst (1, 1));
+          "n - m - k", diff (diff n m) k;
+          "n - m + k", add (diff n m) k;
+          "n - (m - k)", add (diff n m) k;
+          "n - 2 * m", diff n (Lin (2, 1, VNam (Int_sort, "m")));
+          "n - 2 m", diff n (Lin (2, 1, VNam (Int_sort, "m")));
+          "n * m - k * l", diff (Mul [n; m]) (Mul [k; l]);
+          "n - 1/2", diff n (Cst (1, 2));
+          "n - (1/2) * m", diff n (Lin (1, 2, VNam (Int_sort, "m")));
+          "n - -m", add n m;
+          "n - -1", add n (Cst (1, 1));
+          "n - - 1", add n (Cst (1, 1));
+          "n - -(m + k)", add n (add m k);
+          "-n - m", diff (scale_term (-1) 1 n) m;
+          "-(n) * (m) - (n) * (m)", Mul [Cst (-2, 1); n; m];
+          Printf.sprintf "n - %d" min_int, add n (Add [Cst (max_int, 1); Cst (1, 1)]);
+        ];
+      (match Parser.formula Lexer.token (Lexing.from_string "n - m <= k - l") with
+       | [A (Num_atom (Leq (lhs, rhs, _)))] ->
+         assert_bool "leq lhs is n - m" (same_poly lhs (diff n m));
+         assert_bool "leq rhs is k - l" (same_poly rhs (diff k l))
+       | _ -> assert_failure "expected single numeric inequality");
+      (match Parser.formula Lexer.token (Lexing.from_string "n - 1 = max (m - 1, k - 2)") with
+       | [A (Num_atom (Opti (a, b, _)))] ->
+         assert_bool "max arm 1 is m - n" (same_poly a (diff m n));
+         assert_bool "max arm 2 is k - n - 1" (same_poly b (diff (diff k n) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Opti atom");
+      (match Parser.formula Lexer.token (Lexing.from_string "n - 1 <= max (m - 1, k - 2)") with
+       | [A (Num_atom (Subopti (a, b, _)))] ->
+         assert_bool "leq max arm 1 is n - m" (same_poly a (diff n m));
+         assert_bool "leq max arm 2 is n - k + 1" (same_poly b (add (diff n k) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Subopti atom for <= max");
+      (match Parser.formula Lexer.token (Lexing.from_string "min (m - 1, k - 2) <= n - 1") with
+       | [A (Num_atom (Subopti (a, b, _)))] ->
+         assert_bool "min <= arm 1 is m - n" (same_poly a (diff m n));
+         assert_bool "min <= arm 2 is k - n - 1" (same_poly b (diff (diff k n) (Cst (1, 1))))
+       | _ -> assert_failure "expected single Subopti atom for min <=");
+      (* Unparenthesised subtraction in constructor arguments keeps * as separator. *)
+      reset_state ();
+      let prog = Fun.protect ~finally:reset_state (fun () ->
+          Parser.program Lexer.token (Lexing.from_string
+            "datatype Box : int\n\
+             datacons Mk : ∀n, m. Integer n - 1 * Integer m - n ⟶ Box (n - m)\n\
+             let rec zero : ∀x, y. Num ((x) * (y)) → Integer ((x) * (y) - (x) * (y)) = fun _ -> 0")) in
+      (match prog with
+       | [TypConstr _;
+          ValConstr (_, CNam "Mk", _, phi, [TCons (c1, [a1]); TCons (c2, [a2])], _, [res_v], _);
+          LetRecVal (_, "zero", _, Some (_, [], Fun (_, TCons (c3, [res_idx]))), _, _)]
+         when c1 = integertype && c2 = integertype && c3 = integertype ->
+         (match num_term_of a1, num_term_of a2, num_term_of res_idx with
+          | Some t1, Some t2, Some t3 ->
+            assert_bool "first arg index is n - 1" (same_poly t1 (diff n (Cst (1, 1))));
+            assert_bool "second arg index is m - n" (same_poly t2 (diff m n));
+            assert_bool "zero return index cancels to 0" (same_poly t3 (Cst (0, 1)))
+          | _ -> assert_failure "expected numeric index arguments");
+         assert_bool "Mk result index is n - m"
+           (List.exists (function
+               | Eqty (lhs, TVar v, _) when v = res_v ->
+                 (match num_term_of lhs with
+                  | Some t -> same_poly t (diff n m)
+                  | None -> false)
+               | _ -> false) phi)
+       | _ -> assert_failure "expected Box, Mk with two arguments, and zero");
+      (* The large parenthesised product difference from #479 parses in both Num and Integer. *)
+      let xs = List.init 65 (Printf.sprintf "x%d")
+      and ys = List.init 65 (Printf.sprintf "y%d") in
+      let vars = String.concat ", " (xs @ ys) in
+      let prod = Printf.sprintf "(%s) * (%s)"
+          (String.concat " + " xs) (String.concat " + " ys) in
+      let parse_prog src =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            Parser.program Lexer.token (Lexing.from_string src)) in
+      ignore (parse_prog (Printf.sprintf
+        "let rec id : ∀%s. Num (%s) → Num (%s - %s) = fun v -> v"
+        vars prod prod prod));
+      let pre = "external let pre : Integer 0 = \"0\"\n" in
+      match parse_prog (Printf.sprintf
+        "%slet rec zero : ∀%s. Num (%s) → Integer (%s - %s) = fun v -> assert false"
+        pre vars prod prod prod) with
+      | exception Report_toplevel (msg, Some loc)
+        when msg = poly_limit_msg ^ " in the definition of zero" ->
+        assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum
+      | _ -> assert_failure "expected located expansion limit rather than a syntax error");
+
   "an equality between integer variables has the numeric sort class" >::
     (fun () ->
       let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
