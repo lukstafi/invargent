@@ -9839,7 +9839,17 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
              \    h x\n" in
            let _, annot_gadt_local =
              infer_source ~audit:false ~on_written_schemes:Contract.refuse gadt_local_src in
-           check_and_run annot_gadt_local);
+           check_and_run annot_gadt_local;
+           (* Flexible outer scheme exposing a fresh index witness passes the
+              renamed witness into nested rigid local checks (#468 round 2). *)
+           let flex_outer_local_src =
+             "external let need : ∀y[0 ≤ y]. Num y → Bool = \"fun _ -> true\"\n\
+              let f : ∀a[_]. a → Bool = fun x ->\n\
+             \  let rec g : a → a = fun y -> y in\n\
+             \  need (g x)\n" in
+           let _, annot_flex_outer =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse flex_outer_local_src in
+           check_and_run annot_flex_outer);
          "refuses pattern let narrowing and accepts flexible, exact, and packed twins" >:: (fun () ->
            assert_rigid_refuses ~expected_name:"n" ~expected_atom:"k = 0"
              (pat_preamble ^ "let A n : ∀k[k ≤ 0]. T k = mk_zero_val\n");

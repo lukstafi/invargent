@@ -387,6 +387,49 @@ let tests = "Infer" >::: [
       assert_satisfied "written type equality before match"
         ([a; b], [Eqty (TVar a, box_ty (TVar b), dummy_loc)], Fun (TVar a, bool_ty))
         ([c], [], Fun (box_ty (TVar c), bool_ty)) ();
+      (* Open-world lattice: unnamed element between A⊔B and C⊓D violates added e ≤ A⊔B (#468 round 2). *)
+      let open_lat = match LatticeDefs.extend_poset LatticeDefs.empty_poset
+          [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]] with
+        | Ok p -> p | Error msg -> failwith msg in
+      LatticeDefs.with_lattice open_lat (fun () ->
+        let e = lv "e" in
+        let lat_ty v = TCons (CNam "L", [TVar v]) in
+        let lleq a b = Terms.A (Lattice_atom (LatticeDefs.Leq (a, b, dummy_loc))) in
+        let lc s = LatticeDefs.Const s and lvt v = LatticeDefs.LVar v in
+        let prem = [
+          lleq (lc "A") (lvt e); lleq (lc "B") (lvt e);
+          lleq (lvt e) (lc "C"); lleq (lvt e) (lc "D");
+        ] in
+        let extra = lleq (lvt e) (LatticeDefs.Join (lc "A", lc "B")) in
+        match Contract.lacks ~ambient:[]
+                ~written:([e], prem, Fun (lat_ty e, bool_ty))
+                ~published:([e], extra :: prem, Fun (lat_ty e, bool_ty)) () with
+        | Contract.Strengthened (_, atoms), _, _ ->
+          assert_bool "expected e ≤ A ⊔ B" (atoms <> [])
+        | Contract.Satisfied, _, _ ->
+          assert_failure "open-world lattice must not prove e ≤ A ⊔ B by constant enumeration"
+        | Contract.Undetermined r, _, _ ->
+          assert_failure ("unexpected Undetermined on open-world lattice: " ^ r));
+      (* Opti (max(n, m) = 0) complement checks all three violation branches (#468 round 2). *)
+      let subopti a b = Terms.A (Num_atom (NumDefs.Subopti (a, b, dummy_loc))) in
+      (match Contract.lacks ~ambient:[]
+               ~written:([n; m], [leq (lin n) (cst 0); leq (lin m) (cst 0)],
+                         Fun (int_ty n, Fun (int_ty m, bool_ty)))
+               ~published:([n; m],
+                           [leq (lin n) (cst 0); leq (lin m) (cst 0);
+                            opti (lin n) (lin m)],
+                           Fun (int_ty n, Fun (int_ty m, bool_ty))) () with
+       | Contract.Strengthened (_, atoms), _, _ ->
+         assert_bool "expected Opti strengthening" (atoms <> [])
+       | Contract.Satisfied, _, _ ->
+         assert_failure "n <= 0 /\\ m <= 0 must not entail 0 = max(n, m)"
+       | Contract.Undetermined r, _, _ ->
+         assert_failure ("unexpected Undetermined on Opti complement: " ^ r));
+      assert_satisfied "Subopti (min(n, m) <= 0) entailed by n <= 0 /\\ m <= 0"
+        ([n; m], [leq (lin n) (cst 0); leq (lin m) (cst 0)],
+         Fun (int_ty n, Fun (int_ty m, bool_ty)))
+        ([n; m], [leq (lin n) (cst 0); leq (lin m) (cst 0); subopti (lin n) (lin m)],
+         Fun (int_ty n, Fun (int_ty m, bool_ty))) ();
       (* Unsatisfiable index premise discharges type-only strengthening (#468 local review P2). *)
       assert_satisfied "unsat index premise discharges type strengthening"
         ([a; n], [leq (cst 0) (lin n); leq (lin n) (cst (-1))],

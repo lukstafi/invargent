@@ -288,12 +288,6 @@ let check_num_feasible ~max_rows atoms =
     | Failure msg when msg = "int_of_big_int" ->
       Feas_unknown "numeric coefficient overflow"
 
-let num_neg_branches_strict ~exact_int ~shift t1 t2 lc =
-  if exact_int then
-    [NumDefs.Leq (NumDefs.Add [t2; NumDefs.Cst (1, 1)], t1, lc)]
-  else
-    [NumDefs.Leq (NumDefs.Add [t2; NumDefs.Cst (1, shift)], t1, lc)]
-
 let num_has_counterexample ~max_rows w_num a =
   if List.exists NumDefs.is_nonlinear_atom (a :: w_num) then
     Atom_unknown "nonlinear numeric entailment"
@@ -303,65 +297,54 @@ let num_has_counterexample ~max_rows w_num a =
        so a failed implication proof certifies a rational counterexample. *)
     Atom_counterexample
   else
-    let check_leq t1 t2 lc =
-      let diff_t = NumDefs.diff t1 t2 in
-      let exact_int = subsort (NumDefs.term_sort diff_t) Int_sort in
-      if exact_int then
-        match check_num_feasible ~max_rows
-                (num_neg_branches_strict ~exact_int:true ~shift:1 t1 t2 lc @ w_num) with
+    (* Check one conjunctive violation branch [hi_1 > lo_1 /\ ... /\ hi_m > lo_m]. *)
+    let check_branch pairs =
+      let is_int (hi, lo, _) =
+        subsort (NumDefs.term_sort (NumDefs.diff hi lo)) Int_sort in
+      if List.for_all is_int pairs then
+        let neg = List.map (fun (hi, lo, lc) ->
+            NumDefs.Leq (NumDefs.Add [lo; NumDefs.Cst (1, 1)], hi, lc)) pairs in
+        match check_num_feasible ~max_rows (neg @ w_num) with
         | Feas_sat -> Atom_counterexample
         | Feas_unsat -> Atom_entailed
         | Feas_unknown r -> Atom_unknown r
       else
-        (* For rational or mixed terms, [t2 + 1/k <= t1] is a sound sufficient
-           condition for a counterexample [t2 < t1], never for entailment. *)
+        (* For rational or mixed terms, [lo + 1/k <= hi] is a sound sufficient
+           condition for [lo < hi], never for entailment. *)
         let rec try_shifts = function
-          | [] -> Atom_unknown "rational strict counterexample not found"
+          | [] -> Atom_unknown "strict numeric counterexample not found"
           | k :: rest ->
-            match check_num_feasible ~max_rows
-                    (num_neg_branches_strict ~exact_int:false ~shift:k t1 t2 lc @ w_num) with
-            | Feas_sat -> Atom_counterexample
-            | Feas_unsat -> try_shifts rest
-            | Feas_unknown _ when rest <> [] -> try_shifts rest
-            | Feas_unknown r -> Atom_unknown r in
-        try_shifts [1; 1024; 1_000_000] in
-    match a with
-    | NumDefs.Leq (t1, t2, lc) -> check_leq t1 t2 lc
-    | NumDefs.Eq (t1, t2, lc) ->
-      (match check_leq t1 t2 lc with
-       | Atom_counterexample -> Atom_counterexample
-       | Atom_entailed -> check_leq t2 t1 lc
-       | Atom_unknown r ->
-         match check_leq t2 t1 lc with
-         | Atom_counterexample -> Atom_counterexample
-         | Atom_entailed | Atom_unknown _ -> Atom_unknown r)
-    | NumDefs.Opti (t1, t2, lc) ->
-      (* [min (t1, t2) <= 0] fails iff [t1 > 0 /\ t2 > 0]. *)
-      let int1 = subsort (NumDefs.term_sort t1) Int_sort
-      and int2 = subsort (NumDefs.term_sort t2) Int_sort in
-      if int1 && int2 then
-        let neg = [
-          NumDefs.Leq (NumDefs.Cst (1, 1), t1, lc);
-          NumDefs.Leq (NumDefs.Cst (1, 1), t2, lc);
-        ] in
-        (match check_num_feasible ~max_rows (neg @ w_num) with
-         | Feas_sat -> Atom_counterexample
-         | Feas_unsat -> Atom_entailed
-         | Feas_unknown r -> Atom_unknown r)
-      else
-        let rec try_shifts = function
-          | [] -> Atom_unknown "extremum counterexample not found"
-          | k :: rest ->
-            let eps1 = if int1 then NumDefs.Cst (1, 1) else NumDefs.Cst (1, k) in
-            let eps2 = if int2 then NumDefs.Cst (1, 1) else NumDefs.Cst (1, k) in
-            let neg = [NumDefs.Leq (eps1, t1, lc); NumDefs.Leq (eps2, t2, lc)] in
+            let neg = List.map (fun ((hi, lo, lc) as p) ->
+                let eps = if is_int p then NumDefs.Cst (1, 1) else NumDefs.Cst (1, k) in
+                NumDefs.Leq (NumDefs.Add [lo; eps], hi, lc)) pairs in
             match check_num_feasible ~max_rows (neg @ w_num) with
             | Feas_sat -> Atom_counterexample
             | Feas_unsat -> try_shifts rest
             | Feas_unknown _ when rest <> [] -> try_shifts rest
             | Feas_unknown r -> Atom_unknown r in
-        try_shifts [1; 1024; 1_000_000]
-    | NumDefs.Subopti _ -> Atom_unknown "subopti entailment"
+        try_shifts [1; 1024; 1_000_000] in
+    let rec check_any unknown = function
+      | [] ->
+        (match unknown with
+         | None -> Atom_entailed
+         | Some r -> Atom_unknown r)
+      | branch :: rest ->
+        match check_branch branch with
+        | Atom_counterexample -> Atom_counterexample
+        | Atom_entailed -> check_any unknown rest
+        | Atom_unknown r ->
+          let unknown = match unknown with Some _ -> unknown | None -> Some r in
+          check_any unknown rest in
+    let zero = NumDefs.Cst (0, 1) in
+    (* Mirror [NumS.atom_violations]: [Opti (t1, t2)] means [max (t1, t2) = 0]
+       and [Subopti (t1, t2)] means [min (t1, t2) <= 0]. *)
+    let branches = match a with
+      | NumDefs.Leq (t1, t2, lc) -> [[t1, t2, lc]]
+      | NumDefs.Eq (t1, t2, lc) -> [[t1, t2, lc]; [t2, t1, lc]]
+      | NumDefs.Subopti (t1, t2, lc) -> [[t1, zero, lc; t2, zero, lc]]
+      | NumDefs.Opti (t1, t2, lc) ->
+        [[t1, zero, lc]; [t2, zero, lc]; [zero, t1, lc; zero, t2, lc]] in
+    check_any None branches
 
 let order_has_counterexample w_ord a =
   let poset = OrderDefs.current_order () in
@@ -389,37 +372,6 @@ let order_has_counterexample w_ord a =
     match a with
     | OrderDefs.Leq (t1, t2, _) -> check_leq t1 t2
     | OrderDefs.Eq (t1, t2, _) ->
-      match check_leq t1 t2 with
-      | Atom_counterexample -> Atom_counterexample
-      | Atom_entailed -> check_leq t2 t1
-      | Atom_unknown r -> Atom_unknown r
-
-let lattice_has_counterexample w_lat a =
-  let poset = LatticeDefs.current_lattice () in
-  let n = LatticeDefs.poset_size poset in
-  if n > 64 then Atom_unknown "lattice poset exceeds counterexample search limit"
-  else
-    let check_leq t1 t2 =
-      let vals_of t = match LatticeDefs.poset_term_const_id poset t with
-        | Some id -> [id]
-        | None -> List.init n Fun.id in
-      let found = ref false in
-      List.iter (fun e1 ->
-          if not !found then
-            List.iter (fun e2 ->
-                if not !found && not (LatticeDefs.poset_leq_id poset e1 e2) then
-                  let extra = [
-                    LatticeDefs.Eq (t1, LatticeDefs.poset_term_of_id poset e1, dummy_loc);
-                    LatticeDefs.Eq (t2, LatticeDefs.poset_term_of_id poset e2, dummy_loc);
-                  ] in
-                  if Aux.is_right (LatticeS.satisfiable ~poset (extra @ w_lat)) then
-                    found := true)
-              (vals_of t2))
-        (vals_of t1);
-      if !found then Atom_counterexample else Atom_entailed in
-    match a with
-    | LatticeDefs.Leq (t1, t2, _) -> check_leq t1 t2
-    | LatticeDefs.Eq (t1, t2, _) ->
       match check_leq t1 t2 with
       | Atom_counterexample -> Atom_counterexample
       | Atom_entailed -> check_leq t2 t1
@@ -715,6 +667,9 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       let apply_exposed_formula atoms =
         if VarMap.is_empty exposed_ren then atoms
         else hvsubst_formula exposed_ren atoms in
+      let sigma_orig =
+        if VarMap.is_empty exposed_ren then sigma_orig
+        else VarMap.map (fun (t, lc) -> hvsubst_typ exposed_ren t, lc) sigma_orig in
       let type_reqs = apply_exposed_formula type_reqs in
       (* Track origin (`Phi vs `Match) for pruning match equations before
          precondition atoms. *)
@@ -830,7 +785,10 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
               let verdict = match a with
                 | Terms.A (Num_atom na) -> num_has_counterexample ~max_rows:4096 w_num na
                 | Terms.A (Order_atom oa) -> order_has_counterexample w_ord oa
-                | Terms.A (Lattice_atom la) -> lattice_has_counterexample w_lat la
+                | Terms.A (Lattice_atom _) ->
+                  (* Open-world distributive lattice: [LatticeS.implies_cnj] is
+                     exact; enumerating declared constants misses unnamed joins/meets. *)
+                  Atom_counterexample
                 | _ -> Atom_counterexample in
               match verdict with
               | Atom_counterexample -> Some a
